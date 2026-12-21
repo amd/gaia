@@ -7402,6 +7402,9 @@ TEST_F(GaiacppSidecar, DesktopLookupSpokenAppNavigationBindsOnlySingleTab) {
     for (const auto& [prompt, label] : std::vector<std::pair<std::string, std::string>>{
             {"In Clock, open the navigation menu using the mouse.", "Navigation menu"},
             {"Open World clock in the Clock app", "World clock"},
+            {"In Windows Clock, use the mouse to switch to World clock. Check that the map is visible.", "World clock"},
+            {"In Clock, select Alarm and check whether the list is visible.", "Alarm"},
+            {"In Clock, select Alarm and check whether the list is visible then click Add.", ""},
             {"In Clock, go to Timer.", "Timer"},
             {"In Claude, click Chats with the mouse and tell me if New chat appears.", "Chats"},
             {"Switch to Code in Claude", "Code"},

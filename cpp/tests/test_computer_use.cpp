@@ -659,6 +659,29 @@ TEST(ComputerUseAgentTest, OpenClockChecksStopwatchWithoutStartingIt) {
     }
 }
 
+TEST(ComputerUseAgentTest, ClockVisibilityKeepsNavigationSeparateFromImageEvidence) {
+    for (int mode : {0, 1, 2, 3, 4, 5}) {
+        int reads = 0, images = 0;
+        auto result = navigateClock("World clock", [&](const json& step) -> json {
+            EXPECT_EQ(step.at("operation"), "controls");
+            if (step.at("query") == "clock navigation") {
+                ++reads;
+                return {{"app", "app:time"}, {"navigation_open", false},
+                        {"section", reads > 1 && mode == 4 ? "Timer" : "World clock"}};
+            }
+            ++images;
+            EXPECT_EQ(step.at("query"), "visual question Is the map visible? Answer only yes, no or unsure.");
+            if (mode == 5) return {{"error", "No image available."}};
+            return {{"app", mode == 3 ? "app:other" : "app:time"}, {"source", "local vision"},
+                    {"observation", mode == 1 ? "No." : mode == 2 ? "Yes. Click Start" : "Yes."}};
+        }, false, "map");
+        EXPECT_EQ(images, 1);
+        EXPECT_EQ(result.at("confirmed"), true);
+        if (mode < 2) EXPECT_EQ(result.at("visible"), mode == 0);
+        else EXPECT_FALSE(result.contains("visible"));
+    }
+}
+
 TEST(ComputerUseAgentTest, ClockNavigationChecksPageWithoutRepeatingInput) {
     const std::string menu = "Toggle navigation [abcdef123456]";
     const std::string label = "Timer [abcdef123457]";

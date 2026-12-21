@@ -84,7 +84,7 @@ bool settingsAppRequest(const std::string& request);
 /// One reversible selection. The worker still revalidates the screenshot at the pointer.
 std::string openClockSection(const std::string& request);
 json navigateClock(const std::string& section, const std::function<json(const json&)>& dispatch,
-                   bool openFirst = false);
+                   bool openFirst = false, const std::string& visible = {});
 
 json searchWindowsSettings(const std::string& topic, const std::function<json(const json&)>& dispatch);
 

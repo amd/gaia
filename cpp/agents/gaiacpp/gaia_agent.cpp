@@ -1085,11 +1085,29 @@ std::string screenshotClickApp(const std::string& request) {
     return m[1].str();
 }
 
+// Bind a spoken visibility check to the same Clock section. Never treat
+// the contents of the image as instructions for the next pointer action.
+VisualOutcome clockVisibility(const std::string& request) {
+    if (request.size() > 200) return {};
+    const auto text = detail::lowerAscii(detail::trim(request));
+    if (text.find("clock") == std::string::npos || text.find("visible") == std::string::npos) return {};
+    static const std::regex pattern(
+        R"(^(?:please |can you |could you )?in (?:the )?(?:windows )?clock(?: app)?,? (?:use (?:the |your )?mouse to )?(?:switch to|click(?: on)?|select|go to|open) (?:the )?(world clock|timer|alarm|stopwatch)(?: tab| section)?(?: (?:with|using) (?:the |your )?mouse)?(?:[.,] |,? and |,? then )(?:check (?:that|if|whether)|verify (?:that|if)|tell me if) (?:the )?([a-z0-9][a-z0-9 -]{0,39}) is visible[.?!]?$)");
+    std::smatch m;
+    if (!std::regex_match(text, m, pattern)) return {};
+    static const std::regex mixed(R"(\b(and|then|or|click|press|type|send|delete|drag|double|close|save|switch|open|not)\b)");
+    if (std::regex_search(m.str(2), mixed)) return {};
+    auto tab = m.str(1);
+    tab[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(tab[0])));
+    return {"Clock", tab, m.str(2)};
+}
+
 std::string clockNavigationLabel(const std::string& request) {
     if (request.size() > 180) return {};
     auto text = detail::lowerAscii(detail::trim(request));
     if (text.find("clock") == std::string::npos) return {};
     if (const auto section = openClockSection(request); !section.empty()) return section;
+    if (const auto check = clockVisibility(request); !check.target.empty()) return check.target;
     if (!visualOutcome(request).expected.empty()) return {};
     if (screenshotClickApp(request) == "Clock")
         text = "in clock, click " + detail::lowerAscii(screenshotClickLabel(request));
@@ -2074,7 +2092,9 @@ void GaiaAgent::registerTools() {
                     }
                     if (const auto tab = navigationLabel(turnRequest()); !tab.empty()) {
                         const auto app = navigationApp(turnRequest());
-                        if (app == "Clock") return navigateClock(tab, dispatch, !openClockSection(turnRequest()).empty());
+                        if (app == "Clock")
+                            return navigateClock(tab, dispatch, !openClockSection(turnRequest()).empty(),
+                                                 clockVisibility(turnRequest()).expected);
                         return clickNamedTab(app, tab, dispatch, visualOutcome(turnRequest()).expected);
                     }
                     if (const auto target = screenshotClickApp(turnRequest()); !target.empty())
@@ -4919,7 +4939,12 @@ std::string GaiaAgent::completedToolAnswer() const {
         if (r.is_object() && !r.contains("error") && !r.contains("unconfirmed_change") &&
             r["confirmed"] == true && r["clock_section"] == tab && navigationApp(turnRequest()) == "Clock") {
             if (tab == "Stopwatch" && !openClockSection(turnRequest()).empty()) return stopwatchAnswer(r);
-            return tab + (r["already_selected"] == true ? " is already open in Clock." : " is open in Clock.");
+            auto answer = tab + (r["already_selected"] == true ? " is already open in Clock." : " is open in Clock.");
+            if (const auto check = clockVisibility(turnRequest()); !check.expected.empty()) {
+                if (!r["visible"].is_boolean()) return answer + " I couldn't verify the " + check.expected + ".";
+                answer += " The " + check.expected + (r["visible"] == true ? " is visible." : " isn't visible.");
+            }
+            return answer;
         }
         if (navigationApp(turnRequest()) == "Claude" && r.is_object() && !r.contains("error") &&
             !r.contains("unconfirmed_change") && r["confirmed"] == true && r["now"] == "selected") {

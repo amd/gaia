@@ -601,7 +601,7 @@ std::string openClockSection(const std::string& request) {
 }
 
 json navigateClock(const std::string& section, const std::function<json(const json&)>& dispatch,
-                   bool openFirst) {
+                   bool openFirst, const std::string& visible) {
     const json failed = {{"status", "error"}, {"error", "Clock navigation was not verified."}};
     if (openFirst) {
         const auto launched = dispatch({{"operation", "open"}, {"query", "Clock"}});
@@ -622,6 +622,17 @@ json navigateClock(const std::string& section, const std::function<json(const js
     auto observed = [&](json result) {
         if (section == "Stopwatch" && state.contains("stopwatch_running") && state.at("stopwatch_running").is_boolean())
             result["stopwatch_running"] = state.at("stopwatch_running");
+        if (visible.empty()) return result;
+        auto image = dispatch({{"operation", "controls"}, {"app", "Clock"},
+                               {"query", "visual question Is the " + visible +
+                                         " visible? Answer only yes, no or unsure."}});
+        if (!image.is_object() || image.contains("error") || image["app"] != "app:time" ||
+            image["source"] != "local vision" || !image["observation"].is_string()) return result;
+        auto value = detail::lowerAscii(detail::trim(image["observation"].get<std::string>()));
+        if (!value.empty() && value.back() == '.') value.pop_back();
+        if (value != "yes" && value != "no") return result;
+        auto after = read();
+        if (valid(after) && after["section"] == section) result["visible"] = value == "yes";
         return result;
     };
     if (menu ? state["navigation_open"] == true : state["section"] == section)
