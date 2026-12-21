@@ -64,7 +64,7 @@ With `--output-format text` (the default), stdout is the answer. With `json` it 
 | `input_tokens`, `cached_tokens`, `output_tokens` | Summed over every request, helpers' included; 0 when the server reports none |
 | `peak_context_tokens` | The largest single request, prompt plus reply |
 | `cleared_tool_results`, `cleared_tool_tokens` | Older tool results cleared from the request at the head of a step, before the window filled, and the tokens that freed (estimated); 0 when none. Results shortened after an overflow, and earlier turns' results stubbed at the end of a turn, are not counted |
-| `tool_calls` | Every tool call the agent made, in order: `step`, `name`, `args` (a JSON string, credentials masked, cut at 2,000 characters), `wall_s`, `ok`, and `refused` (true when it never ran: turned down by a person or a check, the tool off, or its arguments turned away). A helper's calls are not listed |
+| `tool_calls` | Every tool call the agent made, in order: `step`, `name`, `args` (a JSON string, credentials masked, cut at 2,000 characters; `[not logged: memory tool]` for a memory tool), `wall_s`, `ok`, and `refused` (true when it never ran: turned down by a person or a check, the tool off, or its arguments turned away). A helper's calls are not listed |
 | `duration_s`, `cpu_s`, `peak_rss_mb` | Wall time, CPU time and peak memory of the gaiacpp process alone |
 | `max_steps`, `step_limit_reached` | The step limit (`null` for none) and whether it ended the turn |
 | `stop_reason` | Only when something ended the turn early, such as `time_limit_reached` or `token_limit_reached` (see [How a turn ends](#how-a-turn-ends)) |
