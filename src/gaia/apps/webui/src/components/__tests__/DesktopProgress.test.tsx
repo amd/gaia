@@ -971,6 +971,14 @@ it('names Qwen slide edits from an exact query only when no control was supplied
         .toBe('Couldn’t verify the change');
 });
 
+it('keeps slide creation to one task and distinguishes an incomplete slide', () => {
+    const row = { ...reads[0], detail: JSON.stringify({ operation: 'compose_slide' }) };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Creating and checking the slide in Impress');
+    expect(stepsSummary([row])).toBe('Created and verified the slide in Impress');
+    expect(stepsSummary([{ ...row, success: false }])).toBe('Couldn’t verify the desktop steps');
+    expect(stepsSummary([{ ...row, success: false, desktopObservation: 'unconfirmed' }])).toBe('Couldn’t verify the change');
+});
+
 it('folds the Slide menu into one verified edit and preserves uncertainty', () => {
     const lookup = { ...reads[0], detail: 'app: app:simpress, operation: controls' };
     const menu = { ...reads[1], detail: JSON.stringify({
