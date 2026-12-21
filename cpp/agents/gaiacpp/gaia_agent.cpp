@@ -4895,6 +4895,7 @@ std::optional<std::string> GaiaAgent::announcedStepNote(const std::string& answe
         R"(\b(?:i will|i'll|i am going to|i'm going to|let me)\s+(?:(?:now|next|first|also|then)\s+)*)"
         R"((?:(?:proceed|continue|go on|move on)\s+(?:to|and)\s+)?)"
         R"((read|open|look|check|search|list|inspect|analy[sz]e|review|extract|compute|calculate)"
+        R"(|identify|diagnose|investigate|debug)"
         R"(|count|compare|find|scan|parse|examine|retrieve|tally|total|go through|dig into)"
         R"(|use|fetch|browse|visit|navigate|pull|gather)\b([^?!\n]{0,120})\s*(?![\s\S]))",
         std::regex::icase);

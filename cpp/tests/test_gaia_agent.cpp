@@ -3863,6 +3863,11 @@ TEST(GaiaAgentTest, AnOfferToReadInsteadOfReadingIsSentBack) {
     EXPECT_FALSE(GaiaAgent::handBackNote("I checked the current directory and found no logs.", listed));
     EXPECT_FALSE(GaiaAgent::handBackNote("I will review the proposal.", listed));
     EXPECT_TRUE(GaiaAgent::handBackNote(
+        "I will now proceed to identify the discrepancy by analyzing the functions in `lib/parser.py`.", listed));
+    EXPECT_TRUE(GaiaAgent::handBackNote("I will investigate the error in parser.py.", listed));
+    EXPECT_FALSE(GaiaAgent::handBackNote("I will investigate the issue.", listed));
+    EXPECT_FALSE(GaiaAgent::handBackNote("I diagnosed the error in parser.py.", listed));
+    EXPECT_TRUE(GaiaAgent::handBackNote(
         "I cannot run make_report.py.\n\nTo get the totals another way, I will read the contents of `orders.csv`.\n",
         listed));
     EXPECT_TRUE(GaiaAgent::handBackNote(
