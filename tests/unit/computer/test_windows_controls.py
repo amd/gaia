@@ -2848,6 +2848,71 @@ def test_visual_lookup_discards_only_a_torn_translation(monkeypatch, case):
     assert read.call_count == (1 if case == "resize" else 2)
 
 
+@pytest.mark.parametrize(
+    "case", ["translation", "unrelated", "changed", "resize", "unstable", "gone"]
+)
+def test_icon_discovery_rechecks_the_candidate_before_listing(monkeypatch, case):
+    from unittest.mock import Mock
+
+    from gaia.computer.providers.windows import icons, visual
+
+    provider, _, first, _ = _icon_window(monkeypatch)
+    next_frame = first.copy()
+    origin = (0, 0)
+    if case == "translation":
+        origin = (-480, 30)
+    elif case == "unrelated":
+        next_frame.paste("white", (80, 80, 90, 90))
+    elif case == "resize":
+        next_frame = next_frame.crop((0, 0, 180, 150))
+    else:
+        next_frame.paste("black", (10, 10, 40, 40))
+        next_frame.paste("white", (90, 20, 95, 25))
+    last = first if case == "unstable" else next_frame
+    captures = iter([(first, (0, 0)), (next_frame, origin), (last, origin)])
+    monkeypatch.setattr(visual, "capture", lambda h: next(captures))
+    second = None if case == "gone" else (80, 10, 110, 40)
+    if case == "resize":
+        second = (10, 10, 40, 40)
+    locate = Mock(side_effect=[(10, 10, 40, 40), second])
+    monkeypatch.setattr(icons, "locate", locate)
+    if case == "unstable":
+        with pytest.raises(ComputerError, match="icon kept changing"):
+            provider.find("control", "app visual icon menu")
+    else:
+        rows = provider.find("control", "app visual icon menu")
+        if case == "gone":
+            assert not rows
+        else:
+            (target,) = rows
+            assert target.actions == ["click"]
+            assert target.properties["window_region"] == (
+                "top center" if case == "changed" else "top left"
+            )
+            _, _, _, listed = provider._entry(target.address)
+            assert listed.visual_frame == (*origin, *next_frame.size)
+            assert listed.centre() == (
+                origin[0] + (95 if case == "changed" else 25), origin[1] + 25
+            )
+    assert locate.call_count == (1 if case in ("translation", "unrelated") else 2)
+    provider._win.click.assert_not_called()
+
+
+def test_icon_discovery_rejects_replaced_window_during_inference(monkeypatch):
+    from gaia.computer.providers.windows import icons
+
+    provider, _, _, _ = _icon_window(monkeypatch)
+
+    def replace_window(*args):
+        provider._win.pid = lambda h: 987654
+        return (10, 10, 40, 40)
+
+    monkeypatch.setattr(icons, "locate", replace_window)
+    with pytest.raises(ComputerError, match="window changed"):
+        provider.find("control", "app visual icon menu")
+    provider._win.click.assert_not_called()
+
+
 def test_changed_icon_rejected_without_a_second_model_call(monkeypatch):
     provider, row, frame, locate = _icon_window(monkeypatch)
     frame.paste((255, 255, 255), (30, 30, 35, 35))

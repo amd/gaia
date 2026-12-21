@@ -3108,16 +3108,36 @@ class ControlProvider(Provider):
         if icon:
             from gaia.computer.providers.windows import icons
 
-            rect = icons.locate(frame, origin, query)
-            if rect is None:
-                return None
+            # A cold vision read can outlast an entire window transition.
+            # Recheck ownership and the predicted crop before offering a
+            # control. Only discovery can retry, never an approved click.
+            for attempt in range(2):
+                rect = icons.locate(frame, origin, query)
+                check_owner()
+                if rect is None:
+                    return None
+                pixels = icons.fingerprint(frame, origin, rect)
+                fresh, position, _ = self._capture_window(info)
+                if fresh.size == frame.size:
+                    dx, dy = position[0] - origin[0], position[1] - origin[1]
+                    left, top, right, bottom = rect
+                    moved = (left + dx, top + dy, right + dx, bottom + dy)
+                    current = icons.fingerprint(fresh, position, moved, observing=True)
+                    if current == pixels:
+                        rect, origin = moved, position
+                        break
+                if attempt:
+                    raise ComputerError(
+                        "The icon kept changing during the visual check. Did not click."
+                    )
+                frame, origin = fresh, position
             return Identity(
                 name=query,
                 rect=rect,
                 automation_id="visual icon",
                 visual=True,
                 standalone=True,
-                icon_pixels=icons.fingerprint(frame, origin, rect),
+                icon_pixels=pixels,
                 visual_frame=(*origin, *frame.size),
                 window_region=self._window_region(rect, origin, frame.size),
             )
