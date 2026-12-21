@@ -895,7 +895,7 @@ bool pausedStopwatch(const std::string& request, const std::vector<Message>& his
     const auto& result = history[end - 2];
     if (original.role != MessageRole::USER || plan.role != MessageRole::ASSISTANT ||
         plan.toolCalls.size() != 1 || result.role != MessageRole::TOOL || result.name != "pc_app" ||
-        result.toolCallId.empty() || plan.toolCalls.front().id != result.toolCallId ||
+        plan.toolCalls.front().id.empty() || plan.toolCalls.front().id != result.toolCallId ||
         plan.toolCalls.front().name != "pc_app" ||
         openClockSection(history_summary::userWords(original.content)) != "Stopwatch") return false;
     const auto args = json::parse(plan.toolCalls.front().arguments, nullptr, false);
