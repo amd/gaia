@@ -4121,3 +4121,30 @@ def test_search_typing_after_activation_rechecks_field_and_input(case):
         assert not sent
     assert w.click.call_count == int(case != "modifier")
     edit.SetFocus.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "kind,label,query,match",
+    [
+        (c.RADIOBUTTON, "Code, awaiting your input", "code mode", True),
+        (c.RADIOBUTTON, "Code, delete", "code mode", False),
+        (c.TABITEM, "Preview", "preview mode", True),
+        (c.BUTTON, "Code", "code mode", False),
+        (c.EDIT, "Prompt", "prompt input", True),
+        (c.EDIT, "Prompt", "prompt input box", True),
+        (c.EDIT, "New prompt", "new prompt text box", True),
+        (c.EDIT, "Prompt history", "prompt input", False),
+        (c.EDIT, "Prompt", "input", False),
+        (c.EDIT, "Prompt", "prompt input and send", False),
+        (c.TEXT, "Prompt", "prompt input", False),
+    ],
+)
+def test_spoken_role_suffix_requires_exact_control_name(kind, label, query, match):
+    words = query.split()
+    assert (
+        c._matches_role_phrase(words, Identity(name=label, control_type=kind)) is match
+    )
+    for flag in ("is_password", "visual"):
+        assert not c._matches_role_phrase(
+            words, Identity(name=label, control_type=kind, **{flag: True})
+        )

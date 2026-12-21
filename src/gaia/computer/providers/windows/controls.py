@@ -649,6 +649,34 @@ def matches_words(words: Sequence[str], *texts: Any) -> bool:
     return all(w in hay for w in words)
 
 
+def _matches_role_phrase(words: Sequence[str], ident: Identity) -> bool:
+    """Match an exact accessible name followed by a spoken role description."""
+    if len(words) < 2 or ident.is_password or ident.visual or not ident.name:
+        return False
+    label = ident.name
+    if ident.control_type == EDIT:
+        suffixes = (
+            "input",
+            "input box",
+            "text box",
+            "input field",
+            "text field",
+            "box",
+        )
+    elif ident.control_type in (RADIOBUTTON, TABITEM):
+        suffixes = ("mode", "tab")
+        # Electron can append a notification to a mode's accessible name.
+        label = label.removesuffix(", awaiting your input")
+    else:
+        return False
+    name = _words(label)
+    return (
+        bool(name)
+        and list(words[: len(name)]) == name
+        and " ".join(words[len(name) :]) in suffixes
+    )
+
+
 def window_aliases(info: WindowInfo, *, titles: bool) -> FrozenSet[str]:
     """Names a query can use for a window's app."""
     out = set()
@@ -3498,6 +3526,8 @@ class ControlProvider(Provider):
                 ident.name,
                 ident.role,
                 "date arrows" if ident.date_step else ident.automation_id,
+            ) and not (
+                info.app != "managedchrome" and _matches_role_phrase(words, ident)
             ):
                 continue
             out.append(
