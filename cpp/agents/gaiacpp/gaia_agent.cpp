@@ -1270,11 +1270,16 @@ bool windowImageInspection(const std::string& request) {
 std::string standaloneLaunch(const std::string& request) {
     if (request.size() > 96) return {};
     static const std::regex command(
-        R"(^(?:please |can you |could you )?(?:open|launch|start) (?:the )?(?:windows )?(calculator|clock|notepad|paint)(?: app)?[.!?]?$)");
+        R"(^(?:please |can you |could you )?(?:open|launch|start) (?:the )?(?:windows )?(calculator|clock|notepad|paint|libreoffice (?:impress|writer|calc|base|draw|math))(?: app)?(?: on my (?:pc|computer|desktop))?[.!?]?$)");
     const auto text = detail::lowerAscii(detail::trim(request));
     std::smatch match;
     if (!std::regex_match(text, match, command)) return {};
     auto app = match[1].str();
+    if (app.find("libreoffice ") == 0) {
+        auto component = app.substr(sizeof("libreoffice ") - 1);
+        component.front() = static_cast<char>(std::toupper(component.front()));
+        return "LibreOffice " + component;
+    }
     app.front() = static_cast<char>(std::toupper(app.front()));
     return app;
 }
@@ -4411,10 +4416,14 @@ std::string GaiaAgent::completedToolAnswer() const {
     if (const auto app = standaloneLaunch(turnRequest()); !app.empty()) {
         const auto page = json::parse(last.output, nullptr, false);
         const std::string address = app == "Calculator" ? "app:calculatorapp" : app == "Clock" ? "app:time" :
-                                    app == "Paint" ? "app:mspaint" : "app:notepad";
+                                    app == "Paint" ? "app:mspaint" : app == "Notepad" ? "app:notepad" :
+                                    app.find("LibreOffice ") == 0 ? "app:s" + detail::lowerAscii(app.substr(sizeof("LibreOffice ") - 1)) : "";
         if (last.args.value("operation", "") == "open" && page.is_object() && !page.contains("error") &&
             !page.contains("unconfirmed_change") && page.contains("confirmed") && page.at("confirmed") == true &&
-            page.contains("address") && page.at("address") == address)
+            page.contains("address") && page.at("address") == address &&
+            (app.find("LibreOffice ") != 0 ||
+             (page.contains("window") && page.at("window").is_string() &&
+              std::regex_match(page.at("window").get<std::string>(), std::regex("window:[1-9][0-9]*")))))
             return app + " is open.";
         return "I couldn't verify that " + app + " opened.";
     }
