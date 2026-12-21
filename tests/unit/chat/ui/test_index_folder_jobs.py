@@ -323,7 +323,10 @@ class TestAJobThatBreaks:
 
         assert job["state"] == "failed"
         assert job["error"] == "embedder could not load"
-        assert _states(job) == {"a.txt": "cancelled", "b.txt": "cancelled"}
+        assert _states(job) == {"a.txt": "failed", "b.txt": "failed"}
+        assert {f["error"] for f in job["files"]} == {"embedder could not load"}
+        # The dialog's "failed after {done} of {total}" counts only files it tried.
+        assert (job["indexed"], job["failed"], job["errors"]) == (0, 0, [])
         # The files it never reached can be retried, with the reason.
         library = _library(client)
         for name in ("a.txt", "b.txt"):

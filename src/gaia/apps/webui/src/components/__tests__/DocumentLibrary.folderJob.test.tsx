@@ -128,7 +128,7 @@ describe('adding a folder from the library', () => {
         await act(async () => {
             finish(job({
                 state: 'failed', error: 'embedder could not load.',
-                files: [{ file: 'a.txt', state: 'cancelled' }, { file: 'b.txt', state: 'cancelled' }],
+                files: [{ file: 'a.txt', state: 'failed', error: 'embedder could not load.' }, { file: 'b.txt', state: 'failed', error: 'embedder could not load.' }],
             }));
         });
 

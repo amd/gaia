@@ -1271,6 +1271,10 @@ async def _run_index_job(job: IndexJob, db: ChatDatabase) -> None:
         )
         left = [item for item in job.files if item.state in ("queued", "running")]
         job.error = _failure_text(e) or type(e).__name__
+        # Not added to ``errors``: those count the files the job actually tried.
+        for item in left:
+            item.state = "failed"
+            item.error = job.error
         job.finish("failed")
         for item in left:
             if item.row_id is None:

@@ -24,7 +24,7 @@ import { useT, type Translate } from '../i18n/useT';
 import { pluralKey } from '../i18n/registry';
 import { shownTitle } from '../utils/sessionTitle';
 import { IndexingProgress } from './IndexingProgress';
-import { describeSkippedFiles } from './folderIndexResult';
+import { describeSkippedFiles, folderJobFailure } from './folderIndexResult';
 import { FOLDER_FAILURE_REASONS, FolderIndexProgress, folderFileState, folderJobFileAt, folderJobFiles, folderNameOf } from './FolderIndexProgress';
 import { needsRetry, serverFailureText, serverNotAddedText, waitsForServerReturn } from '../utils/documentFailure';
 import { setVisibleInterval } from '../utils/visibleInterval';
@@ -501,16 +501,9 @@ export function DocumentLibrary() {
     const finishFolderJob = useCallback(async (result: IndexJob | IndexFolderResponse, folderName: string, recursive: boolean, attach = true) => {
         setFolderJob(null);
         if (attach) await attachIndexed(result.documents.map((d) => d.id).filter(Boolean), folderName);
-        if ('state' in result && result.state === 'failed') {
-            setUploadError({
-                filename: folderName,
-                error: t('docs.folder.jobFailed', {
-                    done: result.indexed + result.failed,
-                    total: result.total,
-                    reason: (result.error ?? '').replace(/[.!?]\s*$/, ''),
-                }),
-                kind: 'folder_job_failed',
-            });
+        const jobFailure = folderJobFailure(t, result);
+        if (jobFailure) {
+            setUploadError({ filename: folderName, error: jobFailure, kind: 'folder_job_failed' });
         } else {
             setFolderNotice(describeFolderResult(t, folderName, result, recursive));
         }
