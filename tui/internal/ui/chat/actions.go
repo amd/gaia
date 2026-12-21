@@ -145,6 +145,8 @@ func desktopCall(args json.RawMessage) callInfo {
 		info.Derived = "Read " + app
 		if app == "LibreOffice Impress" {
 			switch argValue(args, "query") {
+			case "slide position", "slide count", "current slide":
+				info.Derived = "Check the slide number in Impress"
 			case "slide title":
 				info.Derived = "Find the slide title in Impress"
 			case "slide body":
@@ -232,6 +234,13 @@ func desktopCall(args json.RawMessage) callInfo {
 			info.Derived += " in " + app
 		}
 	case "click", "press", "select", "focus", "expand", "collapse", "toggle":
+		if control := argValue(args, "control"); app == "LibreOffice Impress" && op == "press" && desktopRef.MatchString(control) {
+			switch desktopRef.ReplaceAllString(control, "") {
+			case "New Slide", "New Slide Ctrl+M":
+				info.Derived = "Add a slide in Impress"
+				return info
+			}
+		}
 		targetKind := " control"
 		if op == "expand" || op == "collapse" {
 			targetKind = " section"

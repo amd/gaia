@@ -1142,6 +1142,8 @@ const messages: Messages = {
     'activity.setSlideBody': 'Se agregó texto a la diapositiva en Impress',
     'activity.settingSlideTitle': 'Estableciendo el título de la diapositiva en Impress',
     'activity.setSlideTitle': 'Se estableció el título de la diapositiva en Impress',
+    'activity.addingSlide': 'Agregando una diapositiva en Impress',
+    'activity.addedSlide': 'Diapositiva agregada en Impress',
     'activity.closingTemplatePicker': 'Cerrando el selector de plantillas de Impress',
     'activity.closedTemplatePicker': 'Se cerró el selector de plantillas de Impress',
     'activity.desktopDismissedIn': 'Se cerró la lista desplegable en {app}',

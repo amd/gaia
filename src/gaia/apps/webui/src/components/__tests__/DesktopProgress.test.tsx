@@ -959,6 +959,21 @@ it('describes slide body editing without echoing dictated text', () => {
     expect(stepsSummary([{ ...row, success: false, desktopObservation: 'unconfirmed' }])).toBe('Couldn’t verify the change');
 });
 
+it('folds the Slide menu into one verified edit and preserves uncertainty', () => {
+    const lookup = { ...reads[0], detail: 'app: app:simpress, operation: controls' };
+    const menu = { ...reads[1], detail: JSON.stringify({
+        operation: 'expand', app: 'app:simpress', control: 'Slide [0123456789ab]',
+    }), desktopObservation: 'expanded' as const };
+    const row = { ...reads[1], detail: JSON.stringify({
+        operation: 'press', app: 'app:simpress', control: 'New Slide Ctrl+M [0123456789ab]',
+    }) };
+    const done = 'Added a slide in Impress';
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Adding a slide in Impress');
+    expect(stepsSummary([lookup, menu, lookup, row])).toBe(done);
+    expect(stepsSummary([lookup, row, row])).not.toBe(done);
+    expect(stepsSummary([lookup, { ...row, desktopObservation: 'unconfirmed' }])).not.toBe(done);
+});
+
 it('distinguishes closing the Impress template picker from a dropdown', () => {
     const lookup = { ...reads[0], detail: 'app: app:simpress, operation: controls' };
     const row = { ...reads[1], detail: JSON.stringify({

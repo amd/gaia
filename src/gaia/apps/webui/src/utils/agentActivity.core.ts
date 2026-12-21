@@ -59,6 +59,12 @@ function slideField(detail = ''): 'body' | 'title' | undefined {
     if (label) return label[1].toLowerCase() === 'title' ? 'title' : 'body';
 }
 
+function slideInsertion(detail = ''): boolean {
+    const args = desktopArgs(detail);
+    return args.operation === 'press' && knownApp(args.app) === 'LibreOffice Impress'
+        && typeof args.control === 'string' && /^New Slide(?: Ctrl\+M)? \[[0-9a-f]{12}\]$/i.test(args.control);
+}
+
 function templateDismissal(detail = ''): boolean {
     const args = desktopArgs(detail);
     return args.operation === 'dismiss' && knownApp(args.app) === 'LibreOffice Impress'
@@ -160,9 +166,9 @@ function desktopTargetFailure(step: AgentStep, t: Translate): string | undefined
 }
 
 function desktopUnconfirmed(step: AgentStep): boolean {
-    return step.tool === 'pc_app' && step.success === false && !step.active && !step.skipped &&
+    return step.tool === 'pc_app' && !step.active && !step.skipped &&
         !step.declined && !step.refused && !step.timedOut && !step.autoDeclined &&
-        (step.desktopObservation === 'unconfirmed' ||
+        (step.desktopObservation === 'unconfirmed' || step.success === false &&
             /^(?:error: )?Desktop change not confirmed\. Check the app before continuing\.$/.test(step.result?.trim() ?? ''));
 }
 
@@ -374,6 +380,7 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
     if (last.active && field) return {
         label: t(field === 'title' ? 'activity.settingSlideTitle' : 'activity.settingSlideBody'), urgent,
     };
+    if (last.active && slideInsertion(last.detail)) return { label: t('activity.addingSlide'), urgent };
     if (last.active && templateDismissal(last.detail)) return { label: t('activity.closingTemplatePicker'), urgent };
     const op = desktopOperation(last.detail);
     const route = desktopRoute(last.detail);
@@ -477,6 +484,9 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
         };
         if (field === 'title') return {
             label: ref('activity.setSlideTitle'), activeLabel: ref('activity.settingSlideTitle'),
+        };
+        if (slideInsertion(mcp?.detail)) return {
+            label: ref('activity.addedSlide'), activeLabel: ref('activity.addingSlide'),
         };
         if (templateDismissal(mcp?.detail)) return {
             label: ref('activity.closedTemplatePicker'), activeLabel: ref('activity.closingTemplatePicker'),
@@ -1055,6 +1065,23 @@ function sameOutcome(a: AgentStep, b: AgentStep): boolean {
 
 /** Summarize desktop actions and their follow-up reads without exposing window text. */
 function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undefined {
+    // Opening Slide and inspecting its commands are part of the same edit.
+    if (rows.some(row => slideInsertion(row.detail))) {
+        let added = false;
+        for (const row of rows) {
+            if (row.type === 'thinking' || desktopSetup(row)) continue;
+            const args = desktopArgs(row.detail);
+            if (row.tool !== 'pc_app' || row.active || !row.success || row.skipped || row.refused
+                || desktopUnconfirmed(row) || knownApp(args.app) !== 'LibreOffice Impress') return;
+            if (args.operation === 'controls') continue;
+            if (added || (row.count ?? 1) !== 1) return;
+            if (args.operation === 'expand' && typeof args.control === 'string'
+                && /^Slide \[[0-9a-f]{12}\]$/.test(args.control)) continue;
+            if (!slideInsertion(row.detail)) return;
+            added = true;
+        }
+        if (added) return t('activity.addedSlide');
+    }
     // Let the verified menu summary name the resulting state.
     if (rows.some(row => row.desktopObservation === 'expanded' || row.desktopObservation === 'collapsed')) return;
     let app: string | undefined;

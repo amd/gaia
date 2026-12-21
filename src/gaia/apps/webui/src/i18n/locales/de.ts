@@ -983,6 +983,8 @@ const messages: Messages = {
     'activity.setSlideBody': 'Folientext in Impress eingefügt',
     'activity.settingSlideTitle': 'Lege den Folientitel in Impress fest',
     'activity.setSlideTitle': 'Folientitel in Impress festgelegt',
+    'activity.addingSlide': 'Füge eine Folie in Impress ein',
+    'activity.addedSlide': 'Folie in Impress eingefügt',
     'activity.closingTemplatePicker': 'Schließe die Vorlagenauswahl in Impress',
     'activity.closedTemplatePicker': 'Vorlagenauswahl in Impress geschlossen',
     'activity.desktopDismissedIn': 'Dropdown in {app} geschlossen',

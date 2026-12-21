@@ -1179,6 +1179,8 @@ export const enMessages = {
     'activity.setSlideBody': 'Added body text in Impress',
     'activity.settingSlideTitle': 'Setting the slide title in Impress',
     'activity.setSlideTitle': 'Set the slide title in Impress',
+    'activity.addingSlide': 'Adding a slide in Impress',
+    'activity.addedSlide': 'Added a slide in Impress',
     'activity.closingTemplatePicker': 'Closing the Impress template picker',
     'activity.closedTemplatePicker': 'Closed the Impress template picker',
     'activity.desktopDismissedIn': 'Dismissed the dropdown in {app}',

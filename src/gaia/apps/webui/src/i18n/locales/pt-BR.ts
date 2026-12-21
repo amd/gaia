@@ -1142,6 +1142,8 @@ const messages: Messages = {
     'activity.setSlideBody': 'Texto adicionado ao slide no Impress',
     'activity.settingSlideTitle': 'Definindo o título do slide no Impress',
     'activity.setSlideTitle': 'Título do slide definido no Impress',
+    'activity.addingSlide': 'Adicionando um slide no Impress',
+    'activity.addedSlide': 'Slide adicionado no Impress',
     'activity.closingTemplatePicker': 'Fechando o seletor de modelos do Impress',
     'activity.closedTemplatePicker': 'Seletor de modelos do Impress fechado',
     'activity.desktopDismissedIn': 'Lista suspensa fechada em {app}',

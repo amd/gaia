@@ -28,6 +28,8 @@ func TestDesktopPreambleRemainsInExpandedView(t *testing.T) {
 
 func TestDesktopImpressActivityNamesOnlyKnownFields(t *testing.T) {
 	for _, tc := range []struct{ op, app, query, control, want string }{
+		{"press", "app:simpress", "", "New Slide Ctrl+M [abcdef123456]", "Add a slide in Impress"},
+		{"controls", "app:simpress", "slide position", "", "Check the slide number in Impress"},
 		{"controls", "LibreOffice Impress", "slide body", "", "Find the text placeholder in Impress"},
 		{"controls", "app:simpress", "slide title", "", "Find the slide title in Impress"},
 		{"controls", "app:simpress", "private", "", "Read LibreOffice Impress"},

@@ -1177,6 +1177,8 @@ const messages: Messages = {
     'activity.setSlideBody': 'تمت إضافة نص الشريحة في Impress',
     'activity.settingSlideTitle': 'جارٍ تعيين عنوان الشريحة في Impress',
     'activity.setSlideTitle': 'تم تعيين عنوان الشريحة في Impress',
+    'activity.addingSlide': 'جارٍ إضافة شريحة في Impress',
+    'activity.addedSlide': 'تمت إضافة شريحة في Impress',
     'activity.closingTemplatePicker': 'جارٍ إغلاق نافذة اختيار القالب في Impress',
     'activity.closedTemplatePicker': 'تم إغلاق نافذة اختيار القالب في Impress',
     'activity.desktopDismissedIn': 'تم إغلاق القائمة المنسدلة في {app}',
