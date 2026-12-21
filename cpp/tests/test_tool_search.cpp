@@ -141,7 +141,7 @@ TEST(SearchToolsTest, ProjectionRanksRelevantToolsAndRespectsDisabledTools) {
     EXPECT_EQ(r.buildOpenAiToolSchemas().size(), 17u);
 }
 
-TEST(SearchToolsTest, NativeSearchAddsSchemaOnNextStepAndResetsNextTurn) {
+TEST(SearchToolsTest, NativeSearchAddsSchemaOnNextStep) {
     testsupport::EnvGuard mode(settingName(Setting::DynamicTools));
     mode.set("yes");
     bench::MockLlmServer mock;
@@ -171,18 +171,16 @@ TEST(SearchToolsTest, NativeSearchAddsSchemaOnNextStepAndResetsNextTurn) {
     agent.toolRegistry().registerTool(rare);
     mock.pushResponse(R"({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"s","type":"function","function":{"name":"search_tools","arguments":"{\"query\":\"zebra_inventory\"}"}}]}}]})");
     const std::string done = R"({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Done."}}],"usage":{"prompt_tokens":6000,"completion_tokens":2}})";
-    mock.pushResponses(done, 2);
+    mock.pushResponse(done);
     agent.processQuery("Hello");
-    agent.processQuery("Hello again");
     const auto bodies = mock.receivedBodies();
-    ASSERT_EQ(bodies.size(), 3u);
+    ASSERT_EQ(bodies.size(), 2u);
     const auto schemas = [&](size_t i) { return json::parse(bodies[i]).at("tools").dump(); };
     EXPECT_NE(schemas(0).find("search_tools"), std::string::npos);
     EXPECT_EQ(bodies[0].find("zebra_inventory"), std::string::npos);
     EXPECT_NE(schemas(1).find("zebra_inventory"), std::string::npos);
     EXPECT_NE(bodies[0].find("prior_history_marker"), std::string::npos);
     EXPECT_EQ(bodies[1].find("prior_history_marker"), std::string::npos);
-    EXPECT_EQ(schemas(2).find("zebra_inventory"), std::string::npos);
 
     testsupport::ScopedHome home;
     testsupport::EnvGuard file("GAIA_CONFIG_FILE");
@@ -201,4 +199,37 @@ TEST(SearchToolsTest, NativeSearchAddsSchemaOnNextStepAndResetsNextTurn) {
     EXPECT_THROW(GaiaAgent(c, o), std::invalid_argument);
     mode.set("off");
     EXPECT_NO_THROW(GaiaAgent(c, o));  // Explicit override takes precedence over the saved setting.
+}
+
+// The tools lead the prompt: a list that changed every turn would have the whole chat read again.
+TEST(SearchToolsTest, AFoundToolStaysForTheRestOfTheChatAndANewChatStartsShort) {
+    testsupport::EnvGuard mode(settingName(Setting::DynamicTools));
+    mode.set("1");
+    bench::MockLlmServer mock;
+    AgentConfig c;
+    c.baseUrl = mock.baseUrl();
+    c.modelId = "mock-model";
+    c.nativeToolCalls = NativeToolCalls::Always;
+    c.streaming = false;
+    c.silentMode = true;
+    c.llmRetries = 0;
+    GaiaAgent::Options o;
+    o.skills = false;
+    o.webTools = false;
+    o.memoryPath = ":memory:";
+    GaiaAgent agent(c, o);
+    agent.toolRegistry().registerTool(tool("zebra_inventory", "Count zebras"));
+    mock.pushResponse(R"({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"s","type":"function","function":{"name":"search_tools","arguments":"{\"query\":\"zebra_inventory\"}"}}]}}]})");
+    mock.pushResponses(R"({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Done."}}]})", 3);
+    agent.processQuery("Hello");
+    agent.processQuery("Thanks");
+    agent.clearHistory();
+    agent.processQuery("Hello");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u);
+    const auto schemas = [&](size_t i) { return json::parse(bodies[i]).at("tools").dump(); };
+    EXPECT_EQ(schemas(0).find("zebra_inventory"), std::string::npos);
+    EXPECT_NE(schemas(1).find("zebra_inventory"), std::string::npos);
+    EXPECT_NE(schemas(2).find("zebra_inventory"), std::string::npos);
+    EXPECT_EQ(schemas(3).find("zebra_inventory"), std::string::npos);
 }

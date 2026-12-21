@@ -2375,9 +2375,12 @@ void GaiaAgent::onTurnStart() {
         std::lock_guard<std::mutex> lock(helperMu_);
         helperTotals_ = HelperTotals{};
     }
-    // Re-select after tier and privacy switches. Search can expand this set until the next turn.
+    const std::vector<Message> past = history();
+    // The list only grows within a chat: the tools lead the prompt, so a change re-reads the whole chat.
     if (nativeToolSelection()) {
-        selectedTools_ = selectTurnTools(tools(), turnRequest());
+        if (past.empty()) selectedTools_.clear();
+        const auto wanted = selectTurnTools(tools(), turnRequest());
+        selectedTools_.insert(wanted.begin(), wanted.end());
     }
     const fs::path here = fs::u8path(workingFolder());
     std::string listing = folderListing(here);
@@ -2386,7 +2389,7 @@ void GaiaAgent::onTurnStart() {
                            ? textSizeOf(here)
                            : std::string();
     std::vector<std::string> hostile = hostileNames(foldersInUse());
-    const std::string stated = lastFolderNote(history());
+    const std::string stated = lastFolderNote(past);
     // A folder with nothing to list still has to take back the listing the chat last stated.
     if (listing.empty() && stated.find(kFolderHolds) != std::string::npos) listing = kNothingListed;
     std::string note;
