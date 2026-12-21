@@ -967,7 +967,7 @@ std::string settingsNavigationLabel(const std::string& request) {
     auto label = detail::trim(match[1].str());
     if (const auto pos = label.find(" and "); pos != std::string::npos)
         label.replace(pos, 5, " & ");
-    for (const auto* section : {"System", "Bluetooth & devices", "Network & internet", "Personalization",
+    for (const auto* section : {"Home", "System", "Bluetooth & devices", "Network & internet", "Personalization",
                                 "Apps", "Accounts", "Time & language", "Gaming", "Accessibility",
                                 "Privacy & security", "Windows Update"})
         if (label == detail::lowerAscii(section)) return section;

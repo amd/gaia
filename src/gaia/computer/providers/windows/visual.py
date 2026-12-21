@@ -136,10 +136,16 @@ def overview(image, origin):
             yield Label(text, (x + left, y + top, x + right, y + bottom), False)
 
 
-def read(image, origin, query, *, verify=False):
+def read(image, origin, query, *, verify=False, whole_line=False):
     lines, scaled = _lines(image)
     if verify and not any(lines):
         raise ComputerError("No readable text in the new window image.")
+    if whole_line:
+        # A heading such as Display may also occur inside its own subtitle.
+        # Only a complete line can verify the outcome. Preserve all matches
+        # for pointer targeting, where ambiguity must still stop the click.
+        count = len(query.split())
+        lines = [line for line in lines if len(line) == count]
     return match(lines, query, origin, image.size, scaled)
 
 

@@ -7331,6 +7331,7 @@ TEST_F(GaiacppSidecar, DesktopLookupSpokenSettingsNavigationRetainsOnlyTheNamedS
     int n = 0;
     for (const auto& [prompt, label] : std::vector<std::pair<std::string, std::string>>{
             {"In Windows settings, click Accessibility with the mouse and tell me when it's selected", "Accessibility"},
+            {"In Windows Settings, click Home with the mouse.", "Home"},
             {"Click on Time and Language in Settings.", "Time & language"},
             {"In Settings go to Privacy and Security", "Privacy & security"},
             {"Please click on Bluetooth and devices in Windows Settings with the mouse.", "Bluetooth & devices"},

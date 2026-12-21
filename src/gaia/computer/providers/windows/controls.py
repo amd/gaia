@@ -3891,7 +3891,9 @@ class ControlProvider(Provider):
                             previous = None
                             continue
                     frame, origin = visual.capture(hwnd)
-                    found = visual.read(frame, origin, destination, verify=True)
+                    found = visual.read(
+                        frame, origin, destination, verify=True, whole_line=True
+                    )
                     if self.win.foreground() != hwnd or self._table.owner(hwnd) != (
                         self.win.pid(hwnd),
                         self.win.class_name(hwnd),

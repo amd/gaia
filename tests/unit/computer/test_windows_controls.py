@@ -1241,6 +1241,29 @@ def test_pending_grid_offers_cancel_and_arrows_from_one_snapshot(monkeypatch):
         assert [r.name for r in found] == ["Scroll right", "Cancel"]
 
 
+def test_visual_outcome_ignores_subtitle_without_weakening_pointer_match(monkeypatch):
+    from types import SimpleNamespace
+    from gaia.computer.providers.windows import visual
+
+    image = SimpleNamespace(size=(300, 200))
+    word = ("Display", SimpleNamespace(x=10, y=8, width=50, height=20))
+    lines = [
+        [word],
+        [word, ("profile", SimpleNamespace(x=65, y=8, width=50, height=20))],
+    ]
+    monkeypatch.setattr(visual, "_lines", lambda _: (lines, image.size))
+    with pytest.raises(ComputerError, match="More than one"):
+        visual.read(image, (0, 0), "Display")
+    assert visual.read(
+        image, (0, 0), "Display", verify=True, whole_line=True
+    ).standalone
+    lines.append([word])
+    with pytest.raises(ComputerError, match="More than one"):
+        visual.read(image, (0, 0), "Display", verify=True, whole_line=True)
+    lines[:] = lines[1:2]
+    assert visual.read(image, (0, 0), "Display", verify=True, whole_line=True) is None
+
+
 def test_window_label_coordinates_and_partial_matches():
     from types import SimpleNamespace
 
@@ -1483,7 +1506,8 @@ def test_visual_outcome_needs_two_matching_observations(monkeypatch, case):
     provider._win.click = lambda x, y, h, **kw: calls.append((x, y, h))
     monkeypatch.setattr(c.time, "sleep", lambda _: None)
 
-    def read(frame, origin, query, *, verify=False):
+    def read(frame, origin, query, *, verify=False, whole_line=False):
+        assert whole_line == verify
         if not verify:
             return target
         assert query == "Ready"
