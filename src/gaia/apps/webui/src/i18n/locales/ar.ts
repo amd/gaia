@@ -1173,6 +1173,8 @@ const messages: Messages = {
     'activity.desktop_select.done': 'حدد العنصر',
     'activity.desktop_calculate.active': 'النقر على أزرار الحاسبة',
     'activity.desktop_calculate.done': 'تم التحقق من شاشة الحاسبة',
+    'activity.settingSlideBody': 'جارٍ إضافة نص الشريحة في Impress',
+    'activity.setSlideBody': 'تمت إضافة نص الشريحة في Impress',
     'activity.settingSlideTitle': 'جارٍ تعيين عنوان الشريحة في Impress',
     'activity.setSlideTitle': 'تم تعيين عنوان الشريحة في Impress',
     'activity.closingTemplatePicker': 'جارٍ إغلاق نافذة اختيار القالب في Impress',

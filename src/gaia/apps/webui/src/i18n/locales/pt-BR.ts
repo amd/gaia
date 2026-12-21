@@ -1138,6 +1138,8 @@ const messages: Messages = {
     'activity.desktop_select.done': 'Selecionou o item',
     'activity.desktop_calculate.active': 'Clicando nos botões da Calculadora',
     'activity.desktop_calculate.done': 'Visor da Calculadora verificado',
+    'activity.settingSlideBody': 'Adicionando texto ao slide no Impress',
+    'activity.setSlideBody': 'Texto adicionado ao slide no Impress',
     'activity.settingSlideTitle': 'Definindo o título do slide no Impress',
     'activity.setSlideTitle': 'Título do slide definido no Impress',
     'activity.closingTemplatePicker': 'Fechando o seletor de modelos do Impress',

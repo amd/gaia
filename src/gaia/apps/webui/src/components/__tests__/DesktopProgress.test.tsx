@@ -949,6 +949,16 @@ it('describes slide title editing without echoing dictated text', () => {
     expect(stepsSummary([{ ...row, success: false, desktopObservation: 'unconfirmed' }])).toBe('Couldn’t verify the change');
 });
 
+it('describes slide body editing without echoing dictated text', () => {
+    const lookup = { ...reads[0], detail: 'app: LibreOffice Impress, operation: controls, query: slide body' };
+    const row = { ...reads[1], detail: JSON.stringify({
+        operation: 'type', app: 'app:simpress', control: 'Click to add Text [abcdef123456]', value: 'private',
+    }) };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Adding body text in Impress');
+    expect(stepsSummary([lookup, row])).toBe('Added body text in Impress');
+    expect(stepsSummary([{ ...row, success: false, desktopObservation: 'unconfirmed' }])).toBe('Couldn’t verify the change');
+});
+
 it('distinguishes closing the Impress template picker from a dropdown', () => {
     const lookup = { ...reads[0], detail: 'app: app:simpress, operation: controls' };
     const row = { ...reads[1], detail: JSON.stringify({

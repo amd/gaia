@@ -1175,6 +1175,8 @@ export const enMessages = {
     'activity.desktop_select.done': 'Selected item',
     'activity.desktop_calculate.active': 'Clicking Calculator buttons',
     'activity.desktop_calculate.done': 'Checked the Calculator display',
+    'activity.settingSlideBody': 'Adding body text in Impress',
+    'activity.setSlideBody': 'Added body text in Impress',
     'activity.settingSlideTitle': 'Setting the slide title in Impress',
     'activity.setSlideTitle': 'Set the slide title in Impress',
     'activity.closingTemplatePicker': 'Closing the Impress template picker',

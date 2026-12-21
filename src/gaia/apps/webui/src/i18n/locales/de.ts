@@ -979,6 +979,8 @@ const messages: Messages = {
     'activity.desktop_select.done': 'Element ausgewählt',
     'activity.desktop_calculate.active': 'Tasten im Rechner werden angeklickt',
     'activity.desktop_calculate.done': 'Rechneranzeige überprüft',
+    'activity.settingSlideBody': 'Füge Folientext in Impress ein',
+    'activity.setSlideBody': 'Folientext in Impress eingefügt',
     'activity.settingSlideTitle': 'Lege den Folientitel in Impress fest',
     'activity.setSlideTitle': 'Folientitel in Impress festgelegt',
     'activity.closingTemplatePicker': 'Schließe die Vorlagenauswahl in Impress',
