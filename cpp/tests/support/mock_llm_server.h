@@ -191,6 +191,12 @@ public:
         health_ = body;
     }
 
+    /// HTTP status GET /api/v1/health answers with from now on (401, 500, ...).
+    void setHealthStatus(int status) {
+        std::lock_guard<std::mutex> lk(mu_);
+        healthStatus_ = status;
+    }
+
     /// Body GET /api/v1/models answers with from now on (a Lemonade catalog).
     void setModelsList(const std::string& body) {
         std::lock_guard<std::mutex> lk(mu_);
@@ -296,6 +302,7 @@ private:
                 receivedHealthAuth_.push_back(req.get_header_value("Authorization"));
             }
             const std::string& fixed = reportModelLoaded_ ? kHealthOk : kHealthNoModel;
+            res.status = healthStatus_;
             res.set_content(health_.empty() ? fixed : health_, "application/json");
         });
 
@@ -557,6 +564,7 @@ private:
     std::atomic<int> modelsDelayMs_{0};
     std::string modelsList_ = kModelsList;
     std::string health_;
+    int healthStatus_ = 200;
     std::string loadError_ = R"({"error":"load refused"})";
     std::string pullStream_ = "event: complete\ndata: {\"file_index\":1,\"total_files\":1,\"percent\":100}\n\n";
     std::vector<std::string> receivedPullBodies_;
