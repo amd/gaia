@@ -1292,19 +1292,32 @@ std::string impressReference(const json& page, const std::string& operation) {
 
 // Keep mixed instructions on the normal planner. Preserve the case and
 // punctuation inside quotes instead of letting the model paraphrase text.
-std::string blankSlideTitle(const std::string& request) {
+struct SlideEdit {
+    std::string text;
+    bool body = false;
+    explicit operator bool() const { return !text.empty(); }
+    std::string query() const { return body ? "slide body" : "slide title"; }
+    bool matches(const std::string& reference) const {
+        static const std::regex title(R"(Click to add Title \[[0-9a-f]{12}\])", std::regex::icase);
+        static const std::regex content(R"(Click to add Text \[[0-9a-f]{12}\])", std::regex::icase);
+        return std::regex_match(reference, body ? content : title);
+    }
+};
+
+SlideEdit blankSlideEdit(const std::string& request) {
     if (request.size() > 260) return {};
-    static const std::regex setTitle(
-        R"re(^(?:please |can you |could you )?set the title of the blank slide in (?:libreoffice )?impress to (?:"([^"]+)"|“([^”]+)”|([a-z0-9][a-z0-9 -]*))[.!?]?$)re",
+    static const std::regex command(
+        R"re(^(?:please |can you |could you )?set the (title|body|body text) (?:of|on) (?:the |this )(?:blank |current )?slide in (?:libreoffice )?impress to (?:"([^"]+)"|“(.+)”|([a-z0-9][a-z0-9 -]*))[.!?]?$)re",
         std::regex::icase);
     std::smatch match;
     const auto text = detail::trim(request);
-    if (!std::regex_match(text, match, setTitle)) return {};
+    if (!std::regex_match(text, match, command)) return {};
     static const std::regex compound(R"(\b(and|then|also|after|before|instead|unless|if)\b)", std::regex::icase);
-    if (match[3].matched && std::regex_search(match[3].str(), compound)) return {};
-    const auto title = match[1].matched ? match[1].str() : match[2].matched ? match[2].str() : match[3].str();
-    return title.size() <= 128 && title == detail::trim(title) &&
-           title.find_first_of("\r\n\t") == std::string::npos ? title : "";
+    if (match[4].matched && std::regex_search(match[4].str(), compound)) return {};
+    const auto value = match[2].matched ? match[2].str() : match[3].matched ? match[3].str() : match[4].str();
+    if (value.size() > 128 || value != detail::trim(value) || value.find_first_of("\r\n\t") != std::string::npos ||
+        value.find("“") != std::string::npos || value.find("”") != std::string::npos) return {};
+    return {value, detail::lowerAscii(match[1].str()) != "title"};
 }
 
 // Only finish early for a standalone dismissal. A request to continue
@@ -1599,23 +1612,22 @@ void GaiaAgent::registerTools() {
                         throw std::invalid_argument("Only check the current Clock section once.");
                     return read;
                 }
-                const auto title = blankSlideTitle(turnRequest());
-                if (!title.empty() || dismissImpressPicker(turnRequest())) {
-                    const bool edit = !title.empty();
-                    const std::string query = edit ? "slide title" : "Select a Template";
+                const auto slide = blankSlideEdit(turnRequest());
+                if (slide || dismissImpressPicker(turnRequest())) {
+                    const bool edit = static_cast<bool>(slide);
+                    const std::string query = edit ? slide.query() : "Select a Template";
                     const auto app = args.value("app", "");
                     const bool known = app == "LibreOffice Impress" || app == "app:simpress";
                     // Some local models echo singleton schema values on both
                     // calls. Strip only exact echoes, never synthesize input.
                     if (known && op == "controls" && turnToolCalls().empty() && args.value("query", "") == query) {
-                        if (edit && args.value("value", "") == title) args.erase("value");
+                        if (edit && args.value("value", "") == slide.text) args.erase("value");
                         if (args.size() == 3) {
                             args["app"] = "LibreOffice Impress";
                             return args;
                         }
                     }
                     if (args.value("query", "") == query) args.erase("query");
-                    static const std::regex label(R"(Click to add Title \[[0-9a-f]{12}\])", std::regex::icase);
                     static const std::regex picker(R"(Select a Template \[[0-9a-f]{12}\])");
                     if (turnToolCalls().size() == 1 && !args.contains("control")) {
                         const auto& first = turnToolCalls().front();
@@ -1623,8 +1635,8 @@ void GaiaAgent::registerTools() {
                             args["control"] = impressReference(json::parse(first.output, nullptr, false), op);
                     }
                     if (!known || turnToolCalls().size() != 1 || args.size() != (edit ? 4u : 3u) ||
-                        op != (edit ? "type" : "dismiss") || (edit && args.value("value", "") != title) ||
-                        !std::regex_match(args.value("control", ""), edit ? label : picker))
+                        op != (edit ? "type" : "dismiss") || (edit && args.value("value", "") != slide.text) ||
+                        !(edit ? slide.matches(args.value("control", "")) : std::regex_match(args.value("control", ""), picker)))
                         throw std::invalid_argument("Use only the requested Impress control and action.");
                     // Fall through to validate this exact reference against
                     // the app address and successful lookup in this turn.
@@ -3081,10 +3093,10 @@ std::string GaiaAgent::getSystemPrompt() const {
         if (desktopLayoutRequest(request))
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nCall pc_app find once with query 'desktop layout' to check current app windows by display.";
-        if (!blankSlideTitle(request).empty() && !options_.scheduledDesktop)
+        if (const auto slide = blankSlideEdit(request); slide && !options_.scheduledDesktop)
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
-                   "\nUse pc_app controls with app 'LibreOffice Impress' and query 'slide title'. "
-                   "Then type once with the returned app address and full control reference, using value for the title. "
+                   "\nUse pc_app controls with app 'LibreOffice Impress' and query '" + slide.query() + "'. "
+                   "Then type once with the returned app address and full control reference, using value for the requested line. "
                    "Typing clicks and verifies. Stop on error.";
         if (dismissImpressPicker(request) && !options_.scheduledDesktop)
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
@@ -3984,7 +3996,7 @@ bool desktopLookupRequest(const std::string& request) {
     if (!calculatorExpression(request).empty() || !calculatorAmount(request).empty() ||
         !overviewApp(request).empty() ||
         !settingsSearch(request).empty() || !tabRoute(request).steps.empty() || !navigationLabel(request).empty() || !visualOutcome(request).expected.empty() ||
-        !blankSlideTitle(request).empty() || dismissImpressPicker(request) || !standaloneLaunch(request).empty() || desktopInventoryHint(request) || settingsAppRequest(request) || !settingsNavigationLabel(request).empty() ||
+        blankSlideEdit(request) || dismissImpressPicker(request) || !standaloneLaunch(request).empty() || desktopInventoryHint(request) || settingsAppRequest(request) || !settingsNavigationLabel(request).empty() ||
         !wheelDirection(request).empty()) return true;
     const auto text = detail::lowerAscii(detail::trim(request));
     static const std::regex starts(R"(^(please +)?(open|launch|start|find|locate|show|look for|where is|select|switch|click|press|toggle|which apps|what apps|list)\b)");
@@ -4147,21 +4159,21 @@ json GaiaAgent::nativeToolSchemas() const {
         return schemas;
     }
     const bool layout = !primaryScreenRequest(turnRequest()) && desktopLayoutRequest(turnRequest());
-    const auto title = blankSlideTitle(turnRequest());
-    if (desktopLookup_ && !options_.scheduledDesktop && (!title.empty() || dismissImpressPicker(turnRequest()))) {
+    const auto slide = blankSlideEdit(turnRequest());
+    if (desktopLookup_ && !options_.scheduledDesktop && (slide || dismissImpressPicker(turnRequest()))) {
         for (auto& schema : schemas) {
             auto& fn = schema.at("function");
             if (fn.at("name") != "pc_app") continue;
-            fn["description"] = title.empty() ? "Inspect the template picker, then dismiss its listed control." :
-                                                 "Find the blank slide title, then type on its listed control.";
+            fn["description"] = !slide ? "Inspect the template picker, then dismiss its listed control." :
+                                                 "Find the blank slide placeholder, then type on its listed control.";
             auto& params = fn["parameters"];
             params["properties"] = {
-                {"operation", {{"type", "string"}, {"enum", {"controls", title.empty() ? "dismiss" : "type"}}}},
+                {"operation", {{"type", "string"}, {"enum", {"controls", !slide ? "dismiss" : "type"}}}},
                 {"app", {{"type", "string"}, {"enum", {"LibreOffice Impress", "app:simpress"}}}},
-                {"query", {{"type", "string"}, {"enum", {title.empty() ? "Select a Template" : "slide title"}}}},
+                {"query", {{"type", "string"}, {"enum", {!slide ? "Select a Template" : slide.query()}}}},
                 {"control", {{"type", "string"}, {"description", "Full returned reference for the action only."}}}
             };
-            if (!title.empty()) params["properties"]["value"] = {{"type", "string"}, {"enum", {title}}};
+            if (slide) params["properties"]["value"] = {{"type", "string"}, {"enum", {slide.text}}};
             params["required"] = {"operation", "app"};
         }
         return schemas;
@@ -4534,11 +4546,12 @@ std::string GaiaAgent::completedToolAnswer() const {
             return stopwatchAnswer(page);
         return "I couldn't verify the Stopwatch tab in Clock. I didn't repeat the click.";
     }
-    if (!blankSlideTitle(turnRequest()).empty()) {
+    if (const auto slide = blankSlideEdit(turnRequest())) {
         const auto page = json::parse(last.output, nullptr, false);
         if (last.args.value("operation", "") == "controls") {
-            if (!page.is_object() || !page.contains("results") || page.at("results").size() != 1)
-                return "I couldn't find a blank title placeholder in Impress. I didn't type anything.";
+            if (!slide.matches(impressReference(page, "type")))
+                return slide.body ? "I couldn't find a blank text placeholder in Impress. I didn't type anything." :
+                                    "I couldn't find a blank title placeholder in Impress. I didn't type anything.";
             return {};
         }
         if (last.args.value("operation", "") == "type" && page.is_object() && !page.contains("error") &&
@@ -4546,8 +4559,9 @@ std::string GaiaAgent::completedToolAnswer() const {
             page.contains("address") && turnToolCalls().size() == 2 &&
             page.at("address") == impressReference(json::parse(turnToolCalls().front().output, nullptr, false), "type") &&
             page.at("address") != "")
-            return "I set the slide title and verified it in Impress.";
-        return "I couldn't verify the title. Check the slide before typing again.";
+            return slide.body ? "I added the body text and verified it in Impress." :
+                                "I set the slide title and verified it in Impress.";
+        return "I couldn't verify the text. Check the slide before typing again.";
     }
     if (dismissImpressPicker(turnRequest()) && last.args.value("operation", "") == "dismiss") {
         const auto page = json::parse(last.output, nullptr, false);
@@ -4953,7 +4967,7 @@ void GaiaAgent::onTurnStart() {
             (!settingsSearch(turnRequest()).empty() || !activeTabRoute(turnRequest(), *this).steps.empty() ||
              !navigationLabel(turnRequest()).empty() || !screenshotClickLabel(turnRequest()).empty() ||
              desktopLayoutRequest(turnRequest()) || !runningAppName(turnRequest()).empty() ||
-             !blankSlideTitle(turnRequest()).empty() || dismissImpressPicker(turnRequest()) || !standaloneLaunch(turnRequest()).empty() || (resume && pausedStopwatch(turnRequest(), priorMessages)) ||
+             blankSlideEdit(turnRequest()) || dismissImpressPicker(turnRequest()) || !standaloneLaunch(turnRequest()).empty() || (resume && pausedStopwatch(turnRequest(), priorMessages)) ||
              inspectDesktopOnly(turnRequest()) ||
              !wheelDirection_.empty() || !namedMenuOperation(detail::lowerAscii(turnRequest())).empty() ||
              !calculatorExpression(turnRequest()).empty() ||
