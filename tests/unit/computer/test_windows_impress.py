@@ -1,6 +1,6 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Physical title entry and verification in an Impress presentation."""
+"""Physical text entry and verification in an Impress presentation."""
 
 from unittest.mock import Mock
 
@@ -28,7 +28,8 @@ from gaia.computer.providers.windows.visual import Label
         "moved",
     ],
 )
-def test_title_entry_never_retypes(case, monkeypatch):
+@pytest.mark.parametrize("label", ["Title", "Text"])
+def test_slide_entry_never_retypes(case, label, monkeypatch):
     p = Mock()
     w = p.win
     w.pid.return_value = 10
@@ -42,12 +43,12 @@ def test_title_entry_never_retypes(case, monkeypatch):
     if case == "user input":
         p.input_guard.watch.return_value.side_effect = UserInterrupted("User active")
     item = Identity(
-        name="Click to add Title",
+        name=f"Click to add {label}",
         rect=(110, 80, 290, 100),
         visual_frame=(0, 0, 400, 240),
         visual=True,
         standalone=True,
-        slide_title=True,
+        slide_placeholder=True,
     )
     assert "type" in item.actions
     assert "type" not in Identity(name=item.name, visual=True, standalone=True).actions
@@ -67,7 +68,7 @@ def test_title_entry_never_retypes(case, monkeypatch):
     )
 
     def run():
-        return impress.enter_title(
+        return impress.enter_text(
             p, 1, item, None if case == "unknown release" else 7, "Demo"
         )
 

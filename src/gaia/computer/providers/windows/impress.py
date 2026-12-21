@@ -1,6 +1,6 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Edit an empty Impress title after clicking a freshly located placeholder."""
+"""Enter one line in a freshly located blank Impress placeholder."""
 
 import time
 
@@ -42,10 +42,10 @@ def _editing(frame):
     )
 
 
-def enter_title(provider, hwnd, ident, release, title):
+def enter_text(provider, hwnd, ident, release, text):
     win = provider.win
-    if type(release) is not int or not ident.slide_title:
-        raise Refused("Could not verify the title click. No text sent.")
+    if type(release) is not int or not ident.slide_placeholder:
+        raise Refused("Could not verify the placeholder click. No text sent.")
     owner = provider._table.owner(hwnd)
     x, y = ident.centre()
     height = ident.rect[3] - ident.rect[1]
@@ -63,7 +63,7 @@ def enter_title(provider, hwnd, ident, release, title):
             or owner != (win.pid(hwnd), win.class_name(hwnd))
             or win.window_frame(hwnd) != ident.visual_frame
         ):
-            raise Refused("The presentation changed during title entry.")
+            raise Refused("The presentation changed during text entry.")
 
     for delay in (0.10, 0.16, 0.20, 0.24, 0.28):
         time.sleep(delay)
@@ -76,9 +76,9 @@ def enter_title(provider, hwnd, ident, release, title):
         ):
             break
     else:
-        raise Refused("No insertion point in the blank title. No text sent.")
+        raise Refused("No insertion point in the blank placeholder. No text sent.")
 
-    win.type_query(hwnd, check, title)
+    win.type_query(hwnd, check, text)
     watch = provider.input_guard.watch()
     # A stationary insertion bar can look like a trailing I in captured
     # frames. Leave edit mode once, only while the editor still owns input.
@@ -94,16 +94,16 @@ def enter_title(provider, hwnd, ident, release, title):
         frame, origin = visual.capture(hwnd)
         if (*origin, *frame.size) != ident.visual_frame:
             break
-        hit = visual.read(frame, origin, title, whole_line=True)
+        hit = visual.read(frame, origin, text, whole_line=True)
         check()
         if (
             hit
-            and hit.text == title
+            and hit.text == text
             and hit.rect[0] <= x <= hit.rect[2]
             and hit.rect[1] <= y <= hit.rect[3]
             and win.foreground() == hwnd
         ):
-            return {"confirmed": True, "detail": "Verified the title on the slide."}
+            return {"confirmed": True, "detail": "Verified the text on the slide."}
     raise NotConfirmed(
-        "control", "type", "slide title", "Check the slide before typing again."
+        "control", "type", "slide text", "Check the slide before typing again."
     )

@@ -271,7 +271,7 @@ class Identity:
     visual_frame: tuple[int, ...] = ()
     dismissible: bool = False
     dialog_hwnd: int = 0
-    slide_title: bool = False
+    slide_placeholder: bool = False
     window_region: str = ""
     # UIA identity corroborating an OCR fragment beside a navigation glyph.
     visual_peer: tuple[int, ...] = ()
@@ -337,7 +337,7 @@ class Identity:
     def actions(self) -> List[str]:
         if self.dialog_hwnd:
             return ["dismiss"]
-        if self.slide_title:
+        if self.slide_placeholder:
             return ["click", "type"]
         if self.scroll_position is not None:
             return ["scroll"]
@@ -777,7 +777,7 @@ def _semantic_key(ident: Identity) -> Tuple[Any, ...]:
             ident.visual_peer,
             ident.settings_navigation,
             ident.visual_selected,
-            ident.slide_title,
+            ident.slide_placeholder,
             ident.menu_open,
             ident.runtime_id,
         )
@@ -3214,10 +3214,10 @@ class ControlProvider(Provider):
             visual_frame=(*origin, *frame.size),
             visual=True,
             standalone=found.standalone and not settings and not already_selected,
-            slide_title=(
+            slide_placeholder=(
                 info.app == "simpress"
                 and found.standalone
-                and found.text.casefold() == "click to add title"
+                and found.text.casefold() in {"click to add title", "click to add text"}
             ),
             window_region=self._window_region(found.rect, origin, frame.size),
         )
@@ -3275,12 +3275,17 @@ class ControlProvider(Provider):
         ]
 
     def _find_in(self, info: WindowInfo, words: Sequence[str]) -> List[Resource]:
-        if info.app == "simpress" and " ".join(words) in {
-            "slide title",
-            "title placeholder",
-            "click to add title",
-        }:
-            return self._visual_list(info, ["Click", "to", "add", "Title"])
+        if info.app == "simpress":
+            query = " ".join(words)
+            if query in {"slide title", "title placeholder", "click to add title"}:
+                return self._visual_list(info, ["Click", "to", "add", "Title"])
+            if query in {
+                "slide body",
+                "body text",
+                "text placeholder",
+                "click to add text",
+            }:
+                return self._visual_list(info, ["Click", "to", "add", "Text"])
         # The chooser is a separate top-level window. Never resolve its
         # Close button against the document frame behind it.
         if info.app == "simpress" and " ".join(words) in {
@@ -3946,17 +3951,15 @@ class ControlProvider(Provider):
             from gaia.computer.providers.windows import paint
 
             return paint.draw(self, hwnd, ident, args.get("value"))
-        if action == "type" and ident.slide_title:
+        if action == "type" and ident.slide_placeholder:
             if (
                 not guard
                 or not text.strip()
                 or len(text) > 128
                 or not text.isprintable()
             ):
-                raise Refused(
-                    "Use a short, single-line slide title with desktop control."
-                )
-            return self._click(hwnd, gen, n, ident, expected, guard, title=text)
+                raise Refused("Use one short line of slide text with desktop control.")
+            return self._click(hwnd, gen, n, ident, expected, guard, slide_text=text)
         if action == "click":
             return self._click(hwnd, gen, n, ident, expected, guard)
         before = self._baseline(hwnd, gen, n, ident, action)
@@ -4442,7 +4445,7 @@ class ControlProvider(Provider):
             hit = ui.auto.ControlViewWalker.GetParentElement(hit)
         raise ComputerError("Something covers the tab icon. Did not click.")
 
-    def _visual_click(self, hwnd, gen, n, ident, expected, guard, *, title=None):
+    def _visual_click(self, hwnd, gen, n, ident, expected, guard, *, slide_text=None):
         """Re-read after the glide, then deliver at most one foreground click."""
         from gaia.computer.providers.windows import visual
 
@@ -4517,10 +4520,10 @@ class ControlProvider(Provider):
         )
         if guard and isinstance(release, int) and not isinstance(release, bool):
             self.input_guard.note_click(release)
-        if title is not None:
+        if slide_text is not None:
             from gaia.computer.providers.windows import impress
 
-            return impress.enter_title(self, hwnd, ident, release, title)
+            return impress.enter_text(self, hwnd, ident, release, slide_text)
         # A named outcome needs its own evidence. Losing the original label
         # or activating a tab does not prove the requested text is on screen.
         destination = self.expected_visual_label
@@ -4849,7 +4852,7 @@ class ControlProvider(Provider):
         expected: Risk,
         guard=None,
         *,
-        title=None,
+        slide_text=None,
     ) -> Dict[str, Any]:
         win = self.win
         if not win.ensure_dpi_aware():
@@ -4883,7 +4886,9 @@ class ControlProvider(Provider):
         if guard:
             win.reveal_behind_gaia(hwnd, ident.centre(), guard[1])
         if ident.visual:
-            return self._visual_click(hwnd, gen, n, ident, expected, guard, title=title)
+            return self._visual_click(
+                hwnd, gen, n, ident, expected, guard, slide_text=slide_text
+            )
         step = ident.date_step
         aimed = ident
         toggle_to = None
