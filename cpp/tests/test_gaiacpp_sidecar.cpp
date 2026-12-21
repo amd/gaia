@@ -8410,10 +8410,14 @@ TEST_F(GaiacppSidecar, DesktopLookupStopsOnVerifiedPhysicalMenuClick) {
     auto result = run.waitType("final");
     ASSERT_TRUE(result) << run.describe();
     EXPECT_EQ(result->value("answer", ""), "The menu is open.") << run.describe();
-    EXPECT_EQ(modelRequests().size(), 2u);
+    const auto requests = modelRequests();
+    ASSERT_EQ(requests.size(), 2u);
+    const auto& props = requests[1].at("tools")[0].at("function").at("parameters").at("properties");
+    EXPECT_EQ(props.at("operation").at("enum"), json::array({"controls", "click"}));
+    EXPECT_TRUE(props.contains("control"));
 }
 
-TEST_F(GaiacppSidecar, DesktopLookupNamesOnlyTheRequestedMenuDirection) {
+TEST_F(GaiacppSidecar, DesktopLookupReadsMenusBeforeOfferingActions) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json chat = {{"session_id", "menus"}, {"model", "Qwen4-35B-A3B-GGUF"}};
     for (const std::string name : {"View", "Edit", "File", "Tools"}) {
@@ -8427,9 +8431,9 @@ TEST_F(GaiacppSidecar, DesktopLookupNamesOnlyTheRequestedMenuDirection) {
         const auto& fn = tools.at(0).at("function");
         EXPECT_EQ(fn.at("name"), "pc_app");
         const auto& params = fn.at("parameters");
-        EXPECT_EQ(params.at("required"), json::array({"operation", "app"}));
-        EXPECT_EQ(params.at("properties").at("operation").at("enum"),
-                  json::array({"controls", verb == "click" ? "click" : verb == "open" ? "expand" : "collapse"}));
+        EXPECT_EQ(params.at("required"), json::array({"operation", "app", "query"}));
+        EXPECT_EQ(params.at("properties").at("operation").at("enum"), json::array({"controls"}));
+        EXPECT_FALSE(params.at("properties").contains("control"));
     }
 }
 

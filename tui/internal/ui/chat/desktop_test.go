@@ -178,6 +178,8 @@ func TestDesktopSectionAndWindowReceipts(t *testing.T) {
 
 func TestDesktopNotepadProgress(t *testing.T) {
 	for raw, want := range map[string]string{
+		`{"operation":"collapse","app":"app:notepad","control":"View [012345abcdef]"}`: "Close the View menu in Notepad",
+		`{"operation":"expand","app":"app:notepad","control":"Edit [012345abcdef]"}`:   "Open the Edit menu in Notepad",
 		`{"operation":"controls","app":"app:notepad","query":"visual menu View"}`:      "Check the View menu in Notepad",
 		`{"operation":"controls","app":"Notepad","query":"Edit menu"}`:                 "Check the Edit menu in Notepad",
 		`{"operation":"controls","app":"Notepad","query":"Word wrap"}`:                 "Check Word wrap in Notepad",

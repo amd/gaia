@@ -286,9 +286,10 @@ func desktopCall(args json.RawMessage) callInfo {
 			info.Derived = "Open the Slide menu in Impress"
 			return info
 		}
-		if control := argValue(args, "control"); app == "Notepad" && op == "click" && desktopRef.MatchString(control) {
-			if menu := notepadMenuName(desktopRef.ReplaceAllString(control, "")); menu != "" {
-				info.Derived = "Click the " + menu + " menu in Notepad"
+		if control := argValue(args, "control"); app == "Notepad" && desktopRef.MatchString(control) {
+			verb := map[string]string{"click": "Click", "expand": "Open", "collapse": "Close"}[op]
+			if menu := notepadMenuName(desktopRef.ReplaceAllString(control, "")); menu != "" && verb != "" {
+				info.Derived = verb + " the " + menu + " menu in Notepad"
 				return info
 			}
 		}

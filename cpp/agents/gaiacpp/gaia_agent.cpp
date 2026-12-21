@@ -4586,6 +4586,16 @@ json GaiaAgent::nativeToolSchemas() const {
                 {"query", {{"type", "string"}, {"description", "Only for controls. Menu name without brackets."}}},
                 {"control", {{"type", "string"}, {"description", "Full listed menu reference including brackets."}}}};
             params["required"] = {"operation", "app"};
+            // References expire at the turn boundary. Don't offer a mutation
+            // until the model has seen this turn's menu listing.
+            if (turnToolCalls().empty()) {
+                fn["description"] = "Read the current menu state with controls. Supply the app and menu name. "
+                                    "References from earlier requests have expired.";
+                auto& props = params["properties"];
+                props.erase("control");
+                props["operation"]["enum"] = {"controls"};
+                params["required"] = {"operation", "app", "query"};
+            }
             params["additionalProperties"] = false;
         }
         return schemas;
