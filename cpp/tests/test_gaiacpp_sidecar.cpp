@@ -7861,7 +7861,7 @@ TEST_F(GaiacppSidecar, DesktopLookupOpensCalculatorWithOneModelCall) {
 TEST_F(GaiacppSidecar, DesktopLookupVerifiesNewImpressSlideOnce) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
-        {"FAKE_GAIA_DESKTOP_REPLY", R"({"by_operation":{"controls":{"app":"app:simpress","results":[{"address":"Slide Show [111111111111]","actions":["expand"]},{"address":"Slide [abcdef123456]","actions":["expand"]},{"address":"New Slide Ctrl+M [123456abcdef]","actions":["press"]}]},"expand":{"address":"Slide [abcdef123456]","confirmed":true},"press":{"address":"New Slide Ctrl+M [123456abcdef]","confirmed":true,"slide_number":3,"slide_total":5,"previous_total":4}}})"}
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"by_operation":{"controls":{"app":"app:simpress","results":[{"address":"Slide Show [111111111111]","actions":["expand"]},{"address":"Slide [222222222222]","actions":["press","toggle"]},{"address":"Slide [abcdef123456]","actions":["expand"]},{"address":"New Slide Ctrl+M [123456abcdef]","actions":["press"]}]},"expand":{"address":"Slide [abcdef123456]","confirmed":true},"press":{"address":"New Slide Ctrl+M [123456abcdef]","confirmed":true,"slide_number":3,"slide_total":5,"previous_total":4}}})"}
     }));
     const json opts = {{"surface", "agent_ui"}, {"session_id", "insert"}, {"model", "Qwen4-35B-A3B-GGUF"}};
     mock().pushResponse(nativeToolReply("pc_app", {{"operation","controls"},{"app","LibreOffice Impress"},{"query","Slide"}}));

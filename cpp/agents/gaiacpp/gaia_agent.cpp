@@ -1340,8 +1340,9 @@ std::string slideCommand(const json& page, bool insert) {
         const auto ref = row.at("address").get<std::string>();
         if (!std::regex_match(ref, insert ? item : menu)) continue;
         const auto& actions = row.at("actions");
-        if (!match.empty() || std::find(actions.begin(), actions.end(), insert ? "press" : "expand") == actions.end())
-            return {};
+        // A sidebar toggle has the same Slide name but cannot expand.
+        if (std::find(actions.begin(), actions.end(), insert ? "press" : "expand") == actions.end()) continue;
+        if (!match.empty()) return {};
         match = ref;
     }
     return match;
