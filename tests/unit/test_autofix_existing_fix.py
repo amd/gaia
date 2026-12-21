@@ -123,8 +123,46 @@ def test_what_is_not_a_fix(event):
 
 
 def test_a_maintainers_pushed_commit_is_a_fix_in_progress():
-    found = fix.existing_fix(REPO, BY_MAINTAINER, [commit_ref()])
+    found = fix.existing_fix(
+        REPO, BY_MAINTAINER, [commit_ref()], landed=lambda sha: False
+    )
     assert found == "@dev pushed commit 9d5f59fd1 that mentions it"
+
+
+def test_a_landed_refs_commit_stops_blocking_auto_fix():
+    # A maintainer files #N, then merges "Refs #N": that work is done, not in progress.
+    seen = []
+    found = fix.existing_fix(
+        REPO, BY_MAINTAINER, [commit_ref()], landed=lambda sha: not seen.append(sha)
+    )
+    assert found is None
+    assert seen == ["9d5f59fd1bc3b816ef0c3cababa736f9bd5407bc"]
+
+
+@pytest.mark.parametrize(
+    "status,pulls,is_landed",
+    [
+        ("identical", [], True),  # main's own commit
+        ("behind", [], True),  # an older main commit
+        ("diverged", [{"state": "closed"}], True),  # squash-merged or abandoned PR
+        ("diverged", [{"state": "open"}], False),  # a PR still under review
+        # PR A closed, then the same commit reopened as PR B, which never names it.
+        ("diverged", [{"state": "closed"}, {"state": "open"}], False),
+        ("ahead", [], False),  # a pushed branch with no PR yet
+    ],
+)
+def test_find_judges_a_commit_landed_on_main_or_by_its_pr(status, pulls, is_landed):
+    gh_json, calls = _fake_gh(
+        timeline=[commit_ref()], compare=status, pulls=pulls, issue=BY_MAINTAINER
+    )
+    found = fix.find(REPO, 8547, gh_json)
+    assert (found is None) is is_landed
+    assert [
+        "api",
+        f"repos/{REPO}/compare/main...9d5f59fd1bc3b816ef0c3cababa736f9bd5407bc",
+        "--jq",
+        "{status: .status}",
+    ] in calls
 
 
 @pytest.mark.parametrize(
@@ -141,11 +179,19 @@ def test_other_commits_are_not_a_maintainers_fix(event):
     assert fix.existing_fix(REPO, BY_MAINTAINER, timeline) is None
 
 
-def _fake_gh(closing=(), branch=(), timeline=()):
+def _fake_gh(
+    closing=(), branch=(), timeline=(), compare="ahead", pulls=(), issue=OPEN_ISSUE
+):
     calls = []
 
     def gh_json(args):
         calls.append(args)
+        if "/compare/" in args[1]:
+            if isinstance(compare, Exception):
+                raise compare
+            return {"status": compare}
+        if args[1].endswith("/pulls"):
+            return list(pulls)
         if args[:2] == ["api", "graphql"]:
             nodes = [
                 {"number": n, "state": s, "url": f"https://github.com/{REPO}/pull/{n}"}
@@ -162,7 +208,7 @@ def _fake_gh(closing=(), branch=(), timeline=()):
             return [{"number": n, "isCrossRepository": c} for n, c in branch]
         if args[-1].endswith("/timeline"):
             return [[], list(timeline)]
-        return OPEN_ISSUE
+        return issue
 
     return gh_json, calls
 
@@ -216,3 +262,126 @@ def test_no_fix_prints_nothing(monkeypatch, capsys):
     monkeypatch.setattr(fix, "find", lambda repo, number: None)
     assert fix.main(["--repo", REPO, "--issue", "1"]) == 0
     assert capsys.readouterr().out == ""
+
+
+# --- a deferral is said on the issue, once ---------------------------------------
+
+
+def _comments(*bodies, login=fix.BOT):
+    return [[{"user": {"login": login}, "body": b} for b in bodies]]
+
+
+def test_a_skip_at_start_names_the_fix_and_how_to_rerun():
+    posted = []
+    told = fix.tell_issue(
+        REPO,
+        8547,
+        "start",
+        "PR #8548 is open and closes it",
+        gh_json=lambda args: _comments(),
+        post=lambda repo, number, body: posted.append(body),
+    )
+    assert told
+    assert posted[0].startswith(
+        "Auto-fix didn't start: PR #8548 is open and closes it."
+    )
+    assert "re-add the `bug` label" in posted[0]
+    assert "<!-- autofix-deferred: PR #8548 is open and closes it -->" in posted[0]
+
+
+def test_the_same_deferral_is_said_once():
+    marker = "<!-- autofix-deferred: PR #8548 is open and closes it -->"
+    posted = []
+    told = fix.tell_issue(
+        REPO,
+        8547,
+        "start",
+        "PR #8548 is open and closes it",
+        gh_json=lambda args: _comments(f"Auto-fix didn't start.\n\n{marker}"),
+        post=lambda *a: posted.append(a),
+    )
+    assert not told and not posted
+
+
+def test_a_marker_from_someone_else_does_not_silence_it():
+    marker = "<!-- autofix-deferred: PR #8548 is open and closes it -->"
+    posted = []
+    fix.tell_issue(
+        REPO,
+        8547,
+        "start",
+        "PR #8548 is open and closes it",
+        gh_json=lambda args: _comments(marker, login="someone"),
+        post=lambda *a: posted.append(a),
+    )
+    assert posted
+
+
+def test_a_closed_issue_is_not_told_at_start_but_is_at_publish():
+    assert fix.deferral_comment("start", fix.CLOSED) is None
+    assert "closed meanwhile" in fix.deferral_comment("publish", fix.CLOSED)
+    assert fix.deferral_comment("publish", "PR #9 is open and closes it").startswith(
+        "An automated fix was ready but wasn't opened as a PR: PR #9"
+    )
+
+
+def test_main_tells_the_issue_only_when_asked(monkeypatch, capsys):
+    told = []
+    monkeypatch.setattr(fix, "find", lambda repo, number: "PR #9 is open and closes it")
+    monkeypatch.setattr(fix, "tell_issue", lambda *a: told.append(a))
+    assert fix.main(["--repo", REPO, "--issue", "1"]) == 0
+    assert not told
+    assert fix.main(["--repo", REPO, "--issue", "1", "--tell-issue", "start"]) == 0
+    assert told == [(REPO, 1, "start", "PR #9 is open and closes it")]
+    assert capsys.readouterr().out == "PR #9 is open and closes it\n" * 2
+
+
+def test_a_failed_comment_exits_1(monkeypatch, capsys):
+    def gh(cmd, *args, **kwargs):
+        if cmd[1:3] == ["issue", "comment"]:
+            return subprocess.CompletedProcess(cmd, 1, "", "HTTP 403: Forbidden")
+        return subprocess.CompletedProcess(cmd, 0, "[[]]", "")
+
+    monkeypatch.setattr(fix, "find", lambda repo, number: "PR #9 is open and closes it")
+    monkeypatch.setattr(fix, "run_command", gh)
+    assert fix.main(["--repo", REPO, "--issue", "1", "--tell-issue", "start"]) == 1
+    assert "HTTP 403" in capsys.readouterr().err
+
+
+def test_a_commit_gone_from_the_repo_is_not_work_in_progress():
+    # Force-pushed away and garbage-collected: the compare answers 404.
+    gh_json, calls = _fake_gh(
+        timeline=[commit_ref()],
+        compare=fix.NotFound("gh: Not Found (HTTP 404)"),
+        issue=BY_MAINTAINER,
+    )
+    assert fix.find(REPO, 8547, gh_json) is None
+    assert not any(c[1].endswith("/pulls") for c in calls if len(c) > 1)
+
+
+def test_any_other_compare_error_stays_loud():
+    gh_json, _ = _fake_gh(
+        timeline=[commit_ref()],
+        compare=fix.LookupFailed("gh: Server Error (HTTP 502)"),
+        issue=BY_MAINTAINER,
+    )
+    with pytest.raises(fix.LookupFailed, match="502"):
+        fix.find(REPO, 8547, gh_json)
+
+
+@pytest.mark.parametrize(
+    "stderr,error",
+    [
+        ("gh: Not Found (HTTP 404)", fix.NotFound),
+        ("gh: Server Error (HTTP 502)", fix.LookupFailed),
+    ],
+)
+def test_only_a_404_is_reported_as_not_found(monkeypatch, stderr, error):
+    monkeypatch.setattr(
+        fix,
+        "run_command",
+        lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 1, "", stderr),
+    )
+    with pytest.raises(error) as raised:
+        fix._gh_json(["api", "repos/amd/gaia/compare/main...abc"])
+    assert type(raised.value) is error
