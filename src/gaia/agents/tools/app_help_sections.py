@@ -337,6 +337,11 @@ SECTIONS = (
     ),
     (
         "agent_ui",
+        "What you can do › Ask and get answers › Voice commands",
+        "Use **Voice command · send after a pause and hear the reply** to ask a question or control a desktop app. Pause to send the request and hear GAIA's answer.\n\n**Try:** *“In Slack, open Files and check for Canvases.”* · The message box",
+    ),
+    (
+        "agent_ui",
         "What you can do › Ask and get answers › Pictures, music and read aloud",
         "Create an image, a piece of music or a sound effect and it shows right in the answer. Point GAIA at a recording for a transcript. A voice on your PC reads any reply aloud (Windows and Linux).\n\n**Good for:** quick visuals, notes from a recorded meeting, listening while you cook. Creating pictures and music needs the **Full** features setting and the large model or a cloud model. · Images and audio",
     ),
@@ -483,7 +488,12 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › The message box › What each control in the message box does",
-        "- **Message box:** **+** attaches files (or drag them in), the shield picks the\n  permission mode, the run-mode chip picks where chat runs (Local or Cloud), and\n  Send turns into Stop while GAIA is working. In a chat, the folder chip beside it names the\n  folder GAIA works in; click it to see and manage the chat's folders in the\n  session panel.\n- **Fast and light:** shown beside the run-mode chip while the Fast and\n  light agent (`gaiacpp`) answers, so you know which agent you're talking to.\n  Click it to open **Settings › Agent**. Full-featured shows no chip.\n- **Research:** the telescope chip next to the message box. While it is on,\n  each message in that chat is researched: GAIA searches the web, reads the\n  sources and writes a report that cites each page it read. Turned on before a\n  new chat's first message, it stays on in the chat that starts; other chats\n  are not affected. Typing `/research <topic>` does the same for one message. See Deep research.\n\n`Enter` sends and `Shift+Enter` starts a new line. The rest are under Shortcuts.",
+        "- **Message box:** **+** attaches files (or drag them in), the shield picks the\n  permission mode, the run-mode chip picks where chat runs (Local or Cloud), and\n  Send turns into Stop while GAIA is working. In a chat, the folder chip beside it names the\n  folder GAIA works in; click it to see and manage the chat's folders in the\n  session panel.\n- **Dictate a message** uses the microphone. Say your message, choose\n  **Finish dictation**, then review the text before sending it.\n- **Voice command · send after a pause and hear the reply** is the waveform\n  beside the microphone. Start with an empty message box, no attachments and\n  **Research** off. Wait for **Listening · pause to send**, speak one request\n  and pause. GAIA transcribes it locally, sends the message and reads the\n  reply aloud. Choose **Cancel dictation** to discard the recording before\n  it sends. Select the waveform again for another request.\n  Try “In Slack, click Home with the mouse and tell me if Threads appears.”\n  A desktop control request can still ask for permission.\n- **Fast and light:** shown beside the run-mode chip while the Fast and\n  light agent (`gaiacpp`) answers, so you know which agent you're talking to.\n  Click it to open **Settings › Agent**. Full-featured shows no chip.\n- **Research:** the telescope chip next to the message box. While it is on,\n  each message in that chat is researched: GAIA searches the web, reads the\n  sources and writes a report that cites each page it read. Turned on before a\n  new chat's first message, it stays on in the chat that starts; other chats",
+    ),
+    (
+        "agent_ui",
+        "Chatting with GAIA › The message box › What each control in the message box does",
+        "  are not affected. Typing `/research <topic>` does the same for one message. See Deep research.\n\n`Enter` sends and `Shift+Enter` starts a new line. The rest are under Shortcuts.",
     ),
     (
         "agent_ui",
@@ -583,7 +593,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › Images and audio › Images, players, saved copies and transcription",
-        'An image the agent generates shows in the answer; click it to see it full size.\nImages you attach show as small tiles in the message; click one to see it full\nsize and use the arrows to step through the others in that message.\nMusic and sound effects it generates show a player with the file name and\nlength (see Local Music and Sound Effects). So does\nspeech the agent records: text it reads aloud, and a document it\ndictates into an MP3. When you ask for a copy in a folder\nof your own, the card also shows **Saved to** and, for a dictation rewritten for\nlistening, **Script saved to**. All of these still show when you reopen the chat. Only files GAIA saved in its own\ngeneration folders are shown this way. While a track is made, the step reads "Composing 30 s of\nmusic" or "Generating a 3 s sound effect". Ask GAIA to save it into a folder of\nyours and it puts a copy there too, never replacing a file that already exists;\neach track is listed under **Outputs** in the session panel. Speaking to GAIA through a microphone\nis not part of this; voice input is tracked in\n#702.\n\nRecordings and video links can be transcribed in a chat too; see Transcription & Recording Analysis.',
+        'An image the agent generates shows in the answer; click it to see it full size.\nImages you attach show as small tiles in the message; click one to see it full\nsize and use the arrows to step through the others in that message.\nMusic and sound effects it generates show a player with the file name and\nlength (see Local Music and Sound Effects). So does\nspeech the agent records: text it reads aloud, and a document it\ndictates into an MP3. When you ask for a copy in a folder\nof your own, the card also shows **Saved to** and, for a dictation rewritten for\nlistening, **Script saved to**. All of these still show when you reopen the chat. Only files GAIA saved in its own\ngeneration folders are shown this way. While a track is made, the step reads "Composing 30 s of\nmusic" or "Generating a 3 s sound effect". Ask GAIA to save it into a folder of\nyours and it puts a copy there too, never replacing a file that already exists;\neach track is listed under **Outputs** in the session panel. To speak a request, use\nthe message box.\n\nRecordings and video links can be transcribed in a chat too; see Transcription & Recording Analysis.',
     ),
     (
         "agent_ui",

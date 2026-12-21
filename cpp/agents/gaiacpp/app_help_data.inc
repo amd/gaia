@@ -698,6 +698,13 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "What you can do \342\200\272 Ask and get answers \342\200\272 Voice commands",
+     "Use **Voice command \302\267 send after a pause and hear the reply** to ask a question or control a desktop app. Pause to send the request and hear GAIA's answer.\n"
+         "\n"
+         "**Try:** *\342\200\234In Slack, open Files and check for Canvases.\342\200\235* \302\267 The message box",
+     "",
+     ""},
+    {"agent_ui",
      "What you can do \342\200\272 Ask and get answers \342\200\272 Pictures, music and read aloud",
      "Create an image, a piece of music or a sound effect and it shows right in the answer. Point GAIA at a recording for a transcript. A voice on your PC reads any reply aloud (Windows and Linux).\n"
          "\n"
@@ -901,18 +908,32 @@ constexpr SectionEntry kSections[] = {
          "  Send turns into Stop while GAIA is working. In a chat, the folder chip beside it names the\n"
          "  folder GAIA works in; click it to see and manage the chat's folders in the\n"
          "  session panel.\n"
+         "- **Dictate a message** uses the microphone. Say your message, choose\n"
+         "  **Finish dictation**, then review the text before sending it.\n"
+         "- **Voice command \302\267 send after a pause and hear the reply** is the waveform\n"
+         "  beside the microphone. Start with an empty message box, no attachments and\n"
+         "  **Research** off. Wait for **Listening \302\267 pause to send**, speak one request\n"
+         "  and pause. GAIA transcribes it locally, sends the message and reads the\n"
+         "  reply aloud. Choose **Cancel dictation** to discard the recording before\n"
+         "  it sends. Select the waveform again for another request.\n"
+         "  Try \342\200\234In Slack, click Home with the mouse and tell me if Threads appears.\342\200\235\n"
+         "  A desktop control request can still ask for permission.\n"
          "- **Fast and light:** shown beside the run-mode chip while the Fast and\n"
          "  light agent (`gaiacpp`) answers, so you know which agent you're talking to.\n"
          "  Click it to open **Settings \342\200\272 Agent**. Full-featured shows no chip.\n"
          "- **Research:** the telescope chip next to the message box. While it is on,\n"
          "  each message in that chat is researched: GAIA searches the web, reads the\n"
          "  sources and writes a report that cites each page it read. Turned on before a\n"
-         "  new chat's first message, it stays on in the chat that starts; other chats\n"
-         "  are not affected. Typing `/research <topic>` does the same for one message. See Deep research.\n"
+         "  new chat's first message, it stays on in the chat that starts; other chats",
+     "",
+     "settings.agent"},
+    {"agent_ui",
+     "Chatting with GAIA \342\200\272 The message box \342\200\272 What each control in the message box does",
+     "  are not affected. Typing `/research <topic>` does the same for one message. See Deep research.\n"
          "\n"
          "`Enter` sends and `Shift+Enter` starts a new line. The rest are under Shortcuts.",
      "",
-     "settings.agent"},
+     ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 The message box \342\200\272 Run a skill with /name",
      "Type `/` at the start of the box or after a space, anywhere in your message,\n"
@@ -1146,9 +1167,8 @@ constexpr SectionEntry kSections[] = {
          "generation folders are shown this way. While a track is made, the step reads \"Composing 30 s of\n"
          "music\" or \"Generating a 3 s sound effect\". Ask GAIA to save it into a folder of\n"
          "yours and it puts a copy there too, never replacing a file that already exists;\n"
-         "each track is listed under **Outputs** in the session panel. Speaking to GAIA through a microphone\n"
-         "is not part of this; voice input is tracked in\n"
-         "#702.\n"
+         "each track is listed under **Outputs** in the session panel. To speak a request, use\n"
+         "the message box.\n"
          "\n"
          "Recordings and video links can be transcribed in a chat too; see Transcription & Recording Analysis.",
      "",
