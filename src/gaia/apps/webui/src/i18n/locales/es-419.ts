@@ -1631,6 +1631,7 @@ const messages: Messages = {
     'docs.job.expired': 'El progreso de "{name}" ya no está disponible',
     'docs.job.expiredDetail': 'La biblioteca muestra los archivos que agregó.',
     'docs.folder.stopped': 'Se detuvo después de {done} de {total} archivos; los agregados se conservan.',
+    'docs.folder.jobFailed': 'No se pudo terminar de agregar la carpeta después de {done} de {total} archivos: {reason}. Los archivos restantes están en la biblioteca con Reintentar.',
     'docs.notFound': '"{name}" no existe',
     'docs.notFoundDetail': 'Revisa que la ruta no tenga errores y vuelve a agregarla.',
     'docs.tooLarge': '"{name}" es demasiado grande',

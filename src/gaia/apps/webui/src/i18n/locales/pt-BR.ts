@@ -1631,6 +1631,7 @@ const messages: Messages = {
     'docs.job.expired': 'O progresso de "{name}" não está mais disponível',
     'docs.job.expiredDetail': 'A biblioteca lista os arquivos que foram adicionados.',
     'docs.folder.stopped': 'Parou após {done} de {total} arquivos; os adicionados permanecem.',
+    'docs.folder.jobFailed': 'Falha ao adicionar a pasta após {done} de {total} arquivos: {reason}. Os arquivos restantes estão na biblioteca com Tentar novamente.',
     'docs.notFound': '"{name}" não existe',
     'docs.notFoundDetail': 'Verifique se há erros de digitação no caminho e adicione de novo.',
     'docs.tooLarge': '"{name}" é grande demais',

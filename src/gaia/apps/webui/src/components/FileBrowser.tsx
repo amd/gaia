@@ -19,7 +19,7 @@ import { isMacPlatform } from '../utils/platform';
 import { dateLocale, useT, type Translate } from '../i18n/useT';
 import type { MessageKey } from '../i18n/registry';
 import { UploadErrorToast, isExtensionSupported, getUnsupportedCategory } from './UnsupportedFeature';
-import { describeSkippedFiles } from './folderIndexResult';
+import { describeSkippedFiles, folderJobFailure } from './folderIndexResult';
 import type { FileEntry, BrowseResponse, QuickLink, SkippedFile } from '../types';
 import './FileBrowser.css';
 import './UnsupportedFeature.css';
@@ -124,6 +124,7 @@ async function indexAndAttachFiles(
     entries: FileEntry[],
     sessionId: string | null,
     updateSessionInList: (id: string, patch: Record<string, unknown>) => void,
+    t: Translate,
 ): Promise<IndexResult> {
     const supported: string[] = [];
     const unsupported: string[] = [];
@@ -163,6 +164,14 @@ async function indexAndAttachFiles(
                     lastError = result.errors[0] ?? lastError;
                     lastErrorKind = result.failures?.[0]?.kind ?? null;
                     lastErrorFile = result.failures?.[0]?.file ?? nameOf(filepath);
+                }
+                // The job broke as a whole: its reason outranks any one file's.
+                const jobFailure = folderJobFailure(t, result);
+                if (jobFailure) {
+                    if (result.failed === 0) failed++;
+                    lastError = jobFailure;
+                    lastErrorKind = 'folder_job_failed';
+                    lastErrorFile = nameOf(filepath);
                 }
                 if (newIds.length > 0) {
                     newIds.forEach(id => docIds.push(id));
@@ -401,7 +410,7 @@ export function FileBrowser({ onStartChat }: FileBrowserProps) {
         setIndexStatus(t.plural('fileBrowser.adding', files.length));
 
         try {
-            const result = await indexAndAttachFiles(files, entries, currentSessionId, updateSessionInList);
+            const result = await indexAndAttachFiles(files, entries, currentSessionId, updateSessionInList, t);
 
             if (result.failed > 0) {
                 setIndexStatus(t('fileBrowser.addedWithFailures', { added: result.docIds.length, failed: result.failed }));
@@ -448,7 +457,7 @@ export function FileBrowser({ onStartChat }: FileBrowserProps) {
         setIndexStatus(t.plural('fileBrowser.adding', files.length));
 
         try {
-            const result = await indexAndAttachFiles(files, entries, currentSessionId, updateSessionInList);
+            const result = await indexAndAttachFiles(files, entries, currentSessionId, updateSessionInList, t);
 
             if (result.supported.length === 0) {
                 const dotIdx = files[0].lastIndexOf('.');
