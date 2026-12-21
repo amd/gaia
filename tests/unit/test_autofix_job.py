@@ -86,6 +86,7 @@ needs_bash = pytest.mark.skipif(
 
 
 FAKE_GH = """#!/bin/sh
+[ -n "$GH_LOG" ] && echo "$*" >> "$GH_LOG"
 [ -n "$FAIL_GH" ] && { echo "HTTP 502" >&2; exit 1; }
 case "$1" in
   pr) printf "%s" "${FAKE_PR:-[]}" ;;
@@ -95,6 +96,7 @@ case "$1" in
       *rate_limit*) echo '{"remaining": 4000, "reset": 0}' ;;
       *graphql*) echo '{"data": {"repository": {"issue": {"closedByPullRequestsReferences": {"nodes": []}}}}}' ;;
       *timeline*) printf "%s" "$FAKE_TIMELINE" ;;
+      */comments*) printf "%s" "${FAKE_COMMENTS:-[[]]}" ;;
       *) printf "%s" "$FAKE_ISSUE" ;;
     esac ;;
 esac
@@ -122,6 +124,7 @@ def run_step(job, tmp_path):
         exec_file="",
         cwd=ROOT,
         timeline=(),
+        comments=((),),
     ):
         if content is not None:
             outcome.write_text(content, encoding="utf-8")
@@ -132,6 +135,8 @@ def run_step(job, tmp_path):
             "FAKE_LINKED": linked,
             "FAKE_ISSUE": json.dumps({"state": "open", "user": {"login": "someone"}}),
             "FAKE_TIMELINE": json.dumps([list(timeline)]),
+            "FAKE_COMMENTS": json.dumps([list(page) for page in comments]),
+            "GH_LOG": str(tmp_path / "gh.log"),
             "FAIL_GH": "1" if fail_gh else "",
             "ISSUE_NUMBER": "42",
             "REPO": "amd/gaia",
@@ -315,13 +320,33 @@ def _open_pr_mention(number):
 
 
 @needs_bash
-def test_an_existing_fix_skips_the_run(run_step):
+def test_an_existing_fix_skips_the_run_and_says_so_on_the_issue(run_step, tmp_path):
     result, summary, outputs = run_step(
         "Skip if the issue already has a fix", timeline=[_open_pr_mention(77)]
     )
     assert result.returncode == 0, result.stderr
     assert "fix=PR #77 by @maint is open" in outputs
     assert "did not run" in summary
+    log = (tmp_path / "gh.log").read_text(encoding="utf-8")
+    assert "issue comment 42 --repo amd/gaia" in log
+    assert "Auto-fix didn't start: PR #77 by @maint is open and mentions it" in log
+    assert "re-add the `bug` label" in log
+
+
+@needs_bash
+def test_a_skip_already_said_on_the_issue_is_not_said_again(run_step, tmp_path):
+    said = {
+        "user": {"login": "github-actions[bot]"},
+        "body": "<!-- autofix-deferred: PR #77 by @maint is open and mentions it -->",
+    }
+    result, _, outputs = run_step(
+        "Skip if the issue already has a fix",
+        timeline=[_open_pr_mention(77)],
+        comments=[[said]],
+    )
+    assert result.returncode == 0, result.stderr
+    assert "fix=PR #77" in outputs
+    assert "issue comment" not in (tmp_path / "gh.log").read_text(encoding="utf-8")
 
 
 @needs_bash
@@ -354,10 +379,7 @@ def test_publish_rechecks_with_the_same_lookup(job, publish):
 def test_a_dropped_fix_says_on_the_issue_what_it_deferred_to(publish, tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    (bin_dir / "gh").write_text(
-        '#!/bin/sh\necho "$*" >> "$GH_LOG"\n' + FAKE_GH.split("\n", 1)[1],
-        encoding="utf-8",
-    )
+    (bin_dir / "gh").write_text(FAKE_GH, encoding="utf-8")
     (bin_dir / "gh").chmod(0o755)
     log, output = tmp_path / "gh.log", tmp_path / "output"
     result = subprocess.run(
@@ -386,12 +408,9 @@ def test_a_dropped_fix_says_on_the_issue_what_it_deferred_to(publish, tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert "fix=the issue is closed" in output.read_text(encoding="utf-8")
-    comment = next(
-        line
-        for line in log.read_text().splitlines()
-        if line.startswith("issue comment")
-    )
-    assert "already has one (the issue is closed)" in comment
+    calls = log.read_text(encoding="utf-8")
+    assert "issue comment 42 --repo amd/gaia" in calls
+    assert "this issue was closed meanwhile, so no PR was opened" in calls
 
 
 def test_a_stalled_fix_is_handed_to_a_maintainer(job):

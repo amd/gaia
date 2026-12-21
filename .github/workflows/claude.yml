@@ -1358,7 +1358,8 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          fix=$(python3 util/autofix_existing_fix.py --repo "$REPO" --issue "$ISSUE_NUMBER")
+          fix=$(python3 util/autofix_existing_fix.py --repo "$REPO" --issue "$ISSUE_NUMBER" \
+                  --tell-issue start)
           echo "fix=$fix" >> "$GITHUB_OUTPUT"
           if [ -n "$fix" ]; then
             echo "Issue #$ISSUE_NUMBER already has a fix ($fix), so auto-fix did not run." >> "$GITHUB_STEP_SUMMARY"
@@ -1888,13 +1889,13 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          fix=$(python3 util/autofix_existing_fix.py --repo "$REPO" --issue "$ISSUE_NUMBER")
+          # The finished fix is dropped, so the issue hears where its fix lives instead.
+          fix=$(python3 util/autofix_existing_fix.py --repo "$REPO" --issue "$ISSUE_NUMBER" \
+                  --tell-issue publish)
           echo "fix=$fix" >> "$GITHUB_OUTPUT"
           if [ -n "$fix" ]; then
             echo "Issue #$ISSUE_NUMBER got a fix while this one was written ($fix), so it was not pushed." >> "$GITHUB_STEP_SUMMARY"
             echo "::notice title=Auto-fix not published::#$ISSUE_NUMBER already has a fix: $fix"
-            # The finished fix is dropped, so say where the issue's fix lives instead.
-            gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body "An automated fix was ready, but this issue already has one ($fix), so no second PR was opened."
           fi
 
       - name: Push the branch and open the PR
