@@ -7408,7 +7408,10 @@ TEST_F(GaiacppSidecar, DesktopLookupDeclinedAppDiscoveryEndsMouseRequest) {
     ASSERT_TRUE(result);
     EXPECT_EQ(result->value("answer", ""), "I skipped the app lookup as requested.");
     ASSERT_EQ(modelRequests().size(), 1u);
-    EXPECT_EQ(modelRequests().back().at("tools").size(), 1u);
+    const auto tools = modelRequests().back().at("tools");
+    std::set<std::string> offered;
+    for (const auto& tool : tools) offered.insert(tool.at("function").at("name").get<std::string>());
+    EXPECT_EQ(offered, (std::set<std::string>{"pc_app", "search_tools", "read_tool_output"}));
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupStopsIdenticalRejectedLookupsInTerminal) {
