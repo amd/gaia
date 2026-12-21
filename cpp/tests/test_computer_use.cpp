@@ -1575,6 +1575,29 @@ TEST(ComputerUseAgentTest, MouseMenuWithQuestionPreservesOtherLookups) {
     EXPECT_FALSE(contains(log, "visual menu Word wrap")) << log;
 }
 
+TEST(ComputerUseAgentTest, MenuNameWithoutReferenceIsOnlyALookup) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
+    backend.set("sim");
+    observation.set(R"({"app":"app:notepad","results":[{"address":"View [123456abcdef]"}]})");
+    for (const std::string query : {"View menu", "View", "Edit", "View [000000000000]"}) {
+        SCOPED_TRACE(query);
+        Rig rig;
+        auto options = rig.options(false);
+        options.interactiveApps = true;
+        GaiaAgent agent(rig.config(), options);
+        agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+            return ToolConfirmResult::ALLOW_ONCE;
+        });
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation", "collapse"}, {"app", "app:notepad"}, {"query", query}}));
+        rig.mock.pushResponse(answer("Checked."));
+        agent.processQuery("Close the View menu in Notepad without changing anything.");
+        const auto log = rig.starts();
+        EXPECT_FALSE(contains(log, "collapse")) << log;
+        EXPECT_EQ(contains(log, R"("operation":"controls","query":"View")"),
+                  query == "View" || query == "View menu") << log;
+    }
+}
+
 TEST(ComputerUseAgentTest, NamedMenuDoesNotLaunchOrReverseTheRequestedChange) {
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
     backend.set("sim");

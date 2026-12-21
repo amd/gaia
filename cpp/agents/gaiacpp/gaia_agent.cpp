@@ -1744,7 +1744,7 @@ void GaiaAgent::registerTools() {
             json args = ToolRegistry::coerceArgsToSchema(params, input);
             const auto error = ToolRegistry::validateArgsAgainstSchema(params, args);
             if (!error.empty()) throw std::invalid_argument(error);
-            const std::string op = args.at("operation");
+            std::string op = args.at("operation");
             if (op == "compose_slide" || slideDraft(turnRequest())) {
                 if (!desktopLookup_ || options_.scheduledDesktop || !slideDraft(turnRequest()) ||
                     op != "compose_slide" || args.size() != 1 || !turnToolCalls().empty())
@@ -1934,6 +1934,24 @@ void GaiaAgent::registerTools() {
                     !turnToolCalls().empty())
                     throw std::invalid_argument("Use calculate once for the requested Windows Calculator expression.");
                 return json{{"operation", op}, {"app", "Calculator"}, {"value", expression}};
+            }
+            // A model may propose the final menu operation with a bare
+            // lookup query. Treat only that first, explicitly named request
+            // as a read. Never infer a mutation from a label or stale ID.
+            if (desktopLookup_ && !options_.scheduledDesktop && turnToolCalls().empty() &&
+                (op == "expand" || op == "collapse") && args.size() == 3 &&
+                args.contains("app") && args.contains("query")) {
+                const auto text = detail::lowerAscii(turnRequest());
+                static const std::regex label(R"(^([a-zA-Z0-9-]+(?: +[a-zA-Z0-9-]+){0,2}?)(?: +menu)?$)",
+                                              std::regex::icase);
+                const auto query = detail::trim(args.value("query", ""));
+                std::smatch match;
+                if (op == namedMenuOperation(text) && std::regex_match(query, match, label) &&
+                    text.find(" " + detail::lowerAscii(match[1].str()) + " menu ") != std::string::npos) {
+                    op = "controls";
+                    args["operation"] = op;
+                    args["query"] = match[1].str();
+                }
             }
             if (!options_.scheduledDesktop && op != "controls") {
                 if (const auto direction = wheelDirection_; !direction.empty() &&
