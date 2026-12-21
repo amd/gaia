@@ -1276,6 +1276,20 @@ bool windowImageInspection(const std::string& request) {
     return namedWindowImage(text) && desktopImageRequest(text) && inspectDesktopOnly(request);
 }
 
+// Bind a missing reference only to a single actionable result from this
+// turn. Never correct an explicit but stale or conflicting reference.
+std::string impressReference(const json& page, const std::string& operation) {
+    if (!page.contains("app") || page.at("app") != "app:simpress" || page.contains("error") ||
+        !page.contains("results") || !page.at("results").is_array() || page.at("results").size() != 1 ||
+        (page.contains("total") && page.at("total") != 1)) return {};
+    const auto& row = page.at("results").front();
+    if (!row.contains("actions") || !row.at("actions").is_array() ||
+        !row.contains("address") || !row.at("address").is_string()) return {};
+    for (const auto& action : row.at("actions"))
+        if (action == operation) return row.at("address").get<std::string>();
+    return {};
+}
+
 // Keep mixed instructions on the normal planner. Preserve the case and
 // punctuation inside quotes instead of letting the model paraphrase text.
 std::string blankSlideTitle(const std::string& request) {
@@ -1603,6 +1617,11 @@ void GaiaAgent::registerTools() {
                     if (args.value("query", "") == query) args.erase("query");
                     static const std::regex label(R"(Click to add Title \[[0-9a-f]{12}\])", std::regex::icase);
                     static const std::regex picker(R"(Select a Template \[[0-9a-f]{12}\])");
+                    if (turnToolCalls().size() == 1 && !args.contains("control")) {
+                        const auto& first = turnToolCalls().front();
+                        if (first.succeeded && first.name == "pc_app" && first.args.value("operation", "") == "controls")
+                            args["control"] = impressReference(json::parse(first.output, nullptr, false), op);
+                    }
                     if (!known || turnToolCalls().size() != 1 || args.size() != (edit ? 4u : 3u) ||
                         op != (edit ? "type" : "dismiss") || (edit && args.value("value", "") != title) ||
                         !std::regex_match(args.value("control", ""), edit ? label : picker))
@@ -4524,7 +4543,9 @@ std::string GaiaAgent::completedToolAnswer() const {
         }
         if (last.args.value("operation", "") == "type" && page.is_object() && !page.contains("error") &&
             !page.contains("unconfirmed_change") && page.contains("confirmed") && page.at("confirmed") == true &&
-            page.contains("address") && page.at("address") == last.args.at("control"))
+            page.contains("address") && turnToolCalls().size() == 2 &&
+            page.at("address") == impressReference(json::parse(turnToolCalls().front().output, nullptr, false), "type") &&
+            page.at("address") != "")
             return "I set the slide title and verified it in Impress.";
         return "I couldn't verify the title. Check the slide before typing again.";
     }
@@ -4532,7 +4553,9 @@ std::string GaiaAgent::completedToolAnswer() const {
         const auto page = json::parse(last.output, nullptr, false);
         if (page.is_object() && !page.contains("error") && !page.contains("unconfirmed_change") &&
             page.contains("confirmed") && page.at("confirmed") == true &&
-            page.contains("address") && page.at("address") == last.args.at("control"))
+            page.contains("address") && turnToolCalls().size() == 2 &&
+            page.at("address") == impressReference(json::parse(turnToolCalls().front().output, nullptr, false), "dismiss") &&
+            page.at("address") != "")
             return "I closed the template picker and left the presentation open.";
         return "I couldn't verify that the template picker closed. I didn't try again.";
     }

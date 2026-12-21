@@ -7894,7 +7894,7 @@ TEST_F(GaiacppSidecar, DesktopLookupTypesImpressTitleWithoutRepeatingTheEdit) {
     mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "LibreOffice Impress"},
                                                   {"query", "slide title"}}));
     mock().pushResponse(nativeToolReply("pc_app", {{"operation", "type"}, {"app", "LibreOffice Impress"}, {"query", "slide title"},
-                                                  {"control", "Click to add Title [abcdef123456]"}, {"value", "Gaia on the desktop"}}));
+                                                  {"value", "Gaia on the desktop"}}));
     mock().pushResponse(answerReply("Unexpected extra model call."));
     Turn run(port_, queryBody("picker", "Set the title of the blank slide in LibreOffice Impress to Gaia on the desktop.", opts));
     auto card = run.waitType("needs_confirmation");
