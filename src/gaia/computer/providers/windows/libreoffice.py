@@ -40,6 +40,6 @@ def window_component(image, title):
     if root is None or Path(image) != root / "soffice.bin":
         return None
     for name in _COMPONENTS:
-        if title.endswith(" - LibreOffice " + name):
+        if title.endswith((" - LibreOffice " + name, " \u2014 LibreOffice " + name)):
             return "s" + name.lower()
     return None

@@ -350,6 +350,10 @@ def test_office_component_launch_and_host_match(monkeypatch, tmp_path):
     assert office.launcher(app_id, "../simpress") is None
     title = "Untitled 1 - LibreOffice Impress"
     assert office.window_component(host, title) == "simpress"
+    assert (
+        office.window_component(host, "Untitled 1 \u2014 LibreOffice Impress")
+        == "simpress"
+    )
     assert office.window_component(host, "Untitled 2 - LibreOffice Calc") == "scalc"
     assert office.window_component(host, "Select a Template") is None
     assert office.window_component(tmp_path / "other" / host.name, title) is None
@@ -1028,6 +1032,37 @@ def test_open_activates_only_one_verified_packaged_window(monkeypatch):
         activate("app:time", controls)
     window.focused = True
     assert activate("app:time", controls) == "window:10"
+
+
+def test_open_reuses_top_visible_component_without_launch(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    provider = A.AppProvider()
+    entry = A.AppEntry(
+        "simpress",
+        "LibreOffice Impress",
+        "TheDocumentFoundation.LibreOffice.Impress",
+        "simpress",
+        None,
+        True,
+        2,
+    )
+    monkeypatch.setattr(A.libreoffice, "launcher", lambda *_: "simpress.exe")
+    monkeypatch.setattr(provider, "_entry", lambda address: entry)
+    windows = [
+        SimpleNamespace(hwnd=1, app="swriter", focused=False, state="normal"),
+        SimpleNamespace(hwnd=2, app="simpress", focused=False, state="minimized"),
+        SimpleNamespace(hwnd=3, app="simpress", focused=True, state="normal"),
+        SimpleNamespace(hwnd=4, app="simpress", focused=False, state="normal"),
+    ]
+    monkeypatch.setattr(provider, "_windows", lambda: windows)
+    controls = Mock()
+    controls._window_app.return_value = "simpress"
+    assert provider.activate_packaged_window("app:simpress", controls) == "window:3"
+    controls.focus_window.assert_called_once_with(
+        3, controls.input_guard.begin.return_value, activation_only=True
+    )
 
 
 def test_open_reuses_only_the_exact_visible_foreground_app(monkeypatch):
