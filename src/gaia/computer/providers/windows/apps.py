@@ -810,6 +810,45 @@ class AppProvider(Provider):
         with _DpiAware():
             return self._desk.windows()
 
+    def desktop_layout(self) -> Dict[str, Any]:
+        """A fresh front-to-back snapshot, without titles, handles or content."""
+        names = {
+            "calculatorapp": "Calculator",
+            "mspaint": "Paint",
+            "chatgpt": "ChatGPT",
+            "skydive": "Skydive",
+            "microsoft.msn.weather": "Weather",
+            "chrome": "Chrome",
+            "msedge": "Edge",
+            "explorer": "File Explorer",
+            "notepad": "Notepad",
+            "slack": "Slack",
+            "claude": "Claude",
+            "code": "Visual Studio Code",
+            "ms-clock": "Clock",
+            "time": "Clock",
+            "systemsettings": "Settings",
+            "outlook": "Outlook",
+            "olk": "Outlook",
+            "blender": "Blender",
+        }
+        layout = []
+        partial = False
+        for window in self._windows():
+            if window.state == "minimized":
+                continue
+            key = window.app or ""
+            if (
+                not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.+-]{0,55}", key)
+                or tier_of(key) == TIER_NEVER
+                or window.monitor < 1
+                or len(layout) >= 32
+            ):
+                partial = True
+                continue
+            layout.append({"display": window.monitor, "app": names.get(key, key)})
+        return {"layout": layout, "partial": partial}
+
     def _entries(self, fresh: bool = False) -> Dict[str, AppEntry]:
         """Installed apps joined with one process snapshot and one window listing.
 

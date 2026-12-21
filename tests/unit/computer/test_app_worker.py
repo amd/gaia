@@ -58,6 +58,73 @@ def app(monkeypatch):
     session.pc.close()
 
 
+def test_packaged_ui_is_a_protected_gaia_host():
+    from gaia.computer.gate import GAIA_APPS, TIER_NEVER, tier_of
+
+    assert "gaia-ui" in GAIA_APPS
+    assert tier_of("gaia-ui.exe") == TIER_NEVER
+
+
+def test_desktop_layout_only_reports_open_app_names_and_displays(monkeypatch):
+    from types import SimpleNamespace
+
+    from gaia.computer.providers.windows.apps import AppProvider
+
+    def window(app, monitor=1, state="normal"):
+        return SimpleNamespace(
+            app=app, monitor=monitor, state=state, title="private", hwnd=123456
+        )
+
+    windows = [
+        window("mspaint", 2),
+        window("chrome", 1, "maximized"),
+        window("slack", 1, "minimized"),
+        window("notepad", 2),
+        window("keepass"),
+        window(None),
+        window("unsafe\nname"),
+        window("slack", 0),
+    ]
+    provider = AppProvider()
+    monkeypatch.setattr(provider, "available", lambda: True)
+    monkeypatch.setattr(provider, "_windows", lambda: windows)
+    gate = Gate()
+    approval = PersonApproval("layout test")
+    gate.set_level(Level.APPS, approval, keep=False)
+    session = AppSession(Computer([provider], gate=gate))
+    monkeypatch.setattr("gaia.computer.app_worker.simulated", lambda: False)
+    monkeypatch.setattr(
+        "gaia.computer.app_worker.sys", SimpleNamespace(platform="win32")
+    )
+    request = dict(operation="find", query="desktop layout")
+    try:
+        assert session.dispatch(request, approval) == {
+            "layout": [
+                {"display": 2, "app": "Paint"},
+                {"display": 1, "app": "Chrome"},
+                {"display": 2, "app": "Notepad"},
+            ],
+            "partial": True,
+        }
+        assert not session.apps and not gate.granted()
+        windows.clear()
+        assert session.dispatch(request, approval) == {"layout": [], "partial": False}
+        windows.append(window("microsoft.msn.weather"))
+        assert session.dispatch(request, approval)["layout"] == [
+            {"display": 1, "app": "Weather"}
+        ]
+        windows.extend([window("chrome")] * 33)
+        result = session.dispatch(request, approval)
+        assert len(result["layout"]) == 32 and result["partial"]
+        with pytest.raises(ComputerError):
+            session.dispatch(dict(request, offset=1), approval)
+        gate.set_level(Level.OFF, approval, keep=False)
+        with pytest.raises(ComputerError):
+            session.dispatch(request, approval)
+    finally:
+        session.pc.close()
+
+
 @pytest.mark.parametrize("source", ["window image", None])
 def test_image_click_requires_a_target_from_window_pixels(app, monkeypatch, source):
     from unittest.mock import Mock

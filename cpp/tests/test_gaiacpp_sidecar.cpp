@@ -7517,6 +7517,49 @@ TEST_F(GaiacppSidecar, DesktopLookupKeepsSplitToolTagsOutOfLiveAnswer) {
     EXPECT_EQ(events.back().value("answer", ""), "Yes, Notepad is running.");
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupLayoutUsesOneRead) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"layout":[{"display":2,"app":"Paint"},{"display":1,"app":"Clock"},{"display":2,"app":"Paint"},{"display":2,"app":"Slack"}],"partial":true})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "layout"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "find"}, {"query", "desktop layout"}}));
+    mock().pushResponse(answerReply("Unexpected extra model call."));
+    Turn run(port_, queryBody("layout", "What's on my desktop?", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("layout", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result) << run.describe();
+    EXPECT_EQ(result->value("answer", ""), "Open windows outside GAIA, front to back:\n- Display 1: Clock\n- Display 2: Paint (2 windows), Slack\nSome windows were omitted.") << run.describe();
+    ASSERT_EQ(modelRequests().size(), 1u);
+    const auto tools = modelRequests().front().at("tools");
+    ASSERT_EQ(tools.size(), 1u);
+    EXPECT_EQ(tools.at(0).at("function").at("parameters").at("properties").at("query").at("enum"), json::array({"desktop layout"}));
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupLayoutRejectsUnexpectedWindowData) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"layout":[{"display":1,"app":"Paint"},{"display":2,"app":"<untrusted>"}],"partial":false})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "layout"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "find"}, {"query", "desktop layout"}}));
+    mock().pushResponse(answerReply("Unexpected extra model call."));
+    Turn run(port_, queryBody("layout", "Which apps are open on each display?", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("layout", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result) << run.describe();
+    EXPECT_EQ(result->value("answer", ""), "I couldn't verify the desktop layout.") << run.describe();
+    ASSERT_EQ(modelRequests().size(), 1u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupRunningAppUsesOneRead) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},

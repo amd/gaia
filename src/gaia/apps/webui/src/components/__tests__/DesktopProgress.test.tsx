@@ -79,6 +79,13 @@ it('describes a Slack tab check without assuming it needed a click', () => {
     expect(transcriptSummary([{ ...row, refused: true }])).not.toBe('Checked Slack');
 });
 
+it('identifies a desktop layout read without listing windows in progress', () => {
+    const row = { ...reads[0], detail: 'operation: find, query: desktop layout', result: 'private' };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Checking open windows');
+    expect(transcriptSummary([row])).toBe('Checked open windows');
+    expect(transcriptSummary([{ ...row, success: false }])).not.toBe('Checked open windows');
+});
+
 it.each(['visual overview', 'visual question', 'visual question Private', 'window Private | visual overview', 'window Private|Visual question Private'])('shows %s without exposing screen content or claiming a click', query => {
     const row = { ...reads[0], result: 'Private', detail: JSON.stringify({
         operation: 'controls', app: 'Paint', query,

@@ -1262,6 +1262,8 @@ export const enMessages = {
     'activity.desktopPermission': 'Waiting for your permission',
     'activity.desktopLookingFor': 'Looking for {app}',
     'activity.desktopLookedFor': 'Looked for {app}',
+    'activity.desktopLayout': 'Checking open windows',
+    'activity.desktopLayoutDone': 'Checked open windows',
     'activity.desktopFind': 'Checking installed apps',
     'activity.desktopScreen': 'Reading the screen',
     'activity.desktopClickUnconfirmed': 'Click not verified',

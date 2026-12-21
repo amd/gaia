@@ -322,7 +322,10 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
     if (op === '_reorder' && last.success && !last.active && last.desktopObservation === 'transferred')
         return { label: t('activity.desktopTransferred'), urgent };
     if (op === '_find') {
-        const app = knownApp(desktopArgs(last.detail).query);
+        const query = desktopArgs(last.detail).query;
+        if (query === 'desktop layout')
+            return { label: t(last.active ? 'activity.desktopLayout' : 'activity.desktopLayoutDone'), urgent };
+        const app = knownApp(query);
         return { label: app ? t('activity.desktopLookingFor', { app }) : t('activity.desktopFind'), urgent };
     }
     const prior = calls[calls.length - 2];
@@ -415,6 +418,9 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
             };
         }
         if (op === '_find') {
+            if (args.query === 'desktop layout') return {
+                label: ref('activity.desktopLayoutDone'), activeLabel: ref('activity.desktopLayout'),
+            };
             const app = knownApp(args.query);
             if (app) return {
                 label: ref('activity.desktopLookedFor', { app }),

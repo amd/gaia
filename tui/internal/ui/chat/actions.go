@@ -122,7 +122,9 @@ func desktopCall(args json.RawMessage) callInfo {
 	case "find":
 		info.Category = "desktop-read"
 		info.Derived = "Check installed apps"
-		if argValue(args, "query") == "running" {
+		if argValue(args, "query") == "desktop layout" {
+			info.Derived = "Check open windows"
+		} else if argValue(args, "query") == "running" {
 			info.Derived = "Check running apps"
 		}
 	case "controls":

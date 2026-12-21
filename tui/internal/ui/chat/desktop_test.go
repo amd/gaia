@@ -22,6 +22,13 @@ func TestDesktopApprovalDetailDoesNotRepeatHeadlineTime(t *testing.T) {
 	}
 }
 
+func TestDesktopLayoutProgress(t *testing.T) {
+	info := desktopCall(json.RawMessage(`{"operation":"find","query":"desktop layout"}`))
+	if info.Derived != "Check open windows" || info.Category != "desktop-read" {
+		t.Fatalf("unexpected layout progress: %+v", info)
+	}
+}
+
 func TestDesktopVisualWindowProgress(t *testing.T) {
 	for _, query := range []string{"visual question private", "visual menu private", "window private | Visual overview", "window private|visual label private"} {
 		args, err := json.Marshal(map[string]string{"operation": "controls", "app": "Paint", "query": query})

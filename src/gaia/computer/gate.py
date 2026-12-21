@@ -100,7 +100,9 @@ _CONFIRM = frozenset(
     {"systemsettings", "control", "gnome-control-center", "systempreferences"}
 )
 #: Current and legacy GAIA hosts. Quitting one could end the active request.
-GAIA_APPS = frozenset({"gaia", "gaia-agent", "gaia-tui", "gaia-cli", "gaiacpp"})
+GAIA_APPS = frozenset(
+    {"gaia", "gaia-agent", "gaia-ui", "gaia-tui", "gaia-cli", "gaiacpp"}
+)
 
 #: Never granted: credentials, money, security prompts, things that type for
 #: you, hosts that carry many unrelated windows, and GAIA itself.

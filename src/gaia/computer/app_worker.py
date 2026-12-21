@@ -894,6 +894,10 @@ class AppSession:
                     else "Use open with query Managed Chrome to start the dedicated window."
                 ),
             }
+        if op == "find" and query.strip().casefold() == "desktop layout":
+            if sys.platform != "win32" or simulated() or offset:
+                raise Refused("Desktop layout needs one live Windows snapshot.")
+            return self.pc._enter("app")[0].desktop_layout()
         if op == "find":
             page = self.pc.find("app", query, offset=offset)
             for row in page["results"]:
