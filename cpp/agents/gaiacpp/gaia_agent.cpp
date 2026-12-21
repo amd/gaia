@@ -4086,9 +4086,15 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
         if (row.contains("properties") && row.at("properties").contains("source") &&
             row.at("properties").at("source") == "window image" && row.contains("address") &&
             row.contains("actions") && row.at("actions") == json::array({"click"})) {
-            result["note"] = "One image target found. No click performed by this lookup.";
-            result["available_action"] = {{"operation", "click"}, {"app", result.at("app")},
-                                          {"control", row.at("address")}};
+            const auto& props = row.at("properties");
+            if (props.contains("expanded") && props.at("expanded") == true) {
+                result["note"] = "Menu already open. Clicking it would close it. Read the requested item "
+                                 "with controls now. Leave the menu open unless asked to close it.";
+            } else {
+                result["note"] = "One image target found. No click performed by this lookup.";
+                result["available_action"] = {{"operation", "click"}, {"app", result.at("app")},
+                                              {"control", row.at("address")}};
+            }
         }
     }
     // Older workers and post-click reads can report the interruption

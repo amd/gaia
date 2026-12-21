@@ -7102,6 +7102,27 @@ TEST_F(GaiacppSidecar, DesktopLookupLanguageHintsDoNotRestrictAppOperations) {
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupExpandedMenuDoesNotSuggestClosingIt) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:notepad","results":[{"address":"View [abcdef123456]","properties":{"source":"window image","expanded":true},"actions":["click"]}]})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "open-menu"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Notepad"},
+                                                   {"query", "visual menu View"}}));
+    mock().pushResponse(answerReply("The View menu is already open."));
+    Turn run(port_, queryBody("open-menu-read", "In Notepad, click the View menu with the mouse and check Word wrap.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("open-menu-read", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    const auto requests = modelRequests();
+    ASSERT_GE(requests.size(), 2u);
+    EXPECT_NE(requests[1].dump().find("Menu already open"), std::string::npos);
+    EXPECT_EQ(requests[1].dump().find("available_action"), std::string::npos);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupNeverAcceptsAClickClaimForAReadOnlyTrace) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
