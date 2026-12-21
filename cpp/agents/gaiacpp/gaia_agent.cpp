@@ -790,12 +790,30 @@ std::string visualQuestionApp(const std::string& request) {
     static const std::regex other(
         R"(\b(attached|saved|previous|uploaded|pasted|click|press|type|delete|send|close|open|save|select|toggle|change|download|then|password|secret|token|code)\b)",
         std::regex::icase);
-    if (!std::regex_search(text, visual) || std::regex_search(text, other)) return {};
+    if (!std::regex_search(text, visual)) return {};
+    // Strip only a trailing read-only qualifier for classification. The
+    // image reader still receives the original, unmodified user request.
+    static const std::regex qualifier(
+        R"([,.?!]? +(?:please +)?(?:do not|don't|don’t) +(?:change|click|touch|edit) +anything[.!]?$)",
+        std::regex::icase);
+    const auto question = std::regex_replace(text, qualifier, "");
+    if (std::regex_search(question, other)) return {};
+    static const std::regex appFirst(
+        R"(^(?:please )?(?:can you )?(?:look at|check|inspect|in) (?:the )?([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?) window(?:,| and|, and)? (?:tell me |show me )?(?:what|which|how many|where|describe|is|are)[a-z0-9 ,'-]{1,100}[?.!]?$)",
+        std::regex::icase);
+    static const std::regex mixed(
+        R"(\b(and then|or|also|switch|move|draw|make|create|edit|remove|resize|copy|paste|drag|run|write|print|share|compare|search|file|folder|browser|my|this|that|earlier|without|never|avoid|screenshot)\b)",
+        std::regex::icase);
+    std::smatch first;
+    if (std::regex_match(question, first, appFirst) && !std::regex_search(question, mixed)) {
+        const auto name = first.str(1);
+        return detail::lowerAscii(name) == "windows settings" ? "Settings" : name;
+    }
     static const std::regex pattern(
         R"(^(?:please )?(?:what|which|how many|where|describe|is|are|can you describe) [a-z0-9 ,'-]{1,110} (?:in|on|of) (?:the )?([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?) window[?.!]?$)",
         std::regex::icase);
     std::smatch match;
-    if (!std::regex_match(text, match, pattern)) return {};
+    if (!std::regex_match(question, match, pattern)) return {};
     const auto app = match[1].str();
     return detail::lowerAscii(app) == "windows settings" ? "Settings" : app;
 }

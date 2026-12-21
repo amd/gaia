@@ -7615,6 +7615,32 @@ TEST_F(GaiacppSidecar, DesktopLookupStopwatchValueUsesOneRead) {
     EXPECT_EQ(modelRequests().size(), 1u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionRecognizesWindowFirstAndPreservesMixedActions) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    int n = 0;
+    for (const auto& task : {"Look at the Paint window and tell me what's on the canvas. Don't change anything.",
+                             "In the Studio window, how many shapes are visible?",
+                             "Inspect the Paint window and describe the drawing. Do not click anything.",
+                             "Look at the Paint window and describe the canvas and draw a circle.",
+                             "In the Studio window, what shapes are visible? Save a copy.",
+                             "Look at the Paint window and tell me what's on the canvas without a screenshot."}) {
+        mock().pushResponse(answerReply("Unable to confirm."));
+        Turn run(port_, queryBody("window-first-" + std::to_string(++n), task, {{"model", "Qwen4-35B-A3B-GGUF"}}));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto req = modelRequests().back();
+        const auto& tools = req.at("tools");
+        if (n > 3) {
+            EXPECT_EQ(tools.dump().find("\"enum\":[\"visual question\"]"), std::string::npos) << task;
+            continue;
+        }
+        ASSERT_EQ(tools.size(), 1u) << task;
+        const auto& props = tools.front().at("function").at("parameters").at("properties");
+        EXPECT_EQ(props.at("operation").at("enum"), json::array({"controls"}));
+        EXPECT_EQ(props.at("app").at("enum"), json::array({n == 2 ? "Studio" : "Paint"}));
+        EXPECT_EQ(props.at("query").at("enum"), json::array({"visual question"}));
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionUsesLocalObservationWithoutSecondCall) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
