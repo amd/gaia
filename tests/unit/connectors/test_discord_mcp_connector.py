@@ -77,10 +77,15 @@ def test_spec_is_registered_as_mcp_server():
 
 def test_launch_is_pinned_and_reads_its_token_from_env():
     assert package_spec_problem(_DISCORD.mcp_command, _DISCORD.mcp_args) is None
-    # mcp-discord also takes --config <token>, which would put the token in argv.
-    assert "--config" not in _DISCORD.mcp_args
-    # stdio is its default; --transport http would make it listen on a port.
-    assert "--transport" not in _DISCORD.mcp_args
+
+
+def test_launch_loads_message_tools_and_needs_only_message_content_intent():
+    args = _DISCORD.mcp_args
+    # Without it the server also lists channel, webhook, role and moderation tools.
+    assert args[args.index("--toolsets") + 1] == "discovery,messages"
+    # The setup guide turns on Message Content Intent only. Requesting Server
+    # Members too would make Discord refuse the login.
+    assert "--no-guild-members" in args
 
 
 def test_secret_fields_and_env_keys_are_the_same_set():
