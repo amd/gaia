@@ -61,16 +61,19 @@ class LookupFailed(RuntimeError):
     """A GitHub call failed for a reason other than a rate limit."""
 
 
+class NotFound(LookupFailed):
+    """GitHub answered 404."""
+
+
 def _gh_json(args: Sequence[str]):
     try:
         done = run_command(["gh", *args], MAX_WAIT_SECONDS, timeout=300)
     except RateLimitWaitExceeded as exc:
         raise LookupFailed(str(exc)) from exc
     if done.returncode != 0:
-        raise LookupFailed(
-            f"gh {' '.join(args)} failed ({done.returncode}): "
-            f"{(done.stderr or done.stdout or '').strip()[:500]}"
-        )
+        detail = (done.stderr or done.stdout or "").strip()
+        error = NotFound if "(HTTP 404)" in detail else LookupFailed
+        raise error(f"gh {' '.join(args)} failed ({done.returncode}): {detail[:500]}")
     return json.loads(done.stdout)
 
 
@@ -169,14 +172,24 @@ def find(
     pr_prefix = f"https://github.com/{repo}/pull/".lower()
 
     def landed(sha: str) -> bool:
-        # A squash merge leaves the branch commit off main, so its PR is asked too.
-        compare = gh_json(
-            ["api", f"repos/{repo}/compare/main...{sha}", "--jq", "{status: .status}"]
-        )
+        try:
+            compare = gh_json(
+                [
+                    "api",
+                    f"repos/{repo}/compare/main...{sha}",
+                    "--jq",
+                    "{status: .status}",
+                ]
+            )
+        except NotFound:
+            # Force-pushed away and garbage-collected: no work is in progress there.
+            return True
         if compare["status"] in ("identical", "behind"):
             return True
+        # A squash merge leaves the branch commit off main, so ask its PRs: finished
+        # once it has some and none is still open (a closed PR may be reopened as another).
         pulls = gh_json(["api", f"repos/{repo}/commits/{sha}/pulls"])
-        return any(pr["state"] == "closed" for pr in pulls)
+        return bool(pulls) and not any(pr["state"] == "open" for pr in pulls)
 
     return existing_fix(
         repo,

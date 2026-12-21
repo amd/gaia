@@ -146,6 +146,8 @@ def test_a_landed_refs_commit_stops_blocking_auto_fix():
         ("behind", [], True),  # an older main commit
         ("diverged", [{"state": "closed"}], True),  # squash-merged or abandoned PR
         ("diverged", [{"state": "open"}], False),  # a PR still under review
+        # PR A closed, then the same commit reopened as PR B, which never names it.
+        ("diverged", [{"state": "closed"}, {"state": "open"}], False),
         ("ahead", [], False),  # a pushed branch with no PR yet
     ],
 )
@@ -185,6 +187,8 @@ def _fake_gh(
     def gh_json(args):
         calls.append(args)
         if "/compare/" in args[1]:
+            if isinstance(compare, Exception):
+                raise compare
             return {"status": compare}
         if args[1].endswith("/pulls"):
             return list(pulls)
@@ -342,3 +346,42 @@ def test_a_failed_comment_exits_1(monkeypatch, capsys):
     monkeypatch.setattr(fix, "run_command", gh)
     assert fix.main(["--repo", REPO, "--issue", "1", "--tell-issue", "start"]) == 1
     assert "HTTP 403" in capsys.readouterr().err
+
+
+def test_a_commit_gone_from_the_repo_is_not_work_in_progress():
+    # Force-pushed away and garbage-collected: the compare answers 404.
+    gh_json, calls = _fake_gh(
+        timeline=[commit_ref()],
+        compare=fix.NotFound("gh: Not Found (HTTP 404)"),
+        issue=BY_MAINTAINER,
+    )
+    assert fix.find(REPO, 8547, gh_json) is None
+    assert not any(c[1].endswith("/pulls") for c in calls if len(c) > 1)
+
+
+def test_any_other_compare_error_stays_loud():
+    gh_json, _ = _fake_gh(
+        timeline=[commit_ref()],
+        compare=fix.LookupFailed("gh: Server Error (HTTP 502)"),
+        issue=BY_MAINTAINER,
+    )
+    with pytest.raises(fix.LookupFailed, match="502"):
+        fix.find(REPO, 8547, gh_json)
+
+
+@pytest.mark.parametrize(
+    "stderr,error",
+    [
+        ("gh: Not Found (HTTP 404)", fix.NotFound),
+        ("gh: Server Error (HTTP 502)", fix.LookupFailed),
+    ],
+)
+def test_only_a_404_is_reported_as_not_found(monkeypatch, stderr, error):
+    monkeypatch.setattr(
+        fix,
+        "run_command",
+        lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 1, "", stderr),
+    )
+    with pytest.raises(error) as raised:
+        fix._gh_json(["api", "repos/amd/gaia/compare/main...abc"])
+    assert type(raised.value) is error
