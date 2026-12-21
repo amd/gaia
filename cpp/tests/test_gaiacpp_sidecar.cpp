@@ -7862,6 +7862,26 @@ TEST_F(GaiacppSidecar, DesktopLookupOpensImpressWithOneModelCall) {
     EXPECT_EQ(props.at("query").at("enum"), json::array({"LibreOffice Impress"}));
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupStopsAfterBlockedImpressActivation) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"status":"error","error":"Windows did not bring the existing app to the front."})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "running"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "open"}, {"query", "LibreOffice Impress"}}));
+    mock().pushResponse(answerReply("Unexpected extra model call."));
+    Turn run(port_, queryBody("running", "Open LibreOffice Impress on my PC.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("running", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result) << run.describe();
+    EXPECT_EQ(result->value("answer", ""), "LibreOffice Impress is running, but I couldn't bring it to the front. I didn't open another window.") << run.describe();
+    ASSERT_EQ(modelRequests().size(), 1u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupClockReportsTakeoverBeforeNavigationFailure) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},

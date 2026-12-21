@@ -4233,6 +4233,13 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         return options_.scheduledDesktop ? "I stopped because someone took control of the desktop." : kDesktopPause;
     if (error == kWindowsPromptBlocked)
         return "A Windows prompt needs your attention. I stopped so you can answer it.";
+    if (desktopLookup_ && !options_.scheduledDesktop &&
+        (error == "Windows did not bring the existing app to the front." ||
+         error == "The requested window is not in front." ||
+         error == "The app dialog changed before activation.")) {
+        if (const auto app = standaloneLaunch(turnRequest()); !app.empty())
+            return app + " is running, but I couldn't bring it to the front. I didn't open another window.";
+    }
     if (desktopLookup_ && !options_.scheduledDesktop && !settingsSearch(turnRequest()).empty()) {
         if (result.value("status", "") == "denied") return "I skipped the Settings search.";
         return "I couldn't verify the search in Windows Settings. I stopped without selecting a result.";
