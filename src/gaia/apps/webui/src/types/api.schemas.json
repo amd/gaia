@@ -751,7 +751,8 @@
               "unconfirmed",
               "expanded",
               "collapsed",
-              "transferred"
+              "transferred",
+              "clicked_tab"
             ],
             "type": "string"
           },

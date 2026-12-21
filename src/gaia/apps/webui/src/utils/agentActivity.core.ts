@@ -739,6 +739,8 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
             const route = desktopRoute(step.detail);
             if (route) return t('activity.desktopChecked', { app: route });
             const section = desktopSection(step.detail);
+            if (section && step.desktopObservation === 'clicked_tab')
+                return t('activity.clickedSection', { target: sectionTarget(section, t) });
             if (section && step.windowRegion == null && step.desktopObservation !== 'unconfirmed')
                 return t('activity.desktopChecked', { app: sectionTarget(section, t) });
             const argsForImage = desktopArgs(step.detail);

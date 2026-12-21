@@ -158,6 +158,9 @@ export function toolResultUpdates(event: StreamEvent): Partial<AgentStep> {
             updates.desktopObservation = 'expanded';
         else if (observation.confirmed === true && (menuClick || observation.action === 'collapse') && observation.now === 'collapsed')
             updates.desktopObservation = 'collapsed';
+        else if (observation.confirmed === true && observation.action === 'click' && observation.now === 'selected'
+            && (observation.already_selected === undefined || observation.already_selected === false))
+            updates.desktopObservation = 'clicked_tab';
         else if (observation.confirmed === true && observation.action === 'reorder' && observation.transferred === true)
             updates.desktopObservation = 'transferred';
         else if (observation.calendar) updates.desktopObservation = 'prices';

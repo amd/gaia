@@ -622,7 +622,7 @@ export interface AgentStepResponse {
   decision?: string | null;
   declined?: boolean | null;
   desktopObservation?:
-    ("prices" | "pending" | "search" | "unconfirmed" | "expanded" | "collapsed" | "transferred") | null;
+    ("prices" | "pending" | "search" | "unconfirmed" | "expanded" | "collapsed" | "transferred" | "clicked_tab") | null;
   detail?: string | null;
   fileList?: FileListResponse | null;
   id: number;

@@ -181,6 +181,13 @@ it('describes a Slack tab check without assuming it needed a click', () => {
     const row = { ...reads[0], detail: JSON.stringify({ operation: 'click', app: 'Slack', query: 'Files' }) };
     expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Checking Files in Slack');
     expect(transcriptSummary([row])).toBe('Checked Files in Slack');
+    const receipt = { action: 'click', confirmed: true, now: 'selected' };
+    const finish = (data: object) => ({ ...row, ...toolResultUpdates({ type: 'tool_result', tool: 'pc_app', data } as StreamEvent) });
+    expect(transcriptSummary([finish(receipt)])).toBe('Clicked Files in Slack');
+    expect(desktopProgress([finish(receipt)], false)?.label).toBe('Clicked Files in Slack');
+    expect(transcriptSummary([finish({ ...receipt, action: 'controls' })])).toBe('Checked Files in Slack');
+    expect(transcriptSummary([finish({ ...receipt, already_selected: true })])).toBe('Checked Files in Slack');
+    expect(transcriptSummary([finish({ ...receipt, confirmed: false })])).toBe('Checked Files in Slack');
     expect(desktopProgress([row], false)?.label).toBe('Checked Files in Slack');
     expect(transcriptSummary([{ ...row, success: false }])).not.toBe('Checked Files in Slack');
     expect(transcriptSummary([{ ...row, refused: true }])).not.toBe('Checked Files in Slack');

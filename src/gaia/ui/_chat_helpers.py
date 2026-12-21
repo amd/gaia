@@ -4157,6 +4157,12 @@ def _desktop_observation(event: dict) -> Optional[str]:
     if event.get("success") is False:
         return None
     if data.get("confirmed") is True:
+        if (
+            data.get("action") == "click"
+            and data.get("now") == "selected"
+            and data.get("already_selected", False) is False
+        ):
+            return "clicked_tab"
         if data.get("action") == "reorder" and data.get("transferred") is True:
             return "transferred"
         menu_click = data.get("action") == "click" and data.get("menu_click") is True
