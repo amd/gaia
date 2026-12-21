@@ -43,6 +43,10 @@ function visualLookup(args: Record<string, unknown>): boolean {
         && /^(?:window [^|]+\|\s*)?visual (?:label|icon|menu|overview|question)(?:\s|$)/i.test(args.query);
 }
 
+export function desktopVisualRead(detail = ''): boolean {
+    return visualLookup(desktopArgs(detail));
+}
+
 function operationKey(args: Record<string, unknown>): string {
     const op = args.operation;
     if (op === 'launch') return '_open';
@@ -299,9 +303,9 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
     const urgent = waiting || paused || last.success === false;
     if (waiting) return { label: t('activity.desktopPermission'), urgent };
     if (urgent) return { label: toolRowText(last, t), urgent };
-    if (last.active && visualLookup(desktopArgs(last.detail))) {
+    if (last.active && desktopVisualRead(last.detail)) {
         const app = desktopAppName(last.detail ?? '');
-        return { label: t('activity.desktopScreen') + (app ? ' · ' + app : ''), urgent };
+        return { label: t('activity.desktopScreen') + (app ? ' · ' + app : ''), urgent, readingSince: last.timestamp };
     }
     const op = desktopOperation(last.detail);
     if (slackTab(last.detail))
@@ -585,7 +589,7 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
             const argsForImage = desktopArgs(step.detail);
             const imageApp = knownApp(argsForImage.app);
             if (imageApp && argsForImage.operation === 'controls' &&
-                (argsForImage.query === 'visual overview' || argsForImage.query === 'visual question'))
+                typeof argsForImage.query === 'string' && /^visual (?:overview$|question(?:\s|$))/i.test(argsForImage.query))
                 return t('activity.desktopChecked', { app: imageApp });
             const match = visualMatchLabel(step, t);
             if (!match && step.windowRegion == null) {

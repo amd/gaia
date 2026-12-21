@@ -1321,6 +1321,12 @@ button.flow-stage-head:focus-visible .flow-stage-text {
     display: block;
     animation: desktop-status-in var(--duration) var(--ease) both;
 }
+.desktop-read-time {
+    flex: none;
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+    color: var(--text-secondary);
+}
 .desktop-progress.is-live::after {
     content: "";
     position: absolute;

@@ -3,6 +3,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { DesktopProgress } from '../DesktopProgress';
 import { AgentActivity, stepsSummary as transcriptSummary, type ActivityRow } from '../AgentActivity';
 import { consolidateSteps, desktopProgress, stepsSummary } from '../../utils/agentActivity.core';
 import { toolResultUpdates } from '../../utils/toolEvents';
@@ -78,13 +79,36 @@ it('describes a Slack tab check without assuming it needed a click', () => {
     expect(transcriptSummary([{ ...row, refused: true }])).not.toBe('Checked Slack');
 });
 
-it.each(['visual overview', 'visual question'])('shows %s without exposing screen content or claiming a click', query => {
+it.each(['visual overview', 'visual question', 'visual question Private'])('shows %s without exposing screen content or claiming a click', query => {
     const row = { ...reads[0], result: 'Private', detail: JSON.stringify({
         operation: 'controls', app: 'Paint', query,
     }) };
     expect(transcriptSummary([row])).toBe('Checked Paint');
+    const { container } = render(<AgentActivity isActive={false} steps={[row]} />);
+    expect(container.querySelector('.lucide-eye')).toBeTruthy();
+    expect(container.textContent).not.toContain('Private');
     expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Reading the screen · Paint');
     expect(transcriptSummary([{ ...row, success: false }])).not.toBe('Checked Paint');
+});
+
+it('times long visual reads without repeating status announcements or timing permission prompts', () => {
+    vi.useFakeTimers();
+    const row = { ...reads[0], active: true, timestamp: Date.now(), detail: 'operation: controls, app: Paint, query: visual question' };
+    const progress = (waiting = false) => <DesktopProgress {...desktopProgress([row], waiting)!} open={false} toggle={vi.fn()} />;
+    const { rerender } = render(progress());
+    act(() => vi.advanceTimersByTime(2999));
+    expect(screen.queryByText('2s')).toBeNull();
+    act(() => vi.advanceTimersByTime(1001));
+    expect(screen.getByText('4s').getAttribute('aria-hidden')).toBe('true');
+    expect(screen.getByRole('status').textContent).toBe('Reading the screen · Paint');
+    row.timestamp = Date.now();
+    rerender(progress());
+    expect(screen.queryByText('4s')).toBeNull();
+    act(() => vi.advanceTimersByTime(60000));
+    expect(screen.getByText('1m 00s')).toBeTruthy();
+    rerender(progress(true));
+    expect(screen.queryByText('1m 00s')).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
 });
 
 it('keeps the measured region for screenshot clicks outside Settings', () => {

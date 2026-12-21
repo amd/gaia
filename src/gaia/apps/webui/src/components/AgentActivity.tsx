@@ -5,7 +5,7 @@ import { createContext, useState, useCallback, useContext, useEffect, useId, use
 import {
     ChevronRight,
     Wrench,
-    MousePointer2,
+    Eye, MousePointer2,
     PauseCircle,
     ListChecks,
     AlertCircle,
@@ -55,13 +55,14 @@ import {
     formatToolLatency, getToolLabels, isBackgroundStep, matchesStepFilter, readableListValue,
     skillName, thoughtLabel, toTimeline,
     type TimelineItem, type ToolLabels,
-    desktopConnectorFailure, desktopPaused, desktopProgress, desktopSetup, pausedDesktopRun, toolRowText as desktopRowText, stepsSummary as desktopSummary,
+    desktopConnectorFailure, desktopPaused, desktopProgress, desktopVisualRead, desktopSetup, pausedDesktopRun, toolRowText as desktopRowText, stepsSummary as desktopSummary,
 } from '../utils/agentActivity.core';
 import { plainTranslator, tEn, useT, type Translate } from '../i18n/useT';
 import { TOOL_ACTION_ALIASES, localizeCommandTitle, localizeLiveStatus, localizeNarration, splitToolAction } from '../utils/liveStatus';
 import { warningText } from '../utils/streamSteps';
 import { ensureModel } from '../stores/modelNeededStore';
 import { commandArg } from '../utils/commandArg';
+import { useNow, formatElapsed } from '../hooks/useActivityClock';
 import { DESKTOP_READING_MS, DesktopProgress } from './DesktopProgress';
 import './AgentActivity.css';
 import { MoodHostContext, StepGlyph } from './StepGlyph';
@@ -179,9 +180,10 @@ for (const name of Object.keys(TOOL_ICON)) {
     }
 }
 
-function getToolMeta(toolName?: string, mcp?: Pick<AgentStep, 'mcpServerLabel' | 'mcpTool'>): ToolMeta {
+function getToolMeta(toolName?: string, mcp?: Pick<AgentStep, 'mcpServerLabel' | 'mcpTool' | 'detail'>): ToolMeta {
     const bare = toolName ? bareToolName(toolName) : undefined;
-    const icon = toolName?.startsWith('mcp_gaia-computer_') ? MousePointer2
+    const icon = bare === 'pc_app' && desktopVisualRead(mcp?.detail) ? Eye
+        : toolName?.startsWith('mcp_gaia-computer_') ? MousePointer2
         : toolName?.startsWith('mcp_') ? Globe
         : bare && Object.prototype.hasOwnProperty.call(TOOL_ICON, bare) ? TOOL_ICON[bare] : Wrench;
     return { ...getToolLabels(toolName, mcp), icon };
@@ -676,29 +678,12 @@ export function stagesOf(steps: AgentStep[], running: boolean, stoppedShort: boo
     };
 }
 
-/** `8` -> "8s", `125` -> "2m 05s". */
-export function formatElapsed(seconds: number): string {
-    const s = Math.max(0, Math.floor(seconds));
-    if (s < 60) return `${s}s`;
-    return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
-}
+export { formatElapsed } from '../hooks/useActivityClock';
 
 export {
     argRows, autoApprovalMode, formatToolLatency, readableListValue, thoughtLabel, toTimeline,
 } from '../utils/agentActivity.core';
 export type { TimelineItem } from '../utils/agentActivity.core';
-
-/** Wall-clock milliseconds, re-rendering once a second while `ticking`. */
-function useNow(ticking: boolean): number {
-    const [now, setNow] = useState(() => Date.now());
-    useEffect(() => {
-        if (!ticking) return;
-        setNow(Date.now());
-        const timer = setInterval(() => setNow(Date.now()), 1000);
-        return () => clearInterval(timer);
-    }, [ticking]);
-    return now;
-}
 
 /** One chip for a group's calls Full access, Auto or Workspace ran without asking, instead of a line before each. */
 function AutoApprovedNote({ rows }: { rows: ActivityRow[] }) {
@@ -1589,7 +1574,7 @@ function LiveRow({ rows, now, awaitingUser, status, open, controls, host, betwee
     const waiting = !!current?.active && current.type === 'tool' && awaitingUser;
     const desktop = desktopProgress(rows, awaitingUser, t);
     if (desktop && (desktop.urgent || (!writing && !between))) {
-        return <div className="flow-live"><DesktopProgress {...desktop} open={open} toggle={onToggle} /></div>;
+        return <div className="flow-live"><DesktopProgress now={now} {...desktop} open={open} toggle={onToggle} /></div>;
     }
     let title: string;
     if (writing && !current?.active) title = t('activity.writing');
