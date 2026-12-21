@@ -2404,8 +2404,18 @@ one else's:
   </Accordion>
 
   <Accordion title="POST /api/documents/index-folder">
-    Index the supported files in a folder (`recursive`, default `true`, also
-    takes subfolders). Returns `indexed`, `failed` with one line per file in
+    Start adding the supported files in a folder (`recursive`, default `true`,
+    also takes subfolders) and answer at once with a job: `job_id`, `state`
+    (`running`, `done` or `cancelled`), `folder`, `total`, and `files`, one
+    entry per file with its `file` path inside the folder and its `state`
+    (`queued`, `extracting` with `pages_done`/`pages_total` for a PDF,
+    `embedding` with `chunks_done`/`chunks_total`, `done` with `doc_id` and
+    `chunk_count`, `failed` with `error` and `error_kind`, or `cancelled`).
+    The files are indexed one at a time in the background; large text files
+    (CSV, XLSX, DOCX, TXT and the like over 1 MiB) are read and chunked in a
+    helper process so the server keeps answering. Each document is listed by
+    `GET /api/documents` as soon as it finishes. The counts below are those so
+    far while the job runs, and final once it ends: `indexed`, `failed` with one line per file in
     `errors` and, in the same order, one `failures` entry per file with its
     `file` name and its error `kind` (`corrupted`, `encrypted`, `empty`,
     `empty_file`, `unsupported_workbook`, `model_server_down`,
@@ -2420,6 +2430,24 @@ one else's:
     `failed` library row with
     its `last_error`, so it can be retried with `reindex`; it is not in
     `documents`.
+  </Accordion>
+
+  <Accordion title="GET /api/documents/index-jobs">
+    The folder jobs the server knows: `jobs`, running ones first, each in the
+    shape `index-folder` returns. A finished job is kept for ten minutes.
+  </Accordion>
+
+  <Accordion title="GET /api/documents/index-jobs/{job_id}">
+    One folder job, in the shape `index-folder` returns, with each file's
+    current state; poll it while `state` is `running`. 404 once the job has
+    been forgotten.
+  </Accordion>
+
+  <Accordion title="POST /api/documents/index-jobs/{job_id}/cancel">
+    Stop a running folder job: the file it is on and the rest are left
+    (`cancelled`), and the files already added stay in the library. Returns
+    `cancelled: true`; 409 when the job had already ended, 404 for an unknown
+    one.
   </Accordion>
 
   <Accordion title="POST /api/documents/{doc_id}/reindex">
@@ -3757,6 +3785,18 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
     `tokens_per_second`, the median of its recent turns on this PC. A model
     the user added from a Hugging Face link has `custom: true` and its
     `source_url`, and is listed before it is downloaded.
+  </Accordion>
+
+  <Accordion title="POST /api/providers/{provider}/refresh">
+    Ask a connected cloud provider for its model list again, so a newly
+    released model shows without restarting GAIA. GAIA hands Lemonade the
+    saved key again and returns the same body as
+    `GET /api/providers/{provider}/models`. On a Lemonade the user runs, it
+    re-reads the list without sending a key; while Fireworks is on its known
+    models list it returns that list as is. **422** for `local`; **409** in
+    local-only mode, with no saved key, or while the OS asks to open the key
+    store; **423** when the key store is locked; **502** when the provider
+    returns no models, so a list that is down never replaces a working one.
   </Accordion>
 
   <Accordion title="POST /api/providers/local/custom/check">

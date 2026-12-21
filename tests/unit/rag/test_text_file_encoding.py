@@ -170,3 +170,25 @@ def test_csv_skips_blank_lines_before_header(
 
     assert extracted.splitlines()[0] == header
     assert "item: widget | price: 5" in extracted
+
+
+@pytest.mark.parametrize("delimiter,fmt", [(",", "CSV"), ("\t", "TSV")])
+@pytest.mark.parametrize("ending", ["\r", "\r\n", "\n"])
+def test_table_records_and_stats(rag, tmp_path, capsys, delimiter, fmt, ending):
+    document = tmp_path / f"table.{fmt.lower()}"
+    records = ["", f"item{delimiter}note", f'widget{delimiter}"top{ending}bottom"']
+    document.write_bytes(ending.join(records).encode())
+    rag.config.show_stats = True
+
+    extracted = rag._extract_text_from_csv(str(document), delimiter=delimiter)
+
+    assert extracted.splitlines()[-1] == "item: widget | note: top bottom"
+    assert f"Loaded {fmt} file (2 rows, 2 columns)" in capsys.readouterr().out
+    assert f"Extracted 2 rows from {fmt}" in rag.log.info.call_args.args[0]
+
+
+def test_only_blank_table_records_are_empty(rag, tmp_path):
+    document = tmp_path / "blank.tsv"
+    document.write_bytes(b"\r\t\r  \r")
+    with pytest.raises(ValueError, match="TSV file is empty"):
+        rag._extract_text_from_csv(str(document), delimiter="\t")

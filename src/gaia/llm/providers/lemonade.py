@@ -563,6 +563,25 @@ class LemonadeUpstreamTimeoutError(LemonadeError):
     )
 
 
+class LemonadeToolCallFloodError(LemonadeError):
+    """A streamed reply began more tool calls than one reply may carry.
+
+    The rest of the stream is not read, and none of the calls run: the ones
+    past the limit are cut off part-way, so the batch is not whole. The agent
+    asks again, telling the model the limit (mirrors gaiacpp's ToolCallFlood).
+    """
+
+    user_message = (
+        "The model's reply kept starting tool calls past the limit, so it was "
+        "cut off and none of them ran. The model is repeating itself; ask for "
+        "a smaller step."
+    )
+
+    def __init__(self, limit: int) -> None:
+        self.limit = limit
+        super().__init__()
+
+
 class LemonadeStreamCutOffError(LemonadeError):
     """A streamed reply ended before the server said the reply was finished.
 
@@ -1299,6 +1318,11 @@ class LemonadeProvider(LLMClient):
     #: client can show what is being written before the call is complete.
     tool_call_draft: Optional[Callable[[str, str], None]] = None
 
+    #: Most tool calls one streamed reply may begin; 0 means no cap. Set by the
+    #: agent each turn (mirrors gaiacpp's setMaxToolCallsPerReply): a looping
+    #: model is cut off instead of being read to its token limit.
+    max_tool_calls_per_reply: int = 0
+
     #: The ttft and writing speed the latest response carried (_server_timing).
     _last_server_timing: Optional[dict] = None
 
@@ -1839,6 +1863,13 @@ class LemonadeProvider(LLMClient):
                             speed_report(written, now - first_written)
                             next_speed = now + WRITING_SPEED_INTERVAL_S
                 _accumulate_tool_calls(tool_calls, delta.get("tool_calls"))
+                if (
+                    self.max_tool_calls_per_reply
+                    and len(tool_calls) > self.max_tool_calls_per_reply
+                ):
+                    # Distinct calls by index, as gaiacpp counts them. Cut the
+                    # stream at once: nothing from a partial batch may run.
+                    raise LemonadeToolCallFloodError(self.max_tool_calls_per_reply)
                 # tool_calls stays empty when a frame holds only non-dict fragments.
                 if (
                     delta.get("tool_calls")

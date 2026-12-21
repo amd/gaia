@@ -528,6 +528,8 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     }, []);
     const [agentError, setAgentError] = useState<string | null>(null);
     const [agentSaving, setAgentSaving] = useState(false);
+    // The agent this run saved; the pick clears once it is saved.
+    const [savedAgent, setSavedAgent] = useState<string | null>(null);
 
     /** Save the agent (unless carrying on without it), then start setup's run. A refused save stops here. */
     const runAfterAgent = useCallback(async (held: HeldRun, save: AgentPick['id'] | null, latest?: SetupPlan) => {
@@ -536,6 +538,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
             setAgentSaving(true);
             try {
                 await api.updateSettings({ flagship_agent: save });
+                setSavedAgent(save);
             } catch (err) {
                 setAgentError(errorText(err));
                 return;
@@ -1012,7 +1015,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         : [];
     const short = plan && selection ? shortfall(plan, selection) : null;
     const modelsOnPc = selection ? catalog.filter((e) => selection.ticked.has(e.id) && e.downloaded).length : 0;
-    // Settings > Setup counts every downloaded model, so step 1 must not say none are here.
+    // Models outside the plan can already be on this PC, so step 1 must not say none are here.
     const othersOnPc = catalog.some((e) => e.downloaded);
     const checkLede: MessageKey | null = !checksDone ? null
         : modelsOnPc === 0 ? (othersOnPc ? 'setup.check.ledeOthersOnPc' : null)
@@ -1057,6 +1060,16 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         api.getAgentPrograms()
             .then((l) => { if (live) setAgents(l); })
             .catch((err: unknown) => console.warn('[SetupScreen] could not read the agents; the plan leaves out the agent line', err));
+        return () => { live = false; };
+    }, [stage]);
+    // Ready reads the agent afresh: a reload mid-setup never passes the plan's read.
+    const [readyAgent, setReadyAgent] = useState<string | null>(null);
+    useEffect(() => {
+        if (stage !== 'ready') return;
+        let live = true;
+        api.getAgentPrograms()
+            .then((l) => { if (live) setReadyAgent(l.current); })
+            .catch((err: unknown) => console.warn('[SetupScreen] could not read the agent in use for the Ready summary', err));
         return () => { live = false; };
     }, [stage]);
     const cppProgram = agents?.programs.find((p) => p.id === 'gaiacpp');
@@ -1724,7 +1737,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                         {t('setup.ready.start')}
                                     </button>
                                 </SetupFooter>
-                                {!cloud && finalPlan && <ReadySummary plan={finalPlan} chatModel={answering} gpu={gpu} />}
+                                {!cloud && finalPlan && <ReadySummary plan={finalPlan} chatModel={answering} gpu={gpu} agent={readyAgent ?? savedAgent} />}
                                 {startError && <SetupAlert text={startError} />}
                                 {(fullRun?.tests ?? []).filter((r) => r.state === 'failed').map((r) => (
                                     <p key={`${r.job}:${r.subject ?? ''}`} className="setup-failed-extra" role="alert">

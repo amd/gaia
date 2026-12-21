@@ -61,6 +61,8 @@ TEST(SearchToolsTest, NothingMatchingSaysSoAndASearchIsNotItsOwnHit) {
     EXPECT_EQ(out["status"], "success");
     EXPECT_TRUE(out["tools"].empty());
     EXPECT_NE(out["message"].get<std::string>().find("Nothing matches"), std::string::npos);
+    // A search for a skill the user wants installed must not read as "no such skill exists".
+    EXPECT_NE(out["message"].get<std::string>().find("Settings > Skills > Add skills"), std::string::npos);
 }
 
 TEST(SearchToolsTest, AnEmptyQueryIsNotRun) {

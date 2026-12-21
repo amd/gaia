@@ -3,10 +3,11 @@
 
 import { RadioGroup } from '../RadioGroup';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, Cloud, Cpu, Loader2, Plus, Trash2 } from 'lucide-react';
+import { ChevronDown, Cloud, Cpu, Loader2, Plus, RotateCw, Trash2 } from 'lucide-react';
 import * as api from '../../services/api';
 import { ApiError } from '../../services/api';
 import * as providersApi from '../../services/providersApi';
+import { requestErrorText } from '../../utils/requestErrors';
 import { useModelStore, displayModelName, distinctModelLabels, sameModelId, syncModelAfterSettingChange } from '../../stores/modelStore';
 import { useChatStore } from '../../stores/chatStore';
 import { useT, type Translate } from '../../i18n/useT';
@@ -128,6 +129,24 @@ export function ModelSettings() {
             setModelsError(err instanceof Error ? err.message : String(err));
         }
     }, [rememberNames, t]);
+
+    const refreshModels = useCallback(async () => {
+        const id = chosen;
+        setBusy('refresh');
+        setModelsError(null);
+        setNotice(null);
+        try {
+            const r = await providersApi.refreshProviderModels(id);
+            if (chosenRef.current !== id) return;
+            rememberNames(r.models);
+            setModels(r.models);
+        } catch (err) {
+            if (chosenRef.current !== id) return;
+            setModelsError(requestErrorText(err));
+        } finally {
+            if (mounted.current) setBusy(null);
+        }
+    }, [chosen, rememberNames]);
 
     useEffect(() => { void loadProviders(); }, [loadProviders]);
     // Ask again while the OS keychain dialog is open, so answering it is enough.
@@ -554,7 +573,20 @@ export function ModelSettings() {
 
                     {connected && (
                         <div className="settings-field">
-                            <span className="settings-label">{t('settings.model.models')}</span>
+                            <div className="settings-row settings-row-between">
+                                <span className="settings-label">{t('settings.model.models')}</span>
+                                {provider.remote && (
+                                    <button
+                                        type="button"
+                                        className="btn-secondary"
+                                        onClick={() => void refreshModels()}
+                                        disabled={busy !== null}
+                                    >
+                                        <RotateCw size={13} className={busy === 'refresh' ? 'spin' : undefined} aria-hidden="true" />{' '}
+                                        {busy === 'refresh' ? t('settings.model.refreshing') : t('settings.model.refresh')}
+                                    </button>
+                                )}
+                            </div>
                             {(models?.length ?? 0) > 6 && (
                                 <input
                                     className="settings-input"

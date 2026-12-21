@@ -293,6 +293,15 @@ def run(host: str = HOST) -> None:
     except DaemonStartError as e:
         logger.error("daemon: %s", e)
         raise
+    try:
+        _serve(host)
+    finally:
+        # Also on a failed start: a lock left held reads as a running daemon.
+        home_lock.release()
+
+
+def _serve(host: str) -> None:
+    """Everything :func:`run` does while it holds the GAIA home's lock."""
     import uvicorn
 
     from gaia.login_path import apply_login_path
@@ -332,7 +341,6 @@ def run(host: str = HOST) -> None:
             other.port,
             host_dir(),
         )
-        home_lock.release()
         return
 
     # One-time versioned state migration (§0.10 step 0). Runs before the port is
@@ -545,10 +553,7 @@ def run(host: str = HOST) -> None:
     app.state.server = server
 
     logger.info("daemon: starting on http://%s:%s (pid=%s)", host, port, pid)
-    try:
-        server.run()
-    finally:
-        home_lock.release()
+    server.run()
 
 
 if __name__ == "__main__":  # pragma: no cover - exercised via `python -m gaia.daemon`

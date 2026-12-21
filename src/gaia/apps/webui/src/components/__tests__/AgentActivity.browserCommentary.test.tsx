@@ -36,8 +36,8 @@ function toolCall(id: number, tool: string, narration: string): AgentStep {
 
 describe('browser pre-tool commentary', () => {
     it.each([
-        ['browser_open', 'Opening page: example.com', /^Opened page$/, 'Opening page: example.com'],
-        ['browser_browse', 'Browsing pages: example.com', /^Browsed pages$/, 'Browsing pages: example.com'],
+        ['browser_open', 'Opening page: example.com', /^Opened 1 page$/, 'Opened page: example.com'],
+        ['browser_browse', 'Browsing pages: example.com', /^Browsed pages$/, 'Browsed pages: example.com'],
         ['browser_wait_for_login', 'Waiting for sign-in in browser', /^Paused for sign-in$/, 'Paused for sign-in'],
         ['browser-pane/browser_screenshot', 'Taking screenshot', /^Used browser screenshot$/, 'Taking screenshot'],
     ])('folds commentary before %s out of top-level notes and hides it when collapsed', (tool, narration, summaryPattern, rowText) => {
@@ -64,7 +64,7 @@ describe('browser pre-tool commentary', () => {
         fireEvent.click(summary);
         expect(summary).toHaveAttribute('aria-expanded', 'true');
         expect(container.querySelector('.flow-note')).toBeNull();
-        const drawer = container.querySelector('.flow-steps-rows') as HTMLElement;
+        const drawer = document.getElementById(summary.getAttribute('aria-controls') ?? '') as HTMLElement;
         expect(drawer).not.toBeNull();
         expect(within(drawer).getByText(text)).toBeInTheDocument();
         expect(within(drawer).getByText(rowText)).toBeInTheDocument();
@@ -102,7 +102,10 @@ describe('browser pre-tool commentary', () => {
         const timeline = toTimeline(rows);
         expect(timeline.map((item) => item.kind)).toEqual(['note', 'steps', 'note', 'steps']);
 
+        // A finished turn folds behind one line; opened, the notes read as notes between the steps.
         const { container } = render(<AgentActivity steps={rows} isActive={false} />);
+        expect(container.querySelector('.flow-note')).toBeNull();
+        fireEvent.click(container.querySelector('.flow-steps-summary') as HTMLElement);
         const notes = [...container.querySelectorAll('.flow-note')].map((el) => el.textContent);
         expect(notes).toEqual([webNote, fileNote]);
     });
@@ -125,11 +128,19 @@ describe('browser pre-tool commentary', () => {
         }
 
         const { container } = render(<AgentActivity steps={rows} isActive={false} />);
+        expect(container.querySelector('.flow-note')).toBeNull();
+        expect(screen.queryByText(browserNote)).toBeNull();
+
+        // Opened, the turn shows the file note on its own; the browser note stays in the steps' card.
+        fireEvent.click(container.querySelector('.flow-steps-summary') as HTMLElement);
         expect([...container.querySelectorAll('.flow-note')].map((el) => el.textContent)).toEqual([fileNote]);
         expect(screen.queryByText(browserNote)).toBeNull();
 
-        fireEvent.click(screen.getByRole('button', { name: /^Read file, opened page, browsed pages$/ }));
+        const summaries = container.querySelectorAll('.flow-steps-summary');
+        expect(summaries).toHaveLength(2);
+        fireEvent.click(summaries[1]);
         expect(screen.getByText(browserNote)).toBeInTheDocument();
+        expect([...container.querySelectorAll('.flow-note')].map((el) => el.textContent)).toEqual([fileNote]);
     });
 
     it('drops browser commentary when the final answer starts with it', () => {
@@ -154,7 +165,7 @@ describe('browser pre-tool commentary', () => {
         ];
 
         const { container } = render(<AgentActivity steps={rows} isActive={false} />);
-        fireEvent.click(screen.getByRole('button', { name: /^Opened page$/ }));
+        fireEvent.click(screen.getByRole('button', { name: /^Opened 1 page$/ }));
         expect(container.querySelector('script')).toBeNull();
         for (const anchor of container.querySelectorAll('a')) {
             expect(anchor.getAttribute('href') ?? '').not.toMatch(/^javascript:/i);

@@ -60,8 +60,8 @@ has no paths filter, so a group none of whose files is in it (docs only) selects
 nothing. It never drops a file from a group that does run. Unit tests read many
 files outside the filter (``docs/``, ``.claude/``, the root instruction files),
 so a code change shipped beside one of those runs everything, as on its PR.
-The root instruction files, ``.claude/`` and ``scripts/`` also force the full
-suite on their own, since the doc-path tests read them.
+The root instruction files, ``.claude/``, ``.agents/skills/`` and ``scripts/`` force
+the full suite because tests scan the directories and compare skill inventories.
 
 On a pull request the macOS lane runs only when ``os_reason`` finds a changed
 file that touches the operating system. The ``ci:full`` label passes
@@ -137,7 +137,7 @@ FULL_RUN_FILES = {
     "CONTRIBUTING.md",
     "REVIEW.md",
 }
-FULL_RUN_PREFIXES = (".claude/", "scripts/")
+FULL_RUN_PREFIXES = (".claude/", ".agents/skills/", "scripts/")
 FULL_RUN_BASENAMES = {"conftest.py"}
 # Pinned or generated files several lanes read; they keep forcing a full run
 # even inside a folder that otherwise narrows.

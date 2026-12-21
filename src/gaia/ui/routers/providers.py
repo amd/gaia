@@ -2349,6 +2349,81 @@ def provider_models(
         _raise(e)
 
 
+@router.post(
+    "/api/providers/{provider}/refresh",
+    response_model=ProviderModelsResponse,
+    response_model_exclude_unset=True,
+    dependencies=[Depends(require_ui_header)],
+)
+def refresh_provider_models(provider: str) -> Dict[str, Any]:
+    """Re-query a connected cloud provider's model list via Lemonade and return it."""
+    _known(provider)
+    if provider == LOCAL:
+        raise HTTPException(status_code=422, detail="Local models need no refresh.")
+    if cloud_blocked():
+        raise HTTPException(
+            status_code=409,
+            detail=surface_wording(local_only_key_message(_name(provider)), "agent_ui"),
+        )
+    if _uses_users_server():
+        try:
+            return {
+                "provider": provider,
+                "models": _list_models(provider),
+                "blocked": False,
+            }
+        except ProviderError as e:
+            _raise(e)
+    from gaia.connectors.credential_wait import (
+        CredentialStoreLocked,
+        CredentialStoreWaiting,
+    )
+    from gaia.llm.cloud_keys import CloudKeyError
+
+    try:
+        _require_loopback(_base_url())
+        # Re-auth would replace the known list with the outage's empty one.
+        if _known_models_active(provider):
+            return {
+                "provider": provider,
+                "models": _list_models(provider),
+                "blocked": False,
+            }
+        try:
+            key = _usable_key(provider)
+        except CredentialStoreLocked as e:
+            raise ProviderError(str(e), 423) from e
+        except CredentialStoreWaiting as e:
+            raise ProviderError(str(e), 409) from e
+        except CloudKeyError as e:
+            raise ProviderError(str(e), 502) from e
+        if key:
+            status, result = _lemonade(
+                "POST", "cloud/auth", {"provider": provider, "api_key": key}
+            )
+            del key
+            if status >= 400:
+                raise _cloud_error(provider, status, result, echo_body=False)
+            if not result.get("models_discovered"):
+                raise ProviderError(
+                    f"{_name(provider)} returned no models while refreshing; "
+                    "try again later.",
+                    502,
+                )
+        elif not (_cloud_entry(provider) or {}).get("env_var_set"):
+            raise ProviderError(
+                f"No saved key for {_name(provider)}. Connect it in Settings first.",
+                409,
+            )
+        return {
+            "provider": provider,
+            "models": _list_models(provider),
+            "blocked": False,
+        }
+    except ProviderError as e:
+        _raise(e)
+
+
 def _read_system_info() -> Dict[str, Any]:
     status, info = _lemonade("GET", "system-info")
     if status >= 400:

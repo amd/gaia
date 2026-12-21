@@ -2584,3 +2584,48 @@ describe('SetupScreen: an unreachable AMD gateway (#5604)', () => {
         expect(card).not.toHaveTextContent('Needs your gateway key.');
     });
 });
+
+// #10946: Ready must name the agent in use when it says how documents are searched.
+describe('SetupScreen: Ready and the agent in use', () => {
+    const done = (e: typeof QWEN) => ({ ...e, downloaded: true, size_gb: 0 });
+    const READY_PLAN = () => plan([done(QWEN), done(GEMMA), done(EMBED)]);
+    const WORDS = 'Fast and light chats search by words';
+    const documentsRow = () => screen.getByText('Documents and memory').closest('div') as HTMLElement;
+
+    it('follows an agent switched on Customize, read again once Ready', async () => {
+        // The server reports what was saved: gaiapy until setup saves gaiacpp.
+        mockedApi.updateSettings.mockResolvedValue({ ...SETTINGS, flagship_agent: 'gaiacpp' });
+        mockedApi.getAgentPrograms.mockImplementation(async () => ({
+            ...AGENT_PROGRAMS, current: mockedApi.updateSettings.mock.calls.length > 0 ? 'gaiacpp' : 'gaiapy',
+        }));
+        mockedApi.getSetupPlan.mockImplementation(async () => (mockedApi.startSetup.mock.calls.length > 0 ? READY_PLAN() : COLD_BIG()));
+        await open();
+        await toModels();
+        const agent = within(await screen.findByRole('region', { name: 'Agent' }));
+        fireEvent.click(await agent.findByRole('radio', { name: /gaiacpp/ }));
+        clickContinue();
+        await waitFor(() => expect(mockedApi.updateSettings).toHaveBeenCalledWith({ flagship_agent: 'gaiacpp' }));
+        await startChatting(4000);
+        await waitFor(() => expect(documentsRow()).toHaveTextContent(WORDS));
+    });
+
+    it('reads the agent on a reload that resumes past the plan', async () => {
+        mockedApi.getSetupStatus.mockResolvedValue(READY);
+        mockedApi.getSetupPlan.mockResolvedValue(READY_PLAN());
+        mockedApi.getAgentPrograms.mockResolvedValue({ ...AGENT_PROGRAMS, current: 'gaiacpp' });
+        renderSetup();
+        await startChatting(4000);
+        expect(screen.queryByRole('region', { name: 'Recommended setup' })).toBeNull();
+        await waitFor(() => expect(documentsRow()).toHaveTextContent(WORDS));
+    });
+
+    it('names only the search model on Full-featured', async () => {
+        mockedApi.getSetupStatus.mockResolvedValue(READY);
+        mockedApi.getSetupPlan.mockResolvedValue(READY_PLAN());
+        renderSetup();
+        await startChatting(4000);
+        await waitFor(() => expect(mockedApi.getAgentPrograms).toHaveBeenCalled());
+        await act(async () => {});
+        expect(documentsRow()).toHaveTextContent(/^Documents and memoryembeddinggemma-300m$/);
+    });
+});

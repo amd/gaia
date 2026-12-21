@@ -961,17 +961,29 @@ def _answering(monkeypatch, chunks):
 @pytest.mark.asyncio
 async def test_progress_edits_are_merged_not_sent_once_per_token(monkeypatch):
     """Telegram allows about one edit a second, far fewer than a model's tokens."""
+    now = [0.0]
 
     def tokens():
+        # 0.6 s on the adapter's clock, inside one edit interval. The real
+        # sleep gives a broken pacer the chance to edit once per token.
         for i in range(60):
             time.sleep(0.01)
+            now[0] += 0.01
             yield f"{i} "
 
+    async def pause_on_the_fake_clock(finished, seconds):
+        until = now[0] + seconds
+        while now[0] < until and not finished.is_set():
+            await asyncio.sleep(0.001)
+
     adapter, reply, _, update = _answering(monkeypatch, tokens())
+    adapter._clock = lambda: now[0]
+    adapter._pause_unless_done = pause_on_the_fake_clock
     await adapter._handle_message(update, None)
 
     edits = [c.args[0] for c in reply.edit_text.await_args_list]
-    assert len(edits) <= 3
+    # At most one progress edit, then the whole answer.
+    assert len(edits) <= 2
     assert edits[-1] == "".join(f"{i} " for i in range(60))
 
 
@@ -1017,6 +1029,42 @@ async def test_a_long_answer_arrives_whole_as_several_messages(monkeypatch):
     for text in [c.args[0] for c in reply.edit_text.await_args_list] + sent:
         assert len(text.encode("utf-16-le")) // 2 <= TELEGRAM_MESSAGE_LIMIT
     assert "".join(sent) == "".join(lines)
+
+
+def test_preview_uses_the_bounded_page_even_if_padding_is_discarded():
+    preview = telegram_module._preview("ok" + " " * 5000)
+    assert preview.strip() == "ok"
+    assert telegram_module.telegram_length(preview) <= TELEGRAM_MESSAGE_LIMIT
+
+
+@pytest.mark.asyncio
+async def test_blank_pages_do_not_block_the_answer(monkeypatch):
+    adapter, reply, reply_text, update = _answering(monkeypatch, [" " * 5000 + "done"])
+    await adapter._handle_message(update, None)
+    sent = _sent(reply, reply_text)
+    assert len(sent) == 1
+    assert sent[0].strip() == "done"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["", " " * 9000], ids=["empty", "spaces"])
+async def test_empty_answer_replaces_the_placeholder(monkeypatch, answer):
+    adapter, reply, reply_text, update = _answering(monkeypatch, [answer])
+    await adapter._handle_message(update, None)
+    assert _sent(reply, reply_text) == ["The model returned no text."]
+
+
+@pytest.mark.asyncio
+async def test_reopened_fences_fit_in_utf16(monkeypatch):
+    answer = "```" + "\U0001f600" * 17 + "\n" + "a" * 9000 + "\n```"
+    adapter, reply, reply_text, update = _answering(monkeypatch, [answer])
+    await adapter._handle_message(update, None)
+    sent = _sent(reply, reply_text)
+    assert all(
+        telegram_module.telegram_length(s) <= TELEGRAM_MESSAGE_LIMIT for s in sent
+    )
+    assert all(s.count("```") == 2 for s in sent)
+    assert sum(s.count("a") for s in sent) == 9000
 
 
 @pytest.mark.asyncio

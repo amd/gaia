@@ -5,6 +5,7 @@
 
 #include "support/env.h"
 
+#include <gaia/model_registry.h>
 #include <gaia/skill_library.h>
 #include <gaia/tool_registry.h>
 
@@ -262,6 +263,91 @@ TEST(SkillLibraryTest, LoadSkillToolReturnsInstructions) {
 
     json listed = reg.executeTool("list_skills", json::object());
     EXPECT_EQ(listed["skills"].size(), 2u);
+}
+
+TEST(SkillLibraryTest, LoadSkillRefusesASkillTheAgentCantRun) {
+    TempTree t;
+    t.raw("user", "image-gen",
+          "---\nname: image-gen\ndescription: Make a picture.\nmetadata:\n  gaia:\n"
+          "    tools_required:\n      - generate_image\n---\n\nCall generate_image.\n");
+    t.skill("user", "data-explore", "Explore a CSV.", "Step 1: profile the columns.");
+    SkillLibrary lib({t.root("user", "user")});
+    lib.setAvailabilityCheck([](const Skill& s) {
+        return skillUnavailableReason(s.name, s.gaia.toolsRequired, "Qwen3.5-4B-GGUF", true, false);
+    });
+    ToolRegistry reg;
+    lib.registerTools(reg);
+
+    json refused = reg.executeTool("load_skill", json{{"name", "image-gen"}});
+    EXPECT_EQ(refused["status"], "error");
+    const std::string why = refused["error"].get<std::string>();
+    EXPECT_NE(why.find("needs generate_image, which isn't offered on Qwen3.5-4B-GGUF"), std::string::npos) << why;
+    EXPECT_NE(why.find("larger model"), std::string::npos) << why;
+    EXPECT_FALSE(refused.contains("instructions")) << "no instructions the model can't follow";
+
+    EXPECT_EQ(reg.executeTool("load_skill", json{{"name", "data-explore"}})["status"], "success");
+}
+
+TEST(SkillLibraryTest, CatalogLeavesOutASkillTheAgentCantRun) {
+    TempTree t;
+    t.raw("user", "image-gen",
+          "---\nname: image-gen\ndescription: Make a picture.\nmetadata:\n  gaia:\n"
+          "    tools_required:\n      - generate_image\n---\n\nCall generate_image.\n");
+    t.skill("user", "data-explore", "Explore a CSV.", "Step 1: profile the columns.");
+    SkillLibrary lib({t.root("user", "user")});
+    EXPECT_NE(lib.renderPrompt().find("image-gen"), std::string::npos);
+    lib.setAvailabilityCheck([](const Skill& s) {
+        return skillUnavailableReason(s.name, s.gaia.toolsRequired, "Qwen3.5-4B-GGUF", true, false);
+    });
+    const std::string catalog = lib.renderPrompt();
+    EXPECT_EQ(catalog.find("image-gen"), std::string::npos) << catalog;
+    EXPECT_NE(catalog.find("data-explore"), std::string::npos) << catalog;
+}
+
+TEST(SkillUnavailableReasonTest, CompactWithholdsOnlyTheFeatureTools) {
+    // check-in's real tools_required: update_memory is withheld only because remember stands in for it.
+    EXPECT_EQ(skillUnavailableReason("check-in", {"recall", "search_past_conversations", "remember", "update_memory"},
+                                     "Qwen3.5-2B-GGUF", true, false),
+              "");
+    EXPECT_EQ(skillUnavailableReason("code-search", {"search_code", "git_log"}, "Qwen3.5-2B-GGUF", true, false), "");
+    EXPECT_NE(skillUnavailableReason("image-gen", {"generate_image"}, "Qwen3.5-2B-GGUF", true, false), "");
+    EXPECT_EQ(skillUnavailableReason("image-gen", {"generate_image"}, "Qwen4-35B-A3B-GGUF", false, false), "");
+    EXPECT_EQ(skillUnavailableReason("image-gen", {"generate_image"}, "Qwen3.5-2B-GGUF", true, true), "")
+        << "a chosen image model gives a compact model the image tools back";
+}
+
+TEST(SkillUnavailableReasonTest, PythonOnlyToolsPointToFullFeaturedOnAnyModel) {
+    for (const bool compact : {true, false}) {
+        const std::string why =
+            skillUnavailableReason("transcribe-meeting", {"transcribe_media", "remember"}, "m", compact, false);
+        EXPECT_NE(why.find("needs transcribe_media, which only GAIA's Full-featured agent (gaiapy) has"),
+                  std::string::npos)
+            << why;
+        EXPECT_NE(why.find("agent menu under the message box"), std::string::npos) << why;
+    }
+    for (const char* tool : {"dictate_document", "generate_music", "browser_open", "list_inbox"}) {
+        EXPECT_NE(skillUnavailableReason("s", {tool}, "m", false, false), "") << tool;
+    }
+}
+
+TEST(SkillUnavailableReasonTest, PromptNamesWhatThisSetupCantDo) {
+    const std::string full = unavailableFeaturesPrompt("Qwen4-35B-A3B-GGUF", false, false);
+    EXPECT_NE(full.find("read or send email"), std::string::npos) << full;
+    EXPECT_NE(full.find("Full-featured agent (gaiapy)"), std::string::npos) << full;
+    EXPECT_EQ(full.find("creating pictures"), std::string::npos) << full;
+    EXPECT_NE(full.find("install new skills from the skill library"), std::string::npos) << full;
+    EXPECT_NE(full.find("Settings > Skills > Add skills"), std::string::npos) << full;
+    const std::string compact = unavailableFeaturesPrompt("Qwen3.5-2B-GGUF", true, false);
+    EXPECT_NE(compact.find("Qwen3.5-2B-GGUF, isn't offered creating pictures"), std::string::npos) << compact;
+    EXPECT_NE(compact.find("larger model"), std::string::npos) << compact;
+    EXPECT_EQ(unavailableFeaturesPrompt("Qwen3.5-2B-GGUF", true, true).find("creating pictures"), std::string::npos);
+    const std::string equipped = unavailableFeaturesPrompt("Qwen4-35B-A3B-GGUF", false, false, true, true);
+    EXPECT_EQ(equipped.find("transcribe"), std::string::npos) << "a transcription model is set: " << equipped;
+    EXPECT_EQ(equipped.find("email"), std::string::npos) << "a mail server is connected: " << equipped;
+    EXPECT_NE(equipped.find("You can't save speech to a file, "), std::string::npos) << equipped;
+    EXPECT_NE(full.find("You can't read or send email, transcribe audio or video, save speech to a file"),
+              std::string::npos)
+        << full;
 }
 
 TEST(SkillLibraryTest, AToolSkillSaysItsToolsAreMissingBeforeItsInstructions) {

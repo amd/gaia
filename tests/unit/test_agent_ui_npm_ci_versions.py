@@ -94,6 +94,14 @@ CASES = [
         "npx -y npm@11 ci",
         None,
     ),
+    # The generated-files check needs the webui dev dependency behind gen-api-types.
+    (
+        ".github/workflows/generated_files.yml",
+        "check",
+        "22",
+        "npx -y npm@11 ci",
+        CACHE_PATH,
+    ),
     (
         ".github/workflows/test_electron.yml",
         "test-webui-vitest",

@@ -839,6 +839,19 @@ TEST_F(GaiacppCli, APlainHeadlessRunRunsAWriteAndACommandGaiaCantCheck) {
     EXPECT_EQ(r.stderr_output.find("denied"), std::string::npos) << r.stderr_output;
 }
 
+// A plain -p run has full access without --full-access, so its shell commands are audited too.
+TEST_F(GaiacppCli, APlainHeadlessRunWritesEachShellCommandToTheAuditLog) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("bash_execute", R"({"command":"echo audited-by-p"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("Done."), 120, 0, 9));
+    const gaia::ProcessResult r = run(mock, "", " --no-final-check");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    std::ifstream in(dir_ / "gaia-home" / "cache" / "file_audit.log");
+    ASSERT_TRUE(in) << "no audit log was written: " << r.stderr_output;
+    const std::string logged((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    EXPECT_NE(logged.find("echo audited-by-p"), std::string::npos) << logged;
+}
+
 // Over MCP the variable approves gated tools, but a program GAIA can't look inside still needs --full-access.
 TEST_F(GaiacppCli, McpUnderAutoApproveToolsStillRefusesACommandGaiaCantCheck) {
     const bool posix = !gaia::BashTools::detectShell().empty();
@@ -1104,6 +1117,37 @@ TEST_F(GaiacppCli, FullAccessWithAllowedPathsIsAUsageError) {
     mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
     const gaia::ProcessResult scoped = run(mock, "", "", env);
     EXPECT_EQ(scoped.exitCode, 0) << scoped.stderr_output;
+}
+
+TEST_F(GaiacppCli, AllowedPathsNarrowAPlainPrintWriteOutsideTheScope) {
+    bench::MockLlmServer mock;
+    const fs::path outside = dir_ / "outside.txt";
+    mock.pushResponse(withUsage(
+        toolCall("file_write", json{{"path", outside.generic_string()}, {"content", "x"}}.dump()),
+        100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
+    const std::map<std::string, std::string> env = {
+        {"GAIA_ALLOWED_PATHS", (dir_ / "work").string()}};
+
+    const gaia::ProcessResult r = run(mock, "", " --no-final-check", env);
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    ASSERT_FALSE(fs::exists(outside)) << "plain -p escaped GAIA_ALLOWED_PATHS";
+
+    const json out = json::parse(r.stdout_output);
+    ASSERT_EQ(out["tool_calls"].size(), 1u) << out.dump();
+    EXPECT_EQ(out["tool_calls"][0]["name"], "file_write");
+    EXPECT_EQ(out["tool_calls"][0]["refused"], true) << out.dump();
+
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    const json followup = json::parse(bodies[1]);
+    const auto refusal = std::find_if(followup["messages"].begin(), followup["messages"].end(),
+                                      [](const json& message) {
+                                          return message.value("role", "") == "tool";
+                                      });
+    ASSERT_NE(refusal, followup["messages"].end()) << followup.dump();
+    EXPECT_NE(refusal->value("content", std::string()).find("GAIA_ALLOWED_PATHS"), std::string::npos)
+        << followup.dump();
 }
 
 TEST_F(GaiacppCli, AWronglyTypedSettingNamesTheFileAndTheKey) {
