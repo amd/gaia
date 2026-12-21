@@ -1974,6 +1974,9 @@ def test_menu_click_requires_pixels_hit_and_stable_transition(monkeypatch, case)
     def run():
         rows = provider.find("control", "app visual menu " + result.text)
         if rows:
+            # The engine resolves ownership before raising the window.
+            assert provider.describe(rows[0].address).name == result.text
+            ui.auto.ElementFromPoint.assert_not_called()
             return provider.act(rows[0].address, "click", {})
 
     if case == "open":
