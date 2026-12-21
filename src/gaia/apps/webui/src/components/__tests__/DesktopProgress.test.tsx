@@ -120,9 +120,9 @@ it('counts only successful clicks in a mixed desktop transcript', () => {
 
 it('shows the requested Claude mode without claiming an unnecessary click', () => {
     const row = { ...reads[0], detail: JSON.stringify({ operation: 'click', app: 'Claude', query: 'Chats' }) };
-    expect(transcriptSummary([row])).toBe('Checked Claude · Chats');
-    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Reading Claude · Chats');
-    expect(transcriptSummary([{ ...row, success: false }])).not.toBe('Checked Claude · Chats');
+    expect(transcriptSummary([row])).toBe('Checked Chats in Claude');
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Checking Chats in Claude');
+    expect(transcriptSummary([{ ...row, success: false }])).not.toBe('Checked Chats in Claude');
 });
 
 it('summarizes rejected window queries without exposing the question or repeating failures', () => {
@@ -140,7 +140,7 @@ it('reveals clipped desktop details on expansion while keeping the heading visib
     const row = { ...reads[0], latencyMs: 100, windowRegion: 3,
         detail: JSON.stringify({ operation: 'click', app: 'Clock', query: 'Timer' }) };
     render(<div className="messages-scroll"><AgentActivity isActive={false} steps={[row]} /></div>);
-    const header = screen.getByText('Clicked in Clock · Timer').closest('button')!;
+    const header = screen.getByText('Clicked Timer in Clock').closest('button')!;
     const pane = header.closest('.messages-scroll')!;
     pane.scrollBy = vi.fn();
     pane.getBoundingClientRect = () => new DOMRect(0, 0, 400, 300);
@@ -161,21 +161,21 @@ it('reveals clipped desktop details on expansion while keeping the heading visib
 
 it('shows the requested Clock section without inventing clicks', () => {
     const row = { ...reads[0], detail: JSON.stringify({ operation: 'click', app: 'Clock', query: 'World clock' }) };
-    expect(transcriptSummary([row])).toBe('Checked Clock · World clock');
-    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Reading Clock · World clock');
-    expect(transcriptSummary([{ ...row, success: false }])).not.toBe('Checked Clock · World clock');
-    expect(transcriptSummary([{ ...row, windowRegion: 3 }])).toBe('Clicked in Clock · World clock');
+    expect(transcriptSummary([row])).toBe('Checked World clock');
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Checking World clock');
+    expect(transcriptSummary([{ ...row, success: false }])).not.toBe('Checked World clock');
+    expect(transcriptSummary([{ ...row, windowRegion: 3 }])).toBe('Clicked World clock');
     expect(transcriptSummary([{ ...row, windowRegion: 3, desktopObservation: 'unconfirmed' }]))
-        .not.toContain('Clicked in Clock');
+        .not.toContain('Clicked');
 });
 
 it('describes a Slack tab check without assuming it needed a click', () => {
     const row = { ...reads[0], detail: JSON.stringify({ operation: 'click', app: 'Slack', query: 'Files' }) };
-    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Reading Slack · Files');
-    expect(transcriptSummary([row])).toBe('Checked Slack · Files');
-    expect(desktopProgress([row], false)?.label).toBe('Checked Slack · Files');
-    expect(transcriptSummary([{ ...row, success: false }])).not.toBe('Checked Slack · Files');
-    expect(transcriptSummary([{ ...row, refused: true }])).not.toBe('Checked Slack · Files');
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Checking Files in Slack');
+    expect(transcriptSummary([row])).toBe('Checked Files in Slack');
+    expect(desktopProgress([row], false)?.label).toBe('Checked Files in Slack');
+    expect(transcriptSummary([{ ...row, success: false }])).not.toBe('Checked Files in Slack');
+    expect(transcriptSummary([{ ...row, refused: true }])).not.toBe('Checked Files in Slack');
 });
 
 it('identifies a desktop layout read without listing windows in progress', () => {

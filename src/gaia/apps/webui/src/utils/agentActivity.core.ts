@@ -395,7 +395,7 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
     if (route) return { label: last.active ? t('activity.desktopRead', { app: route }) : toolRowText(last, t), urgent };
     const section = desktopSection(last.detail);
     if (section)
-        return { label: last.active ? t('activity.desktopRead', { app: section.app }) + ' · ' + section.label : toolRowText(last, t), urgent };
+        return { label: last.active ? t('activity.checkingSection', { target: sectionTarget(section, t) }) : toolRowText(last, t), urgent };
     if (op === '_click') {
         const app = desktopAppName(last.detail ?? '');
         const query = desktopArgs(last.detail).query;
@@ -674,8 +674,12 @@ function visualMatchLabel(step: ActivityRow, t: Translate): string | undefined {
     // windowRegion is set only for a single verified window image result.
     if (args.operation === 'click' && isMessageKey(region)
         && step.success === true && !step.active && step.desktopObservation !== 'unconfirmed'
-        && typeof args.query === 'string' && (args.query.startsWith('visual label ') || desktopSection(step.detail)))
-        return (app ? t('activity.desktopClickedIn', { app }) : t('activity.desktopLabelClick')) + ' · ' + (desktopSection(step.detail)?.label ?? t(region));
+        && typeof args.query === 'string') {
+        const section = desktopSection(step.detail);
+        if (section) return t('activity.clickedSection', { target: sectionTarget(section, t) });
+        if (args.query.startsWith('visual label '))
+            return (app ? t('activity.desktopClickedIn', { app }) : t('activity.desktopLabelClick')) + ' · ' + t(region);
+    }
     if (app && args.operation === 'controls' && isMessageKey(region))
         return t('activity.desktopMatched', { app, region: t(region) });
 }
@@ -691,6 +695,12 @@ export function desktopRouteLabel(args: Record<string, unknown>): string | undef
     if (steps.length < 2 || steps.length > 4 ||
         !steps.every(step => /^(Slack (Home|Files|Activity|DMs)|Claude (Chats|Code))$/.test(step))) return;
     return steps.map(step => step.replace(' ', ' · ')).join(' → ');
+}
+
+// The section names come from the finite app-specific list below.
+function sectionTarget(section: { app: string; label: string }, t: Translate): string {
+    return section.app === 'Clock' && section.label === 'World clock'
+        ? section.label : t('activity.sectionInApp', { ...section });
 }
 
 function desktopSection(detail?: string): { app: string; label: string } | undefined {
@@ -724,7 +734,7 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
             if (route) return t('activity.desktopChecked', { app: route });
             const section = desktopSection(step.detail);
             if (section && step.windowRegion == null && step.desktopObservation !== 'unconfirmed')
-                return t('activity.desktopChecked', { app: section.app }) + ' · ' + section.label;
+                return t('activity.desktopChecked', { app: sectionTarget(section, t) });
             const argsForImage = desktopArgs(step.detail);
             if (operationKey(argsForImage) === '_open' && !step.reusedWindow) {
                 const opened = knownApp(argsForImage.query ?? argsForImage.app);
