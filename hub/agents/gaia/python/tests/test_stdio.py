@@ -2693,3 +2693,44 @@ def test_model_list_offers_only_models_that_chat(monkeypatch):
         "Qwen4-35B-A3B-GGUF",
         "fireworks.glm-5p3",
     ]
+
+
+@pytest.mark.parametrize(
+    "exc, expected",
+    [
+        (
+            __import__(
+                "gaia.llm.lemonade_client", fromlist=["LemonadeAuthError"]
+            ).LemonadeAuthError("401"),
+            "unauthorized",
+        ),
+        (
+            __import__(
+                "gaia.llm.lemonade_client", fromlist=["LemonadeServerDownError"]
+            ).LemonadeServerDownError(message="500"),
+            "server-down",
+        ),
+        (
+            __import__(
+                "gaia.llm.lemonade_client", fromlist=["LemonadeUnresponsiveError"]
+            ).LemonadeUnresponsiveError("stall"),
+            "unresponsive",
+        ),
+        (TimeoutError("slow"), "timeout"),
+        (ConnectionRefusedError("refused"), "unreachable"),
+    ],
+)
+def test_a_health_failure_keeps_its_reason(exc, expected):
+    """A rejected key or a busy server is not a stopped one (#11159)."""
+    assert stdio._lemonade_failure_status(exc) == expected
+
+
+def test_a_bad_address_is_its_own_reason(monkeypatch):
+    class _Unbuildable:
+        def __init__(self, base_url=None, verbose=True):
+            raise ValueError("invalid base_url")
+
+    monkeypatch.setattr(stdio, "LemonadeClient", _Unbuildable)
+    state = stdio._lemonade_health("http:/not-a-url")
+    assert state["lemonade_status"] == "bad-address"
+    assert "invalid base_url" in state["lemonade_status_detail"]

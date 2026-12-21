@@ -29,6 +29,7 @@
         "lemonade_reachable",
         "lemonade_version",
         "lemonade_base_url",
+        "lemonade_status",
         "agent_version",
         "gaia_version",
         "skills",

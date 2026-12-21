@@ -103,6 +103,7 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 				m.lemonadeDownRefused = false
 				m.lemonadeVersion = e.LemonadeVersion
 				m.lemonadeBaseURL = e.LemonadeBaseURL
+				m.lemonadeStatus = e.LemonadeStatus
 				// The agent shows the address without its sign-in part; requests need the user's own setting.
 				if lemonade.SignInHidden(e.LemonadeBaseURL) {
 					m.lemonadeBaseURL = lemonade.ResolveBaseURL("")

@@ -752,18 +752,50 @@ def _lemonade_health(base_url: Optional[str]) -> Dict[str, Any]:
         # resolves an omitted URL the same way, so report that, not None.
         tried = base_url or resolve_lemonade_base_url()
         logger.warning("[lemonade] client construction failed for %r: %s", tried, exc)
-        return {"lemonade_base_url": tried, "lemonade_reachable": False}
+        return {
+            "lemonade_base_url": tried,
+            "lemonade_reachable": False,
+            "lemonade_status": "bad-address",
+            "lemonade_status_detail": str(exc),
+        }
     state: Dict[str, Any] = {"lemonade_base_url": client.base_url}
     try:
         health = client.health_check() or {}
         state["lemonade_reachable"] = True
+        state["lemonade_status"] = "ok"
         version = health.get("version")
         if version:
             state["lemonade_version"] = str(version)
     except Exception as exc:  # pylint: disable=broad-exception-caught
         logger.debug("[lemonade] health probe failed: %s", exc)
         state["lemonade_reachable"] = False
+        state["lemonade_status"] = _lemonade_failure_status(exc)
+        state["lemonade_status_detail"] = str(exc)
     return state
+
+
+def _lemonade_failure_status(exc: Exception) -> str:
+    """Why the health probe failed, in words the TUI's chip can show.
+
+    The classes come from the client's own error taxonomy, so a key-locked
+    server is not reported as a stopped one. Anything unrecognised is a
+    plain reachability failure.
+    """
+    from gaia.llm.lemonade_client import (
+        LemonadeAuthError,
+        LemonadeServerDownError,
+        LemonadeUnresponsiveError,
+    )
+
+    if isinstance(exc, LemonadeAuthError):
+        return "unauthorized"
+    if isinstance(exc, LemonadeServerDownError):
+        return "server-down"
+    if isinstance(exc, LemonadeUnresponsiveError):
+        return "unresponsive"
+    if isinstance(exc, TimeoutError):
+        return "timeout"
+    return "unreachable"
 
 
 def switch_model(
