@@ -21,7 +21,7 @@ export const useActiveAgentStore = create<ActiveAgentState>((set) => ({
     refresh: async () => {
         const read = ++reads;
         try {
-            const listing = await api.getAgentPrograms();
+            const listing = await api.getAgentPrograms('current');
             if (read === reads) set({ current: listing.current });
         } catch (err) {
             log.api.warn('Could not read which agent is in use', err);

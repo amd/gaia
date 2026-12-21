@@ -186,6 +186,19 @@ def _program(body, program_id):
     return next(p for p in body["programs"] if p["id"] == program_id)
 
 
+def test_composer_reads_saved_choice_without_release_probes(client, monkeypatch):
+    def unexpected():
+        pytest.fail("composer requested program downloads")
+
+    monkeypatch.setattr(agent_programs, "_measure", unexpected)
+    for choice in ("gaiacpp", "gaiapy", "future-agent"):
+        monkeypatch.setattr(fetch, "saved_flagship", lambda: choice)
+        response = client.get("/api/agent-programs?current_only=true")
+        assert response.status_code == 200
+        assert response.json() == {"current": choice}
+        assert agent_programs._sizes["at"] is None
+
+
 def test_the_listing_gives_each_agents_size_and_whether_it_is_here(client, release):
     body = client.get("/api/agent-programs").json()
     assert body["current"] == "gaiapy"

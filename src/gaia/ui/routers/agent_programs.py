@@ -259,8 +259,12 @@ def _listing() -> Dict[str, Any]:
 
 
 @router.get("/api/agent-programs")
-async def list_agent_programs():
-    """Both agent programs, with install state, size and any running download."""
+async def list_agent_programs(current_only: bool = False):
+    """Read the saved choice alone, or include install and download details."""
+    if current_only:
+        # The composer needs the saved choice even when offline. The program
+        # picker still requests the full listing, including integrity checks.
+        return {"current": await run_in_threadpool(fetch.saved_flagship)}
     return await run_in_threadpool(_listing)
 
 

@@ -29,6 +29,7 @@ describe('AgentChip', () => {
         getAgentPrograms.mockResolvedValue({ ...AGENT_PROGRAMS, current: 'gaiacpp' });
         render(<AgentChip />);
         const chip = await screen.findByRole('button', { name: 'Fast and light' });
+        expect(getAgentPrograms).toHaveBeenCalledWith('current');
         expect(chip).toHaveClass('composer-chip');
         expect(chip).not.toHaveClass('is-on');
 

@@ -66,8 +66,11 @@ export async function updateSettings(data: Partial<Settings>): Promise<Settings>
     return apiFetch<Settings>('PUT', '/settings', data);
 }
 
-/** Both agent programs: installed or not, their size, and any running gaiacpp download. */
-export async function getAgentPrograms(): Promise<AgentPrograms> {
+/** The composer only needs the saved choice. Fetch release details when opening the picker. */
+export function getAgentPrograms(view: 'current'): Promise<Pick<AgentPrograms, 'current'>>;
+export function getAgentPrograms(): Promise<AgentPrograms>;
+export function getAgentPrograms(view?: 'current') {
+    if (view === 'current') return apiFetch<Pick<AgentPrograms, 'current'>>('GET', '/agent-programs?current_only=true');
     return apiFetch<AgentPrograms>('GET', '/agent-programs');
 }
 
