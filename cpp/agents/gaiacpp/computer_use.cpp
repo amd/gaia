@@ -4,6 +4,8 @@
 #include "computer_use.h"
 
 #include <algorithm>
+#include <chrono>
+#include <thread>
 #include <filesystem>
 #include <map>
 #include <regex>
@@ -490,6 +492,60 @@ json clickWindowLabel(const std::string& app, const std::string& label,
                 {"error", settings ? "Settings selection was not verified." : "Visual selection was not verified."}};
     // Carry the single measured region through live and persisted activity.
     result["results"] = page.at("results");
+    return result;
+}
+
+json navigateClock(const std::string& section, const std::function<json(const json&)>& dispatch) {
+    const json failed = {{"status", "error"}, {"error", "Clock navigation was not verified."}};
+    const bool menu = section == "Navigation menu";
+    auto read = [&]() {
+        return dispatch({{"operation", "controls"}, {"app", "Clock"}, {"query", "clock navigation"}});
+    };
+    auto valid = [](json& state) {
+        return state.is_object() && !state.contains("error") && state["app"] == "app:time" &&
+               state["navigation_open"].is_boolean() && state["section"].is_string();
+    };
+    auto state = read();
+    if (!valid(state)) return state.contains("error") ? state : failed;
+    if (menu ? state["navigation_open"] == true : state["section"] == section)
+        return {{"action", "controls"}, {"confirmed", true}, {"already_selected", true}, {"clock_section", section}};
+
+    // Only poll observations during transitions. Repeating a toggle would close the pane.
+    auto verify = [&](bool pane) {
+        for (int i = 0; i < 4; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(i ? 100 : 55));
+            auto next = read();
+            if (valid(next) && (pane ? next["navigation_open"] == true : next["section"] == section)) return true;
+            if (next.contains("error") && next["error"] != "Clock navigation is not stable.") break;
+        }
+        return false;
+    };
+    if (state["navigation_open"] == false) {
+        auto page = dispatch({{"operation", "controls"}, {"app", "Clock"}, {"query", "Toggle navigation"}});
+        if (page.contains("error")) return page;
+        if (!page.is_object() || page["app"] != "app:time" || page["total"] != 1 ||
+            !page["results"].is_array() || page["results"].size() != 1) return failed;
+        auto& row = page["results"][0];
+        if (!row.is_object() || row["name"] != "Toggle navigation" || !row["address"].is_string() ||
+            !row["properties"].is_object() || row["properties"]["role"] != "button" ||
+            row["properties"]["enabled"] != true || row["properties"]["app"] != "time" ||
+            !row["actions"].is_array() || std::find(row["actions"].begin(), row["actions"].end(), "click") == row["actions"].end())
+            return failed;
+        static const std::regex toggle(R"(Toggle navigation \[[a-f0-9]{12}\])");
+        if (!std::regex_match(row["address"].get<std::string>(), toggle)) return failed;
+        auto click = dispatch({{"operation", "click"}, {"app", "app:time"}, {"control", row["address"]}});
+        if (click.contains("error")) return click;
+        if (!click.is_object() || click["action"] != "click" || click["address"] != row["address"] || !verify(true))
+            return failed;
+        if (menu) return {{"action", "click"}, {"confirmed", true}, {"clock_section", section}};
+        // UIA exposes all items before the XAML pane finishes sliding.
+        // Let the new pixels settle before OCR binds a physical target.
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    }
+    auto result = clickWindowLabel("Clock", section, dispatch);
+    if (result.contains("error")) return result;
+    if (!verify(false)) return failed;
+    result["clock_section"] = section;
     return result;
 }
 

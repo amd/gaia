@@ -7256,11 +7256,17 @@ TEST_F(GaiacppSidecar, DesktopLookupStopsWhenExactScreenshotLabelIsMissing) {
     EXPECT_EQ(modelRequests().size(), 1u);
 }
 
-TEST_F(GaiacppSidecar, DesktopLookupSpokenSlackNavigationBindsOnlySingleTab) {
+TEST_F(GaiacppSidecar, DesktopLookupSpokenAppNavigationBindsOnlySingleTab) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json opts = {{"surface", "agent_ui"}, {"session_id", "spoken-slack"}, {"model", "Qwen4-35B-A3B-GGUF"}};
     int n = 0;
     for (const auto& [prompt, label] : std::vector<std::pair<std::string, std::string>>{
+            {"In Clock, open the navigation menu using the mouse.", "Navigation menu"},
+            {"Open World clock in the Clock app", "World clock"},
+            {"In Clock, go to Timer.", "Timer"},
+            {"Use the Clock window screenshot to click the Alarm label with the mouse.", "Alarm"},
+            {"In Clock, open Timer and start a timer", ""},
+            {"In Clock, do not open the navigation menu", ""},
             {"In Slack, click files with the mouse and tell me when it's selected.", "Files"},
             {"Click Home in Slack with the mouse.", "Home"},
             {"Switch to direct messages in Slack", "DMs"},
@@ -7285,7 +7291,7 @@ TEST_F(GaiacppSidecar, DesktopLookupSpokenSlackNavigationBindsOnlySingleTab) {
         ASSERT_EQ(tools.size(), 1u) << prompt;
         const auto& props = tools.at(0).at("function").at("parameters").at("properties");
         EXPECT_EQ(props.at("query").at("enum"), json::array({label})) << prompt;
-        EXPECT_EQ(props.at("app").at("enum"), json::array({"Slack"}));
+        EXPECT_EQ(props.at("app").at("enum"), json::array({prompt.find("Clock") == std::string::npos ? "Slack" : "Clock"}));
         EXPECT_EQ(props.at("operation").at("enum"), json::array({"click"}));
         EXPECT_FALSE(props.contains("control"));
     }

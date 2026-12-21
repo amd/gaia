@@ -981,6 +981,13 @@ class AppSession:
                 finally:
                     self.pc.journal.record(entry)
             if op == "controls":
+                if (
+                    owner == "time"
+                    and query == "clock navigation"
+                    and sys.platform == "win32"
+                    and not simulated()
+                ):
+                    return self.pc._providers_for("control")[0].clock_navigation()
                 if query.casefold().startswith("window ") and "|" in query:
                     if sys.platform != "win32" or simulated():
                         raise Refused("Window title selection requires Windows.")

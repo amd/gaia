@@ -318,6 +318,9 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
         return { label: t('activity.desktopScreen') + (app ? ' · ' + app : ''), urgent, readingSince: last.timestamp };
     }
     const op = desktopOperation(last.detail);
+    const section = clockSection(last.detail);
+    if (section)
+        return { label: last.active ? t('activity.desktopRead', { app: 'Clock' }) + ' · ' + section : toolRowText(last, t), urgent };
     if (slackTab(last.detail))
         return { label: last.active ? t('activity.desktopClickingIn', { app: 'Slack' }) : toolRowText(last, t), urgent };
     if (op === '_click') {
@@ -582,10 +585,17 @@ function visualMatchLabel(step: ActivityRow, t: Translate): string | undefined {
     // windowRegion is set only for a single verified window image result.
     if (args.operation === 'click' && isMessageKey(region)
         && step.success === true && !step.active && step.desktopObservation !== 'unconfirmed'
-        && typeof args.query === 'string' && args.query.startsWith('visual label '))
+        && typeof args.query === 'string' && (args.query.startsWith('visual label ') || clockSection(step.detail)))
         return (app ? t('activity.desktopClickedIn', { app }) : t('activity.desktopLabelClick')) + ' · ' + t(region);
     if (app && args.operation === 'controls' && isMessageKey(region))
         return t('activity.desktopMatched', { app, region: t(region) });
+}
+
+function clockSection(detail?: string): string | undefined {
+    const args = desktopArgs(detail);
+    return args.operation === 'click' && knownApp(args.app) === 'Clock' && !args.control
+        && typeof args.query === 'string' && /^(Navigation menu|World clock|Timer|Alarm|Stopwatch)$/.test(args.query)
+        ? args.query : undefined;
 }
 
 function slackTab(detail?: string): boolean {
@@ -605,6 +615,9 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
         // A single completed tool row bypasses the grouped summary.
         if (step.success === true && !step.active && !step.skipped && !step.declined
             && !step.refused && !step.timedOut && !step.autoDeclined) {
+            const section = clockSection(step.detail);
+            if (section && step.windowRegion == null && step.desktopObservation !== 'unconfirmed')
+                return t('activity.desktopChecked', { app: 'Clock' }) + ' · ' + section;
             if (slackTab(step.detail) && step.desktopObservation !== 'unconfirmed')
                 return t('activity.desktopChecked', { app: 'Slack' });
             const argsForImage = desktopArgs(step.detail);
@@ -1113,7 +1126,7 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
     if (rows.length === 1 && rows[0].tool === 'pc_app' && desktopOperation(rows[0].detail) === '_click'
         && desktopAppName(rows[0].detail ?? '') && typeof desktopArgs(rows[0].detail).query === 'string')
         return toolRowText(rows[0], t);
-    if (rows.length === 1 && rows[0].tool === 'pc_app' && slackTab(rows[0].detail))
+    if (rows.length === 1 && rows[0].tool === 'pc_app' && (slackTab(rows[0].detail) || clockSection(rows[0].detail)))
         return toolRowText(rows[0], t);
     const desktopAction = desktopActionSummary(rows, t);
     if (desktopAction) return desktopAction;

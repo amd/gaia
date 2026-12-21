@@ -2507,6 +2507,60 @@ class ControlProvider(Provider):
 
         return check_owner
 
+    @staticmethod
+    def _clock_state(rows):
+        # NavigationView collapses after selection on narrow windows. Verify
+        # the destination from page-specific controls even when no tab remains.
+        tabs = {
+            "ClockButton": "World clock",
+            "TimerButton": "Timer",
+            "AlarmButton": "Alarm",
+            "StopwatchButton": "Stopwatch",
+        }
+        markers = {
+            "AddClockButton": "World clock",
+            "AddTimerButton": "Timer",
+            "AddAlarmButton": "Alarm",
+            "StopwatchPlayPauseButton": "Stopwatch",
+        }
+        sections = set()
+        visible = set()
+        menus = 0
+        for item, state, _ in rows:
+            key = item.automation_id
+            if item.control_type == 50000:
+                if key == "MenuButton" and item.name == "Toggle navigation":
+                    menus += 1
+                if key in markers:
+                    sections.add(markers[key])
+            elif item.control_type == 50007 and key in tabs and item.name == tabs[key]:
+                visible.add(key)
+                if state.get("selected") is True:
+                    sections.add(tabs[key])
+        if menus != 1 or len(sections) > 1 or (visible and len(visible) != len(tabs)):
+            raise Refused("Clock navigation is not stable.")
+        return {
+            "app": "app:time",
+            "navigation_open": bool(visible),
+            "section": next(iter(sections), ""),
+        }
+
+    def clock_navigation(self):
+        windows = [
+            h
+            for h in self.win.top_windows()
+            if self._window_app(h) == "time"
+            and self.win.class_name(h) != "Xaml_WindowedPopupClass"
+        ]
+        if len(windows) != 1:
+            raise Refused("Choose one visible Clock window.")
+        hwnd = windows[0]
+        self._check_window(hwnd)
+        check = self._window_guard(self._window_info(hwnd))
+        result = self._com(lambda ui: self._clock_state(ui.walk(hwnd, listing=True)))
+        check()
+        return result
+
     def _capture_window(self, info):
         from gaia.computer.providers.windows import visual
 

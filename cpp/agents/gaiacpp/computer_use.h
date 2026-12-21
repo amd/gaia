@@ -82,6 +82,8 @@ bool desktopSettingsRequest(const std::string& request);
 bool settingsAppRequest(const std::string& request);
 
 /// One reversible selection. The worker still revalidates the screenshot at the pointer.
+json navigateClock(const std::string& section, const std::function<json(const json&)>& dispatch);
+
 json clickNamedTab(const std::string& app, const std::string& tab,
                    const std::function<json(const json&)>& dispatch);
 json clickWindowLabel(const std::string& app, const std::string& label,

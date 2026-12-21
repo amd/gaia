@@ -71,6 +71,14 @@ it('summarizes a single read by app without repeating the private query', () => 
         .toBe('Inspected controls');
 });
 
+it('shows the requested Clock section without inventing clicks', () => {
+    const row = { ...reads[0], detail: JSON.stringify({ operation: 'click', app: 'Clock', query: 'World clock' }) };
+    expect(transcriptSummary([row])).toBe('Checked Clock · World clock');
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Reading Clock · World clock');
+    expect(transcriptSummary([{ ...row, success: false }])).not.toBe('Checked Clock · World clock');
+    expect(transcriptSummary([{ ...row, windowRegion: 3 }])).toContain('Clicked in Clock');
+});
+
 it('describes a Slack tab check without assuming it needed a click', () => {
     const row = { ...reads[0], detail: JSON.stringify({ operation: 'click', app: 'Slack', query: 'Files' }) };
     expect(transcriptSummary([row])).toBe('Checked Slack');

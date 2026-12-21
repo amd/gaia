@@ -632,6 +632,35 @@ TEST(ComputerUseCardTest, AListThatIsNotFlatObjectsStaysAsItWas) {
     EXPECT_TRUE(contains(approvalSummary("mcp_x_y", {{"items", nested}}), "items: [{\"a\":{\"b\":1}}]"));
 }
 
+TEST(ComputerUseAgentTest, ClockNavigationChecksPageWithoutRepeatingInput) {
+    const std::string menu = "Toggle navigation [abcdef123456]";
+    const std::string label = "Timer [abcdef123457]";
+    const json toggle = {{"address", menu}, {"name", "Toggle navigation"}, {"actions", {"click"}},
+                         {"properties", {{"role", "button"}, {"app", "time"}, {"enabled", true}}}};
+    const json image = {{"address", label}, {"name", "Timer"}, {"actions", {"click"}},
+                        {"properties", {{"app", "time"}, {"source", "window image"}, {"role", "visible text"},
+                                        {"enabled", true}, {"window_region", "middle left"}}}};
+    for (int mode : {0, 1, 2, 3}) {
+        int clicks = 0;
+        auto result = navigateClock("Timer", [&](const json& step) -> json {
+            if (step.at("operation") == "click") {
+                EXPECT_EQ(step.at("control"), clicks ? label : menu);
+                ++clicks;
+                return {{"action", "click"}, {"confirmed", true}, {"address", step.at("control")}};
+            }
+            if (step.at("query") == "clock navigation")
+                return {{"app", "app:time"}, {"navigation_open", clicks == 1},
+                        {"section", mode == 1 || (clicks == 2 && mode == 0) ? "Timer" : "Alarm"}};
+            EXPECT_EQ(step.at("query"), clicks ? "visual label Timer" : "Toggle navigation");
+            return {{"app", mode == 3 ? "app:slack" : "app:time"}, {"total", 1},
+                    {"results", json::array({clicks ? image : toggle})}};
+        });
+        EXPECT_EQ(clicks, mode == 1 || mode == 3 ? 0 : 2);
+        EXPECT_EQ(result.contains("error"), mode >= 2) << result;
+        if (mode < 2) EXPECT_EQ(result.at("clock_section"), "Timer");
+    }
+}
+
 TEST(ComputerUseAgentTest, NamedTabRequiresUniqueLiveOwnerAndSelectionReceipt) {
     const std::string ref = "Files [abcdef123456]";
     const json row = {{"address", ref}, {"name", "Files"}, {"actions", {"select", "click"}},

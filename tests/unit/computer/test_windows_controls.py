@@ -3067,3 +3067,34 @@ def test_selected_settings_section_uses_sidebar_crop_without_offering_click(
     assert match.visual_selected and not match.actions
     assert control_properties(match, {})["selected"] is True
     assert not match.settings_navigation
+
+
+def test_clock_navigation_matches_content_after_pane_closes():
+    from types import SimpleNamespace
+
+    def row(key, name="", selected=False):
+        item = SimpleNamespace(
+            automation_id=key, name=name, control_type=50007 if selected else 50000
+        )
+        return item, {"selected": selected}, None
+
+    menu = row("MenuButton", "Toggle navigation")
+    for key, section in [
+        ("AddTimerButton", "Timer"),
+        ("AddAlarmButton", "Alarm"),
+        ("AddClockButton", "World clock"),
+        ("StopwatchPlayPauseButton", "Stopwatch"),
+    ]:
+        assert ControlProvider._clock_state([menu, row(key)]) == {
+            "app": "app:time",
+            "section": section,
+            "navigation_open": False,
+        }
+    with pytest.raises(Refused):
+        ControlProvider._clock_state(
+            [menu, row("AddTimerButton"), row("AddClockButton")]
+        )
+    with pytest.raises(Refused):
+        ControlProvider._clock_state([menu, row("ClockButton", "World clock", True)])
+    with pytest.raises(Refused):
+        ControlProvider._clock_state([row("AddTimerButton")])
