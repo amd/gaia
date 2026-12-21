@@ -1443,6 +1443,7 @@ const messages: Messages = {
     'docs.job.failed': 'Nicht hinzugefügt',
     'docs.job.cancelled': 'Gestoppt',
     'docs.job.cancelFailed': 'Das Hinzufügen des Ordners konnte nicht gestoppt werden: {error}',
+    'docs.job.fileRunning': '„{name}“ wird gerade als Teil eines Ordners hinzugefügt. Klicken Sie auf „Hinzufügen stoppen“, um es zu stoppen.',
     'docs.job.busy': 'Ein anderer Ordner wird noch hinzugefügt',
     'docs.job.busyDetail': 'Warten Sie, bis er fertig ist, oder klicken Sie auf „Hinzufügen stoppen“ und fügen Sie dann diesen Ordner hinzu.',
     'docs.job.interrupted': 'Das Hinzufügen von „{name}“ wurde beim Schließen von GAIA unterbrochen',

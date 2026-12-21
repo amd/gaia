@@ -187,6 +187,22 @@ describe('adding a folder from the library', () => {
         expect(screen.queryByRole('button', { name: 'Cancel indexing b.txt' })).toBeNull();
     });
 
+    it('picks up a folder another window starts while the dialog is open', async () => {
+        const waitingB: Document = { ...DOC_A, id: 'doc-b', filename: 'b.txt', filepath: 'C:\\reports\\b.txt', chunk_count: 0, indexing_status: 'pending' };
+        mockedApi.listIndexJobs.mockResolvedValueOnce({ jobs: [] }).mockResolvedValue({ jobs: [RUNNING] });
+        mockedApi.listDocuments.mockResolvedValue({ ...emptyList, documents: [waitingB], total: 1 });
+        mockedApi.watchIndexJob.mockImplementation(async (j, onProgress) => {
+            onProgress?.(j);
+            return new Promise<IndexJob>(() => {});
+        });
+        render(<DocumentLibrary />);
+
+        await screen.findByRole('button', { name: 'Stop adding' });
+        const row = (await screen.findByText('b.txt', { selector: '.doc-name' })).closest('.doc-row') as HTMLElement;
+        await waitFor(() => expect(row.textContent).toContain('Waiting'));
+        expect(screen.queryByRole('button', { name: 'Cancel indexing b.txt' })).toBeNull();
+    });
+
     it('does not attach a folder another window or the MCP tool added', async () => {
         mockedApi.listIndexJobs.mockResolvedValue({ jobs: [RUNNING] });
         mockedApi.watchIndexJob.mockResolvedValue(DONE);

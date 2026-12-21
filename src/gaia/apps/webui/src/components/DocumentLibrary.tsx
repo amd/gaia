@@ -565,40 +565,65 @@ export function DocumentLibrary() {
         return true;
     }, [finishFolderJob, followJob, includeSubfolders, reportFolderError, showFolderJob, t]);
 
-    // A folder still being added when the dialog last closed shows again on
-    // reopen. A job this window already polls is shown from that poller's
-    // reports; any other gets a poller of its own here.
+    // A folder still being added shows here whoever started it: on open, and
+    // when waiting rows of a job this dialog doesn't show yet turn up. A job
+    // this window already polls is shown from that poller's reports; any
+    // other gets a poller of its own here.
+    const pickingUp = useRef(false);
+    const pickUpAgain = useRef(false);
+    const mounted = useRef(true);
     useEffect(() => {
-        let open = true;
-        (async () => {
-            try {
-                const jobs = (await api.listIndexJobs())?.jobs ?? [];
-                const job = jobs.find((j) => j.state === 'running');
-                if (!job || !open) return;
-                const name = folderNameOf(job.folder);
-                const show = showFolderJob();
-                const recursive = job.recursive ?? true;
-                if (watchedFolderJobs.has(job.job_id)) {
-                    followJob(job.job_id, (j) => {
-                        if (j.state === 'running') show(j);
-                        else void finishFolderJob(j, name, recursive, false);
-                    });
-                    show(job);
-                    return;
-                }
-                watchedFolderJobs.add(job.job_id);
-                followJob(job.job_id, (j) => { if (j.state === 'running') show(j); });
-                // Started elsewhere (another window, the MCP tool): nothing to attach to this chat.
-                api.watchIndexJob(job, reportFolderJob).then(
-                    (result) => finishFolderJob(result, name, recursive, false),
-                    (err) => reportFolderError(err, job.folder, name),
-                ).finally(() => watchedFolderJobs.delete(job.job_id));
-            } catch (err) {
-                log.doc.warn('Could not ask which folders are being added', err);
-            }
-        })();
-        return () => { open = false; };
+        mounted.current = true;
+        return () => { mounted.current = false; };
+    }, []);
+    const followRunningJob = useCallback(async () => {
+        const jobs = (await api.listIndexJobs())?.jobs ?? [];
+        const job = jobs.find((j) => j.state === 'running');
+        if (!job || !mounted.current) return;
+        const name = folderNameOf(job.folder);
+        const show = showFolderJob();
+        const recursive = job.recursive ?? true;
+        if (watchedFolderJobs.has(job.job_id)) {
+            followJob(job.job_id, (j) => {
+                if (j.state === 'running') show(j);
+                else void finishFolderJob(j, name, recursive, false);
+            });
+            show(job);
+            return;
+        }
+        watchedFolderJobs.add(job.job_id);
+        followJob(job.job_id, (j) => { if (j.state === 'running') show(j); });
+        // Started elsewhere (another window, the MCP tool): nothing to attach to this chat.
+        api.watchIndexJob(job, reportFolderJob).then(
+            (result) => finishFolderJob(result, name, recursive, false),
+            (err) => reportFolderError(err, job.folder, name),
+        ).finally(() => watchedFolderJobs.delete(job.job_id));
     }, [finishFolderJob, followJob, reportFolderError, showFolderJob]);
+    const pickUpRunningJob = useCallback(async () => {
+        // One ask at a time; one asked for meanwhile runs after it.
+        if (pickingUp.current) {
+            pickUpAgain.current = true;
+            return;
+        }
+        pickingUp.current = true;
+        try {
+            do {
+                pickUpAgain.current = false;
+                try {
+                    await followRunningJob();
+                } catch (err) {
+                    log.doc.warn('Could not ask which folders are being added', err);
+                }
+            } while (pickUpAgain.current);
+        } finally {
+            pickingUp.current = false;
+        }
+    }, [followRunningJob]);
+    useEffect(() => { void pickUpRunningJob(); }, [pickUpRunningJob]);
+    const waitingWithoutJob = !folderJob && documents.some((d) => d.indexing_status === 'pending');
+    useEffect(() => {
+        if (waitingWithoutJob) void pickUpRunningJob();
+    }, [waitingWithoutJob, pickUpRunningJob]);
 
     /** Stop a folder job: the file it is on and the rest are left; what it added stays. */
     const cancelFolderJob = useCallback(async (jobId: string): Promise<boolean> => {
@@ -724,7 +749,10 @@ export function DocumentLibrary() {
             await api.cancelIndexing(id);
         } catch (err) {
             log.doc.error(`Failed to cancel indexing: ${name}`, err);
-            setActionError(t('docs.cancelFailed', { name: visibleName(name), error: requestErrorParam(err) }));
+            const reason = (err as { reason?: string | null } | null)?.reason;
+            setActionError(reason === 'folder_job_file_running'
+                ? t('docs.job.fileRunning', { name: visibleName(name) })
+                : t('docs.cancelFailed', { name: visibleName(name), error: requestErrorParam(err) }));
             return;
         }
         indexingStartTimes.current.delete(id);

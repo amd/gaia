@@ -1662,6 +1662,7 @@ export const enMessages = {
     'docs.job.failed': 'Couldn\'t add',
     'docs.job.cancelled': 'Stopped',
     'docs.job.cancelFailed': 'Couldn\'t stop adding the folder: {error}',
+    'docs.job.fileRunning': '"{name}" is being added now as part of a folder. Press Stop adding to stop it.',
     'docs.job.busy': 'Another folder is still being added',
     'docs.job.busyDetail': 'Wait for it to finish, or press Stop adding, then add this folder.',
     'docs.job.interrupted': 'Adding "{name}" stopped partway when GAIA closed',

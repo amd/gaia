@@ -1660,6 +1660,7 @@ const messages: Messages = {
     'docs.job.failed': 'تعذّرت الإضافة',
     'docs.job.cancelled': 'تم الإيقاف',
     'docs.job.cancelFailed': 'تعذّر إيقاف إضافة المجلد: {error}',
+    'docs.job.fileRunning': 'تجري الآن إضافة "{name}" ضمن مجلد. اضغط إيقاف الإضافة لإيقافه.',
     'docs.job.busy': 'لا تزال إضافة مجلد آخر جارية',
     'docs.job.busyDetail': 'انتظر حتى تنتهي، أو اضغط إيقاف الإضافة، ثم أضف هذا المجلد.',
     'docs.job.interrupted': 'توقفت إضافة "{name}" في منتصفها عند إغلاق GAIA',
