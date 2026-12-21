@@ -2892,6 +2892,45 @@ def test_visual_menu_disambiguates_only_owned_winui_popup(monkeypatch, case):
         assert seen == []
 
 
+@pytest.mark.parametrize("case", ["same", "different", "state", "orphan", "missing"])
+def test_winui_menu_items_need_matching_runtime_identity_and_state(monkeypatch, case):
+    provider, _, _ = _window_ocr(monkeypatch)
+    win = provider._win
+    win.pids[12] = 5
+    win.classes[12] = c.WINUI_POPUP
+    win.owner = lambda hwnd: 0 if case == "orphan" else 10
+    win.top_windows = lambda: [12, 10]
+    monkeypatch.setattr(provider, "_window_app", lambda hwnd: "app")
+
+    def lookup(info, words):
+        rid = (1, info.hwnd if case == "different" else 5)
+        item = ident(
+            "Replace",
+            c.MENUITEM,
+            (c.INVOKE,),
+            runtime_id=() if case == "missing" else rid,
+        )
+        gen, (n,) = provider._table.register(
+            info.hwnd, info.pid, info.class_name, [item]
+        )
+        return [
+            c.Resource(
+                c.control_address(info.hwnd, gen, n),
+                item.name,
+                c.control_properties(
+                    item, {"enabled": case != "state" or info.hwnd == 10}
+                ),
+                [],
+                item.actions,
+            )
+        ]
+
+    monkeypatch.setattr(provider, "_find_in", lookup)
+    rows = provider.find("control", "app Replace")
+    handles = [c.parse_control_address(r.address)[0] for r in rows]
+    assert handles == ([10] if case == "same" else [12, 10])
+
+
 def test_visual_lookup_ignores_only_xaml_popup_beside_foreground_frame(monkeypatch):
     provider, _, _ = _window_ocr(monkeypatch)
     win = provider._win

@@ -176,6 +176,7 @@ SECRET_WORDS: Tuple[str, ...] = (
 SHORT_TEXT = 80
 TITLE_CHARS = 60
 MAX_WINDOWS = 4
+WINUI_POPUP = "Microsoft.UI.Content.PopupWindowSiteBridge"
 MAX_CONTROLS_PER_WINDOW = 400
 #: Entries kept per window before its numbering starts a new generation.
 MAX_TABLE_ENTRIES = 4000
@@ -2466,15 +2467,14 @@ class ControlProvider(Provider):
             # WinUI hosts an expanded menu in an owned top-level window.
             # Only the menu bar lookup belongs to the foreground frame.
             # Ordinary controls queries still need the popup's menu items.
-            popup = "Microsoft.UI.Content.PopupWindowSiteBridge"
-            frames = [w for w in open_ if w.class_name != popup]
+            frames = [w for w in open_ if w.class_name != WINUI_POPUP]
             if (
                 len(frames) == 1
                 and frames[0].hwnd == win.foreground()
                 and all(
                     w.pid == frames[0].pid and win.owner(w.hwnd) == frames[0].hwnd
                     for w in open_
-                    if w.class_name == popup
+                    if w.class_name == WINUI_POPUP
                 )
             ):
                 open_ = frames
@@ -2522,6 +2522,12 @@ class ControlProvider(Provider):
                 )
             else:
                 out += self._find_in(info, plan.words)
+        if (
+            not visual
+            and len(open_) > 1
+            and any(w.class_name == WINUI_POPUP for w in open_)
+        ):
+            out = self._unique_menu_items(open_, out)
         if not out and not visual and len(open_) == 1 and plan.words:
             out = self._recheck_display(open_[0], plan.words)
         if self.title_bar_only and not out and len(open_) == 1 and plan.words:
@@ -3330,6 +3336,40 @@ class ControlProvider(Provider):
             role="visible text", source="Windows UI Automation"
         )
         return resources
+
+    def _unique_menu_items(self, windows, rows):
+        """WinUI can expose the same menu item under the popup and its owner."""
+        frames = {w.hwnd: w for w in windows if w.class_name != WINUI_POPUP}
+        owners = {}
+        for w in windows:
+            if w.class_name == WINUI_POPUP:
+                frame = frames.get(self.win.owner(w.hwnd))
+                if frame and frame.pid == w.pid and frame.app == w.app:
+                    owners[w.hwnd] = frame.hwnd
+        if not owners:
+            return rows
+
+        # Prefer the application frame. Never merge by text or position alone,
+        # or fold two different states sampled during a menu transition.
+        listed = set()
+        popups = []
+        for i, row in enumerate(rows):
+            if row.properties.get("role") != "menu item":
+                continue
+            hwnd, gen, n = parse_control_address(row.address)
+            item = self._table.get(hwnd, gen, n)
+            if not item or not item.runtime_id:
+                continue
+            state = tuple(
+                sorted((k, v) for k, v in row.properties.items() if k != "window")
+            )
+            key = (owners.get(hwnd, hwnd), item, state, tuple(row.actions))
+            if hwnd in owners:
+                popups.append((i, key))
+            else:
+                listed.add(key)
+        duplicates = {i for i, key in popups if key in listed}
+        return [row for i, row in enumerate(rows) if i not in duplicates]
 
     def _visual_resource(self, info, ident):
         gen, (n,) = self._table.register(info.hwnd, info.pid, info.class_name, [ident])
