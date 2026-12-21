@@ -219,27 +219,17 @@
 }
 
 .dictation-control[aria-pressed="true"] svg { color: var(--danger); }
-.dictation-status { color: var(--text-secondary); font-size: 12px; }
-
-@container composer-row (max-width: 680px) {
-    .dictation-status {
-        position: absolute;
-        width: 1px;
-        height: 1px;
-        overflow: hidden;
-        clip-path: inset(50%);
-    }
-}
-
-/* Give a long warning its own line, leaving the draft and Send visible. */
-.composer-row:has(.dictation-alert) { flex-wrap: wrap; }
-.composer-row-left:has(.dictation-alert) { display: contents; }
+/* Keep instructions readable even in the compact composer. */
+.composer-row:has(.dictation-status, .dictation-alert) { flex-wrap: wrap; }
+.composer-row-left:has(.dictation-status, .dictation-alert) { display: contents; }
+.dictation-status { color: var(--text-secondary); }
+.dictation-alert { color: var(--danger); }
+.dictation-status,
 .dictation-alert {
     order: -1;
     flex: 0 0 100%;
     overflow-wrap: anywhere;
     font-size: 12px;
-    color: var(--danger);
 }
 
 .composer-send {
