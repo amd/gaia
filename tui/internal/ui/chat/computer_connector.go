@@ -44,6 +44,18 @@ func computerApp(id string) string {
 		return "Slack"
 	case "claude":
 		return "Claude"
+	case "libreoffice impress", "simpress":
+		return "LibreOffice Impress"
+	case "libreoffice calc", "scalc":
+		return "LibreOffice Calc"
+	case "libreoffice writer", "swriter":
+		return "LibreOffice Writer"
+	case "libreoffice draw", "sdraw":
+		return "LibreOffice Draw"
+	case "libreoffice base", "sbase":
+		return "LibreOffice Base"
+	case "libreoffice math", "smath":
+		return "LibreOffice Math"
 	case "blender":
 		return "Blender"
 	}

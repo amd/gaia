@@ -11,6 +11,27 @@ import (
 	"github.com/amd/gaia/tui/internal/event"
 )
 
+func TestDesktopImpressActivityNamesOnlyKnownFields(t *testing.T) {
+	for _, tc := range []struct{ op, app, query, control, want string }{
+		{"controls", "LibreOffice Impress", "slide body", "", "Find the text placeholder in Impress"},
+		{"controls", "app:simpress", "slide title", "", "Find the slide title in Impress"},
+		{"controls", "app:simpress", "private", "", "Read LibreOffice Impress"},
+		{"type", "app:simpress", "", "Click to add Title [abcdef123456]", "Set the slide title in Impress"},
+		{"type", "LibreOffice Impress", "", "Click to add Text [abcdef123456]", "Add body text in Impress"},
+		{"type", "app:simpress", "", "private [abcdef123456]", "Enter text in Impress"},
+		{"dismiss", "app:simpress", "", "Select a Template [abcdef123456]", "Close the Impress template picker"},
+		{"open", "", "LibreOffice Calc", "", "Open LibreOffice Calc"},
+	} {
+		args, err := json.Marshal(map[string]string{"operation": tc.op, "app": tc.app, "query": tc.query, "control": tc.control, "value": "private"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := desktopCall(args).Derived; got != tc.want {
+			t.Errorf("got %q, want %q", got, tc.want)
+		}
+	}
+}
+
 func TestDesktopApprovalDetailDoesNotRepeatHeadlineTime(t *testing.T) {
 	start := time.Now()
 	item := ActivityItem{Tool: "pc_app", Content: "Open Google Flights", Done: true,

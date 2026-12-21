@@ -143,6 +143,16 @@ func desktopCall(args json.RawMessage) callInfo {
 			info.Category = "desktop"
 		}
 		info.Derived = "Read " + app
+		if app == "LibreOffice Impress" {
+			switch argValue(args, "query") {
+			case "slide title":
+				info.Derived = "Find the slide title in Impress"
+			case "slide body":
+				info.Derived = "Find the text placeholder in Impress"
+			case "Select a Template":
+				info.Derived = "Find the Impress template picker"
+			}
+		}
 		if target == "primary display" || desktopVisual.MatchString(strings.TrimSpace(argValue(args, "query"))) {
 			info.desktopStep = "image"
 			info.Derived = "Check the screen"
@@ -177,6 +187,18 @@ func desktopCall(args json.RawMessage) callInfo {
 		}
 	case "type":
 		info.Derived = "Enter text"
+		if app == "LibreOffice Impress" {
+			info.Derived = "Enter text in Impress"
+			control := argValue(args, "control")
+			if desktopRef.MatchString(control) {
+				switch strings.ToLower(desktopRef.ReplaceAllString(control, "")) {
+				case "click to add title":
+					info.Derived = "Set the slide title in Impress"
+				case "click to add text":
+					info.Derived = "Add body text in Impress"
+				}
+			}
+		}
 		if app == "Settings" && strings.EqualFold(desktopRef.ReplaceAllString(argValue(args, "control"), ""), "Volume") {
 			info.Derived = "Adjust volume in Settings"
 		}
@@ -199,6 +221,12 @@ func desktopCall(args json.RawMessage) callInfo {
 			info.Derived = "Draw a shape in Paint"
 		}
 	case "dismiss":
+		control := argValue(args, "control")
+		if app == "LibreOffice Impress" && desktopRef.MatchString(control) &&
+			desktopRef.ReplaceAllString(control, "") == "Select a Template" {
+			info.Derived = "Close the Impress template picker"
+			break
+		}
 		info.Derived = "Dismiss dropdown"
 		if app != "" {
 			info.Derived += " in " + app
