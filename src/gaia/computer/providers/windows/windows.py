@@ -678,6 +678,10 @@ class _Desktop:
         if exe is None:
             return None
         key = app_key(exe)
+        if key == "soffice.bin":
+            from gaia.computer.providers.windows.libreoffice import window_component
+
+            return window_component(exe, self.title(hwnd)) or key
         if key != _FRAME_HOST:
             return key
         api = _api()

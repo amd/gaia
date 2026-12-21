@@ -333,6 +333,44 @@ def test_assign_keys_prefers_the_entry_named_after_its_exe():
     assert keys["cmd"] == "cmd"
 
 
+def test_office_component_launch_and_host_match(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    office = A.libreoffice
+    monkeypatch.setattr(office, "_program", lambda: tmp_path)
+    app_id = "TheDocumentFoundation.LibreOffice.Impress"
+    program = tmp_path / "simpress.exe"
+    host = tmp_path / "soffice.bin"
+    assert office.launcher(app_id, "simpress") is None
+    program.touch()
+    assert office.launcher(app_id, "simpress") == program
+    assert office.launcher(app_id, "swriter") is None
+    assert office.launcher(app_id + ".extra", "simpress") is None
+    assert office.launcher(app_id, "../simpress") is None
+    title = "Untitled 1 - LibreOffice Impress"
+    assert office.window_component(host, title) == "simpress"
+    assert office.window_component(host, "Untitled 2 - LibreOffice Calc") == "scalc"
+    assert office.window_component(host, "Select a Template") is None
+    assert office.window_component(tmp_path / "other" / host.name, title) is None
+
+    provider = _apps()
+    entry = A.merge(
+        A.build_rows(
+            [{"id": app_id, "name": "LibreOffice Impress", "target": str(program)}]
+        ),
+        {},
+        {},
+    )["simpress"]
+    window = SimpleNamespace(app="simpress", hwnd=8, focused=True)
+    monkeypatch.setattr(provider, "_windows", Mock(side_effect=[[], [window]]))
+    monkeypatch.setattr(A, "_running_processes", lambda: {})
+    launch = Mock()
+    monkeypatch.setattr(A.os, "startfile", launch, raising=False)
+    assert provider._launch(entry, 1)["window"] == "window:8"
+    launch.assert_called_once_with(str(program))
+
+
 def test_build_rows_skips_nameless_entries_and_categorises():
     raw = [
         {"name": "Notepad", "id": "N!App", "target": r"C:\W\notepad.exe"},

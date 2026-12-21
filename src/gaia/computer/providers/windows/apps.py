@@ -46,6 +46,7 @@ from gaia.computer.model import (
     Risk,
     split_address,
 )
+from gaia.computer.providers.windows import libreoffice
 from gaia.computer.providers.windows.windows import add_hint
 from gaia.home import gaia_home
 from gaia.logger import get_logger
@@ -1134,7 +1135,10 @@ class AppProvider(Provider):
         if (
             not entry.exe
             or not entry.launch_id
-            or "!" not in entry.launch_id
+            or (
+                "!" not in entry.launch_id
+                and not libreoffice.launcher(entry.launch_id, entry.exe)
+            )
             or control_of(entry.exe, entry.key, entry.name) == TIER_NEVER
         ):
             return None
@@ -1161,7 +1165,12 @@ class AppProvider(Provider):
 
     def _launch(self, entry: AppEntry, timeout: float) -> Dict[str, Any]:
         timeout = max(1.0, min(timeout, 120.0))
-        if entry.launch_id and entry.launch_id.startswith("system32:"):
+        # A redirected profile may list the shared Start menu ID while
+        # AppsFolder cannot launch it. Never run a shortcut or its arguments.
+        component = libreoffice.launcher(entry.launch_id, entry.exe)
+        if component:
+            target = str(component)
+        elif entry.launch_id and entry.launch_id.startswith("system32:"):
             filename = entry.launch_id.removeprefix("system32:")
             program = _system_program(filename)
             if not program or app_key(filename) != entry.exe:
@@ -1215,7 +1224,9 @@ class AppProvider(Provider):
                 out["detail"] = "It was already running; its window is in front now."
                 return out
             now = time.monotonic()
-            if process_seen is None:
+            # LibreOffice's launcher exits after handing off to a shared
+            # process. Its PID alone cannot confirm a presentation opened.
+            if process_seen is None and not component:
                 pids = {p.pid for p in _running_processes().get(entry.exe, [])}
                 if pids - pids_before:
                     process_seen = now

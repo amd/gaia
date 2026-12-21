@@ -2274,6 +2274,10 @@ class ControlProvider(Provider):
         if not image:
             return None
         key = app_key(image)
+        if key == "soffice.bin":
+            from gaia.computer.providers.windows.libreoffice import window_component
+
+            return window_component(image, win.text(hwnd)) or key
         if key == "chrome" and self.managed_site and self.managed_site.owns(hwnd, pid):
             return "managedchrome"
         if key != _FRAME_HOST:
