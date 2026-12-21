@@ -176,6 +176,21 @@ func TestDesktopSectionAndWindowReceipts(t *testing.T) {
 	}
 }
 
+func TestDesktopNotepadProgress(t *testing.T) {
+	for raw, want := range map[string]string{
+		`{"operation":"controls","app":"app:notepad","query":"visual menu View"}`:      "Check the View menu in Notepad",
+		`{"operation":"controls","app":"Notepad","query":"Edit menu"}`:                 "Check the Edit menu in Notepad",
+		`{"operation":"controls","app":"Notepad","query":"Word wrap"}`:                 "Check Word wrap in Notepad",
+		`{"operation":"click","app":"app:notepad","control":"File [012345abcdef]"}`:    "Click the File menu in Notepad",
+		`{"operation":"click","app":"app:notepad","control":"Private [012345abcdef]"}`: "Click control in Notepad",
+		`{"operation":"click","app":"app:notepad","control":"View"}`:                   "Click control in Notepad",
+	} {
+		if got := desktopCall(json.RawMessage(raw)).Derived; got != want {
+			t.Errorf("%s: got %q, want %q", raw, got, want)
+		}
+	}
+}
+
 func TestDesktopFlightProgress(t *testing.T) {
 	for raw, want := range map[string]string{
 		`{"operation":"controls","app":"app:managedchrome","query":"Scroll right"}`:                                        "Check the date grid",

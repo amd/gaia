@@ -105,6 +105,19 @@ type fileChange struct {
 	Shared int
 }
 
+// Never echo arbitrary window text or control references in activity.
+func notepadMenuName(label string) string {
+	switch strings.ToLower(label) {
+	case "file":
+		return "File"
+	case "edit":
+		return "Edit"
+	case "view":
+		return "View"
+	}
+	return ""
+}
+
 var desktopVisual = regexp.MustCompile(`(?i)^(?:window [^|]+\|\s*)?visual (?:label|icon|menu|overview|question)(?:\s|$)`)
 var desktopRef = regexp.MustCompile(` \[[0-9a-f]{12}\]$`)
 var desktopRoute = regexp.MustCompile(`^(Slack (Home|Files|Activity|DMs)|Claude (Chats|Code))( > (Slack (Home|Files|Activity|DMs)|Claude (Chats|Code))){1,3}$`)
@@ -168,6 +181,20 @@ func desktopCall(args json.RawMessage) callInfo {
 				info.Derived = "Read the primary screen locally"
 			} else if app != "the app" {
 				info.Derived = "Check the window image in " + app
+			}
+		}
+		if app == "Notepad" {
+			query := strings.ToLower(strings.TrimSpace(argValue(args, "query")))
+			switch query {
+			case "word wrap":
+				info.Derived = "Check Word wrap in Notepad"
+			case "status bar":
+				info.Derived = "Check the status bar in Notepad"
+			default:
+				label := strings.TrimPrefix(query, "visual menu ")
+				if menu := notepadMenuName(strings.TrimSuffix(label, " menu")); menu != "" {
+					info.Derived = "Check the " + menu + " menu in Notepad"
+				}
 			}
 		}
 		if target == "managedchrome" || target == "managed chrome" {
@@ -258,6 +285,12 @@ func desktopCall(args json.RawMessage) callInfo {
 			desktopRef.MatchString(control) && desktopRef.ReplaceAllString(control, "") == "Slide" {
 			info.Derived = "Open the Slide menu in Impress"
 			return info
+		}
+		if control := argValue(args, "control"); app == "Notepad" && op == "click" && desktopRef.MatchString(control) {
+			if menu := notepadMenuName(desktopRef.ReplaceAllString(control, "")); menu != "" {
+				info.Derived = "Click the " + menu + " menu in Notepad"
+				return info
+			}
 		}
 		targetKind := " control"
 		if op == "expand" || op == "collapse" {
