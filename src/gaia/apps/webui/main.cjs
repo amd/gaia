@@ -51,6 +51,7 @@ const _MAIN_LOG_PATH = path.join(_GAIA_DIR, "electron-main.log");
 // JS-error dialog.
 let installSafetyNet, installLogTee, _fatalHandler;
 let readCount, runSafeModePrompt, SAFE_MODE_THRESHOLD;
+let gaiaDirWriteError, showGaiaDirNotWritable;
 // Set when a fatal error quits the app: the crash dialog was the question,
 // so the quit guard must not ask again.
 let fatalQuitting = false;
@@ -58,9 +59,11 @@ try {
   ({
     installSafetyNet,
     installLogTee,
+    gaiaDirWriteError,
     readCount,
     runSafeModePrompt,
     SAFE_MODE_THRESHOLD,
+    showGaiaDirNotWritable,
   } = require("./main-safety-net.cjs"));
   ({ fatal: _fatalHandler } = installSafetyNet({
     logPath: _MAIN_LOG_PATH,
@@ -1279,6 +1282,13 @@ app.on("second-instance", () => {
 });
 
 app.whenReady().then(async () => {
+  // Every start-up step writes to ~/.gaia, so an unwritable one is a crash loop.
+  const gaiaDirError = gaiaDirWriteError();
+  if (gaiaDirError) {
+    showGaiaDirNotWritable({ error: gaiaDirError, dialogModule: dialog, appModule: app });
+    return;
+  }
+
   if (_inSafeMode) {
     await runSafeModePrompt({
       count: _crashCount,

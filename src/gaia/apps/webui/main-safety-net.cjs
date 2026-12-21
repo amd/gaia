@@ -350,6 +350,64 @@ async function runSafeModePrompt({ count, dialogModule, appModule, shellModule, 
   }
 }
 
+// ── Writable ~/.gaia ──────────────────────────────────────────────────────────
+
+/**
+ * Why ~/.gaia can't be written, or null when it can. Writes a real file:
+ * on Windows fs.accessSync ignores ACL denies.
+ *
+ * @param {Function} [homedirFn] - Override for os.homedir (tests).
+ * @returns {Error|null}
+ */
+function gaiaDirWriteError(homedirFn) {
+  const homedir = homedirFn || (() => os.homedir());
+  const gaiaDir = path.join(homedir(), ".gaia");
+  const probe = path.join(gaiaDir, `.write-test-${process.pid}`);
+  try {
+    fs.mkdirSync(gaiaDir, { recursive: true });
+    fs.writeFileSync(probe, "");
+    fs.unlinkSync(probe);
+    return null;
+  } catch (err) {
+    return err;
+  }
+}
+
+/**
+ * Tell the user GAIA can't write to ~/.gaia and quit. Must be called after
+ * app ready, like runSafeModePrompt.
+ *
+ * @param {object} opts
+ * @param {Error}    opts.error         - What gaiaDirWriteError returned.
+ * @param {object}   opts.dialogModule  - Electron dialog (injected for tests).
+ * @param {object}   opts.appModule     - Electron app (injected for tests).
+ * @param {Function} [opts.homedirFn]   - Override for os.homedir (tests).
+ */
+function showGaiaDirNotWritable({ error, dialogModule, appModule, homedirFn }) {
+  const homedir = homedirFn || (() => os.homedir());
+  const gaiaDir = path.join(homedir(), ".gaia");
+  const reason = (error && error.message) || String(error);
+  warn(`cannot write to ${gaiaDir}: ${reason}`);
+  try {
+    dialogModule.showMessageBoxSync({
+      type: "error",
+      title: "GAIA can't start",
+      message: `GAIA can't write to its folder ${gaiaDir}.`,
+      detail:
+        "GAIA keeps its settings, logs and engine there. Give your account permission " +
+        "to change that folder and what is in it, then start GAIA again.\n\n" +
+        `Error: ${reason}`,
+      buttons: ["Quit"],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+  } catch (err) {
+    warn(`could not show the folder dialog: ${(err && err.stack) || err}`);
+  }
+  appModule.exit(1);
+}
+
 // ── Log-tee helper ────────────────────────────────────────────────────────────
 
 /**
@@ -379,7 +437,9 @@ module.exports = {
   installLogTee,
   FATAL_EXIT_GRACE_MS,
   FATAL_MESSAGE,
+  gaiaDirWriteError,
   readCount,
+  showGaiaDirNotWritable,
   runSafeModePrompt,
   SAFE_MODE_THRESHOLD,
 };

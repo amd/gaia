@@ -232,9 +232,16 @@ function openLog({ truncate = false } = {}) {
       // rotating again (preserving the original failure log for bug reports).
       logRotatedThisSession = true;
     }
-    logStream = fs.createWriteStream(LOG_FILE, {
+    const stream = fs.createWriteStream(LOG_FILE, {
       flags: "a",  // always append now (rotation handled above)
     });
+    // The file opens asynchronously, so EPERM arrives here, not in the catch below.
+    stream.on("error", (err) => {
+      // eslint-disable-next-line no-console
+      console.error(`[backend-installer] Could not write log ${LOG_FILE}:`, err.message);
+      if (logStream === stream) logStream = null;
+    });
+    logStream = stream;
     log(`──── backend-installer opened (${new Date().toISOString()}) ────`);
     log(`platform=${process.platform} arch=${process.arch} node=${process.version}`);
   } catch (err) {
