@@ -2153,6 +2153,8 @@ def local_icon_server(monkeypatch):
     from gaia.llm import lemonade_client as llm
 
     monkeypatch.delenv("GAIA_COMPUTER_VISION_PORT", raising=False)
+    monkeypatch.setattr("gaia.llm.lemonade_choice.is_users_server", lambda url: False)
+    monkeypatch.setattr(llm, "running_embedded_lemonade_url", lambda: None)
     config = SimpleNamespace(
         vision_model=None, last_model=None, default_model=llm.LARGE_DEFAULT_MODEL_NAME
     )
@@ -2359,6 +2361,79 @@ def test_visual_question_is_read_only_and_rechecks_owner(monkeypatch):
     read.side_effect = changed
     with pytest.raises(ComputerError, match="window changed"):
         provider.find("control", "app visual question What shapes are visible?")
+
+
+@pytest.mark.parametrize("resident", [True, False])
+def test_embedded_reader_bounds_only_cold_vision_load(
+    local_icon_server, monkeypatch, resident
+):
+    from unittest.mock import Mock
+
+    from gaia.computer.providers.windows import icons
+    from gaia.llm import lemonade_client as llm
+
+    config, get, post = local_icon_server
+    model = config.vision_model = "Qwen3-VL-4B-Instruct-GGUF"
+    monkeypatch.setattr(
+        llm, "running_embedded_lemonade_url", lambda: "http://localhost:9000/api/v1"
+    )
+    client = Mock()
+    monkeypatch.setattr(llm, "LemonadeClient", client)
+    get.return_value.json.return_value = {
+        "all_models_loaded": [{"model_name": model if resident else "chat"}]
+    }
+    url, _, headers = icons._local_reader()
+    assert url == "http://127.0.0.1:9000/api/v1/chat/completions"
+    assert get.call_args.kwargs["headers"] == headers
+    assert not get.call_args.kwargs["allow_redirects"]
+    if resident:
+        client.assert_not_called()
+    else:
+        client.return_value.load_model.assert_called_once_with(
+            model,
+            ctx_size=8192,
+            save_options=False,
+            timeout=25,
+            load_retries=0,
+            prompt=False,
+        )
+    post.assert_not_called()
+
+
+def test_embedded_vision_load_failure_stops_before_pixels(
+    local_icon_server, monkeypatch
+):
+    from unittest.mock import Mock
+
+    from gaia.computer.providers.windows import icons
+    from gaia.llm import lemonade_client as llm
+
+    config, get, post = local_icon_server
+    config.vision_model = "Qwen3-VL-4B-Instruct-GGUF"
+    monkeypatch.setattr(
+        llm, "running_embedded_lemonade_url", lambda: "http://127.0.0.1:9000/api/v1"
+    )
+    client = Mock()
+    monkeypatch.setattr(llm, "LemonadeClient", client)
+    get.return_value.json.return_value = {"all_models_loaded": []}
+    client.return_value.load_model.side_effect = llm.LemonadeClientError("load failed")
+    with pytest.raises(ComputerError, match="Could not start"):
+        icons._local_reader()
+    post.assert_not_called()
+
+
+def test_external_image_reader_keeps_user_options(local_icon_server, monkeypatch):
+    from gaia.computer.providers.windows import icons
+    from gaia.llm import lemonade_client as llm
+
+    config, get, _ = local_icon_server
+    config.vision_model = "Qwen3-VL-4B-Instruct-GGUF"
+    monkeypatch.setattr("gaia.llm.lemonade_choice.is_users_server", lambda url: True)
+    monkeypatch.setattr(
+        llm, "running_embedded_lemonade_url", lambda: "http://localhost:9000/api/v1"
+    )
+    assert icons._local_reader()[1] == config.vision_model
+    get.assert_not_called()
 
 
 def test_pinned_setup_reader_needs_no_port_or_health_scan(local_icon_server):

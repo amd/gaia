@@ -59,13 +59,53 @@ def _local_reader():
         raise ComputerError(
             "Choose a local vision model in GAIA to inspect the window."
         )
+    if model == "Qwen3-VL-4B-Instruct-GGUF" and config.vision_model:
+        base = _prepare_image_reader(base, headers, model)
     return base + "/chat/completions", model, headers
 
 
-def _resident_reader(base, headers, allowed, preferred):
-    import requests
+def _prepare_image_reader(base, headers, model):
+    """Bound cold-start KV memory for a single thumbnail on GAIA's server."""
+    from gaia.llm.lemonade_choice import is_users_server
+    from gaia.llm.lemonade_client import (
+        LemonadeClient,
+        LemonadeClientError,
+        running_embedded_lemonade_url,
+    )
 
-    from gaia.llm.lemonade_client import is_cloud_model_entry
+    owned = running_embedded_lemonade_url()
+    if not owned or is_users_server(base):
+        return base
+    # Embedded Lemonade listens on IPv4. Avoid a failed IPv6 connection
+    # per request on Windows, without rewriting external endpoints.
+    local = owned.replace("http://localhost:", "http://127.0.0.1:")
+    if base not in (owned, local) or not local.startswith("http://127.0.0.1:"):
+        return base
+    health = _reader_health(local, headers)
+    loaded = health.get("all_models_loaded") if isinstance(health, dict) else None
+    if not isinstance(loaded, list):
+        raise ComputerError("Could not verify the local image reader status.")
+    if not any(isinstance(m, dict) and m.get("model_name") == model for m in loaded):
+        # A 1400px square uses fewer than 2,000 visual tokens at 32px
+        # per patch. Do not auto-size to a full chat window (up to 262k).
+        try:
+            LemonadeClient(base_url=local, verbose=False).load_model(
+                model,
+                ctx_size=8192,
+                save_options=False,
+                timeout=25,
+                load_retries=0,
+                prompt=False,
+            )
+        except LemonadeClientError as exc:
+            raise ComputerError(
+                "Could not start the local image reader. Check the GAIA model server."
+            ) from exc
+    return local
+
+
+def _reader_health(base, headers):
+    import requests
 
     try:
         with requests.Session() as client:
@@ -77,11 +117,17 @@ def _resident_reader(base, headers, allowed, preferred):
                 raise ComputerError(
                     f"Local vision health check returned HTTP {response.status_code}."
                 )
-            health = response.json()
+            return response.json()
     except (requests.RequestException, ValueError) as exc:
         raise ComputerError(
             "Could not reach the local image reader. Check the GAIA model server."
         ) from exc
+
+
+def _resident_reader(base, headers, allowed, preferred):
+    from gaia.llm.lemonade_client import is_cloud_model_entry
+
+    health = _reader_health(base, headers)
     loaded = health.get("all_models_loaded") if isinstance(health, dict) else None
     names = (
         [
