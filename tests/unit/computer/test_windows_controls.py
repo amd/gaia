@@ -491,8 +491,10 @@ def test_selection_outcome_needs_same_window_and_control(monkeypatch, case):
     p._capture_window.return_value = (Mock(), (0, 0), Mock())
     reveal = case in ("reveal", "refused", "takeover")
     if reveal:
-        p._selected_navigation_id.side_effect = None
-        p._selected_navigation_id.return_value = (9,)
+        # The real provider cannot verify selection in the background.
+        p._selected_navigation_id.side_effect = (
+            lambda *_: (9,) if p.focus_window.called else None
+        )
         p.win.foreground.side_effect = [11, 10, 10]
         p.focus_window.return_value = case != "refused"
     p.win.foreground.return_value = 11 if case == "focus lost" else 10

@@ -4097,7 +4097,9 @@ class ControlProvider(Provider):
         # Only reveal a previously selected tab. After a physical click,
         # losing focus is evidence of interruption, never a reason to refocus.
         if reveal and self.win.foreground() != hwnd:
-            if not self.input_guard or not self._selected_navigation_id(hwnd, target):
+            # _selected_navigation_id requires foreground ownership. Validate
+            # the window first, then check the selection after activation.
+            if not self.input_guard:
                 return False
             check_input = self.input_guard.begin()
             check_owner = self._window_guard(info)
