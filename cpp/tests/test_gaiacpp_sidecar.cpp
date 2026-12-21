@@ -7256,6 +7256,24 @@ TEST_F(GaiacppSidecar, DesktopLookupCoveredNavigationAcceptsMatchingAppAddress) 
     EXPECT_EQ(modelRequests().size(), 1u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupShortTabQuestionKeepsTheVerifiedNavigationSchema) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    int n = 0;
+    for (const auto& task : {"In Slack, click Files using the mouse. Is there a Canvases filter?",
+                             "In Slack, select Files with the mouse. Do you see the Canvases filter?",
+                             "In Claude, click Chats with the mouse. Can you see the Code tab?"}) {
+        mock().pushResponse(answerReply("Unable to confirm."));
+        Turn run(port_, queryBody("short-tab-" + std::to_string(++n), task, {{"model","Qwen4-35B-A3B-GGUF"}}));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto req = modelRequests().back();
+        ASSERT_EQ(req.at("tools").size(), 1u);
+        const auto& props = req.at("tools").front().at("function").at("parameters").at("properties");
+        EXPECT_EQ(props.at("operation").at("enum"), json::array({"click"}));
+        EXPECT_EQ(props.at("query").at("enum"), json::array({n == 3 ? "Chats" : "Files"}));
+        EXPECT_EQ(props.at("app").at("enum"), json::array({n == 3 ? "Claude" : "Slack"}));
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupCoveredNavigationDoesNotRequestAnotherClick) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
@@ -8577,7 +8595,7 @@ TEST_F(GaiacppSidecar, DesktopLookupPointerInspectionUsesOnlyRelevantSkillSectio
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     int n = 0;
     for (const auto& task : {"Switch Claude to Code using the mouse. Can you see the box where I can enter a prompt?",
-                             "In Slack, select Activity with the mouse. Do you see the mentions filter?",
+                             "In Slack, select Activity with the mouse. Do you see the unread mentions filter?",
                              "Switch Studio to Preview with the mouse and check whether the canvas is visible.",
                              "Switch Studio to Preview with the mouse. Can you see the canvas? Save the file."}) {
         mock().pushResponse(answerReply("Unable to confirm."));

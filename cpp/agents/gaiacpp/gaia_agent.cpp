@@ -1159,11 +1159,27 @@ std::string clockNavigationLabel(const std::string& request) {
     return label;
 }
 
+// A short label question after a named tab switch can share the same
+// verified lookup, click and read-back as "tell me if X appears". Leave
+// longer questions (e.g. about the state of an input) to the planner.
+VisualOutcome tabObservation(const std::string& request) {
+    auto outcome = visualOutcome(request);
+    if (!outcome.app.empty() || !pointerInspection(request)) return outcome;
+    static const std::regex question(
+        R"(^(?:please )?in (slack|claude),? (?:click(?: on)?|select|switch to) (?:the )?([a-z]+)(?: tab)? (?:with|using) (?:the |your )?mouse[.,] (?:is there|can you see|do you see) (?:a |an |the )?([a-z0-9-]+)(?: filter| tab| button)?[?.!]?$)",
+        std::regex::icase);
+    std::smatch match;
+    const auto text = detail::trim(request);
+    if (!std::regex_match(text, match, question) ||
+        detail::lowerAscii(match.str(2)) == detail::lowerAscii(match.str(3))) return {};
+    return {match.str(1), match.str(2), match.str(3)};
+}
+
 std::string claudeNavigationLabel(const std::string& request) {
     if (request.size() > 180) return {};
     auto text = detail::lowerAscii(detail::trim(request));
     if (text.find("claude") == std::string::npos) return {};
-    const auto check = visualOutcome(request);
+    const auto check = tabObservation(request);
     if (detail::lowerAscii(check.app) == "claude" || detail::lowerAscii(check.app) == "claudecode")
         text = "in claude, click " + detail::lowerAscii(check.target);
     static const std::regex action(
@@ -1174,7 +1190,7 @@ std::string claudeNavigationLabel(const std::string& request) {
 }
 
 std::string slackTabRequest(const std::string& request) {
-    const auto check = visualOutcome(request);
+    const auto check = tabObservation(request);
     if (detail::lowerAscii(check.app) == "slack")
         return slackNavigationLabel("In Slack, click " + check.target);
     return slackNavigationLabel(request);
@@ -2147,7 +2163,7 @@ void GaiaAgent::registerTools() {
                         if (app == "Clock")
                             return navigateClock(tab, dispatch, !openClockSection(turnRequest()).empty(),
                                                  clockVisibility(turnRequest()).expected);
-                        return clickNamedTab(app, tab, dispatch, visualOutcome(turnRequest()).expected);
+                        return clickNamedTab(app, tab, dispatch, tabObservation(turnRequest()).expected);
                     }
                     if (const auto target = screenshotClickApp(turnRequest()); !target.empty())
                         return clickWindowLabel(target, screenshotClickLabel(turnRequest()), dispatch);
@@ -5039,7 +5055,7 @@ std::string GaiaAgent::completedToolAnswer() const {
         }
         if (navigationApp(turnRequest()) == "Claude" && r.is_object() && !r.contains("error") &&
             !r.contains("unconfirmed_change") && r["confirmed"] == true && r["now"] == "selected") {
-            const auto expected = visualOutcome(turnRequest()).expected;
+            const auto expected = tabObservation(turnRequest()).expected;
             std::string answer = (r["already_selected"] == true ? "Claude is already in " : "Claude is in ") + tab + " mode.";
             if (!expected.empty())
                 answer += r["visible_label"] == expected ? " I saw " + expected + "." :
@@ -5050,7 +5066,7 @@ std::string GaiaAgent::completedToolAnswer() const {
             r["confirmed"] == true && r["now"] == "selected") {
             auto answer = "The " + tab + (r["already_selected"] == true ? " tab is already selected" : " tab is selected") +
                           " in Slack.";
-            const auto expected = visualOutcome(turnRequest()).expected;
+            const auto expected = tabObservation(turnRequest()).expected;
             if (!expected.empty())
                 answer += r["visible_label"] == expected ? " I saw " + expected + "." :
                                                            " I couldn't verify " + expected + ".";
