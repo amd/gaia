@@ -1495,7 +1495,7 @@ void GaiaAgent::registerTools() {
                           "listed for a returned control. For type and click copy app and control (full address). "
                           "Use value for typed text. Omit query on actions. Verify the result. Never retry an uncertain action.";
         app.parameters = {
-            {"operation", ToolParamType::STRING, true, "open, find, launch, controls, press, toggle, select, expand, collapse, dismiss (Escape for a listed focused dropdown), type, focus, click, scroll (controls query scroll area, value up/down), reorder (tabs only), drag (listed Paint canvas only), calculate (Calculator only)"},
+            {"operation", ToolParamType::STRING, true, "open, find, launch, controls, press, toggle, select, expand, collapse, dismiss (listed dropdown or template picker), type, focus, click, scroll (controls query scroll area, value up/down), reorder (tabs only), drag (listed Paint canvas only), calculate (Calculator only)"},
             {"app", ToolParamType::STRING, false, "Required for controls: app name. For actions use exact app: address from results"},
             {"query", ToolParamType::STRING, false, "App name for open or find, label for controls"},
             {"offset", ToolParamType::INTEGER, false, "Next page offset"},
@@ -1585,26 +1585,31 @@ void GaiaAgent::registerTools() {
                         throw std::invalid_argument("Only check the current Clock section once.");
                     return read;
                 }
-                if (const auto title = blankSlideTitle(turnRequest()); !title.empty()) {
-                    if (turnToolCalls().empty() && args.size() == 3 && op == "controls" &&
-                        args.value("app", "") == "LibreOffice Impress" && args.value("query", "") == "slide title")
-                        return args;
+                const auto title = blankSlideTitle(turnRequest());
+                if (!title.empty() || dismissImpressPicker(turnRequest())) {
+                    const bool edit = !title.empty();
+                    const std::string query = edit ? "slide title" : "Select a Template";
+                    const auto app = args.value("app", "");
+                    const bool known = app == "LibreOffice Impress" || app == "app:simpress";
+                    // Some local models echo singleton schema values on both
+                    // calls. Strip only exact echoes, never synthesize input.
+                    if (known && op == "controls" && turnToolCalls().empty() && args.value("query", "") == query) {
+                        if (edit && args.value("value", "") == title) args.erase("value");
+                        if (args.size() == 3) {
+                            args["app"] = "LibreOffice Impress";
+                            return args;
+                        }
+                    }
+                    if (args.value("query", "") == query) args.erase("query");
                     static const std::regex label(R"(Click to add Title \[[0-9a-f]{12}\])", std::regex::icase);
-                    if (turnToolCalls().size() != 1 || args.size() != 4 || op != "type" ||
-                        args.value("app", "") != "app:simpress" || args.value("value", "") != title ||
-                        !std::regex_match(args.value("control", ""), label))
-                        throw std::invalid_argument("Use only the blank slide title and the requested text.");
-                }
-                if (dismissImpressPicker(turnRequest())) {
-                    if (turnToolCalls().empty() && args.size() == 3 && op == "controls" &&
-                        args.value("app", "") == "LibreOffice Impress" && args.value("query", "") == "Select a Template")
-                        return args;
                     static const std::regex picker(R"(Select a Template \[[0-9a-f]{12}\])");
-                    if (turnToolCalls().size() != 1 || args.size() != 3 || op != "dismiss" ||
-                        args.value("app", "") != "app:simpress" ||
-                        !std::regex_match(args.value("control", ""), picker))
-                        throw std::invalid_argument("Inspect the Impress picker once, then dismiss only its listed control.");
-                    // Continue through the same-turn reference validation below.
+                    if (!known || turnToolCalls().size() != 1 || args.size() != (edit ? 4u : 3u) ||
+                        op != (edit ? "type" : "dismiss") || (edit && args.value("value", "") != title) ||
+                        !std::regex_match(args.value("control", ""), edit ? label : picker))
+                        throw std::invalid_argument("Use only the requested Impress control and action.");
+                    // Fall through to validate this exact reference against
+                    // the app address and successful lookup in this turn.
+                    args["app"] = "app:simpress";
                 }
                 if (const auto app = standaloneLaunch(turnRequest()); !app.empty()) {
                     if (op != "open" || args.size() != 2 || args.value("query", "") != app || !turnToolCalls().empty())
@@ -4334,6 +4339,8 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
     }
     // A changed reference may be resolved by one fresh listing. Repeated
     // refusals with newly minted IDs evade the normal identical-call check.
+    if (error == "Argument validation failed: Use only the requested Impress control and action.")
+        return "I couldn't match the request to a verified Impress control. I stopped before changing the slide.";
     const bool missingTarget = error == "Argument validation failed: Use the app: address from controls and the full control reference.";
     if ((missingTarget || error == "Find the app's controls again and choose an available action.") &&
         !turnToolCalls().empty()) {

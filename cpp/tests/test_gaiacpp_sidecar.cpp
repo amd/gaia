@@ -7866,7 +7866,7 @@ TEST_F(GaiacppSidecar, DesktopLookupDismissesImpressPickerWithoutCheckingClosedW
     const json opts = {{"surface", "agent_ui"}, {"session_id", "picker"}, {"model", "Qwen4-35B-A3B-GGUF"}};
     mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "LibreOffice Impress"},
                                                   {"query", "Select a Template"}}));
-    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "dismiss"}, {"app", "app:simpress"},
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "dismiss"}, {"app", "LibreOffice Impress"}, {"query", "Select a Template"},
                                                   {"control", "Select a Template [abcdef123456]"}}));
     mock().pushResponse(answerReply("Unexpected extra model call."));
     Turn run(port_, queryBody("picker", "Dismiss the Select a Template dialog in LibreOffice Impress. Leave the blank presentation open.", opts));
@@ -7893,7 +7893,7 @@ TEST_F(GaiacppSidecar, DesktopLookupTypesImpressTitleWithoutRepeatingTheEdit) {
     const json opts = {{"surface", "agent_ui"}, {"session_id", "picker"}, {"model", "Qwen4-35B-A3B-GGUF"}};
     mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "LibreOffice Impress"},
                                                   {"query", "slide title"}}));
-    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "type"}, {"app", "app:simpress"},
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "type"}, {"app", "LibreOffice Impress"}, {"query", "slide title"},
                                                   {"control", "Click to add Title [abcdef123456]"}, {"value", "Gaia on the desktop"}}));
     mock().pushResponse(answerReply("Unexpected extra model call."));
     Turn run(port_, queryBody("picker", "Set the title of the blank slide in LibreOffice Impress to Gaia on the desktop.", opts));
