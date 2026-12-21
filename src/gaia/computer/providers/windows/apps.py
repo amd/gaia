@@ -1129,7 +1129,7 @@ class AppProvider(Provider):
         return None
 
     def activate_packaged_window(self, address: str, controls) -> Optional[str]:
-        """Open can reuse one existing packaged app without relaunching its frame."""
+        """Bring an existing packaged app forward without relaunching its frame."""
         entry = self._entry(address)
         if (
             not entry.exe
@@ -1139,6 +1139,11 @@ class AppProvider(Provider):
         ):
             return None
         windows = [w for w in self._windows() if w.app == entry.exe]
+        if entry.exe == "calculatorapp":
+            # Calculator starts a new instance on every launch. For an app-level
+            # open, reuse the frontmost visible frame in desktop stacking order.
+            # This grants no control reference for subsequent keypad actions.
+            windows = [w for w in windows if w.state != "minimized"][:1]
         if len(windows) != 1 or windows[0].state == "minimized":
             return None
         hwnd = windows[0].hwnd

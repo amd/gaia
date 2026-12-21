@@ -933,6 +933,33 @@ def test_a_timed_out_restore_stops_before_moving_more():
     gate.set()
 
 
+def test_calculator_open_reuses_frontmost_visible_frame(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    provider = A.AppProvider()
+    entry = A.AppEntry(
+        "calculatorapp", "Calculator", "Package!App", "calculatorapp", None, True, 3
+    )
+    monkeypatch.setattr(provider, "_entry", lambda address: entry)
+    windows = [
+        SimpleNamespace(hwnd=h, app="calculatorapp", focused=False, state=state)
+        for h, state in [(12, "minimized"), (30, "normal"), (22, "normal")]
+    ]
+    monkeypatch.setattr(provider, "_windows", lambda: windows)
+    controls = Mock()
+    controls._window_app.return_value = "calculatorapp"
+
+    def focus(hwnd, check):
+        assert hwnd == 30
+        windows[1].focused = True
+        return True
+
+    controls.focus_window.side_effect = focus
+    assert provider.activate_packaged_window("app:calculatorapp", controls) == "window:30"
+    controls.focus_window.assert_called_once()
+
+
 def test_open_activates_only_one_verified_packaged_window(monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import Mock
