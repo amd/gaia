@@ -7253,6 +7253,27 @@ TEST_F(GaiacppSidecar, DesktopLookupStopsWhenVisualLabelMoves) {
     EXPECT_EQ(modelRequests().size(), 1u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupSearchSettingsStopsOnUnverifiedWindow) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"confirmed":true,"address":"app:other"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "search-settings"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation","settings_search"}, {"query","Bluetooth"}}));
+    mock().pushResponse(answerReply("Unexpected second call."));
+    Turn run(port_, queryBody("search-settings", "In Windows Settings, search for Bluetooth and tell me which settings come up. Don't change anything.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("search-settings", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->value("answer", ""), "I couldn't verify the search in Windows Settings. I stopped without selecting a result.");
+    ASSERT_EQ(modelRequests().size(), 1u);
+    EXPECT_EQ(modelRequests().back().at("tools").size(), 1u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupStopsTabRouteOnFirstMissingTarget) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},

@@ -1093,6 +1093,19 @@ std::string navigationApp(const std::string& request) {
     return slackTabRequest(request).empty() ? "Clock" : "Slack";
 }
 
+std::string settingsSearch(const std::string& request) {
+    if (request.size() > 240 || detail::lowerAscii(request).find("search") == std::string::npos) return {};
+    static const std::regex pattern(
+        R"(^(?:please |can you |could you )?(?:(?:in |open )(?:windows )?settings(?:,| and)? search for |search (?:windows )?settings for )([a-z0-9][a-z0-9 &-]{0,63}?)(?:,? and (?:tell me (?:which settings come up|what comes up|what you see)|show me (?:the )?results))?(?:[.,] (?:don't|do not) change (?:anything|any settings))?[.?!]?$)",
+        std::regex::icase);
+    std::smatch m;
+    const auto text = detail::trim(request);
+    if (!std::regex_match(text, m, pattern)) return {};
+    static const std::regex compound(R"(\b(and|then|click|press|type|enable|disable|change|toggle|open|select)\b)",
+                                     std::regex::icase);
+    return std::regex_search(m.str(1), compound) ? "" : detail::trim(m.str(1));
+}
+
 // Compose only fully understood tab requests. All other workflows keep the general planner.
 struct TabRoute {
     std::vector<NavigationStep> steps;
@@ -1343,6 +1356,15 @@ void GaiaAgent::registerTools() {
             const auto error = ToolRegistry::validateArgsAgainstSchema(params, args);
             if (!error.empty()) throw std::invalid_argument(error);
             const std::string op = args.at("operation");
+            const auto topic = settingsSearch(turnRequest());
+            if (op == "settings_search" || (desktopLookup_ && !options_.scheduledDesktop && !topic.empty())) {
+                if (!desktopLookup_ || options_.scheduledDesktop || topic.empty() || op != "settings_search" ||
+                    args.size() != 2 || detail::lowerAscii(args.value("query", "")) != detail::lowerAscii(topic) ||
+                    !turnToolCalls().empty())
+                    throw std::invalid_argument("Search Settings once for the requested topic.");
+                args["query"] = topic;
+                return args;
+            }
             const auto route = tabRoute(turnRequest());
             if (op == "navigate" || (desktopLookup_ && !options_.scheduledDesktop && !route.steps.empty())) {
                 if (!desktopLookup_ || options_.scheduledDesktop || route.steps.empty() || op != "navigate" ||
@@ -1646,7 +1668,8 @@ void GaiaAgent::registerTools() {
                     std::lock_guard<std::mutex> turnLock(turnListingMu_);
                     params["_turn"] = turnCount_;
                 }
-                if ((args.at("operation") == "click" || args.at("operation") == "navigate") && desktopLookup_ && !options_.scheduledDesktop &&
+                if ((args.at("operation") == "click" || args.at("operation") == "navigate" ||
+                     args.at("operation") == "settings_search") && desktopLookup_ && !options_.scheduledDesktop &&
                     !args.contains("control")) {
                     auto dispatch = [&](json step) -> json {
                         if (isCancelled() || (unattendedCheck_ && unattendedCheck_()))
@@ -1659,6 +1682,8 @@ void GaiaAgent::registerTools() {
                         step["_turn"] = params.at("_turn");
                         return pipe->sendRequest("app.dispatch", step).at("result");
                     };
+                    if (args.at("operation") == "settings_search")
+                        return searchWindowsSettings(settingsSearch(turnRequest()), dispatch);
                     if (args.at("operation") == "navigate")
                         return navigateTabs(tabRoute(turnRequest()).steps, dispatch);
                     if (const auto tab = navigationLabel(turnRequest()); !tab.empty()) {
@@ -2737,6 +2762,10 @@ std::string GaiaAgent::getSystemPrompt() const {
                        "\nResume using pc_app once with operation calculate, app Calculator, value " + resume.expression +
                        ". It checks the live display and clicks only remaining buttons. Stop on error.";
         }
+        if (const auto topic = settingsSearch(turnRequest()); !topic.empty())
+            return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
+                   "\nUse pc_app once now with operation settings_search and query '" + topic +
+                   "'. It opens Windows Settings, enters the query and reads suggestions without selecting them.";
         if (const auto route = tabRoute(turnRequest()); !route.steps.empty())
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nCall pc_app once now with operation navigate and query '" + route.query +
@@ -3655,7 +3684,7 @@ bool desktopLookupRequest(const std::string& request) {
     if (request.empty() || request.size() > 512) return false;
     if (!calculatorExpression(request).empty() || !calculatorAmount(request).empty() ||
         !overviewApp(request).empty() ||
-        !tabRoute(request).steps.empty() || !navigationLabel(request).empty() || !visualOutcome(request).expected.empty() ||
+        !settingsSearch(request).empty() || !tabRoute(request).steps.empty() || !navigationLabel(request).empty() || !visualOutcome(request).expected.empty() ||
         desktopInventoryHint(request) || settingsAppRequest(request) || !settingsNavigationLabel(request).empty() ||
         !wheelDirection(request).empty()) return true;
     const auto text = detail::lowerAscii(detail::trim(request));
@@ -3747,16 +3776,18 @@ json GaiaAgent::nativeToolSchemas() const {
                 "For find/open use the app name.";
         }
     }
+    const auto topic = settingsSearch(turnRequest());
     if (const auto route = tabRoute(turnRequest());
-        desktopLookup_ && !options_.scheduledDesktop && !route.steps.empty()) {
+        desktopLookup_ && !options_.scheduledDesktop && (!route.steps.empty() || !topic.empty())) {
         for (auto& schema : schemas) {
             auto& fn = schema.at("function");
             if (fn.at("name") != "pc_app") continue;
-            fn["description"] = "Verify the requested tabs in order. Stop on the first failed check.";
+            fn["description"] = topic.empty() ? "Verify the requested tabs in order. Stop on the first failed check."
+                                              : "Search Windows Settings and read suggestions without applying changes.";
             auto& params = fn["parameters"];
             params["properties"] = {
-                {"operation", {{"type", "string"}, {"enum", {"navigate"}}}},
-                {"query", {{"type", "string"}, {"enum", {route.query}}}}};
+                {"operation", {{"type", "string"}, {"enum", {topic.empty() ? "navigate" : "settings_search"}}}},
+                {"query", {{"type", "string"}, {"enum", {topic.empty() ? route.query : topic}}}}};
             params["required"] = {"operation", "query"};
             params["additionalProperties"] = false;
         }
@@ -3965,6 +3996,14 @@ bool GaiaAgent::readyToSummarize() const {
 std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& result) const {
     if (name != "pc_app" || !result.contains("error")) return {};
     const auto& error = result.at("error");
+    if (desktopLookup_ && !options_.scheduledDesktop && !settingsSearch(turnRequest()).empty()) {
+        if (desktopInputError(error)) return kDesktopPause;
+        if (error == kWindowsPromptBlocked) return kWindowsPromptBlocked;
+        if (result.value("status", "") == "denied") return "I skipped the Settings search.";
+        return "I couldn't verify the search in Windows Settings. I stopped without selecting a result.";
+    }
+    if (error == "This control requires separate confirmation. The direct app tool cannot perform this action yet.")
+        return "GAIA can't perform that action with the current desktop controls. I stopped without retrying it.";
     // A user declining the only requested input has resolved this turn.
     // Unattended, policy and agent refusals have different remedies.
     if (desktopLookup_ && !options_.scheduledDesktop && result.contains("status") &&
@@ -4108,6 +4147,25 @@ std::string GaiaAgent::completedToolAnswer() const {
         options_.scheduledDesktop) return {};
     const auto& last = turnToolCalls().back();
     if (!last.succeeded || last.name != "pc_app" || !last.args.is_object()) return {};
+    if (last.args.value("operation", "") == "settings_search") {
+        auto page = json::parse(last.output, nullptr, false);
+        const auto topic = settingsSearch(turnRequest());
+        const std::string missing = "I couldn't verify the suggestions in Windows Settings.";
+        if (topic.empty() || !page.is_object() || page.contains("error") || page["confirmed"] != true ||
+            page["action"] != "type" || page["now"] != topic || !page["suggestions"].is_array() ||
+            page["suggestions"].size() > 20) return missing;
+        if (page["suggestions"].empty())
+            return page["no_results"] == true ? "Windows Settings found no results for " + topic + "." : missing;
+        std::string answer = "Windows Settings suggestions for " + topic;
+        for (const auto& item : page["suggestions"]) {
+            if (!item.is_string()) return missing;
+            const auto& label = item.get_ref<const std::string&>();
+            if (label.empty() || label.size() > 640 || label.find_first_of("\r\n<>[]\x60") != std::string::npos ||
+                label.find("://") != std::string::npos) return missing;
+            answer += "\n- " + label;
+        }
+        return answer;
+    }
     if (last.args.value("operation", "") == "navigate")
         return tabRouteAnswer(tabRoute(turnRequest()), json::parse(last.output, nullptr, false));
     if (last.args.value("operation", "") == "controls") {
@@ -4464,7 +4522,8 @@ void GaiaAgent::onTurnStart() {
                               "mcp_gaia-computer_pc_set", "mcp_gaia-computer_pc_batch",
                               "mcp_gaia-computer_pc_wait", "search_tools", "read_tool_output"};
         } else if (desktopLookup_ && !options_.scheduledDesktop &&
-            (!tabRoute(turnRequest()).steps.empty() || !navigationLabel(turnRequest()).empty() || !screenshotClickLabel(turnRequest()).empty() ||
+            (!settingsSearch(turnRequest()).empty() || !tabRoute(turnRequest()).steps.empty() ||
+             !navigationLabel(turnRequest()).empty() || !screenshotClickLabel(turnRequest()).empty() ||
              desktopLayoutRequest(turnRequest()) || !runningAppName(turnRequest()).empty() ||
              inspectDesktopOnly(turnRequest()) ||
              !wheelDirection_.empty() || !namedMenuOperation(detail::lowerAscii(turnRequest())).empty() ||
@@ -9268,6 +9327,9 @@ std::optional<std::string> GaiaAgent::reviewFinalAnswer(const std::string& answe
     if (desktopLookup_ && turnToolCalls().empty() && !wheelApp_.empty() && !isCancelled())
         return "The user chose the " + wheelPane_ + " pane. No action ran this turn. Call pc_app scroll with app " +
                wheelApp_ + " and value " + wheelDirection_ + ". The harness supplies the pane.";
+    if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
+        !settingsSearch(turnRequest()).empty())
+        return "Search Windows Settings once using pc_app settings_search before reporting suggestions.";
     if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
         !tabRoute(turnRequest()).steps.empty())
         return "Use pc_app navigate once for the requested tabs in order.";

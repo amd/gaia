@@ -115,6 +115,8 @@ class ActionSpec:
     viewport_only: bool = False
     #: Provider verifies a Settings sidebar item and its selection after input.
     navigation_only: bool = False
+    #: An app's transient query field, never a setting or document.
+    search_only: bool = False
 
 
 @dataclass

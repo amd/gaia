@@ -464,6 +464,32 @@ json clickNamedTab(const std::string& app, const std::string& tab,
     return checkLabel(std::move(result));
 }
 
+json searchWindowsSettings(const std::string& topic, const std::function<json(const json&)>& dispatch) {
+    const json missing = {{"status", "error"}, {"error", "Could not identify the Settings search box."}};
+    if (topic.empty()) return missing;
+    auto opened = dispatch({{"operation", "open"}, {"query", "Settings"}});
+    if (opened.contains("error")) return opened;
+    if (!opened.is_object() || opened["address"] != "app:systemsettings" || opened["confirmed"] != true)
+        return missing;
+    auto page = dispatch({{"operation", "controls"}, {"app", "app:systemsettings"}, {"query", "Search box"}});
+    if (page.contains("error")) return page;
+    if (!page.is_object() || page["app"] != "app:systemsettings" || page["total"] != 1 ||
+        !page["results"].is_array() || page["results"].size() != 1 || page.value("more", false)) return missing;
+    auto& field = page["results"][0];
+    if (!field.is_object() || !field["properties"].is_object() || !field["address"].is_string() ||
+        field["properties"]["settings_search"] != true || field["properties"]["enabled"] != true ||
+        field["properties"]["app"] != "systemsettings" || !field["actions"].is_array() ||
+        std::find(field["actions"].begin(), field["actions"].end(), "type") == field["actions"].end())
+        return missing;
+    auto result = dispatch({{"operation", "type"}, {"app", page["app"]}, {"control", field["address"]}, {"value", topic}});
+    if (result.contains("error")) return result;
+    if (!result.is_object() || result["address"] != field["address"] || result["confirmed"] != true ||
+        result["action"] != "type" || result["now"] != topic || !result["suggestions"].is_array() ||
+        (result["suggestions"].empty() != (result["no_results"] == true)))
+        return {{"status", "error"}, {"error", "Search suggestions not verified."}};
+    return result;
+}
+
 json navigateTabs(const std::vector<NavigationStep>& steps, const std::function<json(const json&)>& dispatch) {
     json done = json::array();
     for (const auto& step : steps) {

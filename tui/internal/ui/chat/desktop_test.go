@@ -446,6 +446,9 @@ func TestDesktopImageClickSummary(t *testing.T) {
 }
 
 func TestDesktopRouteLabels(t *testing.T) {
+	if got := desktopCall(json.RawMessage(`{"operation":"settings_search","query":"private"}`)).Derived; got != "Search Windows Settings" {
+		t.Errorf("unexpected Settings search label %q", got)
+	}
 	for query, want := range map[string]string{
 		"Slack Files > Claude Chats": "Check Slack Files → Claude Chats",
 		"Slack Files > private":      "Check app tabs",

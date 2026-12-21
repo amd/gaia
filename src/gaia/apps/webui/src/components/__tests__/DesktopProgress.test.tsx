@@ -83,6 +83,13 @@ it('distinguishes a stopped pointer from an unverified click', () => {
     expect(transcriptSummary([{ ...moved, desktopObservation: 'unconfirmed' }])).toBe('Click not verified');
 });
 
+it('shows the Settings search without copying private search terms into activity', () => {
+    const row = { ...reads[0], detail: JSON.stringify({ operation: 'settings_search', query: 'private' }) };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Reading Windows Settings · Search');
+    expect(transcriptSummary([row])).toBe('Checked Windows Settings · Search');
+    expect(transcriptSummary([{ ...row, success: false }])).not.toContain('Checked');
+});
+
 it('shows only recognized navigation steps and keeps unverified routes out of the success label', () => {
     const row = { ...reads[0], detail: JSON.stringify({ operation: 'navigate', query: 'Slack Files > Claude Chats' }) };
     const route = 'Slack · Files → Claude · Chats';

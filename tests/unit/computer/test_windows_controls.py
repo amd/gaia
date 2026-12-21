@@ -3073,6 +3073,108 @@ def test_settings_grant_only_covers_verified_sidebar_navigation(monkeypatch):
     provider.act.assert_called_once()
 
 
+def test_search_result_refresh_rejects_old_rows_and_focus_loss(monkeypatch):
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+    p = Mock()
+    p.win.foreground.return_value = 10
+    p._require_visible.return_value = "systemsettings"
+    field = ident(
+        "Search box",
+        c.EDIT,
+        (c.VALUE,),
+        automation_id="CommandSearchTextBox",
+        class_name="TextBox",
+    )
+    p._locate.return_value = (None, field, {"focused": True, "value": "Mouse"})
+    p._com.side_effect = lambda fn: fn(Mock())
+
+    def read():
+        return ControlProvider._settings_suggestions(
+            p, 10, 1, 2, field, "Mouse", None, ["Old"]
+        )
+
+    p._suggestion_rows.side_effect = [
+        ["Old"],
+        ["Old"],
+        ["Changing"],
+        ["Pointer"],
+        ["Pointer"],
+    ]
+    assert read() == ["Pointer"]
+    p._suggestion_rows.side_effect = None
+    p._suggestion_rows.return_value = ["Old"]
+    assert read() is None
+    p._suggestion_rows.return_value = []
+    p._no_search_results.return_value = False
+    assert read() is None
+    p._no_search_results.return_value = True
+    assert read() == []
+    p._suggestion_rows.return_value = ["Pointer"]
+    p._locate.return_value[2]["focused"] = False
+    assert read() is None
+    p._locate.return_value[2].update(focused=True, value="Other")
+    assert read() is None
+    p.win.foreground.return_value = 11
+    assert read() is None
+
+
+def test_empty_search_requires_visible_exact_query_status():
+    from unittest.mock import Mock
+
+    ui = Mock()
+    items = ui.auto.ElementFromHandle.return_value.FindAll.return_value
+    items.Length = 1
+    label = items.GetElement.return_value
+    label.CurrentName = "No results for XYZ"
+    label.CurrentIsOffscreen = False
+    parent = ui.auto.ControlViewWalker.GetParentElement.return_value
+    parent.CurrentAutomationId = "StatusTextPopup"
+    parent.CurrentIsOffscreen = False
+    assert ControlProvider._no_search_results(ui, 10, "XYZ")
+    assert not ControlProvider._no_search_results(ui, 10, "XY")
+    parent.CurrentIsOffscreen = True
+    assert not ControlProvider._no_search_results(ui, 10, "XYZ")
+
+
+def test_settings_search_box_is_the_only_typing_exception():
+    from dataclasses import replace
+    from unittest.mock import Mock
+    from gaia.computer.engine import Computer
+    from gaia.computer.model import Risk
+    from gaia.computer.gate import Gate
+
+    field = ident(
+        "Search",
+        c.EDIT,
+        (c.VALUE,),
+        automation_id="CommandSearchTextBox",
+        class_name="TextBox",
+    )
+    provider = Mock()
+    provider.app_of.return_value = "systemsettings"
+
+    def risk(target):
+        provider._entry.return_value = (10, 1, 0, target)
+        spec = ControlProvider.action_spec(provider, "control:1", "type")
+        return Computer._action_risk(
+            Computer([], gate=Gate()), provider, "control:1", spec
+        )
+
+    for target in (field, replace(field, has_text=True)):
+        assert risk(target) is Risk.REVERSIBLE
+        assert c.control_properties(target, {}, app="systemsettings")["settings_search"]
+    for target in (
+        replace(field, automation_id="Other"),
+        replace(field, class_name="Other"),
+        replace(field, name="Delete"),
+    ):
+        assert risk(target) is Risk.CONSEQUENTIAL
+    assert not c._settings_query(replace(field, is_password=True))
+    assert not c._settings_query(replace(field, read_only=True))
+
+
 @pytest.mark.parametrize(
     "samples, expected",
     [

@@ -120,6 +120,8 @@ func desktopCall(args json.RawMessage) callInfo {
 		info.desktopTarget = strings.TrimPrefix(strings.ToLower(argValue(args, "query")), "app:")
 	}
 	switch op {
+	case "settings_search":
+		info.Derived = "Search Windows Settings"
 	case "navigate":
 		info.Derived = "Check app tabs"
 		if route := argValue(args, "query"); desktopRoute.MatchString(route) {

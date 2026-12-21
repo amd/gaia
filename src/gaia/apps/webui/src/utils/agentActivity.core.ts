@@ -608,6 +608,7 @@ function desktopRoute(detail?: string): string | undefined {
 }
 
 export function desktopRouteLabel(args: Record<string, unknown>): string | undefined {
+    if (args.operation === 'settings_search') return 'Windows Settings · Search';
     if (args.operation !== 'navigate' || typeof args.query !== 'string') return;
     const steps = args.query.split(' > ');
     if (steps.length < 2 || steps.length > 4 ||

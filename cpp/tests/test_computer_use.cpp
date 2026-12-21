@@ -710,6 +710,34 @@ TEST(ComputerUseAgentTest, NamedModeChecksExpectedLabelEvenWhenAlreadySelected) 
     }
 }
 
+TEST(ComputerUseAgentTest, SettingsSearchTypesOnlyInAttestedBoxAndRequiresCurrentReceipt) {
+    for (const std::string scenario : {"ok", "other", "duplicate", "stale", "empty", "no results", "interrupt"}) {
+        int calls = 0;
+        auto result = searchWindowsSettings("Display", [&](const json& step) -> json {
+            ++calls;
+            if (calls == 1) {
+                EXPECT_EQ(step.at("operation"), "open");
+                return {{"confirmed",true},{"address","app:systemsettings"}};
+            }
+            if (calls == 2) {
+                EXPECT_EQ(step.at("operation"), "controls");
+                if (scenario == "interrupt") return {{"error","The user is active. Pause until they ask to resume."}};
+                const json row = {{"address","Search box [abcdef123456]"},{"actions",{"type"}},
+                    {"properties",{{"settings_search",scenario != "other"},{"enabled",true},{"app","systemsettings"}}}};
+                return {{"app","app:systemsettings"},{"total",scenario == "duplicate" ? 2 : 1},{"results",json::array({row})}};
+            }
+            EXPECT_EQ(step.at("value"), "Display");
+            EXPECT_EQ(step.at("operation"), "type");
+            return {{"confirmed",true},{"address",step.at("control")},{"action","type"},
+                    {"now",scenario == "stale" ? "Mouse" : "Display"},
+                    {"no_results",scenario == "no results"},
+                    {"suggestions",scenario == "empty" || scenario == "no results" ? json::array() : json::array({"Display settings"})}};
+        });
+        EXPECT_EQ(result.contains("error"), scenario != "ok" && scenario != "no results");
+        EXPECT_EQ(calls, scenario == "other" || scenario == "duplicate" || scenario == "interrupt" ? 2 : 3);
+    }
+}
+
 TEST(ComputerUseAgentTest, TabSequenceStopsOnMissingEvidenceAndDoesNotRepeatSelection) {
     for (bool found : {true, false}) {
         int calls = 0;

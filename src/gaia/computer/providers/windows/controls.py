@@ -469,6 +469,17 @@ def closes_window(ident: Identity) -> bool:
     )
 
 
+def _settings_query(ident: Identity) -> bool:
+    return (
+        ident.control_type == EDIT
+        and ident.automation_id == "CommandSearchTextBox"
+        and ident.class_name == "TextBox"
+        and VALUE in ident.patterns
+        and not ident.is_password
+        and not ident.read_only
+    )
+
+
 def action_risk(ident: Identity, action: str) -> Risk:
     """How risky *action* on the control *ident* is, judged from its current state."""
     if action == "type" and ident.is_password:
@@ -518,6 +529,8 @@ def control_properties(
     """What the model sees about a control. Never includes a secret's value."""
     role = ident.role
     props: Dict[str, Any] = {"role": role}
+    if app == "systemsettings" and _settings_query(ident):
+        props["settings_search"] = True
     if ident.scroll_position is not None:
         props["vertical_percent"] = ident.scroll_position
     if ident.visual:
@@ -3447,6 +3460,7 @@ class ControlProvider(Provider):
             name,
             risk,
             typing=name == "type",
+            search_only=name == "type" and _settings_query(ident),
             viewport_only=name == "scroll" and ident.scroll_position is not None,
             navigation_only=(
                 name == "click"
@@ -3477,6 +3491,13 @@ class ControlProvider(Provider):
         guard = None
         if self.input_guard:
             guard = self.input_guard.checkpoint()
+            if (
+                action == "type"
+                and _settings_query(ident)
+                and self._window_app(hwnd) == "systemsettings"
+            ):
+                if not self.focus_window(hwnd, guard[1]):
+                    raise ComputerError("Windows could not bring Settings forward.")
             if self.managed_site and self.managed_site.owns(hwnd, self.win.pid(hwnd)):
                 if not self.focus_window(hwnd, guard[1]):
                     raise ComputerError(
@@ -3516,6 +3537,15 @@ class ControlProvider(Provider):
         if action == "click":
             return self._click(hwnd, gen, n, ident, expected, guard)
         before = self._baseline(hwnd, gen, n, ident, action)
+        search = (
+            action == "type"
+            and _settings_query(ident)
+            and self._window_app(hwnd) == "systemsettings"
+        )
+        # The popup can retain the old rows long after Value reports the new query.
+        old = []
+        if search and before["state"].get("value") != text:
+            old = self._com(lambda ui: self._suggestion_rows(ui, hwnd))
         detail = self._com(
             lambda ui: self._perform(
                 ui, hwnd, gen, n, ident, action, text, expected, guard
@@ -3528,9 +3558,106 @@ class ControlProvider(Provider):
         if guard:
             verify = self.input_guard.watch() if action == "dismiss" else guard[1]
         result = self._confirm(hwnd, gen, n, ident, action, text, before, detail)
+        if search and result.get("confirmed"):
+            result["suggestions"] = self._settings_suggestions(
+                hwnd, gen, n, ident, text, verify, old
+            )
+            if result["suggestions"] == []:
+                result["no_results"] = True
         if verify:
             verify()
         return result
+
+    @staticmethod
+    def _suggestion_rows(ui, hwnd):
+        u = ui.U
+        root = ui.auto.ElementFromHandle(hwnd)
+        lists = root.FindAll(
+            u.TreeScope_Descendants,
+            ui.auto.CreatePropertyCondition(
+                u.UIA_AutomationIdPropertyId, "SuggestionsList"
+            ),
+        )
+        if lists.Length != 1:
+            return []
+        box = lists.GetElement(0)
+        parent = ui.auto.ControlViewWalker.GetParentElement(box)
+        if (
+            not parent
+            or parent.CurrentAutomationId != "SuggestionsPopup"
+            or parent.CurrentIsOffscreen
+        ):
+            return []
+        rows = box.FindAllBuildCache(
+            u.TreeScope_Children,
+            ui.auto.CreatePropertyCondition(u.UIA_ControlTypePropertyId, LISTITEM),
+            ui.req,
+        )
+        labels = []
+        for index in range(min(rows.Length, 20)):
+            item, props = ui.read(rows.GetElement(index))
+            if props.get("offscreen") is False and 0 < len(item.name) <= 160:
+                labels.append(item.name)
+        return labels
+
+    @staticmethod
+    def _no_search_results(ui, hwnd, query):
+        # A collapsed popup or empty UIA tree cannot establish zero matches.
+        u = ui.U
+        items = ui.auto.ElementFromHandle(hwnd).FindAll(
+            u.TreeScope_Descendants,
+            ui.auto.CreatePropertyCondition(
+                u.UIA_AutomationIdPropertyId, "NoResultsFoundTextBlock"
+            ),
+        )
+        if items.Length != 1:
+            return False
+        label = items.GetElement(0)
+        parent = ui.auto.ControlViewWalker.GetParentElement(label)
+        return bool(
+            parent
+            and parent.CurrentAutomationId == "StatusTextPopup"
+            and not parent.CurrentIsOffscreen
+            and not label.CurrentIsOffscreen
+            and label.CurrentName == "No results for " + query
+        )
+
+    def _settings_suggestions(self, hwnd, gen, n, ident, query, verify, old):
+        """Only read the focused search popup, never unrelated settings rows."""
+
+        def sample(ui):
+            _, current, state = self._locate(ui, hwnd, gen, n, ident)
+            if (
+                not _settings_query(current)
+                or not state.get("focused")
+                or state.get("value") != query
+            ):
+                return None
+            rows = self._suggestion_rows(ui, hwnd)
+            if rows or self._no_search_results(ui, hwnd, query):
+                return rows
+            return None
+
+        previous = None
+        for delay in (0.40, 0.20, 0.20, 0.25, 0.30, 0.35, 0.40, 0.50, 0.50):
+            time.sleep(delay)
+            if verify:
+                verify()
+            if (
+                self.win.foreground() != hwnd
+                or self._require_visible(hwnd) != "systemsettings"
+            ):
+                return None
+            labels = self._com(sample)
+            if (
+                labels is not None
+                and (not labels or labels != old)
+                and labels == previous
+                and self.win.foreground() == hwnd
+            ):
+                return labels
+            previous = labels
+        return None
 
     def _baseline(
         self, hwnd: int, gen: int, n: int, ident: Identity, action: str
@@ -3652,6 +3779,19 @@ class ControlProvider(Provider):
                     ui.cancel.check()
                     slider.SetValue(number)
                 else:
+                    if (
+                        _settings_query(ident)
+                        and self._window_app(hwnd) == "systemsettings"
+                    ):
+                        if not _settings_query(found) or self.win.foreground() != hwnd:
+                            raise Refused("The Settings search box changed.")
+                        el.SetFocus()
+                        if guard:
+                            check()
+                        if self.win.foreground() != hwnd or not ui.auto.CompareElements(
+                            el, ui.auto.GetFocusedElement()
+                        ):
+                            raise Refused("The Settings search box lost focus.")
                     ui.pattern(el, VALUE).SetValue(text)
             elif action == "focus":
                 el.SetFocus()

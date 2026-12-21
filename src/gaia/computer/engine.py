@@ -345,6 +345,16 @@ class Computer:
         return provider.app_bound and not provider.app_of(address)
 
     def _action_risk(self, provider: Provider, address: str, spec: ActionSpec) -> Risk:
+        # Replacing a Settings search query changes only the suggestion list.
+        # Keep the app grant, input checks and password/irreversible refusals.
+        if (
+            spec.name == "type"
+            and spec.typing
+            and spec.search_only
+            and spec.risk in (Risk.REVERSIBLE, Risk.UNRESTORABLE)
+            and provider.app_of(address) == "systemsettings"
+        ):
+            return Risk.REVERSIBLE
         # Only the Windows Settings sidebar provider attests to a matched
         # navigation item. Regular clicks and setting edits retain the floor.
         if (
