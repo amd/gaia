@@ -1140,6 +1140,7 @@ std::string settingsSearch(const std::string& request) {
 struct TabRoute {
     std::vector<NavigationStep> steps;
     std::string query;
+    json verified;  // null on a new request, even an empty array means resume
 };
 
 TabRoute tabRoute(const std::string& request) {
@@ -1176,6 +1177,55 @@ TabRoute tabRoute(const std::string& request) {
     }
     if (route.steps.size() < 2) return {};
     return route;
+}
+
+// Bind Resume to consecutive native navigation turns. A quoted pause,
+// different tool or a stale call ID never authorizes a route.
+TabRoute activeTabRoute(const std::string& request, const GaiaAgent& agent) {
+    if (!resumeRequest(request)) return tabRoute(request);
+    const auto messages = agent.history();
+    if (!desktopWasPaused(messages)) return {};
+    json latest;
+    std::string query;
+    for (size_t end = messages.size(); end >= 4; end -= 4) {
+        const auto& original = messages[end - 4];
+        const auto& plan = messages[end - 3];
+        const auto& result = messages[end - 2];
+        const auto& pause = messages[end - 1];
+        if (original.role != MessageRole::USER || plan.role != MessageRole::ASSISTANT ||
+            plan.toolCalls.size() != 1 || result.role != MessageRole::TOOL || result.name != "pc_app" ||
+            pause.role != MessageRole::ASSISTANT || pause.content != kDesktopPause) return {};
+        const auto& call = plan.toolCalls.front();
+        if (call.name != "pc_app" || call.id.empty() || call.id != result.toolCallId) return {};
+        const auto args = json::parse(call.arguments, nullptr, false);
+        const auto page = json::parse(result.content, nullptr, false);
+        if (!args.is_object() || args.size() != 2 || !args.contains("operation") || args["operation"] != "navigate" ||
+            !args.contains("query") || !args["query"].is_string() ||
+            !page.contains("error") || !desktopInputError(page["error"]) ||
+            page.contains("unconfirmed_change") || !page.contains("verified_steps") ||
+            !page["verified_steps"].is_array()) return {};
+        if (latest.is_null()) {
+            latest = page["verified_steps"];
+            query = args["query"].get<std::string>();
+        } else if (args["query"] != query || page["verified_steps"].size() > latest.size() ||
+                   !std::equal(page["verified_steps"].begin(), page["verified_steps"].end(), latest.begin())) {
+            return {};
+        }
+        const auto words = history_summary::userWords(original.content);
+        if (resumeRequest(words)) continue;
+        auto route = tabRoute(words);
+        if (route.query != query || latest.size() >= route.steps.size()) return {};
+        for (size_t i = 0; i < latest.size(); ++i) {
+            const auto& step = route.steps[i];
+            const auto& row = latest[i];
+            if (!row.is_object() || !row.contains("app") || row["app"] != step.app ||
+                !row.contains("tab") || row["tab"] != step.tab ||
+                !row.contains("visible_label") || row["visible_label"] != step.expected) return {};
+        }
+        route.verified = std::move(latest);
+        return route;
+    }
+    return {};
 }
 
 std::string tabRouteAnswer(const TabRoute& route, const json& result) {
@@ -1426,7 +1476,7 @@ void GaiaAgent::registerTools() {
                 args["query"] = topic;
                 return args;
             }
-            const auto route = tabRoute(turnRequest());
+            const auto route = activeTabRoute(turnRequest(), *this);
             if (op == "navigate" || (desktopLookup_ && !options_.scheduledDesktop && !route.steps.empty())) {
                 if (!desktopLookup_ || options_.scheduledDesktop || route.steps.empty() || op != "navigate" ||
                     args.size() != 2 || args.value("query", "") != route.query || !turnToolCalls().empty())
@@ -1787,8 +1837,10 @@ void GaiaAgent::registerTools() {
                     };
                     if (args.at("operation") == "settings_search")
                         return searchWindowsSettings(settingsSearch(turnRequest()), dispatch);
-                    if (args.at("operation") == "navigate")
-                        return navigateTabs(tabRoute(turnRequest()).steps, dispatch);
+                    if (args.at("operation") == "navigate") {
+                        const auto route = activeTabRoute(turnRequest(), *this);
+                        return navigateTabs(route.steps, dispatch, route.verified);
+                    }
                     if (const auto tab = navigationLabel(turnRequest()); !tab.empty()) {
                         const auto app = navigationApp(turnRequest());
                         if (app == "Clock") return navigateClock(tab, dispatch, !openClockSection(turnRequest()).empty());
@@ -2912,10 +2964,12 @@ std::string GaiaAgent::getSystemPrompt() const {
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nUse pc_app once now with operation settings_search and query '" + topic +
                    "'. It opens Windows Settings, enters the query and reads suggestions without selecting them.";
-        if (const auto route = tabRoute(turnRequest()); !route.steps.empty())
+        if (const auto route = activeTabRoute(turnRequest(), *this); !route.steps.empty())
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nCall pc_app once now with operation navigate and query '" + route.query +
-                   "'. It checks each tab in order, clicks if needed and verifies the requested labels.";
+                   (route.verified.is_null()
+                       ? "'. It checks each tab in order, clicks if needed and verifies the requested labels."
+                       : "'. It skips completed steps and rechecks the interrupted tab without clicking before continuing.");
         if (const auto tab = navigationLabel(turnRequest()); !tab.empty())
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nUse pc_app click once with app " + navigationApp(turnRequest()) + " and query '" + tab +
@@ -3938,7 +3992,7 @@ json GaiaAgent::nativeToolSchemas() const {
         }
     }
     const auto topic = settingsSearch(turnRequest());
-    if (const auto route = tabRoute(turnRequest());
+    if (const auto route = activeTabRoute(turnRequest(), *this);
         desktopLookup_ && !options_.scheduledDesktop && (!route.steps.empty() || !topic.empty())) {
         for (auto& schema : schemas) {
             auto& fn = schema.at("function");
@@ -4205,10 +4259,10 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
     if (desktopLookup_ && !options_.scheduledDesktop && result.contains("status") &&
         result.at("status") == "denied" && result.contains("hint") &&
         result.at("hint") == ToolRegistry::declinedHint() &&
-        (!tabRoute(turnRequest()).steps.empty() || !screenshotClickApp(turnRequest()).empty() || !navigationLabel(turnRequest()).empty()))
+        (!activeTabRoute(turnRequest(), *this).steps.empty() || !screenshotClickApp(turnRequest()).empty() || !navigationLabel(turnRequest()).empty()))
         return "I skipped the click as requested.";
     if (result.contains("verified_steps") && !desktopInputError(error) && error != kWindowsPromptBlocked) {
-        const auto route = tabRoute(turnRequest());
+        const auto route = activeTabRoute(turnRequest(), *this);
         if (!route.steps.empty()) return tabRouteAnswer(route, result);
     }
     // A desktop permission prompt needs the person. End the turn before
@@ -4384,7 +4438,7 @@ std::string GaiaAgent::completedToolAnswer() const {
         return answer;
     }
     if (last.args.value("operation", "") == "navigate")
-        return tabRouteAnswer(tabRoute(turnRequest()), json::parse(last.output, nullptr, false));
+        return tabRouteAnswer(activeTabRoute(turnRequest(), *this), json::parse(last.output, nullptr, false));
     if (last.args.value("operation", "") == "controls") {
         if (!visualQuestionApp(turnRequest()).empty()) {
             auto page = json::parse(last.output, nullptr, false);
@@ -4741,7 +4795,7 @@ void GaiaAgent::onTurnStart() {
                               "mcp_gaia-computer_pc_set", "mcp_gaia-computer_pc_batch",
                               "mcp_gaia-computer_pc_wait", "search_tools", "read_tool_output"};
         } else if (desktopLookup_ && !options_.scheduledDesktop &&
-            (!settingsSearch(turnRequest()).empty() || !tabRoute(turnRequest()).steps.empty() ||
+            (!settingsSearch(turnRequest()).empty() || !activeTabRoute(turnRequest(), *this).steps.empty() ||
              !navigationLabel(turnRequest()).empty() || !screenshotClickLabel(turnRequest()).empty() ||
              desktopLayoutRequest(turnRequest()) || !runningAppName(turnRequest()).empty() ||
              !standaloneLaunch(turnRequest()).empty() || (resume && pausedStopwatch(turnRequest(), priorMessages)) ||
@@ -9551,7 +9605,7 @@ std::optional<std::string> GaiaAgent::reviewFinalAnswer(const std::string& answe
         !settingsSearch(turnRequest()).empty())
         return "Search Windows Settings once using pc_app settings_search before reporting suggestions.";
     if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
-        !tabRoute(turnRequest()).steps.empty())
+        !activeTabRoute(turnRequest(), *this).steps.empty())
         return "Use pc_app navigate once for the requested tabs in order.";
     if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
         !navigationLabel(turnRequest()).empty())
@@ -10187,7 +10241,7 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
         return ClaimGap{"I couldn't check the current window.", ClaimGap::Kind::NoAction};
     // A previous turn's selection is not evidence about the live window.
     if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
-        (!tabRoute(turnRequest()).steps.empty() || !screenshotClickLabel(turnRequest()).empty() || !navigationLabel(turnRequest()).empty()))
+        (!activeTabRoute(turnRequest(), *this).steps.empty() || !screenshotClickLabel(turnRequest()).empty() || !navigationLabel(turnRequest()).empty()))
         return ClaimGap{"I didn't check the window or click this time.", ClaimGap::Kind::NoAction};
     if (claimedMissingClick(reviewedPart(answer), turnToolCalls()))
         return ClaimGap{"I did not click. The requested change is unconfirmed.",

@@ -91,11 +91,12 @@ json searchWindowsSettings(const std::string& topic, const std::function<json(co
 struct NavigationStep {
     std::string app, tab, expected;
 };
-json navigateTabs(const std::vector<NavigationStep>& steps, const std::function<json(const json&)>& dispatch);
+json navigateTabs(const std::vector<NavigationStep>& steps, const std::function<json(const json&)>& dispatch,
+                  const json& verified = nullptr);
 
 json clickNamedTab(const std::string& app, const std::string& tab,
                    const std::function<json(const json&)>& dispatch,
-                   const std::string& expectedLabel = {});
+                   const std::string& expectedLabel = {}, bool verifyOnly = false);
 json clickWindowLabel(const std::string& app, const std::string& label,
                       const std::function<json(const json&)>& dispatch);
 

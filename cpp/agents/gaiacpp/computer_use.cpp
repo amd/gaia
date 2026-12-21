@@ -411,7 +411,7 @@ std::string issuedClickReference(const json& page, const std::string& app, const
 
 json clickNamedTab(const std::string& app, const std::string& tab,
                    const std::function<json(const json&)>& dispatch,
-                   const std::string& expectedLabel) {
+                   const std::string& expectedLabel, bool verifyOnly) {
     const json missing = {{"status", "error"}, {"error", "No unique enabled tab."}};
     auto page = dispatch({{"operation", "controls"}, {"app", app}, {"query", tab}});
     if (page.contains("error")) return page;
@@ -439,6 +439,8 @@ json clickNamedTab(const std::string& app, const std::string& tab,
             return missing;
     }
     if (ref.empty()) return missing;
+    if (verifyOnly && !selected)
+        return {{"status", "error"}, {"error", "Tab selection was not verified."}};
     auto checkLabel = [&](json receipt) {
         if (expectedLabel.empty()) return receipt;
         // This observation can fail independently of a verified selection.
@@ -511,10 +513,17 @@ json searchWindowsSettings(const std::string& topic, const std::function<json(co
     return result;
 }
 
-json navigateTabs(const std::vector<NavigationStep>& steps, const std::function<json(const json&)>& dispatch) {
-    json done = json::array();
-    for (const auto& step : steps) {
-        auto result = clickNamedTab(step.app, step.tab, dispatch, step.expected);
+json navigateTabs(const std::vector<NavigationStep>& steps, const std::function<json(const json&)>& dispatch,
+                  const json& verified) {
+    const bool resuming = !verified.is_null();
+    json done = resuming ? verified : json::array();
+    if (!done.is_array() || done.size() >= steps.size())
+        return {{"status","error"}, {"error","Invalid navigation checkpoint."}};
+    for (size_t i = done.size(); i < steps.size(); ++i) {
+        const auto& step = steps[i];
+        // Resolve the interrupted tab again. Only subsequent steps may click.
+        auto result = clickNamedTab(step.app, step.tab, dispatch, step.expected,
+                                    resuming && i == verified.size());
         if (result.contains("error")) {
             result["verified_steps"] = done;
             return result;
