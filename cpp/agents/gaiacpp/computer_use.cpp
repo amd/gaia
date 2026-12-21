@@ -557,8 +557,28 @@ json clickWindowLabel(const std::string& app, const std::string& label,
     return result;
 }
 
-json navigateClock(const std::string& section, const std::function<json(const json&)>& dispatch) {
+std::string openClockSection(const std::string& request) {
+    if (request.size() > 180) return {};
+    static const std::regex apostrophe(R"(\xE2\x80\x99)");
+    const auto text = std::regex_replace(detail::lowerAscii(detail::trim(request)), apostrophe, "'");
+    static const std::regex open(
+        R"(^(?:please |can you |could you )?open (?:the )?(?:windows )?clock(?: app)?(?: and |, )(?:show me|go to|switch to|select|open) (?:the )?(world clock|timer|alarm|stopwatch)(?: tab| section)?([.?!]?|[.,]? (?:and )?(?:tell me|check|see) (?:if|whether) (?:it's|it is|the stopwatch is) running[.?]?(?: (?:don't|do not) start or reset it[.]?)?)$)");
+    std::smatch match;
+    if (!std::regex_match(text, match, open) || (match[2].length() > 1 && match[1] != "stopwatch")) return {};
+    auto section = match[1].str();
+    section[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(section[0])));
+    return section;
+}
+
+json navigateClock(const std::string& section, const std::function<json(const json&)>& dispatch,
+                   bool openFirst) {
     const json failed = {{"status", "error"}, {"error", "Clock navigation was not verified."}};
+    if (openFirst) {
+        const auto launched = dispatch({{"operation", "open"}, {"query", "Clock"}});
+        if (launched.contains("error")) return launched;
+        if (!launched.is_object() || !launched.value("confirmed", false) || launched.contains("unconfirmed_change") ||
+            launched.value("address", "app:time") != "app:time") return failed;
+    }
     const bool menu = section == "Navigation menu";
     auto read = [&]() {
         return dispatch({{"operation", "controls"}, {"app", "Clock"}, {"query", "clock navigation"}});
@@ -569,15 +589,23 @@ json navigateClock(const std::string& section, const std::function<json(const js
     };
     auto state = read();
     if (!valid(state)) return state.contains("error") ? state : failed;
+    auto observed = [&](json result) {
+        if (section == "Stopwatch" && state.contains("stopwatch_running") && state.at("stopwatch_running").is_boolean())
+            result["stopwatch_running"] = state.at("stopwatch_running");
+        return result;
+    };
     if (menu ? state["navigation_open"] == true : state["section"] == section)
-        return {{"action", "controls"}, {"confirmed", true}, {"already_selected", true}, {"clock_section", section}};
+        return observed({{"action", "controls"}, {"confirmed", true}, {"already_selected", true}, {"clock_section", section}});
 
     // Only poll observations during transitions. Repeating a toggle would close the pane.
     auto verify = [&](bool pane) {
         for (int i = 0; i < 4; ++i) {
             std::this_thread::sleep_for(std::chrono::milliseconds(i ? 100 : 55));
             auto next = read();
-            if (valid(next) && (pane ? next["navigation_open"] == true : next["section"] == section)) return true;
+            if (valid(next) && (pane ? next["navigation_open"] == true : next["section"] == section)) {
+                state = std::move(next);
+                return true;
+            }
             if (next.contains("error") && next["error"] != "Clock navigation is not stable.") break;
         }
         return false;
@@ -609,7 +637,7 @@ json navigateClock(const std::string& section, const std::function<json(const js
     if (!verify(false)) return failed;
     result["clock_section"] = section;
     result["detail"] = "Verified " + section + " in Clock.";
-    return result;
+    return observed(std::move(result));
 }
 
 bool listedDesktopControl(const json& page, const std::string& control) {

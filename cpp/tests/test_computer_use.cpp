@@ -632,6 +632,33 @@ TEST(ComputerUseCardTest, AListThatIsNotFlatObjectsStaysAsItWas) {
     EXPECT_TRUE(contains(approvalSummary("mcp_x_y", {{"items", nested}}), "items: [{\"a\":{\"b\":1}}]"));
 }
 
+TEST(ComputerUseAgentTest, OpenClockChecksStopwatchWithoutStartingIt) {
+    EXPECT_EQ(openClockSection("Open Windows Clock and show me the stopwatch. Tell me if it's running. Don't start or reset it."), "Stopwatch");
+    EXPECT_EQ(openClockSection("Open Clock and go to Timer."), "Timer");
+    EXPECT_EQ(openClockSection("Open Clock and show me the stopwatch and check whether it is running."), "Stopwatch");
+    for (auto text : {"Open Clock and show me Timer and check if it is running.", "Open Clock and start Stopwatch.",
+                      "Don't open Clock and show me Stopwatch.", "Open Clock and show me Stopwatch then reset it."})
+        EXPECT_TRUE(openClockSection(text).empty());
+    for (int test = 0; test < 4; ++test) {
+        int calls = 0;
+        auto result = navigateClock("Stopwatch", [&](const json& step) -> json {
+            if (++calls == 1) {
+                EXPECT_EQ(step.at("operation"), "open");
+                EXPECT_EQ(step.at("query"), "Clock");
+                return {{"confirmed", test != 3}, {"address", "app:time"}};
+            }
+            EXPECT_EQ(step.at("operation"), "controls");
+            json state = {{"app", "app:time"}, {"navigation_open", false}, {"section", "Stopwatch"}};
+            if (test < 2) state["stopwatch_running"] = test == 1;
+            return state;
+        }, true);
+        EXPECT_EQ(calls, test == 3 ? 1 : 2);
+        EXPECT_EQ(result.contains("error"), test == 3);
+        if (test < 2) EXPECT_EQ(result.at("stopwatch_running"), test == 1);
+        else EXPECT_FALSE(result.contains("stopwatch_running"));
+    }
+}
+
 TEST(ComputerUseAgentTest, ClockNavigationChecksPageWithoutRepeatingInput) {
     const std::string menu = "Toggle navigation [abcdef123456]";
     const std::string label = "Timer [abcdef123457]";

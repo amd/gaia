@@ -1049,6 +1049,7 @@ std::string clockNavigationLabel(const std::string& request) {
     if (request.size() > 180) return {};
     auto text = detail::lowerAscii(detail::trim(request));
     if (text.find("clock") == std::string::npos) return {};
+    if (const auto section = openClockSection(request); !section.empty()) return section;
     if (!visualOutcome(request).expected.empty()) return {};
     if (screenshotClickApp(request) == "Clock")
         text = "in clock, click " + detail::lowerAscii(screenshotClickLabel(request));
@@ -1708,7 +1709,7 @@ void GaiaAgent::registerTools() {
                         return navigateTabs(tabRoute(turnRequest()).steps, dispatch);
                     if (const auto tab = navigationLabel(turnRequest()); !tab.empty()) {
                         const auto app = navigationApp(turnRequest());
-                        if (app == "Clock") return navigateClock(tab, dispatch);
+                        if (app == "Clock") return navigateClock(tab, dispatch, !openClockSection(turnRequest()).empty());
                         return clickNamedTab(app, tab, dispatch, visualOutcome(turnRequest()).expected);
                     }
                     if (const auto target = screenshotClickApp(turnRequest()); !target.empty())
@@ -4364,8 +4365,14 @@ std::string GaiaAgent::completedToolAnswer() const {
         last.args.value("operation", "") == "click") {
         auto r = json::parse(last.output, nullptr, false);
         if (r.is_object() && !r.contains("error") && !r.contains("unconfirmed_change") &&
-            r["confirmed"] == true && r["clock_section"] == tab && navigationApp(turnRequest()) == "Clock")
+            r["confirmed"] == true && r["clock_section"] == tab && navigationApp(turnRequest()) == "Clock") {
+            if (tab == "Stopwatch" && !openClockSection(turnRequest()).empty()) {
+                if (!r["stopwatch_running"].is_boolean())
+                    return "Stopwatch is open in Clock. I couldn't verify whether it's running.";
+                return r["stopwatch_running"] == true ? "The stopwatch is running." : "The stopwatch is not running.";
+            }
             return tab + (r["already_selected"] == true ? " is already open in Clock." : " is open in Clock.");
+        }
         if (navigationApp(turnRequest()) == "Claude" && r.is_object() && !r.contains("error") &&
             !r.contains("unconfirmed_change") && r["confirmed"] == true && r["now"] == "selected") {
             const auto expected = visualOutcome(turnRequest()).expected;
