@@ -803,6 +803,43 @@ TEST(ComputerUseAgentTest, TabSequenceStopsOnMissingEvidenceAndDoesNotRepeatSele
     }
 }
 
+TEST(ComputerUseAgentTest, TabSequenceResumeOnlyClicksAfterFreshEvidence) {
+    const json progress = json::array({{{"app","Claude"},{"tab","Chats"},{"visible_label",""}}});
+    for (bool stillSelected : {false, true}) {
+        int reads = 0, clicks = 0;
+        auto result = navigateTabs({{"Claude","Chats",""}, {"Slack","Home","Threads"}, {"Claude","Code",""}},
+            [&](const json& step) -> json {
+                if (step.at("operation") == "click") {
+                    ++clicks;
+                    EXPECT_EQ(step.at("app"), "app:claude");
+                    EXPECT_EQ(step.at("control"), "Code [abcdef123456]");
+                    return {{"action","click"},{"address",step.at("control")},{"confirmed",true},{"now","selected"}};
+                }
+                if (++reads == 1) {
+                    EXPECT_EQ(step.at("query"), "Home");
+                    auto page = json::parse(R"({"app":"app:slack","total":1,"results":[{"name":"Home",
+                        "address":"Home [abcdef123456]","actions":["click"],"properties":{"app":"slack","role":"tab",
+                        "enabled":true,"selected":true}}]})");
+                    page["results"][0]["properties"]["selected"] = stillSelected;
+                    return page;
+                }
+                if (reads == 2) {
+                    EXPECT_EQ(step.at("query"), "Threads");
+                    return {{"app","app:slack"},{"control","Home [abcdef123456]"},
+                            {"visible_label","Threads"},{"foreground_selected",true}};
+                }
+                EXPECT_EQ(step.at("query"), "Code");
+                return json::parse(R"({"app":"app:claude","total":1,"results":[{"name":"Code",
+                    "address":"Code [abcdef123456]","actions":["click"],"properties":{"app":"claude",
+                    "role":"radio button","enabled":true,"selected":false}}]})");
+            }, progress);
+        EXPECT_EQ(reads, stillSelected ? 3 : 1);
+        EXPECT_EQ(clicks, stillSelected ? 1 : 0);
+        EXPECT_EQ(result.at("verified_steps").size(), stillSelected ? 3u : 1u);
+        EXPECT_EQ(result.contains("error"), !stillSelected);
+    }
+}
+
 TEST(ComputerUseAgentTest, TabSequenceDoesNotClaimSelectionAfterFailedReveal) {
     for (const auto& fault : {"lost focus", "stale label", "missing proof", "error", "unconfirmed", "wrong app"}) {
         int calls = 0;

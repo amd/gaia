@@ -8133,6 +8133,40 @@ TEST_F(GaiacppSidecar, DesktopLookupCalculatorResumeUsesOnlyTheOriginalUserExpre
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupTabSequenceResumeRechecksOnlyInterruptedTab) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:slack","total":0,"results":[]})"}
+    }));
+    const json args = {{"operation","navigate"},{"query","Claude Chats > Slack Home"}};
+    const json fn = {{"name", "pc_app"}, {"arguments", args.dump()}};
+    const json call = {{"id", "paused-tabs"}, {"type", "function"}, {"function", fn}};
+    const json prior = json::array({
+        {{"role", "user"}, {"content", "In Claude, open Chats, then go to Home in Slack and check if Threads is visible."}},
+        {{"role", "assistant"}, {"tool_calls", json::array({call})}},
+        {{"role", "tool"}, {"name", "pc_app"}, {"tool_call_id", "paused-tabs"},
+         {"content", R"({"error":"The user resumed control. Recheck the target when idle.","verified_steps":[{"app":"Claude","tab":"Chats","visible_label":""}]})"}},
+        {{"role", "assistant"}, {"content", "Paused for your input. Say or type resume when you're ready."}}
+    });
+    json chat = {{"session_id", "tabs"}, {"model", "Qwen4-35B-A3B-GGUF"},
+                 {"turns_complete", true}, {"turns", json::array({prior})}};
+    mock().pushResponse(nativeToolReply("pc_app", args));
+    mock().pushResponse(answerReply("Unexpected extra call."));
+    Turn run(port_, queryBody("tabs", "Resume.", chat));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("tabs", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->value("answer", ""), "I verified Chats in Claude. I couldn't verify Home in Slack. I stopped there.");
+    ASSERT_EQ(modelRequests().size(), 1u);
+    const auto tools = modelRequests().back().at("tools");
+    ASSERT_EQ(tools.size(), 1u);
+    EXPECT_EQ(tools[0]["function"]["parameters"]["properties"]["operation"]["enum"], json::array({"navigate"}));
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupResumeChecksInterruptedStopwatchWithoutReplayingClick) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
