@@ -37,6 +37,7 @@ describe('AgentChip', () => {
         expect(useChatStore.getState().settingsSection).toBeNull();
         const menu = screen.getByRole('radiogroup', { name: 'Choose an agent' });
         expect(within(menu).getByRole('radio', { name: /Fast and light/ })).toBeChecked();
+        expect(within(menu).getByText(/Windows desktop control/)).toBeVisible();
         expect(within(menu).getByRole('radio', { name: /Full-featured/ })).not.toBeChecked();
     });
 

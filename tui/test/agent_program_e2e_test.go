@@ -176,7 +176,7 @@ func TestAgentProgramSwitchEndToEnd(t *testing.T) {
 	tui.waitFor(map[string]any{"contains": "Agent programs"})
 	listing := tui.screen()
 	for _, want := range []string{"gaiapy", "Full-featured (gaia-agent)", "running now",
-		"gaiacpp", "Fast and light", "Every tool and feature.",
+		"gaiacpp", "Fast and light", "Includes developer mode.", "/computer-use",
 		"Starts quickly", "No saved choice yet"} {
 		if !strings.Contains(listing, want) {
 			t.Errorf("the listing does not say %q:\n%s", want, listing)

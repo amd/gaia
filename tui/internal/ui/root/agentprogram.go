@@ -32,14 +32,14 @@ var programOptions = []programOption{
 	{
 		choice:   preflight.FlagshipAgentNative,
 		label:    catalog.HarnessLabel(catalog.NativeAgentBinary),
-		goodAt:   "Starts quickly and uses little memory.",
+		goodAt:   "Starts quickly. For Windows desktop control, see /computer-use.",
 		tradeOff: "Fewer tools and features so far.",
 	},
 	{
 		choice:   preflight.FlagshipAgentPython,
 		label:    catalog.HarnessLabel(catalog.PythonAgentChoice) + " (" + catalog.PythonAgentBinary + ")",
-		goodAt:   "Every tool and feature.",
-		tradeOff: "Heavier: slower to start and uses more memory.",
+		goodAt:   "Includes developer mode.",
+		tradeOff: "Starts more slowly and uses more memory.",
 	},
 }
 
