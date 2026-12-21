@@ -589,7 +589,6 @@ def test_pointer_click_fallback(provider, calculator):
     assert any("5" in c for c in result.get("changed", []))
 
 
-
 @pytest.mark.parametrize("cancel", [False, True])
 def test_canvas_drag_releases_on_real_desktop(cancel):
     """Record native pointer events on a disposable surface, never a user document."""

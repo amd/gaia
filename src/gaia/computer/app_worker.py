@@ -973,15 +973,29 @@ class AppSession:
                         self.window_titles[owner] = key
                 question = query.strip().casefold().startswith("visual question ")
                 if question and (
-                    sys.platform != "win32" or simulated() or owner == "managedchrome" or offset
+                    sys.platform != "win32"
+                    or simulated()
+                    or owner == "managedchrome"
+                    or offset
                 ):
-                    raise Refused("Choose one visible Windows desktop app for the visual question.")
+                    raise Refused(
+                        "Choose one visible Windows desktop app for the visual question."
+                    )
                 overview = query.strip().casefold() == "visual overview"
                 if overview and (
-                    sys.platform != "win32" or simulated() or owner == "managedchrome" or offset
+                    sys.platform != "win32"
+                    or simulated()
+                    or owner == "managedchrome"
+                    or offset
                 ):
-                    raise Refused("Choose one visible Windows desktop app for the overview.")
-                if query.strip().casefold() in ("visual icon", "visual label", "visual menu"):
+                    raise Refused(
+                        "Choose one visible Windows desktop app for the overview."
+                    )
+                if query.strip().casefold() in (
+                    "visual icon",
+                    "visual label",
+                    "visual menu",
+                ):
                     raise Refused(
                         "Include the target in the query, for example 'visual icon navigation menu' "
                         "or 'visual label World clock'."
@@ -1315,7 +1329,8 @@ class AppSession:
                     props = row.get("properties", {})
                     observation = props.get("value")
                     if (
-                        props.get("source") not in ("local vision", "Windows UI Automation")
+                        props.get("source")
+                        not in ("local vision", "Windows UI Automation")
                         or props.get("app") != owner
                         or not isinstance(observation, str)
                         or not observation

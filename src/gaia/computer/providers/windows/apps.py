@@ -385,6 +385,7 @@ def rank_matches(entries: Iterable[AppEntry], query: str) -> List[AppEntry]:
 
 # -- the index -----------------------------------------------------------------
 
+
 def index_path() -> Path:
     return gaia_home() / "computer" / "apps.json"
 

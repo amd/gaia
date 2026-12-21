@@ -102,7 +102,9 @@ def test_visual_query_needs_a_target(app, query):
 @pytest.mark.parametrize(
     "op,values", [("drag", ("20,20 80,80", "25,25 75,75")), ("scroll", ("down", "up"))]
 )
-def test_uncertain_gesture_stops_retries_even_with_new_values(app, monkeypatch, op, values):
+def test_uncertain_gesture_stops_retries_even_with_new_values(
+    app, monkeypatch, op, values
+):
     from unittest.mock import Mock
 
     from gaia.computer.errors import NotConfirmed
@@ -357,7 +359,9 @@ def test_bare_identifier_only_recovers_known_app_for_inspection(app, monkeypatch
 
     assert app("open", query="Settings")["confirmed"]
     monkeypatch.setattr(Computer, "find", lookup)
-    assert app("controls", target="SETTINGS", query="night light")["app"] == "app:settings"
+    assert (
+        app("controls", target="SETTINGS", query="night light")["app"] == "app:settings"
+    )
     with pytest.raises(ComputerError):
         app("open", query="settings")
     with pytest.raises(ComputerError):

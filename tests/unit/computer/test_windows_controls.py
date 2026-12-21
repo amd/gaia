@@ -1441,9 +1441,9 @@ def test_menu_click_requires_pixels_hit_and_stable_transition(monkeypatch, case)
         state = {
             "enabled": case != "disabled",
             "offscreen": False,
-            "expanded": 2
-            if case == "unknown"
-            else int(click.called and case != "stuck"),
+            "expanded": (
+                2 if case == "unknown" else int(click.called and case != "stuck")
+            ),
         }
         return [(item, state, el)] * (2 if case == "duplicate" else 1)
 
@@ -1614,7 +1614,9 @@ def test_local_visual_question_has_no_tools_or_coordinate_schema(local_icon_serv
         icons.describe(image, "What is visible?")
 
 
-@pytest.mark.parametrize("content", ["<tool_call>", "https://example.org", "a\x1bb", "[link]"])
+@pytest.mark.parametrize(
+    "content", ["<tool_call>", "https://example.org", "a\x1bb", "[link]"]
+)
 def test_visual_observation_rejects_markup_and_controls(monkeypatch, content):
     from gaia.computer.providers.windows import icons
 
@@ -1637,7 +1639,8 @@ def test_visual_canvas_crop_clips_to_the_window(monkeypatch):
     reader = Mock(return_value="Two shapes.")
     monkeypatch.setattr(icons, "describe", reader)
     provider._visual_question(
-        WindowInfo(10, provider.win.pid(10), "mspaint"), "What shapes are on the canvas?"
+        WindowInfo(10, provider.win.pid(10), "mspaint"),
+        "What shapes are on the canvas?",
     )
     frame.crop.assert_called_once_with((0, 20, 220, 150))
     assert reader.call_args.args[0] == frame.crop.return_value
@@ -1651,20 +1654,34 @@ def test_selection_uses_only_the_visible_requested_control_type(monkeypatch):
     info = WindowInfo(10, provider.win.pid(10), "mspaint")
     rows = [
         (ident("Black", c.RADIOBUTTON), {"selected": True, "offscreen": False}, None),
-        (ident("Rectangle", class_name="ToggleButton"), {"toggle": 1, "offscreen": False}, None),
-        (ident("Oval", class_name="ToggleButton"), {"toggle": 1, "offscreen": True}, None),
+        (
+            ident("Rectangle", class_name="ToggleButton"),
+            {"toggle": 1, "offscreen": False},
+            None,
+        ),
+        (
+            ident("Oval", class_name="ToggleButton"),
+            {"toggle": 1, "offscreen": True},
+            None,
+        ),
         (ident("Tools", c.TABITEM), {"selected": True, "offscreen": False}, None),
     ]
     provider._com = lambda fn: fn(SimpleNamespace(walk=lambda hwnd, listing: rows))
     for kind, name in [("shape tool", "Rectangle"), ("tab", "Tools")]:
-        row, = provider._visual_question(info, f"Which {kind} is currently selected in the Paint window?")
+        (row,) = provider._visual_question(
+            info, f"Which {kind} is currently selected in the Paint window?"
+        )
         assert row.properties["value"] == f"The selected {kind} is {name}."
         assert row.properties["source"] == "Windows UI Automation"
         assert not row.actions
     assert captures == []
-    assert not provider._selected_control(info, "What color is the selected shape in the Paint window?")
+    assert not provider._selected_control(
+        info, "What color is the selected shape in the Paint window?"
+    )
     rows[2][1]["offscreen"] = False
-    assert not provider._selected_control(info, "Which shape tool is selected in the Paint window?")
+    assert not provider._selected_control(
+        info, "Which shape tool is selected in the Paint window?"
+    )
 
 
 @pytest.mark.parametrize("name", ["Password", "Title\\ntext", "[link]", " "])
@@ -1682,8 +1699,10 @@ def test_selection_rejects_ambiguous_tabs_and_replaced_window(monkeypatch):
     from types import SimpleNamespace
 
     provider, _, _ = _window_ocr(monkeypatch)
-    rows = [(ident(name, c.TABITEM), {"selected": True, "offscreen": False}, None)
-            for name in ("Notes", "Project")]
+    rows = [
+        (ident(name, c.TABITEM), {"selected": True, "offscreen": False}, None)
+        for name in ("Notes", "Project")
+    ]
     info = WindowInfo(10, provider.win.pid(10), "app")
     query = "Which tab is selected in the App window?"
     provider._com = lambda fn: fn(SimpleNamespace(walk=lambda hwnd, listing: rows))
@@ -1706,7 +1725,7 @@ def test_visual_question_is_read_only_and_rechecks_owner(monkeypatch):
     provider, _, captures = _window_ocr(monkeypatch)
     read = Mock(return_value="A blue square.")
     monkeypatch.setattr(icons, "describe", read)
-    row, = provider.find("control", "app visual question What color is visible?")
+    (row,) = provider.find("control", "app visual question What color is visible?")
     assert captures == [10]
     assert read.call_args.args[1] == "What color is visible?"
     assert row.properties["value"] == "A blue square."
@@ -2752,7 +2771,9 @@ def test_settings_navigation_click_requires_two_stable_selections(
     provider.win.click.assert_called_once()
 
 
-@pytest.mark.parametrize("label", ["Time & language", "Wi-Fi", "2:45 PM", "C++", "Save as…"])
+@pytest.mark.parametrize(
+    "label", ["Time & language", "Wi-Fi", "2:45 PM", "C++", "Save as…"]
+)
 def test_image_query_preserves_punctuation_only_for_visual_text(label):
     query = f"systemsettings visual label {label}"
     words = c._words(query)[1:]
@@ -2814,7 +2835,14 @@ def test_window_overview_filters_sentences_and_invalid_boxes(monkeypatch):
     outside = SimpleNamespace(x=190, y=10, width=80, height=20)
     lines = [
         [(s, box)]
-        for s in ("Save", "mail@example.org", "123", "http://host", "C) OOOOOO", "oooooooo")
+        for s in (
+            "Save",
+            "mail@example.org",
+            "123",
+            "http://host",
+            "C) OOOOOO",
+            "oooooooo",
+        )
     ]
     lines += [[("word", box)] * 6, [("Beyond", outside)]]
     monkeypatch.setattr(visual, "_lines", lambda frame: (lines, (200, 100)))

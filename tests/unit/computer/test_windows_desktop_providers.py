@@ -912,7 +912,6 @@ def test_categories_agree_with_the_gate_tiers():
     assert all(tier_of(t) == "click" for t in terminals)
 
 
-
 def test_shell_inventory_returns_only_text_and_skips_shared_rescan():
     from unittest.mock import Mock
 
@@ -924,7 +923,12 @@ def test_shell_inventory_returns_only_text_and_skips_shared_rescan():
     item.Path = "example.app"
     item.ExtendedProperty.side_effect = ["example.exe", object()]
     assert A._shell_rows(shell) == [
-        {"name": "Example", "id": "example.app", "target": "example.exe", "package": None}
+        {
+            "name": "Example",
+            "id": "example.app",
+            "target": "example.exe",
+            "package": None,
+        }
     ]
     shell.NameSpace.assert_called_once_with("shell:AppsFolder")
 

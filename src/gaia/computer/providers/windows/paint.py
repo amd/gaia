@@ -45,13 +45,16 @@ def endpoints(value, bounds):
         raise Refused("Use two canvas percentage pairs, for example 25,25 75,75.")
     left, top, right, bottom = bounds
     width, height = right - left, bottom - top
-    points = []
-    for pair in value.split():
+
+    def point(pair):
         x, y = map(int, pair.split(","))
         px, py = round(width * x / 100), round(height * y / 100)
         if min(px, py, width - px, height - py) < 12:
             raise Refused("Leave space around the edges of the visible canvas.")
-        points.append((px, py))
+        return px, py
+
+    first, last = value.split()
+    points = [point(first), point(last)]
     if any(abs(a - b) < 40 for a, b in zip(*points)):
         raise Refused("Choose a larger shape so that its outline can be verified.")
     return points

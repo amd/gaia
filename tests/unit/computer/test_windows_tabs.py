@@ -116,9 +116,9 @@ def test_stale_or_ambiguous_tab_strips(case):
 def test_window_move_requires_fresh_positions():
     ui, items = strip()
     ui.walk.return_value = [
-        (replace(i, rect=(l + 240, t + 50, r + 240, b + 50)), state, element)
+        (replace(i, rect=(left + 240, t + 50, r + 240, b + 50)), state, element)
         for i, state, element in ui.walk.return_value
-        for l, t, r, b in (i.rect,)
+        for left, t, r, b in (i.rect,)
     ]
     hits = [ui.walk.return_value[-1][2], ui.walk.return_value[0][2]]
     ui.auto.ElementFromPoint.side_effect = hits

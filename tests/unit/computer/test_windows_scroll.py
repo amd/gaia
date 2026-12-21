@@ -214,7 +214,9 @@ def test_child_hit_must_belong_to_scroll_area(kind):
         ui.U.UIA_IsScrollPatternAvailablePropertyId: kind == "nested",
     }
     child.GetCurrentPropertyValue.side_effect = props.__getitem__
-    child.GetCurrentPattern.return_value.QueryInterface.return_value.CurrentVerticallyScrollable = True
+    child.GetCurrentPattern.return_value.QueryInterface.return_value.CurrentVerticallyScrollable = (
+        True
+    )
     assert scroll._hit_belongs(ui, el, (10, 20)) is (kind == "text")
 
 

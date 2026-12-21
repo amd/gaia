@@ -42,7 +42,9 @@ def _local_reader():
         or parts.query
         or parts.fragment
     ):
-        raise ComputerError("Choose a local vision model in GAIA to inspect the window.")
+        raise ComputerError(
+            "Choose a local vision model in GAIA to inspect the window."
+        )
     headers = lemonade_auth_headers(resolve_lemonade_api_key(base_url=base))
     config = GaiaConfig.load()
     allowed = VISION_CHAT_MODELS.union(VISION_ONLY_MODELS)
@@ -54,7 +56,9 @@ def _local_reader():
             base, headers, allowed, config.last_model or config.default_model
         )
     if not isinstance(model, str) or model not in allowed:
-        raise ComputerError("Choose a local vision model in GAIA to inspect the window.")
+        raise ComputerError(
+            "Choose a local vision model in GAIA to inspect the window."
+        )
     return base + "/chat/completions", model, headers
 
 
@@ -196,9 +200,13 @@ def describe(image, question):
     )
     text = _read_image(image, prompt, box=False)
     if not isinstance(text, str) or not text.strip() or len(text) > 400:
-        raise ComputerError("The local image reader did not return a short observation.")
+        raise ComputerError(
+            "The local image reader did not return a short observation."
+        )
     answer = " ".join(text.split())
-    if not answer.isprintable() or any(c in answer for c in ("<", ">", "[", "]", "`", "://")):
+    if not answer.isprintable() or any(
+        c in answer for c in ("<", ">", "[", "]", "`", "://")
+    ):
         raise ComputerError("The local image reader did not return plain text.")
     return answer
 
@@ -277,7 +285,9 @@ def _read_image(image, prompt, *, box):
                 raise ComputerError(f"Local vision returned HTTP {result.status_code}.")
             choice = result.json()["choices"][0]
             if choice.get("finish_reason") == "length":
-                raise ComputerError("The local image reader returned an incomplete result.")
+                raise ComputerError(
+                    "The local image reader returned an incomplete result."
+                )
             content = choice["message"]["content"]
             return json.loads(content) if box else content
     except requests.Timeout as exc:

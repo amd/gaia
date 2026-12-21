@@ -847,7 +847,15 @@ class AgentStepResponse(BaseModel):
     # A model the call needed and didn't find; a reopened chat still offers it.
     needsModel: Optional[str] = None
     desktopObservation: Optional[
-        Literal["prices", "pending", "search", "unconfirmed", "expanded", "collapsed", "transferred"]
+        Literal[
+            "prices",
+            "pending",
+            "search",
+            "unconfirmed",
+            "expanded",
+            "collapsed",
+            "transferred",
+        ]
     ] = None
 
 
