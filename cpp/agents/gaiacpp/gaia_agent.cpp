@@ -767,6 +767,12 @@ std::string visualQuestionApp(const std::string& request) {
     if (primaryScreenRequest(request)) return "Primary display";
     if (request.empty() || request.size() > 180) return {};
     const auto text = detail::trim(request);
+    // A request for a display value is a read, even when it explicitly
+    // forbids clicking. Keep mixed instructions on the general path.
+    static const std::regex stopwatch(
+        R"(^(?:please )?(?:(?:look at|check|read) (?:the )?(?:windows )?clock(?: window| app)? and (?:tell me|read) what (?:the )?stopwatch(?: display)? (?:reads|shows)|what (?:does|is) (?:the )?stopwatch(?: display)? (?:read|show|showing)(?: (?:in|on) (?:the )?(?:windows )?clock(?: window| app)?)?|read (?:the )?stopwatch(?: display| time)?(?: (?:in|on) (?:the )?(?:windows )?clock(?: window| app)?)?)(?: right now)?[?.!]?(?: (?:please )?(?:do not|don't|don’t) click anything[.!]?)?$)",
+        std::regex::icase);
+    if (std::regex_match(text, stopwatch)) return "Clock";
     static const std::regex visual(
         R"(\b(colou?rs?|shapes?|icons?|drawing|canvas|diagram|picture|chart|palette|highlighted|dark|light|illustration|photo|graph|layout|tab (?:is )?(?:currently )?(?:selected|active))\b)",
         std::regex::icase);

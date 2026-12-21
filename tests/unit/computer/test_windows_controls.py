@@ -2019,6 +2019,45 @@ def test_visual_canvas_crop_clips_to_the_window(monkeypatch):
     assert reader.call_args.args[0] == frame.crop.return_value
 
 
+@pytest.mark.parametrize(
+    "case", ["visible", "offscreen", "secret", "duplicate", "malformed", "wrong_role"]
+)
+def test_clock_display_is_one_visible_read_only_value(monkeypatch, case):
+    from unittest.mock import Mock
+
+    provider, _, captures = _window_ocr(monkeypatch)
+    provider._require_visible = lambda hwnd: "time"
+    info = WindowInfo(10, provider.win.pid(10), "time")
+    ui = Mock()
+    u = ui.U
+    root = ui.auto.ElementFromHandle.return_value
+    matches = root.FindAllBuildCache.return_value
+    matches.Length = 2 if case == "duplicate" else 1
+    values = {
+        u.UIA_ControlTypePropertyId: c.BUTTON if case == "wrong_role" else c.TEXT,
+        u.UIA_IsOffscreenPropertyId: case == "offscreen",
+        u.UIA_IsPasswordPropertyId: case == "secret",
+        u.UIA_NamePropertyId: (
+            "private"
+            if case == "malformed"
+            else "0 hours 1 minute 2 seconds 3 centiseconds"
+        ),
+    }
+    matches.GetElement.return_value.GetCachedPropertyValue.side_effect = values.get
+    provider._com = lambda fn: fn(ui)
+    if case == "visible":
+        (row,) = provider._visual_question(info, "What does the stopwatch read?")
+        assert row.properties["value"] == "The stopwatch reads 00:01:02.03."
+        assert row.properties["source"] == "Windows UI Automation"
+        assert not row.actions
+    else:
+        assert provider._stopwatch_value(info) is None
+    ui.auto.CreatePropertyCondition.assert_called_once_with(
+        u.UIA_AutomationIdPropertyId, "StopwatchTimerText"
+    )
+    assert captures == []
+
+
 def test_selection_uses_only_the_visible_requested_control_type(monkeypatch):
     from types import SimpleNamespace
 

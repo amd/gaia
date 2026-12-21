@@ -2831,9 +2831,66 @@ class ControlProvider(Provider):
         row.properties["source"] = "Windows UI Automation"
         return [row]
 
+    def _stopwatch_value(self, info):
+        """Read the visible numeric display without inspecting unrelated text."""
+        self._check_window(info.hwnd)
+        check = self._window_guard(info)
+
+        def read(ui):
+            u = ui.U
+            root = ui.auto.ElementFromHandle(info.hwnd)
+            condition = ui.auto.CreatePropertyCondition(
+                u.UIA_AutomationIdPropertyId, "StopwatchTimerText"
+            )
+            matches = root.FindAllBuildCache(
+                u.TreeScope_Descendants, condition, ui.fp_req
+            )
+            if matches.Length != 1:
+                return None
+            value = matches.GetElement(0).GetCachedPropertyValue
+            if (
+                value(u.UIA_ControlTypePropertyId) != TEXT
+                or value(u.UIA_IsOffscreenPropertyId) not in (False, 0)
+                or value(u.UIA_IsPasswordPropertyId) not in (False, 0)
+            ):
+                return None
+            return value(u.UIA_NamePropertyId)
+
+        check()
+        name = self._com(read)
+        check()
+        self._check_window(info.hwnd)
+        match = re.fullmatch(
+            r"([0-9]{1,4}) hours? ([0-5]?[0-9]) minutes? "
+            r"([0-5]?[0-9]) seconds? ([0-9]{1,2}) centiseconds?",
+            name if isinstance(name, str) else "",
+        )
+        if not match:
+            return None
+        hours, minutes, seconds, cs = map(int, match.groups())
+        row = self._visual_resource(info, Identity(name="Stopwatch", visual=True))[0]
+        row.properties["value"] = (
+            f"The stopwatch reads {hours:02}:{minutes:02}:{seconds:02}.{cs:02}."
+        )
+        row.properties["source"] = "Windows UI Automation"
+        return [row]
+
     def _visual_question(self, info, question):
         from gaia.computer.providers.windows import icons
 
+        if info.app == "time" and re.fullmatch(
+            r"(?:please )?(?:(?:look at|check|read) (?:the )?(?:windows )?clock"
+            r"(?: window| app)? and (?:tell me|read) what (?:the )?stopwatch"
+            r"(?: display)? (?:reads|shows)|(?:what (?:does|is) (?:the )?stopwatch"
+            r"(?: display)? (?:read|show|showing)|read (?:the )?stopwatch(?: display| time)?)"
+            r"(?: (?:in|on) (?:the )?(?:windows )?clock(?: window| app)?)?)"
+            r"(?: right now)?[?.!]?(?: (?:please )?(?:do not|don't|don’t) click anything[.!]?)?",
+            question.strip(),
+            re.I,
+        ):
+            elapsed = self._stopwatch_value(info)
+            if elapsed:
+                return elapsed
         selection = self._selected_control(info, question)
         if selection:
             return selection
