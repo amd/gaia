@@ -2440,6 +2440,11 @@ TEST(GaiaAgentTest, ASentenceSayingNothingWasSavedNamesNoClaimedFile) {
               Files{"b.json"});
     EXPECT_EQ(GaiaAgent::claimedFiles("No saved settings existed, so I saved new ones to settings.json."),
               Files{"settings.json"});
+    // A path set apart in a fence after the claim is still the claimed file.
+    EXPECT_EQ(GaiaAgent::claimedFiles("I saved the report to:\n```\nout/report.md\n```"), Files{"out/report.md"});
+    EXPECT_EQ(GaiaAgent::claimedFiles("Done. I wrote the totals to:\n\n```text\nC:\\work\\totals.csv\n```\nAll set."),
+              Files{"C:\\work\\totals.csv"});
+    EXPECT_TRUE(GaiaAgent::claimedFiles("Nothing was saved to:\n```\nout/report.md\n```").empty());
 }
 
 TEST(GaiaAgentTest, AnAnswerQuotingANoSavedSettingsLineIsNotSentBack) {

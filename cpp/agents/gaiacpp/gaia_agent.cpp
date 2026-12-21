@@ -3085,8 +3085,10 @@ bool endsSentence(const std::string& text, size_t i) {
            (i + 1 == text.size() || std::isspace(static_cast<unsigned char>(text[i + 1])));
 }
 
-// A fenced block quotes code or command output, not something the answer says it did.
+// A fenced block quotes code or command output, not something the answer says it did,
+// unless the line before it claims a save ("I saved the report to:"): then its text is the path.
 std::string dropFencedCode(const std::string& text) {
+    static const std::regex claimLead(R"(\b)" + kWriteVerbs + R"(\b[^\n]*:\s*$)", std::regex::icase);
     std::string out;
     size_t pos = 0;
     while (pos < text.size()) {
@@ -3095,7 +3097,18 @@ std::string dropFencedCode(const std::string& text) {
         out.append(text, pos, open - pos);
         const size_t close = text.find("```", open + 3);
         if (close == std::string::npos) return out + '\n';
-        out += '\n';
+        const size_t lineStart = out.find_last_of('\n', out.find_last_not_of(" \t\r\n"));
+        const std::string lead = out.substr(lineStart == std::string::npos ? 0 : lineStart + 1);
+        const size_t body = text.find('\n', open + 3);  // past the language tag
+        if (body != std::string::npos && body < close && std::regex_search(lead, claimLead)) {
+            while (!out.empty() && std::isspace(static_cast<unsigned char>(out.back()))) out.pop_back();
+            std::string inner = text.substr(body + 1, close - body - 1);
+            std::replace(inner.begin(), inner.end(), '\n', ' ');
+            std::replace(inner.begin(), inner.end(), '\r', ' ');
+            out += ' ' + inner + '\n';
+        } else {
+            out += '\n';
+        }
         pos = close + 3;
     }
     out.append(text, pos, std::string::npos);
