@@ -104,6 +104,25 @@ def test_selected_tab_reveal_is_bound_to_listed_control(monkeypatch, state):
             provider.selected_label_visible.assert_called_once_with(
                 raw, None, reveal=True
             )
+            # A stable label already proves foreground selection. On a
+            # miss, distinguish a missing label from a blocked activation.
+            from unittest.mock import call
+
+            request.pop("_selection_only")
+            request["query"] = "Threads"
+            for visible in (False, True):
+                provider.selected_label_visible.reset_mock()
+                provider.selected_label_visible.side_effect = [visible, state == "selected"]
+                assert session.dispatch(request, approval) == {
+                    "app": "app:slack",
+                    "control": ref,
+                    "visible_label": "Threads" if visible else None,
+                    "foreground_selected": visible or state == "selected",
+                }
+                calls = [call(raw, "Threads", reveal=True)]
+                if not visible:
+                    calls.append(call(raw, None))
+                assert provider.selected_label_visible.call_args_list == calls
         assert not gate.granted()
     finally:
         session.pc.close()

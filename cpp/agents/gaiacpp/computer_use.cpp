@@ -448,13 +448,23 @@ json clickNamedTab(const std::string& app, const std::string& tab,
                               {"_reveal_selected", selected}});
         if (read.contains("error") &&
             (desktopInputError(read.at("error")) || read.at("error") == kWindowsPromptBlocked)) return read;
-        if (read.is_object() && !read.contains("error") && read["app"] == page["app"] &&
-            read["control"] == ref && read["visible_label"] == expectedLabel)
-            receipt["visible_label"] = expectedLabel;
+        // Reading a selected tab in the background is not enough to say
+        // it opened. Losing focus after a click must also stop the route.
+        const bool bound = read.is_object() && !read.contains("error") &&
+                           !read.contains("unconfirmed_change") &&
+                           read["app"] == page["app"] && read["control"] == ref;
+        // Older workers prove focus through a stable label alone.
+        const bool seen = bound && read["visible_label"] == expectedLabel;
+        if (!bound || (read.contains("foreground_selected") ? read["foreground_selected"] != true : !seen)) {
+            json failure = {{"status", "error"}, {"error", "Tab selection was not verified."}};
+            if (!selected || read.contains("unconfirmed_change")) failure["unconfirmed_change"] = true;
+            return failure;
+        }
+        if (seen) receipt["visible_label"] = expectedLabel;
         return receipt;
     };
     // A selected tab can still be hidden behind another application. The
-    // label check already reveals that window. Without a label, ask for
+    // label check already verifies focus. Without a label, ask for
     // foreground and selection evidence bound to the same live reference.
     if (selected && expectedLabel.empty()) {
         auto current = dispatch({{"operation", "controls"}, {"app", page["app"]}, {"query", tab},

@@ -1042,6 +1042,11 @@ class AppSession:
                         "app": address,
                         "control": ref,
                         "visible_label": query if visible else None,
+                        # A missing label can also mean activation failed or
+                        # focus moved. Only recheck on a miss and never steal
+                        # focus back from the user during that recheck.
+                        "foreground_selected": visible
+                        or provider.selected_label_visible(previous[3], None),
                     }
                 if (
                     owner == "time"

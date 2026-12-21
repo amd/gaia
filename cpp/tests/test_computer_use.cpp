@@ -731,6 +731,8 @@ TEST(ComputerUseAgentTest, NamedModeChecksExpectedLabelEvenWhenAlreadySelected) 
                 return {{"app","app:claude"},{"total",1},{"results",json::array({row})}};
             }, "New chat");
             EXPECT_EQ(result.contains("visible_label"), matches);
+            EXPECT_EQ(result.contains("error"), !matches);
+            EXPECT_EQ(result.contains("unconfirmed_change"), !matches && !selected);
             EXPECT_EQ(clicks, selected ? 0 : 1);
             EXPECT_EQ(reads, 1);
         }
@@ -780,7 +782,8 @@ TEST(ComputerUseAgentTest, TabSequenceStopsOnMissingEvidenceAndDoesNotRepeatSele
                 if (calls == 2) {
                     EXPECT_EQ(step.at("_selected_control"), ref);
                     EXPECT_EQ(step.at("_reveal_selected"), true);
-                    return {{"app","app:slack"},{"control",ref},{"visible_label",found ? "Canvases" : "Other"}};
+                    return {{"app","app:slack"},{"control",ref},{"foreground_selected",true},
+                            {"visible_label",found ? "Canvases" : "Other"}};
                 }
                 if (calls == 4) {
                     EXPECT_EQ(step.at("app"), "app:claude");
@@ -796,6 +799,37 @@ TEST(ComputerUseAgentTest, TabSequenceStopsOnMissingEvidenceAndDoesNotRepeatSele
         EXPECT_EQ(calls, found ? 4 : 2);
         EXPECT_EQ(result.contains("error"), !found);
         EXPECT_EQ(result.at("verified_steps").size(), found ? 2u : 0u);
+        if (!found) EXPECT_EQ(result.at("error"), "Selected tab but could not verify label.");
+    }
+}
+
+TEST(ComputerUseAgentTest, TabSequenceDoesNotClaimSelectionAfterFailedReveal) {
+    for (const auto& fault : {"lost focus", "stale label", "missing proof", "error", "unconfirmed", "wrong app"}) {
+        int calls = 0;
+        auto result = navigateTabs({{"Slack","Home","Threads"}, {"Claude","Code",""}},
+            [&](const json& step) -> json {
+                EXPECT_EQ(step.at("operation"), "controls");
+                if (++calls == 1)
+                    return json::parse(R"({"app":"app:slack","total":1,"results":[{"name":"Home",
+                        "address":"Home [abcdef123456]","properties":{"app":"slack","role":"tab",
+                        "enabled":true,"selected":true}}]})");
+                EXPECT_EQ(step.at("query"), "Threads");
+                json read = {{"app","app:slack"},{"control","Home [abcdef123456]"},
+                             {"visible_label",nullptr},{"foreground_selected",false}};
+                const std::string scenario = fault;
+                if (scenario == "missing proof") read.erase("foreground_selected");
+                if (scenario == "stale label") read["visible_label"] = "Threads";
+                if (scenario == "error" || scenario == "unconfirmed" || scenario == "wrong app") {
+                    read["foreground_selected"] = true;
+                    if (scenario == "error") read["error"] = "Window unavailable";
+                    if (scenario == "unconfirmed") read["unconfirmed_change"] = true;
+                    if (scenario == "wrong app") read["app"] = "app:claude";
+                }
+                return read;
+            });
+        EXPECT_EQ(calls, 2) << fault;
+        EXPECT_EQ(result.at("error"), "Tab selection was not verified.") << fault;
+        EXPECT_TRUE(result.at("verified_steps").empty()) << fault;
     }
 }
 
