@@ -1920,6 +1920,9 @@ def serve():
 
     if not _from_harness() or Gate.locked_off():
         raise Refused("The private app worker requires an authorized gaiacpp session.")
+    from gaia.daemon.broker_client import enable_worker_broker_discovery
+
+    enable_worker_broker_discovery()
     store = saved_store()
     original = store.read_saved()
     gate = Gate()

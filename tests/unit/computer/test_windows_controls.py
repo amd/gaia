@@ -2400,6 +2400,33 @@ def test_embedded_reader_bounds_only_cold_vision_load(
     post.assert_not_called()
 
 
+@pytest.mark.parametrize("matching", [True, False])
+def test_desktop_worker_verifies_broker_before_using_host_token(monkeypatch, matching):
+    from types import SimpleNamespace
+
+    from gaia.daemon import broker_client as broker
+    from gaia.daemon import client
+
+    url = "http://127.0.0.1:12345"
+    monkeypatch.setenv(broker.BROKER_URL_ENV_VAR, url)
+    monkeypatch.delenv(broker.BROKER_TOKEN_FILE_ENV_VAR, raising=False)
+    monkeypatch.delenv(broker.BROKER_TOKEN_ENV_VAR, raising=False)
+    monkeypatch.setattr(broker, "_attached", None)
+    monkeypatch.setattr(broker, "_worker_discovery", False)
+    monkeypatch.setattr(broker, "_discovery_enabled", False)
+    instance = SimpleNamespace(base_url=url if matching else url + "/other", token="test")
+    monkeypatch.setattr(client, "attach", lambda patient: instance)
+    with pytest.raises(broker.BrokerUnavailableError):
+        broker._credential()
+    broker.enable_worker_broker_discovery()
+    if matching:
+        assert broker._credential() == "test"
+    else:
+        with pytest.raises(broker.BrokerUnavailableError, match="does not match"):
+            broker._credential()
+    assert broker.BROKER_TOKEN_ENV_VAR not in broker.os.environ
+
+
 def test_embedded_vision_load_failure_stops_before_pixels(
     local_icon_server, monkeypatch
 ):

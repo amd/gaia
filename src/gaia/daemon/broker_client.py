@@ -320,6 +320,32 @@ def _broker_base() -> str:
     return url.rstrip("/")
 
 
+_worker_discovery = False
+
+
+def enable_worker_broker_discovery() -> None:
+    """Opt in from the private desktop worker, never from a general client."""
+    global _worker_discovery  # pylint: disable=global-statement
+    _worker_discovery = True
+    enable_broker_discovery()
+
+
+def _worker_credential() -> str:
+    # gaiacpp strips the sidecar secrets before launching any subprocess.
+    # Discover the local daemon independently. Never send a host credential
+    # to a different address inherited from a parent process.
+    from gaia.daemon.client import attach
+    from gaia.daemon.errors import DaemonBusyError, DaemonVersionError
+
+    try:
+        instance = attach(patient=False)
+    except (DaemonBusyError, DaemonVersionError) as exc:
+        raise BrokerUnavailableError("Could not verify the desktop broker.") from exc
+    if instance is None or instance.base_url.rstrip("/") != _broker_base():
+        raise BrokerUnavailableError("Desktop broker does not match the live daemon.")
+    return instance.token
+
+
 def _credential() -> str:
     # Prefer the 0600-file leg (#2149 posture) so a sidecar's launch secret is
     # never copied into inspectable process env; fall back to the bare-env leg
@@ -338,6 +364,8 @@ def _credential() -> str:
         if token:
             return token
     token = os.environ.get(BROKER_TOKEN_ENV_VAR, "").strip()
+    if not token and _worker_discovery and os.environ.get(BROKER_URL_ENV_VAR, "").strip():
+        return _worker_credential()
     if not token and _attached is not None:
         # Discovered in-process by attach_broker_env (never exported to env —
         # see the _attached docstring for why).

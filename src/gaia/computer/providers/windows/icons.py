@@ -66,6 +66,7 @@ def _local_reader():
 
 def _prepare_image_reader(base, headers, model):
     """Bound cold-start KV memory for a single thumbnail on GAIA's server."""
+    from gaia.daemon.broker_client import BrokerUnavailableError
     from gaia.llm.lemonade_choice import is_users_server
     from gaia.llm.lemonade_client import (
         LemonadeClient,
@@ -97,6 +98,10 @@ def _prepare_image_reader(base, headers, model):
                 load_retries=0,
                 prompt=False,
             )
+        except BrokerUnavailableError as exc:
+            raise ComputerError(
+                "Could not reserve the local image reader. Check the GAIA daemon."
+            ) from exc
         except LemonadeClientError as exc:
             raise ComputerError(
                 "Could not start the local image reader. Check the GAIA model server."
