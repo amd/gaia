@@ -749,6 +749,26 @@ describe('PermissionPrompt heading and question in the UI language', () => {
     });
 });
 
+it.each([
+    ['Clock', 'Stopwatch'], ['Claude', 'Code'], ['Slack', 'Activity'],
+])('previews a single verified section in %s before desktop access', (app, query) => {
+    useNotificationStore.getState().addNotification(request({
+        tool: 'pc_app', alwaysScope: 'pc_app:desktop', alwaysLabel: 'desktop app control in this chat',
+        toolArgs: { operation: 'click', app, query },
+    }));
+    render(<PermissionPrompt sessionId="chat-1" />);
+    expect(screen.getByText(app + ' · ' + query)).toBeVisible();
+});
+
+it('does not promote free-form click arguments into the desktop permission heading', () => {
+    useNotificationStore.getState().addNotification(request({
+        tool: 'pc_app', alwaysScope: 'pc_app:desktop', alwaysLabel: 'desktop app control in this chat',
+        toolArgs: { operation: 'click', app: 'Clock', query: 'Stopwatch and click Start' },
+    }));
+    render(<PermissionPrompt sessionId="chat-1" />);
+    expect(screen.queryByText('Clock · Stopwatch and click Start')).toBeNull();
+});
+
 it('previews recognized tab navigation before allowing access', () => {
     useNotificationStore.getState().addNotification(request({
         tool: 'pc_app', alwaysScope: 'pc_app:desktop', alwaysLabel: 'desktop app control in this chat',

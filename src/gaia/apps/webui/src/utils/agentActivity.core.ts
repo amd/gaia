@@ -720,7 +720,15 @@ function sectionTarget(section: { app: string; label: string }, t: Translate): s
 }
 
 function desktopSection(detail?: string): { app: string; label: string } | undefined {
-    const args = desktopArgs(detail);
+    return knownSection(desktopArgs(detail));
+}
+
+export function desktopPermissionTarget(args: Record<string, unknown>): string | undefined {
+    const section = knownSection(args);
+    return section ? section.app + ' · ' + section.label : desktopRouteLabel(args);
+}
+
+function knownSection(args: Record<string, unknown>) {
     if (args.operation !== 'click' || args.control || typeof args.query !== 'string') return;
     const app = knownApp(args.app);
     if ((app === 'Clock' && /^(Navigation menu|World clock|Timer|Alarm|Stopwatch)$/.test(args.query))

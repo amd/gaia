@@ -3,7 +3,7 @@
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ChevronRight, ShieldQuestion } from 'lucide-react';
-import { desktopRouteLabel } from '../utils/agentActivity.core';
+import { desktopPermissionTarget } from '../utils/agentActivity.core';
 import {
     useNotificationStore,
     selectSessionPermissionPrompt,
@@ -431,7 +431,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const automation = AUTOMATION_WRITE_TOOLS.has(notification.tool ?? '');
     const args = notification.toolArgs ?? {};
     const route = chatOnly
-        ? (args.operation === 'compose_slide' ? t('activity.composeSlide') : desktopRouteLabel(args))
+        ? (args.operation === 'compose_slide' ? t('activity.composeSlide') : desktopPermissionTarget(args))
         : undefined;
     const hasArgs = Object.keys(args).length > 0;
     const showAutomationFacts = automation && hasAutomationFacts(args);
