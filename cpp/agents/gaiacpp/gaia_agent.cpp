@@ -1735,7 +1735,12 @@ void GaiaAgent::registerTools() {
             }
             if (desktopLookup_ && !options_.scheduledDesktop) {
                 if (const auto tab = navigationLabel(turnRequest()); !tab.empty()) {
-                    if (op != "click" || args.size() != 3 || detail::lowerAscii(args.value("app", "")) != detail::lowerAscii(navigationApp(turnRequest())) ||
+                    // A previous controls result may have supplied the canonical address.
+                    // Bind it to the requested app, never a different live window.
+                    const auto app = navigationApp(turnRequest());
+                    const auto address = app == "Clock" ? "app:time" : "app:" + detail::lowerAscii(app);
+                    if (detail::lowerAscii(args.value("app", "")) == address) args["app"] = app;
+                    if (op != "click" || args.size() != 3 || detail::lowerAscii(args.value("app", "")) != detail::lowerAscii(app) ||
                         detail::lowerAscii(args.value("query", "")) != detail::lowerAscii(tab) || !turnToolCalls().empty())
                         throw std::invalid_argument("Use click only once with the named app and requested section.");
                     return args;
@@ -4651,6 +4656,10 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
             }
         }
     }
+    if (desktopLookup_ && !options_.scheduledDesktop && error.is_string() &&
+        error.get_ref<const std::string&>().find("Argument validation failed:") == 0 &&
+        (!navigationLabel(turnRequest()).empty() || pointerInspection(turnRequest())))
+        return "I couldn't verify the requested control. I stopped without sending that action.";
     if (error == "This control requires separate confirmation. The direct app tool cannot perform this action yet.")
         return "GAIA can't perform that action with the current desktop controls. I stopped without retrying it.";
     if (desktopLookup_ && !options_.scheduledDesktop && slideDraft(turnRequest()) &&

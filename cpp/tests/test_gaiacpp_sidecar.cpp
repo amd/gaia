@@ -7224,6 +7224,38 @@ TEST_F(GaiacppSidecar, DesktopLookupStopsWhenWindowResizes) {
     EXPECT_EQ(modelRequests().size(), 1u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupNavigationRejectsWrongAppInsteadOfReportingStaleResults) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation","click"},{"app","app:claude"},{"query","Home"}}));
+    mock().pushResponse(answerReply("I saw Threads in the earlier title."));
+    Turn run(port_, queryBody("wrong-window", "In Slack, click Home with the mouse and tell me if Threads appears.",
+                              {{"model", "Qwen4-35B-A3B-GGUF"}}));
+    ASSERT_TRUE(run.waitDone(seconds(15))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->value("answer", ""), "I couldn't verify the requested control. I stopped without sending that action.");
+    EXPECT_EQ(modelRequests().size(), 1u);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupCoveredNavigationAcceptsMatchingAppAddress) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"status":"error","error":"Something covers that control, so a click would land elsewhere. Close what is on top of it first."})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "covered-address"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation","click"},{"app","app:slack"},{"query","Home"}}));
+    Turn run(port_, queryBody("covered-address", "In Slack, click Home with the mouse and tell me if Threads appears.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("covered-address", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->value("answer", ""), "Another window covered the target or took focus. I didn't click.");
+    EXPECT_EQ(modelRequests().size(), 1u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupCoveredNavigationDoesNotRequestAnotherClick) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
