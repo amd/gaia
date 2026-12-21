@@ -2479,7 +2479,7 @@ def test_icon_click_requires_a_stable_interactive_change(
     provider, target, _, locate = _icon_window(monkeypatch)
     samples = iter(enumerate(states))
 
-    def fingerprint(hwnd):
+    def fingerprint(hwnd, *, visible_text=None):
         tick, expanded = next(samples)
         return [
             row(c.TEXT, "clock", str(tick)),
@@ -2708,6 +2708,64 @@ def test_dismiss_sends_only_escape_to_the_foreground_window(case):
     ]
 
 
+@pytest.mark.parametrize(
+    "case", ["ready", "modifier", "background", "partial", "interrupt"]
+)
+def test_classic_search_sends_unicode_without_submit(case):
+    import ctypes
+    from ctypes import wintypes
+    from unittest.mock import Mock
+
+    win = object.__new__(c._Win32)
+    win.ctypes, win.wt = ctypes, wintypes
+    win.foreground = lambda: 20 if case == "background" else 10
+    win.user32 = Mock()
+    win.user32.GetAsyncKeyState.return_value = 0x8000 if case == "modifier" else 0
+    win.user32.SendInput.return_value = 1 if case == "partial" else 6
+    check = Mock(side_effect=Refused("Interrupted") if case == "interrupt" else None)
+    if case in ("background", "modifier", "interrupt"):
+        with pytest.raises(Refused):
+            win.type_query(10, check, "a😀")
+        win.user32.SendInput.assert_not_called()
+        return
+    if case == "partial":
+        with pytest.raises(c.NotConfirmed):
+            win.type_query(10, check, "a😀")
+    else:
+        win.type_query(10, check, "a😀")
+    win.user32.SendInput.assert_called_once()
+    count, buf, _ = win.user32.SendInput.call_args.args
+    assert count == 6
+    assert [(e.type, e.u.ki.wVk, e.u.ki.wScan, e.u.ki.dwFlags) for e in buf._obj] == [
+        (1, 0, code, flags) for code in (97, 0xD83D, 0xDE00) for flags in (4, 6)
+    ]
+
+
+def test_classic_search_is_limited_to_printable_text_and_empty_edit_fields():
+    from dataclasses import replace
+
+    field = ident(
+        "Search for :",
+        c.DOCUMENT,
+        (c.VALUE,),
+        class_name="Edit",
+        runtime_id=(42, 1),
+        focusable=True,
+    )
+    assert c._classic_search(field, "EURO SIGN")
+    for text in ("", "\n", "a\tb", "\x1b", "s" * 129):
+        assert not c._classic_search(field, text)
+    for other in (
+        replace(field, name="Contents"),
+        replace(field, is_password=True),
+        replace(field, read_only=True),
+        replace(field, has_text=True),
+        replace(field, runtime_id=()),
+        replace(field, focusable=False),
+    ):
+        assert not c._classic_search(other, "text")
+
+
 def test_dismiss_watches_for_user_input_after_gaia_key():
     from unittest.mock import Mock
 
@@ -2803,7 +2861,8 @@ def test_winui_shape_grid_lists_one_actionable_toggle(case):
         "changed_type",
     ],
 )
-def test_physical_toggle_needs_stable_button_state(monkeypatch, case):
+@pytest.mark.parametrize("checkbox", [True, False])
+def test_physical_toggle_needs_stable_button_state(monkeypatch, case, checkbox):
     from dataclasses import replace
     from unittest.mock import Mock
 
@@ -2815,6 +2874,22 @@ def test_physical_toggle_needs_stable_button_state(monkeypatch, case):
         runtime_id=(1,),
         rect=(11, 21, 31, 41),
     )
+    if checkbox:
+        target = replace(
+            target,
+            name="Show details",
+            control_type=c.CHECKBOX,
+            class_name="Button",
+            patterns=frozenset({c.INVOKE, c.TOGGLE}),
+        )
+        assert target.actions == ["toggle", "click"]
+        for unsafe in (
+            replace(target, name="Delete"),
+            replace(target, is_password=True),
+            replace(target, class_name="ToggleSwitch"),
+            replace(target, runtime_id=()),
+        ):
+            assert "click" not in unsafe.actions
     provider, _ = _provider_with(target)
     win = provider._win = Mock()
     win.foreground.return_value = 10
@@ -3412,3 +3487,32 @@ def test_clock_navigation_matches_content_after_pane_closes():
         ControlProvider._clock_state([menu, row("ClockButton", "World clock", True)])
     with pytest.raises(Refused):
         ControlProvider._clock_state([row("AddTimerButton")])
+
+
+@pytest.mark.parametrize(
+    "hidden,password", [(False, False), (True, False), (False, True), (None, False)]
+)
+def test_action_receipt_only_marks_visible_changed_display_text(hidden, password):
+    from unittest.mock import Mock
+
+    ui = Mock()
+    u = ui.U
+    fields = {
+        u.UIA_ControlTypePropertyId: c.TEXT,
+        u.UIA_NamePropertyId: "Result 42",
+        u.UIA_AutomationIdPropertyId: "display",
+        u.UIA_IsOffscreenPropertyId: hidden,
+        u.UIA_IsPasswordPropertyId: password,
+    }
+    tree = ui.auto.ElementFromHandle.return_value.FindAllBuildCache.return_value
+    tree.Length = 1
+    tree.GetElement.return_value.GetCachedPropertyValue.side_effect = fields.get
+    visible = set()
+    rows = c._Uia.fingerprint(ui, 1, visible_text=visible)
+    now = {"fingerprint": rows, "visible_text": visible}
+    result = c._judge("click", "", {"baseline": ([], [])}, now)
+    assert result["changed"] == ["Result 42"]
+    assert result.get("visible_text", []) == (
+        ["Result 42"] if hidden is False and not password else []
+    )
+    assert c._judge("click", "", {"baseline": (rows, rows)}, now) is None

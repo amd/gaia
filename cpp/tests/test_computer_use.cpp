@@ -1214,6 +1214,53 @@ TEST(ComputerUseAgentTest, WindowSelectionFailureEndsTheTurnBeforeAnyRetry) {
     }
 }
 
+TEST(ComputerUseAgentTest, DesktopLookupStopsRepeatedMissingActionReferences) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};
+    backend.set("sim");
+    Rig rig;
+    auto options = rig.options(false);
+    options.interactiveApps = true;
+    GaiaAgent agent(rig.config(), options);
+    for (int i = 0; i < 2; ++i)
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation","type"},{"query","Search"},{"value","Ocean"}}));
+    rig.mock.pushResponse(answer("Unexpected retry."));
+    auto result = agent.processQuery("Use the Studio app to search for Ocean.");
+    EXPECT_EQ(rig.mock.receivedBodies().size(), 2u);
+    EXPECT_TRUE(contains(result.at("result").get<std::string>(), "verified control"));
+}
+
+TEST(ComputerUseAgentTest, DesktopLookupStopsRepeatedUnavailableActionWithFreshReferences) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};
+    backend.set("sim");
+    Rig rig;
+    auto options = rig.options(false);
+    options.interactiveApps = true;
+    GaiaAgent agent(rig.config(), options);
+    auto& tools = agent.toolRegistry();
+    auto app = *tools.findTool("pc_app");
+    ASSERT_TRUE(tools.removeTool("pc_app"));
+    int reads = 0;
+    const std::string first = "Details [abcdef123456]", next = "Details [abc123456789]";
+    app.callback = [&](const json& args) -> json {
+        if (args.at("operation") == "controls") {
+            const json item = {{"address", ++reads == 1 ? first : next}, {"name", "Details"}, {"actions", {"click"}}};
+            return {{"app","app:studio"},{"results",json::array({item})},{"total",1}};
+        }
+        return {{"status","error"},{"error","Find the app's controls again and choose an available action."}};
+    };
+    tools.registerTool(std::move(app));
+    tools.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    for (const auto& ref : {first, next}) {
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation","controls"},{"app","Studio"},{"query","Details"}}));
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation","click"},{"app","app:studio"},{"control",ref}}));
+    }
+    rig.mock.pushResponse(answer("Unexpected retry."));
+    auto result = agent.processQuery("Use the Studio app to show Details and check the view.");
+    EXPECT_EQ(reads, 2);
+    EXPECT_EQ(rig.mock.receivedBodies().size(), 4u);
+    EXPECT_TRUE(contains(result.at("result").get<std::string>(), "still doesn't offer"));
+}
+
 TEST(ComputerUseAgentTest, UserInputPausesTheBatchWithoutASecondModelCall) {
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};
     backend.set("sim");

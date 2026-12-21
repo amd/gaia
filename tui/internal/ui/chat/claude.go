@@ -128,5 +128,10 @@ func (m ChatModel) renderModelChip() string {
 	if m.modelRemote {
 		return claudeChipStyle.Render(" │ Cloud · " + claudeChipLabel(m.modelID))
 	}
-	return modelChipStyle.Render(" │ Local · " + m.modelDisplay)
+	// The launch header renders before the backend identifies the endpoint.
+	name := m.modelDisplay
+	if strings.HasSuffix(strings.ToLower(name), ".gguf") {
+		name = name[strings.LastIndexAny(name, "/\\")+1:]
+	}
+	return modelChipStyle.Render(" │ Local · " + name)
 }

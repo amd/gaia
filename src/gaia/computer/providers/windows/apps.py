@@ -4,8 +4,9 @@
 """Apps on Windows: what is installed, what is running, launch and quit.
 
 The installed list comes from the Start menu's own app list (the shell's
-AppsFolder). If Windows returns only packaged apps, also check registered
-shortcuts on the shared Start menu. The local index lives under
+AppsFolder). If Windows returns only packaged apps, also check the shared
+Start menu for registered shortcuts and argument-free system utilities.
+The local index lives under
 ``<gaia home>/computer/apps.json`` and refreshes daily or on a name miss;
 what is running is read live, once per question. The index is private data about
 the user's PC: it stays on disk there and its contents are never logged.
@@ -51,7 +52,7 @@ from gaia.logger import get_logger
 
 log = get_logger(__name__)
 
-INDEX_VERSION = 2
+INDEX_VERSION = 3
 #: Age after which the index is rebuilt in the background.
 STALE_SECONDS = 24 * 3600
 #: Coalesce spelling retries and the engine's per-word searches after a miss.
@@ -390,6 +391,29 @@ def index_path() -> Path:
     return gaia_home() / "computer" / "apps.json"
 
 
+def _system_directory() -> Path:
+    """Resolve the native Windows directory without trusting profile variables."""
+    import ctypes
+
+    buf = ctypes.create_unicode_buffer(32768)
+    if not 0 < ctypes.windll.kernel32.GetSystemDirectoryW(buf, len(buf)) < len(buf):
+        raise ComputerError("Windows could not identify its system directory.")
+    return Path(buf.value)
+
+
+def _system_program(filename: str) -> Optional[Path]:
+    """Accept only an existing executable directly inside the OS system folder."""
+    if not re.fullmatch(
+        r"[A-Za-z0-9_][A-Za-z0-9_-]{0,126}\.exe", filename, re.I | re.ASCII
+    ):
+        return None
+    root = _system_directory()
+    path = root / filename
+    if not path.is_file() or path.resolve() != root.resolve() / filename:
+        return None
+    return path
+
+
 def _shared_links(root, depth=3):
     """Enumerate local Start shortcuts without descending into reparse points."""
     import stat
@@ -442,9 +466,22 @@ def _shell_rows(shell):
         if not link:
             continue
         app_id = text(link.ExtendedProperty("System.AppUserModel.ID"))
-        if not app_id:
-            continue
         target = link.ExtendedProperty("System.Link.TargetParsingPath")
+        if not app_id:
+            # Some Windows utilities have no explicit AppUserModel ID. A
+            # redirected profile can also lack the associated AppsFolder ID.
+            # Do not follow a shortcut, supply arguments, or cache its path.
+            if not isinstance(target, str) or link.ExtendedProperty(
+                "System.Link.Arguments"
+            ) not in (None, ""):
+                continue
+            path = Path(target)
+            if path.parent != _system_directory() or _system_program(path.name) != path:
+                continue
+            rows.append(
+                {"name": text(link.Name), "system_program": path.name, "shared": True}
+            )
+            continue
         if (
             isinstance(target, str)
             and re.fullmatch(r"[A-Za-z]:\\[^:]*\.exe", target, re.I)
@@ -490,17 +527,28 @@ def build_rows(raw: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Raw shell rows -> index rows with executable and category."""
     rows = []
     unreadable = 0
-    # Shared shortcuts are discovery metadata only. Use the same AppsFolder
-    # launch path as native entries, never a shortcut path or its arguments.
+    # Shared shortcuts are discovery metadata only. Never launch a shortcut
+    # path or pass its arguments to the executable.
     seen = {
         str(item.get("id") or "").casefold() for item in raw if not item.get("shared")
     }
     for item in raw:
         name = str(item.get("name") or "").strip()
         app_id = str(item.get("id") or "").strip()
-        if not name or not app_id:
+        if not name or app_id.startswith("system32:"):
             continue
-        if item.get("shared"):
+        filename = item.get("system_program")
+        if item.get("shared") and not app_id and isinstance(filename, str):
+            if not _system_program(filename):
+                continue
+            app_id = "system32:" + filename
+            if app_id.casefold() in seen:
+                continue
+            seen.add(app_id.casefold())
+            item = dict(item, target=filename)
+        elif not app_id:
+            continue
+        elif item.get("shared"):
             if (
                 app_id.casefold() in seen
                 or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", app_id)
@@ -1082,11 +1130,20 @@ class AppProvider(Provider):
 
     def _launch(self, entry: AppEntry, timeout: float) -> Dict[str, Any]:
         timeout = max(1.0, min(timeout, 120.0))
-        target = (
-            f"shell:AppsFolder\\{entry.launch_id}"
-            if entry.launch_id
-            else self._exe_path(entry)
-        )
+        if entry.launch_id and entry.launch_id.startswith("system32:"):
+            filename = entry.launch_id.removeprefix("system32:")
+            program = _system_program(filename)
+            if not program or app_key(filename) != entry.exe:
+                raise NotSupported(
+                    "The indexed Windows program changed. Refresh the app list."
+                )
+            target = str(program)
+        else:
+            target = (
+                f"shell:AppsFolder\\{entry.launch_id}"
+                if entry.launch_id
+                else self._exe_path(entry)
+            )
         if not target:
             raise NotSupported(f"app:{entry.key} has no way to be launched.")
         windows = self._windows()

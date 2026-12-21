@@ -381,6 +381,26 @@ func TestWindowOverviewNamesTheCaptureWithoutAControl(t *testing.T) {
 	}
 }
 
+func TestDesktopRepeatedReadsMatchOnlyOneWindowTarget(t *testing.T) {
+	read := func(app string) ActivityItem {
+		args, _ := json.Marshal(map[string]string{"operation": "controls", "app": app})
+		return ActivityItem{Kind: "tool", Tool: "pc_app", Call: desktopCall(args), Done: true}
+	}
+	a := read("PrivateEditor")
+	b := read("OtherEditor")
+	if entries := buildEntries([]ActivityItem{a, a, b}, false, true); len(entries) != 2 || len(entries[0].items) != 2 {
+		t.Fatalf("unexpected read groups %+v", entries)
+	}
+	b = a
+	b.DesktopUnconfirmed = true
+	if len(buildEntries([]ActivityItem{a, b}, false, true)) != 2 {
+		t.Fatal("hid an unconfirmed read")
+	}
+	if read("app:charmap").Call.Derived != "Read Character Map" {
+		t.Fatal("missing Windows display name")
+	}
+}
+
 func TestDesktopImageClickSummary(t *testing.T) {
 	step := func(op, app, query string) ActivityItem {
 		args, _ := json.Marshal(map[string]string{"operation": op, "app": app, "query": query})

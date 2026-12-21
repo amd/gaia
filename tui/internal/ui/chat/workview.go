@@ -458,6 +458,14 @@ func canJoin(e workEntry, it ActivityItem, head string, src int) bool {
 		return false
 	}
 	if last.Tool == "pc_app" || it.Tool == "pc_app" {
+		// Unrecognized apps share the same generic headline. Fold only
+		// adjacent reads of the same nonempty target without extra detail.
+		if last.Call.Category == "desktop" && it.Call.Category == "desktop" &&
+			last.Call.desktopStep == "controls" && it.Call.desktopStep == "controls" {
+			return settledDesktopStep(last) && settledDesktopStep(it) && head == e.text &&
+				it.Call.desktopTarget != "" && last.Call.desktopTarget == it.Call.desktopTarget &&
+				last.Detail == "" && it.Detail == ""
+		}
 		if last.Call.desktopStep == "image" || it.Call.desktopStep == "image" {
 			return false // joinImageSearch keeps expanded image observations separate
 		}

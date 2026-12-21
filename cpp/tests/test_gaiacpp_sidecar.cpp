@@ -8048,6 +8048,21 @@ TEST_F(GaiacppSidecar, DesktopLookupUsesServerAdvertisedToolsForCustomModels) {
     EXPECT_EQ(requests.front().at("tools").size(), 3u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupMouseSearchKeepsMixedTasksGeneral) {
+    mock().pushResponse(answerReply("Done."));
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const std::string task = "Open Studio, search for Ocean and click Search with the mouse.";
+    Turn search(port_, queryBody("desktop-search", task, {{"model", "Qwen4-35B-A3B-GGUF"}}));
+    ASSERT_TRUE(search.waitDone()) << search.describe();
+    const auto first = modelRequests().back();
+    EXPECT_NE(first.dump().find("==== SKILL: computer-use ===="), std::string::npos);
+    EXPECT_EQ(first.at("tools").dump().find("file_read"), std::string::npos);
+    Turn mixed(port_, queryBody("desktop-mixed", task + " Save the file.", {{"model", "Qwen4-35B-A3B-GGUF"}}));
+    ASSERT_TRUE(mixed.waitDone()) << mixed.describe();
+    EXPECT_NE(modelRequests().back().at("tools").dump().find("file_read"), std::string::npos);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupRecognizesClaudeCodeAsAnApp) {
     mock().pushResponse(answerReply("Found."));
     mock().pushResponse(answerReply("Unable to confirm."));

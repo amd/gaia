@@ -343,6 +343,68 @@ def test_build_rows_skips_nameless_entries_and_categorises():
     assert [(r["key"], r["category"]) for r in rows] == [("notepad", "editor")]
 
 
+def test_system_shortcuts_without_explicit_ids_use_only_the_os_directory(
+    tmp_path, monkeypatch
+):
+    from unittest.mock import Mock
+
+    root = tmp_path / "System32"
+    root.mkdir()
+    program = root / "utility.exe"
+    program.touch()
+    other = tmp_path / "utility.exe"
+    other.touch()
+    monkeypatch.setattr(A, "_system_directory", lambda: root)
+    links = [tmp_path / f"{n}.lnk" for n in range(4)]
+    monkeypatch.setattr(A, "_shared_links", lambda _: links)
+    shell = Mock()
+    shell.NameSpace.return_value.Items.return_value.Count = 0
+    entries = []
+    for name, target, args in (
+        ("Utility", program, None),
+        ("Command", program, "/run"),
+        ("Other", other, None),
+        ("Duplicate", program, ""),
+    ):
+        link = Mock(Name=name)
+        link.ExtendedProperty.side_effect = {
+            "System.Link.TargetParsingPath": str(target),
+            "System.Link.Arguments": args,
+        }.get
+        entries.append(link)
+    shell.NameSpace.return_value.ParseName.side_effect = entries
+    rows = A.build_rows(A._shell_rows(shell))
+    assert [(r["name"], r["id"]) for r in rows] == [("Utility", "system32:utility.exe")]
+    entry = A.merge(rows, {}, {})["utility"]
+    provider = _apps()
+    monkeypatch.setattr(provider, "_windows", lambda: [])
+    monkeypatch.setattr(A, "_running_processes", lambda: {})
+    launch = Mock(side_effect=OSError("test stopped here"))
+    monkeypatch.setattr(A.os, "startfile", launch, raising=False)
+    with pytest.raises(ComputerError, match="Windows could not open"):
+        provider._launch(entry, 1)
+    launch.assert_called_once_with(str(program))
+    program.unlink()
+    with pytest.raises(A.NotSupported, match="changed"):
+        provider._launch(entry, 1)
+    launch.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "filename",
+    [
+        "../utility.exe",
+        r"..\utility.exe",
+        "x.cmd",
+        "x.exe /run",
+        "file:app.exe",
+        r"C:\app.exe",
+    ],
+)
+def test_system_program_cannot_take_a_path_or_arguments(filename):
+    assert A._system_program(filename) is None
+
+
 def test_shared_start_entries_use_only_registered_ids_and_keep_native_names():
     shared = dict(
         name="Google Chrome", id="Chrome", target=r"C:\Apps\chrome.exe", shared=True

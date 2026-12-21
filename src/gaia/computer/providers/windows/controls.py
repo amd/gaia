@@ -308,12 +308,20 @@ class Identity:
 
     @property
     def pointer_toggle(self) -> bool:
-        # A toolbar ToggleButton (e.g. a Paint shape) has a directly
-        # observable on/off state. Do not include switches or checkboxes.
-        return bool(
+        # Classic Win32 checkboxes also expose Invoke. Use their observable
+        # toggle state to verify a physical click, never a blind press.
+        toolbar = (
             self.control_type == BUTTON
             and self.class_name == "ToggleButton"
             and self.patterns == {TOGGLE}
+        )
+        checkbox = (
+            self.control_type == CHECKBOX
+            and self.class_name in ("Button", "CheckBox")
+            and self.patterns in ({TOGGLE}, {TOGGLE, INVOKE})
+        )
+        return bool(
+            (toolbar or checkbox)
             and self.runtime_id
             and self.name.strip()
             and not self.is_password
@@ -343,6 +351,8 @@ class Identity:
             self.patterns, read_only=self.read_only, focusable=self.focusable
         )
         if self.pointer_toggle:
+            if self.control_type == CHECKBOX and "press" in actions:
+                actions.remove("press")
             actions.insert(len(actions) - int(self.focusable), "click")
         if self.dismissible and self.control_type == COMBOBOX and not self.is_password:
             actions.append("dismiss")
@@ -466,6 +476,24 @@ def closes_window(ident: Identity) -> bool:
         "close",
         "close window",
         "close tab",
+    )
+
+
+def _classic_search(ident: Identity, text: str) -> bool:
+    # Win32 Edit controls can report a successful SetValue without notifying
+    # the app's search handler. Only type printable text into an empty field.
+    return (
+        ident.control_type in (EDIT, DOCUMENT)
+        and ident.class_name == "Edit"
+        and re.search(r"\b(search|find)\b", ident.name, re.I) is not None
+        and ident.patterns == {VALUE}
+        and ident.focusable
+        and not ident.has_text
+        and not ident.read_only
+        and not ident.is_password
+        and bool(ident.runtime_id)
+        and 0 < len(text) <= 128
+        and text.isprintable()
     )
 
 
@@ -962,6 +990,9 @@ def _judge(
     out: Dict[str, Any] = {"confirmed": True}
     if effect:
         out["changed"] = effect
+        visible = [name for name in effect if name in now.get("visible_text", ())]
+        if visible:
+            out["visible_text"] = visible
     return out
 
 
@@ -1296,6 +1327,29 @@ class _Win32:
     def dismiss(self, hwnd, check):
         """One Escape down/up pair for a verified focused dropdown."""
         self._send_pair(hwnd, check, 0x1B)
+
+    def type_query(self, hwnd, check, text):
+        """One batch of Unicode input with no virtual keys, shortcuts or submit."""
+        if not 0 < len(text) <= 128 or not text.isprintable():
+            raise Refused("Use a short printable search query.")
+        Input = self._input_type()
+        units = text.encode("utf-16-le")
+        events = (Input * len(units))()
+        for i in range(0, len(units), 2):
+            unit = int.from_bytes(units[i : i + 2], "little")
+            for j, flags in enumerate((4, 6)):  # KEYEVENTF_UNICODE + optional KEYUP
+                events[i + j].type = 1
+                events[i + j].u.ki.wScan = unit
+                events[i + j].u.ki.dwFlags = flags
+        if any(self.user32.GetAsyncKeyState(k) & 0x8000 for k in (16, 17, 18, 91, 92)):
+            raise Refused("A keyboard key is held. No text sent.")
+        check()
+        if self.foreground() != hwnd:
+            raise Refused("The app lost focus. No text sent.")
+        if self.user32.SendInput(
+            len(events), self.ctypes.byref(events), self.ctypes.sizeof(Input)
+        ) != len(events):
+            raise NotConfirmed("control", "type", "query", "incomplete input")
 
     def _send_pair(self, hwnd, check, key):
         Input = self._input_type()
@@ -1766,6 +1820,8 @@ class _Uia:
             U.UIA_SelectionItemIsSelectedPropertyId,
             U.UIA_ExpandCollapseExpandCollapseStatePropertyId,
             U.UIA_HasKeyboardFocusPropertyId,
+            U.UIA_IsOffscreenPropertyId,
+            U.UIA_IsPasswordPropertyId,
         )
         types = None
         for t in sorted(INTERACTIVE_TYPES):
@@ -1920,7 +1976,7 @@ class _Uia:
             out.append((ident, state, el))
         return out
 
-    def fingerprint(self, hwnd: int) -> List[FpRow]:
+    def fingerprint(self, hwnd: int, *, visible_text=None) -> List[FpRow]:
         U = self.U
         self.cancel.check()
         root = self.auto.ElementFromHandle(hwnd)
@@ -1941,6 +1997,16 @@ class _Uia:
                     bool(c(U.UIA_HasKeyboardFocusPropertyId)),
                 )
             )
+            if visible_text is not None:
+                kind, aid, name = out[-1][:3]
+                if (
+                    kind == TEXT
+                    and name
+                    and c(U.UIA_IsOffscreenPropertyId) in (False, 0)
+                    and c(U.UIA_IsPasswordPropertyId) in (False, 0)
+                    and not looks_secret(name, aid)
+                ):
+                    visible_text.add(name)
         return out
 
     def pattern(self, el, name: str):
@@ -3491,6 +3557,9 @@ class ControlProvider(Provider):
         guard = None
         if self.input_guard:
             guard = self.input_guard.checkpoint()
+            if action == "type" and _classic_search(ident, text):
+                if not self.focus_window(hwnd, guard[1]):
+                    raise Refused("Could not bring the search field forward.")
             if (
                 action == "type"
                 and _settings_query(ident)
@@ -3556,7 +3625,10 @@ class ControlProvider(Provider):
         # through dispatch, then watch for new input while verifying the result.
         verify = None
         if guard:
-            verify = self.input_guard.watch() if action == "dismiss" else guard[1]
+            injected = action == "dismiss" or (
+                action == "type" and _classic_search(ident, text)
+            )
+            verify = self.input_guard.watch() if injected else guard[1]
         result = self._confirm(hwnd, gen, n, ident, action, text, before, detail)
         if search and result.get("confirmed"):
             result["suggestions"] = self._settings_suggestions(
@@ -3760,6 +3832,34 @@ class ControlProvider(Provider):
                         "The dropdown is no longer open and focused. No key sent."
                     )
                 self.win.dismiss(hwnd, guard[1] if guard else ui.cancel.check)
+            elif action == "type" and guard and _classic_search(ident, text):
+                if (
+                    not _classic_search(found, text)
+                    or state.get("value") != ""
+                    or state.get("offscreen") is not False
+                ):
+                    raise Refused("The search field changed. No text sent.")
+                el.SetFocus()
+
+                def check_field():
+                    check()
+                    current, field, props = self._fresh_or_refuse(
+                        ui, hwnd, gen, n, ident, action, expected
+                    )
+                    if (
+                        not _classic_search(field, text)
+                        or props.get("value") != ""
+                        or props.get("enabled") is not True
+                        or props.get("offscreen") is not False
+                        or not ui.auto.CompareElements(el, current)
+                        or not ui.auto.CompareElements(el, ui.auto.GetFocusedElement())
+                    ):
+                        raise Refused(
+                            "The search field lost focus or changed. No text sent."
+                        )
+                    check()
+
+                self.win.type_query(hwnd, check_field, text)
             elif action == "type":
                 if ident.control_type == SLIDER and RANGE in ident.patterns:
                     if (
@@ -3820,7 +3920,9 @@ class ControlProvider(Provider):
             raise ComputerError("The target window changed during verification.")
         out: Dict[str, Any] = {"windows": self._pid_windows(hwnd)}
         if action in ("press", "select", "click"):
-            out["fingerprint"] = ui.fingerprint(hwnd)
+            # Collect display labels in the same UIA snapshot as the action receipt.
+            out["visible_text"] = set()
+            out["fingerprint"] = ui.fingerprint(hwnd, visible_text=out["visible_text"])
         try:
             out["state"] = self._locate(ui, hwnd, gen, n, ident)[2]
         except NotFound:

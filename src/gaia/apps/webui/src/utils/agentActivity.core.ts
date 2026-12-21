@@ -58,7 +58,7 @@ export function desktopVisualRead(detail = ''): boolean {
 function operationKey(args: Record<string, unknown>): string {
     const op = args.operation;
     if (op === 'launch') return '_open';
-    return typeof op === 'string' && ['find', 'open', 'refresh', 'controls', 'press', 'select', 'click', 'drag', 'scroll', 'reorder', 'dismiss', 'calculate', 'expand', 'collapse'].includes(op)
+    return typeof op === 'string' && ['find', 'open', 'refresh', 'controls', 'press', 'select', 'click', 'type', 'drag', 'scroll', 'reorder', 'dismiss', 'calculate', 'expand', 'collapse'].includes(op)
         ? '_' + op : '';
 }
 
@@ -150,6 +150,7 @@ export function desktopPaused(step: AgentStep): boolean {
 const desktopApps = new Map(Object.entries({
     chrome: 'Chrome', managedchrome: 'Chrome', googlechrome: 'Chrome', msedge: 'Edge',
     time: 'Clock', clock: 'Clock', settings: 'Settings', systemsettings: 'Settings', slack: 'Slack', claude: 'Claude', blender: 'Blender',
+    charmap: 'Character Map', charactermap: 'Character Map',
     paint: 'Paint', mspaint: 'Paint', microsoftpaint: 'Paint',
     calculator: 'Calculator', calculatorapp: 'Calculator', notepad: 'Notepad', outlook: 'Outlook',
     excel: 'Excel', powerpoint: 'PowerPoint', teams: 'Teams', microsoftteams: 'Teams',
@@ -1003,6 +1004,9 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
     let rejected: 'click' | 'dismiss' | undefined;
     let imageRequired = false;
     let unnamed: string | undefined;
+    let typed = false;
+    let searched = false;
+    let launched = false;
     let visualTarget = false;
     let screenChecked = false;
     let clicks = 0;
@@ -1024,7 +1028,10 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
             continue;
         }
         const reused = args.operation === 'open' && row.reusedWindow && !performed;
-        const lookup = args.operation === 'find' || reused;
+        const launch = args.operation === 'open' && !reused && !app && !unnamed && !performed
+            && row.success && (row.count ?? 1) === 1 && rows.some(r => desktopArgs(r.detail).operation === 'type');
+        if (launch) launched = true;
+        const lookup = args.operation === 'find' || reused || launch;
         if (args.operation === 'find' && !performed && row.success && args.query === 'running') continue;
         const target = lookup ? args.query : args.app;
         const name = knownApp(target);
@@ -1032,12 +1039,13 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
             // Match a single app across saved and live calls. Never render this key.
             if (app || typeof target !== 'string') return;
             const key = target.toLowerCase().replace(/^app:/, '');
-            if (!/^[a-z0-9_.+-]{1,100}$/.test(key) || (unnamed && unnamed !== key)) return;
+            if (!/^[a-z0-9_.+ -]{1,100}$/.test(key) || !key.trim() || (unnamed && unnamed !== key)) return;
             unnamed = key;
         } else {
             if (unnamed || (app && app !== name)) return;
             app = name;
         }
+        if (typed && args.operation !== 'click' && args.operation !== 'controls') return;
         if (args.operation === 'scroll' && row === rows[rows.length - 1]
             && located && !performed && !rejected && !failures && !dragRejected
             && row.success === true && (row.count ?? 1) === 1 && row.desktopObservation !== 'unconfirmed')
@@ -1083,6 +1091,12 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
             located = false;
             continue;
         }
+        if (args.operation === 'type' && !typed && !performed && located && row.success
+            && !failures && !rejected && (row.count ?? 1) === 1) {
+            typed = true;
+            located = false;
+            continue;
+        }
         if (args.operation === 'controls') {
             if (row.success === false && !performed && visualLookup(args)) {
                 failures += row.count ?? 1;
@@ -1102,12 +1116,24 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
             && (!performed || (checked && performed === 'click' && args.operation === 'click'))
             && (!rejected || rejected === args.operation) && row.success && (row.count ?? 1) === 1) {
             performed = args.operation;
-            if (performed === 'click') clicks++;
+            if (performed === 'click') {
+                clicks++;
+                searched = typed && typeof args.control === 'string'
+                    && /^(search|find)(?: \[[a-f0-9]{12}\])?$/i.test(args.control);
+            }
             checked = false;
         } else return;
     }
     if (dragRejected) return;
-    if (unnamed && visualTarget && clicks === 1 && screenChecked && !failures && !rejected
+    if (typed) {
+        if (clicks === 1 && !failures && !rejected && !imageRequired
+            && !rows.some(row => row.desktopObservation === 'unconfirmed')) {
+            if (searched && app) return t('activity.desktopSearchIn', { app });
+            if (!launched) return t(checked ? 'activity.desktopTypedChecked' : 'activity.desktopTypedClicked');
+        }
+        return;
+    }
+    if (unnamed && clicks === 1 && checked && (!visualTarget || screenChecked) && !failures && !rejected
         && !rows.some(row => row.desktopObservation === 'unconfirmed'))
         return t('activity.desktopScreenClickChecked');
     if (!app) return;

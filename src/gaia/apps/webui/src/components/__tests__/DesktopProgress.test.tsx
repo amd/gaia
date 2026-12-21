@@ -953,6 +953,44 @@ it('counts a recovered image click once and retains the pre-input refusal in det
     expect(stepsSummary([find, read, { ...refused, result: 'Click sent' }, visual, click])).not.toBe('Clicked in Slack');
 });
 
+it('summarizes a verified control click and follow-up read in an unfamiliar app', () => {
+    const read = { ...reads[1], detail: 'app: app:privateeditor, operation: controls, query: private' };
+    const click = { ...reads[2], detail: 'app: app:privateeditor, operation: click, control: private' };
+    const after = { ...reads[3], detail: 'app: app:privateeditor, operation: controls, query: field' };
+    const summary = 'Clicked and checked the screen';
+    expect(stepsSummary([read, click, after])).toBe(summary);
+    expect(stepsSummary([read, click])).not.toBe(summary);
+    expect(stepsSummary([read, click, { ...after, success: false }])).not.toBe(summary);
+    expect(stepsSummary([read, click, { ...after, detail: after.detail.replace('privateeditor', 'other') }])).not.toBe(summary);
+});
+
+it('names a submitted search across the display name and Windows app ID', () => {
+    const launch = { ...reads[1], detail: 'operation: open, query: Character Map' };
+    const check = { ...reads[1], detail: 'app: Character Map, operation: controls, query: Search' };
+    const type = { ...reads[1], detail: 'app: app:charmap, operation: type, value: secret' };
+    const click = { ...reads[2], detail: 'app: app:charmap, operation: click, control: Search [0123456789ab]' };
+    const rows = [launch, check, type, check, click, check];
+    expect(stepsSummary(rows)).toBe('Searched in Character Map');
+    expect(stepsSummary([...rows, { ...check, success: false }])).not.toBe('Searched in Character Map');
+});
+
+it('groups typing and a single click without exposing text or hiding failures', () => {
+    const step = (operation: string, app = 'Private Editor') => ({
+        ...reads[1], detail: JSON.stringify({ app, operation, value: 'secret' }),
+    });
+    const check = step('controls');
+    const type = step('type');
+    const click = step('click');
+    const rows = [check, type, check, click];
+    const summary = 'Entered text, clicked and checked the window';
+    expect(stepsSummary([type])).toBe('Entered text');
+    expect(stepsSummary(rows)).toBe('Entered text and clicked');
+    expect(stepsSummary([...rows, check, check])).toBe(summary);
+    expect(stepsSummary([...rows, step('controls', 'other')])).not.toBe(summary);
+    expect(stepsSummary([...rows, { ...check, success: false }])).not.toBe(summary);
+    expect(stepsSummary([...rows, check, click, check])).not.toBe(summary);
+});
+
 it('summarizes a visual click and screen check in an unfamiliar app without exposing its name', () => {
     const find = { ...reads[0], detail: 'operation: find, query: PrivateEditor' };
     const icon = { ...reads[1], detail: 'app: privateeditor, operation: controls, query: visual icon play' };

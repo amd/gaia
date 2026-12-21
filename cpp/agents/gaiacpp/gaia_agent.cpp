@@ -1340,7 +1340,8 @@ void GaiaAgent::registerTools() {
                           "For controls, app is REQUIRED (app name), query filters by control label. "
                           "Never launch to inspect. Only when asked to open an app use open with its exact name in query. "
                           "For running apps use find with query running. Never launch for discovery. Only use an action "
-                          "listed for a returned control. Verify the result. Never retry an uncertain action.";
+                          "listed for a returned control. For type and click copy app and control (full address). "
+                          "Use value for typed text. Omit query on actions. Verify the result. Never retry an uncertain action.";
         app.parameters = {
             {"operation", ToolParamType::STRING, true, "open, find, launch, controls, press, toggle, select, expand, collapse, dismiss (Escape for a listed focused dropdown), type, focus, click, scroll (controls query scroll area, value up/down), reorder (tabs only), drag (listed Paint canvas only), calculate (Calculator only)"},
             {"app", ToolParamType::STRING, false, "Required for controls: app name. For actions use exact app: address from results"},
@@ -3711,7 +3712,12 @@ bool desktopLookupRequest(const std::string& request) {
     // "Click Home in Slack with the mouse" specifies a pointer and app
     // without naming a control type. Mixed workflows still need all tools.
     static const std::regex mouseClick(R"(^(?:please +)?click +.+\b(?:with|using) +(?:the +|a +)?mouse\b)");
-    const bool pointer = std::regex_search(text, mouseClick) && std::regex_search(text, appContext);
+    // A launch followed by an explicit mouse search is also a desktop
+    // workflow. The mixed-task exclusions below still take precedence.
+    static const std::regex searchClick(
+        R"(^(?:please +)?(?:open|launch|start) +[a-z0-9][a-z0-9 +_-]{0,48},? +(?:and +)?search +for +.+\bclick +.+\b(?:using|with) +(?:the +|a +)?mouse\b)");
+    const bool pointer = (std::regex_search(text, mouseClick) && std::regex_search(text, appContext)) ||
+                         std::regex_search(text, searchClick);
     // Media transport controls are frequently drawn directly on a canvas.
     // A named host and an explicit button gesture distinguish them from
     // requests to search for a song or start a playback service.
@@ -4001,6 +4007,26 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         if (error == kWindowsPromptBlocked) return kWindowsPromptBlocked;
         if (result.value("status", "") == "denied") return "I skipped the Settings search.";
         return "I couldn't verify the search in Windows Settings. I stopped without selecting a result.";
+    }
+    // A changed reference may be resolved by one fresh listing. Repeated
+    // refusals with newly minted IDs evade the normal identical-call check.
+    const bool missingTarget = error == "Argument validation failed: Use the app: address from controls and the full control reference.";
+    if ((missingTarget || error == "Find the app's controls again and choose an available action.") &&
+        !turnToolCalls().empty()) {
+        const auto& latest = turnToolCalls().back();
+        if (latest.args.is_object()) {
+            const auto app = latest.args.value("app", "");
+            for (auto it = turnToolCalls().rbegin() + 1; it != turnToolCalls().rend(); ++it) {
+                if (it->name != "pc_app" || !it->args.is_object() || it->args.value("app", "") != app) continue;
+                if (it->succeeded && it->args.value("operation", "") != "controls") break;
+                if (it->succeeded) continue;
+                auto prior = json::parse(it->output, nullptr, false);
+                if (prior.is_object() && prior["error"] == error) {
+                    if (missingTarget) return "I couldn't match the action to a verified control. I stopped before sending it.";
+                    return "That control still doesn't offer the requested action. I stopped without trying again.";
+                }
+            }
+        }
     }
     if (error == "This control requires separate confirmation. The direct app tool cannot perform this action yet.")
         return "GAIA can't perform that action with the current desktop controls. I stopped without retrying it.";
