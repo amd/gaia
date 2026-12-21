@@ -7858,20 +7858,41 @@ TEST_F(GaiacppSidecar, DesktopLookupOpensCalculatorWithOneModelCall) {
     EXPECT_EQ(props.at("query").at("enum"), json::array({"Calculator"}));
 }
 
-TEST_F(GaiacppSidecar, DesktopLookupComposesImpressSlideWithOneDecision) {
+static json impressSlideReplies() {
     const auto listing = [](std::string address, std::string op) -> json {
         const json row = {{"address", address}, {"actions", json::array({op})}};
         return {{"app", "app:simpress"}, {"slide_bound", true}, {"results", json::array({row})}};
     };
     const std::string menu = "Slide [abcdef123456]", insert = "New Slide Ctrl+M [123456abcdef]",
                       title = "Click to add Title [111111111111]", body = "Click to add Text [222222222222]";
-    json replies = {
+    return {
         {"Slide", listing(menu, "expand")}, {menu, {{"address", menu}, {"confirmed", true}}},
         {"New Slide", listing(insert, "press")}, {insert, {{"address", insert}, {"confirmed", true},
             {"slide_number", 3}, {"previous_total", 4}, {"slide_total", 5}}},
         {"slide title", listing(title, "type")}, {title, {{"address", title}, {"confirmed", true}}},
         {"slide body", listing(body, "type")}, {body, {{"address", body}, {"confirmed", true}}}
     };
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupDeclinesImpressSlideWithoutRecovery) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json opts = {{"surface", "tui"}, {"session_id", "skip-slide"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "compose_slide"}}));
+    mock().pushResponse(answerReply("Unexpected recovery."));
+    Turn run(port_, queryBody("skip-slide", R"(Create a slide in Impress titled "Project update" with a bullet "Ready for review".)", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("skip-slide", "deny", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result) << run.describe();
+    EXPECT_EQ(result->value("answer", ""), "I skipped the slide as requested.");
+    EXPECT_EQ(modelRequests().size(), 1u);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupComposesImpressSlideWithOneDecision) {
+    const auto replies = impressSlideReplies();
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
         {"FAKE_GAIA_DESKTOP_REPLY", json{{"by_target", replies}}.dump()}
@@ -7888,6 +7909,28 @@ TEST_F(GaiacppSidecar, DesktopLookupComposesImpressSlideWithOneDecision) {
     auto result = run.waitType("final");
     ASSERT_TRUE(result) << run.describe();
     EXPECT_EQ(result->value("answer", ""), "I added slide 3 and verified the title and body text.") << run.describe();
+    ASSERT_EQ(modelRequests().size(), 1u);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupStopsAfterUnconfirmedImpressTitle) {
+    auto replies = impressSlideReplies();
+    replies["Click to add Title [111111111111]"] = {{"unconfirmed_change", true}, {"confirmed", false}};
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", json{{"by_target", replies}}.dump()}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "compose"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "compose_slide"}}));
+    mock().pushResponse(answerReply("Unexpected extra model call."));
+    Turn run(port_, queryBody("compose", "Add a new slide in LibreOffice Impress. Set the title to hands-free computing. Set the body text to voice control for everyday tasks.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("compose", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result) << run.describe();
+    EXPECT_EQ(result->value("answer", ""), "I added the slide but couldn't verify the title. I stopped before entering the body text.") << run.describe();
     ASSERT_EQ(modelRequests().size(), 1u);
 }
 

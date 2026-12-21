@@ -1375,6 +1375,15 @@ SlideDraft slideDraft(const std::string& request) {
     return {literal(match[1].str()), literal(match[2].str())};
 }
 
+bool confirmedInsertion(const json& page) {
+    if (!page.contains("slide_number") || !page.at("slide_number").is_number_unsigned() ||
+        !page.contains("slide_total") || !page.at("slide_total").is_number_unsigned() ||
+        !page.contains("previous_total") || !page.at("previous_total").is_number_unsigned()) return false;
+    const auto number = page.at("slide_number").get<uint64_t>();
+    const auto total = page.at("slide_total").get<uint64_t>();
+    return number > 1 && number <= total && page.at("previous_total") == total - 1;
+}
+
 template<class Dispatch>
 json composeSlide(const SlideDraft& draft, Dispatch dispatch) {
     int completed = 0;
@@ -1402,13 +1411,8 @@ json composeSlide(const SlideDraft& draft, Dispatch dispatch) {
             !result.contains("address") || result.at("address") != ref ||
             !result.contains("confirmed") || result.at("confirmed") != true) return stop(result);
         if (completed == 1) {
-            if (!result.contains("slide_number") || !result.at("slide_number").is_number_unsigned() ||
-                !result.contains("slide_total") || !result.at("slide_total").is_number_unsigned() ||
-                !result.contains("previous_total") || !result.at("previous_total").is_number_unsigned()) return stop(result);
-            const auto number = result.at("slide_number").get<uint64_t>();
-            const auto total = result.at("slide_total").get<uint64_t>();
-            if (number < 2 || number > total || result.at("previous_total") != total - 1) return stop(result);
-            position = json::array({number, total});
+            if (!confirmedInsertion(result)) return stop(result);
+            position = json::array({result.at("slide_number"), result.at("slide_total")});
         }
         if (result.contains("initial_capitalized") && result.at("initial_capitalized") == true) capitalized = true;
         ++completed;
@@ -4496,7 +4500,8 @@ bool GaiaAgent::readyToSummarize() const {
     if (!desktopLookup_ || options_.scheduledDesktop || turnToolCalls().empty()) return false;
     const auto& call = turnToolCalls().back();
     // A failed sequence may have delivered part of the input already.
-    if (call.name == "pc_app" && call.args.is_object() && call.args.value("operation", "") == "calculate")
+    if (call.name == "pc_app" && call.args.is_object() &&
+        (call.args.value("operation", "") == "calculate" || call.args.value("operation", "") == "compose_slide"))
         return true;
     return false;
 }
@@ -4546,6 +4551,10 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
     }
     if (error == "This control requires separate confirmation. The direct app tool cannot perform this action yet.")
         return "GAIA can't perform that action with the current desktop controls. I stopped without retrying it.";
+    if (desktopLookup_ && !options_.scheduledDesktop && slideDraft(turnRequest()) &&
+        result.contains("status") && result.at("status") == "denied" &&
+        result.contains("hint") && result.at("hint") == ToolRegistry::declinedHint())
+        return "I skipped the slide as requested.";
     // A user declining the only requested input has resolved this turn.
     // Unattended, policy and agent refusals have different remedies.
     if (desktopLookup_ && !options_.scheduledDesktop && result.contains("status") &&
@@ -4733,15 +4742,9 @@ std::string GaiaAgent::completedToolAnswer() const {
             if (verified) return {};
             return "I couldn't verify the Slide menu opened. I didn't add a slide.";
         }
-        if (verified && op == "press" && page.contains("slide_number") && page.at("slide_number").is_number_unsigned() &&
-            page.contains("slide_total") && page.at("slide_total").is_number_unsigned() &&
-            page.contains("previous_total") && page.at("previous_total").is_number_unsigned()) {
-            const auto number = page.at("slide_number").get<uint64_t>();
-            const auto total = page.at("slide_total").get<uint64_t>();
-            if (number > 1 && number <= total && page.at("previous_total") == total - 1)
-                return "I added slide " + std::to_string(number) + " in Impress. The presentation now has " +
-                       std::to_string(total) + " slides.";
-        }
+        if (verified && op == "press" && confirmedInsertion(page))
+            return "I added slide " + page.at("slide_number").dump() + " in Impress. The presentation now has " +
+                   page.at("slide_total").dump() + " slides.";
         return "I couldn't verify the new slide. Check Impress before adding another.";
     }
     if (const auto slide = blankSlideEdit(turnRequest())) {
