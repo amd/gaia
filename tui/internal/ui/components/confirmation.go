@@ -1093,7 +1093,7 @@ func (m ConfirmationModel) styledKeyHint() string {
 	if m.allowAlways() {
 		label := "always: " + m.alwaysScope + " (this session)"
 		if m.action == "pc_app" && m.alwaysScope == "desktop app control in this chat" {
-			label = "always: desktop control in this chat session"
+			label = "always allow in this chat"
 		}
 		choices = append(choices, confirmChoice{ConfirmationAlways, "a", label})
 	}

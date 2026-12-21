@@ -7284,6 +7284,24 @@ TEST_F(GaiacppSidecar, DesktopLookupSpokenSettingsNavigationRetainsOnlyTheNamedS
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupDeclinedClickEndsWithoutRecovery) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json opts = {{"surface", "tui"}, {"session_id", "skip-click"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "Slack"},
+                                                   {"query", "visual label Files"}}));
+    mock().pushResponse(answerReply("Unexpected recovery."));
+    Turn run(port_, queryBody("skip-click", "Use the Slack screenshot to click the Files label with the mouse.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("skip-click", "deny", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final) << run.describe();
+    EXPECT_EQ(final->value("answer", ""), "I skipped the click as requested.");
+    EXPECT_EQ(modelRequests().size(), 1u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupRejectsStaleSelectionEvenAfterReview) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json opts = {{"surface", "agent_ui"}, {"session_id", "stale-selection"}, {"model", "Qwen4-35B-A3B-GGUF"}};

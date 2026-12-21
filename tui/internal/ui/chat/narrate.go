@@ -334,6 +334,9 @@ func toolResultDetail(e event.CanonicalToolResultEvent) string {
 	if e.Tool == "pc_app" && toolResultSucceeded(e.Data) {
 		data := decodeObject(e.Data)
 		if data["unconfirmed_change"] != true && data["confirmed"] == true {
+			if data["action"] == "controls" && data["already_selected"] == true {
+				return "Already selected"
+			}
 			if data["action"] == "scroll" {
 				if direction := stringOf(data["direction"]); data["moved"] == true && (direction == "up" || direction == "down") {
 					switch pane := stringOf(data["pane"]); pane {
@@ -370,9 +373,18 @@ func toolResultDetail(e event.CanonicalToolResultEvent) string {
 			if region, ok := props["window_region"].(string); ok && props["source"] == "window image" {
 				switch region {
 				case "top left", "top center", "top right", "middle left", "center", "middle right", "bottom left", "bottom center", "bottom right":
+					if data["action"] == "click" {
+						if data["confirmed"] != true || data["unconfirmed_change"] == true {
+							return ""
+						}
+						return "Clicked · " + region
+					}
 					return "Window match · " + region
 				}
 			}
+		}
+		if data["action"] == "click" && data["confirmed"] == true && data["unconfirmed_change"] != true && data["now"] == "selected" {
+			return "Selection verified"
 		}
 		if data["confirmed"] == true && data["applied"] == false && data["selected"] != nil {
 			return "Previewed dates without applying them"

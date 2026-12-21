@@ -295,6 +295,37 @@ func TestDesktopTakeoverKeepsFailureInDetailsOnly(t *testing.T) {
 	}
 }
 
+func TestTargetedDesktopClickRendersOnlyVerifiedOutcome(t *testing.T) {
+	args := json.RawMessage(`{"operation":"click","app":"Slack","query":"visual label Private"}`)
+	yes := true
+	note := ActivityItem{Kind: "note", Content: "I'll click the Files label in Slack."}
+	call := ActivityItem{Kind: "tool", Tool: "pc_app", Call: desktopCall(args), Done: true, Success: &yes}
+	for raw, want := range map[string]string{
+		`{"confirmed":true,"action":"click","results":[{"properties":{"source":"window image","window_region":"top left"}}]}`:  "Clicked in Slack · top left",
+		`{"confirmed":true,"action":"controls","already_selected":true}`:                                                       "Checked Slack · already selected",
+		`{"confirmed":true,"action":"click","now":"selected"}`:                                                                 "Clicked in Slack · selection verified",
+		`{"confirmed":false,"action":"click","results":[{"properties":{"source":"window image","window_region":"top left"}}]}`: "Check Slack and click if needed",
+		`{"confirmed":true,"action":"click","unconfirmed_change":true,"now":"selected"}`:                                       "Check Slack and click if needed",
+	} {
+		call.Detail = toolResultDetail(event.CanonicalToolResultEvent{Tool: "pc_app", Data: json.RawMessage(raw)})
+		items := []ActivityItem{note, call}
+		entries := buildEntries(items, false, true)
+		if len(entries) != 1 || entryText(entries[0]) != want || entries[0].items[0].Detail != "" {
+			t.Errorf("got %+v, want %q", entries, want)
+		}
+		if expanded := buildEntries(items, true, true); len(expanded) != 2 || expanded[1].items[0].Detail != call.Detail {
+			t.Fatal("lost evidence in expanded view")
+		}
+	}
+	note.Content = "I'll click Home and check your messages."
+	call.Detail = "Already selected"
+	call.DesktopUnconfirmed = true
+	entries := buildEntries([]ActivityItem{note, call}, false, true)
+	if len(entries) != 2 || entryText(entries[1]) != "Check Slack and click if needed" {
+		t.Fatal("hid a compound note or claimed an uncertain selection")
+	}
+}
+
 func TestDesktopImageClickSummary(t *testing.T) {
 	step := func(op, app, query string) ActivityItem {
 		args, _ := json.Marshal(map[string]string{"operation": op, "app": app, "query": query})

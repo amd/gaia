@@ -234,6 +234,28 @@ func foldSectionChecks(entries []workEntry) []workEntry {
 	return entries[:len(entries)-2]
 }
 
+func clickAnnouncement(text string) bool {
+	s := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(text)), ".")
+	return (strings.HasPrefix(s, "i'll click ") || strings.HasPrefix(s, "i’ll click ")) &&
+		!strings.ContainsAny(s, ".!?;:\n") && !strings.Contains(s, " and ")
+}
+
+func targetOutcome(it ActivityItem) string {
+	app := computerApp(it.Call.desktopTarget)
+	if app == "" {
+		app = "the app"
+	}
+	switch {
+	case it.Detail == "Already selected":
+		return "Checked " + app + " · already selected"
+	case it.Detail == "Selection verified":
+		return "Clicked in " + app + " · selection verified"
+	case strings.HasPrefix(it.Detail, "Clicked · "):
+		return "Clicked in " + app + strings.TrimPrefix(it.Detail, "Clicked")
+	}
+	return ""
+}
+
 func settledDesktopStep(it ActivityItem) bool {
 	return it.Tool == "pc_app" && it.Done && !failedItem(it) && approvalClass(it.Approval) == "" &&
 		!it.DesktopPaused && !it.DesktopUnconfirmed && len(it.Helpers) == 0
@@ -361,6 +383,18 @@ func buildEntries(items []ActivityItem, expanded, finished bool) []workEntry {
 				it.Done && it.Detail == "Flight results loaded" &&
 				(it.Call.Derived == "Read Chrome" || it.Call.Derived == "Check flight results") {
 				it.Call.Derived = it.Detail
+			}
+			// A click request can finish with a read. Describe only the
+			// worker receipt, keeping the original plan in expanded activity.
+			if !expanded && it.Tool == "pc_app" && it.Call.desktopStep == "aim" {
+				if n := len(out); n > 0 && out[n-1].kind == "say" && clickAnnouncement(out[n-1].text) {
+					out = out[:n-1]
+				}
+				if settledDesktopStep(it) && it.Success != nil && *it.Success {
+					if outcome := targetOutcome(it); outcome != "" {
+						it.Call.Derived, it.Detail = outcome, ""
+					}
+				}
 			}
 			head, src := headline(it)
 			if n := len(out); n > 0 && ((!expanded && joinImageSearch(out[n-1], it, src)) || canJoin(out[n-1], it, head, src)) {

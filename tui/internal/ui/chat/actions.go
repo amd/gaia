@@ -199,6 +199,13 @@ func desktopCall(args json.RawMessage) callInfo {
 		if app != "" {
 			info.Derived += " in " + app
 		}
+		if op == "click" && argValue(args, "control") == "" && argValue(args, "query") != "" {
+			info.desktopStep = "aim"
+			info.Derived = "Check the target and click if needed"
+			if app != "" {
+				info.Derived = "Check " + app + " and click if needed"
+			}
+		}
 		if op == "click" && (target == "managedchrome" || target == "managed chrome") {
 			label := desktopRef.ReplaceAllString(argValue(args, "control"), "")
 			switch label {

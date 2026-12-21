@@ -1035,7 +1035,7 @@ func TestAHighlightedDesktopGrantKeepsTheScopeAndDenialTogether(t *testing.T) {
 	m := NewConfirmationModel("run", "pc_app", "x", "").WithLiveChannel("cid", "desktop app control in this chat")
 	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
 	hint := stripANSI(m.styledKeyHint())
-	if !strings.Contains(hint, "desktop control in this chat session") || !strings.Contains(strings.Join(strings.Fields(hint), " "), "n/esc deny") || len([]rune(hint)) > 100 {
+	if !strings.Contains(hint, "always allow in this chat") || !strings.Contains(strings.Join(strings.Fields(hint), " "), "n/esc deny") || len([]rune(hint)) > 100 {
 		t.Errorf("unexpected desktop hint %q", hint)
 	}
 }
