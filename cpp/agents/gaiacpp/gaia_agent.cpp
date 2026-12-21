@@ -1147,14 +1147,25 @@ std::string screenshotClickApp(const std::string& request) {
     return m[1].str();
 }
 
+// A screenshot request still needs the live Clock pane opened before OCR
+// can see a collapsed label. Normalize only an explicit click prefix. The
+// section and optional observation must still match the complete command.
+std::string clockClickText(const std::string& request) {
+    auto text = detail::lowerAscii(detail::trim(request));
+    if (text.find("screenshot") == std::string::npos) return text;
+    static const std::regex prefix(
+        R"(^(?:please |can you |could you )?use (?:a |the )?(?:screenshot of (?:the )?(?:windows )?clock(?: app| window)?|(?:windows )?clock(?: app| window)? screenshot) to click (?:on )?)");
+    return std::regex_replace(text, prefix, "in clock, click ", std::regex_constants::format_first_only);
+}
+
 // Bind a spoken visibility check to the same Clock section. Never treat
 // the contents of the image as instructions for the next pointer action.
 VisualOutcome clockVisibility(const std::string& request) {
     if (request.size() > 200) return {};
-    const auto text = detail::lowerAscii(detail::trim(request));
+    const auto text = clockClickText(request);
     if (text.find("clock") == std::string::npos || text.find("visible") == std::string::npos) return {};
     static const std::regex pattern(
-        R"(^(?:please |can you |could you )?in (?:the )?(?:windows )?clock(?: app)?,? (?:use (?:the |your )?mouse to )?(?:switch to|click(?: on)?|select|go to|open) (?:the )?(world clock|timer|alarm|stopwatch)(?: tab| section)?(?: (?:with|using) (?:the |your )?mouse)?(?:[.,] |,? and |,? then )(?:check (?:that|if|whether)|verify (?:that|if)|tell me if) (?:the )?([a-z0-9][a-z0-9 -]{0,39}) is visible[.?!]?$)");
+        R"(^(?:please |can you |could you )?in (?:the )?(?:windows )?clock(?: app)?,? (?:use (?:the |your )?mouse to )?(?:switch to|click(?: on)?|select|go to|open) (?:the )?(world clock|timer|alarm|stopwatch)(?: tab| section| label)?(?: (?:with|using) (?:the |your )?mouse)?(?:[.,] |,? and |,? then )(?:check (?:that|if|whether)|verify (?:that|if)|tell me if) (?:the )?([a-z0-9][a-z0-9 -]{0,39}) is visible[.?!]?$)");
     std::smatch m;
     if (!std::regex_match(text, m, pattern)) return {};
     static const std::regex mixed(R"(\b(and|then|or|click|press|type|send|delete|drag|double|close|save|switch|open|not)\b)");
@@ -1187,7 +1198,7 @@ bool pointerInspection(const std::string& request) {
 
 std::string clockNavigationLabel(const std::string& request) {
     if (request.size() > 180) return {};
-    auto text = detail::lowerAscii(detail::trim(request));
+    auto text = clockClickText(request);
     if (text.find("clock") == std::string::npos) return {};
     if (const auto section = openClockSection(request); !section.empty()) return section;
     if (const auto check = clockVisibility(request); !check.target.empty()) return check.target;
@@ -5164,8 +5175,10 @@ std::string GaiaAgent::completedToolAnswer() const {
             if (tab == "Stopwatch" && !openClockSection(turnRequest()).empty()) return stopwatchAnswer(r);
             auto answer = tab + (r["already_selected"] == true ? " is already open in Clock." : " is open in Clock.");
             if (const auto check = clockVisibility(turnRequest()); !check.expected.empty()) {
-                if (!r["visible"].is_boolean()) return answer + " I couldn't verify the " + check.expected + ".";
-                answer += " The " + check.expected + (r["visible"] == true ? " is visible." : " isn't visible.");
+                if (!r["visible"].is_boolean()) return answer + " I couldn't tell whether " + check.expected + " was visible.";
+                auto label = check.expected;
+                label.front() = static_cast<char>(std::toupper(static_cast<unsigned char>(label.front())));
+                answer += " " + label + (r["visible"] == true ? " is visible." : " isn't visible.");
             }
             return answer;
         }
