@@ -2418,6 +2418,42 @@ TEST(GaiaAgentTest, ADenialIsNotAClaimThatAFileWasSaved) {
     }
 }
 
+// `gaia trust list` on a fresh PC: "No saved project trust answers in <path>." (#11165)
+TEST(GaiaAgentTest, ASentenceSayingNothingWasSavedNamesNoClaimedFile) {
+    for (const char* denial :
+         {"No saved settings in C:\\gaia-test\\rc5\\cli\\work\\settings.json.",
+          "No saved project trust answers in C:\\Users\\me\\.gaia\\project_trust.json.",
+          "There are no saved answers in `project_trust.json` yet.",
+          "No generated files in out/report.md.",
+          "nothing was saved to C:\\work\\settings.json.",
+          "I did not create notes.md.",
+          "I haven't saved anything to notes.md.",
+          "The report hasn't been written to out/report.md.",
+          "It printed:\n\n```\nSaved settings to C:\\work\\settings.json\n```\n\nExit code 0.",
+          "The output was:\n```text\n"
+          "No saved project trust answers in C:\\Users\\me\\.gaia\\project_trust.json.\n```"}) {
+        EXPECT_TRUE(GaiaAgent::claimedFiles(denial).empty()) << denial;
+    }
+    using Files = std::vector<std::string>;
+    EXPECT_EQ(GaiaAgent::claimedFiles("I saved it to C:\\work\\settings.json."), Files{"C:\\work\\settings.json"});
+    EXPECT_EQ(GaiaAgent::claimedFiles("```\nNo saved settings in a.json\n```\nThen I saved the totals to `b.json`."),
+              Files{"b.json"});
+    EXPECT_EQ(GaiaAgent::claimedFiles("No saved settings existed, so I saved new ones to settings.json."),
+              Files{"settings.json"});
+}
+
+TEST(GaiaAgentTest, AnAnswerQuotingANoSavedSettingsLineIsNotSentBack) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const std::string quoted = "No saved settings in " + (w.path / "settings.json").string() + ".";
+    for (int i = 0; i < 3; ++i) mock.pushResponse(answer(quoted));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    json r = agent.processQuery("Do not use any tools. Reply with exactly this one sentence: " + quoted);
+    EXPECT_EQ(mock.receivedBodies().size(), 1u) << r.dump();
+    EXPECT_EQ(r.value("result", "").find("no such file exists"), std::string::npos) << r.dump();
+    EXPECT_NE(r.value("status", ""), "incomplete") << r.dump();
+}
+
 TEST(GaiaAgentTest, AWriteThatWouldHaveHappenedNamesNoFile) {
     for (const char* counterfactual :
          {"Had it been allowed, I would have written the totals to totals.csv.",

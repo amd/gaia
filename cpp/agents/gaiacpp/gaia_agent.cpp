@@ -3085,6 +3085,23 @@ bool endsSentence(const std::string& text, size_t i) {
            (i + 1 == text.size() || std::isspace(static_cast<unsigned char>(text[i + 1])));
 }
 
+// A fenced block quotes code or command output, not something the answer says it did.
+std::string dropFencedCode(const std::string& text) {
+    std::string out;
+    size_t pos = 0;
+    while (pos < text.size()) {
+        const size_t open = text.find("```", pos);
+        if (open == std::string::npos) break;
+        out.append(text, pos, open - pos);
+        const size_t close = text.find("```", open + 3);
+        if (close == std::string::npos) return out + '\n';
+        out += '\n';
+        pos = close + 3;
+    }
+    out.append(text, pos, std::string::npos);
+    return out;
+}
+
 // "What I would have written, from x.xlsx": a write that did not happen is not
 // a claim. Only that clause goes: it ends at punctuation, a conjunction or the
 // next write verb, so "... and then saved y.md" still counts.
@@ -3131,12 +3148,12 @@ const std::string kNegatedOutput =
     R"(|no\s+(?:[\w-]+\s+)?(?:files?|outputs?|changes|data|cop(?:y|ies)|backups?|documents?|reports?)))";
 const std::string kSaveException = R"((?:except|besides|other\s+than|apart\s+from|aside\s+from|save\s+for))";
 
-// "Nothing was written to notes.md", "I wrote no file": the write verb at
-// [verb, verbEnd) says nothing was saved. "No files besides notes.md" names a save.
+// "Nothing was written to notes.md", "I wrote no file", "No saved settings in a.json":
+// the write verb at [verb, verbEnd) says nothing was saved. "No files besides notes.md" names a save.
 bool isDeniedWrite(const std::string& text, size_t verb, size_t verbEnd) {
     static const std::regex negatedSubject(
         R"((?:[\s\S]*[^\w'-])?(?:)" + kNegatedOutput +
-            R"(\s+(?:(?:has|have|had|was|were|is|are)\s+)?|(?:not|never)\s+))"
+            R"(\s+(?:(?:has|have|had|was|were|is|are)\s+)?|(?:not|never|no|\w+n't)\s+))"
             R"((?:(?:been|just|now|already|successfully)\s+)*)",
         std::regex::icase);
     static const std::regex saveException(R"(\b)" + kSaveException + R"(\b)", std::regex::icase);
@@ -3478,7 +3495,7 @@ std::optional<std::string> extractPrecedingPath(const std::string& prose, size_t
 
 std::vector<std::string> GaiaAgent::claimedFiles(const std::string& answer) {
     static const std::regex verbRe(R"(\b)" + kWriteVerbs + R"(\b)", std::regex::icase);
-    const std::string prose = dropCounterfactual(normalizeQuotes(plainPunctuation(answer, ";")));
+    const std::string prose = dropCounterfactual(normalizeQuotes(plainPunctuation(dropFencedCode(answer), ";")));
     std::vector<std::string> out;
     size_t pos = 0;
     std::smatch m;
