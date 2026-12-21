@@ -8515,6 +8515,31 @@ TEST_F(GaiacppSidecar, DesktopLookupUsesServerAdvertisedToolsForCustomModels) {
     EXPECT_EQ(requests.front().at("tools").size(), 3u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupPointerInspectionUsesOnlyRelevantSkillSection) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    int n = 0;
+    for (const auto& task : {"Switch Claude to Code using the mouse. Can you see the box where I can enter a prompt?",
+                             "In Slack, select Activity with the mouse. Do you see the mentions filter?",
+                             "Switch Studio to Preview with the mouse and check whether the canvas is visible.",
+                             "Switch Studio to Preview with the mouse. Can you see the canvas? Save the file."}) {
+        mock().pushResponse(answerReply("Unable to confirm."));
+        Turn run(port_, queryBody("pointer-inspect-" + std::to_string(++n), task, {{"model", "Qwen4-35B-A3B-GGUF"}}));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto req = modelRequests().back();
+        const auto system = req.at("messages").front().at("content").get<std::string>();
+        if (n == 4) {
+            EXPECT_NE(req.at("tools").dump().find("file_read"), std::string::npos);
+            continue;
+        }
+        EXPECT_NE(system.find("## Pointer navigation"), std::string::npos);
+        EXPECT_NE(system.find("Never type to test a field"), std::string::npos);
+        EXPECT_EQ(system.find("## App inventory"), std::string::npos);
+        EXPECT_EQ(system.find("LibreOffice Impress"), std::string::npos);
+        EXPECT_NE(req.at("tools").dump().find("pc_app"), std::string::npos);
+        EXPECT_EQ(req.at("tools").dump().find("file_read"), std::string::npos);
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupMouseSearchKeepsMixedTasksGeneral) {
     mock().pushResponse(answerReply("Done."));
     mock().pushResponse(answerReply("Done."));
