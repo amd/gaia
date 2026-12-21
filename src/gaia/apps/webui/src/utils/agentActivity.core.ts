@@ -1339,6 +1339,23 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
     if (failed.length && rows.every(r => r.type === 'thinking' || (r.type === 'tool' && r.tool === 'pc_app'
         && !r.active && !r.skipped && !r.declined && !r.refused && !r.timedOut && !r.autoDeclined
         && !desktopPaused(r) && r.success !== undefined))) {
+        // A stale reference sent no input. Fold only a verified retry of
+        // that same menu, leaving every attempt in the expanded log.
+        const menu = notepadMenu(desktopArgs(failed[0].detail));
+        if (menu) {
+            const clicks = rows.filter(r => r.type === 'tool' && desktopOperation(r.detail) === '_click');
+            const retry = clicks[clicks.length - 1];
+            if (retry?.success && (retry.count ?? 1) === 1
+                && (retry.desktopObservation === 'expanded' || retry.desktopObservation === 'collapsed')
+                && clicks.length === failed.length + 1 && rows.every(row => {
+                    if (row.type === 'thinking') return true;
+                    const args = desktopArgs(row.detail);
+                    if (args.operation === 'click') return notepadMenu(args) === menu && (row === retry
+                        || (row.success === false && !!row.result?.endsWith('The visual label changed or moved. Find it again.')));
+                    return row.success && (args.operation === 'find' ? knownApp(args.query) === 'Notepad'
+                        : args.operation === 'controls' && knownApp(args.app) === 'Notepad');
+                })) return toolRowText(retry, t);
+        }
         // A refused route followed by read-only discovery is still one
         // unfinished task. Keep individual attempts in the expanded log.
         const route = desktopRoute(failed[0].detail);
