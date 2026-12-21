@@ -1469,10 +1469,13 @@ void GaiaAgent::registerTools() {
                     return args;
                 }
                 if (pausedStopwatch(turnRequest(), history())) {
-                    if (args != json{{"operation", "controls"}, {"app", "Clock"}, {"query", "clock navigation"}} ||
-                        !turnToolCalls().empty())
+                    // Qwen can echo the paused call despite the read-only schema.
+                    // Normalize that exact echo before approval and execution.
+                    const json read = {{"operation", "controls"}, {"app", "Clock"}, {"query", "clock navigation"}};
+                    const json echo = {{"operation", "click"}, {"app", "Clock"}, {"query", "Stopwatch"}};
+                    if (!turnToolCalls().empty() || (args != read && args != echo))
                         throw std::invalid_argument("Only check the current Clock section once.");
-                    return args;
+                    return read;
                 }
                 if (const auto app = standaloneLaunch(turnRequest()); !app.empty()) {
                     if (op != "open" || args.size() != 2 || args.value("query", "") != app || !turnToolCalls().empty())

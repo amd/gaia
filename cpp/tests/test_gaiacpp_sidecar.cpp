@@ -8086,7 +8086,8 @@ TEST_F(GaiacppSidecar, DesktopLookupResumeChecksInterruptedStopwatchWithoutRepla
     });
     json chat = {{"session_id", "watch"}, {"model", "Qwen4-35B-A3B-GGUF"},
                  {"turns_complete", true}, {"turns", json::array({prior})}};
-    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Clock"}, {"query", "clock navigation"}}));
+    // Reproduce a local model repeating the last interrupted tool call.
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "Clock"}, {"query", "Stopwatch"}}));
     mock().pushResponse(answerReply("Unexpected extra call."));
     Turn run(port_, queryBody("watch", "Resume.", chat));
     auto card = run.waitType("needs_confirmation");
