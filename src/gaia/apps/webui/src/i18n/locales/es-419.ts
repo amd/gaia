@@ -1233,6 +1233,8 @@ const messages: Messages = {
     'activity.desktopLayoutDone': 'Ventanas abiertas revisadas',
     'activity.desktopFind': 'Revisando apps instaladas',
     'activity.desktopScreen': 'Leyendo la pantalla',
+    'activity.desktopClickCovered': 'Objetivo cubierto o sin foco · Sin clic',
+    'activity.desktopClickMoved': 'El objetivo cambió o se movió · Sin clic',
     'activity.desktopClickUnconfirmed': 'Clic sin verificar',
     'activity.menuUnclear': 'No se pudo identificar el menú',
     'activity.paneUnclear': 'No se pudo identificar el área de desplazamiento',

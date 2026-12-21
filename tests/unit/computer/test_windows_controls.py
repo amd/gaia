@@ -1472,6 +1472,44 @@ def test_menu_click_requires_pixels_hit_and_stable_transition(monkeypatch, case)
 
 
 @pytest.mark.parametrize(
+    "case", ["stable", "missing", "partial", "wrong", "transient", "moving", "delayed"]
+)
+def test_visual_outcome_needs_two_matching_observations(monkeypatch, case):
+    from gaia.computer.providers.windows import visual
+
+    provider, target, _ = _window_ocr(monkeypatch)
+    calls = []
+    samples = []
+    provider._win.click = lambda x, y, h, **kw: calls.append((x, y, h))
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+
+    def read(frame, origin, query, *, verify=False):
+        if not verify:
+            return target
+        assert query == "Ready"
+        samples.append(query)
+        if (
+            case == "missing"
+            or (case == "transient" and len(samples) > 1)
+            or (case == "delayed" and len(samples) < 3)
+        ):
+            return None
+        x = len(samples) if case == "moving" else 0
+        return visual.Label(
+            "Other" if case == "wrong" else "Ready", (x, 40, 80, 60), case != "partial"
+        )
+
+    monkeypatch.setattr(visual, "read", read)
+    (row,) = provider.find("control", "app visual label Timer")
+    provider.expected_visual_label = "Ready"
+    result = provider.act(row.address, "click", {})
+    assert calls == [(50, 50, 10)]
+    ok = case in ("stable", "delayed")
+    assert result["confirmed"] is ok
+    assert result.get("visible_label") == ("Ready" if ok else None)
+
+
+@pytest.mark.parametrize(
     "change", ["moved", "disappeared", "same", "partial", "occluded", "blank"]
 )
 def test_visual_click_rechecks_before_input_and_verifies_after(monkeypatch, change):
@@ -2899,6 +2937,7 @@ def test_settings_navigation_click_requires_two_stable_selections(
     provider._table.owner.return_value = (5, "ApplicationFrameWindow")
     provider._com.side_effect = lambda fn: fn(Mock())
     provider._fresh_or_refuse.return_value = (None, item, {})
+    provider.expected_visual_label = None
     provider._selection_peer.side_effect = samples
     result = ControlProvider._visual_click(
         provider, 10, 1, 1, item, Risk.REVERSIBLE, None

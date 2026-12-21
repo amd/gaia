@@ -114,10 +114,18 @@ export function desktopConnectorFailure(step: AgentStep | undefined, t: Translat
     }
 }
 
-function tabOrderFailure(step: AgentStep, t: Translate): string | undefined {
+function desktopTargetFailure(step: AgentStep, t: Translate): string | undefined {
     if (step.tool !== 'pc_app' || step.success !== false || step.active
-        || desktopOperation(step.detail) !== '_reorder') return;
+        || step.skipped || step.declined || step.refused || step.timedOut || step.autoDeclined) return;
     const text = step.result?.trim().replace(/^error: /, '');
+    const op = desktopOperation(step.detail);
+    if (op === '_click' && !desktopUnconfirmed(step)) {
+        if (text?.startsWith('Did not click: another window is in front of the control or has taken the focus.'))
+            return t('activity.desktopClickCovered');
+        if (text?.endsWith('The visual label changed or moved. Find it again.'))
+            return t('activity.desktopClickMoved');
+    }
+    if (op !== '_reorder') return;
     if (text === 'A tab is covered or the pointer would hit another control.') return t('activity.desktopTabCovered');
     if (text === 'Choose two tabs in the same window.') return t('activity.desktopTabsSeparate');
 }
@@ -606,7 +614,7 @@ function slackTab(detail?: string): boolean {
 
 /** The one plain line a tool row shows by default, and the live line while it runs. */
 export function toolRowText(step: AgentStep, t: Translate = tEn): string {
-    const failure = tabOrderFailure(step, t) ?? desktopConnectorFailure(step, t);
+    const failure = desktopTargetFailure(step, t) ?? desktopConnectorFailure(step, t);
     if (failure) return failure;
     if (desktopUnconfirmed(step)) return desktopOperation(step.detail) === '_click'
         ? t('activity.desktopClickUnconfirmed') : t('activity.desktopUnconfirmed');
@@ -1117,7 +1125,7 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
 export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
     for (let i = rows.length - 1; i >= 0; i--) {
         if (rows[i].type === 'thinking') continue;
-        const failure = tabOrderFailure(rows[i], t) ?? desktopConnectorFailure(rows[i], t);
+        const failure = desktopTargetFailure(rows[i], t) ?? desktopConnectorFailure(rows[i], t);
         if (failure) return failure;
         if (desktopUnconfirmed(rows[i])) return toolRowText(rows[i], t);
         break;

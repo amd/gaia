@@ -1268,6 +1268,8 @@ const messages: Messages = {
     'activity.desktopLayoutDone': 'تم التحقق من النوافذ المفتوحة',
     'activity.desktopFind': 'فحص التطبيقات المثبتة',
     'activity.desktopScreen': 'قراءة الشاشة',
+    'activity.desktopClickCovered': 'الهدف محجوب أو خارج التركيز · لم يتم النقر',
+    'activity.desktopClickMoved': 'تغيّر الهدف أو تحرّك · لم يتم النقر',
     'activity.desktopClickUnconfirmed': 'تعذّر التحقق من النقرة',
     'activity.menuUnclear': 'تعذّر تحديد القائمة',
     'activity.paneUnclear': 'تعذّر تحديد منطقة التمرير',

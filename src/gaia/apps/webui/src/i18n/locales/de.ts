@@ -1074,6 +1074,8 @@ const messages: Messages = {
     'activity.desktopLayoutDone': 'Offene Fenster geprüft',
     'activity.desktopFind': 'Prüfe installierte Apps',
     'activity.desktopScreen': 'Lese den Bildschirm',
+    'activity.desktopClickCovered': 'Ziel verdeckt oder nicht im Fokus · Kein Klick',
+    'activity.desktopClickMoved': 'Ziel geändert oder verschoben · Kein Klick',
     'activity.desktopClickUnconfirmed': 'Klick nicht bestätigt',
     'activity.menuUnclear': 'Menü nicht eindeutig erkannt',
     'activity.paneUnclear': 'Scrollbereich nicht eindeutig erkannt',

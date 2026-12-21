@@ -71,6 +71,15 @@ it('summarizes a single read by app without repeating the private query', () => 
         .toBe('Inspected controls');
 });
 
+it('distinguishes a stopped pointer from an unverified click', () => {
+    const row = { ...reads[0], success: false, detail: 'app: Studio, operation: click, query: visual label Preview' };
+    const moved = { ...row, result: 'error: The visual label changed or moved. Find it again.' };
+    const covered = { ...row, result: 'error: Did not click: another window is in front of the control or has taken the focus.' };
+    expect(transcriptSummary([moved])).toBe('Target changed or moved · No click');
+    expect(desktopProgress([covered], false)?.label).toBe('Target covered or out of focus · No click');
+    expect(transcriptSummary([{ ...moved, desktopObservation: 'unconfirmed' }])).toBe('Click not verified');
+});
+
 it('shows the requested Clock section without inventing clicks', () => {
     const row = { ...reads[0], detail: JSON.stringify({ operation: 'click', app: 'Clock', query: 'World clock' }) };
     expect(transcriptSummary([row])).toBe('Checked Clock · World clock');

@@ -974,8 +974,39 @@ std::string settingsNavigationLabel(const std::string& request) {
     return {};
 }
 
+struct VisualOutcome {
+    std::string app, target, expected;
+};
+
+// One explicit pointer action followed by a read in the same window. Bind
+// both labels to the request, never to text suggested by the application.
+VisualOutcome visualOutcome(const std::string& request) {
+    if (request.size() > 180) return {};
+    const auto text = detail::trim(request);
+    if (detail::lowerAscii(text).find("click ") == std::string::npos) return {};
+    static const std::regex pattern(
+        R"(^(?:please )?in (?:the )?([a-z0-9-]{1,32}(?: [a-z0-9-]{1,24})??)(?: app| window)?,? click (?:on )?(?:the )?([a-z0-9][a-z0-9 &-]{0,47}?) (?:with|using) (?:the |your )?mouse,? (?:and |then )(?:tell me if|check (?:if|whether)|verify that) ([a-z0-9][a-z0-9 &-]{0,47}?) (?:appears|is visible|shows up)[.?!]?$)",
+        std::regex::icase);
+    std::smatch m;
+    if (!std::regex_match(text, m, pattern)) return {};
+    static const std::regex compound(R"(\b(and|then|or|click|press|type|send|delete|drag|double)\b)",
+                                     std::regex::icase);
+    if (std::regex_search(m.str(2), compound) || std::regex_search(m.str(3), compound) ||
+        detail::lowerAscii(m.str(2)) == detail::lowerAscii(m.str(3))) return {};
+    // Speech recognition can split a single executable name into words.
+    // The worker still requires one exact app match and the visual lookup
+    // independently checks its owner before it can send any pointer input.
+    auto app = m.str(1);
+    if (std::regex_search(app, compound)) return {};
+    app.erase(std::remove(app.begin(), app.end(), ' '), app.end());
+    for (const std::string name : {"Clock", "Settings", "Calculator", "Paint"})
+        if (detail::lowerAscii(app) == detail::lowerAscii(name)) app = name;
+    return {app, m.str(2), m.str(3)};
+}
+
 // One named image target. Leave mixed instructions and workflows unrestricted.
 std::string screenshotClickLabel(const std::string& request) {
+    if (auto check = visualOutcome(request); !check.target.empty()) return check.target;
     if (auto label = settingsNavigationLabel(request); !label.empty()) return label;
     if (request.size() > 180) return {};
     const auto text = detail::trim(request);
@@ -994,6 +1025,7 @@ std::string screenshotClickLabel(const std::string& request) {
 // Bind the screenshot and the physical input to the same named application.
 // Window titles are not app identifiers. Keep complex titles on the lookup path.
 std::string screenshotClickApp(const std::string& request) {
+    if (auto check = visualOutcome(request); !check.app.empty()) return check.app;
     if (!settingsNavigationLabel(request).empty()) return "Settings";
     if (screenshotClickLabel(request).empty()) return {};
     static const std::regex target(
@@ -1017,6 +1049,7 @@ std::string clockNavigationLabel(const std::string& request) {
     if (request.size() > 180) return {};
     auto text = detail::lowerAscii(detail::trim(request));
     if (text.find("clock") == std::string::npos) return {};
+    if (!visualOutcome(request).expected.empty()) return {};
     if (screenshotClickApp(request) == "Clock")
         text = "in clock, click " + detail::lowerAscii(screenshotClickLabel(request));
     static const std::regex action(
@@ -1530,6 +1563,10 @@ void GaiaAgent::registerTools() {
                     auto dispatch = [&](json step) -> json {
                         if (isCancelled() || (unattendedCheck_ && unattendedCheck_()))
                             return {{"status", "error"}, {"error", "Stopped before navigation input."}};
+                        if (step.at("operation") == "click") {
+                            const auto check = visualOutcome(turnRequest());
+                            if (!check.expected.empty()) step["_expected_label"] = check.expected;
+                        }
                         step["_turn"] = params.at("_turn");
                         return pipe->sendRequest("app.dispatch", step).at("result");
                     };
@@ -3520,7 +3557,7 @@ bool desktopLookupRequest(const std::string& request) {
     if (request.empty() || request.size() > 512) return false;
     if (!calculatorExpression(request).empty() || !calculatorAmount(request).empty() ||
         !overviewApp(request).empty() ||
-        !navigationLabel(request).empty() ||
+        !navigationLabel(request).empty() || !visualOutcome(request).expected.empty() ||
         desktopInventoryHint(request) || settingsAppRequest(request) || !settingsNavigationLabel(request).empty() ||
         !wheelDirection(request).empty()) return true;
     const auto text = detail::lowerAscii(detail::trim(request));
@@ -3887,6 +3924,11 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         return "I couldn't locate that exact label in the window. I didn't click.";
     if (error == "No unique clickable label in the window image.")
         return "I couldn't verify a single clickable label in the window. I didn't click.";
+    if (const auto check = visualOutcome(turnRequest()); !check.expected.empty() &&
+        (error == "Desktop change not confirmed. Check the app before continuing." ||
+         error == "Visual selection was not verified."))
+        return "I couldn't confirm that " + check.expected + " was visible in " + check.app +
+               ". I didn't repeat the click.";
     if (error == "Visual selection was not verified.")
         return "I couldn't confirm the selection. I didn't repeat the click.";
     if (error == "No unique clickable Settings section in the window image.")
@@ -4056,6 +4098,8 @@ std::string GaiaAgent::completedToolAnswer() const {
                 result["already_selected"] == true && result["confirmed"] == true && result["action"] == "controls" &&
                 result["address"].is_string() && !screenshotClickApp(turnRequest()).empty()) {
                 const auto address = result["address"].get<std::string>();
+                if (const auto check = visualOutcome(turnRequest()); !check.expected.empty())
+                    return label + " was already selected. I couldn't verify " + check.expected + ".";
                 if (detail::lowerAscii(address).find(detail::lowerAscii(label) + " [") == 0)
                     return "I found " + label + " already selected in " + screenshotClickApp(turnRequest()) + ".";
                 return {};
@@ -4070,6 +4114,11 @@ std::string GaiaAgent::completedToolAnswer() const {
                 return {};
             const auto target = screenshotClickApp(turnRequest());
             if (target.empty()) return {};
+            if (const auto check = visualOutcome(turnRequest()); !check.expected.empty()) {
+                if (result["visible_label"] != check.expected)
+                    return "I couldn't confirm that " + check.expected + " was visible in " + target + ".";
+                return "I clicked " + check.target + " in " + target + " and saw " + check.expected + ".";
+            }
             if (result["navigation_selected"] != true && result["now"] != "selected")
                 return "I clicked " + address.substr(0, suffix) + " in " + target +
                        ", but couldn't verify what opened.";

@@ -7234,6 +7234,32 @@ TEST_F(GaiacppSidecar, DesktopLookupStopsWhenVisualLabelMoves) {
     EXPECT_EQ(modelRequests().size(), 1u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupNamedMouseOutcomeRequiresMatchingEvidence) {
+    // Simulate a click receipt that confirms a different label. Never echo
+    // this as proof of the user's requested destination.
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:studio","total":1,
+            "results":[{"name":"Preview","address":"Preview [abcdef123456]","actions":["click"],
+            "properties":{"app":"studio","role":"visible text","enabled":true,"source":"window image"}}],
+            "address":"Preview [abcdef123456]","confirmed":true,"action":"click","visible_label":"Waiting"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "check-preview"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation","click"}, {"app","Studio"},
+                                                  {"query","visual label Preview"}}));
+    Turn run(port_, queryBody("check-preview", "In Stu dio, click Preview with the mouse and tell me if Ready appears.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("check-preview", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->value("answer", ""), "I couldn't confirm that Ready was visible in Studio.");
+    ASSERT_EQ(modelRequests().size(), 1u);
+    EXPECT_EQ(modelRequests().back().at("tools").size(), 1u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupStopsWhenExactScreenshotLabelIsMissing) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
@@ -7267,6 +7293,8 @@ TEST_F(GaiacppSidecar, DesktopLookupSpokenAppNavigationBindsOnlySingleTab) {
             {"Use the Clock window screenshot to click the Alarm label with the mouse.", "Alarm"},
             {"In Clock, open Timer and start a timer", ""},
             {"In Clock, do not open the navigation menu", ""},
+            {"In Studio, click Preview and Save with the mouse and tell me if Ready appears.", ""},
+            {"In Studio, click Preview with the mouse and tell me if Ready appears then close.", ""},
             {"In Slack, click files with the mouse and tell me when it's selected.", "Files"},
             {"Click Home in Slack with the mouse.", "Home"},
             {"Switch to direct messages in Slack", "DMs"},

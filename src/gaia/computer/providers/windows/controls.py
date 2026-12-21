@@ -1949,6 +1949,7 @@ class ControlProvider(Provider):
         self._table = SnapshotTable()
         self.bags_dialog = False
         self.input_guard = None
+        self.expected_visual_label = None
         self.step_check = None
         self.managed_site = None
         self._calculator_turn = None
@@ -3854,7 +3855,10 @@ class ControlProvider(Provider):
         )
         if guard and isinstance(release, int) and not isinstance(release, bool):
             self.input_guard.note_click(release)
-        if aimed is not None:
+        # A named outcome needs its own evidence. Losing the original label
+        # or activating a tab does not prove the requested text is on screen.
+        destination = self.expected_visual_label
+        if aimed is not None and not destination:
             return self._verify_navigation_click(hwnd, aimed)
         # A slow pane can still be animating at the first sample. Require the
         # same transition twice, never retry the click itself.
@@ -3869,6 +3873,29 @@ class ControlProvider(Provider):
                     break
                 self._require_visible(hwnd)
                 self._check_window(hwnd)
+                if destination:
+                    frame, origin = visual.capture(hwnd)
+                    found = visual.read(frame, origin, destination, verify=True)
+                    if self.win.foreground() != hwnd or self._table.owner(hwnd) != (
+                        self.win.pid(hwnd),
+                        self.win.class_name(hwnd),
+                    ):
+                        break
+                    if (
+                        not found
+                        or not found.standalone
+                        or found.text.casefold() != destination.casefold()
+                    ):
+                        previous = None
+                        continue
+                    if previous == found.rect:
+                        return {
+                            "confirmed": True,
+                            "visible_label": destination,
+                            "detail": "Clicked once and verified the requested text in two window images.",
+                        }
+                    previous = found.rect
+                    continue
                 if ident.menu_open is not None:
 
                     def observe_menu(ui):
