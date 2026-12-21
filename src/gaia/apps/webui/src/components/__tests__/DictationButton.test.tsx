@@ -145,6 +145,9 @@ it.each([
     ['In Cloud, open chats. Then open home in Slack and check for threads. Use the mouse.', 'Cloud'],
     ['Please switch cloud to Code.', 'cloud'],
     ['Open Chats in Claw.', 'Claw'],
+    ['Switch to activity in Slack, then switch to code in clod.', 'clod'],
+    ['In Clod, switch to Code.', 'Clod'],
+    ['Go to the Chats tab in Cloud.', 'Cloud'],
 ])('offers a correction only for the spoken app name in %s', async (text, heard) => {
     const { begin, tick, onCommand } = voiceSetup();
     vi.mocked(dictate).mockResolvedValue(text);
@@ -152,11 +155,13 @@ it.each([
     await tick(400, 0.1);
     await tick(1600);
     expect(onCommand).not.toHaveBeenCalled();
+    expect(screen.getByText(heard, { selector: 'del' })).toBeVisible();
     fireEvent.click(screen.getByText('Use Claude'));
     expect(onCommand).toHaveBeenCalledExactlyOnceWith(text.replace(heard, 'Claude'));
 });
 
-it.each(['Open cloud storage.', 'In Cloud, open files.', 'Switch Claude to Code.', 'Open Notepad. Type switch claw to code.', 'Switch Claw to settings.'])(
+it.each(['Open cloud storage.', 'In Cloud, open files.', 'Switch Claude to Code.', 'Open Notepad. Type switch claw to code.', 'Switch Claw to settings.',
+    'Switch to code in cloud storage.', 'In Slack, type switch to Code in clod.', 'Switch to Files in clod.'])(
     'leaves other commands unchanged (%s)', async text => {
         const { begin, tick, onCommand } = voiceSetup();
         vi.mocked(dictate).mockResolvedValue(text);

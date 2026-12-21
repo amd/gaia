@@ -75,18 +75,18 @@ function listenForPause(job: Capture, stream: MediaStream, onQuiet: () => void, 
     }, 50);
 }
 
-// Whisper can hear "Claude" as "claw" or "cloud". Offer a correction only in navigation
+// Whisper can mishear "Claude". Offer a correction only in navigation
 // commands. Never substitute an app name in dictated or quoted content.
 function ambiguousApp(text: string) {
-    if (!/^(?:(?:please|could you|can you) )?(?:switch |open |in \w+,? open )/i.test(text)) return;
+    if (!/^(?:(?:please|could you|can you) )?(?:(?:switch|open|select|go to) |in \w+,? (?:open|switch to|select|go to) )/i.test(text)) return;
     if (/\b(?:type|write|say|dictate|paste|send|enter|insert|message)\b|["“”]/i.test(text)) return;
     // Require a Claude view as well as an app position. "Open cloud storage"
     // and "In Cloud, open files" must remain ordinary commands.
     const start = /(?:^|[.,!?] +(?:then )?| then |^(?:please|could you|can you) )/i.source;
     const routes = [
-        /switch (claw|cloud)(?= to (?:code|chats?)\b)/i,
-        /in (claw|cloud)(?=,? open (?:code|chats?)\b)/i,
-        /open (?:code|chats?) in (claw|cloud)\b/i,
+        /switch (claw|cloud|clod)(?= to (?:code|chats?)\b)/i,
+        /in (claw|cloud|clod)(?=,? (?:open|switch to|select|go to) (?:the )?(?:code|chats?)\b)/i,
+        /(?:open|switch to|select|go to) (?:the )?(?:code|chats?)(?: tab| mode)? in (claw|cloud|clod)(?=$|[.,!?]| then | app\b)/i,
     ];
     for (const route of routes) {
         const match = new RegExp(start + route.source, 'i').exec(text);
@@ -235,7 +235,9 @@ export function DictationButton({ onText, onCommand }: DictationProps) {
                 if (event.key === 'Escape') { event.stopPropagation(); resolve(false); }
             }}>
             <strong>{t('composer.checkApp')}</strong>
-            <div dir="auto">{before}<strong>Claude</strong>{after}</div>
+            <div dir="auto">{before}<span className="voice-app-change">
+                <del>{text.slice(index, review.end)}</del> → <strong>Claude</strong>
+            </span>{after}</div>
             {onCommand && !picked && <button type="button" onClick={() => resolve(true)}>{t('composer.useClaude')}</button>}
             <button autoFocus type="button" onClick={() => resolve(false)}>{t('composer.editTranscript')}</button>
         </div>;
