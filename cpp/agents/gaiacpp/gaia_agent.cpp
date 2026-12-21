@@ -2455,7 +2455,7 @@ std::tm GaiaAgent::turnLocalTime() const {
 }
 
 std::string GaiaAgent::turnContext() const {
-    // Worded as the Python harness words it (memory.py), fixed for the turn's steps.
+    // Fixed for the turn's steps. Unlike the Python harness, it also names the time zone.
     const std::tm local = turnLocalTime();
     char current[64];
     char zone[64];
@@ -2468,7 +2468,8 @@ std::string GaiaAgent::turnContext() const {
     }
     // The folder's files go here, not in the system prompt: a prompt that changed with every file
     // written would make the model read the whole conversation again.
-    std::string context = note + "Current time: " + current + ", " + zone;
+    std::string context = note + "Current time: " + current;
+    if (zone[0] != '\0') context += std::string(", ") + zone;
     // So the model doesn't tell the user a server they set up doesn't exist.
     if (!mcpNotice_.empty()) {
         context += "\nMCP servers the user set up that have no tools this session (the user was shown this): " +

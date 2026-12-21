@@ -621,7 +621,7 @@ TEST(GaiaAgentTest, EachTurnStatesTheLocalTimeAndTheSystemPromptStaysTheSame) {
     EXPECT_TRUE(std::regex_match(
         asked, std::regex("What time is it\\?\n\n\\[GAIA Memory Context \xE2\x80\x94 added by GAIA, not by the user, "
                           "whose message ends above\\]\nCurrent time: \\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}"
-                          "[+-]\\d{4} \\(\\w+\\), [^\n]+\n\\[End GAIA Memory Context\\]")))
+                          "[+-]\\d{4} \\(\\w+\\)(, [^\n]+)?\n\\[End GAIA Memory Context\\]")))
         << asked;
 }
 
