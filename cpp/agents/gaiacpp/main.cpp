@@ -43,6 +43,7 @@
 #include <gaia/repl.h>
 #include <gaia/security.h>
 #include <gaia/session.h>
+#include <gaia/utf8.h>
 
 #include "auto_approve.h"
 #include "bash_tools.h"
@@ -2020,6 +2021,14 @@ int runPrint(const Cli& cli) {
         }
         return 1;
     }
+    const bool failedRun = status != "success" && !(status == "incomplete" && result.value("caveats_only", false));
+    // The trace that names the failure went to the quiet sink: one stderr line keeps the reason.
+    if (cli.quiet && failedRun && schemaErrors.empty()) {
+        std::string reason = result.value("result", "");
+        reason = gaia::utf8Clip(reason.substr(0, reason.find('\n')), 600);
+        std::cerr << "gaiacpp: the run ended with status " << status << " ("
+                  << out["error_kind"].get<std::string>() << ")" << (reason.empty() ? "" : ": " + reason) << "\n";
+    }
     if (cli.outputFormat == "json" || streamJson) {
         out["result"] = result.value("result", "");
         if (structured) out["structured_result"] = *structured;
@@ -2033,7 +2042,7 @@ int runPrint(const Cli& cli) {
     }  // with --json-schema, stdout carries only checked JSON; the answer is already on stderr
     // A finished turn whose answer only carries a caveat (a claim it didn't show) exits 0; the
     // caveat stays in the answer and the JSON (status incomplete, caveats_only true).
-    return status == "success" || (status == "incomplete" && result.value("caveats_only", false)) ? 0 : 1;
+    return failedRun ? 1 : 0;
 }
 
 int runServe(const Cli& cli) {
@@ -2386,7 +2395,7 @@ int main(int argc, char** argv) {
                     return runPrint(cli);
                 } catch (const std::exception& e) {
                     // A JSON reader parses stdout whether or not the run got as far as an answer.
-                    if (cli.outputFormat == "json") {
+                    if (cli.outputFormat != "text") {
                         const auto* setup = dynamic_cast<const gaia::SetupError*>(&e);
                         std::string kind = setup ? setup->kind : gaia::errorKindOf(e);
                         if (kind.empty()) kind = "setup";

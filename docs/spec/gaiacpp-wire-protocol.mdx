@@ -80,9 +80,13 @@ A run budget that ended the turn shows as `status` `incomplete`, `stop_reason` `
 | Exit code | When |
 |---|---|
 | 0 | `status` is `success` |
-| 1 | Any other status, or the run could not start (bad settings file, MCP server down, model server unreachable). With `json`, stdout still gets one record with `status` `error` and the reason in `result` |
+| 1 | Any other status, or the run could not start (bad settings file, MCP server down, model server unreachable). With `json` or `stream-json`, stdout still gets one record with `status` `error` and the reason in `result` |
 | 2 | A command-line mistake: unknown flag, missing prompt, value out of range. No record; the reason is on stderr |
 | 130 | A second Ctrl+C, which exits at once |
+
+With `stream-json`, stdout is JSON Lines: one step line (`schema` `gaiacpp.step/1`, the same lines `GAIA_STEP_LOG` writes) for each model call and tool call as it finishes, then the record above as the last line, so a reader takes the last line as the result. A run that cannot start prints only the record.
+
+Progress goes to stderr. `--quiet` turns that trace off; a failed run still prints why on stderr: the refusal, the `--json-schema` problems, or one line with its `status` and `error_kind`.
 
 `GAIA_TURN_LOG` and `GAIA_STEP_LOG` add files with the same counters (`schema` `gaiacpp.turn/1`) and one line per model or tool call (`gaiacpp.step/1`); see [Headless runs](/cpp/gaia-agent#headless-runs).
 

@@ -411,6 +411,10 @@ A run that cannot start still ends stdout with one record: a settings file that 
 
 `peak_rss_mb` is the agent process's own peak memory; programs it ran, and the program that started it, are not counted. `cpu_s` is the CPU time that same process used, in seconds. Progress goes to stderr, so stdout carries only the answer. The progress is in colour only when stdout and stderr are both terminals and the output format is `text`, so a calling program never gets colour codes, and a non-empty `NO_COLOR` turns it off on a terminal too. `--debug` turns on verbose logging, including each MCP request and reply; tokens, URL passwords and private keys in them are masked before they are printed.
 
+`--quiet` turns the progress trace off, so stderr carries only warnings and failures. A run that fails still prints one line on stderr saying why, with its `status` and `error_kind` (a refused tool prints its refusal), whatever the output format.
+
+`--output-format stream-json` prints a line on stdout for each model call and tool call as it finishes, the same lines `GAIA_STEP_LOG` writes (below), then the record above as the last line, so a calling program can show progress and still read the result from the last line. A run that cannot start prints only the record. With `GAIA_STEP_LOG` set as well, the file gets the same lines.
+
 The counters use the same names as `gaia -p --output-format json`, so one script can read both agents:
 
 | Field | Meaning |

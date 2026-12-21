@@ -274,6 +274,19 @@ TEST_F(GaiacppCli, QuietStillPrintsTheRefusalInTextMode) {
     EXPECT_EQ(r.stderr_output.find("] bash_execute"), std::string::npos) << r.stderr_output;
 }
 
+// Any failed run, not only a refusal: the trace that named the model error went to the null sink.
+TEST_F(GaiacppCli, QuietStillPrintsWhyAModelErrorFailedTheRun) {
+    bench::MockLlmServer mock;
+    for (const std::string format : {"text", "json"}) {
+        mock.pushResponse(R"({"error":{"message":"bad request"}})", 400);
+        const gaia::ProcessResult r = run(mock, "", " --output-format " + format + " --quiet --no-final-check");
+        ASSERT_EQ(r.exitCode, 1) << format << ": " << r.stderr_output;
+        EXPECT_NE(r.stderr_output.find("status error"), std::string::npos)
+            << format << ": quiet must keep the one-line failure: " << r.stderr_output;
+        EXPECT_NE(r.stderr_output.find("LLM error"), std::string::npos) << format << ": " << r.stderr_output;
+    }
+}
+
 TEST_F(GaiacppCli, RateLimitedRetriesAreReportedInTheJsonResult) {
     bench::MockLlmServer mock;
     mock.pushResponse(R"({"error":{"message":"slow down"}})", 429, "0");
@@ -1139,6 +1152,18 @@ TEST_F(GaiacppCli, ARunThatThrowsStillPrintsOneJsonRecord) {
     EXPECT_EQ(out["error_kind"], "setup") << out.dump();
     EXPECT_NE(out.value("result", "").find("GAIA_TURN_LOG"), std::string::npos) << out.dump();
     EXPECT_NE(r.stderr_output.find("GAIA_TURN_LOG"), std::string::npos) << r.stderr_output;
+}
+
+// A stream reader takes the last line as the record, so a run that never started still ends with one.
+TEST_F(GaiacppCli, AStreamJsonRunThatThrowsStillEndsWithTheRecord) {
+    bench::MockLlmServer mock;
+    const fs::path bad = dir_ / "missing-folder" / "turns.jsonl";
+    const gaia::ProcessResult r = run(mock, bad.string(), " --output-format stream-json");
+    EXPECT_EQ(r.exitCode, 1) << r.stderr_output;
+    const json out = json::parse(r.stdout_output, nullptr, false);
+    ASSERT_TRUE(out.is_object()) << "stdout is not one JSON record: " << r.stdout_output;
+    EXPECT_EQ(out["status"], "error");
+    EXPECT_EQ(out["error_kind"], "setup") << out.dump();
 }
 
 TEST_F(GaiacppCli, BadNumericFlagsAndVariablesAreUsageErrors) {
