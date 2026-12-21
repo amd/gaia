@@ -118,6 +118,7 @@ const {
 const { showBackendCrashDialog } = require("./services/backend-crash-dialog.cjs");
 const { showRendererGoneDialog } = require("./services/renderer-gone-dialog.cjs");
 const { createBackendSupervisor } = require("./services/backend-supervisor.cjs");
+const { DAMAGED_EXIT, damagedFileOf, repairDamagedFile } = require("./services/damaged-file.cjs");
 const { createBackendHealthMonitor } = require("./services/backend-health-monitor.cjs");
 const { buildIndexQuery, INSTALL_SCREEN_QUERY } = require("./services/index-query.cjs");
 const backendInstaller = require("./services/backend-installer.cjs");
@@ -290,6 +291,8 @@ let backendAnswering = false;
 let spawnedBackendPort = null;
 let healthCheckUrl = `http://localhost:${backendPort}/api/health`;
 let backendStderrTail = [];
+// The damaged file the last backend to exit named, still being read; null for any other exit.
+let backendDamage = null;
 let isIntentionalKill = false;
 let mainWindow = null;
 
@@ -441,6 +444,7 @@ async function startBackend() {
 
   // Reset per-spawn state so a fresh crash dialog doesn't mix tails.
   backendStderrTail = [];
+  backendDamage = null;
   isIntentionalKill = false;
 
   let child;
@@ -490,8 +494,11 @@ async function startBackend() {
     if (line) console.log(`[backend] ${line}`);
   });
 
+  // Kept whole beside the tail: a line can arrive in two chunks.
+  let stderrText = "";
   child.stderr.on("data", (data) => {
     const chunk = data.toString();
+    stderrText = (stderrText + chunk).slice(-16384);
     chunk.split(/\r?\n/).forEach((line) => {
       if (!line) return;
       console.log(`[backend] ${line}`);
@@ -532,7 +539,18 @@ async function startBackend() {
     if (trayManager && !isQuitting) trayManager.setBackendAlive(false);
 
     // Once restarts run out, the supervisor's onStopped shows the crash dialog.
-    if (crashed) backendSupervisor.crashed({ code, signal });
+    // A damaged file isn't a crash: retrying can't fix it, and the window offers the repair.
+    if (crashed && code === DAMAGED_EXIT) {
+      backendDamage = damagedFileOf(child, () => stderrText);
+      void backendDamage.then((file) => {
+        if (isQuitting) return;
+        if (file) {
+          backendSupervisor.damaged(file);
+          // Started hidden in the tray, GAIA would otherwise wait unseen.
+          bringWindowUp();
+        } else backendSupervisor.crashed({ code, signal });
+      });
+    } else if (crashed) backendSupervisor.crashed({ code, signal });
 
     // Remove this app's record, unless a newer backend already replaced it.
     if (!devQa) {
@@ -602,6 +620,8 @@ async function restartBackend() {
   const ready = await waitForBackend(RESTART_TIMEOUT, alive);
   if (!ready) {
     if (!alive()) {
+      const damagedFile = await backendDamage;
+      if (damagedFile) throw Object.assign(new Error(damagedFile.reason), { terminal: true, damagedFile });
       throw new Error(`The backend exited (code ${child.exitCode}, signal ${child.signalCode}) before it answered.`);
     }
     await stopBackendTree(child);
@@ -666,6 +686,21 @@ ipcMain.handle("backend:get-state", () => backendStateForRenderer(backendSupervi
 ipcMain.handle("backend:restart", () => {
   backendSupervisor.restartNow();
   return backendStateForRenderer(backendSupervisor.getState());
+});
+
+let repairing = null;
+/** The user's click on the damaged-file screen. The file is the one main found, never the page's choice. */
+ipcMain.handle("backend:repair-damaged", () => {
+  const damaged = (engineInstall && engineInstall.damagedFile()) || backendSupervisor.getState().damagedFile;
+  if (!damaged) throw new Error("No damaged file is waiting to be repaired.");
+  if (!repairing) {
+    console.log(`[main] Repairing the damaged ${damaged.kind} file ${damaged.path} (${damaged.reason})`);
+    const gaiaBin = devQa ? devQa.gaiaBin : backendInstaller.findGaiaBin();
+    repairing = repairDamagedFile({ gaiaBin, kind: damaged.kind }).finally(() => {
+      repairing = null;
+    });
+  }
+  return repairing;
 });
 
 /**
@@ -1201,6 +1236,10 @@ function showInstallFailure(err) {
     _fatalHandler(err);
     return;
   }
+  bringWindowUp();
+}
+
+function bringWindowUp() {
   const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : reopenWindow();
   if (win.isMinimized()) win.restore();
   win.show();
@@ -1426,7 +1465,10 @@ app.whenReady().then(async () => {
   let backendReady = false;
   if (backendProcess) {
     console.log("Waiting for backend to start...");
-    backendReady = await waitForBackend(STARTUP_TIMEOUT, () => !quitStarted());
+    backendReady = await waitForBackend(
+      STARTUP_TIMEOUT,
+      () => !quitStarted() && !backendSupervisor.getState().damagedFile
+    );
     if (backendReady) {
       console.log("Backend API is ready on port", backendPort);
       backendAnswering = true;
@@ -1436,7 +1478,8 @@ app.whenReady().then(async () => {
       console.warn("Backend did not respond within timeout.");
     }
   }
-  if (!backendReady) {
+  // Neither an older version nor more waiting gets past a damaged file.
+  if (!backendReady && !backendSupervisor.getState().damagedFile) {
     autoUpdater.reportStartFailure();
     if (backendProcess) {
       waitForBackend(STARTUP_TIMEOUT * 10, () => !quitStarted()).then((ready) => {

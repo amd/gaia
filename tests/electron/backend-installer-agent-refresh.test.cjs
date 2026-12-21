@@ -103,6 +103,15 @@ describe("the agent update after an app update", () => {
     await expect(installer.ensureBackend({ isPackaged: false })).rejects.toThrow("disk full");
   });
 
+  test("an update stopped by a damaged file carries what gaia said about it", async () => {
+    const stderr = 'Error: damaged\nGAIA_DAMAGED_FILE {"kind":"settings","path":"/x","reason":"y"}\n';
+    const { installer } = load(
+      { state: "failed", stage: "agent-refresh", version: "0.25.0" },
+      { flagship: true, exitCode: 65, stderr },
+    );
+    await expect(installer.ensureBackend({ isPackaged: false })).rejects.toMatchObject({ code: 65, stderr });
+  });
+
   test("with GAIA_HOME set, the agent installed there is updated; the app's own state stays in ~/.gaia", async () => {
     const { installer, state, spawn } = load(
       { state: "failed", stage: "agent-refresh", version: "0.25.0" },

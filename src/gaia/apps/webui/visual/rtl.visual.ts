@@ -7987,6 +7987,46 @@ for (const locale of ['ar', 'en']) {
         if (locale === 'ar') expect(await untranslated(page, '.connection-banner')).toEqual([]);
     });
 
+    for (const kind of ['chats', 'settings'] as const) {
+        test(`a damaged ${kind} file: named, repaired on a click, and where the old one is (${locale})`, async ({ page }) => {
+            await open(page, '', locale, async (p) => {
+                await withCrashedBackend(p, 'stopped', NOW.getTime());
+                await p.addInitScript((which) => {
+                    const bridge = (window as unknown as { gaiaAPI: { backend: Record<string, () => Promise<Record<string, unknown>>> } }).gaiaAPI.backend;
+                    const read = bridge.getState;
+                    const file = which === 'chats' ? 'chat\\gaia_chat' : 'config';
+                    const ext = which === 'chats' ? 'db' : 'json';
+                    const home = 'C:\\Users\\you\\.gaia\\';
+                    const damagedFile = { kind: which, path: `${home}${file}.${ext}`, reason: 'database disk image is malformed' };
+                    bridge.getState = async () => ({ ...(await read()), lastExit: null, damagedFile });
+                    let tries = 0;
+                    bridge.repairDamaged = async () => {
+                        tries += 1;
+                        if (tries === 1) throw new Error(`Could not set ${damagedFile.path} aside: another program may have it open.`);
+                        return { kind: which, keptAt: `${home}${file}.damaged-20261221-131500.${ext}`, chats: 12, messages: 340 };
+                    };
+                }, kind);
+                await p.route('**/api/**', (route) => route.abort('connectionrefused'));
+            });
+            const screen = page.locator('.startup--failed');
+            const button = screen.locator('.btn-primary');
+            await expect(button).toBeVisible();
+            await screen.locator('summary').click();
+            await shot(page, `damaged-${kind}-${locale}`);
+            expect(await audit(page)).toEqual([]);
+            await button.click();
+            await expect(screen.locator('.startup-failed-error')).toBeVisible();
+            await shot(page, `damaged-${kind}-failed-${locale}`);
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.startup--failed', 'pre, .startup-failed-error bdi')).toEqual([]);
+            await button.click();
+            await expect(screen.locator('pre')).toContainText('.damaged-20261221-131500.');
+            await shot(page, `damaged-${kind}-done-${locale}`);
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.startup--failed', 'pre')).toEqual([]);
+        });
+    }
+
     test(`a backend that never started: a plain heading, Restart GAIA, and the reason under Details (${locale})`, async ({ page }) => {
         const missing = "GAIA's backend program is missing, so GAIA can't start: the app's files are incomplete. Reinstall GAIA from https://amd-gaia.ai/#install. Looked for /Applications/GAIA.app/Contents/Resources/core/gaia, /Users/you/.gaia/venv/bin/gaia and for gaia on PATH.";
         await open(page, '', locale, async (p) => {

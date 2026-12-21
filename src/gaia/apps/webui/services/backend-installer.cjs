@@ -1208,7 +1208,7 @@ async function runPreChecks(opts = {}) {
 // ── uv install ───────────────────────────────────────────────────────────────
 
 class InstallError extends Error {
-  constructor(message, { stage, code, suggestion, reason, lockedFiles, keepState } = {}) {
+  constructor(message, { stage, code, suggestion, reason, lockedFiles, keepState, stderr } = {}) {
     super(message);
     this.name = "InstallError";
     this.stage = stage || null;
@@ -1217,6 +1217,8 @@ class InstallError extends Error {
     this.reason = reason || null;
     // The files another program held open, for main to find who holds them.
     this.lockedFiles = lockedFiles || null;
+    // What the failed `gaia` wrote, which may name a damaged file (damaged-file.cjs).
+    this.stderr = stderr || null;
     // Nothing was touched, so the recorded state still holds.
     this.keepState = Boolean(keepState);
   }
@@ -1760,7 +1762,7 @@ async function refreshAgent(gaiaBin, opts = {}) {
   if (result.code !== 0) {
     throw new InstallError(
       lastLine ? lastLine.replace(/^Error:\s*/, "") : `The GAIA agent update exited ${result.code}.`,
-      { stage: STAGES.AGENT_REFRESH, code: result.code }
+      { stage: STAGES.AGENT_REFRESH, code: result.code, stderr: result.stderr }
     );
   }
   setState(STATES.READY, { version, installedVersion: getInstalledVersion(gaiaBin) });
