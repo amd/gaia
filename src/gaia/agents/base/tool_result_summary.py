@@ -266,14 +266,17 @@ def spill_to_file(
     folder: Path,
     page_tool: bool,
 ) -> Dict[str, Any]:
-    """Write *text* to a file in *folder*; the context's notice for it.
+    """Write *text*, credentials masked, to a file in *folder*; the context's notice for it.
 
     Raises:
         OSError: The file could not be written.
     """
+    from gaia.credential_shapes import redact_credentials
     from gaia.security import ensure_scratch_dir
 
     ensure_scratch_dir(folder)
+    # The file outlives the turn; a token in the output must not land on disk.
+    text = redact_credentials(text)
     digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:16]
     safe_tool = re.sub(r"[^A-Za-z0-9_-]", "_", tool_name)[:40] or "tool"
     path = (folder / f"tool-result-{safe_tool}-{digest}.txt").resolve()

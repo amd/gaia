@@ -327,6 +327,23 @@ class TestSpill:
         assert "no scratch folder" in shown["notice"]
         assert read_all(agent, shown["result"]["artifact"]) == text
 
+    def test_a_credential_in_the_output_is_not_written_to_disk(self, tmp_path):
+        agent = make_agent()
+        with_scratch(agent, tmp_path)
+        token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2"
+        text = log_text(20000) + f"\nGITHUB_TOKEN={token}\n"
+        shown = handle(agent, "run_shell_command", text)
+        saved = Path(shown["saved_to_file"]).read_text(encoding="utf-8")
+        assert token not in saved and "[redacted]" in saved
+        assert NEEDLE in saved
+
+    def test_a_fallback_is_shown_to_the_user(self):
+        agent = make_agent()
+        warnings = []
+        agent.console.print_warning = lambda message, **_: warnings.append(message)
+        handle(agent, "run_shell_command", log_text(20000))
+        assert len(warnings) == 1 and "no scratch folder" in warnings[0]
+
     def test_without_a_search_tool_it_falls_back_and_says_why(self, tmp_path):
         agent = make_agent()
         with_scratch(agent, tmp_path, tools=())

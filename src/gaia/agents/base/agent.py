@@ -12005,6 +12005,9 @@ Do NOT wrap conversational replies in JSON.
             "summarized" if tier == "summarize" else "saved to a file",
             reason,
         )
+        self.console.print_warning(
+            f"Large {tool_name} result ({len(text)} chars) sent condensed: {reason}"
+        )
         condensed = self._condense_tool_result(
             tool_name, tool_result, tool_args, target
         )
