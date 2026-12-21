@@ -60,6 +60,110 @@ def endpoints(value, bounds):
     return points
 
 
+def _outline_kind(mask, touches):
+    """Match the full stroke, including the empty interior, against a template."""
+    from PIL import Image, ImageChops, ImageDraw
+
+    w, h = mask.size
+    if min(w, h) < 36:
+        return None
+    # Estimate pen width on the two center lines. A clipped corner
+    # contributes one crossing per axis instead of two.
+    horizontal, vertical = touches
+    x = mask.crop((0, h // 2, w, h // 2 + 1)).histogram()[255]
+    y = mask.crop((w // 2, 0, w // 2 + 1, h)).histogram()[255]
+    width = round((x + y) / (4 - bool(horizontal) - bool(vertical)))
+    if not 1 <= width <= min(24, min(w, h) // 5):
+        return None
+    for kind in ("rectangle", "ellipse"):
+        template = Image.new("L", mask.size)
+        draw = ImageDraw.Draw(template)
+        if horizontal or vertical:
+            # Extending a straight edge is valid only for a rectangle.
+            if kind != "rectangle":
+                continue
+            box = (
+                -width if horizontal < 0 else 0,
+                -width if vertical < 0 else 0,
+                w - 1 + (width if horizontal > 0 else 0),
+                h - 1 + (width if vertical > 0 else 0),
+            )
+            draw.rectangle(box, outline=255, width=width)
+        else:
+            getattr(draw, kind)((0, 0, w - 1, h - 1), outline=255, width=width)
+        difference = ImageChops.difference(mask, template).histogram()[255]
+        tolerance = 0.04 if kind == "rectangle" else 0.24
+        if difference <= tolerance * template.histogram()[255]:
+            return "partial rectangle" if horizontal or vertical else kind
+    return None
+
+
+def outline_description(frame, question):
+    """Count isolated monochrome outlines only when every mark is explained."""
+    from PIL import Image, ImageChops, ImageDraw
+
+    if not isinstance(frame, Image.Image) or frame.width * frame.height > 4_000_000:
+        return None
+    if not re.search(r"\b(canvas|drawing|picture)\b", question, re.I):
+        return None
+    if not re.search(
+        r"\b(what(?:'s| is| shapes)|describe|how many shapes)\b", question, re.I
+    ):
+        return None
+    if re.search(
+        r"\b(colou?rs?|background|size|where|position|left|right|above|below|"
+        r"selected|tool|text|top|bottom|larger|smaller|width|height|zoom|"
+        r"dimensions|pixels?|center|centre|behind|inside|outside|written|says?|font|read|meaning|icon|button|pattern|direction|distance)\b",
+        question,
+        re.I,
+    ):
+        return None
+    # Bound flood fill cost even on large or photographic canvases.
+    if frame.mode in ("RGB", "RGBA"):
+        red, green, blue = frame.convert("RGB").split()
+        if (
+            ImageChops.difference(red, green).getbbox()
+            or ImageChops.difference(red, blue).getbbox()
+        ):
+            return None
+    gray = frame.convert("L")
+    histogram = gray.histogram()
+    ink = sum(histogram[:128])
+    if not 0 < ink <= 60000 or sum(histogram[128:245]) > ink // 3:
+        return None
+    # Horizontal expansion connects diagonal one-pixel strokes for PIL's
+    # four-connected flood fill. Measure only original pixels below.
+    original = gray.point(lambda v: 255 if v < 128 else 0)
+    shifted = ImageChops.offset(original, 1, 0)
+    shifted.paste(0, (0, 0, 1, frame.height))
+    remaining = ImageChops.lighter(original, shifted)
+    shapes = []
+    while bounds := remaining.getbbox():
+        if len(shapes) == 12:
+            return None
+        top = bounds[1]
+        row = remaining.crop((0, top, frame.width, top + 1))
+        seed = (row.getbbox()[0], top)
+        ImageDraw.floodfill(remaining, seed, 128)
+        region = remaining.point(lambda v: 255 if v == 128 else 0)
+        component = ImageChops.darker(original, region)
+        l, t, r, b = component.getbbox()
+        if (l == 0 and r == frame.width) or (t == 0 and b == frame.height):
+            return None
+        edges = ((r == frame.width) - (l == 0), (b == frame.height) - (t == 0))
+        kind = _outline_kind(component.crop((l, t, r, b)), edges)
+        if not kind:
+            return None
+        shapes.append(kind)
+        remaining.paste(0, mask=region)
+    counts = []
+    for kind in ("ellipse", "rectangle", "partial rectangle"):
+        n = shapes.count(kind)
+        if n:
+            counts.append(f"{n} {kind}" + ("s" if n > 1 else ""))
+    return "I see " + ", ".join(counts) + " on the visible canvas."
+
+
 def verified(before, after, start, end, oval):
     """Require a new outline in all four quadrants, not just a changed frame."""
     from PIL import ImageChops

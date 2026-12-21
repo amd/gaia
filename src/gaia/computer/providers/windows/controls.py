@@ -2993,6 +2993,7 @@ class ControlProvider(Provider):
         if selection:
             return selection
         frame, (x, y), check_owner = self._capture_window(info)
+        observation = None
         if info.app == "mspaint" and re.search(
             r"\b(canvas|drawing|picture)\b", question, re.I
         ):
@@ -3006,6 +3007,7 @@ class ControlProvider(Provider):
             if left >= right or top >= bottom:
                 raise ComputerError("The canvas is outside the window image.")
             frame = frame.crop((left, top, right, bottom))
+            observation = paint.outline_description(frame, question)
             if not re.search(r"\b(colou?rs?|background|size)\b", question, re.I):
                 question += " Describe visible objects including partial ones. Ignore resize and rotation handles."
         elif re.search(r"\b(selected|active|highlighted|chosen)\b", question, re.I):
@@ -3035,7 +3037,8 @@ class ControlProvider(Provider):
                     + ". Answer with only the matching name, without an explanation."
                 )
         check_owner()
-        observation = icons.describe(frame, question)
+        if observation is None:
+            observation = icons.describe(frame, question)
         check_owner()
         self._check_window(info.hwnd)
         row = self._visual_resource(info, Identity(name="Window image", visual=True))[0]

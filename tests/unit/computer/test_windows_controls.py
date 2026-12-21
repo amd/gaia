@@ -4148,3 +4148,47 @@ def test_spoken_role_suffix_requires_exact_control_name(kind, label, query, matc
         assert not c._matches_role_phrase(
             words, Identity(name=label, control_type=kind, **{flag: True})
         )
+
+
+@pytest.mark.parametrize("width", [1, 2, 5, 8])
+def test_local_canvas_outlines_distinguish_clipped_shapes(width):
+    from PIL import Image, ImageDraw
+
+    from gaia.computer.providers.windows import paint
+
+    image = Image.new("RGB", (640, 400), "white")
+    pen = ImageDraw.Draw(image)
+    pen.ellipse((40, 60, 210, 170), outline="black", width=width)
+    pen.ellipse((230, 10, 440, 75), outline="black", width=width)
+    pen.rectangle((420, 90, 620, 165), outline="black", width=width)
+    pen.rectangle((220, 260, 350, 320), outline="black", width=width)
+    pen.rectangle((400, 210, 720, 450), outline="black", width=width)
+    question = "Look at the Paint window and tell me what's on the canvas. Don't change anything."
+    assert paint.outline_description(image, question) == (
+        "I see 2 ellipses, 2 rectangles, 1 partial rectangle on the visible canvas."
+    )
+    assert paint.outline_description(image, "What color is the canvas?") is None
+    pen.line((15, 30, 70, 130), fill="black", width=width)
+    assert paint.outline_description(image, question) is None
+
+
+@pytest.mark.parametrize(
+    "case", ["empty", "dense", "filled", "overlap", "diagonal", "incomplete"]
+)
+def test_complex_canvas_uses_the_image_reader(case):
+    from PIL import Image, ImageDraw
+
+    from gaia.computer.providers.windows import paint
+
+    image = Image.new("RGB", (640, 400), "black" if case == "dense" else "white")
+    pen = ImageDraw.Draw(image)
+    if case == "filled":
+        pen.rectangle((40, 60, 210, 170), fill="black")
+    if case == "overlap":
+        pen.rectangle((40, 60, 210, 170), outline="black", width=4)
+        pen.ellipse((170, 80, 320, 150), outline="black", width=4)
+    if case == "diagonal":
+        pen.line((30, 30, 120, 120), fill="black", width=3)
+    if case == "incomplete":
+        pen.line([(30, 30), (30, 150), (200, 150)], fill="black", width=4)
+    assert paint.outline_description(image, "What shapes are on the canvas?") is None
