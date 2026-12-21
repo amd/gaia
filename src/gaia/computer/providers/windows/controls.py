@@ -3106,15 +3106,18 @@ class ControlProvider(Provider):
                 found = visual.read_small_label(frame, origin, item.rect, query)
                 if not found:
                     return None
+                # Focus changes glyph contrast and can shift the OCR bounds.
+                # Require the exact text inside the same UIA menu rectangle,
+                # then aim at the control centre and verify the hit there.
                 point = Identity(
-                    name=found.text,
+                    name=item.name,
                     runtime_id=item.runtime_id,
-                    rect=found.rect,
+                    rect=item.rect,
                     automation_id="visual menu",
                     visual_frame=(*origin, *frame.size),
                     visual=True,
                     menu_open=expanded,
-                    window_region=self._window_region(found.rect, origin, frame.size),
+                    window_region=self._window_region(item.rect, origin, frame.size),
                 )
                 if hit_test:
                     # ElementFromPoint sees the foreground app, unlike window capture.

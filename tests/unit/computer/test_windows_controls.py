@@ -1946,11 +1946,25 @@ def test_menu_click_requires_pixels_hit_and_stable_transition(monkeypatch, case)
     provider._com = lambda fn: fn(ui)
     click = provider._win.click = Mock()
     ui.auto.ElementFromPoint.return_value = Mock() if case == "covered" else el
+    focused = False
+
+    def focus(hwnd, check):
+        nonlocal focused
+        focused = True
+        return True
+
+    provider.focus_window = focus
     ui.auto.CompareElements.side_effect = lambda a, b: a is b
     monkeypatch.setattr(c.time, "sleep", lambda _: None)
-    monkeypatch.setattr(
-        visual, "read_small_label", lambda *a: None if case == "missing" else result
-    )
+
+    def read_label(*args):
+        if case == "missing":
+            return None
+        if focused:
+            return visual.Label(result.text, (41, 41, 59, 59), True)
+        return result
+
+    monkeypatch.setattr(visual, "read_small_label", read_label)
     observations = []
 
     def walk(hwnd, *, listing):
@@ -1991,6 +2005,8 @@ def test_menu_click_requires_pixels_hit_and_stable_transition(monkeypatch, case)
         with pytest.raises(ComputerError):
             run()
     assert click.call_count == int(case in ("open", "stuck", "replaced"))
+    if case in ("open", "covered"):
+        assert focused and ui.auto.ElementFromPoint.called
 
 
 @pytest.mark.parametrize(
