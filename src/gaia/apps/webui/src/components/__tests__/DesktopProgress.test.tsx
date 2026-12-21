@@ -78,6 +78,15 @@ it('describes a Slack tab check without assuming it needed a click', () => {
     expect(transcriptSummary([{ ...row, refused: true }])).not.toBe('Checked Slack');
 });
 
+it('shows window inspection without exposing OCR text or claiming a click', () => {
+    const row = { ...reads[0], result: 'Private', detail: JSON.stringify({
+        operation: 'controls', app: 'Paint', query: 'visual overview',
+    }) };
+    expect(transcriptSummary([row])).toBe('Checked Paint');
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Reading the screen · Paint');
+    expect(transcriptSummary([{ ...row, success: false }])).not.toBe('Checked Paint');
+});
+
 it('keeps the measured region for screenshot clicks outside Settings', () => {
     const row = { ...reads[0], windowRegion: 3, detail: JSON.stringify({
         operation: 'click', app: 'Slack', query: 'visual label Files',
@@ -216,6 +225,14 @@ it('explains a missing or ambiguous menu once', () => {
         result: 'error: No unique visible menu matches that label.' };
     const { container } = render(<AgentActivity isActive={false} steps={[row]} />);
     expect(screen.getByText('Couldn’t identify the menu')).toBeInTheDocument();
+    expect(container.querySelector('.flow-tool-failure')).toBeNull();
+});
+
+it('shows one explanation when an overview cannot identify the app', () => {
+    const row = { ...reads[0], detail: 'app: Blender, operation: controls, query: visual overview', success: false,
+        result: 'error: No unique exact app match. Use find and ask which app to open.' };
+    const { container } = render(<AgentActivity isActive={false} steps={[row]} />);
+    expect(screen.getByText('Couldn’t identify the window')).toBeInTheDocument();
     expect(container.querySelector('.flow-tool-failure')).toBeNull();
 });
 

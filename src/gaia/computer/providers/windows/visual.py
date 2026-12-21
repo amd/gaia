@@ -4,6 +4,7 @@
 
 import asyncio
 import math
+import re
 from dataclasses import dataclass
 from typing import Tuple
 
@@ -90,7 +91,7 @@ def match(lines, query, origin, size, scaled):
     return matches[0] if matches else None
 
 
-def read(image, origin, query, *, verify=False):
+def _lines(image):
     from gaia.computer.providers.windows._com import COM
 
     try:
@@ -100,6 +101,43 @@ def read(image, origin, query, *, verify=False):
         )
     except (ImportError, OSError, RuntimeError, asyncio.TimeoutError) as exc:
         raise ComputerError(f"Windows could not read the window image: {exc}") from exc
+    return lines, scaled
+
+
+def overview(image, origin):
+    """Locate short label candidates. Keep paragraphs and raw pixels local."""
+    lines, (sw, sh) = _lines(image)
+    x, y = origin
+    sx, sy = image.width / sw, image.height / sh
+    for line in lines:
+        if not 1 <= len(line) <= 5:
+            continue
+        words, boxes = zip(*line)
+        text = " ".join(" ".join(words).split())
+        if not 2 <= len(text) <= 40 or not any(c.isalpha() for c in text):
+            continue
+        # Repeated swatches and segmented dividers often become "OOOOOO".
+        if re.search(r"(.)\1{3,}", text.casefold().replace(" ", "")):
+            continue
+        if any(len(word) > 20 for word in words) or not all(
+            c.isalnum() or c in " &+/-'’()" for c in text
+        ):
+            continue
+        if any(
+            b.x - a.x - a.width > 2 * max(a.height, b.height)
+            for a, b in zip(boxes, boxes[1:])
+        ):
+            continue
+        left = math.floor(min(b.x for b in boxes) * sx)
+        top = math.floor(min(b.y for b in boxes) * sy)
+        right = math.ceil(max(b.x + b.width for b in boxes) * sx)
+        bottom = math.ceil(max(b.y + b.height for b in boxes) * sy)
+        if 0 <= left < right <= image.width and 0 <= top < bottom <= image.height:
+            yield Label(text, (x + left, y + top, x + right, y + bottom), False)
+
+
+def read(image, origin, query, *, verify=False):
+    lines, scaled = _lines(image)
     if verify and not any(lines):
         raise ComputerError("No readable text in the new window image.")
     return match(lines, query, origin, image.size, scaled)

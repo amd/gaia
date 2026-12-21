@@ -132,7 +132,7 @@ func desktopCall(args json.RawMessage) callInfo {
 		}
 		info.Derived = "Read " + app
 		query := strings.ToLower(argValue(args, "query"))
-		if strings.HasPrefix(query, "visual icon ") || strings.HasPrefix(query, "visual label ") {
+		if query == "visual overview" || strings.HasPrefix(query, "visual icon ") || strings.HasPrefix(query, "visual label ") {
 			info.desktopStep = "image"
 			info.Derived = "Check the screen"
 			if app != "the app" {

@@ -326,6 +326,13 @@ func TestTargetedDesktopClickRendersOnlyVerifiedOutcome(t *testing.T) {
 	}
 }
 
+func TestWindowOverviewNamesTheCaptureWithoutAControl(t *testing.T) {
+	info := desktopCall(json.RawMessage(`{"operation":"controls","app":"Paint","query":"visual overview"}`))
+	if info.Derived != "Check the window image in Paint" || info.Category != "desktop-read" {
+		t.Fatalf("unexpected overview: %+v", info)
+	}
+}
+
 func TestDesktopImageClickSummary(t *testing.T) {
 	step := func(op, app, query string) ActivityItem {
 		args, _ := json.Marshal(map[string]string{"operation": op, "app": app, "query": query})

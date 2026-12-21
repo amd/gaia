@@ -40,7 +40,7 @@ export function desktopOperation(detail = ''): string {
 
 function visualLookup(args: Record<string, unknown>): boolean {
     return args.operation === 'controls' && typeof args.query === 'string'
-        && /^(?:window [^|]+\|\s*)?visual (?:label|icon|menu)(?:\s|$)/i.test(args.query);
+        && /^(?:window [^|]+\|\s*)?visual (?:label|icon|menu|overview)(?:\s|$)/i.test(args.query);
 }
 
 function operationKey(args: Record<string, unknown>): string {
@@ -70,7 +70,12 @@ export function desktopConnectorFailure(step: AgentStep | undefined, t: Translat
         step.declined || step.refused || step.timedOut || step.autoDeclined) return;
     switch (step.tool) {
         case 'pc_app':
-            if (step.result?.replace(/^error: /, '') === 'No unique visible window matches that title. Check the title or bring the document into view.')
+            if ([
+                'No unique visible window matches that title. Check the title or bring the document into view.',
+                'No unique exact app match. Use find and ask which app to open.',
+                'More than one window matches. Choose a single window.',
+                'Choose one visible desktop app for the window overview.',
+            ].includes(step.result?.replace(/^error: /, '') ?? ''))
                 return t('activity.windowUnclear');
             if (step.result?.replace(/^error: /, '') === 'More than one visible area can scroll in that window.'
                 || step.result?.replace(/^error: /, '') === 'Cannot identify a separate scroll area on that side.')
@@ -577,6 +582,10 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
             && !step.refused && !step.timedOut && !step.autoDeclined) {
             if (slackTab(step.detail) && step.desktopObservation !== 'unconfirmed')
                 return t('activity.desktopChecked', { app: 'Slack' });
+            const argsForImage = desktopArgs(step.detail);
+            const imageApp = knownApp(argsForImage.app);
+            if (imageApp && argsForImage.operation === 'controls' && argsForImage.query === 'visual overview')
+                return t('activity.desktopChecked', { app: imageApp });
             const match = visualMatchLabel(step, t);
             if (!match && step.windowRegion == null) {
                 const args = desktopArgs(step.detail);

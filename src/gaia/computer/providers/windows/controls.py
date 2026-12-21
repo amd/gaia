@@ -2185,7 +2185,8 @@ class ControlProvider(Provider):
             self._outline.mark(open_[0].hwnd)
         icon = plan.words[:2] == ["visual", "icon"]
         menu = plan.words[:2] == ["visual", "menu"]
-        visual = menu or icon or plan.words[:2] == ["visual", "label"]
+        overview = list(plan.words) == ["visual", "overview"]
+        visual = overview or menu or icon or plan.words[:2] == ["visual", "label"]
         if visual and len(open_) > 1:
             # Clock creates a separate XAML tooltip as the pointer arrives.
             # Only ignore it beside a single foreground application frame.
@@ -2198,6 +2199,10 @@ class ControlProvider(Provider):
                 open_ = frames
         if visual and len(open_) > 1:
             raise ComputerError("More than one window matches. Choose a single window.")
+        if overview:
+            if len(open_) != 1 or open_[0].app == "managedchrome":
+                raise Refused("Choose one visible desktop app for the window overview.")
+            return self._visual_overview(open_[0])
         if list(plan.words[:2]) == ["scroll", "area"]:
             pane = " ".join(plan.words[2:])
             if len(open_) != 1 or open_[0].app == "managedchrome":
@@ -2428,11 +2433,9 @@ class ControlProvider(Provider):
             raise Refused("Cannot verify this menu's state.")
         return item, bool(state["expanded"]), el
 
-    def _visual_match(self, info, query, *, icon=False, menu=False, ui=None):
+    def _capture_window(self, info):
         from gaia.computer.providers.windows import visual
 
-        if not query or len(query) > 64 or not any(ch.isalnum() for ch in query):
-            raise ComputerError("Specify a short, exact label to read from the window.")
         if self._require_visible(info.hwnd) != info.app:
             raise ComputerError("The target app changed.")
 
@@ -2454,6 +2457,43 @@ class ControlProvider(Provider):
             if attempt:
                 raise ComputerError(visual.BLANK_WINDOW)
             time.sleep(0.25)
+        return frame, origin, check_owner
+
+    def _visual_overview(self, info):
+        from gaia.computer.providers.windows import visual
+
+        frame, origin, check_owner = self._capture_window(info)
+        regions = {}
+        seen = set()
+        for label in visual.overview(frame, origin):
+            key = label.text.casefold()
+            if key in seen or looks_secret(label.text) or re.search(r"\d{4}", key):
+                continue
+            region = self._window_region(label.rect, origin, frame.size)
+            group = regions.setdefault(region, [])
+            if len(group) < 5:
+                group.append(label.text)
+                seen.add(key)
+        check_owner()
+        self._check_window(info.hwnd)
+        if not regions:
+            raise ComputerError("No readable short labels in the window image.")
+        # The region is descriptive. No raw label becomes an input target.
+        rows = []
+        for region, labels in regions.items():
+            ident = Identity(name=region, visual=True, window_region=region)
+            row = self._visual_resource(info, ident)[0]
+            row.properties["value"] = labels
+            rows.append(row)
+        return rows
+
+    def _visual_match(self, info, query, *, icon=False, menu=False, ui=None):
+        from gaia.computer.providers.windows import visual
+
+        if not query or len(query) > 64 or not any(ch.isalnum() for ch in query):
+            raise ComputerError("Specify a short, exact label to read from the window.")
+        frame, origin, check_owner = self._capture_window(info)
+        chromium = info.class_name.startswith("Chrome_WidgetWin")
         if icon:
             from gaia.computer.providers.windows import icons
 

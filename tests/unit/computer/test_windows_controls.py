@@ -2628,6 +2628,69 @@ def test_image_query_preserves_punctuation_only_for_visual_text(label):
     assert c._image_terms(icon, c._words(icon)[1:]) == c._words(label)
 
 
+def test_window_overview_groups_short_labels_without_action_references(monkeypatch):
+    from gaia.computer.providers.windows import visual
+
+    provider, _, captures = _window_ocr(monkeypatch)
+    labels = [
+        visual.Label(text, rect, True)
+        for text, rect in [
+            ("Shapes", (120, 10, 140, 30)),
+            ("Colors", (155, 15, 180, 30)),
+            ("Shapes", (130, 30, 150, 40)),
+            ("Password", (10, 30, 40, 45)),
+            ("Code 234567", (10, 60, 60, 85)),
+            ("Tools", (12, 12, 52, 30)),
+        ]
+    ]
+    monkeypatch.setattr(visual, "overview", lambda *_: labels)
+    rows = provider.find("control", "app visual overview")
+    assert captures == [10]
+    assert {r.name: r.properties["value"] for r in rows} == {
+        "top center": ["Shapes", "Colors"],
+        "top left": ["Tools"],
+    }
+    for row in rows:
+        assert not row.actions and "value" in row.content
+        assert not provider.action_spec(row.address, "click")
+    labels.clear()
+    with pytest.raises(ComputerError, match="No readable"):
+        provider.find("control", "app visual overview")
+
+
+def test_window_overview_rechecks_owner_after_ocr(monkeypatch):
+    from gaia.computer.providers.windows import visual
+
+    provider, result, _ = _window_ocr(monkeypatch)
+
+    def change_owner(*_):
+        provider._require_visible = lambda hwnd: "different"
+        return [result]
+
+    monkeypatch.setattr(visual, "overview", change_owner)
+    with pytest.raises(ComputerError, match="window changed"):
+        provider.find("control", "app visual overview")
+
+
+def test_window_overview_filters_sentences_and_invalid_boxes(monkeypatch):
+    from types import SimpleNamespace
+
+    from gaia.computer.providers.windows import visual
+
+    box = SimpleNamespace(x=20, y=10, width=80, height=20)
+    outside = SimpleNamespace(x=190, y=10, width=80, height=20)
+    lines = [
+        [(s, box)]
+        for s in ("Save", "mail@example.org", "123", "http://host", "C) OOOOOO", "oooooooo")
+    ]
+    lines += [[("word", box)] * 6, [("Beyond", outside)]]
+    monkeypatch.setattr(visual, "_lines", lambda frame: (lines, (200, 100)))
+    frame = SimpleNamespace(width=100, height=50)
+    assert list(visual.overview(frame, (-50, 12))) == [
+        visual.Label("Save", (-40, 17, 0, 27), False)
+    ]
+
+
 def test_compact_tab_requires_caption_pixels_again_after_hover(monkeypatch):
     from unittest.mock import Mock
 

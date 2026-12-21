@@ -7318,6 +7318,78 @@ TEST_F(GaiacppSidecar, DesktopLookupRejectsStaleSelectionEvenAfterReview) {
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupOverviewStopsWithoutGuessingAboutMissingApp) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"status":"error","error":"No unique exact app match. Use find and ask which app to open."})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "missing-map"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Blender"},
+                                                   {"query", "visual overview"}}));
+    mock().pushResponse(answerReply("Unexpected additional model call."));
+    Turn run(port_, queryBody("missing-map", "What can you see in the Blender window?", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("missing-map", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_EQ(final->value("answer", ""), "I couldn't identify an open Blender window to inspect.");
+    EXPECT_EQ(modelRequests().size(), 1u);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupOverviewUsesOnlyMeasuredRegionsInOneTurn) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:mspaint","source":"window image","regions":{"top left":["Untitled - Paint","Selection","Tools"],"top center":["Colors"],"elsewhere":["Private"]}})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "image-map"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Paint"},
+                                                   {"query", "visual overview"}}));
+    mock().pushResponse(answerReply("Unexpected additional model call."));
+    Turn run(port_, queryBody("image-map", "What can you see in the Paint window?", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("image-map", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_EQ(final->value("answer", ""), "I can read \"Selection\" and \"Tools\" at the top left, and \"Colors\" at the top center.");
+    EXPECT_EQ(modelRequests().size(), 1u);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupWindowOverviewUsesOnlyCurrentNamedImage) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "overview"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    int i = 0;
+    for (const auto& [q, app] : std::vector<std::pair<std::string, std::string>>{
+            {"What can you see in the Paint window?", "Paint"},
+            {"What tools are visible in the Blender window? Don't click anything.", "Blender"},
+            {"Describe the Windows Settings screenshot.", "Settings"},
+            {"Describe the attached Paint screenshot.", ""},
+            {"What can you see in the Paint window? Click Tools.", ""}}) {
+        mock().pushResponse(answerReply("I see a toolbar."));
+        mock().pushResponse(answerReply("I see a toolbar."));
+        Turn run(port_, queryBody("overview-" + std::to_string(++i), q, opts));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto req = modelRequests().back();
+        if (app.empty()) {
+            EXPECT_EQ(req.value("tools", json::array()).dump().find("\"visual overview\""), std::string::npos);
+            continue;
+        }
+        ASSERT_EQ(req.at("tools").size(), 1u) << q;
+        const auto& props = req.at("tools")[0].at("function").at("parameters").at("properties");
+        EXPECT_EQ(props.at("operation").at("enum"), json::array({"controls"}));
+        EXPECT_EQ(props.at("query").at("enum"), json::array({"visual overview"}));
+        EXPECT_EQ(props.at("app").at("enum"), json::array({app}));
+        auto final = run.waitType("final");
+        ASSERT_TRUE(final);
+        EXPECT_EQ(final->value("answer", ""), "I couldn't check the current window.");
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupPhysicalLabelClickDoesNotOfferLaunch) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json opts = {{"surface", "agent_ui"}, {"session_id", "visual"}, {"model", "Qwen4-35B-A3B-GGUF"}};

@@ -86,6 +86,12 @@ def test_image_click_requires_a_target_from_window_pixels(app, monkeypatch, sour
     act.assert_called_once()
 
 
+def test_simulated_window_cannot_claim_a_real_image_overview(app):
+    app("open", query="Settings")
+    with pytest.raises(ComputerError, match="Windows desktop app"):
+        app("controls", query="visual overview")
+
+
 @pytest.mark.parametrize("query", ["visual icon", "Visual Label "])
 def test_visual_query_needs_a_target(app, query):
     app("open", query="Settings")
