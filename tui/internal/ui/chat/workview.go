@@ -458,6 +458,44 @@ func joinImageSearch(e workEntry, it ActivityItem, src int) bool {
 // open action is left out: the status line carries it. Once it is over
 // (finished), every step is a bullet — including one that never got a result,
 // which is often the one that explains how the turn ended.
+// Collapse planning chatter only around one completed insertion. Keep
+// questions, errors and unrelated actions visible, and all steps in Ctrl+O.
+func foldSlideInsertion(entries []workEntry) []workEntry {
+	if len(entries) < 4 {
+		return entries
+	}
+	expected := [...]string{"Find the Slide menu in Impress", "Open the Slide menu in Impress",
+		"Find New Slide in Impress", "Add a slide in Impress"}
+	var calls []ActivityItem
+	for _, e := range entries {
+		if len(calls) >= len(expected) {
+			return entries
+		}
+		if e.kind == "say" {
+			s := strings.ToLower(e.text)
+			if len(s) > 200 || strings.ContainsAny(s, "?\n0123456789") ||
+				!strings.Contains(s, "slide") || !(strings.Contains(s, "let me ") ||
+				strings.Contains(s, "i'll ") || strings.Contains(s, "i’ll ")) {
+				return entries
+			}
+			continue
+		}
+		if e.kind != "act" || len(e.items) != 1 || e.src != headDerived {
+			return entries
+		}
+		it := e.items[0]
+		if !settledDesktopStep(it) || it.Call.Derived != expected[len(calls)] ||
+			(it.Detail != "" && !(len(calls) == 1 && it.Detail == "Section expanded")) {
+			return entries
+		}
+		calls = append(calls, it)
+	}
+	if len(calls) != len(expected) {
+		return entries
+	}
+	return []workEntry{{kind: "act", src: headDerived, desktopSummary: "Added a slide in Impress", items: calls}}
+}
+
 func buildEntries(items []ActivityItem, expanded, finished bool) []workEntry {
 	items = settleFailures(items, finished)
 	live := -1
@@ -559,7 +597,7 @@ func buildEntries(items []ActivityItem, expanded, finished bool) []workEntry {
 		}
 	}
 	if finished && !expanded {
-		return foldImageClick(foldDesktopSearch(foldControlClicks(out)))
+		return foldImageClick(foldDesktopSearch(foldControlClicks(foldSlideInsertion(out))))
 	}
 	return out
 }

@@ -11,6 +11,36 @@ import (
 	"github.com/amd/gaia/tui/internal/event"
 )
 
+func TestDesktopFoldVerifiedSlideInsertion(t *testing.T) {
+	var items []ActivityItem
+	for _, args := range []string{
+		`{"operation":"controls","app":"LibreOffice Impress","query":"Slide"}`,
+		`{"operation":"expand","app":"app:simpress","control":"Slide [abcdef123456]"}`,
+		`{"operation":"controls","app":"app:simpress","query":"New Slide"}`,
+		`{"operation":"press","app":"app:simpress","control":"New Slide Ctrl+M [abcdef123456]"}`,
+	} {
+		call := desktopCall(json.RawMessage(args))
+		items = append(items, ActivityItem{Kind: "note", Content: "Let me look for the Slide menu."},
+			ActivityItem{Kind: "tool", Tool: "pc_app", Call: call, Content: call.Derived, Done: true})
+	}
+	items[3].Detail = "Section expanded"
+	if got := buildEntries(items, false, true); len(got) != 1 || entryText(got[0]) != "Added a slide in Impress" || len(got[0].items) != 4 {
+		t.Fatalf("expected one verified edit, got %+v", got)
+	}
+	if len(buildEntries(items, true, true)) != 8 {
+		t.Fatal("lost expanded actions")
+	}
+	items[7].DesktopUnconfirmed = true
+	if len(buildEntries(items, false, true)) == 1 {
+		t.Fatal("hid uncertainty")
+	}
+	items[7].DesktopUnconfirmed = false
+	items[0].Content = "Should I add this slide?"
+	if len(buildEntries(items, false, true)) == 1 {
+		t.Fatal("hid a question")
+	}
+}
+
 func TestDesktopPreambleRemainsInExpandedView(t *testing.T) {
 	call := desktopCall(json.RawMessage(`{"operation":"controls","app":"LibreOffice Impress","query":"slide title"}`))
 	note := "I'll help you set the title on the slide in LibreOffice Impress. Let me first find the slide title control."
