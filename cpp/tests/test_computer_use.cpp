@@ -1554,6 +1554,27 @@ TEST(ComputerUseAgentTest, MouseMenuBindsImageAndTitleToUserWords) {
     EXPECT_TRUE(contains(log, "\"_image_request\":true")) << log;
 }
 
+TEST(ComputerUseAgentTest, MouseMenuWithQuestionPreservesOtherLookups) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
+    backend.set("sim");
+    observation.set(R"({"app":"app:notepad","results":[{"address":"View [123456abcdef]"}]})");
+    Rig rig;
+    auto options = rig.options(false);
+    options.interactiveApps = true;
+    GaiaAgent agent(rig.config(), options);
+    agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    for (const auto* label : {"View", "Word wrap"})
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation", "controls"}, {"app", "Notepad"}, {"query", label}}));
+    rig.mock.pushResponse(answer("Checked."));
+    agent.processQuery("In Notepad, click the View menu with the mouse and tell me whether Word wrap is on.");
+    const auto log = rig.starts();
+    EXPECT_TRUE(contains(log, "visual menu View")) << log;
+    EXPECT_TRUE(contains(log, "Word wrap")) << log;
+    EXPECT_FALSE(contains(log, "visual menu Word wrap")) << log;
+}
+
 TEST(ComputerUseAgentTest, NamedMenuDoesNotLaunchOrReverseTheRequestedChange) {
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
     backend.set("sim");

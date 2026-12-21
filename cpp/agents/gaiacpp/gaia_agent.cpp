@@ -732,6 +732,26 @@ std::string pointerMenuLabel(const std::string& text) {
     return match[1].str();
 }
 
+// A menu followed by a question needs the normal multi-step agent. Only
+// ground the requested menu in pixels, never rewrite the follow-up read.
+std::string mouseMenuLookup(const std::string& request, const json& args) {
+    if (request.size() > 512) return {};
+    const auto text = detail::lowerAscii(request);
+    const auto comma = text.find(',');
+    if (comma == std::string::npos) return {};
+    auto app = detail::lowerAscii(args.value("app", ""));
+    if (app.rfind("app:", 0) == 0) app.erase(0, 4);
+    if (app.empty() || (text.substr(0, comma) != "in " + app && text.substr(0, comma) != "please in " + app))
+        return {};
+    const auto split = text.find(" with the mouse and ", comma);
+    if (split == std::string::npos) return {};
+    const auto label = pointerMenuLabel(request.substr(0, split));
+    if (label.empty()) return {};
+    const auto query = detail::lowerAscii(args.value("query", ""));
+    const auto target = detail::lowerAscii(label);
+    return query == target || query == target + " menu" ? label : std::string{};
+}
+
 std::string namedMenuOperation(const std::string& text) {
     if (!pointerMenuLabel(text).empty()) return "click";
     static const std::regex menu(
@@ -1967,6 +1987,8 @@ void GaiaAgent::registerTools() {
                 if (!wheelDirection_.empty()) args["query"] = wheelQuery();
                 if (const auto label = pointerMenuLabel(turnRequest()); !label.empty())
                     args["query"] = "visual menu " + label;
+                else if (const auto target = mouseMenuLookup(turnRequest(), args); !target.empty())
+                    args["query"] = "visual menu " + target;
                 const auto title = wheelApp_.empty() ? desktopWindowTitle(turnRequest()) : wheelTitle_;
                 if (!title.empty()) {
                     auto label = args.value("query", "");
