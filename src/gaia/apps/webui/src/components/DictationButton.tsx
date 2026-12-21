@@ -72,6 +72,15 @@ function listenForPause(job: Capture, stream: MediaStream, onQuiet: () => void) 
     }, 50);
 }
 
+// Whisper can hear "Claude" as "claw". Offer a correction only in navigation
+// commands. Never substitute an app name in dictated or quoted content.
+function ambiguousApp(text: string) {
+    if (!/^(?:(?:please|could you|can you) )?(?:switch |open |in \w+,? open )/i.test(text)) return;
+    if (/\b(?:type|write|say|dictate|paste|send|enter|insert|message)\b|["“”]/i.test(text)) return;
+    const match = /(?:^|[.,!?] +(?:then )?| then |^(?:please|could you|can you) )switch (claw)(?= to (?:code|chats?)\b)/i.exec(text);
+    if (match) return { text, index: match.index + match[0].length - match[1].length };
+}
+
 interface DictationProps {
     onText: (text: string) => void;
     onCommand?: (text: string) => void;
@@ -81,6 +90,7 @@ export function DictationButton({ onText, onCommand }: DictationProps) {
     const picked = usePickedElementsStore((state) => state.chips.length > 0);
     const callbacks = useRef({ onText, onCommand });
     callbacks.current = { onText, onCommand: picked ? undefined : onCommand };
+    const [review, setReview] = useState<ReturnType<typeof ambiguousApp>>();
     const [command, setCommand] = useState(false);
     const t = useT();
     const current = useRef<Capture | null>(null);
@@ -144,7 +154,9 @@ export function DictationButton({ onText, onCommand }: DictationProps) {
                     const commandText = text.trim();
                     if (voice && !commandText) { finish(t('composer.noVoice')); return; }
                     if (voice && job.send && !limited && callbacks.current.onCommand) {
-                        callbacks.current.onCommand(commandText);
+                        const suggestion = ambiguousApp(commandText);
+                        if (suggestion) setReview(suggestion);
+                        else callbacks.current.onCommand(commandText);
                     } else {
                         callbacks.current.onText(text);
                     }
@@ -171,6 +183,25 @@ export function DictationButton({ onText, onCommand }: DictationProps) {
             finish(t('composer.micError'));
         }
     };
+    if (review) {
+        const { text, index } = review;
+        const before = text.slice(0, index);
+        const after = text.slice(index + 'claw'.length);
+        const resolve = (accept: boolean) => {
+            setReview(undefined);
+            if (accept && callbacks.current.onCommand) callbacks.current.onCommand(before + 'Claude' + after);
+            else callbacks.current.onText(text);
+        };
+        return <div className="dictation-status voice-review" role="group" aria-label={t('composer.checkApp')}
+            onKeyDown={(event) => {
+                if (event.key === 'Escape') { event.stopPropagation(); resolve(false); }
+            }}>
+            <strong>{t('composer.checkApp')}</strong>
+            <div dir="auto">{before}<strong>Claude</strong>{after}</div>
+            {onCommand && !picked && <button type="button" onClick={() => resolve(true)}>{t('composer.useClaude')}</button>}
+            <button autoFocus type="button" onClick={() => resolve(false)}>{t('composer.editTranscript')}</button>
+        </div>;
+    }
     const Icon = status === 'idle' ? Mic : command ? X : status === 'listening' ? Square : X;
     const label = status === 'idle' ? t('composer.dictate') : command ? t('composer.cancelVoice') : status === 'listening' ? t('composer.finishVoice') : t('composer.cancelVoice');
     return <>

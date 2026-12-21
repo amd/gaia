@@ -119,6 +119,38 @@ it('sends one voice command after speech and a pause, then releases the mic', as
     expect(close).toHaveBeenCalledTimes(1);
 });
 
+it.each(['accept', 'edit', 'escape', 'draft'])('reviews an ambiguous spoken app name before acting (%s)', async mode => {
+    const { begin, tick, onCommand, onText, view } = voiceSetup();
+    const text = 'In Slack, open Files. Then switch claw to Code.';
+    vi.mocked(dictate).mockResolvedValue(text);
+    await begin();
+    await tick(400, 0.1);
+    await tick(1600);
+    expect(onCommand).not.toHaveBeenCalled();
+    if (mode === 'draft') {
+        view.rerender(<DictationButton onText={onText} />);
+        expect(screen.queryByText('Use Claude')).toBeNull();
+    }
+    if (mode === 'escape') fireEvent.keyDown(screen.getByText('Edit transcript'), { key: 'Escape' });
+    else fireEvent.click(screen.getByText(mode === 'accept' ? 'Use Claude' : 'Edit transcript'));
+    if (mode === 'accept') expect(onCommand).toHaveBeenCalledExactlyOnceWith(text.replace('claw', 'Claude'));
+    else {
+        expect(onText).toHaveBeenCalledExactlyOnceWith(text);
+        expect(onCommand).not.toHaveBeenCalled();
+    }
+});
+
+it.each(['Switch Claude to Code.', 'Open Notepad. Type switch claw to code.', 'Switch Claw to settings.'])(
+    'leaves other commands unchanged (%s)', async text => {
+        const { begin, tick, onCommand } = voiceSetup();
+        vi.mocked(dictate).mockResolvedValue(text);
+        await begin();
+        await tick(400, 0.1);
+        await tick(1600);
+        expect(onCommand).toHaveBeenCalledExactlyOnceWith(text);
+    }
+);
+
 it('keeps the transcript editable if a draft appears while speaking', async () => {
     const { begin, tick, onCommand, onText, view } = voiceSetup();
     await begin();

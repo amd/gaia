@@ -232,6 +232,19 @@
     font-size: 12px;
 }
 
+.voice-review { min-width: 0; line-height: 1.5; }
+.voice-review strong { color: var(--text-primary); }
+.voice-review > div { max-height: 7.5em; overflow: auto; margin: 4px 0; }
+.voice-review button {
+    margin: 4px 8px 4px 0;
+    padding: 6px 12px;
+    border-radius: var(--radius-full);
+    color: var(--text-primary);
+    border: 1px solid currentColor;
+}
+.voice-review button:not(:last-child) { background: var(--action-fill); color: var(--action-fill-text); border-color: transparent; }
+.voice-review button:hover { opacity: 0.85; }
+
 .composer-send {
     display: inline-flex;
     align-items: center;
