@@ -22,6 +22,19 @@ func TestDesktopApprovalDetailDoesNotRepeatHeadlineTime(t *testing.T) {
 	}
 }
 
+func TestDesktopVisualWindowProgress(t *testing.T) {
+	for _, query := range []string{"visual question private", "visual menu private", "window private | Visual overview", "window private|visual label private"} {
+		args, err := json.Marshal(map[string]string{"operation": "controls", "app": "Paint", "query": query})
+		if err != nil {
+			t.Fatal(err)
+		}
+		info := desktopCall(args)
+		if info.desktopStep != "image" || info.Derived != "Check the window image in Paint" {
+			t.Fatalf("unexpected image progress for %q: %+v", query, info)
+		}
+	}
+}
+
 func TestDesktopWindowActionsKeepPrivateTextOutOfProgress(t *testing.T) {
 	for raw, want := range map[string]string{
 		`{"operation":"controls","app":"app:mspaint","query":"visual icon private"}`:                   "Check the window image in Paint",

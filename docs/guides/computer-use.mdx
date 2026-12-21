@@ -40,6 +40,25 @@ If you move the pointer or type during the calculation, GAIA pauses. Say or
 type “Resume” when you're ready. GAIA checks the display before continuing.
 If it can't verify the last step, check the app before starting over.
 
+### See what GAIA is checking
+
+Try “What shape is selected in Paint?” or “Where is World clock in Clock?”
+For an app with multiple windows, name the document. Keep that window visible.
+GAIA can inspect the controls Windows exposes or check the image of one
+window. It can read visible labels and use a local vision model for icons
+and questions about the image. A minimized window has no visible image to
+check. If GAIA cannot identify a unique window, bring the right one into
+view and specify its title.
+
+Watch the activity line to tell when GAIA is reading the screen or clicking.
+Expand the activity for individual steps. A visual description alone cannot
+confirm a change. For example, ask GAIA to draw an oval in Paint and check
+that the canvas changed.
+
+GAIA can also open Google Flights in a managed Chrome window for supported
+fare searches. It does not take over your existing Chrome tabs. The browser
+limits in the system tools section below apply to ordinary browser windows.
+
 ## Configure the system computer-use tools
 
 The separate system tools, including the `--computer-use` command-line
@@ -214,7 +233,7 @@ window. When an app has one, its results carry a note saying to use the
 connector first, or that connecting it is the better route; computer use stays
 the backup.
 
-## What it never does
+## What the system tools never do
 
 - Raise its own level or give itself an app. Only you do that.
 - Read or type into a password field, or a field whose name says it holds a

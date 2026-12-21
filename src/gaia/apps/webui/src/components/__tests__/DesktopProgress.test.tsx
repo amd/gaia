@@ -79,7 +79,7 @@ it('describes a Slack tab check without assuming it needed a click', () => {
     expect(transcriptSummary([{ ...row, refused: true }])).not.toBe('Checked Slack');
 });
 
-it.each(['visual overview', 'visual question', 'visual question Private'])('shows %s without exposing screen content or claiming a click', query => {
+it.each(['visual overview', 'visual question', 'visual question Private', 'window Private | visual overview', 'window Private|Visual question Private'])('shows %s without exposing screen content or claiming a click', query => {
     const row = { ...reads[0], result: 'Private', detail: JSON.stringify({
         operation: 'controls', app: 'Paint', query,
     }) };

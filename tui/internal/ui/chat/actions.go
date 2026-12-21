@@ -104,6 +104,7 @@ type fileChange struct {
 	Shared int
 }
 
+var desktopVisual = regexp.MustCompile(`(?i)^(?:window [^|]+\|\s*)?visual (?:label|icon|menu|overview|question)(?:\s|$)`)
 var desktopRef = regexp.MustCompile(` \[[0-9a-f]{12}\]$`)
 var desktopFare = regexp.MustCompile(`^[$€£][0-9,]+, (?:[a-z]+ price, )?[A-Z][a-z]{2} [0-9]{1,2} to [A-Z][a-z]{2} [0-9]{1,2}$`)
 
@@ -131,8 +132,7 @@ func desktopCall(args json.RawMessage) callInfo {
 			info.Category = "desktop"
 		}
 		info.Derived = "Read " + app
-		query := strings.ToLower(argValue(args, "query"))
-		if query == "visual overview" || query == "visual question" || strings.HasPrefix(query, "visual icon ") || strings.HasPrefix(query, "visual label ") {
+		if desktopVisual.MatchString(strings.TrimSpace(argValue(args, "query"))) {
 			info.desktopStep = "image"
 			info.Derived = "Check the screen"
 			if app != "the app" {

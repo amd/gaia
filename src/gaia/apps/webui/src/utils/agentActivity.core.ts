@@ -38,9 +38,12 @@ export function desktopOperation(detail = ''): string {
     return operationKey(desktopArgs(detail));
 }
 
+function windowQuery(query: unknown): string {
+    return typeof query === 'string' ? query.trim().replace(/^window [^|]+\|\s*/i, '') : '';
+}
+
 function visualLookup(args: Record<string, unknown>): boolean {
-    return args.operation === 'controls' && typeof args.query === 'string'
-        && /^(?:window [^|]+\|\s*)?visual (?:label|icon|menu|overview|question)(?:\s|$)/i.test(args.query);
+    return args.operation === 'controls' && /^visual (?:label|icon|menu|overview|question)(?:\s|$)/i.test(windowQuery(args.query));
 }
 
 export function desktopVisualRead(detail = ''): boolean {
@@ -589,7 +592,7 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
             const argsForImage = desktopArgs(step.detail);
             const imageApp = knownApp(argsForImage.app);
             if (imageApp && argsForImage.operation === 'controls' &&
-                typeof argsForImage.query === 'string' && /^visual (?:overview$|question(?:\s|$))/i.test(argsForImage.query))
+                /^visual (?:overview$|question(?:\s|$))/i.test(windowQuery(argsForImage.query)))
                 return t('activity.desktopChecked', { app: imageApp });
             const match = visualMatchLabel(step, t);
             if (!match && step.windowRegion == null) {
