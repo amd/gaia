@@ -1203,8 +1203,11 @@ class AppProvider(Provider):
         front_before = next((w.hwnd for w in windows if w.focused), 0)
         pids_before = {p.pid for p in _running_processes().get(entry.exe or "", [])}
         try:
-            # Windows-only API for an installed Start menu entry.
-            os.startfile(target)  # noqa: S606  # pylint: disable=no-member
+            if component:
+                libreoffice.open_component(component)
+            else:
+                # Windows-only API for an installed Start menu entry.
+                os.startfile(target)  # noqa: S606  # pylint: disable=no-member
         except OSError as e:
             raise ComputerError(
                 f"Windows could not open {entry.name}: {e}. The app may have been "

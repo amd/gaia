@@ -370,9 +370,39 @@ def test_office_component_launch_and_host_match(monkeypatch, tmp_path):
     monkeypatch.setattr(provider, "_windows", Mock(side_effect=[[], [window]]))
     monkeypatch.setattr(A, "_running_processes", lambda: {})
     launch = Mock()
-    monkeypatch.setattr(A.os, "startfile", launch, raising=False)
+    monkeypatch.setattr(office, "open_component", launch)
     assert provider._launch(entry, 1)["window"] == "window:8"
-    launch.assert_called_once_with(str(program))
+    launch.assert_called_once_with(program)
+
+
+def test_office_launch_uses_desktop_shell_without_arguments(tmp_path, monkeypatch):
+    import ctypes
+    import sys
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    monkeypatch.setitem(
+        sys.modules, "comtypes.automation", SimpleNamespace(VARIANT=ctypes.c_long)
+    )
+    shell = Mock()
+    desktop = Mock()
+    target = tmp_path / "path with spaces" / "simpress.exe"
+    find = shell.Windows.return_value.FindWindowSW
+    find.return_value = None
+    with pytest.raises(A.ComputerError, match="not available"):
+        A.libreoffice._open_on_desktop(shell, target)
+    shell.ShellExecute.assert_not_called()
+
+    def find_desktop(location, root, kind, handle, flags):
+        assert (kind, flags) == (8, 1)
+        ctypes.cast(handle, ctypes.POINTER(ctypes.c_long))[0] = 42
+        return desktop
+
+    find.side_effect = find_desktop
+    A.libreoffice._open_on_desktop(shell, target)
+    desktop.Document.Application.ShellExecute.assert_called_once_with(
+        str(target), "", str(target.parent), "open", 1
+    )
 
 
 def test_build_rows_skips_nameless_entries_and_categorises():
