@@ -270,6 +270,7 @@ class Identity:
     # Physical screen origin and pixel dimensions of the captured window.
     visual_frame: tuple[int, ...] = ()
     dismissible: bool = False
+    dialog_hwnd: int = 0
     window_region: str = ""
     # UIA identity corroborating an OCR fragment beside a navigation glyph.
     visual_peer: tuple[int, ...] = ()
@@ -333,6 +334,8 @@ class Identity:
 
     @property
     def actions(self) -> List[str]:
+        if self.dialog_hwnd:
+            return ["dismiss"]
         if self.scroll_position is not None:
             return ["scroll"]
         if self.canvas:
@@ -1332,7 +1335,7 @@ class _Win32:
         self._send_pair(hwnd, check, 0x74)
 
     def dismiss(self, hwnd, check):
-        """One Escape down/up pair for a verified focused dropdown."""
+        """One Escape down/up pair for a verified focused dropdown or dialog."""
         self._send_pair(hwnd, check, 0x1B)
 
     def type_query(self, hwnd, check, text):
@@ -2880,7 +2883,7 @@ class ControlProvider(Provider):
         row.properties["source"] = "Windows UI Automation"
         return [row]
 
-    def _dialog_title(self, info):
+    def _active_dialog(self, info):
         """Read only an active, visible dialog owned by this exact frame."""
         win = self.win
         check = self._window_guard(info)
@@ -2920,6 +2923,10 @@ class ControlProvider(Provider):
             or win.text(popup) != title
         ):
             raise ComputerError(missing)
+        return popup, title
+
+    def _dialog_title(self, info):
+        _, title = self._active_dialog(info)
         row = self._visual_resource(info, Identity(name="Dialog", visual=True))[0]
         row.properties["value"] = f'The active dialog is "{title}".'
         row.properties["source"] = "Windows UI Automation"
@@ -3259,6 +3266,24 @@ class ControlProvider(Provider):
         ]
 
     def _find_in(self, info: WindowInfo, words: Sequence[str]) -> List[Resource]:
+        # The chooser is a separate top-level window. Never resolve its
+        # Close button against the document frame behind it.
+        if info.app == "simpress" and " ".join(words) in {
+            "select a template",
+            "select a template dialog",
+            "template picker",
+            "template chooser",
+            "template dialog",
+        }:
+            popup, title = self._active_dialog(info)
+            if title != "Select a Template":
+                raise ComputerError("The template chooser is not active.")
+            return self._visual_resource(
+                info,
+                Identity(
+                    name=title, dialog_hwnd=popup, automation_id=f"dialog-{popup}"
+                ),
+            )
         tab_lookup = list(words) == ["tabs"] and info.app != "managedchrome"
         if info.app == "mspaint" and list(words) == ["canvas"]:
             from gaia.computer.providers.windows import paint
@@ -3705,10 +3730,45 @@ class ControlProvider(Provider):
         self._table.update(hwnd, gen, n, found)
         return el, found, state
 
+    def _check_dialog(self, info, ident):
+        if info.app != "simpress" or self._active_dialog(info) != (
+            ident.dialog_hwnd,
+            ident.name,
+        ):
+            raise Refused("The active dialog changed. Find it again.")
+
+    def _dismiss_dialog(self, info, ident):
+        win = self.win
+        popup = ident.dialog_hwnd
+        guard = self.input_guard.checkpoint()[1] if self.input_guard else None
+
+        def check():
+            self._check_dialog(info, ident)
+            if guard:
+                guard()
+
+        # One Escape only. A nested menu may consume it without closing the
+        # chooser, so require both disappearance and return to the same frame.
+        win.dismiss(popup, check)
+        watch = self.input_guard.watch() if self.input_guard else None
+        owner = self._window_guard(info)
+        for delay in (0, 0.04, 0.08, 0.16, 0.24, 0.32):
+            if delay:
+                time.sleep(delay)
+            if watch:
+                watch()
+            owner()
+            if not win.user32.IsWindowVisible(popup) and win.foreground() == info.hwnd:
+                return {"confirmed": True, "now": "dismissed"}
+        raise NotConfirmed("control", "dismiss", ident.name, "dialog still unverified")
+
     def _current(self, address: str):
         hwnd, gen, n, ident = self._entry(address)
         app = self._require_visible(hwnd)
         self._check_window(hwnd)
+        if ident.dialog_hwnd:
+            self._check_dialog(self._window_info(hwnd), ident)
+            return hwnd, app, ident, {"enabled": True}
         _, found, state = self._com(lambda ui: self._locate(ui, hwnd, gen, n, ident))
         return hwnd, app, found, state
 
@@ -3808,6 +3868,8 @@ class ControlProvider(Provider):
         expected = action_risk(ident, action)
         self._require_visible(hwnd)
         self._check_window(hwnd)
+        if ident.dialog_hwnd:
+            return self._dismiss_dialog(self._window_info(hwnd), ident)
         guard = None
         activation_front = None
         if self.input_guard:

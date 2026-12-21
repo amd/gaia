@@ -707,6 +707,53 @@ def test_actions_follow_patterns():
 
 
 @pytest.mark.parametrize(
+    "case", ["valid", "changed", "renamed", "covered", "still open", "input"]
+)
+def test_template_chooser_dismissal_checks_owner_and_outcome(case, monkeypatch):
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+    p = Mock()
+    info = c.WindowInfo(10, pid=123, app="simpress")
+    p._visual_resource.side_effect = lambda w, i: [i]
+    p._active_dialog.return_value = (20, "Select a Template")
+    (item,) = ControlProvider._find_in(p, info, ["select", "a", "template"])
+    assert item.actions == ["dismiss"]
+    p._active_dialog.return_value = (21, item.name)
+    (replacement,) = ControlProvider._find_in(p, info, ["template", "picker"])
+    assert c._semantic_key(item) != c._semantic_key(replacement)
+    p._active_dialog.return_value = (
+        21 if case == "changed" else 20,
+        "Save" if case == "renamed" else item.name,
+    )
+    p._check_dialog.side_effect = lambda w, i: ControlProvider._check_dialog(p, w, i)
+    p.win.foreground.return_value = 11 if case == "covered" else 10
+    p.win.user32.IsWindowVisible.return_value = case == "still open"
+    guard = Mock()
+    if case == "input":
+        guard.side_effect = c.Refused("User input")
+    p.input_guard.checkpoint.return_value = (0, guard)
+    sent = []
+
+    def dispatch(hwnd, check):
+        check()
+        sent.append(hwnd)
+
+    p.win.dismiss.side_effect = dispatch
+    if case in {"changed", "renamed", "input"}:
+        with pytest.raises(c.Refused):
+            ControlProvider._dismiss_dialog(p, info, item)
+        assert not sent
+    elif case == "valid":
+        assert ControlProvider._dismiss_dialog(p, info, item)["confirmed"]
+        assert sent == [20]
+    else:
+        with pytest.raises(c.NotConfirmed):
+            ControlProvider._dismiss_dialog(p, info, item)
+        assert sent == [20]
+
+
+@pytest.mark.parametrize(
     "case",
     [
         "valid",
@@ -747,6 +794,7 @@ def test_active_dialog_matches_its_window_twice(case):
         CurrentIsPassword=case == "password",
     )
     p._com.side_effect = lambda read: read(ui)
+    p._active_dialog.side_effect = lambda w: ControlProvider._active_dialog(p, w)
     p._visual_resource.return_value = [Mock(properties={})]
     if case == "valid":
         (row,) = ControlProvider._dialog_title(p, info)
