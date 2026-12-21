@@ -106,5 +106,6 @@
     "statuses": ["running", "waiting", "done", "failed"],
     "meta_fields": ["version", "id", "title", "kind", "status", "created_at", "updated_at", "pid", "turns"],
     "transcript_fields": ["user", "answer", "error"]
-  }
+  },
+  "lemonade_status_values": ["ok", "bad-address", "unauthorized", "server-error", "not-running", "unresponsive", "unreachable"]
 }
