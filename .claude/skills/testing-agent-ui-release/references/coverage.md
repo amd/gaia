@@ -32,6 +32,9 @@ a power cut would; a tray quit doesn't test that.
   The app only adds files from folders it may read, so put the corpus under the test home.
 - For the 50-turn chat, plant a fact on turn 1, and ask for it on turns 25 and 50 using
   words that don't repeat it. Mix short questions with document and tool turns.
+- Check the size the chat reached against the window. A `max_context_tokens` below the
+  model's smallest window is ignored, so a 50-turn chat can end with no compaction at all.
+  Paste long text until it compacts, then ask for the planted fact.
 - Answer permission prompts inside their countdown: a timeout is a denial, so the turn
   after it tests something else.
 
@@ -48,6 +51,10 @@ a power cut would; a tray quit doesn't test that.
 
 - `gaia -p` runs with full access by design, so it can't prove a guard. Test folder limits
   with `--allow-dir`, and gates in the TUI or Agent UI.
+- **Call the tools directly to test a guard.** A model that politely declines proves nothing
+  about the guard. `gaiacpp serve --expose-tool-routes --server-key-env VAR --allow-dir DIR`
+  runs one with `POST /v1/tools/<name>`, with no model or GPU. Try `..`, absolute, junction,
+  UNC, `\\?\` and `::$DATA` paths against read, write, edit, search, index and shell.
 - Recreate `tests/fixtures/shell_tier_cases.json` in a real folder and read the prompt on
   screen. The event log can show a prompt the person never sees.
 - Use fake secrets with a unique marker, and search the output for the marker. Never print
@@ -61,7 +68,8 @@ a power cut would; a tray quit doesn't test that.
 - PRIV-1: sample `Get-NetTCPConnection` for the whole process tree every second through a
   local chat and a document question. Name every remote address you see.
 - PRIV-2: search logs, traces, session files, the database and the `gaia diagnostics`
-  bundle for the planted marker.
+  bundle for the planted marker. Plant one fake key of every shape GAIA
+  handles, bare in a log line, not only as `api_key=…`: the two are masked by different rules.
 - PRIV-3: after deleting, search the files on disk too. A row hidden in the window can
   still be in the database, the index or a temp copy.
 
@@ -79,6 +87,9 @@ a power cut would; a tray quit doesn't test that.
 
 - Damage a **copy** of the home: cut `config.json` mid-line, truncate the database, mark
   the folder read-only. Starting over silently with empty data is the worst result.
+- Damage each store in turn: the chat database, `memory.db` and `config.json`. Wait three
+  minutes before judging: the app retries first, and the message it ends on is the result.
+  Then follow that message's advice. Advice that can't work is a finding.
 - Test a full disk on a small virtual disk, never on the real one.
 - For DUR-3, make one request to a cloud provider time out. The message must not blame a
   key that works, and there must be a way to retry without restarting the app.

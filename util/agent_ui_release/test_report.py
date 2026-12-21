@@ -652,8 +652,10 @@ def main() -> None:
     sp.add_argument("item")
     sp.add_argument("status", choices=ITEM_STATES)
     sp.add_argument("--note")
-    sp.add_argument("--evidence", nargs="*")
-    sp.add_argument("--metric", nargs="*", help="Measured numbers, NAME=NUMBER")
+    sp.add_argument("--evidence", nargs="*", action="extend")
+    sp.add_argument(
+        "--metric", nargs="*", action="extend", help="Measured numbers, NAME=NUMBER"
+    )
 
     p("cover", cmd_cover)
 
@@ -668,7 +670,7 @@ def main() -> None:
     sp.add_argument("--repro", default="")
     sp.add_argument("--expected", default="")
     sp.add_argument("--actual", default="")
-    sp.add_argument("--evidence", nargs="*")
+    sp.add_argument("--evidence", nargs="*", action="extend")
 
     sp = p("link", cmd_link)
     sp.add_argument("finding")

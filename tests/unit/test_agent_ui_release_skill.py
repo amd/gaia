@@ -358,6 +358,28 @@ def test_a_measured_cell_cannot_pass_without_its_numbers(tmp_path):
     assert "health_p95_ms=27" in (tmp_path / "report.md").read_text(encoding="utf-8")
 
 
+def test_a_repeated_metric_or_evidence_flag_keeps_every_value(tmp_path, monkeypatch):
+    _init(tmp_path)
+    for name in ("a.png", "b.png"):
+        (tmp_path / name).write_bytes(b"x")
+    argv = [
+        "test_report.py",
+        "set",
+        str(tmp_path),
+        "PERF-2",
+        "passed",
+        "--note",
+        "seen",
+    ]
+    argv += ["--metric", "health_p95_ms=27", "--metric", "index_s=222"]
+    argv += ["--evidence", "a.png", "--evidence", "b.png"]
+    monkeypatch.setattr("sys.argv", argv)
+    report.main()
+    item = next(i for i in report.load(tmp_path)["items"] if i["id"] == "PERF-2")
+    assert item["metrics"] == {"health_p95_ms": 27, "index_s": 222}
+    assert item["history"][-1]["evidence"] == ["a.png", "b.png"]
+
+
 def test_compare_flags_what_got_worse_in_the_right_direction(tmp_path, capsys):
     old, new = tmp_path / "old", tmp_path / "new"
     for run, ttft, tps in ((old, 1, 80), (new, 1.1, 40)):
