@@ -77,7 +77,7 @@ def at_end(ui, root, hwnd, view, thumbnail):
         return False
     pane = view.CurrentBoundingRectangle
     tile = thumbnail.CurrentBoundingRectangle
-    if not (pane.top <= tile.top < tile.bottom <= pane.bottom):
+    if not pane.top <= tile.top < tile.bottom <= pane.bottom:
         return False
     scrollbars = root.FindAll(
         u.TreeScope_Descendants,
@@ -267,7 +267,11 @@ def _editing(frame):
 
 def enter_text(provider, hwnd, ident, release, text):
     win = provider.win
-    if type(release) is not int or not ident.slide_placeholder:
+    if (
+        not isinstance(release, int)
+        or isinstance(release, bool)
+        or not ident.slide_placeholder
+    ):
         raise Refused("Could not verify the placeholder click. No text sent.")
     owner = provider._table.owner(hwnd)
     x, y = ident.centre()

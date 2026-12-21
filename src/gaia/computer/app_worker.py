@@ -721,7 +721,9 @@ class AppSession:
         if expected is not None and (
             not isinstance(expected, list)
             or len(expected) != 2
-            or any(type(n) is not int or n < 1 for n in expected)
+            or any(
+                not isinstance(n, int) or isinstance(n, bool) or n < 1 for n in expected
+            )
             or provider._slide_position(target) != tuple(expected)
         ):
             raise Refused("The active slide changed. Check Impress before continuing.")
