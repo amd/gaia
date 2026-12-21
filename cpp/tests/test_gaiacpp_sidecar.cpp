@@ -7376,6 +7376,40 @@ TEST_F(GaiacppSidecar, DesktopLookupSearchSettingsStopsOnUnverifiedWindow) {
     EXPECT_EQ(modelRequests().back().at("tools").size(), 1u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupInvalidRouteAsksOnceWithoutTryingOtherApps) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "bad-route"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    const json args = {{"operation","navigate"}, {"query","Cloud Chats > Slack Home > Threads"}};
+    mock().pushResponse(nativeToolReply("pc_app", args));
+    mock().pushResponse(nativeToolReply("pc_app", args));
+    mock().pushResponse(answerReply("Unexpected fallback."));
+    Turn run(port_, queryBody("bad-route", "In Cloud, open chats. Then open home in Slack and check for threads. Use the mouse.", opts));
+    ASSERT_TRUE(run.waitDone(seconds(10))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->value("answer", ""), "I couldn't match the app names and tabs. Which app and tab should I open first?");
+    EXPECT_EQ(modelRequests().size(), 1u);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupStopsIdenticalRejectedLookupsInTerminal) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN}
+    }));
+    const json opts = {{"surface", "tui"}, {"session_id", "bad-find"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    const json args = {{"operation","find"}, {"query","Slack"}};
+    mock().pushResponse(nativeToolReply("pc_app", args));
+    mock().pushResponse(nativeToolReply("pc_app", args));
+    mock().pushResponse(answerReply("Unexpected fallback."));
+    Turn run(port_, queryBody("bad-find", "Is Calculator running?", opts));
+    ASSERT_TRUE(run.waitDone(seconds(10))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->value("answer", ""), "I couldn't verify the requested desktop action. I stopped before sending it.");
+    EXPECT_EQ(modelRequests().size(), 2u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupStopsTabRouteOnFirstMissingTarget) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},

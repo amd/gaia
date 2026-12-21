@@ -4732,6 +4732,13 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         if (result.value("status", "") == "denied") return "I skipped the Settings search.";
         return "I couldn't verify the search in Windows Settings. I stopped without selecting a result.";
     }
+    // A route is bound to the entire turn and must be the first tool call.
+    // Retrying, even with new arguments, cannot satisfy that constraint.
+    if (error == "Argument validation failed: Use navigate once with the requested tabs in order.") {
+        if (options_.scheduledDesktop)
+            return "I couldn't verify the requested app sequence. I stopped before sending that navigation request.";
+        return "I couldn't match the app names and tabs. Which app and tab should I open first?";
+    }
     // A changed reference may be resolved by one fresh listing. Repeated
     // refusals with newly minted IDs evade the normal identical-call check.
     if (error == "Argument validation failed: Use only the requested Impress control and action.")
@@ -4758,6 +4765,18 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         error.get_ref<const std::string&>().find("Argument validation failed:") == 0 &&
         (!navigationLabel(turnRequest()).empty() || pointerInspection(turnRequest())))
         return "I couldn't verify the requested control. I stopped without sending that action.";
+    // Allow a correction or a fresh observation. Two adjacent, identical
+    // validation failures contain no new information for the model.
+    if (error.is_string() && error.get_ref<const std::string&>().find("Argument validation failed:") == 0 &&
+        turnToolCalls().size() >= 2) {
+        const auto& last = turnToolCalls().back();
+        const auto& prior = turnToolCalls()[turnToolCalls().size() - 2];
+        if (last.name == name && prior.name == name && !prior.succeeded && prior.args == last.args) {
+            const auto previous = json::parse(prior.output, nullptr, false);
+            if (previous.contains("error") && previous.at("error") == error)
+                return "I couldn't verify the requested desktop action. I stopped before sending it.";
+        }
+    }
     if (error == "This control requires separate confirmation. The direct app tool cannot perform this action yet.")
         return "GAIA can't perform that action with the current desktop controls. I stopped without retrying it.";
     if (desktopLookup_ && !options_.scheduledDesktop && slideDraft(turnRequest()) &&
