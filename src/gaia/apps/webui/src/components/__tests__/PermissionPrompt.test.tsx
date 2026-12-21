@@ -749,6 +749,16 @@ describe('PermissionPrompt heading and question in the UI language', () => {
     });
 });
 
+it('previews recognized tab navigation before allowing access', () => {
+    useNotificationStore.getState().addNotification(request({
+        tool: 'pc_app', alwaysScope: 'pc_app:desktop', alwaysLabel: 'desktop app control in this chat',
+        toolArgs: { operation: 'navigate', query: 'Slack Files > Claude Chats' },
+    }));
+    render(<PermissionPrompt sessionId="chat-1" />);
+    expect(screen.getByText('Slack · Files → Claude · Chats')).toBeInTheDocument();
+    expect(screen.getByText(/read what’s on screen, open apps and make changes you request/)).toBeInTheDocument();
+});
+
 it('keeps app access in this chat even when other grants are saved everywhere', () => {
     localStorage.setItem('gaia:always-allow-everywhere', 'true');
     try {

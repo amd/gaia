@@ -1137,10 +1137,16 @@ std::string tabRouteAnswer(const TabRoute& route, const json& result) {
             return answer + "I couldn't verify " + step.tab + " in " + step.app + ". I stopped there.";
         }
         if (step.expected.empty())
-            answer += step.tab + " is selected in " + step.app + ".";
+            answer += "I verified " + step.tab + " in " + step.app + ".";
         else
             answer += "I saw " + step.expected + " in " + step.app + " under " + step.tab + ".";
         ++i;
+    }
+    if (i > 2 && std::all_of(route.steps.begin(), route.steps.end(),
+                             [](const auto& step) { return step.expected.empty(); })) {
+        const auto& last = route.steps.back();
+        return "I checked all " + std::to_string(i) + " steps in order and finished on " +
+               last.tab + " in " + last.app + ".";
     }
     return answer;
 }

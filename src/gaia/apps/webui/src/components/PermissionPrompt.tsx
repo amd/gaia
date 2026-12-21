@@ -3,6 +3,7 @@
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ChevronRight, ShieldQuestion } from 'lucide-react';
+import { desktopRouteLabel } from '../utils/agentActivity.core';
 import {
     useNotificationStore,
     selectSessionPermissionPrompt,
@@ -429,6 +430,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     };
     const automation = AUTOMATION_WRITE_TOOLS.has(notification.tool ?? '');
     const args = notification.toolArgs ?? {};
+    const route = chatOnly ? desktopRouteLabel(args) : undefined;
     const hasArgs = Object.keys(args).length > 0;
     const showAutomationFacts = automation && hasAutomationFacts(args);
     const field = automation ? { key: '', text: '' } : summarize(notification);
@@ -595,6 +597,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                     {calendar && hasArgs && <CalendarApproval tool={notification.tool!} args={args} />}
                     {calendar && !hasArgs && notification.summary && <pre dir="ltr" className="perm-card-pre perm-card-exact" data-testid="perm-exact-summary">{notification.summary}</pre>}
                     {showAutomationFacts && <AutomationFacts tool={notification.tool!} args={args} />}
+                    {route && <p className="perm-card-detail" dir="ltr"><strong>{route}</strong></p>}
                     {chatOnly && <p className="perm-card-detail">{t('prompt.desktopAccess')}</p>}
                     {!chatOnly && !detail && !code && !exactText && !calendar && !showAutomationFacts && notification.summary && !relayed && (
                         <p className={connectorQuestion ? 'perm-card-detail perm-card-question' : 'perm-card-detail'}

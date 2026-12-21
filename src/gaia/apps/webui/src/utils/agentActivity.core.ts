@@ -604,7 +604,10 @@ function visualMatchLabel(step: ActivityRow, t: Translate): string | undefined {
 }
 
 function desktopRoute(detail?: string): string | undefined {
-    const args = desktopArgs(detail);
+    return desktopRouteLabel(desktopArgs(detail));
+}
+
+export function desktopRouteLabel(args: Record<string, unknown>): string | undefined {
     if (args.operation !== 'navigate' || typeof args.query !== 'string') return;
     const steps = args.query.split(' > ');
     if (steps.length < 2 || steps.length > 4 ||
