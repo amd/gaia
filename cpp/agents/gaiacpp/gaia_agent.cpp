@@ -4345,7 +4345,8 @@ void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
         const double execSec = std::max(0.0, call.wallSeconds - call.approvalWaitSeconds);
         const int durationMs = static_cast<int>(execSec * 1000.0 + 0.5);
         memory_->logToolCall(memorySessionId_, call.name, call.args, call.output,
-                             call.succeeded && call.executed, call.executed, call.error, durationMs,
+                             call.ok() && call.executed, call.executed,
+                             call.error.empty() ? call.commandFailure : call.error, durationMs,
                              turnEraseCount_);
     } catch (const std::exception& e) {
         std::cerr << "gaiacpp: could not log tool call '" << call.name << "' to memory: " << e.what() << std::endl;
@@ -5559,10 +5560,12 @@ std::tm GaiaAgent::turnLocalTime() const {
 }
 
 std::string GaiaAgent::turnContext() const {
-    // Worded as the Python harness words it (memory.py), fixed for the turn's steps.
+    // Fixed for the turn's steps. Unlike the Python harness, it also names the time zone.
     const std::tm local = turnLocalTime();
     char current[64];
+    char zone[64];
     std::strftime(current, sizeof current, "%Y-%m-%dT%H:%M:%S%z (%A)", &local);
+    std::strftime(zone, sizeof zone, "%Z", &local);
     std::string note;
     {
         std::lock_guard<std::mutex> lock(turnListingMu_);
@@ -5571,6 +5574,7 @@ std::string GaiaAgent::turnContext() const {
     // The folder's files go here, not in the system prompt: a prompt that changed with every file
     // written would make the model read the whole conversation again.
     std::string context = note + "Current time: " + current;
+    if (zone[0] != '\0') context += std::string(", ") + zone;
     // So the model doesn't tell the user a server they set up doesn't exist.
     if (!mcpNotice_.empty()) {
         context += "\nMCP servers the user set up that have no tools this session (the user was shown this): " +
@@ -5615,16 +5619,7 @@ std::string GaiaAgent::systemContext() const {
             << ". When the user names one of them, use its full path there, not the working directory, even "
                "when that has a similar name.\n";
     }
-    // Only what holds all day: the time of day goes with each turn (turnContext), so this prompt stays cacheable.
-    const std::tm local = turnLocalTime();
-    char date[32];
-    char zone[64];
-    char offset[16];
-    std::strftime(date, sizeof date, "%Y-%m-%d (%A)", &local);
-    std::strftime(zone, sizeof zone, "%Z", &local);
-    std::strftime(offset, sizeof offset, "%z", &local);
-    out << "- Today: " << date << "\n";
-    out << "- Timezone: " << zone << " (UTC" << offset << ")\n";
+    // No date here: it goes with each turn (turnContext), or every chat would be read again after midnight.
     if (!options_.fullAccess) {
         out << "- Folders you may use:";
         if (options_.workspaceRoots.empty()) {

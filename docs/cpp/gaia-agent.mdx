@@ -391,7 +391,7 @@ gaiacpp --prompt-file prompt.txt
 `--output-format json` prints one line:
 
 ```json
-{"result": "…", "status": "success", "is_error": false, "error_kind": null, "steps": 3, "tool_errors": 0,
+{"type": "result", "result": "…", "status": "success", "is_error": false, "error_kind": null, "steps": 3, "tool_errors": 0,
  "model": "…", "session_id": "session-20261208-101500-3fa9c1d2", "duration_s": 5.2, "peak_rss_mb": 16.7, "cpu_s": 0.03,
  "num_steps": 3, "num_llm_calls": 3, "num_tool_calls": 2, "error_count": 0,
  "llm_retries": 0, "rate_limited": 0,
@@ -433,6 +433,10 @@ A run that cannot start still ends stdout with one record: a settings file that 
 
 `peak_rss_mb` is the agent process's own peak memory; programs it ran, and the program that started it, are not counted. `cpu_s` is the CPU time that same process used, in seconds. Progress goes to stderr, so stdout carries only the answer. The progress is in colour only when stdout and stderr are both terminals and the output format is `text`, so a calling program never gets colour codes, and a non-empty `NO_COLOR` turns it off on a terminal too. `--debug` turns on verbose logging, including each MCP request and reply; tokens, URL passwords and private keys in them are masked before they are printed.
 
+`--quiet` turns the progress trace off, so stderr carries only warnings and failures. A run that fails still prints one line on stderr saying why, with its `status` and `error_kind` (a refused tool prints its refusal), whatever the output format.
+
+`--output-format stream-json` prints a line on stdout for each model call and tool call as it finishes, the same lines `GAIA_STEP_LOG` writes (below), then the record above as the last line, so a calling program can show progress and still read the result from the last line. A line's `step` is the agent-loop step it ran in, so the tool calls of one model reply share a number. Only the record carries `"type": "result"`. A run that cannot start prints only the record. With `GAIA_STEP_LOG` set as well, the file gets the same lines.
+
 The counters use the same names as `gaia -p --output-format json`, so one script can read both agents:
 
 | Field | Meaning |
@@ -440,7 +444,7 @@ The counters use the same names as `gaia -p --output-format json`, so one script
 | `num_steps` | Turns of the agent loop (same as `steps`) |
 | `num_llm_calls` | Requests sent to the model, including a closing answer after the step limit |
 | `num_tool_calls` | Tools run |
-| `error_count` | Tool calls that failed (same as `tool_errors`) |
+| `error_count` | Tool calls that failed (same as `tool_errors`), a shell command that exited non-zero, hit its time limit or was stopped included. An exit the result marks `expected_exit`, such as `grep` finding nothing, is not a failure |
 | `llm_retries` | Attempts made again after a transient model failure, the helpers' included |
 | `rate_limited` | How many of those attempts followed an HTTP 429, the helpers' included |
 | `input_tokens` | Prompt tokens, summed over every model request, the helpers' included |
@@ -458,7 +462,7 @@ A run that used helpers adds a `helpers` object: `runs`, `ok`, `partial` and `fa
 
 Set `GAIA_TURN_LOG` to a file path and every `-p` run also appends one JSON line to it: the same counters, plus `llm_calls` (step, seconds, input, cached and output tokens, retries and 429s for each request) and the same `tool_calls` list as stdout. A path that cannot be written stops the run before it starts.
 
-Set `GAIA_STEP_LOG` to a file path to get one line per model call and tool call (with the call's arguments, credentials masked and shortened to 300 characters, so still treat the file like the commands it records), written as each one finishes; a model-call line carries `llm_retries` and `rate_limited` too. A run that is killed or times out before the turn ends still leaves those lines, and a failed model call is recorded with its error. A helper's model and tool calls are written too, each with a `helper` number, and a `helper` line records how each one ended, with its `llm_retries` and `rate_limited`. A model line says why the reply ended (`finish_reason`), how many tools it asked for in the API's own tool-call format (`native_tool_calls`; a tool line after a reply with none means the model wrote the call as text) and how long its text was; a tool that failed keeps the first 600 characters of what it said. It works with `-p` and `--stdio`; a `--stdio` session adds the lines of every turn to the same file.
+Set `GAIA_STEP_LOG` to a file path to get one line per model call and tool call (with the call's arguments, credentials masked and shortened to 300 characters, so still treat the file like the commands it records), written as each one finishes; a model-call line carries `llm_retries` and `rate_limited` too. A run that is killed or times out before the turn ends still leaves those lines, and a failed model call is recorded with its error. A helper's model and tool calls are written too, each with a `helper` number, and a `helper` line records how each one ended, with its `llm_retries` and `rate_limited`. A model line says why the reply ended (`finish_reason`), how many tools it asked for in the API's own tool-call format (`native_tool_calls`; a tool line after a reply with none means the model wrote the call as text) and how long its text was; a tool that failed (`ok: false`) keeps the first 600 characters of what it said. A `bash_execute` call is failed when its command exits non-zero, hits its time limit or is stopped, unless the result marks the exit `expected_exit` (`grep` exiting 1 for no match), the same rule the Agent UI uses. It works with `-p` and `--stdio`; a `--stdio` session adds the lines of every turn to the same file.
 
 Chats from the Agent UI and the TUI write the same lines without any setting, to the agent's log (`~/.gaia/agents/gaia/logs/sidecar-<port>.log`, which `gaia diagnostics` bundles). Each turn starts with a line naming its chat, folders, model and step limit; each call is a `step <turn id> {...}` line; and a `turn <turn id> end {...}` line says how it ended (`answered`, `cancelled`, `time_limit`, `stopped_before_start`, `failed`, `error` or `refused`, with the reason, masked, for the last three) and counts its model calls, tool calls, failed tools and tokens. A turn that is stopped partway still leaves every line up to that point.
 
@@ -643,7 +647,7 @@ A control with a field of the wrong type is rejected with a line on stderr and c
 
 **What it writes.** Only these event types: `status`, `token`, `tool_call`, `tool_result`, `needs_confirmation`, `final` and `error`. Every query ends with exactly one `final` or `error`, and nothing follows it until the next query.
 
-- The first line, and the line before the `final` of a successful `/model <id>`, is a `status` naming the model: `model_id`, `model_display`, `model_backend` (`lemonade`, or `fireworks` / `amd` for a cloud model), `model_remote`, `lemonade_reachable`, `lemonade_base_url`, `lemonade_version` when the server reports one, `agent_version` and `gaia_version`. It is sent even when no model server answers, after waiting a few seconds at most.
+- The first line, and the line before the `final` of a successful `/model <id>`, is a `status` naming the model: `model_id`, `model_display`, `model_backend` (`lemonade`, or `fireworks` / `amd` for a cloud model), `model_remote`, `lemonade_reachable`, `lemonade_base_url`, `lemonade_version` when the server reports one, `agent_version` and `gaia_version`. It is sent even when no model server answers, after waiting a few seconds at most. `lemonade_status` is `ok` when the server answers. When it doesn't, `lemonade_status` says why in the vocabulary gaiapy shares (`bad-address`, `unauthorized`, `server-error`, `not-running`, `unresponsive`, `unreachable`): a wrong address, a rejected key and a busy server are not a stopped one. gaiacpp never sends `not-running`: a refused connection, an unknown host and no route look alike, so a failed connection is `unreachable`. It is absent when the reason is not recognised, so a missing field means unknown, not healthy.
 - `token` events carry the answer as it streams, when the model calls tools natively. Otherwise the answer arrives whole in `final`. Reasoning inside `<think>` tags is left out. A `delta` may hold several tokens: they are sent in batches about 30 ms apart.
 - `needs_confirmation` carries `run_id`, `action` (the tool, with any hidden or reordering character written as `[U+XXXX]`), `summary`, `confirm_id`, `risk` (`read`, `write` or `execute`) and, for a shell command only, `always_scope` (what an `always` answer would cover). Without `always_scope`, "always" isn't on offer, and an `always` answer allows that one call.
 - `final` carries `usage`: `steps`, `input_tokens` with `cached_tokens`, `tokens` (output), `tools_used`, and `cleared_tool_results` with `cleared_tool_tokens` when old tool results were cleared to keep the turn inside the window. A count of zero is left out.

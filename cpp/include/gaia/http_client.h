@@ -72,6 +72,17 @@ GAIA_API std::string redactUrlCredentials(const std::string& url);
 
 // ---- Error ----
 
+/// Why a request never got a response, when the transport can say.
+///
+/// Typed so a caller (a status ping, say) can tell a failed connection from a
+/// wrong address or a slow one without parsing what().
+enum class TransportFailure {
+    None,           // a response arrived, or the cause is not a transport one
+    BadAddress,     // the URL could not be parsed, or its address family is unsupported
+    ConnectFailed,  // no connection: refused, unresolved host, no route, or connect timeout
+    Timeout,        // no complete response: a read/write timeout or a mid-request reset
+};
+
 /// Thrown for every HTTP failure: connection refused, timeout, TLS
 /// unavailable, or a non-2xx status. There is no silent fallback — the client
 /// never returns an empty or default response when a request fails.
@@ -81,7 +92,8 @@ class GAIA_API HttpError : public std::runtime_error {
 public:
     HttpError(const std::string& message, std::string url, int status = 0,
               std::string body = "", bool certificateRejected = false,
-              std::string retryAfter = "");
+              std::string retryAfter = "",
+              TransportFailure transport = TransportFailure::None);
 
     /// Full URL of the failed request (scheme, host, port, path).
     const std::string& url() const noexcept { return url_; }
@@ -102,12 +114,17 @@ public:
     /// 503); empty otherwise. Unparsed: it is seconds or an HTTP-date.
     const std::string& retryAfter() const noexcept { return retryAfter_; }
 
+    /// Why no response arrived, typed. None when one did, or when the cause is
+    /// not a transport one (TLS, a non-2xx status, cancellation).
+    TransportFailure transport() const noexcept { return transport_; }
+
 private:
     std::string url_;
     int         status_;
     std::string body_;
     bool        certificateRejected_;
     std::string retryAfter_;
+    TransportFailure transport_;
 };
 
 // ---- Config ----

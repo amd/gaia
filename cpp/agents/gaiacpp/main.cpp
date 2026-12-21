@@ -43,6 +43,7 @@
 #include <gaia/repl.h>
 #include <gaia/security.h>
 #include <gaia/session.h>
+#include <gaia/utf8.h>
 
 #include "auto_approve.h"
 #include "bash_tools.h"
@@ -141,6 +142,7 @@ struct Cli {
     std::string jsonSchema;                          // --json-schema FILE|JSON
     bool noSessionPersistence = false;               // --no-session-persistence
     std::string outputFormat = "text";
+    bool quiet = false;  // -p --quiet: no step trace on stderr, only the record/answer
     std::string model;
     std::string baseUrl;
     std::string provider;
@@ -271,7 +273,9 @@ void printUsage() {
         "                            file, or the schema itself): returned as\n"
         "                            structured_result, else the run fails\n"
         "  --no-session-persistence  Don't save this run's session (no session_id)\n"
-        "  --output-format FMT       text (default) or json\n"
+        "  --output-format FMT       text (default), json, or stream-json (one JSON\n"
+        "                            line per step, then the final record)\n"
+        "  --quiet                   With -p: no step trace on stderr, only the answer/record\n"
         "  -y, --yes                 Download the model without asking when it is not\n"
         "                            on disk (otherwise asked; refused with no terminal)\n"
         "  --cwd DIR                 Work in DIR\n"
@@ -580,6 +584,7 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--no-session-persistence") cli.noSessionPersistence = true;
         else if (a == "--json-schema") cli.jsonSchema = need(i, a);
         else if (a == "--output-format") cli.outputFormat = need(i, a);
+        else if (a == "--quiet") cli.quiet = true;
         else if (a == "-m" || a == "--model") cli.model = need(i, a);
         else if (a == "--base-url") cli.baseUrl = need(i, a);
         else if (a == "--provider") cli.provider = need(i, a);
@@ -686,8 +691,11 @@ Cli parseArgs(int argc, char** argv) {
     if (cli.apiKeyHeader && !cli.apiKeyHeader->empty() && !gaia::validApiKeyHeader(*cli.apiKeyHeader)) {
         usageError("--api-key-header must be an HTTP header name such as api-key");
     }
-    if (cli.outputFormat != "text" && cli.outputFormat != "json") {
-        usageError("--output-format must be text or json");
+    if (cli.outputFormat != "text" && cli.outputFormat != "json" && cli.outputFormat != "stream-json") {
+        usageError("--output-format must be text, json or stream-json");
+    }
+    if (cli.quiet && cli.mode != Cli::Mode::Print) {
+        usageError("--quiet goes with -p");
     }
     if (cli.acceptEdits && cli.mode != Cli::Mode::Stdio && cli.mode != Cli::Mode::Print) {
         usageError("--accept-edits goes with --stdio or -p");
@@ -1438,6 +1446,14 @@ void checkModelOnDisk(const Cli& cli, const Settings& settings) {
 }
 
 std::atomic<gaia::Agent*> g_agent{nullptr};
+
+// How far a -p turn got before it threw, for the record main() prints after the agent is gone.
+struct PartialTurn {
+    int steps = 0;
+    int toolCalls = 0;
+    int toolErrors = 0;
+};
+PartialTurn g_partialTurn;
 std::atomic<gaia::ApiServer*> g_server{nullptr};
 
 // How long `serve` has to stop cleanly after SIGTERM or Ctrl+C before it exits anyway.
@@ -1783,7 +1799,8 @@ gaia::json printErrorKind(bool isError, const std::string& status, bool refused,
 
 int runPrint(const Cli& cli) {
     // Another program reads this run's output: colour codes would only be noise in it.
-    gaia::ansi::setColourOff(cli.outputFormat == "json" || !gaia::ReplRunner::isInteractiveTerminal());
+    gaia::ansi::setColourOff(cli.outputFormat != "text" || !gaia::ReplRunner::isInteractiveTerminal());
+    const bool streamJson = cli.outputFormat == "stream-json";
     std::string prompt;
     if (cli.prompt) prompt = *cli.prompt;
     else if (!cli.promptFile.empty()) {
@@ -1872,11 +1889,32 @@ int runPrint(const Cli& cli) {
     }
     std::ofstream stepLog;
     writeStepLog(agent, stepLog);
+    // stream-json: the step lines go to stdout, one per step as it happens, then
+    // the final record. Set before the trace redirect below, so the logger would
+    // write through std::cout, which the redirect puts on stderr: keep a handle
+    // on the real stdout buffer and write there. The GAIA_STEP_LOG file, when
+    // one is set, gets the same lines: one slot, two sinks, composed here.
+    std::streambuf* wireBuf = std::cout.rdbuf();
+    if (streamJson) {
+        agent.setStepLogger([wireBuf, &stepLog](const gaia::json& step) {
+            gaia::json line = step;
+            line["schema"] = "gaiacpp.step/1";
+            const std::string text = line.dump(-1, ' ', false, gaia::json::error_handler_t::replace);
+            std::ostream wire(wireBuf);
+            wire << text << std::endl;
+            if (stepLog.is_open()) stepLog << text << std::endl;
+        });
+    }
 
     g_agent = &agent;
     const auto t0 = std::chrono::steady_clock::now();
-    // Progress goes to stderr; stdout carries only the answer.
-    std::streambuf* stdoutBuf = std::cout.rdbuf(std::cerr.rdbuf());
+    // Progress goes to stderr; stdout carries only the answer. With --quiet the trace
+    // goes nowhere instead: stdout is pointed at a null sink, so stderr stays clean too.
+    struct NullStreambuf : std::streambuf {
+        int overflow(int) override { return 0; }
+    };
+    NullStreambuf quietSink;
+    std::streambuf* stdoutBuf = std::cout.rdbuf(cli.quiet ? &quietSink : std::cerr.rdbuf());
     gaia::json result;
     try {
         const gaia::TurnMarker busy;  // another gaiacpp holds off its idle review while this run has the model
@@ -1884,6 +1922,10 @@ int runPrint(const Cli& cli) {
     } catch (...) {
         std::cout.rdbuf(stdoutBuf);
         g_agent = nullptr;
+        const gaia::Agent::TurnToolCallCounts calls = agent.turnToolCallCounts();
+        g_partialTurn.steps = agent.turnStep();
+        g_partialTurn.toolCalls = calls.calls;
+        g_partialTurn.toolErrors = calls.errors;
         throw;
     }
     std::cout.rdbuf(stdoutBuf);
@@ -1939,7 +1981,8 @@ int runPrint(const Cli& cli) {
     const int llmRetries = result.value("llm_retries", 0) + helpers.value("llm_retries", 0);
     const int rateLimited = result.value("rate_limited", 0) + helpers.value("rate_limited", 0);
     // Same names as `gaia -p --output-format json`, so one reader takes both agents.
-    gaia::json out = {{"status", status},
+    gaia::json out = {{"type", "result"},
+                      {"status", status},
                       {"is_error", status != "success" && !result.value("caveats_only", false)},
                       {"steps", result.value("steps_taken", 0)},
                       {"tool_errors", result.value("tool_errors", 0)},
@@ -1991,15 +2034,24 @@ int runPrint(const Cli& cli) {
         turnLog << line.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
     }
     if (!refusal.empty()) {
+        // Quiet drops the trace, never the failure: a script must still get the reason.
         std::cerr << refusal << "\n";
-        if (cli.outputFormat == "json") {
+        if (cli.outputFormat == "json" || streamJson) {
             out["result"] = refusal;
             out["error"] = refusal;
             std::cout << out.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
         }
         return 1;
     }
-    if (cli.outputFormat == "json") {
+    const bool failedRun = status != "success" && !(status == "incomplete" && result.value("caveats_only", false));
+    // The trace that names the failure went to the quiet sink: one stderr line keeps the reason.
+    if (cli.quiet && failedRun && schemaErrors.empty()) {
+        std::string reason = result.value("result", "");
+        reason = gaia::sanitizeTerminalText(gaia::utf8Clip(reason.substr(0, reason.find('\n')), 600));
+        std::cerr << "gaiacpp: the run ended with status " << status << " ("
+                  << out["error_kind"].get<std::string>() << ")" << (reason.empty() ? "" : ": " + reason) << "\n";
+    }
+    if (cli.outputFormat == "json" || streamJson) {
         out["result"] = result.value("result", "");
         if (structured) out["structured_result"] = *structured;
         std::cout << out.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
@@ -2012,7 +2064,7 @@ int runPrint(const Cli& cli) {
     }  // with --json-schema, stdout carries only checked JSON; the answer is already on stderr
     // A finished turn whose answer only carries a caveat (a claim it didn't show) exits 0; the
     // caveat stays in the answer and the JSON (status incomplete, caveats_only true).
-    return status == "success" || (status == "incomplete" && result.value("caveats_only", false)) ? 0 : 1;
+    return failedRun ? 1 : 0;
 }
 
 int runServe(const Cli& cli) {
@@ -2366,15 +2418,17 @@ int main(int argc, char** argv) {
                     return runPrint(cli);
                 } catch (const std::exception& e) {
                     // A JSON reader parses stdout whether or not the run got as far as an answer.
-                    if (cli.outputFormat == "json") {
+                    if (cli.outputFormat != "text") {
                         const auto* setup = dynamic_cast<const gaia::SetupError*>(&e);
                         std::string kind = setup ? setup->kind : gaia::errorKindOf(e);
                         if (kind.empty()) kind = "setup";
-                        const gaia::json out = {{"status", "error"}, {"is_error", true},
+                        const PartialTurn& got = g_partialTurn;
+                        const gaia::json out = {{"type", "result"}, {"status", "error"}, {"is_error", true},
                                                 {"error_kind", kind},
                                                 {"result", std::string(e.what())},
-                                                {"steps", 0}, {"num_steps", 0}, {"num_llm_calls", 0},
-                                                {"num_tool_calls", 0}, {"error_count", 0},
+                                                {"steps", got.steps}, {"num_steps", got.steps},
+                                                {"num_llm_calls", 0}, {"num_tool_calls", got.toolCalls},
+                                                {"tool_errors", got.toolErrors}, {"error_count", got.toolErrors},
                                                 {"llm_retries", 0}, {"rate_limited", 0}};
                         std::cout << out.dump(-1, ' ', false, gaia::json::error_handler_t::replace)
                                   << std::endl;

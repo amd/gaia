@@ -170,10 +170,15 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Install uv
+        if: steps.detect.outputs.should_bump == 'true'
+        uses: ./.github/actions/setup-venv
+        with:
+          uv-only: 'true'
+
       - name: Install lint tooling
         if: steps.detect.outputs.should_bump == 'true'
         run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
           uv pip install --system black isort
 
       - name: Configure git identity
@@ -609,10 +614,14 @@ jobs:
           set -euo pipefail
           python -I util/check_lemonade_bump.py --repo . --patch "$BUMP/bump.patch" --target "$TARGET"
 
+      - name: Install uv
+        uses: ./.github/actions/setup-venv
+        with:
+          uv-only: 'true'
+
       - name: Install GAIA and test tooling
         run: |
           set -euo pipefail
-          curl -LsSf https://astral.sh/uv/install.sh | sh
           uv pip install --system pytest pytest-asyncio pytest-timeout
           uv pip install --system -e .
 

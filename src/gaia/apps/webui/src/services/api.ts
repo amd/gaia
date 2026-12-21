@@ -3,7 +3,7 @@
 
 /** API client for GAIA Agent UI backend. */
 
-import type { Session, Message, FeaturedLibrary, LinkAddResult, LinkPreview, Document, SystemStatus, Settings, StreamEvent, TunnelStatus, BrowseResponse, IndexFolderResponse, MCPServerStatus, AgentInfo, CloudPriceList, SpendingReport, ChatSpending, SkillInfo, WarmUpStatus, LemonadeTarget, LemonadeFound, LemonadeTargetBody, ResourceUsage, AgentPrograms, AgentDownload, UsageReport } from '../types';
+import type { Session, Message, FeaturedLibrary, LinkAddResult, LinkPreview, Document, SystemStatus, Settings, StreamEvent, TunnelStatus, BrowseResponse, IndexFolderResponse, IndexJob, MCPServerStatus, AgentInfo, CloudPriceList, SpendingReport, ChatSpending, SkillInfo, WarmUpStatus, LemonadeTarget, LemonadeFound, LemonadeTargetBody, ResourceUsage, AgentPrograms, AgentDownload, UsageReport } from '../types';
 import type { LogReadResponse, LogSourcesResponse, ModelServerInfo, SessionSearchResponse } from '../types/api.gen';
 import type { FileDiff, TurnChanges, UndoResult, UndoSettings } from '../types/changes';
 import type { PageElementWire } from '../../services/browser-pane/contract';
@@ -854,8 +854,66 @@ export async function browseFiles(path?: string, sessionId?: string | null): Pro
     return apiFetch('GET', `/files/browse${params ? `?${params}` : ''}`);
 }
 
-export async function indexFolder(folderPath: string, recursive: boolean = true): Promise<IndexFolderResponse> {
+/** Start adding a folder's documents; the server indexes them one at a time as a job. */
+export async function startIndexFolder(folderPath: string, recursive: boolean = true): Promise<IndexJob> {
     return apiFetch('POST', '/documents/index-folder', { folder_path: folderPath, recursive });
+}
+
+/** How far a folder job has got, file by file. */
+export async function getIndexJob(jobId: string): Promise<IndexJob> {
+    return apiFetch('GET', `/documents/index-jobs/${encodeURIComponent(jobId)}`);
+}
+
+/** The folder jobs the server knows: running ones first, then recent finished ones. */
+export async function listIndexJobs(): Promise<{ jobs: IndexJob[] }> {
+    return apiFetch('GET', '/documents/index-jobs');
+}
+
+/** Stop a folder job: the file it is on and the rest are left; the files already added stay. */
+export async function cancelIndexJob(jobId: string): Promise<{ cancelled: boolean; job_id: string }> {
+    return apiFetch('POST', `/documents/index-jobs/${encodeURIComponent(jobId)}/cancel`);
+}
+
+/** How often a running folder job is asked for its progress. */
+export const INDEX_JOB_POLL_MS = 1000;
+/** Reports in a row the server may fail to give before the watch gives up. */
+export const INDEX_JOB_MAX_MISSED_REPORTS = 30;
+
+/**
+ * Follow a folder job until it ends, calling `onProgress` with each report,
+ * and resolve with the final one. A report the server can't give (it is
+ * restarting, say) is retried on the next tick, up to
+ * `INDEX_JOB_MAX_MISSED_REPORTS` in a row; a job it no longer knows rejects.
+ */
+export async function watchIndexJob(job: IndexJob, onProgress?: (job: IndexJob) => void): Promise<IndexJob> {
+    let current = job;
+    let missed = 0;
+    onProgress?.(current);
+    while (current.state === 'running') {
+        await new Promise((resolve) => setTimeout(resolve, INDEX_JOB_POLL_MS));
+        try {
+            current = await getIndexJob(current.job_id);
+        } catch (err) {
+            if ((err as { httpStatus?: number } | null)?.httpStatus === 404) throw err;
+            if (++missed >= INDEX_JOB_MAX_MISSED_REPORTS) throw err;
+            continue;
+        }
+        missed = 0;
+        onProgress?.(current);
+    }
+    return current;
+}
+
+/**
+ * Add a folder's documents and wait for the job to end. `onProgress` sees each
+ * report meanwhile; the result carries the same counts the one-shot call had.
+ */
+export async function indexFolder(
+    folderPath: string,
+    recursive: boolean = true,
+    onProgress?: (job: IndexJob) => void,
+): Promise<IndexFolderResponse> {
+    return watchIndexJob(await startIndexFolder(folderPath, recursive), onProgress);
 }
 
 export async function openFileOrFolder(path: string, reveal: boolean = true, sessionId?: string): Promise<{ status: string; path: string }> {

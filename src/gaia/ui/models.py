@@ -1154,6 +1154,64 @@ class IndexFolderResponse(BaseModel):
     failures: List[FolderFailure] = Field(default_factory=list)
 
 
+IndexJobFileState = Literal[
+    "queued", "extracting", "embedding", "done", "failed", "cancelled"
+]
+
+
+class IndexJobFile(BaseModel):
+    """One file of a folder indexing job, and how far it has got."""
+
+    # Shown to the user: the path relative to the folder.
+    file: str
+    state: IndexJobFileState
+    # The library row, once the file is indexed.
+    doc_id: Optional[str] = None
+    chunk_count: int = 0
+    # While embedding: chunks embedded so far, and how many there are.
+    chunks_done: Optional[int] = None
+    chunks_total: Optional[int] = None
+    # While extracting a PDF: pages read so far, and the page count.
+    pages_done: Optional[int] = None
+    pages_total: Optional[int] = None
+    # Why the file failed, in words, and the kind the UI translates.
+    error: Optional[str] = None
+    error_kind: Optional[str] = None
+
+
+class IndexFolderJobResponse(IndexFolderResponse):
+    """A folder indexing job: the counts of ``IndexFolderResponse`` so far, plus each file.
+
+    ``POST /api/documents/index-folder`` answers with it at once, while
+    ``state`` is ``running``; ``GET /api/documents/index-jobs/{job_id}``
+    returns the same shape as the job goes on. ``documents`` lists the files
+    indexed so far, and the library lists them as soon as each finishes.
+    """
+
+    job_id: str
+    state: Literal["running", "done", "cancelled", "failed"]
+    # Why the job as a whole failed (``state`` is ``failed``); per-file
+    # failures are in ``errors``.
+    error: Optional[str] = None
+    folder: str
+    recursive: bool = True
+    files: List[IndexJobFile] = Field(default_factory=list)
+    total: int = 0
+
+
+class IndexJobListResponse(BaseModel):
+    """The folder jobs the server knows, running ones first."""
+
+    jobs: List[IndexFolderJobResponse] = Field(default_factory=list)
+
+
+class IndexJobCancelResponse(BaseModel):
+    """Confirmation that a folder job was told to stop; files already added stay."""
+
+    cancelled: bool
+    job_id: str
+
+
 # ── File Search & Preview ─────────────────────────────────────────────
 
 

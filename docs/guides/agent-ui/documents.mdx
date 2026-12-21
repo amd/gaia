@@ -97,6 +97,38 @@ apart (`2023/report.pdf`), and a bare shared name stays plain text rather than
 opening the wrong one.
 
 </Accordion>
+
+<Accordion title="Adding a whole folder">
+
+Type or paste a folder's path into the library's path box and GAIA adds the
+documents directly inside it, or in its subfolders too when **Include
+subfolders** is ticked, one at a time, while you carry on. The dialog
+lists every file in the folder with what it is doing: **Waiting**, **Reading**,
+**Embedding 412 of 1,180**, **Added**, or **Couldn't add** with the reason
+beside it ("looks damaged", "is empty", "needs a password to open"). Every
+file shows in the library at once, waiting, and each is ready the moment it
+finishes, so you can attach and ask about the first ones before the last one
+is done. Large spreadsheets and
+text files are read in a helper process, so chat and the rest of the app keep
+answering while a big CSV is cut into passages.
+
+**Stop adding** leaves the file it is on and the rest; the files already
+added stay in the library, and the summary says how far it got. Closing the
+dialog doesn't stop anything: reopen it and the list is still there. When the
+folder is done, a line sums up what was added, skipped and couldn't be read,
+and a file that failed keeps a row in the library with its reason, to retry
+from. If adding the folder fails as a whole (the embedding model won't load,
+say), the dialog stops and says why, and the files it hadn't reached stay in
+the library marked failed, each with **Retry**.
+
+One folder is added at a time: adding another while one runs says so, and you
+can add it once the first is done or stopped. Quitting GAIA while a folder is
+being added asks first. If GAIA closes or stops partway through, the files it
+hadn't added show in the library marked interrupted, each with **Retry**, and
+adding the folder again picks them up. Removing a file that is still waiting
+takes it out of the folder, and files with the same contents keep one row.
+
+</Accordion>
 </AccordionGroup>
 
 Indexing problems are covered under [Troubleshooting](/guides/agent-ui/settings#troubleshooting).

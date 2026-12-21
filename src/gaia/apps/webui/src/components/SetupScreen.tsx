@@ -433,11 +433,25 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     }, [moving, lostContact, poll, stopPolling]);
 
     // The server came up: read the device and the models against it.
+    const devicesReread = useRef(false);
     useEffect(() => {
         if (!serverRun || serverRun.state !== 'ready') return;
+        devicesReread.current = true;
         loadHardware();
         void loadPlan();
     }, [serverRun, serverRun?.state, loadHardware, loadPlan]);
+
+    // A device read taken before the server answered is taken again, once, when it does.
+    const serverReachable = !!plan?.lemonade.reachable;
+    useEffect(() => {
+        if (!serverReachable) {
+            devicesReread.current = false;
+            return;
+        }
+        if (!hardware || hardware.lemonade_running || devicesReread.current) return;
+        devicesReread.current = true;
+        loadHardware();
+    }, [serverReachable, hardware, loadHardware]);
 
     // Setup finished: read what is on disk now, for the summary.
     useEffect(() => {

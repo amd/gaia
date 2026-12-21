@@ -200,6 +200,20 @@ export function describeUploadError(t: Translate, { filename, error, status, kin
         // The sentence already says where to turn it back on.
         return { title: t('docs.offInFeatures'), detail: '', icon: 'warning', report: null };
     }
+    // A folder job's own refusals and endings: the folder is fine, so nothing to report.
+    if (kind === 'folder_job_running') {
+        return { title: t('docs.job.busy'), detail: t('docs.job.busyDetail'), icon: 'warning', report: null };
+    }
+    if (kind === 'folder_job_interrupted') {
+        return { title: t('docs.job.interrupted', { name: filename }), detail: t('docs.job.interruptedDetail'), icon: 'warning', report: null };
+    }
+    if (kind === 'folder_job_expired') {
+        return { title: t('docs.job.expired', { name: filename }), detail: t('docs.job.expiredDetail'), icon: 'warning', report: null };
+    }
+    // The detail already carries the reason; matching words in it must not retitle it.
+    if (kind === 'folder_job_failed') {
+        return { title: t('docs.uploadError.failed', { name: filename }), detail: error, icon: 'bug', report: { kind: 'bug', title: 'Folder indexing job failed' } };
+    }
     // A wrong path, a file outside the readable folders or a damaged file is the user's to fix, not a bug to report.
     if (permanentHint) {
         return { title: t('docs.cantBeRead', { name: filename }), detail: permanentHint, icon: 'warning', report: null };

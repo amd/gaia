@@ -524,6 +524,50 @@ protected:
 
 // ---- startup ----
 
+namespace {
+/// Asserts the reason is one the TUI knows, from the shared wire fixture.
+void expectKnownLemonadeStatus(const json& status) {
+    const json wire = wireFixture();
+    ASSERT_TRUE(status.contains("lemonade_status")) << status.dump();
+    bool known = false;
+    for (const auto& v : wire["lemonade_status_values"]) {
+        known = known || v == status["lemonade_status"];
+    }
+    EXPECT_TRUE(known) << status["lemonade_status"].dump();
+}
+}  // namespace
+
+TEST_F(GaiacppStdio, StartupStatusNamesARejectedKey) {
+    mock_.setHealthStatus(401);
+    start();
+    const json status = waitFor("status");
+    ASSERT_TRUE(status.is_object());
+    EXPECT_EQ(status["lemonade_reachable"], false);
+    EXPECT_EQ(status["lemonade_status"], "unauthorized");
+    expectKnownLemonadeStatus(status);
+}
+
+TEST_F(GaiacppStdio, StartupStatusNamesABusyServer) {
+    mock_.setHealthStatus(500);
+    start();
+    const json status = waitFor("status");
+    ASSERT_TRUE(status.is_object());
+    EXPECT_EQ(status["lemonade_reachable"], false);
+    EXPECT_EQ(status["lemonade_status"], "server-error");
+    expectKnownLemonadeStatus(status);
+}
+
+TEST_F(GaiacppStdio, StartupStatusNamesABadAddress) {
+    Start s;
+    s.baseUrl = "http://127.0.0.1:notaport/api/v1";
+    start(s);
+    const json status = waitFor("status");
+    ASSERT_TRUE(status.is_object());
+    EXPECT_EQ(status["lemonade_reachable"], false);
+    EXPECT_EQ(status["lemonade_status"], "bad-address");
+    expectKnownLemonadeStatus(status);
+}
+
 TEST_F(GaiacppStdio, StartupStatusCarriesTheModelPing) {
     start();
     const json status = waitFor("status");
@@ -554,6 +598,9 @@ TEST_F(GaiacppStdio, StartupStatusIsSentWhenNoModelServerAnswers) {
     EXPECT_EQ(status["lemonade_reachable"], false);
     EXPECT_EQ(status["model_id"], "mock-model");
     EXPECT_FALSE(status.contains("lemonade_version"));
+    // A failed connection is "unreachable": it can't tell a stopped server from a wrong host.
+    EXPECT_EQ(status["lemonade_status"], "unreachable");
+    expectKnownLemonadeStatus(status);
     EXPECT_TRUE(logBuf_.waitForText("did not answer"));
 
     ask("anyone there?");

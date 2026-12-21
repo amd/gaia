@@ -968,6 +968,7 @@ does not list them. A plain progress `status` omits them.
 | `model_backend` | string | `lemonade`, `claude`, or the cloud provider serving the model. |
 | `model_remote` | bool | `true` while inference runs off the machine. |
 | `lemonade_reachable` | bool | Whether the local Lemonade server answered a health check. It is reported even for a remote chat model, because embeddings still run on Lemonade. A receiver must tell a missing field (an older agent) apart from `false`. |
+| `lemonade_status` | string? | Why Lemonade can or can't be used: `ok`, `bad-address` (the address can't be used), `unauthorized` (the key was rejected, 401/403), `server-error` (a 5xx reply), `unresponsive` (it accepted the connection but didn't answer in time), `unreachable` (the connection itself failed: refused, no route, or a connect timeout) or `not-running`. gaiapy doesn't send `not-running`, because its health check can't tell a stopped server from an unreachable one. A missing field means the reason is unknown (an older agent, or a failure the agent can't name, such as an unexpected reply), not that Lemonade is healthy. |
 | `lemonade_version` | string? | The Lemonade version, when the health check reported one. |
 | `lemonade_base_url` | string | The Lemonade URL that was probed. |
 | `agent_version` | string | The running agent's own release version (`gaiapy.__version__`). The TUI header shows this and no other source, so an agent that omits it gets a header with no version. |

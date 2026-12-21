@@ -251,6 +251,24 @@ describe('SetupScreen: a cold PC (no model server yet)', () => {
         await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledExactlyOnceWith(false, false, { serverOnly: true }));
     });
 
+    // Product bug: the app's own server came up without a setup run, and the first read stuck.
+    it('reads the GPU and NPU again once the model server answers', async () => {
+        mockedApi.getOnboardingPreflight
+            .mockResolvedValueOnce({ ...HARDWARE, lemonade_running: false, lemonade_error: 'connection refused' })
+            .mockResolvedValue(HARDWARE);
+        let answer: (p: SetupPlan) => void = () => {};
+        mockedApi.getSetupPlan.mockReturnValueOnce(new Promise((r) => { answer = r; })).mockResolvedValue(COLD_BIG());
+        renderSetup();
+        await waitFor(() => expect(mockedApi.getOnboardingPreflight).toHaveBeenCalledTimes(1));
+        await act(async () => { answer(COLD_BIG()); });
+        // All five pass, so the list folds into one line; open it to see what was found.
+        fireEvent.click(await screen.findByRole('button', { name: 'All 5 checks passed' }));
+        const device = screen.getByText('Processor, GPU and NPU').closest('li') as HTMLElement;
+        expect(device).toHaveTextContent('AMD Radeon 8060S');
+        expect(device).not.toHaveTextContent("didn't report them");
+        expect(mockedApi.getOnboardingPreflight).toHaveBeenCalledTimes(2);
+    });
+
     it("doesn't offer to install GAIA's own once it is already running", async () => {
         mockedApi.getLemonadeTarget.mockResolvedValue({ ...TARGET, offer: true });
         mockedApi.detectLemonade.mockRejectedValue(new Error('timed out'));

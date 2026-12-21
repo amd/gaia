@@ -113,12 +113,12 @@ gaiacpp's own text (`GaiaAgent::getSystemPrompt`) is these parts, in order:
 | How to write the final answer | Always |
 | How to use helpers | When `delegate_task` is on |
 | Automations and reminders | When the automation tools are on |
-| The environment: working folder and a two-level listing of it (60 names at most; none for the home folder or a drive root), how much text it holds, the date and time zone, the allowed folders, indexed documents (20 at most), what is switched off, the OS, shell and Python command | Always; each line when it applies |
+| The environment: working folder and a two-level listing of it (60 names at most; none for the home folder or a drive root), how much text it holds, the allowed folders, indexed documents (20 at most), what is switched off, the OS, shell and Python command | Always; each line when it applies |
 | The research brief | On a `/research` turn |
 | Installed skills (descriptions cut to 480 characters) and the full text of each loaded skill, including a [configured skill set](/cpp/gaiacpp-reference#giving-the-agent-a-role) | The catalog with skills on; a configured set always |
 | Up to 10 profile facts and 10 preferences, or a pointer to `recall` | With memory on |
 
-**What is kept out of it.** A local model server skips re-reading the part of a request that matches the last one, so anything that changes every turn stays out of the system prompt: the current time goes in a note after the user's message (so the message reads the same when the app resends it without the note next turn), and follow-ups and host events are added as new messages, never by rewriting earlier ones. The prompt still changes when the folder listing, the indexed documents, the skills or the remembered facts change.
+**What is kept out of it.** A local model server skips re-reading the part of a request that matches the last one, so anything that changes every turn stays out of the system prompt: the date, time and time zone go in a note after the user's message (so the message reads the same when the app resends it without the note next turn), and follow-ups and host events are added as new messages, never by rewriting earlier ones. The prompt still changes when the folder listing, the indexed documents, the skills or the remembered facts change.
 
 **What makes it grow:** each loaded skill's full text, about 250 characters per installed skill in the catalog, and every tool, built-in or from an MCP server, which adds a line and a definition. `--disallowed-tools` trims tools; the compact tier and `--bare` leave out whole groups.
 

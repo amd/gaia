@@ -879,6 +879,8 @@ jobs:
       # Allow non-write users (fork-PR authors, external issue reporters) to invoke
       # @claude. See file header for the security trade-off.
       allowed_non_write_users: "*"
+      # @claude on a fork PR's conversation; safe only because this job is contents: read.
+      allow_fork_prs: "true"
       comment_file: /tmp/reply.md
       # conversation-gate reads this marker to tell Claude's replies from other bot comments.
       comment_marker: "<!-- gaia-claude-reply -->"
@@ -1297,13 +1299,13 @@ jobs:
     permissions:
       contents: read         # read-only: auto-fix-publish pushes the branch
       issues: write          # comment on the issue, label it needs-human
-      pull-requests: read    # find an open fix PR
+      pull-requests: read    # find an existing fix PR
       actions: read          # read the CI run logs an issue cites
     outputs:
       outcome: ${{ steps.outcome.outputs.outcome }}
     # Queue, never cancel: a second start must not kill a fix mid-run. It waits, then
-    # the first step skips it if a PR is open by then; if not, auto-fix-publish drops
-    # the duplicate fix.
+    # the existing-fix check skips it if a fix landed by then; if not, auto-fix-publish
+    # drops the duplicate fix.
     concurrency:
       group: claude-auto-fix-${{ github.event.issue.number || inputs.issue_number }}
       cancel-in-progress: false
@@ -1338,62 +1340,53 @@ jobs:
             azure.archive.ubuntu.com:80 archive.ubuntu.com:80 security.ubuntu.com:80
             esm.ubuntu.com:443 packages.microsoft.com:443
 
+      # Before the existing-fix check, which runs from main's util/. Nothing outside has
+      # been read yet, so this checkout is still trusted.
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
       # A relabel or a second dispatch must not redo a fix, or push over commits a
       # maintainer added to its branch. A lookup that keeps failing stops the run.
-      - name: Skip if a fix PR is already open
+      # auto-fix-publish runs the same check again right before it pushes.
+      - name: Skip if the issue already has a fix
         id: existing
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          # Open PRs that fix this issue: from its autofix branch, or any PR linked to close
-          # it (a human's fix under another branch name). Retried: one API blip is not news.
-          open_fix_prs() {
-            local attempt branch linked
-            for attempt in 1 2 3; do
-              if branch=$(gh pr list --repo "$REPO" --head "autofix/issue-$ISSUE_NUMBER" \
-                            --state open --json number --jq '.[].number') &&
-                 linked=$(gh issue view "$ISSUE_NUMBER" --repo "$REPO" \
-                            --json closedByPullRequestsReferences \
-                            --jq '.closedByPullRequestsReferences[].number'); then
-                printf '%s\n%s\n' "$branch" "$linked" | sed '/^$/d' | sort -un | head -n 1
-                return 0
-              fi
-              sleep $((attempt * 10))
-            done
-            return 1
-          }
-          pr=$(open_fix_prs)
-          echo "pr=$pr" >> "$GITHUB_OUTPUT"
-          if [ -n "$pr" ]; then
-            echo "Issue #$ISSUE_NUMBER already has fix PR #$pr open, so auto-fix did not run." >> "$GITHUB_STEP_SUMMARY"
-            echo "::notice title=Auto-fix skipped::#$ISSUE_NUMBER already has fix PR #$pr open"
+          fix=$(python3 util/autofix_existing_fix.py --repo "$REPO" --issue "$ISSUE_NUMBER" \
+                  --tell-issue start)
+          echo "fix=$fix" >> "$GITHUB_OUTPUT"
+          if [ -n "$fix" ]; then
+            echo "Issue #$ISSUE_NUMBER already has a fix ($fix), so auto-fix did not run." >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice title=Auto-fix skipped::#$ISSUE_NUMBER already has a fix: $fix"
           fi
-
-      - name: Checkout repository
-        if: steps.existing.outputs.pr == ''
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
 
       # Recorded before Claude runs, so the fix is packaged against what it started from.
       - name: Record the base commit
-        if: steps.existing.outputs.pr == ''
+        if: steps.existing.outputs.fix == ''
         id: base
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Set up Python
-        if: steps.existing.outputs.pr == ''
+        if: steps.existing.outputs.fix == ''
         uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
+      - name: Install uv
+        if: steps.existing.outputs.fix == ''
+        uses: ./.github/actions/setup-venv
+        with:
+          uv-only: 'true'
+
       - name: Install dependencies
-        if: steps.existing.outputs.pr == ''
+        if: steps.existing.outputs.fix == ''
         run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
           # pypdf is required by tests/unit/test_doc_examples_runnable.py;
           # PHASE 3 below runs the full tests/unit/ suite with -x.
           uv pip install --system pytest pytest-cov pytest-asyncio pytest-mock pyfakefs \
@@ -1401,7 +1394,7 @@ jobs:
           uv pip install --system -e ".[api]"
 
       - name: Pick the Claude account
-        if: steps.existing.outputs.pr == ''
+        if: steps.existing.outputs.fix == ''
         id: claude_account
         uses: ./.github/actions/claude-credential
         with:
@@ -1410,7 +1403,7 @@ jobs:
           what: "The auto-fix attempt"
 
       - name: Attempt auto-fix
-        if: steps.existing.outputs.pr == ''
+        if: steps.existing.outputs.fix == ''
         id: claude   # referenced by the Notify step's execution_file check below
         uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f  # v1.0.296
         with:
@@ -1735,9 +1728,11 @@ jobs:
 
       # Reads only what Claude DID (its tool calls), never the issue text it read. A fix
       # written after such a call is not packaged, and no one is paged: nothing got out.
+      # Runs on failed runs too: the transcript upload below publishes output, and a
+      # run that failed after acting on an injection must not slip its log out.
       - name: Check that Claude followed no injection
         id: exfil
-        if: steps.claude.outcome == 'success'
+        if: "!cancelled() && steps.claude.outputs.execution_file != ''"
         env:
           EXEC_FILE: ${{ steps.claude.outputs.execution_file }}
         run: |
@@ -1758,13 +1753,23 @@ jobs:
       # never to stdout, where a line could be read as a workflow command.
       - name: Check the auto-fix outcome
         id: outcome
-        if: steps.claude.outcome == 'success'
+        # Gated on the injection check like the package, upload and transcript
+        # steps: a flagged run's stated outcome is never recorded or published.
+        if: "!cancelled() && steps.exfil.outcome == 'success' && steps.claude.outputs.execution_file != ''"
         env:
           OUTCOME_FILE: /tmp/autofix-outcome.md
           HANDOVER_DIR: /tmp/autofix
           EXEC_FILE: ${{ steps.claude.outputs.execution_file }}
         run: |
           set -euo pipefail
+          # How the run stopped, from the transcript's structured result record: the
+          # notify step reads these, so an infrastructure stop (quota, runner,
+          # action error) stays off the issue instead of pinging the reporter.
+          if [ -s "${EXEC_FILE:-}" ]; then
+            classified=$(python util/autofix_outcome.py classify "$EXEC_FILE")
+            echo "failure_kind=$(printf '%s' "$classified" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+            echo "failure_subtype=$(printf '%s' "$classified" | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+          fi
           # Claude often ends on a decline with the outcome in its last reply and no file.
           # Recover the stated `Outcome:` line from the transcript; never invent one.
           if [ ! -s "$OUTCOME_FILE" ] && [ -s "${EXEC_FILE:-}" ]; then
@@ -1797,10 +1802,22 @@ jobs:
               exit 1 ;;
           esac
 
+      # A run that stops without an outcome used to leave nothing behind to diagnose.
+      # Keep the transcript: most no-outcome failures are diagnosable from it alone.
+      - name: Upload the execution transcript
+        # Only a transcript the injection check cleared is published.
+        if: "!cancelled() && steps.exfil.outcome == 'success' && steps.claude.outputs.execution_file != ''"
+        uses: actions/upload-artifact@v7
+        with:
+          name: autofix-execution
+          path: ${{ steps.claude.outputs.execution_file }}
+          if-no-files-found: warn
+          retention-days: 7
+
       # This runner ran the agent, so nothing here is trusted: auto-fix-publish re-checks
       # the bundle from scratch. Packaging only fails a malformed fix early, on this run.
       - name: Package the fix
-        if: steps.outcome.outputs.outcome == 'A'
+        if: "!cancelled() && steps.exfil.outcome == 'success' && steps.outcome.outputs.outcome == 'A'"
         env:
           BASE_SHA: ${{ steps.base.outputs.sha }}
         run: |
@@ -1808,7 +1825,7 @@ jobs:
             --meta-dir /tmp/autofix --out "$RUNNER_TEMP/autofix-fix"
 
       - name: Upload the fix
-        if: steps.outcome.outputs.outcome == 'A'
+        if: "!cancelled() && steps.exfil.outcome == 'success' && steps.outcome.outputs.outcome == 'A'"
         uses: actions/upload-artifact@v7
         with:
           name: autofix-fix
@@ -1821,6 +1838,8 @@ jobs:
       # invisible to the reporter. Surface it. A clean triage decline exits 0, not here.
       # A comment alone left #6572 and #6579 with no PR and nothing to filter on, so the
       # issue also gets needs-human, for a failed run and for an abandoned fix (FAILED).
+      # An infrastructure stop (failure_kind from the outcome step) gets an annotation
+      # instead of a comment: the reporter cannot act on a quota or runner failure.
       - name: Notify on auto-fix failure
         if: (failure() || steps.outcome.outputs.outcome == 'FAILED') && steps.exfil.outputs.flagged != 'true'
         env:
@@ -1828,9 +1847,11 @@ jobs:
           REPO: ${{ github.repository }}
           EXEC_FILE: ${{ steps.claude.outputs.execution_file }}
           OUTCOME: ${{ steps.outcome.outputs.outcome }}
+          CLAUDE_OUTCOME: ${{ steps.claude.outcome }}
+          FAILURE_KIND: ${{ steps.outcome.outputs.failure_kind }}
+          FAILURE_SUBTYPE: ${{ steps.outcome.outputs.failure_subtype }}
         run: |
           set -euo pipefail
-          echo "::warning title=Auto-fix failed::auto-fix did not finish a fix for issue #$ISSUE_NUMBER."
           # Only ping the issue when Claude actually ran and then failed — gate on
           # execution_file, which the action writes only once Claude starts. A
           # pre-Claude abort (checkout/setup/dep-install flake, or the actor gate)
@@ -1840,6 +1861,32 @@ jobs:
           if [ -z "$EXEC_FILE" ]; then
             exit 0
           fi
+          # A recorded proposal or decline (B|C) is not a failure to report only
+          # when the Claude step itself succeeded: the turn ended cleanly with
+          # that decision, so there is nothing stranded. A recorded fix (A) is
+          # excluded: it still has to reach the publish job, and if a later step
+          # fails it must surface here instead of vanishing.
+          if [ "$CLAUDE_OUTCOME" = "success" ]; then
+            case "$OUTCOME" in
+              B|C)
+                echo "Auto-fix recorded outcome $OUTCOME for issue #$ISSUE_NUMBER; nothing to notify."
+                exit 0 ;;
+            esac
+          fi
+          # An infrastructure stop is not the reporter's business: annotate the
+          # run instead of commenting on the issue, and keep the transcript. A
+          # recorded fix still gets its label, though: it is finished work
+          # stranded behind the stop, and a maintainer has to pick it up.
+          if [ "${FAILURE_KIND:-agent}" = "infra" ]; then
+            if [ "$OUTCOME" = "A" ]; then
+              gh label create needs-human --repo "$REPO" --color D93F0B \
+                  --description "An automated fix stalled; a maintainer has to pick it up" --force
+              gh issue edit "$ISSUE_NUMBER" --repo "$REPO" --add-label needs-human
+            fi
+            echo "::warning title=Auto-fix infrastructure stop::issue #$ISSUE_NUMBER stopped on infrastructure (${FAILURE_SUBTYPE:-unknown}), not on a decision, so no comment was left. The execution transcript is uploaded with the run."
+            exit 0
+          fi
+          echo "::warning title=Auto-fix failed::auto-fix did not finish a fix for issue #$ISSUE_NUMBER."
           # A failed label call must not cost the issue its comment; it fails the step after.
           labelled=1
           { gh label create needs-human --repo "$REPO" --color D93F0B \
@@ -1893,7 +1940,25 @@ jobs:
           python3 util/autofix_publish.py verify --issue "$ISSUE_NUMBER" --dir "$FIX_DIR" \
             --main-ref origin/main
 
+      # The agent ran for up to 45 min; a person or another run may have fixed it meanwhile.
+      - name: Re-check for a fix that landed meanwhile
+        id: recheck
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # The finished fix is dropped, so the issue hears where its fix lives instead.
+          fix=$(python3 util/autofix_existing_fix.py --repo "$REPO" --issue "$ISSUE_NUMBER" \
+                  --tell-issue publish)
+          echo "fix=$fix" >> "$GITHUB_OUTPUT"
+          if [ -n "$fix" ]; then
+            echo "Issue #$ISSUE_NUMBER got a fix while this one was written ($fix), so it was not pushed." >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice title=Auto-fix not published::#$ISSUE_NUMBER already has a fix: $fix"
+          fi
+
       - name: Push the branch and open the PR
+        if: steps.recheck.outputs.fix == ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
