@@ -6,6 +6,7 @@
 Manages sessions, messages, documents, and their relationships using SQLite.
 """
 
+import hashlib
 import json
 import logging
 import math
@@ -24,6 +25,20 @@ from gaia.utils.process_owner import current_owner, owner_is_gone
 from gaia.utils.sqlite_wal import enable_wal
 
 from .chat_search import fold, snippet
+
+#: Starts the ``file_hash`` of a row whose file is waiting to be read.
+WAITING_HASH_PREFIX = "waiting:"
+
+
+def waiting_hash(filepath: str) -> str:
+    """The unique placeholder key of a waiting row: its path, not yet its content."""
+    return WAITING_HASH_PREFIX + hashlib.sha256(filepath.encode("utf-8")).hexdigest()
+
+
+def is_waiting_hash(file_hash: Optional[str]) -> bool:
+    """Whether *file_hash* is a waiting row's placeholder rather than a content hash."""
+    return bool(file_hash) and file_hash.startswith(WAITING_HASH_PREFIX)
+
 
 logger = logging.getLogger(__name__)
 
@@ -2151,6 +2166,43 @@ class ChatDatabase:
                 raise
 
         return self.get_document(doc_id)
+
+    def add_waiting_documents(self, files: List[tuple]) -> Dict[str, str]:
+        """Give each ``(filename, filepath, file_size)`` with no library row a ``pending`` one.
+
+        Owned by this process, so however it ends, ``fail_unfinished_indexing``
+        marks the rows interrupted. Their content is not hashed yet: the key
+        is :func:`waiting_hash` of the path, replaced once the file indexes.
+        Returns ``{filepath: id}`` for the rows made.
+        """
+        now = self._now()
+        owner = current_owner()
+        made: Dict[str, str] = {}
+        with self._transaction():
+            for filename, filepath, file_size in files:
+                if self._conn.execute(
+                    "SELECT 1 FROM documents WHERE filepath = ? LIMIT 1", (filepath,)
+                ).fetchone():
+                    continue
+                doc_id = str(uuid.uuid4())
+                self._conn.execute(
+                    """INSERT INTO documents
+                       (id, filename, filepath, file_hash, file_size, chunk_count,
+                        indexed_at, last_accessed_at, indexing_status, indexing_owner)
+                       VALUES (?, ?, ?, ?, ?, 0, ?, ?, 'pending', ?)""",
+                    (
+                        doc_id,
+                        filename,
+                        filepath,
+                        waiting_hash(filepath),
+                        file_size,
+                        now,
+                        now,
+                        owner,
+                    ),
+                )
+                made[filepath] = doc_id
+        return made
 
     def get_document(self, doc_id: str) -> Optional[Dict[str, Any]]:
         """Get document by ID."""

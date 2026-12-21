@@ -68,6 +68,7 @@ from .database import ChatDatabase
 from .devices.access import DeviceAccess
 from .document_copies import move_library_files_out_of_shared_folder
 from .document_monitor import DocumentMonitor
+from .index_jobs import IndexJobs
 from .memory_settings import memory_enabled
 from .restart_recovery import (
     INTERRUPTED_INDEXING_ERROR,
@@ -466,6 +467,8 @@ def create_app(
     # Background indexing: track running tasks by document ID
     # so we can report status and cancel them.
     indexing_tasks: dict = {}  # doc_id -> asyncio.Task
+    # Folders being added to the library, file by file.
+    index_jobs = IndexJobs()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -713,7 +716,13 @@ def create_app(
         pending = dict(indexing_tasks)
         for task in pending.values():
             task.cancel()
-        await asyncio.gather(*pending.values(), return_exceptions=True)
+        # A folder job stops after the file it is on; what it added stays, and
+        # the next start marks the files it hadn't finished interrupted.
+        running_jobs = index_jobs.running()
+        job_tasks = [job.task for job in running_jobs if job.task is not None]
+        for job in running_jobs:
+            job.cancel(closing=True)
+        await asyncio.gather(*pending.values(), *job_tasks, return_exceptions=True)
         # Closing GAIA isn't the user's Cancel: keep the interrupted reason and Retry.
         for doc_id in pending:
             db.update_document_status(
@@ -771,6 +780,7 @@ def create_app(
     app.state.ui_api_token = api_token.load_or_create_token()
     app.state.launch_codes = api_token.LaunchCodes()
     app.state.indexing_tasks = indexing_tasks
+    app.state.index_jobs = index_jobs
     app.state.max_indexed_files = int(os.environ.get("GAIA_MAX_INDEXED_FILES", "0"))
 
     # Initialize tunnel manager for mobile access

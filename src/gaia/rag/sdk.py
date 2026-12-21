@@ -55,6 +55,7 @@ from gaia.llm.vlm_client import VLMExtractionError
 from gaia.logger import get_logger
 from gaia.rag.arabic_text import extract_pdf_page_text, normalize_arabic_pdf_text
 from gaia.rag.docx_utils import WordReadError
+from gaia.rag.extraction_worker import OFFLOADABLE_EXTENSIONS
 from gaia.rag.html_utils import HTML_EXTENSIONS, extract_html_text
 from gaia.rag.normalize import search_form
 from gaia.rag.pdf_tables import looks_tabular, tables_as_rows
@@ -320,6 +321,9 @@ class SpreadsheetReadError(ValueError):
     def __init__(self, message: str, status: str):
         super().__init__(message)
         self.status = status
+
+    def __reduce__(self):
+        return (type(self), (str(self), self.status))
 
 
 class PresentationReadError(ValueError):
@@ -1135,6 +1139,9 @@ class RAGSDK:
         self.embedder = None
         self.llm_client = None
         self.use_lemonade_embeddings = False
+        # Set by a host to read and chunk documents elsewhere (see
+        # gaia.rag.extraction_worker); None reads them on this thread.
+        self.extraction_runner: Optional[Callable[..., tuple]] = None
         self._embedding_cache = None  # content-keyed query-embed cache (lazy)
         self._reranking_model: Optional[str] = None
         self._reranking_checked = False
@@ -3524,6 +3531,32 @@ These positions indicate where to split the text."""
         )
         return text
 
+    def _extract_and_chunk(self, file_path: str, file_type: str) -> tuple:
+        """Read *file_path* and cut it into chunks: ``(text, metadata, chunks)``.
+
+        Runs through ``self.extraction_runner`` when the host set one and the
+        format allows it (``runner(config, file_path, heartbeat)``), so a big
+        spreadsheet is read in another process; else here. ``chunks`` is
+        empty when the text is blank.
+        """
+        runner = self.extraction_runner
+        if runner is not None and file_type in OFFLOADABLE_EXTENSIONS:
+            return runner(self.config, file_path, _beat)
+        return self._extract_and_chunk_here(file_path, file_type)
+
+    def _extract_and_chunk_here(self, file_path: str, file_type: str) -> tuple:
+        """:meth:`_extract_and_chunk` in this process."""
+        text, file_metadata = self._extract_text_from_file(file_path)
+        if not text.strip():
+            return text, file_metadata, []
+        if file_type == ".json" and self.config.json_loader is not None:
+            new_chunks = self._chunk_json_records(text)
+        elif file_type in (".csv", ".tsv"):
+            new_chunks = self._chunk_csv_rows(text, Path(file_path).name)
+        else:
+            new_chunks = self._split_text_into_chunks(text)
+        return text, file_metadata, new_chunks
+
     def _extract_text_from_file(self, file_path: str) -> tuple:
         """
         Extract text from file based on type.
@@ -4968,9 +5001,11 @@ These positions indicate where to split the text."""
         self.log.info(f"📄 Indexing document: {file_path} ({file_type})")
 
         try:
-            # Extract text based on file type
+            # Extract text based on file type, and cut it into chunks
             try:
-                text, file_metadata = self._extract_text_from_file(file_path)
+                text, file_metadata, new_chunks = self._extract_and_chunk(
+                    file_path, file_type
+                )
             except Exception as e:
                 stop = _stop_behind(e)
                 if stop is not None:
@@ -5006,14 +5041,6 @@ These positions indicate where to split the text."""
                 )
                 stats["error"] = "No text content found"
                 raise ValueError(error_msg)
-
-            # Split into chunks
-            if file_type == ".json" and self.config.json_loader is not None:
-                new_chunks = self._chunk_json_records(text)
-            elif file_type in (".csv", ".tsv"):
-                new_chunks = self._chunk_csv_rows(text, Path(file_path).name)
-            else:
-                new_chunks = self._split_text_into_chunks(text)
 
             new_index, _, file_embeddings = self._create_vector_index(
                 list(new_chunks),
