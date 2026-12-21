@@ -1268,6 +1268,31 @@ TEST(BashToolsTest, ACommandThatChangesTheShellStillLeavesItsVariables) {
     EXPECT_EQ(after.value("stdout", ""), "[unset]") << after.dump();
 }
 
+TEST(BashToolsTest, ATestImportErrorSuggestsCheckingTheRunnerAndStaysFailed) {
+    const fs::path dir = freshDir("gaia-test-imports");
+    const auto session = BashTools::newSession(dir.string());
+    const auto run = [&session](const std::string& command) {
+        return BashTools::bashExecute(session).callback({{"command", command}});
+    };
+    const std::string fail = BashTools::detectShell().empty() ? " && cmd /c exit 1" : " && false";
+    const std::string error = "echo ModuleNotFoundError: No module named local_package";
+    const std::string collection = "echo ERROR collecting tests/test_cli.py && " + error;
+    const auto failed = run(collection + fail);
+    const auto success = run(collection);
+    const auto unrelated = run(error + fail);
+    const auto loader = run("echo Failed to import test module 1>&2 && " + error + " 1>&2" + fail);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+
+    for (const auto* result : {&failed, &loader}) {
+        EXPECT_EQ(result->value("exit_code", -1), 1) << result->dump();
+        EXPECT_FALSE(result->contains("expected_exit"));
+        EXPECT_NE(result->value("note", "").find("python -m pytest"), std::string::npos) << result->dump();
+    }
+    EXPECT_FALSE(success.contains("note")) << success.dump();
+    EXPECT_FALSE(unrelated.contains("note")) << unrelated.dump();
+}
+
 TEST(BashToolsTest, ANoMatchSearchReportsAnExpectedExit) {
     const fs::path dir = freshDir("gaia-answer-exit");
     std::ofstream(dir / "notes.txt") << "nothing to see\n";

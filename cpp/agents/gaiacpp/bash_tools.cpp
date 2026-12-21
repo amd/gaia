@@ -160,6 +160,22 @@ json BashTools::doBashExecute(ShellSession& session, const json& args) {
         note = "The command was stopped at its time limit of " + durationText(timeoutMs) +
                ". If it needs longer, run it again with a larger timeout_ms.";
     }
+    // Test discovery may fail before any assertion runs. Preserve the failure and suggest
+    // checking how the tests were launched before the model rewrites working imports.
+    if (result.exitCode != 0 && !result.cancelled && !result.timedOut && !out.contains("expected_exit")) {
+        const auto testImportError = [](const std::string& text) {
+            return text.find("ModuleNotFoundError: No module named") != std::string::npos &&
+                   (text.find("ERROR collecting ") != std::string::npos ||
+                    text.find("Failed to import test module") != std::string::npos ||
+                    (text.find("File \"") != std::string::npos && text.find("test_") != std::string::npos));
+        };
+        if (testImportError(out["stdout"].get_ref<const std::string&>()) ||
+            testImportError(out["stderr"].get_ref<const std::string&>())) {
+            note = "Test imports failed. Check the project's documented runner, working directory and environment "
+                   "before editing imports. For pytest projects, python -m pytest from the project root puts the "
+                   "current directory on the import path. Check missing dependencies if that still fails.";
+        }
+    }
     if (!sameFolder(session.cwd(), session.startCwd())) {
         note += std::string(note.empty() ? "" : " ") + "The shell is now in " + session.cwd() +
                 ", not the task folder " + session.startCwd() +
