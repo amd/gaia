@@ -1285,6 +1285,8 @@ const messages: Messages = {
     'activity.desktopStopped': 'توقف عند الخطوة {n} من أصل {total}',
     'activity.desktopStepsUnconfirmed': 'تعذّر التحقق من خطوات سطح المكتب',
     'activity.desktopUnconfirmed': 'تعذّر التحقق من التغيير',
+    'activity.desktopResumeHint': 'سيتحقق GAIA من التطبيق مجددًا قبل تنفيذ أي إجراء. يمكنك أيضًا قول «resume» أو كتابتها.',
+    'activity.desktopPauseHistory': 'أعاد GAIA التحكم إليك.',
     'activity.desktopPaused': 'توقف التحكم بسطح المكتب مؤقتًا بسبب نشاطك',
     'tool.named.done': 'استخدم {what}',
     'tool.named.active': 'استخدام {what}',

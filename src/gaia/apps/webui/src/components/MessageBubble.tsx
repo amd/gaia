@@ -108,6 +108,8 @@ interface MessageBubbleProps {
     laterCount?: number;
     /** Shows Continue under a stopped reply that wrote something. */
     onContinue?: () => void;
+    desktopPaused?: boolean;
+    onResumeDesktop?: () => void;
     /** The chat's latest answer, whose actions stay in view. */
     latest?: boolean;
     /** Total wall-clock latency in ms (time from user message to response completion). */
@@ -321,7 +323,7 @@ function formatCutOffTools(
     return Array.from(new Set(labels)).join(', ');
 }
 
-export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActive, cards, onDelete, onResend, extraActions, onTryAgain, onContinue, onRegenerate, onEditStart, editing = false, editDraft = null, onEditDraft, onEdit, onEditCancel, laterCount = 0, latest = false, latencyMs, fixShownBelow = false, liveStatus, toolStatus, awaitingUser, turnStartedAt }: MessageBubbleProps) {
+export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActive, cards, onDelete, onResend, extraActions, onTryAgain, onContinue, desktopPaused, onResumeDesktop, onRegenerate, onEditStart, editing = false, editDraft = null, onEditDraft, onEdit, onEditCancel, laterCount = 0, latest = false, latencyMs, fixShownBelow = false, liveStatus, toolStatus, awaitingUser, turnStartedAt }: MessageBubbleProps) {
     const t = useT();
     useModelNames();
     const echo = useMemo(() => {
@@ -623,6 +625,8 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                                 className="msg-expand-toggle"
                             />
                         </>
+                    ) : desktopPaused ? (
+                        <p className="msg-desktop-pause">{t(onResumeDesktop ? 'activity.desktopResumeHint' : 'activity.desktopPauseHistory')}</p>
                     ) : failedTurn?.raw ? (
                         <>
                             <p className="msg-failed-lead">{t(`failedTurn.${failedTurn.kind}.body`)}</p>
@@ -673,6 +677,12 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                     )}
                     {endedBy && (
                         <p className="msg-cut-off" role="note" dir="auto">{serverMessageText(t, endedBy)}</p>
+                    )}
+                    {onResumeDesktop && !isStreaming && (
+                        <button type="button" className="msg-try-again" onClick={onResumeDesktop}>
+                            <Play size={12} aria-hidden="true" />
+                            {t('cards.resume')}
+                        </button>
                     )}
                     {onContinue && !isStreaming && (stopState
                         ? cleanedContent.trim() && cleanedContent.trim() !== SERVER_CANCELLED_TEXT
@@ -740,7 +750,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                                     {displayModelName(message.stats.route.model)}
                                 </span>
                             )}
-                            <AnswerStats latencyMs={latencyMs} stats={message.stats} ended={turnEnding(message.content, stopState, isError || Boolean(endedBy))} />
+                            {!desktopPaused && <AnswerStats latencyMs={latencyMs} stats={message.stats} ended={turnEnding(message.content, stopState, isError || Boolean(endedBy))} />}
                         </div>
                     )}
                     {message.role === 'assistant' && !isStreaming && message.stats?.route?.degraded && message.stats.route.notice && (

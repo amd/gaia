@@ -1287,6 +1287,8 @@ export const enMessages = {
     'activity.desktopStopped': 'Stopped on step {n} of {total}',
     'activity.desktopStepsUnconfirmed': 'Couldn’t verify the desktop steps',
     'activity.desktopUnconfirmed': 'Couldn’t verify the change',
+    'activity.desktopResumeHint': 'GAIA will check the app again before acting. You can also say or type “resume”.',
+    'activity.desktopPauseHistory': 'GAIA handed control back to you.',
     'activity.desktopPaused': 'Desktop control paused for your input',
     'tool.named.done': 'Used {what}',
     'tool.named.active': 'Using {what}',

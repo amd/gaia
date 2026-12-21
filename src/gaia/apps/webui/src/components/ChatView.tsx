@@ -1720,6 +1720,12 @@ export function ChatView({ sessionId }: ChatViewProps) {
         }
     }, [handleResendMessage]);
 
+    // The desktop harness recognizes this command and requires fresh
+    // observations. Never retry the original turn or discard the draft.
+    const handleResumeDesktop = useCallback(() => {
+        void sendMessageRef.current('Resume');
+    }, []);
+
     // Continue a stopped reply: the partial answer stays in the chat history the model reads.
     const handleContinue = useCallback(() => {
         void sendMessageRef.current(t('msg.continuePrompt'));
@@ -1946,6 +1952,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                                 onRetryWith={handleRetryWith}
                                 onTryAgain={handleTryAgain}
                                 onContinue={handleContinue}
+                                onResumeDesktop={handleResumeDesktop}
                                 onKeepAnswer={handleKeepAnswer}
                                 onCloseComparison={handleCloseComparison}
                             />

@@ -1250,6 +1250,8 @@ const messages: Messages = {
     'activity.desktopStopped': 'Parou na etapa {n} de {total}',
     'activity.desktopStepsUnconfirmed': 'Não foi possível verificar as etapas na área de trabalho',
     'activity.desktopUnconfirmed': 'Não foi possível confirmar a alteração',
+    'activity.desktopResumeHint': 'A GAIA verificará o aplicativo novamente antes de agir. Você também pode dizer ou digitar “resume”.',
+    'activity.desktopPauseHistory': 'A GAIA devolveu o controle a você.',
     'activity.desktopPaused': 'Controle da área de trabalho pausado devido à sua atividade',
     'tool.named.done': 'Usou {what}',
     'tool.named.active': 'Usando {what}',

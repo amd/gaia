@@ -283,6 +283,11 @@
     font-size: 13px;
 }
 
+.msg-desktop-pause {
+    margin: 0;
+    color: var(--text-secondary);
+    font-size: 14px;
+}
 .msg-try-again {
     display: inline-flex;
     align-items: center;

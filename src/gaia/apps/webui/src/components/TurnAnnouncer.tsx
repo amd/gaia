@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTurnEnd } from '../hooks/useTurnEnd';
 import { useChatStore } from '../stores/chatStore';
 import { useT } from '../i18n/useT';
+import { desktopPauseReply } from '../utils/agentActivity.core';
 import { isErrorContent } from './MessageBubble';
 
 /**
@@ -26,7 +27,8 @@ export function TurnAnnouncer({ busy }: { busy: boolean }) {
         const last = messages[messages.length - 1];
         if (last?.role !== 'assistant' || last.id === startReply.current || (last.stopState === 'stopped' && !last.stopError)) return;
         const failed = last.failed === true || isErrorContent(last.content);
-        setNote((prev) => ({ n: prev.n + 1, text: t(failed ? 'live.replyFailed' : 'live.replyReady') }));
+        const text = desktopPauseReply(last) ? t('activity.desktopPaused') : t(failed ? 'live.replyFailed' : 'live.replyReady');
+        setNote((prev) => ({ n: prev.n + 1, text }));
     });
     // A new node each turn, so the same sentence is read again after back-to-back turns.
     return (

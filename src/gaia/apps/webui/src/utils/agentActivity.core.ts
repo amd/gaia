@@ -5,7 +5,7 @@
 
 import { isMessageKey, ref, type MessageKey, type MessageRef } from '../i18n/registry';
 import { tEn, type Translate } from '../i18n/translator';
-import type { AgentStep } from '../types';
+import type { AgentStep, Message } from '../types';
 import { markStrayDirection, visibleName } from './calendarApproval.core';
 import { localizeNarration } from './liveStatus';
 
@@ -144,6 +144,15 @@ function desktopUnconfirmed(step: AgentStep): boolean {
 export function desktopPaused(step: AgentStep): boolean {
     return step.tool === 'pc_app' && step.success === false && !step.active &&
         /^(?:error: )?(?:Cannot verify the paused Calculator state\. No buttons clicked\.|The user is active\. Pause until they ask to resume\.|User input interrupted the action\.|The user resumed control\.)/.test(step.result?.trim() ?? '');
+}
+
+// Match gaiacpp's pause receipt as well as the last tool event. Quoted
+// text, an earlier interruption or a later successful call cannot resume.
+export function desktopPauseReply(message: Message): boolean {
+    if (message.role !== 'assistant' || message.failed || message.stopState
+        || message.content.trim() !== "Paused for your input. Say or type resume when you're ready.") return false;
+    const last = message.agentSteps?.slice().reverse().find(step => step.type === 'tool' && !step.skipped);
+    return !!last && desktopPaused(last);
 }
 
 // Use known app names only. Never echo typed values, window titles or control IDs.

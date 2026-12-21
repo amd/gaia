@@ -1091,6 +1091,8 @@ const messages: Messages = {
     'activity.desktopStopped': 'Bei Schritt {n} von {total} gestoppt',
     'activity.desktopStepsUnconfirmed': 'Desktop-Schritte konnten nicht bestätigt werden',
     'activity.desktopUnconfirmed': 'Änderung konnte nicht bestätigt werden',
+    'activity.desktopResumeHint': 'GAIA prüft die App erneut, bevor es handelt. Du kannst auch „resume“ sagen oder eingeben.',
+    'activity.desktopPauseHistory': 'GAIA hat dir die Steuerung zurückgegeben.',
     'activity.desktopPaused': 'Desktop-Steuerung wegen deiner Eingabe pausiert',
     'tool.named.done': '{what} verwendet',
     'tool.named.active': 'Verwendet {what}',
