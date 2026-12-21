@@ -27,6 +27,19 @@ export function folderNameOf(folder: string): string {
     return folder.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || folder;
 }
 
+const normalPath = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '');
+
+/** A running job's files by full path, to match the library rows it made for them. */
+export function folderJobFiles(job: IndexJob): Map<string, IndexJobFile> {
+    const folder = normalPath(job.folder);
+    return new Map(job.files.map((f) => [`${folder}/${f.file}`, f]));
+}
+
+/** The file of a running job that a library row at *filepath* stands for, if any. */
+export function folderJobFileAt(files: Map<string, IndexJobFile> | null, filepath: string | null | undefined): IndexJobFile | undefined {
+    return files && filepath ? files.get(normalPath(filepath)) : undefined;
+}
+
 // One digit style in both halves of a label.
 const fmt = (n: number) => n.toLocaleString('en-US');
 

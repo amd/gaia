@@ -803,7 +803,7 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
                 return job
             time.sleep(INDEX_FOLDER_POLL_S)
             job = _api(backend_url, "get", f"/documents/index-jobs/{job_id}")
-            if "error" in job and "state" not in job:
+            if job.get("status") == "error":
                 return job
         return job
 

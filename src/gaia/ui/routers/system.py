@@ -2201,6 +2201,14 @@ async def work_in_progress(request: Request, db: ChatDatabase = Depends(get_db))
                 document_id=doc_id, filename=doc["filename"] if doc else None
             )
         )
+    # A folder still being added: quitting leaves the rest marked interrupted.
+    for job in request.app.state.index_jobs.running():
+        indexing.append(
+            RunningIndexJob(
+                document_id=f"folder-job:{job.id}",
+                filename=Path(job.folder).name or job.folder,
+            )
+        )
     return WorkInProgress(
         answers=answers,
         indexing=indexing,

@@ -12,6 +12,8 @@ stops the job while what it added stays (#10930).
 from __future__ import annotations
 
 import asyncio
+import os
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -23,7 +25,7 @@ from fastapi.testclient import TestClient
 
 import gaia.rag.sdk as rag_sdk
 import gaia.ui._chat_helpers as helpers
-from gaia.ui.utils import DOCUMENT_ROOTS_ENV
+from gaia.ui.utils import DOCUMENT_ROOTS_ENV, compute_file_hash
 
 pytestmark = pytest.mark.allow_network  # TestClient only; nothing leaves the machine
 
@@ -148,7 +150,9 @@ class TestLifecycle:
             job = _wait(client, job_id, lambda j: _states(j)["a.txt"] == "done")
 
             assert _states(job) == {"a.txt": "done", "b.txt": "extracting"}
-            assert set(_library(client)) == {"a.txt"}
+            library = _library(client)
+            assert library["a.txt"]["indexing_status"] == "complete"
+            assert library["b.txt"]["indexing_status"] == "pending"
             gate.released.add("b.txt")
             _wait(client, job_id)
 
@@ -360,29 +364,52 @@ class TestFailuresAreReported:
         assert library["c_empty.txt"]["error_kind"] == "empty_file"
 
 
+#: An owner whose process has ended: the rows a killed server left.
+_DEAD_OWNER = f"{os.getpid()}:0:a-killed-server"
+
+
+def _snapshot(db_path: str, to: str) -> None:
+    """The database as it is on disk right now, as a kill would leave it."""
+    src, dst = sqlite3.connect(db_path), sqlite3.connect(to)
+    try:
+        src.backup(dst)
+    finally:
+        src.close()
+        dst.close()
+
+
 class TestRestart:
-    def test_closing_gaia_mid_folder_leaves_the_rest_marked_interrupted(
+    def _killed_mid_folder(self, home, tmp_path, monkeypatch) -> tuple:
+        """Add a three-file folder, then take the database as a kill at b.txt leaves it."""
+        from gaia.ui.server import create_app
+
+        monkeypatch.setattr("gaia.ui.database.current_owner", lambda: _DEAD_OWNER)
+        db_path, killed = str(tmp_path / "chat.db"), str(tmp_path / "killed.db")
+        _files(home / "reports", ["a.txt", "b.txt", "c.txt"])
+        gate = _Gate()
+        gate.hold.set()
+        with patch("gaia.ui.server._index_document", gate):
+            with TestClient(create_app(db_path=db_path)) as client:
+                job_id = _start(client, home / "reports")["job_id"]
+                gate.released.add("a.txt")
+                _wait(client, job_id, lambda j: _states(j)["b.txt"] == "extracting")
+                # No shutdown hook runs in a kill: what is on disk is all there is.
+                _snapshot(db_path, killed)
+                gate.released.update({"b.txt", "c.txt"})
+        monkeypatch.undo()
+        return killed, job_id
+
+    def test_a_killed_server_leaves_every_unfinished_file_interrupted(
         self, home, tmp_path, monkeypatch
     ):
         from gaia.ui import index_jobs
         from gaia.ui.restart_recovery import INTERRUPTED_INDEXING_ERROR
         from gaia.ui.server import create_app
 
-        db_path = str(tmp_path / "chat.db")
-        folder = home / "reports"
-        _files(folder, ["a.txt", "b.txt", "c.txt"])
-        gate = _Gate()
-        gate.hold.set()
-
-        with patch("gaia.ui.server._index_document", gate):
-            with TestClient(create_app(db_path=db_path)) as client:
-                job_id = _start(client, folder)["job_id"]
-                gate.released.add("a.txt")
-                _wait(client, job_id, lambda j: _states(j)["b.txt"] == "extracting")
-            # Leaving the block shut the server down mid-folder.
-
+        killed, job_id = self._killed_mid_folder(home, tmp_path, monkeypatch)
         monkeypatch.setattr(index_jobs, "_RUN", "later")
-        with TestClient(create_app(db_path=db_path)) as client:
+        monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
+        with TestClient(create_app(db_path=killed)) as client:
             library = _library(client)
             assert library["a.txt"]["indexing_status"] == "complete"
             for name in ("b.txt", "c.txt"):
@@ -395,6 +422,40 @@ class TestRestart:
             assert detail["status"] == "folder_job_interrupted"
             assert "stopped partway" in detail["message"]
 
+            # Retry adds it and gives the row its content key.
+            with patch("gaia.ui.server._index_document", _Gate()):
+                resp = client.post(f"/api/documents/{library['c.txt']['id']}/reindex")
+            assert resp.status_code == 200, resp.text
+            row = client.app.state.db.get_document(library["c.txt"]["id"])
+            assert row["indexing_status"] == "complete"
+            assert row["file_hash"] == compute_file_hash(home / "reports" / "c.txt")
+
+            # Adding the folder again clears the rest, without a second row.
+            with patch("gaia.ui.server._index_document", _Gate()):
+                _wait(client, _start(client, home / "reports")["job_id"])
+            library = _library(client)
+            assert len(client.get("/api/documents").json()["documents"]) == 3
+            assert {d["indexing_status"] for d in library.values()} == {"complete"}
+
+    def test_stop_drops_the_waiting_rows_of_the_files_left(self, home, client):
+        folder = home / "reports"
+        _files(folder, ["a.txt", "b.txt", "c.txt"])
+        gate = _Gate()
+        gate.hold.set()
+
+        with patch("gaia.ui.server._index_document", gate):
+            job_id = _start(client, folder)["job_id"]
+            # Every file is in the library, waiting, from the start.
+            assert {d["indexing_status"] for d in _library(client).values()} == {
+                "pending"
+            }
+            gate.released.add("a.txt")
+            _wait(client, job_id, lambda j: _states(j)["b.txt"] == "extracting")
+            client.post(f"/api/documents/index-jobs/{job_id}/cancel")
+            _wait(client, job_id)
+
+        assert set(_library(client)) == {"a.txt"}
+
     def test_an_unknown_job_from_this_run_has_ended(self, home, client):
         from gaia.ui import index_jobs
 
@@ -404,7 +465,6 @@ class TestRestart:
 
     def test_re_adding_the_folder_clears_the_interrupted_rows(self, home, client):
         from gaia.ui.restart_recovery import INTERRUPTED_INDEXING_ERROR
-        from gaia.ui.utils import compute_file_hash
 
         folder = home / "reports"
         _files(folder, ["b.txt"])

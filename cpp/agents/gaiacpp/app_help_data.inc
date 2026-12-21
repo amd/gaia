@@ -1482,9 +1482,10 @@ constexpr SectionEntry kSections[] = {
          "subfolders** is ticked, one at a time, while you carry on. The dialog\n"
          "lists every file in the folder with what it is doing: **Waiting**, **Reading**,\n"
          "**Embedding 412 of 1,180**, **Added**, or **Couldn't add** with the reason\n"
-         "beside it (\"looks damaged\", \"is empty\", \"needs a password to open\"). Each\n"
-         "document shows in the library the moment it finishes, so you can attach and\n"
-         "ask about the first ones before the last one is done. Large spreadsheets and\n"
+         "beside it (\"looks damaged\", \"is empty\", \"needs a password to open\"). Every\n"
+         "file shows in the library at once, waiting, and each is ready the moment it\n"
+         "finishes, so you can attach and ask about the first ones before the last one\n"
+         "is done. Large spreadsheets and\n"
          "text files are read in a helper process, so chat and the rest of the app keep\n"
          "answering while a big CSV is cut into passages.\n"
          "\n"
@@ -1496,9 +1497,10 @@ constexpr SectionEntry kSections[] = {
          "from.\n"
          "\n"
          "One folder is added at a time: adding another while one runs says so, and you\n"
-         "can add it once the first is done or stopped. Closing GAIA partway through\n"
-         "stops the folder there; the files it hadn't added show in the library marked\n"
-         "interrupted, each with **Retry**.",
+         "can add it once the first is done or stopped. Quitting GAIA while a folder is\n"
+         "being added asks first. If GAIA closes or stops partway through, the files it\n"
+         "hadn't added show in the library marked interrupted, each with **Retry**, and\n"
+         "adding the folder again picks them up.",
      "",
      ""},
     {"agent_ui",

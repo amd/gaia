@@ -25,7 +25,7 @@ import { pluralKey } from '../i18n/registry';
 import { shownTitle } from '../utils/sessionTitle';
 import { IndexingProgress } from './IndexingProgress';
 import { describeSkippedFiles } from './folderIndexResult';
-import { FOLDER_FAILURE_REASONS, FolderIndexProgress, folderNameOf } from './FolderIndexProgress';
+import { FOLDER_FAILURE_REASONS, FolderIndexProgress, folderFileState, folderJobFileAt, folderJobFiles, folderNameOf } from './FolderIndexProgress';
 import { needsRetry, serverFailureText, serverNotAddedText, waitsForServerReturn } from '../utils/documentFailure';
 import { setVisibleInterval } from '../utils/visibleInterval';
 import './DocumentLibrary.css';
@@ -197,6 +197,10 @@ export function DocumentLibrary() {
     const [folderNotice, setFolderNotice] = useState<string | null>(null);
     // The folder being added right now, file by file; null when none is
     const [folderJob, setFolderJob] = useState<IndexJob | null>(null);
+    // The library rows of a running folder say what the job is doing; they aren't polled one by one.
+    const jobFiles = folderJob?.state === 'running' ? folderJobFiles(folderJob) : null;
+    const jobFilesRef = useRef(jobFiles);
+    jobFilesRef.current = jobFiles;
     // Why the last remove, cancel or open-folder failed
     const [actionError, setActionError] = useState<string | null>(null);
     // A removed document stays on the server until its Undo runs out
@@ -262,7 +266,7 @@ export function DocumentLibrary() {
                 // Read fresh state inside callback to avoid stale closure
                 const freshDocs = useChatStore.getState().documents;
                 const indexingDocs = freshDocs.filter(
-                    (d) => isIndexing(d.indexing_status)
+                    (d) => isIndexing(d.indexing_status) && !folderJobFileAt(jobFilesRef.current, d.filepath)
                 );
 
                 for (const doc of indexingDocs) {
@@ -478,8 +482,10 @@ export function DocumentLibrary() {
         let listed = -1;
         return (job: IndexJob) => {
             setFolderJob(job);
-            if (job.state === 'running' && job.indexed !== listed) {
-                listed = job.indexed;
+            // A failed file changes its row too, not only an added one.
+            const settled = job.files.filter((f) => f.state === 'done' || f.state === 'failed').length;
+            if (job.state === 'running' && settled !== listed) {
+                listed = settled;
                 api.listDocuments()
                     .then((data) => setDocuments(data.documents || []))
                     .catch((err) => log.doc.warn('Could not list the documents a folder added so far', err));
@@ -793,6 +799,18 @@ export function DocumentLibrary() {
         switch (status) {
             case 'indexing':
             case 'pending': {
+                const jobFile = folderJobFileAt(jobFiles, doc.filepath);
+                if (jobFile) {
+                    // Stop adding in the folder's list stops it; this row only says where it is.
+                    return (
+                        <div className="doc-indexing-status">
+                            <span className="doc-indexing-label">
+                                <Loader size={12} className="doc-spin" />
+                                {folderFileState(t, jobFile)}
+                            </span>
+                        </div>
+                    );
+                }
                 const progress = progressById[doc.id];
                 return (
                     <div className="doc-indexing-status">

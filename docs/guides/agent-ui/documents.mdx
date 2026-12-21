@@ -105,9 +105,10 @@ documents directly inside it, or in its subfolders too when **Include
 subfolders** is ticked, one at a time, while you carry on. The dialog
 lists every file in the folder with what it is doing: **Waiting**, **Reading**,
 **Embedding 412 of 1,180**, **Added**, or **Couldn't add** with the reason
-beside it ("looks damaged", "is empty", "needs a password to open"). Each
-document shows in the library the moment it finishes, so you can attach and
-ask about the first ones before the last one is done. Large spreadsheets and
+beside it ("looks damaged", "is empty", "needs a password to open"). Every
+file shows in the library at once, waiting, and each is ready the moment it
+finishes, so you can attach and ask about the first ones before the last one
+is done. Large spreadsheets and
 text files are read in a helper process, so chat and the rest of the app keep
 answering while a big CSV is cut into passages.
 
@@ -119,9 +120,10 @@ and a file that failed keeps a row in the library with its reason, to retry
 from.
 
 One folder is added at a time: adding another while one runs says so, and you
-can add it once the first is done or stopped. Closing GAIA partway through
-stops the folder there; the files it hadn't added show in the library marked
-interrupted, each with **Retry**.
+can add it once the first is done or stopped. Quitting GAIA while a folder is
+being added asks first. If GAIA closes or stops partway through, the files it
+hadn't added show in the library marked interrupted, each with **Retry**, and
+adding the folder again picks them up.
 
 </Accordion>
 </AccordionGroup>

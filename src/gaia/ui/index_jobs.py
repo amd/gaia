@@ -9,8 +9,9 @@ work went on unseen (#10930). Now the request records an :class:`IndexJob`,
 starts a task that indexes the files one at a time, and answers with the
 job's id. ``GET /api/documents/index-jobs/{id}`` reports each file's state:
 ``queued``, ``extracting``, ``embedding`` (with chunk counts), ``done``,
-``failed`` with its reason, or ``cancelled``. A file shows in the library
-the moment it finishes.
+``failed`` with its reason, or ``cancelled``. Every file gets a waiting
+library row when the job starts, so one GAIA never reached still shows,
+marked interrupted, after any kind of exit.
 """
 
 from __future__ import annotations
@@ -55,6 +56,8 @@ class JobFile:
     chunk_count: int = 0
     error: Optional[str] = None
     error_kind: Optional[str] = None
+    #: The ``pending`` library row the job made for the file, if it had none.
+    row_id: Optional[str] = None
 
     def snapshot(self, progress_key: str) -> Dict[str, Any]:
         state = self.state
@@ -104,7 +107,8 @@ class IndexJob:
     task: Optional["asyncio.Task[None]"] = None
     started_at: float = field(default_factory=time.monotonic)
     finished_at: Optional[float] = None
-    #: Set when the server is closing: the files left are marked interrupted, not dropped.
+    #: Set when the server is closing: the files left keep their waiting rows,
+    #: which the next start marks interrupted, instead of the user's Stop dropping them.
     closing: bool = False
 
     def progress_key(self, index: int) -> str:
@@ -124,8 +128,9 @@ class IndexJob:
     def cancel(self, closing: bool = False) -> bool:
         """Stop the job: the file it is on and the rest are left; files already added stay.
 
-        With *closing*, the files left keep library rows marked interrupted,
-        with Retry. Returns False when the job had already ended.
+        With *closing*, the files left keep their waiting library rows, marked
+        interrupted, with Retry, once GAIA starts again. Returns False when the
+        job had already ended.
         """
         if not self.running:
             return False

@@ -717,7 +717,7 @@ def create_app(
         for task in pending.values():
             task.cancel()
         # A folder job stops after the file it is on; what it added stays, and
-        # the files it hadn't finished are marked interrupted, with Retry.
+        # the next start marks the files it hadn't finished interrupted.
         running_jobs = index_jobs.running()
         job_tasks = [job.task for job in running_jobs if job.task is not None]
         for job in running_jobs:

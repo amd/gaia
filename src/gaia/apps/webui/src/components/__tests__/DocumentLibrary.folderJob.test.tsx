@@ -170,6 +170,23 @@ describe('adding a folder from the library', () => {
         expect(stripIsolates(document.body.textContent ?? '')).toContain('Added 2 files from "reports"');
     });
 
+    it('shows a waiting folder file in the library by its job state, with no Cancel of its own', async () => {
+        const waitingB: Document = { ...DOC_A, id: 'doc-b', filename: 'b.txt', filepath: 'C:\\reports\\b.txt', chunk_count: 0, indexing_status: 'pending' };
+        mockedApi.listDocuments.mockResolvedValue({ ...emptyList, documents: [waitingB], total: 1 });
+        mockedApi.indexFolder.mockImplementation((_folder, _recursive, onProgress) => {
+            onProgress?.(RUNNING);
+            return new Promise<IndexJob>(() => {});
+        });
+        render(<DocumentLibrary />);
+
+        submitPath('C:\\reports');
+        await screen.findByRole('button', { name: 'Stop adding' });
+        const name = await screen.findByText('b.txt', { selector: '.doc-name' });
+        const row = name.closest('.doc-row') as HTMLElement;
+        await waitFor(() => expect(row.textContent).toContain('Waiting'));
+        expect(screen.queryByRole('button', { name: 'Cancel indexing b.txt' })).toBeNull();
+    });
+
     it('does not attach a folder another window or the MCP tool added', async () => {
         mockedApi.listIndexJobs.mockResolvedValue({ jobs: [RUNNING] });
         mockedApi.watchIndexJob.mockResolvedValue(DONE);

@@ -35,7 +35,7 @@ from .._chat_helpers import (
     UnreadableDocumentError,
     index_progress,
 )
-from ..database import ChatDatabase
+from ..database import ChatDatabase, is_waiting_hash
 from ..dependencies import get_db, get_index_jobs, get_indexing_tasks, get_upload_locks
 from ..index_jobs import IndexJob, IndexJobs, JobFile, from_earlier_run
 from ..models import (
@@ -49,7 +49,6 @@ from ..models import (
     SkippedReason,
     WireModel,
 )
-from ..restart_recovery import INTERRUPTED_INDEXING_ERROR
 from ..security import refuse_on_device_listener
 from ..session_environment import path_error_reason
 from ..utils import (
@@ -779,12 +778,18 @@ async def reindex_document(
         # Index a process-controlled temp copy opened atomically with
         # O_NOFOLLOW + fstat -- the same TOCTOU/symlink hardening the upload
         # path uses, rather than re-reading the stored path directly.
-        with safe_open_document(filepath) as (fd, _file_stat, safe_filepath):
+        with safe_open_document(filepath) as (fd, file_stat, safe_filepath):
             temp_path = _copy_fd_to_temp(fd, safe_filepath.suffix)
         chunk_count = await _index_document(
             temp_path,
             display_name=doc.get("filename") or safe_filepath.name,
             progress_key=doc_id,
+        )
+        # A folder file that was never reached gets its content key now.
+        content_hash = (
+            await asyncio.to_thread(compute_file_hash, Path(temp_path))
+            if is_waiting_hash(doc.get("file_hash"))
+            else None
         )
     except Exception as exc:
         error_msg = _failure_text(exc)
@@ -803,6 +808,14 @@ async def reindex_document(
         if temp_path is not None:
             _cleanup_temp(temp_path)
 
+    if content_hash is not None and db.get_document_by_hash(content_hash) is None:
+        db.reindex_document(
+            doc_id,
+            content_hash,
+            file_stat.st_mtime,
+            chunk_count=chunk_count,
+            file_size=file_stat.st_size,
+        )
     db.update_document_status(doc_id, "complete", chunk_count=chunk_count)
     logger.info("Reindex complete for %s: %d chunks", doc_id, chunk_count)
 
@@ -845,7 +858,8 @@ async def delete_document(doc_id: str, db: ChatDatabase = Depends(get_db)):
 
     # Its extracted text, chunks and vectors would otherwise outlive it.
     try:
-        await asyncio.to_thread(forget_document_cache, doc["file_hash"])
+        if not is_waiting_hash(doc["file_hash"]):
+            await asyncio.to_thread(forget_document_cache, doc["file_hash"])
     except (OSError, ValueError) as e:
         logger.error(
             "Deleted document %s, but its search cache could not be removed: %s. "
@@ -965,7 +979,10 @@ async def index_folder(
     Scans the folder for files with extensions in FOLDER_INDEX_EXTENSIONS
     and answers at once with a job whose files are all ``queued``. A task
     then indexes them one at a time; ``GET /api/documents/index-jobs/{id}``
-    reports each file's state and the library lists each one as it finishes.
+    reports each file's state. Every file new to the library gets a
+    ``pending`` row at once, which becomes ``complete`` or ``failed`` as it
+    finishes, or interrupted if GAIA ends first. Refused with 409 while
+    another folder job runs.
     Images are skipped and counted apart: they index only when picked one by
     one. A file that fails gets a ``failed`` library row with the reason, so
     it can be retried, and is left out of ``documents``.
@@ -1072,6 +1089,14 @@ async def index_folder(
         job.finish("done")
         return job.snapshot()
 
+    # Rows first, so however this process ends, the files it never reached
+    # show in the library as interrupted, with Retry.
+    waiting = db.add_waiting_documents(
+        [(item.path.name, str(item.path), _size_of(item.path)) for item in job.files]
+    )
+    for item in job.files:
+        item.row_id = waiting.get(str(item.path))
+
     logger.info(
         "Indexing %d files from %s (recursive=%s) as job %s",
         len(candidate_files),
@@ -1083,37 +1108,37 @@ async def index_folder(
     return job.snapshot()
 
 
-async def _mark_unfinished_interrupted(job: IndexJob, db: ChatDatabase) -> None:
-    """Give each file a closing job never finished a failed row saying so, with Retry.
+def _size_of(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        # Its turn in the job reports why it can't be read.
+        return 0
 
-    The same reason an upload cut off by closing GAIA gets.
+
+def _drop_waiting_row(db: ChatDatabase, item: JobFile) -> None:
+    """Remove the job's waiting row for *item* if nothing took it over.
+
+    Its file's content may already have a row elsewhere, or the user stopped
+    the job before reaching it.
     """
-    loop = asyncio.get_running_loop()
-    for item in job.files:
-        if item.state not in ("queued", "running"):
-            continue
-        try:
-            file_hash = await loop.run_in_executor(None, compute_file_hash, item.path)
-            _record_failed_document(
-                db, item.path, file_hash, RuntimeError(INTERRUPTED_INDEXING_ERROR)
-            )
-        except Exception as e:  # pylint: disable=broad-except
-            # One file must not keep the rest from their rows while GAIA closes.
-            logger.error(
-                "Could not mark %s interrupted in the library: %s",
-                item.path,
-                e,
-                exc_info=True,
-            )
+    if item.row_id is None:
+        return
+    row = db.get_document(item.row_id)
+    if row is not None and is_waiting_hash(row.get("file_hash")):
+        db.delete_document(item.row_id)
+    item.row_id = None
 
 
 async def _run_index_job(job: IndexJob, db: ChatDatabase) -> None:
     """Index a job's files one at a time, recording each one's outcome on it.
 
-    Cancelling the task stops the file being indexed and marks it and the
-    queued ones ``cancelled``; files already added stay. When GAIA is closing,
-    the files left get failed rows marked interrupted, with Retry. The
-    embedder is loaded once for the whole folder.
+    Each file new to the library already has a ``pending`` row (see
+    ``index_folder``), which its outcome replaces. Cancelling the task stops
+    the file being indexed and marks it and the queued ones ``cancelled``;
+    files already added stay. The user's Stop drops the rows of the rest; when
+    GAIA is closing they stay, and the next start marks them interrupted, with
+    Retry. The embedder is loaded once for the whole folder.
     """
     from .._chat_helpers import one_embedder_load
 
@@ -1148,6 +1173,8 @@ async def _run_index_job(job: IndexJob, db: ChatDatabase) -> None:
                             doc["id"], "complete", chunk_count=chunk_count
                         )
                         doc = db.get_document(doc["id"])
+                    if doc["id"] != item.row_id:
+                        _drop_waiting_row(db, item)
                     item.state = "done"
                     item.doc_id = doc["id"]
                     item.chunk_count = chunk_count
@@ -1164,21 +1191,31 @@ async def _run_index_job(job: IndexJob, db: ChatDatabase) -> None:
                     job.failures.append(
                         {"file": item.path.name, "kind": item.error_kind}
                     )
-                    # Unhashable means unreadable: no content key to file a row under.
-                    if file_hash is not None:
-                        try:
+                    try:
+                        if file_hash is not None:
                             _record_failed_document(db, item.path, file_hash, e)
-                        except Exception as record_err:  # pylint: disable=broad-except
-                            logger.error(
-                                "Could not record the failed row for %s: %s",
-                                item.path,
-                                record_err,
-                                exc_info=True,
+                            _drop_waiting_row(db, item)
+                        elif item.row_id is not None:
+                            # Unreadable, so no content key: its waiting row says why.
+                            db.update_document_status(
+                                item.row_id,
+                                "failed",
+                                last_error=item.error,
+                                error_kind=item.error_kind,
                             )
-                            job.errors[-1] += f" (no library row: {record_err})"
+                    except Exception as record_err:  # pylint: disable=broad-except
+                        logger.error(
+                            "Could not record the failed row for %s: %s",
+                            item.path,
+                            record_err,
+                            exc_info=True,
+                        )
+                        job.errors[-1] += f" (no library row: {record_err})"
     except asyncio.CancelledError:
-        if job.closing:
-            await _mark_unfinished_interrupted(job, db)
+        if not job.closing:
+            for item in job.files:
+                if item.state in ("queued", "running"):
+                    _drop_waiting_row(db, item)
         job.finish("cancelled")
         logger.info(
             "Folder job %s %s: %d indexed, %d failed",
