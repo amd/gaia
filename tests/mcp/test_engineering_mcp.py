@@ -110,6 +110,16 @@ async def test_real_client_roundtrip_and_revocation(tmp_path, backend):
             # The reason reaches the app, not just a generic tool error.
             assert "No active sharing grant" in result.content[0].text
 
+            # The pairing file changing under a live session is refused with
+            # its own reason too, on the status tool as on any other.
+            auth = service.root / "clients" / f"{backend}.auth.json"
+            changed = json.loads(auth.read_text(encoding="utf-8"))
+            changed["token_sha256"] = "0" * 64
+            auth.write_text(json.dumps(changed), encoding="utf-8")
+            result = await session.call_tool("connection_status", {})
+            assert result.is_error
+            assert "Invalid engineering client credential" in result.content[0].text
+
 
 def test_gaia_mcp_engineering_refuses_without_developer_mode_and_no_traceback(tmp_path):
     env = {k: v for k, v in os.environ.items() if k != "GAIA_DEVELOPER_MODE"}

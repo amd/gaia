@@ -32,12 +32,14 @@ def create_engineering_mcp(
         """Check the pairing, then run *call*, keeping a refusal's reason visible.
 
         The SDK hides any other exception's text behind a generic "Error
-        executing tool", so a revoked or expired grant, or a stale job
-        revision, would reach the coding app as nothing. ToolError's message is
-        shown as written; code_index_mcp wraps the same way.
+        executing tool", so a bad credential, a revoked or expired grant, or a
+        stale job revision, would reach the coding app as nothing. The pairing
+        check is inside the wrapper for the same reason: a pairing file that
+        changed under a live session must surface its own error, not vanish.
+        ToolError's message is shown as written; code_index_mcp wraps the same way.
         """
-        authorize()
         try:
+            authorize()
             return call()
         except (OSError, ValueError, RuntimeError) as exc:
             raise ToolError(str(exc)) from exc
@@ -45,13 +47,14 @@ def create_engineering_mcp(
     @server.tool()
     def connection_status() -> dict:
         """Verify pairing with GAIA without reading any private job."""
-        authorize()
-        return {
-            "connected": True,
-            "backend": backend,
-            "protocol": 1,
-            "task_access": "explicit grants only",
-        }
+        return run(
+            lambda: {
+                "connected": True,
+                "backend": backend,
+                "protocol": 1,
+                "task_access": "explicit grants only",
+            }
+        )
 
     @server.tool()
     def get_context(job_id: str, after_seq: int = 0) -> dict:
