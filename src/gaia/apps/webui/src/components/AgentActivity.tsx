@@ -1821,7 +1821,8 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
                     {count > 1 && (
                         <span className="flow-tool-count" aria-label={t('activity.identicalCalls', { n: count })}>{t('activity.repeated.other', { n: count })}</span>
                     )}
-                    {failed && !desktopConnectorFailure(step, t) && <span className="flow-tool-failure">{t('activity.rowFailed')}</span>}
+                    {/* Desktop rows already localize their failure in the main label. */}
+                    {failed && step.tool !== 'pc_app' && !desktopConnectorFailure(step, t) && <span className="flow-tool-failure">{t('activity.rowFailed')}</span>}
                 </div>
                 <div className="flow-tool-right">
                     {step.active && !waiting && <bdi className="flow-tool-latency" dir="ltr">{formatElapsed((now - step.timestamp) / 1000)}</bdi>}

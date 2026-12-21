@@ -1184,9 +1184,17 @@ void GaiaAgent::registerTools() {
             if (!error.empty()) throw std::invalid_argument(error);
             const std::string op = args.at("operation");
             if (const auto appName = overviewApp(turnRequest()); !appName.empty()) {
+                // Some models echo the spoken question even with a single-value
+                // enum. Canonicalize only the user's own words before approval.
+                const auto expected = imageQuery(turnRequest());
+                if (expected == "visual question") {
+                    const auto query = detail::lowerAscii(detail::trim(args.value("query", "")));
+                    const auto original = detail::lowerAscii(detail::trim(turnRequest()));
+                    if (query == original || query == expected + " " + original) args["query"] = expected;
+                }
                 if (op != "controls" || args.size() != 3 || !turnToolCalls().empty() ||
                     detail::lowerAscii(args.value("app", "")) != detail::lowerAscii(appName) ||
-                    detail::lowerAscii(args.value("query", "")) != imageQuery(turnRequest()))
+                    detail::lowerAscii(args.value("query", "")) != expected)
                     throw std::invalid_argument("Use the requested window and image query once.");
                 return args;
             }

@@ -91,6 +91,16 @@ it.each(['visual overview', 'visual question', 'visual question Private'])('show
     expect(transcriptSummary([{ ...row, success: false }])).not.toBe('Checked Paint');
 });
 
+it('describes a failed read once and keeps the error available for inspection', () => {
+    const row = { ...reads[0], success: false, result: 'Argument validation failed: private',
+        detail: 'operation: controls, app: Paint, query: private' };
+    const { container } = render(<AgentActivity isActive={false} steps={[row]} />);
+    expect(screen.getByText('Reading Paint failed')).toBeTruthy();
+    expect(container.querySelector('.flow-tool-failure')).toBeNull();
+    expect(container.querySelector('.flow-tool.error')).toBeTruthy();
+    expect(container.textContent).not.toContain('private');
+});
+
 it('times long visual reads without repeating status announcements or timing permission prompts', () => {
     vi.useFakeTimers();
     const row = { ...reads[0], active: true, timestamp: Date.now(), detail: 'operation: controls, app: Paint, query: visual question' };
