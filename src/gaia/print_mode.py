@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -284,6 +285,7 @@ def _emit_failure(
     the reason a run failed.
     """
     message = _cli(message)
+    _close_step_stream()
     if output_format in ("json", "stream-json"):
         print(
             json.dumps(
@@ -388,6 +390,7 @@ def run(
             kind=failure_kind(exc),
         )
 
+    _close_step_stream()
     if output_format in ("json", "stream-json"):
         print(json.dumps(record, ensure_ascii=False))
     elif not record["is_error"] or (
@@ -820,14 +823,25 @@ def require_service_runs_python() -> None:
         )
 
 
+#: gaiacpp's maskCredentials rule for a bearer token; redact_credentials has no such shape.
+_BEARER_TOKEN = re.compile(r"\bBearer\s+[a-zA-Z0-9._-]{20,}", re.IGNORECASE)
+
+
+def _masked(text: str) -> str:
+    """*text* with credentials masked, as gaiacpp masks its step lines."""
+    from gaia.credential_shapes import REDACTED, redact_credentials
+
+    return _BEARER_TOKEN.sub(REDACTED, redact_credentials(text))
+
+
 def _clipped_args(args: Any) -> str:
-    """A tool call's arguments for a step line: enough to see, not a whole file body."""
-    text = json.dumps(args, ensure_ascii=False, default=str)
+    """A tool call's arguments for a step line: masked, then clipped to what a trace shows."""
+    text = _masked(json.dumps(args, ensure_ascii=False, default=str))
     return text if len(text) <= 300 else text[:300] + "..."
 
 
 def _step_line(
-    step: int,
+    call: int,
     name: str,
     args: Any,
     ok: bool,
@@ -835,11 +849,16 @@ def _step_line(
     wall_s: float,
     error: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """One stream-json step line, shaped like gaiacpp's step-log lines."""
+    """One stream-json step line, shaped like gaiacpp's step-log lines.
+
+    ``call`` numbers the turn's tool calls from 1. gaiacpp's ``step`` is the
+    agent-loop step instead, which this agent does not expose, so the field
+    has its own name rather than a second meaning under ``step``.
+    """
     line: Dict[str, Any] = {
         "schema": "gaiacpp.step/1",
         "kind": "tool",
-        "step": step,
+        "call": call,
         "name": name,
         "args": _clipped_args(args),
         "wall_s": round(wall_s, 3),
@@ -847,8 +866,30 @@ def _step_line(
         "result_chars": len(result_text),
     }
     if error:
-        line["error"] = error[:600]
+        line["error"] = _masked(error)[:600]
     return line
+
+
+# Closed once the record prints: an abandoned turn's thread must not add a line after it.
+_STEP_STREAM_LOCK = threading.Lock()
+_step_stream = {"closed": False}
+
+
+def _open_step_stream() -> None:
+    with _STEP_STREAM_LOCK:
+        _step_stream["closed"] = False
+
+
+def _close_step_stream() -> None:
+    with _STEP_STREAM_LOCK:
+        _step_stream["closed"] = True
+
+
+def _write_step_line(line: Dict[str, Any]) -> None:
+    with _STEP_STREAM_LOCK:
+        if _step_stream["closed"]:
+            return
+        print(json.dumps(line, ensure_ascii=False, default=str), flush=True)
 
 
 def _result_text(result: Any) -> str:
@@ -869,8 +910,9 @@ class _StepLines:
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self._step = 0
+        self._call = 0
         self._pending: Dict[str, Any] = {}
+        _open_step_stream()
 
     def _on_tool_call(self, event: Dict[str, Any]) -> None:
         self._pending[event.get("tool", "unknown")] = (
@@ -885,22 +927,17 @@ class _StepLines:
         data = event.get("data")
         text = _result_text(data)
         ok = not (isinstance(data, dict) and data.get("status") == "error")
-        self._step += 1
-        print(
-            json.dumps(
-                _step_line(
-                    self._step,
-                    name,
-                    args,
-                    ok,
-                    text,
-                    time.time() - started if started else 0.0,
-                    error=None if ok else text,
-                ),
-                ensure_ascii=False,
-                default=str,
-            ),
-            flush=True,
+        self._call += 1
+        _write_step_line(
+            _step_line(
+                self._call,
+                name,
+                args,
+                ok,
+                text,
+                time.time() - started if started else 0.0,
+                error=None if ok else text,
+            )
         )
         super()._on_tool_result(event)  # pylint: disable=no-member
 
@@ -915,49 +952,40 @@ def _install_step_stream(agent: Any) -> None:
     emits tool steps only; its model-call and review steps stay internal.
     """
     original = agent._execute_tool
-    counter = {"step": 0}
+    counter = {"call": 0}
+    _open_step_stream()
 
     def streamed(tool_name: str, tool_args: Dict[str, Any]) -> Any:
         started = time.time()
         try:
             result = original(tool_name, tool_args)
         except Exception as exc:
-            counter["step"] += 1
-            print(
-                json.dumps(
-                    _step_line(
-                        counter["step"],
-                        tool_name,
-                        tool_args,
-                        False,
-                        "",
-                        time.time() - started,
-                        error=str(exc),
-                    ),
-                    ensure_ascii=False,
-                    default=str,
-                ),
-                flush=True,
-            )
-            raise
-        counter["step"] += 1
-        text = _result_text(result)
-        ok = not (isinstance(result, dict) and result.get("status") == "error")
-        print(
-            json.dumps(
+            counter["call"] += 1
+            _write_step_line(
                 _step_line(
-                    counter["step"],
+                    counter["call"],
                     tool_name,
                     tool_args,
-                    ok,
-                    text,
+                    False,
+                    "",
                     time.time() - started,
-                    error=None if ok else text,
-                ),
-                ensure_ascii=False,
-                default=str,
-            ),
-            flush=True,
+                    error=str(exc),
+                )
+            )
+            raise
+        counter["call"] += 1
+        text = _result_text(result)
+        ok = not (isinstance(result, dict) and result.get("status") == "error")
+        _write_step_line(
+            _step_line(
+                counter["call"],
+                tool_name,
+                tool_args,
+                ok,
+                text,
+                time.time() - started,
+                error=None if ok else text,
+            )
         )
         return result
 
@@ -1014,7 +1042,6 @@ def _run_turn(
             disallowed_tools=disallowed_tools,
             no_web=no_web,
             no_skills=no_skills,
-            quiet=quiet,
             stream_steps=stream_steps,
         )
     detected_base_url = _start_server(model, base_url)
@@ -1042,7 +1069,7 @@ def _run_turn(
     if stream_steps:
         _install_step_stream(agent)
     agent.no_one_to_ask = True  # one shot: a question would go unanswered
-    if full_access and not quiet:
+    if full_access:
         _warn_full_access()
     agent._ensure_tool_loader_reset()  # pylint: disable=protected-access
 
@@ -1194,14 +1221,13 @@ def _relay_turn(
     disallowed_tools: Sequence[str] = (),
     no_web: bool = False,
     no_skills: bool = False,
-    quiet: bool = False,
     stream_steps: bool = False,
 ) -> Dict[str, Any]:
     """Run the turn on the GAIA agent's own binary, through the daemon.
 
     The agent applies this run's flags to this run alone: it is a one-shot,
     so no chat on the same service inherits a permission override. Progress
-    renders into buffers this path discards, so ``quiet`` needs nothing here;
+    renders into buffers this path discards, so ``--quiet`` needs nothing here;
     ``stream_steps`` writes its step lines to stdout as tool events arrive.
     """
     import io
@@ -1217,7 +1243,7 @@ def _relay_turn(
             "point GAIA itself at that server with `gaia lemonade connect <its "
             "address>`."
         )
-    if full_access and not quiet:
+    if full_access:
         _warn_full_access()
 
     cwd = os.getcwd()

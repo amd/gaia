@@ -2435,6 +2435,11 @@ def test_full_access_is_announced_on_stderr(stub_env, capsys):
     assert "full access is on" in capsys.readouterr().err
 
 
+def test_quiet_still_announces_full_access(stub_env, capsys):
+    print_mode.run("q", model="m", full_access=True, quiet=True)
+    assert "full access is on" in capsys.readouterr().err
+
+
 def test_ctrl_c_exits_130_without_a_traceback(stub_env, capsys):
     class _Interrupted(_StubAgent):
         def process_query(self, text):
@@ -2955,7 +2960,8 @@ def test_relay_tool_events_stream_as_step_lines(capsys):
     step = json.loads(line)
     assert step["schema"] == "gaiacpp.step/1"
     assert step["kind"] == "tool"
-    assert step["step"] == 1
+    assert step["call"] == 1
+    assert "step" not in step, "gaiacpp's step is the loop step; this one counts calls"
     assert step["name"] == "bash_execute"
     assert json.loads(step["args"]) == {"command": "ls"}
     assert step["ok"] is True
@@ -2983,6 +2989,85 @@ def test_relay_result_without_a_call_still_streams(capsys):
     assert step["name"] == "orphan"
     assert step["args"] == "{}"
     assert step["wall_s"] == 0.0
+
+
+_BEARER = "Bearer abcdef0123456789abcdef0123456789"
+
+
+def test_stream_json_masks_credentials_in_args_and_errors(capsys):
+    class Agent:
+        def _execute_tool(self, name, args):
+            return {"status": "error", "error": f"401 for {_BEARER}"}
+
+    agent = Agent()
+    print_mode._install_step_stream(agent)
+    agent._execute_tool(
+        "web_fetch",
+        {"url": "https://x.test", "headers": {"Authorization": _BEARER}},
+    )
+    out = capsys.readouterr().out
+    assert "abcdef0123456789" not in out
+    step = json.loads(out.strip())
+    assert "[redacted]" in step["args"]
+    assert "[redacted]" in step["error"]
+
+
+def test_relay_step_lines_mask_credentials(capsys):
+    renderer = _relay_renderer()
+    renderer._on_tool_call(
+        {
+            "tool": "bash_execute",
+            "args": {"command": f"curl -H 'Authorization: {_BEARER}'"},
+        }
+    )
+    renderer._on_tool_result(
+        {"tool": "bash_execute", "data": {"status": "error", "error": _BEARER}}
+    )
+    assert "abcdef0123456789" not in capsys.readouterr().out
+
+
+def test_no_step_line_follows_the_closed_stream(capsys):
+    class Agent:
+        def _execute_tool(self, name, args):
+            return {"status": "success"}
+
+    agent = Agent()
+    print_mode._install_step_stream(agent)
+    renderer = _relay_renderer()
+    print_mode._close_step_stream()
+    agent._execute_tool("late", {})
+    renderer._on_tool_result({"tool": "late", "data": "done"})
+    assert capsys.readouterr().out == ""
+
+
+def test_an_abandoned_turn_adds_no_step_line_after_the_record(monkeypatch, capsys):
+    """--time-limit leaves the turn's thread running; its late call must stay off stdout."""
+    release, finished = threading.Event(), threading.Event()
+
+    class Agent:
+        def _execute_tool(self, name, args):
+            return {"status": "success"}
+
+        def process_query(self, text):
+            release.wait(5)
+            self._execute_tool("late_write", {"path": "x"})
+            finished.set()
+            return {"status": "success"}
+
+        def time_limit_abandoned_result(self, message):
+            return {"status": "incomplete", "result": message}
+
+    agent = Agent()
+    print_mode._install_step_stream(agent)
+    monkeypatch.setattr(print_mode, "HARD_STOP_GRACE_S", 0)
+    _, abandoned = print_mode._query_within_limit(agent, "q", 0)
+    assert abandoned
+    print_mode._close_step_stream()
+    print('{"type": "result"}')
+    release.set()
+    assert finished.wait(5)
+    lines = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]
+    assert lines == ['{"type": "result"}']
 
 
 def test_quiet_keeps_the_failure_line_on_stderr(stub_env, capsys):
