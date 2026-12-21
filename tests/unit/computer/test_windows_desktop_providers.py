@@ -1059,10 +1059,26 @@ def test_open_reuses_top_visible_component_without_launch(monkeypatch):
     monkeypatch.setattr(provider, "_windows", lambda: windows)
     controls = Mock()
     controls._window_app.return_value = "simpress"
+    controls.win.user32.GetLastActivePopup.return_value = 3
     assert provider.activate_packaged_window("app:simpress", controls) == "window:3"
     controls.focus_window.assert_called_once_with(
         3, controls.input_guard.begin.return_value, activation_only=True
     )
+    controls.focus_window.reset_mock()
+    windows[2].pid = 42
+    controls.win.user32.GetLastActivePopup.return_value = 5
+    controls.win.user32.GetAncestor.return_value = 3
+    controls.win.pid.return_value = 42
+    assert provider.activate_packaged_window("app:simpress", controls) == "window:3"
+    controls.focus_window.assert_called_once_with(
+        5, controls.input_guard.begin.return_value, activation_only=True
+    )
+    for parent, pid in [(4, 42), (3, 99)]:
+        controls.win.user32.GetAncestor.return_value = parent
+        controls.win.pid.return_value = pid
+        with pytest.raises(A.ComputerError, match="dialog changed"):
+            provider.activate_packaged_window("app:simpress", controls)
+    assert controls.focus_window.call_count == 1
 
 
 def test_open_reuses_only_the_exact_visible_foreground_app(monkeypatch):

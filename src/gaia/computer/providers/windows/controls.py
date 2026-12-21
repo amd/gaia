@@ -1074,6 +1074,7 @@ class _Win32:
             (u, "GetWindowThreadProcessId", D, [H, ctypes.POINTER(D)]),
             (u, "GetForegroundWindow", H, []),
             (u, "GetAncestor", H, [H, wintypes.UINT]),
+            (u, "GetLastActivePopup", H, [H]),
             (u, "GetWindow", H, [H, wintypes.UINT]),
             (u, "WindowFromPoint", H, [wintypes.POINT]),
             (u, "SetForegroundWindow", B, [H]),

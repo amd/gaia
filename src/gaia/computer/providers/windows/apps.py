@@ -1155,7 +1155,21 @@ class AppProvider(Provider):
             check()
         if controls._window_app(hwnd) != entry.exe:
             raise ComputerError("The app window changed before activation.")
-        if not controls.focus_window(hwnd, check, activation_only=True):
+        target = hwnd
+        if component:
+            # Impress opens an owned template picker. Windows routes focus
+            # to that dialog, while the document remains the app's root.
+            win = controls.win
+            popup = win.user32.GetLastActivePopup(hwnd)
+            if popup and popup != hwnd and win.user32.IsWindowVisible(popup):
+                if (
+                    win.user32.GetAncestor(popup, 3) != hwnd  # GA_ROOTOWNER
+                    or win.pid(popup) != windows[0].pid
+                    or win.pid(hwnd) != windows[0].pid
+                ):
+                    raise ComputerError("The app dialog changed before activation.")
+                target = popup
+        if not controls.focus_window(target, check, activation_only=True):
             raise ComputerError("Windows did not bring the existing app to the front.")
         if self.foreground_window(address) != f"window:{hwnd}":
             raise ComputerError("The requested window is not in front.")
