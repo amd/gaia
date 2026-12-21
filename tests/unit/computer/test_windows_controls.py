@@ -2857,6 +2857,41 @@ def test_changed_icon_rejected_without_a_second_model_call(monkeypatch):
     locate.assert_called_once()
 
 
+@pytest.mark.parametrize(
+    "case", ["owned", "foreign", "orphan", "background", "dialog", "label", "extra"]
+)
+def test_visual_menu_disambiguates_only_owned_winui_popup(monkeypatch, case):
+    provider, _, _ = _window_ocr(monkeypatch)
+    win = provider._win
+    win.pids[12] = 6 if case == "foreign" else 5
+    popup = "Microsoft.UI.Content.PopupWindowSiteBridge"
+    win.classes[12] = "Dialog" if case == "dialog" else popup
+    win.owner = lambda hwnd: 0 if case == "orphan" else 10
+    win.foreground = lambda: 12 if case == "background" else 10
+    handles = [12, 10]
+    if case == "extra":
+        win.pids[14] = 5
+        win.classes[14] = "Win"
+        handles.append(14)
+    win.top_windows = lambda: handles
+    monkeypatch.setattr(provider, "_window_app", lambda hwnd: "app")
+    seen = []
+
+    def lookup(info, words, *, icon, menu):
+        seen.append((info.hwnd, menu))
+        return []
+
+    monkeypatch.setattr(provider, "_visual_list", lookup)
+    if case == "owned":
+        provider.find("control", "app visual menu View")
+        assert seen == [(10, True)]
+    else:
+        query = "app visual label View" if case == "label" else "app visual menu View"
+        with pytest.raises(ComputerError, match="single window"):
+            provider.find("control", query)
+        assert seen == []
+
+
 def test_visual_lookup_ignores_only_xaml_popup_beside_foreground_frame(monkeypatch):
     provider, _, _ = _window_ocr(monkeypatch)
     win = provider._win

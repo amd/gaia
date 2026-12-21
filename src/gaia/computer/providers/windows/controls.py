@@ -2462,6 +2462,22 @@ class ControlProvider(Provider):
             or icon
             or plan.words[:2] == ["visual", "label"]
         )
+        if menu and len(open_) > 1 and len(open_) == len(plan.windows or ()):
+            # WinUI hosts an expanded menu in an owned top-level window.
+            # Only the menu bar lookup belongs to the foreground frame.
+            # Ordinary controls queries still need the popup's menu items.
+            popup = "Microsoft.UI.Content.PopupWindowSiteBridge"
+            frames = [w for w in open_ if w.class_name != popup]
+            if (
+                len(frames) == 1
+                and frames[0].hwnd == win.foreground()
+                and all(
+                    w.pid == frames[0].pid and win.owner(w.hwnd) == frames[0].hwnd
+                    for w in open_
+                    if w.class_name == popup
+                )
+            ):
+                open_ = frames
         if visual and len(open_) > 1:
             # Clock creates a separate XAML tooltip as the pointer arrives.
             # Only ignore it beside a single foreground application frame.
