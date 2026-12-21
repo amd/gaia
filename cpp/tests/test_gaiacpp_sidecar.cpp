@@ -7438,6 +7438,30 @@ TEST_F(GaiacppSidecar, DesktopLookupStopsIdenticalRejectedLookupsInTerminal) {
     EXPECT_EQ(modelRequests().size(), 2u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupTabRouteBindsOnlyCompleteLeadingStepsBeforeApproval) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json opts = {{"surface", "agent_ui"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    int index = 0;
+    for (const auto& query : {"Slack Act", "Claude Code", "Slack Activity > Claude Chats", "Slack Activity"}) {
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation","navigate"}, {"query",query}}));
+        const auto id = "route-prefix-" + std::to_string(++index);
+        Turn run(port_, queryBody(id, "Switch to activity in Slack, then switch to code in Claude.", opts));
+        if (index == 4) {
+            auto card = run.waitType("needs_confirmation");
+            ASSERT_TRUE(card) << run.describe();
+            EXPECT_EQ((*card)["args"]["query"], "Slack Activity > Claude Code");
+            auto decision = decideFor(id, "deny", (*card)["confirm_id"].get<std::string>());
+            ASSERT_TRUE(decision && decision->status == 200);
+        }
+        ASSERT_TRUE(run.waitDone(seconds(10))) << run.describe();
+        if (index != 4) {
+            auto result = run.waitType("final");
+            ASSERT_TRUE(result);
+            EXPECT_EQ(result->value("answer", ""), "I couldn't match the app names and tabs. Which app and tab should I open first?");
+        }
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupStopsTabRouteOnFirstMissingTarget) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},

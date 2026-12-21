@@ -1361,6 +1361,13 @@ TabRoute tabRoute(const std::string& request) {
     return route;
 }
 
+// Some local models stop copying the route after one complete tab.
+// Only a whole leading step of the already parsed request can be expanded.
+// Never accept a partial label, a reordered route or an additional target.
+bool routePrefix(const std::string& proposed, const std::string& requested) {
+    return !proposed.empty() && requested.rfind(proposed + " > ", 0) == 0;
+}
+
 // Bind Resume to consecutive native navigation turns. A quoted pause,
 // different tool or a stale call ID never authorizes a route.
 TabRoute activeTabRoute(const std::string& request, const GaiaAgent& agent) {
@@ -1386,10 +1393,19 @@ TabRoute activeTabRoute(const std::string& request, const GaiaAgent& agent) {
             !page.contains("error") || !desktopInputError(page["error"]) ||
             page.contains("unconfirmed_change") || !page.contains("verified_steps") ||
             !page["verified_steps"].is_array()) return {};
+        // The assistant history retains the raw model arguments. Only
+        // the worker receipt can attest to an expanded, approved route.
+        auto bound = args["query"].get<std::string>();
+        if (page.contains("navigation_query")) {
+            if (!page["navigation_query"].is_string()) return {};
+            const auto full = page["navigation_query"].get<std::string>();
+            if (bound != full && !routePrefix(bound, full)) return {};
+            bound = full;
+        }
         if (latest.is_null()) {
             latest = page["verified_steps"];
-            query = args["query"].get<std::string>();
-        } else if (args["query"] != query || page["verified_steps"].size() > latest.size() ||
+            query = bound;
+        } else if (bound != query || page["verified_steps"].size() > latest.size() ||
                    !std::equal(page["verified_steps"].begin(), page["verified_steps"].end(), latest.begin())) {
             return {};
         }
@@ -1825,9 +1841,12 @@ void GaiaAgent::registerTools() {
             }
             const auto route = activeTabRoute(turnRequest(), *this);
             if (op == "navigate" || (desktopLookup_ && !options_.scheduledDesktop && !route.steps.empty())) {
+                const auto proposed = args.value("query", "");
                 if (!desktopLookup_ || options_.scheduledDesktop || route.steps.empty() || op != "navigate" ||
-                    args.size() != 2 || args.value("query", "") != route.query || !turnToolCalls().empty())
+                    args.size() != 2 || !turnToolCalls().empty() ||
+                    (proposed != route.query && (!route.verified.is_null() || !routePrefix(proposed, route.query))))
                     throw std::invalid_argument("Use navigate once with the requested tabs in order.");
+                args["query"] = route.query;  // Show the entire route before approval.
                 return args;
             }
             if (args.contains("_primary_screen"))
@@ -2263,7 +2282,11 @@ void GaiaAgent::registerTools() {
                         return searchWindowsSettings(settingsSearch(turnRequest()), dispatch);
                     if (args.at("operation") == "navigate") {
                         const auto route = activeTabRoute(turnRequest(), *this);
-                        return navigateTabs(route.steps, dispatch, route.verified);
+                        auto result = navigateTabs(route.steps, dispatch, route.verified);
+                        if (result.contains("verified_steps") && result.contains("error") &&
+                            desktopInputError(result["error"]))
+                            result["navigation_query"] = route.query;
+                        return result;
                     }
                     if (const auto tab = navigationLabel(turnRequest()); !tab.empty()) {
                         const auto app = navigationApp(turnRequest());
