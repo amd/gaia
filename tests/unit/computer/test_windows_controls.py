@@ -367,6 +367,72 @@ def test_paint_tool_groups_use_only_visible_live_buttons(monkeypatch, query):
     assert not provider._find_in(c.WindowInfo(10, app="notepad"), ["tools"])
 
 
+@pytest.mark.parametrize(
+    "case",
+    ["ready", "hung", "elevated", "covered", "unknown", "changed", "interrupted"],
+)
+def test_exposed_toolbar_click_activates_only_verified_toggle(monkeypatch, case):
+    from unittest.mock import Mock
+
+    target = ident(
+        "Oval",
+        c.BUTTON,
+        (c.TOGGLE,),
+        class_name="ToggleButton",
+        runtime_id=(1,),
+        rect=(11, 21, 31, 41),
+    )
+    provider, _ = _provider_with(target)
+    w = provider._win = Mock()
+    w.foreground.return_value = 7
+    w.pid.return_value = 42
+    w.bring_to_front.return_value = False
+    w.elevated.return_value = case == "elevated"
+    w.is_hung.return_value = case == "hung"
+    provider._pointer = Mock()
+    provider._verify_navigation_click = Mock(return_value={"confirmed": True})
+    ui, el = Mock(), Mock()
+    ui.auto.CompareElements.side_effect = lambda a, b: a is b
+    ui.auto.ElementFromPoint.side_effect = [
+        el,
+        ui.auto.GetRootElement() if case == "covered" else el,
+    ]
+    provider._com = lambda fn: fn(ui)
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+
+    def fresh(*args):
+        return (
+            el,
+            target,
+            {
+                "enabled": True,
+                "offscreen": None if case == "unknown" else False,
+                "toggle": int(case == "changed" and provider._pointer.show.called),
+            },
+        )
+
+    provider._fresh_or_refuse = fresh
+
+    def check():
+        if case == "interrupted" and provider._pointer.show.called:
+            raise c.UserInterrupted("user took over")
+
+    def run():
+        return provider._click(10, 1, 1, target, Risk.REVERSIBLE, (123, check))
+
+    if case == "ready":
+        assert run()["confirmed"]
+        w.click.assert_called_once_with(
+            21, 31, 10, on_sent=provider._pointer.pulse, activate_toggle=(7, 42)
+        )
+        provider._verify_navigation_click.assert_called_once_with(10, target, 1)
+    else:
+        with pytest.raises(ComputerError):
+            run()
+        w.click.assert_not_called()
+    ui.auto.ElementFromHandle.assert_not_called()
+
+
 def test_electron_caption_only_uses_unfiltered_rows_and_resets(monkeypatch):
     provider, _ = _provider_with(ident())
     info = c.WindowInfo(10, app="slack", class_name="Chrome_WidgetWin_1")
@@ -3640,9 +3706,23 @@ def test_failed_native_activation_does_not_inject_uia_focus(case):
 
 @pytest.mark.parametrize(
     "case",
-    ["ready", "covered", "different_edit", "different_owner", "moved", "class", "held"],
+    [
+        "ready",
+        "covered",
+        "different_edit",
+        "different_owner",
+        "moved",
+        "class",
+        "held",
+        "toggle",
+        "toggle_covered",
+        "toggle_owner",
+        "toggle_moved",
+        "toggle_ctrl",
+        "toggle_pid",
+    ],
 )
-def test_search_activation_click_requires_exact_exposed_child(monkeypatch, case):
+def test_activation_click_requires_exposed_control(monkeypatch, case):
     import ctypes
     from ctypes import wintypes
     from unittest.mock import Mock
@@ -3665,6 +3745,24 @@ def test_search_activation_click_requires_exact_exposed_child(monkeypatch, case)
     u.SendInput.return_value = 3
     monkeypatch.setattr(c.time, "sleep", lambda delay: None)
     monkeypatch.setattr(input_guard, "last_input", lambda: (123, 0))
+    if case.startswith("toggle"):
+        u.GetAncestor.side_effect = [
+            9 if case == "toggle_covered" else 10,
+            8 if case == "toggle_moved" else 7,
+        ]
+        w.pid = lambda h: 44 if case == "toggle_owner" and h == 3 else 42
+        u.GetAsyncKeyState.side_effect = lambda key: (
+            0x8000 if case == "toggle_ctrl" and key == 17 else 0
+        )
+        activation = (7, 99 if case == "toggle_pid" else 42)
+        if case == "toggle":
+            assert w.click(0, 0, 10, activate_toggle=activation) == 123
+            u.SendInput.assert_called_once()
+        else:
+            with pytest.raises(Refused):
+                w.click(0, 0, 10, activate_toggle=activation)
+            u.SendInput.assert_not_called()
+        return
     if case == "ready":
         assert w.click(0, 0, 10, activate_edit=(7, 3)) == 123
         u.SendInput.assert_called_once()

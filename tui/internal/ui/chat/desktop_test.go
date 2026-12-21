@@ -401,6 +401,49 @@ func TestDesktopRepeatedReadsMatchOnlyOneWindowTarget(t *testing.T) {
 	}
 }
 
+func TestControlClicksKeepLookupAndExpandedEvidence(t *testing.T) {
+	step := func(op, app string) ActivityItem {
+		args, _ := json.Marshal(map[string]string{"operation": op, "app": app})
+		return ActivityItem{Kind: "tool", Tool: "pc_app", Call: desktopCall(args), Done: true}
+	}
+	read, click := step("controls", "Paint"), step("click", "app:mspaint")
+	items := []ActivityItem{read, click, read, click, read}
+	got := buildEntries(items, false, true)
+	if len(got) != 1 || got[0].desktopSummary != "Checked Paint after 2 clicks" || len(got[0].items) != 5 {
+		t.Fatalf("unexpected compact view %+v", got)
+	}
+	withFind := append([]ActivityItem{step("find", "")}, items[:3]...)
+	got = buildEntries(withFind, false, true)
+	if len(got) != 2 || got[1].desktopSummary != "Clicked in Paint and checked the window" || len(got[1].items) != 3 {
+		t.Fatalf("lost app lookup or click evidence %+v", got)
+	}
+	for _, op := range []string{"open", "launch"} {
+		got = buildEntries(append([]ActivityItem{step(op, "Paint")}, items...), false, true)
+		if len(got) != 2 || got[0].items[0].Call.desktopStep != op || got[1].desktopSummary != "Checked Paint after 2 clicks" {
+			t.Fatalf("lost launch or verification: %+v", got)
+		}
+	}
+	if len(buildEntries(items, true, true)) != 5 || len(buildEntries(items, false, false)) == 1 {
+		t.Fatal("folded expanded or live clicks")
+	}
+	paused, unconfirmed, detail, failed := click, click, click, click
+	paused.DesktopPaused = true
+	unconfirmed.DesktopUnconfirmed = true
+	detail.Detail = "Check the app"
+	ok := false
+	failed.Success = &ok
+	for _, mid := range []ActivityItem{paused, unconfirmed, detail, failed, step("click", "Notepad"), step("press", "Paint")} {
+		if len(buildEntries([]ActivityItem{read, mid, read}, false, true)) == 1 {
+			t.Fatal("hid an interruption, detail or unrelated action")
+		}
+	}
+	for _, seq := range [][]ActivityItem{items[:4], {read, click, click, read}, {click, read, click, read}} {
+		if len(buildEntries(seq, false, true)) == 1 {
+			t.Fatal("claimed an unobserved click")
+		}
+	}
+}
+
 func TestDesktopSearchSummaryPreservesDetailsAndFailures(t *testing.T) {
 	step := func(op, app, control string) ActivityItem {
 		args, _ := json.Marshal(map[string]string{"operation": op, "app": app, "query": "Character Map", "control": control})

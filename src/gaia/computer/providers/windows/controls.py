@@ -1395,11 +1395,13 @@ class _Win32:
         *,
         visual_frame: tuple[int, ...] = (),
         activate_edit: Optional[Tuple[int, int]] = None,
+        activate_toggle: Optional[Tuple[int, int]] = None,
     ) -> Optional[int]:
-        """Left-click in the foreground target or activate its exposed search edit.
+        """Click the foreground target or activate a verified exposed control.
 
-        The activation path requires an exact native child match under the
-        pointer while the original foreground window retains focus.
+        An activating click requires the original foreground window to
+        retain focus up to dispatch. XAML toggles share a native host, so
+        their exact identity is checked by UI Automation after preview.
 
         Everything is prepared first; the check and the send are back to back,
         so a popup that appears earlier is caught and nothing runs in between.
@@ -1446,6 +1448,23 @@ class _Win32:
                 raise Refused(
                     "The search field is covered or focus changed. Did not click."
                 )
+        elif activate_toggle is not None:
+            previous, owner = activate_toggle
+            if not (
+                previous
+                and previous != hwnd
+                and front_root == previous
+                and under_root == hwnd
+                and under
+                and owner
+                and self.pid(under) == self.pid(hwnd) == owner
+            ):
+                raise Refused("The button is covered or focus changed. Did not click.")
+            if any(
+                user32.GetAsyncKeyState(key) & 0x8000
+                for key in (2, 4, 16, 17, 18, 91, 92)
+            ):
+                raise Refused("A button or modifier is held. Did not click.")
         elif not click_target_ok(hwnd, under_root, front_root):
             raise ComputerError(
                 "Did not click: another window is in front of the control or has "
@@ -4576,7 +4595,24 @@ class ControlProvider(Provider):
                 "GAIA cannot click precisely: this process is not per-monitor DPI "
                 "aware. Use an action that does not need the pointer."
             )
-        if not self.focus_window(hwnd, guard[1] if guard else None):
+        activation = None
+        if guard and ident.pointer_toggle and ident.control_type == BUTTON:
+            # Root.SetFocus can synthesize input. If native activation is
+            # denied, let a single verified toolbar click activate the app.
+            front, owner = win.foreground(), win.pid(hwnd)
+            if not self.focus_window(hwnd, guard[1], native_only=True):
+                if (
+                    not front
+                    or front == hwnd
+                    or win.foreground() != front
+                    or not owner
+                    or win.pid(hwnd) != owner
+                    or win.is_hung(hwnd)
+                    or win.elevated(owner)
+                ):
+                    raise Refused("Could not bring the button forward.")
+                activation = (front, owner)
+        elif not self.focus_window(hwnd, guard[1] if guard else None):
             raise ComputerError(
                 "Clicking needs the window in front, and Windows would not bring it "
                 "forward. Ask the user to click the window once, then try again."
@@ -4607,7 +4643,9 @@ class ControlProvider(Provider):
             el, found, state = self._fresh_or_refuse(
                 ui, hwnd, gen, n, ident, "click", expected
             )
-            if state.get("offscreen"):
+            if state.get("offscreen") or (
+                activation and state.get("offscreen") is not False
+            ):
                 raise ComputerError(
                     "The control is scrolled out of view; scroll it into view first."
                 )
@@ -4652,7 +4690,7 @@ class ControlProvider(Provider):
                 managed = self.managed_site and self.managed_site.owns(
                     hwnd, self.win.pid(hwnd)
                 )
-                if _verified_button_hit(
+                if not activation and _verified_button_hit(
                     found, hwnd, ui if managed else None, win.foreground
                 ):
                     return x, y, state
@@ -4800,11 +4838,14 @@ class ControlProvider(Provider):
             )
             check()
         self.step_check = None
-        release = (
-            win.click(x, y, hwnd, on_sent=self._pointer.pulse)
-            if guard
-            else win.click(x, y, hwnd)
-        )
+        if activation:
+            release = win.click(
+                x, y, hwnd, on_sent=self._pointer.pulse, activate_toggle=activation
+            )
+        elif guard:
+            release = win.click(x, y, hwnd, on_sent=self._pointer.pulse)
+        else:
+            release = win.click(x, y, hwnd)
         if guard:
             if isinstance(release, int) and not isinstance(release, bool):
                 self.input_guard.note_click(release)

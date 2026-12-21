@@ -320,6 +320,57 @@ func foldImageClick(entries []workEntry) []workEntry {
 	return []workEntry{{kind: "act", src: headDerived, desktopSummary: summary, items: calls}}
 }
 
+// A completed read-click-read sequence is one task in compact mode.
+// Leave a leading lookup or launch and its permission receipt on a separate line.
+func foldControlClicks(entries []workEntry) []workEntry {
+	if len(entries) < 3 {
+		return entries
+	}
+	start := 0
+	if first := entries[0]; len(first.items) == 1 && first.items[0].Tool == "pc_app" {
+		switch first.items[0].Call.desktopStep {
+		case "find", "open", "launch":
+			start++
+		}
+	}
+	var calls []ActivityItem
+	var app string
+	clicks, read := 0, false
+	for _, entry := range entries[start:] {
+		if entry.kind != "act" || entry.src != headDerived || entry.desktopSummary != "" {
+			return entries
+		}
+		for _, it := range entry.items {
+			name := computerApp(it.Call.desktopTarget)
+			if !settledDesktopStep(it) || it.Detail != "" || name == "" || name == "Chrome" || (app != "" && name != app) {
+				return entries
+			}
+			app = name
+			switch it.Call.desktopStep {
+			case "controls":
+				read = true
+			case "click":
+				if !read {
+					return entries
+				}
+				clicks++
+				read = false
+			default:
+				return entries
+			}
+			calls = append(calls, it)
+		}
+	}
+	if !read || clicks == 0 {
+		return entries
+	}
+	summary := "Clicked in " + app + " and checked the window"
+	if clicks > 1 {
+		summary = fmt.Sprintf("Checked %s after %d clicks", app, clicks)
+	}
+	return append(entries[:start:start], workEntry{kind: "act", src: headDerived, desktopSummary: summary, items: calls})
+}
+
 // Summarize only an uninterrupted search in one recognized app. The
 // expanded view still shows the typed action, click and individual reads.
 func foldDesktopSearch(entries []workEntry) []workEntry {
@@ -479,7 +530,7 @@ func buildEntries(items []ActivityItem, expanded, finished bool) []workEntry {
 		}
 	}
 	if finished && !expanded {
-		return foldImageClick(foldDesktopSearch(out))
+		return foldImageClick(foldDesktopSearch(foldControlClicks(out)))
 	}
 	return out
 }

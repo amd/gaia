@@ -3770,7 +3770,9 @@ bool desktopLookupRequest(const std::string& request) {
                          std::regex_search(text, navigation);
     // "Click Home in Slack with the mouse" specifies a pointer and app
     // without naming a control type. Mixed workflows still need all tools.
-    static const std::regex mouseClick(R"(^(?:please +)?click +.+\b(?:with|using) +(?:the +|a +)?mouse\b)");
+    static const std::regex mouseClick(
+        R"(^(?:please +)?(?:(?:in +[^,]{1,50}|(?:using|with) +(?:the +|a +)?mouse(?: +in +[^,]{1,50})?), +)?(?:use +(?:the +|a +)?mouse +to +)?(?:click|select|choose|pick)\b)");
+    static const std::regex mouseGesture(R"(\b(?:with|using|use) +(?:the +|a +)?mouse\b)");
     // A launch followed by an explicit mouse search is also a desktop
     // workflow. The mixed-task exclusions below still take precedence.
     static const std::regex searchClick(
@@ -3779,7 +3781,8 @@ bool desktopLookupRequest(const std::string& request) {
     // ambiguous web searches and mixed requests on the general route.
     static const std::regex utilitySearch(
         R"(^(?:please +)?(?:open|launch|start) +(?:character map|charmap|clock|calculator|notepad|paint) *,? +(?:and |then )?(?:look up |search for |find )\S)");
-    const bool pointer = (std::regex_search(text, mouseClick) && std::regex_search(text, appContext)) ||
+    const bool pointer = (std::regex_search(text, mouseGesture) && std::regex_search(text, mouseClick) &&
+                          std::regex_search(text, appContext)) ||
                          std::regex_search(text, searchClick);
     // Media transport controls are frequently drawn directly on a canvas.
     // A named host and an explicit button gesture distinguish them from
