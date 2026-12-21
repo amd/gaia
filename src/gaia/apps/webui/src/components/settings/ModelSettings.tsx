@@ -7,7 +7,7 @@ import { ChevronDown, Cloud, Cpu, Loader2, Plus, RotateCw, Trash2 } from 'lucide
 import * as api from '../../services/api';
 import { ApiError } from '../../services/api';
 import * as providersApi from '../../services/providersApi';
-import { requestErrorText } from '../../utils/requestErrors';
+import { isCloudNoModels, requestErrorText } from '../../utils/requestErrors';
 import { useModelStore, displayModelName, distinctModelLabels, sameModelId, syncModelAfterSettingChange } from '../../stores/modelStore';
 import { useChatStore } from '../../stores/chatStore';
 import { useT, type Translate } from '../../i18n/useT';
@@ -142,11 +142,14 @@ export function ModelSettings() {
             setModels(r.models);
         } catch (err) {
             if (chosenRef.current !== id) return;
-            setModelsError(requestErrorText(err));
+            const p = providers?.find((x) => x.id === id);
+            setModelsError(isCloudNoModels(err) && p
+                ? t('modelMenu.foundNoModels', { provider: providerName(t, p) })
+                : requestErrorText(err));
         } finally {
             if (mounted.current) setBusy(null);
         }
-    }, [chosen, rememberNames]);
+    }, [chosen, providers, rememberNames, t]);
 
     useEffect(() => { void loadProviders(); }, [loadProviders]);
     // Ask again while the OS keychain dialog is open, so answering it is enough.

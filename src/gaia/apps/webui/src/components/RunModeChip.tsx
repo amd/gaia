@@ -8,7 +8,7 @@ import './ModelPicker.css';
 import './setup/setup.css';
 import * as api from '../services/api';
 import * as providersApi from '../services/providersApi';
-import { requestErrorText } from '../utils/requestErrors';
+import { isCloudNoModels, requestErrorText } from '../utils/requestErrors';
 import { useChatStore } from '../stores/chatStore';
 import {
     useModelStore, useInferencePlace, selectChipModel, displayModelName, distinctModelLabels, sameModelId, UNKNOWN_PLACE_TITLE,
@@ -32,6 +32,13 @@ interface ProviderModels {
 const DOWNLOAD_POLL_MS = 2000;
 const KEY_WAITING = 'waiting_for_os_permission';
 const KEY_LOCKED = 'store_locked';
+
+/** Connected providers refresh; so does one whose key found nothing, since its list may just have timed out. */
+function canRefresh(provider: ProviderInfo): boolean {
+    if (provider.models_discovered) return true;
+    return !!provider.key_source && provider.key_state !== KEY_LOCKED && provider.key_state !== KEY_WAITING;
+}
+
 // How many polls a picked model may show no download before the pick is given up.
 const PICK_START_POLLS = 5;
 
@@ -221,26 +228,29 @@ export function RunModeChip() {
         await load(true);
     }, [load]);
 
-    const refreshProvider = useCallback(async (providerId: string) => {
-        setRefreshingProvider(providerId);
+    const refreshProvider = useCallback(async (provider: ProviderInfo) => {
+        setRefreshingProvider(provider.id);
         try {
-            const response = await providersApi.refreshProviderModels(providerId);
+            const response = await providersApi.refreshProviderModels(provider.id);
             rememberNames(response.models);
             const visible = response.models.filter((m) => m.available !== false);
+            // A refresh only succeeds once Lemonade found models with the key.
             setGroups((prev) => prev && prev.map((g) => (
-                g.provider.id === providerId
-                    ? { ...g, models: visible, error: undefined }
+                g.provider.id === provider.id
+                    ? { ...g, provider: { ...g.provider, models_discovered: true }, models: visible, error: undefined }
                     : g
             )));
         } catch (err) {
-            const message = requestErrorText(err);
+            const message = isCloudNoModels(err)
+                ? t('modelMenu.stillNoModels', { provider: providerName(t, provider) })
+                : requestErrorText(err);
             setGroups((prev) => prev && prev.map((g) => (
-                g.provider.id === providerId ? { ...g, error: message } : g
+                g.provider.id === provider.id ? { ...g, error: message } : g
             )));
         } finally {
             setRefreshingProvider(null);
         }
-    }, [rememberNames]);
+    }, [rememberNames, t]);
 
     useEffect(() => {
         if (open) {
@@ -567,7 +577,7 @@ export function RunModeChip() {
                 return { text: t('runMode.gatewayNotConnected'), warning: currentMode === 'gateway' };
             }
             if (connected.length === 0) {
-                // A key that found no models was rejected, or the provider is listing none.
+                // A key that found no models was rejected, or the provider didn't answer.
                 const keyed = inMode.some((g) => g.provider.key_source);
                 return { text: t(keyed ? 'runMode.keyNotWorking' : 'runMode.needsKey'), warning: keyed || currentMode === 'cloud' };
             }
@@ -729,11 +739,11 @@ export function RunModeChip() {
                         {mode === 'cloud' && (
                             <div className="popover-heading popover-heading-row">
                                 <span>{providerName(t, provider)}</span>
-                                {provider.models_discovered && (
+                                {canRefresh(provider) && (
                                     <button
                                         type="button"
                                         className="popover-heading-action"
-                                        onClick={() => void refreshProvider(provider.id)}
+                                        onClick={() => void refreshProvider(provider)}
                                         disabled={refreshingProvider !== null}
                                         aria-label={t('modelMenu.refreshProvider', { provider: providerName(t, provider) })}
                                         title={t('modelMenu.refreshProvider', { provider: providerName(t, provider) })}

@@ -3591,7 +3591,29 @@ def test_refresh_provider_errors_when_no_models_discovered(client, lemonade, key
     lemonade.answers[("POST", "cloud/auth")] = (200, {"models_discovered": False})
     resp = client.post("/api/providers/venice/refresh")
     assert resp.status_code == 502
-    assert "Venice" in resp.json()["detail"]
+    detail = resp.json()["detail"]
+    assert detail["status"] == providers.CLOUD_NO_MODELS
+    # Lemonade can't tell a refused key from a provider that didn't answer.
+    assert "the key may be wrong" in detail["message"]
+    assert "Venice didn't answer" in detail["message"]
+
+
+def test_refresh_retries_discovery_after_it_found_nothing(client, lemonade, keys):
+    assert client.post("/api/providers", json=ADD_BODY).status_code == 200
+    lemonade.answers[("POST", "cloud/auth")] = (200, {"models_discovered": False})
+    assert client.post("/api/providers/venice/refresh").status_code == 502
+
+    lemonade.answers[("POST", "cloud/auth")] = (200, {"models_discovered": True})
+    lemonade.models = [
+        {"id": "venice.deepseek-v4-1-flash-1214", "recipe": "cloud", "labels": []},
+    ]
+    lemonade.calls.clear()
+    resp = client.post("/api/providers/venice/refresh")
+    assert resp.status_code == 200, resp.text
+    assert lemonade.paths("POST").count("cloud/auth") == 1
+    assert [m["id"] for m in resp.json()["models"]] == [
+        "venice.deepseek-v4-1-flash-1214"
+    ]
 
 
 def test_refresh_leaves_a_known_models_list_alone(client, lemonade, keys, monkeypatch):
