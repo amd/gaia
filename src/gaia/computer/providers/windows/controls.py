@@ -4578,7 +4578,7 @@ class ControlProvider(Provider):
         }
 
     def selected_label_visible(self, address, label, *, reveal=False):
-        """Check the requested text twice in the selected control's own window."""
+        """Verify a foreground selection and optionally check a visible label twice."""
         from gaia.computer.providers.windows import visual
 
         hwnd, _, _, target = self._entry(address)
@@ -4595,10 +4595,11 @@ class ControlProvider(Provider):
             check_input = self.input_guard.begin()
             check_owner = self._window_guard(info)
             check_owner()
-            if not self.focus_window(hwnd, check_input):
+            if not self.focus_window(hwnd, check_input, activation_only=True):
                 return False
-            check_input()
             check_owner()
+        if label is None:
+            return bool(self._selected_navigation_id(hwnd, target))
         previous = None
         for delay in (0, 0.12, 0.24, 0.36):
             if delay:

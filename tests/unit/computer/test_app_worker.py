@@ -58,6 +58,57 @@ def app(monkeypatch):
     session.pc.close()
 
 
+@pytest.mark.parametrize("state", ["selected", "lost", "wrong owner", "expired"])
+def test_selected_tab_reveal_is_bound_to_listed_control(monkeypatch, state):
+    from unittest.mock import Mock
+    from gaia.computer import app_worker
+
+    approval = PersonApproval("test")
+    gate = Gate()
+    gate.set_level(Level.APPS, approval, keep=False)
+    session = AppSession(Computer(sim_providers(), gate=gate))
+    session.apps.add("app:slack")
+    ref = "Home [0123456789ab]"
+    raw = "control:10/1.1"
+    if state != "expired":
+        session.listed[ref] = ("app:slack", "slack", ["click"], raw, None, False)
+    provider = Mock()
+    provider.selected_label_visible.return_value = state == "selected"
+    monkeypatch.setattr(app_worker, "simulated", lambda: False)
+    monkeypatch.setattr(app_worker, "sys", Mock(platform="win32"))
+    monkeypatch.setattr(session.pc, "_providers_for", lambda kind: [provider])
+    monkeypatch.setattr(
+        session.pc,
+        "app_for",
+        lambda key: "claude" if key == raw and state == "wrong owner" else "slack",
+    )
+    request = dict(
+        operation="controls",
+        app="app:slack",
+        query="Home",
+        _selected_control=ref,
+        _selection_only=True,
+        _reveal_selected=True,
+    )
+    try:
+        if state in ("wrong owner", "expired"):
+            with pytest.raises(ComputerError, match="current app selection"):
+                session.dispatch(request, approval)
+            provider.selected_label_visible.assert_not_called()
+        else:
+            assert session.dispatch(request, approval) == {
+                "app": "app:slack",
+                "control": ref,
+                "foreground_selected": state == "selected",
+            }
+            provider.selected_label_visible.assert_called_once_with(
+                raw, None, reveal=True
+            )
+        assert not gate.granted()
+    finally:
+        session.pc.close()
+
+
 def test_packaged_ui_is_a_protected_gaia_host():
     from gaia.computer.gate import GAIA_APPS, TIER_NEVER, tier_of
 

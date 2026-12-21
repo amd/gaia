@@ -608,7 +608,7 @@ def test_selection_outcome_needs_same_window_and_control(monkeypatch, case):
         p._selected_navigation_id.return_value = (9,)
     monkeypatch.setattr(visual, "read", read)
     if case == "takeover":
-        p.input_guard.begin.return_value.side_effect = RuntimeError("interrupted")
+        p.focus_window.side_effect = RuntimeError("interrupted")
         with pytest.raises(RuntimeError, match="interrupted"):
             ControlProvider.selected_label_visible(
                 p, "control:10/1.1", "New chat", reveal=True
@@ -619,6 +619,30 @@ def test_selection_outcome_needs_same_window_and_control(monkeypatch, case):
         p, "control:10/1.1", "New chat", reveal=reveal
     ) is (case in ("stable", "reveal"))
     assert p.focus_window.call_count == int(reveal)
+    p.win.click.assert_not_called()
+
+
+@pytest.mark.parametrize("state", ["front", "background", "lost", "blocked", "no guard"])
+def test_reveal_selected_tab_without_click_or_capture(state):
+    from unittest.mock import Mock
+
+    p = Mock()
+    p._entry.return_value = (10, 1, 1, ident("Home", c.TABITEM, (c.SELECT,)))
+    p.win.foreground.return_value = 10 if state == "front" else 11
+    p.focus_window.return_value = state != "blocked"
+    if state == "no guard":
+        p.input_guard = None
+    p._selected_navigation_id.return_value = None if state == "lost" else (9,)
+    assert ControlProvider.selected_label_visible(
+        p, "control:10/1.1", None, reveal=True
+    ) is (state in {"front", "background"})
+    if state in {"front", "no guard"}:
+        p.focus_window.assert_not_called()
+    else:
+        p.focus_window.assert_called_once_with(
+            10, p.input_guard.begin.return_value, activation_only=True
+        )
+    p._capture_window.assert_not_called()
     p.win.click.assert_not_called()
 
 

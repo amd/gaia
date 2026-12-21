@@ -782,12 +782,18 @@ TEST(ComputerUseAgentTest, TabSequenceStopsOnMissingEvidenceAndDoesNotRepeatSele
                     EXPECT_EQ(step.at("_reveal_selected"), true);
                     return {{"app","app:slack"},{"control",ref},{"visible_label",found ? "Canvases" : "Other"}};
                 }
+                if (calls == 4) {
+                    EXPECT_EQ(step.at("app"), "app:claude");
+                    EXPECT_EQ(step.at("_selected_control"), "Chats [abcdef123456]");
+                    EXPECT_EQ(step.at("_selection_only"), true);
+                    return {{"app","app:claude"},{"control","Chats [abcdef123456]"},{"foreground_selected",true}};
+                }
                 EXPECT_EQ(step.at("app"), "Claude");
                 return json::parse(R"({"app":"app:claude","total":1,"results":[{"name":"Chats",
                     "address":"Chats [abcdef123456]","properties":{"app":"claude","role":"radio button",
                     "enabled":true,"selected":true}}]})");
             });
-        EXPECT_EQ(calls, found ? 3 : 2);
+        EXPECT_EQ(calls, found ? 4 : 2);
         EXPECT_EQ(result.contains("error"), !found);
         EXPECT_EQ(result.at("verified_steps").size(), found ? 2u : 0u);
     }
@@ -807,6 +813,13 @@ TEST(ComputerUseAgentTest, NamedTabRequiresUniqueLiveOwnerAndSelectionReceipt) {
                 EXPECT_EQ(step.at("query"), "Files");
                 return page;
             }
+            if (step.contains("_selection_only")) {
+                EXPECT_EQ(step.at("operation"), "controls");
+                EXPECT_EQ(step.at("app"), "app:slack");
+                EXPECT_EQ(step.at("_selected_control"), ref);
+                EXPECT_EQ(step.at("_reveal_selected"), true);
+                return receipt;
+            }
             EXPECT_EQ(step.at("operation"), "click");
             EXPECT_EQ(step.at("app"), "app:slack");
             EXPECT_EQ(step.at("control"), ref);
@@ -824,7 +837,15 @@ TEST(ComputerUseAgentTest, NamedTabRequiresUniqueLiveOwnerAndSelectionReceipt) {
     p["results"][1]["properties"]["role"] = "button";
     EXPECT_EQ(run(p, clicked, 2), clicked);
     p["results"][0]["properties"]["selected"] = true;
-    EXPECT_EQ(run(p, clicked, 1).at("already_selected"), true);
+    json visible = {{"app","app:slack"},{"control",ref},{"foreground_selected",true}};
+    EXPECT_EQ(run(p, visible, 2).at("already_selected"), true);
+    for (const auto* key : {"app", "control", "foreground_selected"}) {
+        auto stale = visible;
+        stale.erase(key);
+        EXPECT_TRUE(run(p, stale, 2).contains("error"));
+    }
+    EXPECT_TRUE(run(p, clicked, 2).contains("error"));
+    EXPECT_EQ(run(p, {{"error","interrupted"}}, 2).at("error"), "interrupted");
     for (auto key : {"app", "enabled", "selected", "role"}) {
         p = valid;
         p["results"][0]["properties"].erase(key);

@@ -1185,9 +1185,12 @@ std::string tabRouteAnswer(const TabRoute& route, const json& result) {
             answer += "I saw " + step.expected + " in " + step.app + " under " + step.tab + ".";
         ++i;
     }
-    if (i > 2 && std::all_of(route.steps.begin(), route.steps.end(),
+    if (i >= 2 && std::all_of(route.steps.begin(), route.steps.end(),
                              [](const auto& step) { return step.expected.empty(); })) {
         const auto& last = route.steps.back();
+        if (i == 2)
+            return "I checked " + route.steps.front().tab + " in " + route.steps.front().app +
+                   " and left " + last.app + " on " + last.tab + ".";
         return "I checked all " + std::to_string(i) + " steps in order and finished on " +
                last.tab + " in " + last.app + ".";
     }

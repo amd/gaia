@@ -1020,6 +1020,19 @@ class AppSession:
                             "Choose a current app selection and a short label."
                         )
                     provider = self.pc._providers_for("control")[0]
+                    if request.get("_selection_only") is True:
+                        if (
+                            owner not in ("slack", "claude")
+                            or request.get("_reveal_selected") is not True
+                        ):
+                            raise Refused("Choose a supported desktop tab.")
+                        return {
+                            "app": address,
+                            "control": ref,
+                            "foreground_selected": provider.selected_label_visible(
+                                previous[3], None, reveal=True
+                            ),
+                        }
                     visible = provider.selected_label_visible(
                         previous[3],
                         query,

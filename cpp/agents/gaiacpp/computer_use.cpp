@@ -453,6 +453,17 @@ json clickNamedTab(const std::string& app, const std::string& tab,
             receipt["visible_label"] = expectedLabel;
         return receipt;
     };
+    // A selected tab can still be hidden behind another application. The
+    // label check already reveals that window. Without a label, ask for
+    // foreground and selection evidence bound to the same live reference.
+    if (selected && expectedLabel.empty()) {
+        auto current = dispatch({{"operation", "controls"}, {"app", page["app"]}, {"query", tab},
+                                 {"_selected_control", ref}, {"_reveal_selected", true}, {"_selection_only", true}});
+        if (current.contains("error")) return current;
+        if (!current.is_object() || current["app"] != page["app"] || current["control"] != ref ||
+            current["foreground_selected"] != true || current.contains("unconfirmed_change"))
+            return {{"status", "error"}, {"error", "Tab selection was not verified."}};
+    }
     if (selected) return checkLabel({{"action", "controls"}, {"confirmed", true}, {"already_selected", true},
                                      {"now", "selected"}, {"address", ref}});
     auto result = dispatch({{"operation", "click"}, {"app", page["app"]}, {"control", ref}});
