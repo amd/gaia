@@ -22,6 +22,11 @@
    "speech": "Seattle (S E A) to Las Vegas (L A S), round trip. Seattle (SEA) → Settings."
   },
   {
+   "id": "separate a calendar day from the fare in speech",
+   "markdown": "Feb 7 to Feb 12 - $92. Feb 11, 2027 – $111. Budget - $85. Feb 12 - 13.",
+   "speech": "February 7 to February 12 for 92 dollars. February 11, 2027 for 111 dollars. Budget - 85 dollars. February 12 - 13."
+  },
+  {
    "id": "speak weekdays before flight dates",
    "markdown": "Fri, Jan 22 to Thu. Jan 28 for $58. Leave Fri unchanged. Sun Feb 2.",
    "speech": "Friday, January 22 to Thursday January 28 for 58 dollars. Leave Fri unchanged. Sunday February 2."
@@ -361,7 +366,7 @@
    "id": "pause after fares before another date or summary",
    "markdown": "- **Feb 4 to Feb 9** — $157\n- Feb 5 to Feb 10 — $141\nLowest fare is $141.",
    "max": 1000,
-   "pieces": ["February 4 to February 9 — 157 dollars. February 5 to February 10 — 141 dollars. Lowest fare is 141 dollars."]
+   "pieces": ["February 4 to February 9 for 157 dollars. February 5 to February 10 for 141 dollars. Lowest fare is 141 dollars."]
   },
   {
    "id": "pause between table rows with singular and plural dollar amounts",

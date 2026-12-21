@@ -44,6 +44,7 @@ var (
 const dateLabel = `\b(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\.?,? +)?(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.? +(?:[12]\d|3[01]|[1-9])\b`
 
 var spokenDate = regexp.MustCompile(dateLabel)
+var datePrice = regexp.MustCompile(`(` + dateLabel + `(?:,? +\d{4})?) +[-–—] +(\$\d)`)
 var trailingWeekday = regexp.MustCompile("(" + dateLabel + ") +\\((Mon|Tue|Wed|Thu|Fri|Sat|Sun)\\.?\\)")
 var dateRange = regexp.MustCompile(`(` + dateLabel + `(?:,? +\d{4})?) *[→–] *(` + dateLabel + `)`)
 var monthNames = map[string]string{
@@ -66,6 +67,7 @@ func spokenDates(text string) string {
 	text = namedRoute.ReplaceAllString(text, "($1 $2 $3) to $4 ($5 $6 $7)")
 	text = trailingWeekday.ReplaceAllString(text, "$2, $1")
 	text = dateRange.ReplaceAllString(text, "$1 to $2")
+	text = datePrice.ReplaceAllString(text, "$1 for $2")
 	return spokenDate.ReplaceAllStringFunc(text, func(date string) string {
 		day := weekdayNames[date[:3]]
 		if day != "" {
