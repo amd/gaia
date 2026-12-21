@@ -762,6 +762,20 @@ func failureLine(it ActivityItem, standing bool) string {
 	if !standing && it.Recovery != "" {
 		return calmDetail(it.Detail, it.Recovery)
 	}
+	// Keep diagnostic addresses and tool names in the expanded view.
+	if it.Tool == "pc_app" {
+		switch {
+		case strings.Contains(it.Detail, "Did not click: another window is in front"):
+			return glyphFail + " Window obscured or out of focus · no click"
+		case strings.Contains(it.Detail, "The window image changed size. Find the target again."):
+			return glyphFail + " Window resized · no click"
+		case strings.Contains(it.Detail, "The visual label changed or moved. Find it again."),
+			strings.Contains(it.Detail, "The control moved during the preview. Did not click."),
+			strings.Contains(it.Detail, "The window moved during capture. Did not click."),
+			strings.Contains(it.Detail, "The window moved after the preview. Did not click."):
+			return glyphFail + " Target position unverified · no click"
+		}
+	}
 	return glyphFail + " " + calmDetail(it.Detail, "failed")
 }
 

@@ -29,6 +29,20 @@ func TestPrimaryScreenProgress(t *testing.T) {
 	}
 }
 
+func TestDesktopPointerFailureOmitsInternalInstructions(t *testing.T) {
+	for _, detail := range []string{
+		"Did not click: another window is in front of the control or has taken the focus. Call pc_find again once it is gone.",
+		"No resource at private. The visual label changed or moved. Find it again.",
+		"No resource at private. The window image changed size. Find the target again.",
+	} {
+		it := ActivityItem{Tool: "pc_app", Detail: detail}
+		got := failureLine(it, true)
+		if !strings.Contains(got, "no click") || strings.Contains(got, "pc_find") || strings.Contains(got, "private") {
+			t.Fatalf("unexpected desktop failure: %s", got)
+		}
+	}
+}
+
 func TestDesktopLayoutProgress(t *testing.T) {
 	info := desktopCall(json.RawMessage(`{"operation":"find","query":"desktop layout"}`))
 	if info.Derived != "Check open windows" || info.Category != "desktop-read" {
