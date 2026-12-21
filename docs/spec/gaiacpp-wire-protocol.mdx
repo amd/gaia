@@ -40,7 +40,7 @@ A `-p` run has full access by default: it uses every tool, runs any shell comman
 With `--output-format text` (the default), stdout is the answer. With `json` it is one line:
 
 ```json
-{"status":"success","is_error":false,"error_kind":null,"result":"There is one CSV file: data.csv.","model":"…",
+{"type":"result","status":"success","is_error":false,"error_kind":null,"result":"There is one CSV file: data.csv.","model":"…",
  "steps":2,"num_steps":2,"num_llm_calls":2,"num_tool_calls":1,"tool_errors":0,"error_count":0,
  "input_tokens":200,"cached_tokens":0,"output_tokens":20,"peak_context_tokens":110,
  "cleared_tool_results":0,"cleared_tool_tokens":0,
@@ -51,6 +51,7 @@ With `--output-format text` (the default), stdout is the answer. With `json` it 
 
 | Field | Meaning |
 |---|---|
+| `type` | Always `result`; a step line has none, so `select(.type == "result")` finds the record in a `stream-json` stream |
 | `status`, `is_error` | The turn's [status](#how-a-turn-ends); `is_error` is true for anything but `success`, except a caveated answer (`caveats_only`) |
 | `error_kind` | Why the run failed, for a caller to branch on instead of matching `result`: `model_unreachable`, `model_missing`, `auth`, `refused`, `limit`, `cancelled`, `setup` or `task_failed` ([what each means](/cpp/gaia-agent#headless-runs)); `null` when `is_error` is false |
 | `result` | The answer, or the reason it failed |
@@ -84,7 +85,7 @@ A run budget that ended the turn shows as `status` `incomplete`, `stop_reason` `
 | 2 | A command-line mistake: unknown flag, missing prompt, value out of range. No record; the reason is on stderr |
 | 130 | A second Ctrl+C, which exits at once |
 
-With `stream-json`, stdout is JSON Lines: one step line (`schema` `gaiacpp.step/1`, the same lines `GAIA_STEP_LOG` writes) for each model call and tool call as it finishes, then the record above as the last line, so a reader takes the last line as the result. A run that cannot start prints only the record.
+With `stream-json`, stdout is JSON Lines: one step line (`schema` `gaiacpp.step/1`, the same lines `GAIA_STEP_LOG` writes) for each model call and tool call as it finishes, then the record above as the last line. A line's `step` is the agent-loop step it belongs to, so the tool calls of one model reply share a number. The Python agent's step lines carry `call`, the tool call's number in the turn, instead. A reader takes the last line, the one with `type` `result`, as the result. A run that cannot start prints only the record.
 
 Progress goes to stderr. `--quiet` turns that trace off; a failed run still prints why on stderr: the refusal, the `--json-schema` problems, or one line with its `status` and `error_kind`.
 

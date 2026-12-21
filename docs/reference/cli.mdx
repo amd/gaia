@@ -242,7 +242,7 @@ subcommand instead.
  "error_count": 0}
 ```
 
-**Streaming output.** `--output-format stream-json` prints one JSON line per step as the run happens, then the record above as the last line, so a caller can show progress and keep partial results if the run is cut short. Each step line carries `"schema": "gaiacpp.step/1"`, its `kind` (`tool` on the Python agent; `gaiacpp` also sends model-call and review steps), the `step` number and `name`, the call's `args` clipped to 300 characters, its `wall_s`, whether it succeeded (`ok`), and `result_chars`, the size of what it returned; a failed step adds `error`, clipped to 600 characters. With `--quiet` the stderr trace goes away entirely; a failed run still prints its one-line reason to stderr.
+**Streaming output.** `--output-format stream-json` prints one JSON line per step as the run happens, then the record above as the last line, so a caller can show progress and keep partial results if the run is cut short. Each step line carries `"schema": "gaiacpp.step/1"`, its `kind` (`tool` on the Python agent; `gaiacpp` also sends model-call and review steps), the tool's `name`, the call's `args` with credentials masked and clipped to 300 characters, its `wall_s`, whether it succeeded (`ok`), and `result_chars`, the size of what it returned; a failed step adds `error`, masked and clipped to 600 characters. The two agents number the lines differently: `gaiacpp` sends `step`, the agent-loop step the call ran in (several tool calls can share one step), and the Python agent sends `call`, the tool call's number in the turn counting from 1. Only the record has a `type`, so `select(.type == "result")` picks it out of the stream. With `--quiet` the stderr trace goes away entirely; a failed run still prints its one-line reason to stderr.
 
 | Field | Meaning |
 |-------|---------|
@@ -266,8 +266,7 @@ subcommand instead.
 | `skipped_tools` | Only when one or more gated tools were denied and a later tool still answered: the denied tool names in the order first denied |
 | `route` | Only with `--model hybrid`: the model the turn ran on and why — `model`, `kind`, `difficulty`, `stakes`, `reason`, `classified` (false when the classifier gave no valid label), `seconds`, `sticky`, `policy` (the `hybrid_policy` in effect), `classifier_format` (`json_object` or `plain`), `fix` (what to change when the classifier failed), `degraded` and `notice` (true, with a message, once the classifier has failed 3 turns in a row) |
 
-`gaiacpp` prints the same core fields, from `is_error` to `error_count`, without
-`type` and with a few of its own (`usage`, `steps`, `peak_rss_mb`). The fields
+`gaiacpp` prints the same core fields, from `type` to `error_count`, with a few of its own (`usage`, `steps`, `peak_rss_mb`). The fields
 that depend on `--time-limit`, `--attempts`, `--verbose`, `--disallowed-tools`
 and `--model hybrid` come from the Python agent only; `gaiacpp` reports a time
 or token limit in `stop_reason` instead.
