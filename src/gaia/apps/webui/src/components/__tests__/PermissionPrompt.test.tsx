@@ -760,6 +760,19 @@ it.each([
     expect(screen.getByText(app + ' · ' + query)).toBeVisible();
 });
 
+it.each([
+    ['Clock', 'visual icon three line navigation menu', 'Clock · Navigation menu'],
+    ['Slack', 'visual icon private', 'Slack'],
+])('previews the app for an image click in %s without echoing raw instructions', (app, query, target) => {
+    useNotificationStore.getState().addNotification(request({
+        tool: 'pc_app', alwaysScope: 'pc_app:desktop', alwaysLabel: 'desktop app control in this chat',
+        toolArgs: { operation: 'click', app, query },
+    }));
+    render(<PermissionPrompt sessionId="chat-1" />);
+    expect(screen.getByText(target)).toBeVisible();
+    expect(screen.queryByText(query)).toBeNull();
+});
+
 it('does not promote free-form click arguments into the desktop permission heading', () => {
     useNotificationStore.getState().addNotification(request({
         tool: 'pc_app', alwaysScope: 'pc_app:desktop', alwaysLabel: 'desktop app control in this chat',

@@ -725,6 +725,13 @@ function desktopSection(detail?: string): { app: string; label: string } | undef
 
 export function desktopPermissionTarget(args: Record<string, unknown>): string | undefined {
     const section = knownSection(args);
+    if (args.operation === 'click' && !args.control && typeof args.query === 'string'
+        && /^visual icon [a-z0-9 -]{1,48}$/i.test(args.query)) {
+        const app = knownApp(args.app);
+        if (app === 'Clock' && /^visual icon (?:three[- ]line )?navigation menu$/i.test(args.query))
+            return 'Clock · Navigation menu';
+        return app;
+    }
     return section ? section.app + ' · ' + section.label : desktopRouteLabel(args);
 }
 
