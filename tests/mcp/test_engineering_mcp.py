@@ -80,7 +80,9 @@ async def test_real_client_roundtrip_and_revocation(tmp_path, backend):
             )
             assert result.is_error
             # The refusal's own reason reaches the app, not a generic tool error.
-            assert "Diagnosis and explicit code scope approval" in result.content[0].text
+            assert (
+                "Diagnosis and explicit code scope approval" in result.content[0].text
+            )
             result = await session.call_tool(
                 "report_diagnosis",
                 {"job_id": job["id"], "report": "Configuration issue; no patch needed"},
