@@ -275,6 +275,29 @@ TEST_F(FileToolsTest, FileRead_ACsvsRowsThatAreNotDataAreNamed) {
     EXPECT_EQ(tool.callback({{"path", tidy}}).value("note", "").find("Before totalling"), std::string::npos);
 }
 
+TEST_F(FileToolsTest, FileRead_ACsvWithOldMacLineEndsHasItsRows) {
+    ToolInfo tool = FileIOTools::fileRead();
+    writeFile("notes.txt", "unrelated\n");
+    const json cr = tool.callback({{"path", writeFile("inventory.csv", "sku,count,bin\rTX-9,412,desk 17C\rTX-10,58,shelf 4B\r")}});
+    EXPECT_EQ(cr.value("note", "").find("no data rows"), std::string::npos) << cr.dump();
+    EXPECT_NE(cr.value("summary", "").find("all 2 data rows"), std::string::npos) << cr.dump();
+
+    const json mixed = tool.callback(
+        {{"path", writeFile("mixed.csv", "sku,count\r\nTX-9,412\rTX-10,58\nTX-11,7\r\nsku,count\r")}});
+    EXPECT_EQ(mixed.value("note", "").find("no data rows"), std::string::npos) << mixed.dump();
+    EXPECT_NE(mixed.value("summary", "").find("all 3 data rows"), std::string::npos) << mixed.dump();
+    EXPECT_NE(mixed.value("note", "").find("line 5 repeats the header"), std::string::npos) << mixed.dump();
+
+    // A line end inside a quoted cell stays in that cell, and later rows keep their line numbers.
+    const json quoted = tool.callback({{"path", writeFile("quoted.csv",
+        "sku,count,bin\r\"TX-9\rspare\",412,desk\rTX-10,58,shelf\rsku,count,bin\r")}});
+    EXPECT_NE(quoted.value("summary", "").find("all 2 data rows"), std::string::npos) << quoted.dump();
+    EXPECT_NE(quoted.value("note", "").find("line 5 repeats the header"), std::string::npos) << quoted.dump();
+
+    const json headerOnly = tool.callback({{"path", writeFile("empty_cr.csv", "sku,count,bin\r")}});
+    EXPECT_NE(headerOnly.value("note", "").find("no data rows"), std::string::npos) << headerOnly.dump();
+}
+
 TEST_F(FileToolsTest, FileRead_WithLineRange) {
     std::string path = writeFile("lines.txt", "AAA\nBBB\nCCC\nDDD\nEEE\n");
 

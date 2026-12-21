@@ -1186,14 +1186,47 @@ json FileIOTools::doFileRead(const json& args) {
         // Rows that are not data, and labels that differ only by case or spacing, are what a
         // small model's script totals wrongly.
         if ((ext == ".csv" || ext == ".tsv") && !truncated && startLine <= 0 && endLine <= 0) {
+            // Rows end at \r\n, \n or a lone \r (old Mac files); a line end inside a quoted cell stays in it.
             std::vector<std::string> rows;
-            {
-                std::istringstream in(content);
-                for (std::string line; std::getline(in, line);) {
-                    if (!line.empty() && line.back() == '\r') line.pop_back();
-                    rows.push_back(line);
+            std::vector<size_t> rowLine;
+            auto splitRows = [&](bool honourQuotes) {
+                rows.clear();
+                rowLine.clear();
+                std::string row;
+                size_t line = 1, start = 1;
+                bool quoted = false;
+                for (size_t i = 0; i < content.size(); ++i) {
+                    const char c = content[i];
+                    if (honourQuotes && c == '"') {
+                        const bool cellStart = row.empty() || row.back() == ',' || row.back() == ';' || row.back() == '\t';
+                        if (!quoted && cellStart) quoted = true;
+                        else if (quoted && i + 1 < content.size() && content[i + 1] == '"') row.push_back(content[i++]);
+                        else if (quoted) quoted = false;
+                    }
+                    if (c != '\r' && c != '\n') {
+                        row.push_back(c);
+                        continue;
+                    }
+                    const size_t width = c == '\r' && i + 1 < content.size() && content[i + 1] == '\n' ? 2 : 1;
+                    ++line;
+                    if (quoted) {
+                        row.append(content, i, width);
+                    } else {
+                        rows.push_back(std::move(row));
+                        rowLine.push_back(start);
+                        row.clear();
+                        start = line;
+                    }
+                    i += width - 1;
                 }
-            }
+                if (!row.empty()) {
+                    rows.push_back(std::move(row));
+                    rowLine.push_back(start);
+                }
+                return !quoted;
+            };
+            // An unclosed quote would swallow every later row, so split as plain lines then.
+            if (!splitRows(true)) splitRows(false);
             auto blank = [](const std::string& r) {
                 return std::all_of(r.begin(), r.end(), [](unsigned char c) { return std::isspace(c) || c == ',' || c == ';'; });
             };
@@ -1231,7 +1264,7 @@ json FileIOTools::doFileRead(const json& args) {
                         if (i + 1 < rows.size()) ++blanks;
                         continue;
                     }
-                    const std::string line = std::to_string(i + 1);
+                    const std::string line = std::to_string(rowLine[i]);
                     if (rows[i] == header) {
                         found.push_back("line " + line + " repeats the header");
                         continue;
