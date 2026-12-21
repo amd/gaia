@@ -768,6 +768,23 @@ std::string namedMenuOperation(const std::string& text) {
     return match[1] == "open" || match[1] == "expand" ? "expand" : "collapse";
 }
 
+// A model may propose the final menu operation with a bare query.
+// Validation dispatches a read. The result hook sees the original proposal,
+// so it must recognize the same read without accepting stale references.
+std::string bareMenuLookup(const std::string& request, const json& args) {
+    if (!args.is_object() || args.size() != 3 || !args.contains("app") ||
+        !args.contains("query") || !args.at("query").is_string()) return {};
+    const auto op = args.value("operation", "");
+    if (op != "expand" && op != "collapse") return {};
+    const auto text = detail::lowerAscii(request);
+    static const std::regex label(R"(^([a-z0-9-]+(?: +[a-z0-9-]+){0,2}?)(?: +menu)?$)", std::regex::icase);
+    const auto query = detail::trim(args.value("query", ""));
+    std::smatch match;
+    if (op != namedMenuOperation(text) || !std::regex_match(query, match, label) ||
+        text.find(" " + detail::lowerAscii(match[1].str()) + " menu ") == std::string::npos) return {};
+    return match[1].str();
+}
+
 // A named live window is a capture source. An uploaded image or a
 // reference to an existing screenshot belongs to the image tools.
 bool namedWindowImage(const std::string& text) {
@@ -1935,22 +1952,11 @@ void GaiaAgent::registerTools() {
                     throw std::invalid_argument("Use calculate once for the requested Windows Calculator expression.");
                 return json{{"operation", op}, {"app", "Calculator"}, {"value", expression}};
             }
-            // A model may propose the final menu operation with a bare
-            // lookup query. Treat only that first, explicitly named request
-            // as a read. Never infer a mutation from a label or stale ID.
-            if (!options_.scheduledDesktop && turnToolCalls().empty() &&
-                (op == "expand" || op == "collapse") && args.size() == 3 &&
-                args.contains("app") && args.contains("query")) {
-                const auto text = detail::lowerAscii(turnRequest());
-                static const std::regex label(R"(^([a-zA-Z0-9-]+(?: +[a-zA-Z0-9-]+){0,2}?)(?: +menu)?$)",
-                                              std::regex::icase);
-                const auto query = detail::trim(args.value("query", ""));
-                std::smatch match;
-                if (op == namedMenuOperation(text) && std::regex_match(query, match, label) &&
-                    text.find(" " + detail::lowerAscii(match[1].str()) + " menu ") != std::string::npos) {
+            if (!options_.scheduledDesktop && turnToolCalls().empty()) {
+                if (const auto label = bareMenuLookup(turnRequest(), args); !label.empty()) {
                     op = "controls";
                     args["operation"] = op;
-                    args["query"] = match[1].str();
+                    args["query"] = label;
                 }
             }
             if (!options_.scheduledDesktop && op != "controls") {
@@ -4133,8 +4139,13 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
     if (name == "pc_app" && args.is_object() && !result.contains("error")) {
         static const std::set<std::string> changes{
             "click", "press", "toggle", "select", "expand", "collapse", "dismiss", "type", "focus"};
-        if (changes.count(args.value("operation", "")) &&
-            (!result.contains("confirmed") || result.at("confirmed") != true)) {
+        if (!options_.scheduledDesktop && turnToolCalls().empty() && result.contains("results") &&
+            result.at("results").is_array() && !result.contains("unconfirmed_change") &&
+            !bareMenuLookup(turnRequest(), args).empty()) {
+            result["action"] = "controls";
+            result["note"] = "Inspection only. No menu change ran. Use the fresh reference to make the requested change.";
+        } else if (changes.count(args.value("operation", "")) &&
+                   (!result.contains("confirmed") || result.at("confirmed") != true)) {
             // A listing or an unsettled observation cannot prove an action.
             // Stop the batch before the model can retry or claim success.
             if (!result.is_object()) result = json::object();

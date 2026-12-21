@@ -1593,6 +1593,10 @@ TEST(ComputerUseAgentTest, MenuNameWithoutReferenceIsOnlyALookup) {
         agent.processQuery("Close the View menu in Notepad without changing anything.");
         const auto log = rig.starts();
         EXPECT_FALSE(contains(log, "collapse")) << log;
+        if (query == "View" || query == "View menu") {
+            ASSERT_GE(rig.mock.receivedBodies().size(), 2u);
+            EXPECT_TRUE(contains(rig.wholeRequest(1), "Inspection only. No menu change ran."));
+        }
         EXPECT_EQ(contains(log, R"("operation":"controls","query":"View")"),
                   query == "View" || query == "View menu") << log;
     }
