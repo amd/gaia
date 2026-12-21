@@ -1438,6 +1438,14 @@ void checkModelOnDisk(const Cli& cli, const Settings& settings) {
 }
 
 std::atomic<gaia::Agent*> g_agent{nullptr};
+
+// How far a -p turn got before it threw, for the record main() prints after the agent is gone.
+struct PartialTurn {
+    int steps = 0;
+    int toolCalls = 0;
+    int toolErrors = 0;
+};
+PartialTurn g_partialTurn;
 std::atomic<gaia::ApiServer*> g_server{nullptr};
 
 // How long `serve` has to stop cleanly after SIGTERM or Ctrl+C before it exits anyway.
@@ -1905,6 +1913,9 @@ int runPrint(const Cli& cli) {
     } catch (...) {
         std::cout.rdbuf(stdoutBuf);
         g_agent = nullptr;
+        g_partialTurn.steps = agent.turnStep();
+        g_partialTurn.toolCalls = static_cast<int>(agent.turnToolCalls().size());
+        for (const auto& call : agent.turnToolCalls()) g_partialTurn.toolErrors += call.ok() ? 0 : 1;
         throw;
     }
     std::cout.rdbuf(stdoutBuf);
@@ -1960,7 +1971,8 @@ int runPrint(const Cli& cli) {
     const int llmRetries = result.value("llm_retries", 0) + helpers.value("llm_retries", 0);
     const int rateLimited = result.value("rate_limited", 0) + helpers.value("rate_limited", 0);
     // Same names as `gaia -p --output-format json`, so one reader takes both agents.
-    gaia::json out = {{"status", status},
+    gaia::json out = {{"type", "result"},
+                      {"status", status},
                       {"is_error", status != "success" && !result.value("caveats_only", false)},
                       {"steps", result.value("steps_taken", 0)},
                       {"tool_errors", result.value("tool_errors", 0)},
@@ -2025,7 +2037,7 @@ int runPrint(const Cli& cli) {
     // The trace that names the failure went to the quiet sink: one stderr line keeps the reason.
     if (cli.quiet && failedRun && schemaErrors.empty()) {
         std::string reason = result.value("result", "");
-        reason = gaia::utf8Clip(reason.substr(0, reason.find('\n')), 600);
+        reason = gaia::sanitizeTerminalText(gaia::utf8Clip(reason.substr(0, reason.find('\n')), 600));
         std::cerr << "gaiacpp: the run ended with status " << status << " ("
                   << out["error_kind"].get<std::string>() << ")" << (reason.empty() ? "" : ": " + reason) << "\n";
     }
@@ -2399,11 +2411,13 @@ int main(int argc, char** argv) {
                         const auto* setup = dynamic_cast<const gaia::SetupError*>(&e);
                         std::string kind = setup ? setup->kind : gaia::errorKindOf(e);
                         if (kind.empty()) kind = "setup";
-                        const gaia::json out = {{"status", "error"}, {"is_error", true},
+                        const PartialTurn& got = g_partialTurn;
+                        const gaia::json out = {{"type", "result"}, {"status", "error"}, {"is_error", true},
                                                 {"error_kind", kind},
                                                 {"result", std::string(e.what())},
-                                                {"steps", 0}, {"num_steps", 0}, {"num_llm_calls", 0},
-                                                {"num_tool_calls", 0}, {"error_count", 0},
+                                                {"steps", got.steps}, {"num_steps", got.steps},
+                                                {"num_llm_calls", 0}, {"num_tool_calls", got.toolCalls},
+                                                {"tool_errors", got.toolErrors}, {"error_count", got.toolErrors},
                                                 {"llm_retries", 0}, {"rate_limited", 0}};
                         std::cout << out.dump(-1, ' ', false, gaia::json::error_handler_t::replace)
                                   << std::endl;

@@ -661,6 +661,9 @@ protected:
     /// Every tool call of the query in progress, in order (for answer review).
     const std::vector<ToolCallRecord>& turnToolCalls() const { return turnToolCalls_; }
 
+    /// The agent-loop step the query in progress is on (0 before its first step).
+    int turnStep() const { return turnStep_; }
+
     /// The user's request for the query in progress, as textForChecks() gives it
     /// (for answer review): what the user typed, minus input no check should scan.
     const std::string& turnRequest() const { return turnRequest_; }

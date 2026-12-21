@@ -234,6 +234,26 @@ TEST_F(GaiacppCli, StreamJsonShowsEachStepThenTheFinalRecordOnStdout) {
     EXPECT_EQ(lines.back()["status"], "success");
 }
 
+// One reader takes both agents: select(.type == "result") finds the record, and only the record.
+TEST_F(GaiacppCli, TheRecordAloneIsTypedResultInJsonAndStreamJson) {
+    for (const std::string format : {"json", "stream-json"}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(withUsage(toolCall("file_read", R"({"path":"note.txt"})"), 100, 0, 5));
+        mock.pushResponse(withUsage(finalAnswer("all done"), 100, 0, 5));
+        const gaia::ProcessResult r = run(mock, "", " --no-final-check --output-format " + format);
+        ASSERT_EQ(r.exitCode, 0) << format << ": " << r.stderr_output;
+        std::vector<json> results;
+        std::istringstream in(r.stdout_output);
+        for (std::string line; std::getline(in, line);) {
+            if (line.empty()) continue;
+            const json parsed = json::parse(line);
+            if (parsed.value("type", "") == "result") results.push_back(parsed);
+        }
+        ASSERT_EQ(results.size(), 1u) << format << ": " << r.stdout_output;
+        EXPECT_EQ(results[0]["result"], "all done") << format;
+    }
+}
+
 TEST_F(GaiacppCli, QuietKeepsTheRecordAndDropsTheTrace) {
     bench::MockLlmServer mock;
     mock.pushResponse(withUsage(toolCall("file_read", R"({"path":"note.txt"})"), 100, 0, 5));
@@ -645,6 +665,21 @@ void pushReads(bench::MockLlmServer& mock, const fs::path& work, int steps) {
         mock.pushResponse(withUsage(toolCall("file_read", json{{"path", name}}.dump()), 100, 0, 5));
     }
     mock.pushResponse(withUsage(finalAnswer("all read"), 100, 0, 5));
+}
+
+// The quiet failure line carries model text to a terminal: escape sequences in it are dropped.
+TEST_F(GaiacppCli, QuietFailureLineDropsEscapeSequencesFromTheReason) {
+    bench::MockLlmServer mock;
+    std::ofstream(dir_ / "work" / "f0.txt") << 0;
+    mock.pushResponse(withUsage(toolCall("file_read", json{{"path", "f0.txt"}}.dump()), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("\x1b]0;title\x07\x1b[2Jpartly read"), 100, 0, 5));
+
+    const gaia::ProcessResult r = run(mock, "", " --max-steps 1 --quiet --no-final-check");
+    ASSERT_EQ(r.exitCode, 1) << r.stderr_output;
+    EXPECT_NE(r.stderr_output.find("status incomplete (limit)"), std::string::npos) << r.stderr_output;
+    EXPECT_NE(r.stderr_output.find("partly read"), std::string::npos) << r.stderr_output;
+    EXPECT_EQ(r.stderr_output.find('\x1b'), std::string::npos) << "an escape sequence reached stderr";
+    EXPECT_EQ(r.stderr_output.find('\x07'), std::string::npos) << "a control byte reached stderr";
 }
 
 TEST_F(GaiacppCli, TheDefaultStepLimitIsABackstopNotABudget) {
@@ -1162,6 +1197,7 @@ TEST_F(GaiacppCli, AStreamJsonRunThatThrowsStillEndsWithTheRecord) {
     EXPECT_EQ(r.exitCode, 1) << r.stderr_output;
     const json out = json::parse(r.stdout_output, nullptr, false);
     ASSERT_TRUE(out.is_object()) << "stdout is not one JSON record: " << r.stdout_output;
+    EXPECT_EQ(out["type"], "result") << out.dump();
     EXPECT_EQ(out["status"], "error");
     EXPECT_EQ(out["error_kind"], "setup") << out.dump();
 }
