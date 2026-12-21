@@ -7360,6 +7360,32 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionStopsWhenLocalReaderIsUnavaila
     EXPECT_EQ(modelRequests().size(), 1u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupPrimaryScreenUsesOneLocalRead) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"scope":"primary display","source":"local vision","observation":"Two black outlines are visible."})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "local-vision"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Primary display"},
+                                                   {"query", "Describe everything in detail including text and filenames."}}));
+    mock().pushResponse(answerReply("Unexpected additional model call."));
+    Turn run(port_, queryBody("local-vision", "What can you see on my screen?", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    EXPECT_EQ(card->dump().find("filenames"), std::string::npos);
+    auto decision = decideFor("local-vision", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto final = run.waitType("final");
+    ASSERT_TRUE(final);
+    EXPECT_EQ(final->value("answer", ""), "Two black outlines are visible.");
+    ASSERT_EQ(modelRequests().size(), 1u);
+    const auto tools = modelRequests().front().at("tools");
+    ASSERT_EQ(tools.size(), 1u);
+    EXPECT_EQ(tools.at(0).at("function").at("parameters").at("properties").at("app").at("enum"),
+              json::array({"Primary display"}));
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionUsesLocalObservationWithoutSecondCall) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},

@@ -42,6 +42,10 @@ function windowQuery(query: unknown): string {
     return typeof query === 'string' ? query.trim().replace(/^window [^|]+\|\s*/i, '') : '';
 }
 
+function primaryScreen(args: Record<string, unknown>): boolean {
+    return typeof args.app === 'string' && args.app.toLowerCase() === 'primary display';
+}
+
 function visualLookup(args: Record<string, unknown>): boolean {
     return args.operation === 'controls' && /^visual (?:label|icon|menu|overview|question)(?:\s|$)/i.test(windowQuery(args.query));
 }
@@ -307,6 +311,8 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
     if (waiting) return { label: t('activity.desktopPermission'), urgent };
     if (urgent) return { label: toolRowText(last, t), urgent };
     if (last.active && desktopVisualRead(last.detail)) {
+        if (primaryScreen(desktopArgs(last.detail)))
+            return { label: t('activity.primaryScreen'), urgent, readingSince: last.timestamp };
         const app = desktopAppName(last.detail ?? '');
         return { label: t('activity.desktopScreen') + (app ? ' · ' + app : ''), urgent, readingSince: last.timestamp };
     }
@@ -402,6 +408,9 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
     if (toolName === 'pc_app') {
         const args = desktopArgs(mcp?.detail);
         if (visualLookup(args)) {
+            if (primaryScreen(args)) return {
+                label: ref('activity.primaryScreenDone'), activeLabel: ref('activity.primaryScreen'),
+            };
             const app = knownApp(args.app);
             return {
                 label: app ? ref('activity.desktopChecked', { app }) : ref('activity.desktop_controls.done'),

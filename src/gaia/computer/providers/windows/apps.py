@@ -810,6 +810,48 @@ class AppProvider(Provider):
         with _DpiAware():
             return self._desk.windows()
 
+    def describe_primary_screen(self, question: str) -> str:
+        """Inspect a single live frame locally. Never expose the image as a tool result."""
+        from PIL import ImageGrab
+
+        from gaia.computer.providers.windows import icons
+        from gaia.computer.providers.windows.windows import _DpiAware, _overlap
+
+        if self._desk is None:
+            self._desk = _desktop()
+
+        def checked_bounds():
+            primary = [m.rect for m in self._desk.monitors() if m.primary]
+            if len(primary) != 1:
+                raise ComputerError("Could not identify the primary display.")
+            for w in self._desk.windows():
+                if w.state == "minimized" or not _overlap(w.rect, primary[0]):
+                    continue
+                if not w.app or tier_of(w.app) == TIER_NEVER:
+                    raise ComputerError("Protected window on the primary display.")
+            return primary[0]
+
+        with _DpiAware():
+            bounds = checked_bounds()
+            try:
+                # Pillow defaults to the primary display on Windows. Avoid
+                # capturing and cropping a second monitor even temporarily.
+                frame = ImageGrab.grab(all_screens=False)
+            except OSError as exc:
+                raise ComputerError("Could not capture the primary display.") from exc
+            try:
+                left, top, right, bottom = bounds
+                if (
+                    frame.size != (right - left, bottom - top)
+                    or checked_bounds() != bounds
+                ):
+                    raise ComputerError("The primary display changed during capture.")
+                if all(lo == hi for lo, hi in frame.getextrema()):
+                    raise ComputerError("The primary display image is blank.")
+                return icons.describe(frame, question, screen=True)
+            finally:
+                frame.close()
+
     def desktop_layout(self) -> Dict[str, Any]:
         """A fresh front-to-back snapshot, without titles, handles or content."""
         names = {

@@ -48,6 +48,14 @@ excludes minimized windows and GAIA. It reads window layout without taking
 a screenshot or reporting document titles. It cannot describe desktop files,
 icons or the contents of a window.
 
+For an image-based description, ask “Describe my screen” or “What shapes
+are visible on my screen?” GAIA takes a fresh image of the primary Windows
+display, including any windows covering your work. Move GAIA aside if needed.
+A local vision model reads the image and returns a short description. The
+screenshot stays on this PC. The text answer becomes part of the chat.
+This check requires a local image reader even when a cloud model handles
+the conversation. It cannot verify hidden content or authorize a click.
+
 Try “What shape is selected in Paint?” or “Where is World clock in Clock?”
 For an app with multiple windows, name the document. Keep that window visible.
 GAIA can inspect the controls Windows exposes or check the image of one

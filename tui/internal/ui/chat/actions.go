@@ -137,7 +137,9 @@ func desktopCall(args json.RawMessage) callInfo {
 		if desktopVisual.MatchString(strings.TrimSpace(argValue(args, "query"))) {
 			info.desktopStep = "image"
 			info.Derived = "Check the screen"
-			if app != "the app" {
+			if target == "primary display" {
+				info.Derived = "Read the primary screen locally"
+			} else if app != "the app" {
 				info.Derived = "Check the window image in " + app
 			}
 		}

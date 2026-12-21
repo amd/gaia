@@ -86,6 +86,13 @@ it('identifies a desktop layout read without listing windows in progress', () =>
     expect(transcriptSummary([{ ...row, success: false }])).not.toBe('Checked open windows');
 });
 
+it('shows the scope of a local screen check without repeating the observation', () => {
+    const row = { ...reads[0], detail: 'operation: controls, app: Primary display, query: visual question', result: 'private' };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Reading the primary screen locally');
+    expect(transcriptSummary([row])).toBe('Checked the primary screen locally');
+    expect(transcriptSummary([{ ...row, success: false }])).not.toBe('Checked the primary screen locally');
+});
+
 it.each(['visual overview', 'visual question', 'visual question Private', 'window Private | visual overview', 'window Private|Visual question Private'])('shows %s without exposing screen content or claiming a click', query => {
     const row = { ...reads[0], result: 'Private', detail: JSON.stringify({
         operation: 'controls', app: 'Paint', query,

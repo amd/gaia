@@ -22,6 +22,13 @@ func TestDesktopApprovalDetailDoesNotRepeatHeadlineTime(t *testing.T) {
 	}
 }
 
+func TestPrimaryScreenProgress(t *testing.T) {
+	info := desktopCall(json.RawMessage(`{"operation":"controls","app":"Primary display","query":"visual question"}`))
+	if info.Derived != "Read the primary screen locally" || info.desktopStep != "image" {
+		t.Fatalf("unexpected primary display progress: %+v", info)
+	}
+}
+
 func TestDesktopLayoutProgress(t *testing.T) {
 	info := desktopCall(json.RawMessage(`{"operation":"find","query":"desktop layout"}`))
 	if info.Derived != "Check open windows" || info.Category != "desktop-read" {

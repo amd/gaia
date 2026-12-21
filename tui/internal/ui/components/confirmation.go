@@ -36,7 +36,7 @@ const (
 	// has no table entry for. Not DESTRUCTIVE: nothing about `pytest` deletes
 	// anything, and saying so is what trains people to wave the real one through.
 	RiskExecute
-	// RiskAccess lets GAIA into one more file or folder. The call that raised
+	// RiskAccess grants access to a resource. The call that raised
 	// it is as often a read as a write, so the card claims neither.
 	RiskAccess
 )
@@ -171,6 +171,7 @@ var confirmationRiskTiers = map[string]RiskTier{
 	"remove_automation": RiskDestructive,
 	// Not a tool: PathValidator asking to widen this session's scope by one path (reads and changes).
 	"allow_path_access": RiskAccess,
+	"pc_app":            RiskAccess,
 	// Not a tool: a question an MCP server put to the user mid-call. What a yes allows is the server's to say.
 	"connector_question": RiskWrite,
 	// Not a tool: the agent asking whether to read this folder's CLAUDE.md, AGENTS.md and skills.
@@ -930,7 +931,13 @@ func (m ConfirmationModel) titleLine() string {
 	if m.titleColour != nil {
 		title = title.Foreground(m.titleColour)
 	}
-	return m.tier.Badge() + " " + title.Render(ActionTitle(m.action))
+	badge := m.tier.Badge()
+	// The live worker reports write capability even for an inspection.
+	// Describe the grant while preserving the risk and all decision rules.
+	if m.action == "pc_app" && m.tier == RiskWrite {
+		badge = badgeWriteStyle.Render("ACCESS")
+	}
+	return badge + " " + title.Render(ActionTitle(m.action))
 }
 
 // windowView is a prompt too long for the screen: a window over its text, where

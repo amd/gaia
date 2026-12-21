@@ -180,6 +180,17 @@ func TestPathAccessPromptAsksInWords(t *testing.T) {
 	}
 }
 
+func TestDesktopAccessBadgeCoversInspectionAndChanges(t *testing.T) {
+	m := NewConfirmationModel("run-1", "pc_app", "This includes making changes.", "").WithRisk("write")
+	if m.tier != RiskWrite {
+		t.Fatal("desktop control must retain the agent's write risk")
+	}
+	view := m.View()
+	if !strings.Contains(view, "ACCESS") || strings.Contains(view, "WRITE") || !strings.Contains(view, "making changes") {
+		t.Errorf("unexpected desktop access card: %q", view)
+	}
+}
+
 // A read outside the chat's folders raised this card headed WRITE.
 func TestPathAccessPromptIsNotHeadedWrite(t *testing.T) {
 	m := NewConfirmationModel("run-1", "allow_path_access", "Allow GAIA to use the file note.txt for this session?", "")

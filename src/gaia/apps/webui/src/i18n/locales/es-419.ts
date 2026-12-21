@@ -1225,6 +1225,8 @@ const messages: Messages = {
     'activity.desktopPermission': 'Esperando tu permiso',
     'activity.desktopLookingFor': 'Buscando {app}',
     'activity.desktopLookedFor': 'Se buscó {app}',
+    'activity.primaryScreen': 'Revisando la pantalla principal localmente',
+    'activity.primaryScreenDone': 'Pantalla principal revisada localmente',
     'activity.desktopLayout': 'Revisando ventanas abiertas',
     'activity.desktopLayoutDone': 'Ventanas abiertas revisadas',
     'activity.desktopFind': 'Revisando apps instaladas',
