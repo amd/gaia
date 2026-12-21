@@ -1138,6 +1138,8 @@ const messages: Messages = {
     'activity.desktop_select.done': 'Seleccionó el elemento',
     'activity.desktop_calculate.active': 'Haciendo clic en los botones de la Calculadora',
     'activity.desktop_calculate.done': 'Se comprobó la pantalla de la Calculadora',
+    'activity.settingSlideTitle': 'Estableciendo el título de la diapositiva en Impress',
+    'activity.setSlideTitle': 'Se estableció el título de la diapositiva en Impress',
     'activity.closingTemplatePicker': 'Cerrando el selector de plantillas de Impress',
     'activity.closedTemplatePicker': 'Se cerró el selector de plantillas de Impress',
     'activity.desktopDismissedIn': 'Se cerró la lista desplegable en {app}',

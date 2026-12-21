@@ -51,6 +51,12 @@ function visualLookup(args: Record<string, unknown>): boolean {
         || /^visual (?:label|icon|menu|overview|question)(?:\s|$)/i.test(windowQuery(args.query)));
 }
 
+function slideTitleEdit(detail = ''): boolean {
+    const args = desktopArgs(detail);
+    return args.operation === 'type' && knownApp(args.app) === 'LibreOffice Impress'
+        && typeof args.control === 'string' && /^Click to add Title \[[0-9a-f]{12}\]$/i.test(args.control);
+}
+
 function templateDismissal(detail = ''): boolean {
     const args = desktopArgs(detail);
     return args.operation === 'dismiss' && knownApp(args.app) === 'LibreOffice Impress'
@@ -362,6 +368,7 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
         const app = desktopAppName(last.detail ?? '');
         return { label: t('activity.desktopScreen') + (app ? ' · ' + app : ''), urgent, readingSince: last.timestamp };
     }
+    if (last.active && slideTitleEdit(last.detail)) return { label: t('activity.settingSlideTitle'), urgent };
     if (last.active && templateDismissal(last.detail)) return { label: t('activity.closingTemplatePicker'), urgent };
     const op = desktopOperation(last.detail);
     const route = desktopRoute(last.detail);
@@ -459,6 +466,9 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
     // A skill's tool is "skill/tool"; its labels and fallback name the tool alone.
     if (toolName === 'pc_app') {
         const args = desktopArgs(mcp?.detail);
+        if (slideTitleEdit(mcp?.detail)) return {
+            label: ref('activity.setSlideTitle'), activeLabel: ref('activity.settingSlideTitle'),
+        };
         if (templateDismissal(mcp?.detail)) return {
             label: ref('activity.closedTemplatePicker'), activeLabel: ref('activity.closingTemplatePicker'),
         };
@@ -1176,6 +1186,10 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
     }
     if (dragRejected) return;
     if (typed) {
+        if (!performed && !launched && !failures && !rejected && !checked
+            && rows.some(row => row.success && slideTitleEdit(row.detail))
+            && !rows.some(row => row.desktopObservation === 'unconfirmed'))
+            return t('activity.setSlideTitle');
         if (clicks === 1 && !failures && !rejected && !imageRequired
             && !rows.some(row => row.desktopObservation === 'unconfirmed')) {
             if (unavailablePress) {

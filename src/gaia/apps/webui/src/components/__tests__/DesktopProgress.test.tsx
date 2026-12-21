@@ -939,6 +939,16 @@ it('summarizes a single visual click with follow-up checks but preserves failed 
     expect(stepsSummary([icon, { ...click, success: false }, check])).not.toContain(label);
 });
 
+it('describes slide title editing without echoing dictated text', () => {
+    const lookup = { ...reads[0], detail: 'app: LibreOffice Impress, operation: controls, query: slide title' };
+    const row = { ...reads[1], detail: JSON.stringify({
+        operation: 'type', app: 'app:simpress', control: 'Click to add Title [abcdef123456]', value: 'private',
+    }) };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Setting the slide title in Impress');
+    expect(stepsSummary([lookup, row])).toBe('Set the slide title in Impress');
+    expect(stepsSummary([{ ...row, success: false, desktopObservation: 'unconfirmed' }])).toBe('Couldn’t verify the change');
+});
+
 it('distinguishes closing the Impress template picker from a dropdown', () => {
     const lookup = { ...reads[0], detail: 'app: app:simpress, operation: controls' };
     const row = { ...reads[1], detail: JSON.stringify({
