@@ -52,7 +52,10 @@ function visualLookup(args: Record<string, unknown>): boolean {
 }
 
 export function desktopVisualRead(detail = ''): boolean {
-    return visualLookup(desktopArgs(detail));
+    const args = desktopArgs(detail);
+    // Local models can pass the literal dialog question instead of the visual query tag.
+    return visualLookup(args) || (args.operation === 'controls'
+        && /^(?:please )?(?:what|which) (?:dialog(?: box)?|popup) is (?:open|visible) in /i.test(windowQuery(args.query)));
 }
 
 function operationKey(args: Record<string, unknown>): string {
@@ -119,6 +122,10 @@ function desktopTargetFailure(step: AgentStep, t: Translate): string | undefined
         || step.skipped || step.declined || step.refused || step.timedOut || step.autoDeclined) return;
     const text = step.result?.trim().replace(/^error: /, '');
     const op = desktopOperation(step.detail);
+    if (text === "I couldn't verify an active dialog in this window.") {
+        const app = desktopAppName(step.detail);
+        if (app) return t('activity.desktopDialogUnconfirmed', { app });
+    }
     if (text === 'Argument validation failed: Use the requested window and image query once.') {
         const app = desktopAppName(step.detail);
         if (app) return t('activity.desktopScreenFailed', { text: app });

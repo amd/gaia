@@ -1210,6 +1210,7 @@ export const enMessages = {
     'activity.desktopRead': 'Reading {app}',
     'activity.desktopReused': 'Used the existing {app} window',
     'activity.desktopExisting': 'Used an existing window',
+    'activity.desktopDialogUnconfirmed': 'Couldn’t verify the active dialog in {app}',
     'activity.desktopScreenFailed': 'Screen read failed · {text}',
     'activity.desktopClicks': 'Used {app} · {count} clicks',
     'activity.desktopClicksChecked': 'Checked {app} after {count} clicks',

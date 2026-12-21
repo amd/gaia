@@ -1208,6 +1208,7 @@ const messages: Messages = {
     'activity.desktopRead': 'قراءة {app}',
     'activity.desktopReused': 'تم استخدام نافذة {app} الحالية',
     'activity.desktopExisting': 'تم استخدام نافذة موجودة',
+    'activity.desktopDialogUnconfirmed': 'تعذّر التحقق من مربع الحوار النشط في {app}',
     'activity.desktopScreenFailed': 'تعذرت قراءة الشاشة · {text}',
     'activity.desktopClicks': 'استخدم {app} · {count} نقرات',
     'activity.desktopClicksChecked': 'تم فحص {app} بعد النقرات وعددها {count}',

@@ -204,6 +204,23 @@ it.each(['visual overview', 'visual question', 'visual question Private', 'windo
     expect(transcriptSummary([{ ...row, success: false }])).not.toBe('Checked Paint');
 });
 
+it('uses the eye for a literal dialog question and hides its contents', () => {
+    const row = { ...reads[0], detail: JSON.stringify({
+        operation: 'controls', app: 'LibreOffice Impress', query: 'What dialog is open in private?',
+    }) };
+    const { container } = render(<AgentActivity isActive={false} steps={[row]} />);
+    expect(container.querySelector('.lucide-eye')).toBeTruthy();
+    expect(container.textContent).not.toContain('private');
+});
+
+it('distinguishes an unverified dialog from a failed screen read', () => {
+    const row = { ...reads[0], success: false, result: "error: I couldn't verify an active dialog in this window.",
+        detail: 'operation: controls, app: LibreOffice Impress, query: visual question' };
+    render(<AgentActivity isActive={false} steps={[row]} />);
+    expect(screen.getByText('Couldn’t verify the active dialog in LibreOffice Impress')).toBeTruthy();
+    expect(screen.queryByText('Reading the screen failed')).toBeNull();
+});
+
 it('describes a failed read once and keeps the error available for inspection', () => {
     const row = { ...reads[0], success: false, result: 'Argument validation failed: private',
         detail: 'operation: controls, app: Paint, query: private' };

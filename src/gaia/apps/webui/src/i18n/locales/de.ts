@@ -1014,6 +1014,7 @@ const messages: Messages = {
     'activity.desktopRead': 'Lese {app}',
     'activity.desktopReused': 'Vorhandenes Fenster von {app} verwendet',
     'activity.desktopExisting': 'Vorhandenes Fenster verwendet',
+    'activity.desktopDialogUnconfirmed': 'Aktiver Dialog in {app} konnte nicht bestätigt werden',
     'activity.desktopScreenFailed': 'Bildschirmlesen fehlgeschlagen · {text}',
     'activity.desktopClicks': '{app} verwendet · {count} Klicks',
     'activity.desktopClicksChecked': '{app} nach {count} Klicks geprüft',
