@@ -4203,10 +4203,6 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
     if (desktopLookup_ && !options_.scheduledDesktop && !settingsNavigationLabel(turnRequest()).empty() &&
         error == "More than one visual match. Specify a longer label.")
         return "I couldn't distinguish the Settings section from another label. I didn't click.";
-    if (desktopLookup_ && !options_.scheduledDesktop && !clockNavigationLabel(turnRequest()).empty() &&
-        result.value("status", "") != "denied")
-        return "I couldn't confirm " + clockNavigationLabel(turnRequest()) +
-               " in Clock. Check that one Clock window is visible. I stopped without retrying the click.";
     if (!claudeNavigationLabel(turnRequest()).empty()) {
         if (error == "No unique enabled tab.")
             return "I couldn't identify a single matching mode in Claude. I didn't click.";
@@ -4214,12 +4210,20 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
             return "I couldn't confirm the mode in Claude. I didn't repeat the click.";
     }
     if (!navigationLabel(turnRequest()).empty() || !screenshotClickLabel(turnRequest()).empty()) {
+        // Clock can open the navigation pane before the requested tab is blocked.
+        const bool clock = !clockNavigationLabel(turnRequest()).empty();
         if (error == "GAIA covers the target. Did not click.")
-            return "GAIA is covering the target. I didn't click.";
+            return clock ? "GAIA is covering Clock. Move GAIA aside, then try again."
+                         : "GAIA is covering the target. I didn't click.";
         if (error == "Something covers that control, so a click would land elsewhere. Close what is on top of it first." ||
             (error.is_string() && error.get_ref<const std::string&>().find("Did not click: another window is in front") == 0))
-            return "Another window covered the target or took focus. I didn't click.";
+            return clock ? "The Clock control was covered or lost focus. Bring Clock to the front and try again."
+                         : "Another window covered the target or took focus. I didn't click.";
     }
+    if (desktopLookup_ && !options_.scheduledDesktop && !clockNavigationLabel(turnRequest()).empty() &&
+        result.value("status", "") != "denied")
+        return "I couldn't confirm " + clockNavigationLabel(turnRequest()) +
+               " in Clock. Check that one Clock window is visible. I stopped without retrying the click.";
     if (error == "No unique enabled tab.")
         return "I couldn't identify a single matching tab in Slack. I didn't click.";
     if (error == "Tab selection was not verified.")
