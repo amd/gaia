@@ -1670,6 +1670,7 @@ export const enMessages = {
     'docs.job.expired': 'The progress of "{name}" is no longer available',
     'docs.job.expiredDetail': 'The library lists the files it added.',
     'docs.folder.stopped': 'Stopped after {done} of {total} files; the ones added stay.',
+    'docs.folder.jobFailed': 'Adding the folder failed after {done} of {total} files: {reason}. The files it didn\'t reach are in the library with Retry.',
     'docs.notFound': '"{name}" doesn\'t exist',
     'docs.notFoundDetail': 'Check the path for typos, then add it again.',
     'docs.tooLarge': '"{name}" is too large',

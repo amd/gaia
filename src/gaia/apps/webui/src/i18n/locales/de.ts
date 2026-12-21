@@ -1451,6 +1451,7 @@ const messages: Messages = {
     'docs.job.expired': 'Der Fortschritt von „{name}“ ist nicht mehr verfügbar',
     'docs.job.expiredDetail': 'Die Bibliothek listet die hinzugefügten Dateien auf.',
     'docs.folder.stopped': 'Nach {done} von {total} Dateien gestoppt; die hinzugefügten bleiben.',
+    'docs.folder.jobFailed': 'Das Hinzufügen des Ordners ist nach {done} von {total} Dateien fehlgeschlagen: {reason}. Die übrigen Dateien stehen mit „Wiederholen“ in der Bibliothek.',
     'docs.notFound': '„{name}“ existiert nicht',
     'docs.notFoundDetail': 'Prüfe den Pfad auf Tippfehler und füge ihn dann erneut hinzu.',
     'docs.tooLarge': '„{name}“ ist zu groß',

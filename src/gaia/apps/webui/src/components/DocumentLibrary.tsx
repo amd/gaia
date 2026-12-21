@@ -501,7 +501,19 @@ export function DocumentLibrary() {
     const finishFolderJob = useCallback(async (result: IndexJob | IndexFolderResponse, folderName: string, recursive: boolean, attach = true) => {
         setFolderJob(null);
         if (attach) await attachIndexed(result.documents.map((d) => d.id).filter(Boolean), folderName);
-        setFolderNotice(describeFolderResult(t, folderName, result, recursive));
+        if ('state' in result && result.state === 'failed') {
+            setUploadError({
+                filename: folderName,
+                error: t('docs.folder.jobFailed', {
+                    done: result.indexed + result.failed,
+                    total: result.total,
+                    reason: (result.error ?? '').replace(/[.!?]\s*$/, ''),
+                }),
+                kind: 'folder_job_failed',
+            });
+        } else {
+            setFolderNotice(describeFolderResult(t, folderName, result, recursive));
+        }
         const data = await api.listDocuments();
         setDocuments(data.documents || []);
     }, [attachIndexed, setDocuments, t]);

@@ -1170,7 +1170,9 @@ async def _run_index_job(job: IndexJob, db: ChatDatabase) -> None:
     the file being indexed and marks it and the queued ones ``cancelled``;
     files already added stay. The user's Stop drops the rows of the rest; when
     GAIA is closing they stay, and the next start marks them interrupted, with
-    Retry. The embedder is loaded once for the whole folder.
+    Retry. The embedder is loaded once for the whole folder. An error outside
+    any one file ends the job ``failed`` with its ``error``, and the files it
+    never reached get ``failed`` rows with that reason, so they can be retried.
     """
     from .._chat_helpers import one_embedder_load
 
@@ -1262,6 +1264,27 @@ async def _run_index_job(job: IndexJob, db: ChatDatabase) -> None:
             len(job.errors),
         )
         raise
+    except Exception as e:  # pylint: disable=broad-except
+        # The task is the job's boundary: it must end, or the dialog polls forever.
+        logger.error(
+            "Folder job %s for %s failed: %s", job.id, job.folder, e, exc_info=True
+        )
+        left = [item for item in job.files if item.state in ("queued", "running")]
+        job.error = _failure_text(e) or type(e).__name__
+        job.finish("failed")
+        for item in left:
+            if item.row_id is None:
+                continue
+            try:
+                db.update_document_status(item.row_id, "failed", last_error=job.error)
+            except Exception as record_err:  # pylint: disable=broad-except
+                logger.error(
+                    "Could not mark %s failed after folder job %s broke: %s",
+                    item.path,
+                    job.id,
+                    record_err,
+                    exc_info=True,
+                )
     else:
         job.finish("done")
         logger.info(
