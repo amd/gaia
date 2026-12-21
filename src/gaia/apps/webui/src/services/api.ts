@@ -16,7 +16,7 @@ import { StreamDroppedError, StreamStalledError, StreamTimeoutError } from './ap
 // -- Helpers -------------------------------------------------------------------
 
 export { parseErrorDetail, parseErrorStatus, parseErrorFields, ApiError, getFriendlyError, UI_HEADER, redactSecrets, apiFetch } from './apiFetch';
-import { parseErrorDetail, parseErrorStatus, parseErrorBody, isBareInternalError, ApiError, getFriendlyError, UI_HEADER, apiFetch } from './apiFetch';
+import { parseErrorDetail, parseErrorStatus, parseErrorBody, isBareInternalError, ApiError, getFriendlyError, shownErrorDetail, UI_HEADER, apiFetch } from './apiFetch';
 
 export { StreamDroppedError, StreamStalledError, StreamTimeoutError } from './apiErrors';
 
@@ -748,7 +748,7 @@ export async function uploadDocumentByPath(filepath: string): Promise<Document> 
 }
 
 function uploadError(status: number, errorText: string): ApiError {
-    const detail = parseErrorDetail(errorText);
+    const detail = shownErrorDetail(errorText);
     return new ApiError(getFriendlyError(status, detail), status, detail, parseErrorStatus(errorText), [], parseErrorBody(errorText));
 }
 
@@ -983,7 +983,7 @@ export function uploadMedia(file: File, onProgress: (percent: number) => void, s
                 return;
             }
             log.api.error(`POST ${url} - HTTP ${request.status}`, { errorText: request.responseText });
-            const detail = parseErrorDetail(request.responseText);
+            const detail = shownErrorDetail(request.responseText);
             reject(new ApiError(getFriendlyError(request.status, detail), request.status, detail, parseErrorStatus(request.responseText), [], parseErrorBody(request.responseText)));
         };
         request.send(file);

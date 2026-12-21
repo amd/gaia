@@ -7757,6 +7757,55 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
+/** The drive has no room left: the answer arrives, but the server could not save it. */
+const DISK_FULL_ANSWER = "The disk is full (C:), so GAIA couldn't save this answer; copy it if you need it, then free some space and you can carry on.";
+const DISK_FULL_SAVE = "The disk is full (C:), so GAIA couldn't save this; free some space on it and you can carry on.";
+/** The turn finished fading in, so a screenshot shows it. */
+const arrived = (reply: Locator) => expect.poll(() => reply.evaluate((el) => {
+    let opacity = 1;
+    for (let node: Element | null = el; node; node = node.parentElement) opacity *= Number(getComputedStyle(node).opacity);
+    return opacity;
+})).toBe(1);
+const DISK_FULL_WORDS: Record<string, string> = { en: 'The disk is full', ar: 'ممتلئ', de: 'Der Datenträger ist voll' };
+
+for (const locale of ['en', 'ar', 'de']) {
+    test(`an answer a full disk kept from being saved says so (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await p.route('**/api/chat/send', (route) => {
+                const done = { type: 'done', content: 'Fly on Friday and stay near the river.', not_saved: DISK_FULL_ANSWER };
+                return route.fulfill({ status: 200, contentType: 'text/event-stream', body: `data: ${JSON.stringify(done)}\n\n` });
+            });
+        });
+        const box = page.getByRole('textbox').first();
+        await box.fill('Plan Lisbon');
+        await box.press('Enter');
+        const reply = page.locator('.msg-assistant').last();
+        await expect(reply).toContainText('Fly on Friday');
+        await expect(reply.locator('.msg-cut-off')).toContainText(DISK_FULL_WORDS[locale]);
+        await arrived(reply);
+        await shot(page, `disk-full-${locale}-answer`);
+        expect(await audit(page)).toEqual([]);
+    });
+
+    test(`a message a full disk kept from being saved says so (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await p.route('**/api/chat/send', (route) => route.fulfill({
+                status: 200, contentType: 'text/event-stream', body: `data: ${JSON.stringify({ type: 'error', content: DISK_FULL_SAVE })}\n\n`,
+            }));
+        });
+        const box = page.getByRole('textbox').first();
+        await box.fill('Plan Lisbon');
+        await box.press('Enter');
+        const reply = page.locator('.msg-assistant').last();
+        await expect(reply).toContainText(DISK_FULL_WORDS[locale]);
+        // Try again is the one way on; the model server's log has nothing to say about a disk.
+        await expect(reply.locator('.msg-try-again')).toHaveCount(1);
+        await arrived(reply);
+        await shot(page, `disk-full-${locale}-message`);
+        expect(await audit(page)).toEqual([]);
+    });
+}
+
 const SERVER_DOWN_REPLY = 'The model call failed at step 1, so this request is unfinished. The local model server at 127.0.0.1:13305 '
     + "isn't answering, so the message never reached Fireworks AI.\n\nNothing had run yet.\n\nStart the model server, then send the message again.";
 const SERVER_DOWN_TOOLS_REPLY = 'The model call failed at step 1, so this request is unfinished. The local model server at 127.0.0.1:13305 '

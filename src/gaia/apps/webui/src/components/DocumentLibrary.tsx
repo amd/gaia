@@ -26,6 +26,7 @@ import { shownTitle } from '../utils/sessionTitle';
 import { IndexingProgress } from './IndexingProgress';
 import { describeSkippedFiles, folderJobFailure } from './folderIndexResult';
 import { FOLDER_FAILURE_REASONS, FolderIndexProgress, folderFileState, folderJobFileAt, folderJobFiles, folderNameOf } from './FolderIndexProgress';
+import { localizeDiskFull } from '../utils/diskFull.core';
 import { needsRetry, serverFailureText, serverNotAddedText, waitsForServerReturn } from '../utils/documentFailure';
 import { setVisibleInterval } from '../utils/visibleInterval';
 import './DocumentLibrary.css';
@@ -874,7 +875,7 @@ export function DocumentLibrary() {
                 const hint = failureHint(t, doc.error_kind);
                 const serverReason = serverFailureText(doc.error_kind, t);
                 const waiting = waitsForServerReturn(doc.error_kind);
-                const lastError = serverReason ?? doc.last_error;
+                const lastError = serverReason ?? (doc.last_error && localizeDiskFull(t, doc.last_error));
                 const reason = lastError ? splitFailureReason(lastError) : null;
                 return (
                     <div className="doc-failure">

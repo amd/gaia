@@ -6,6 +6,7 @@
 import type { Translate } from '../i18n/translator';
 import type { MessageKey } from '../i18n/types';
 import { failureHint } from './documentLibrary.core';
+import { DISK_FULL, localizeDiskFull } from './diskFull.core';
 import { serverFailureText, serverNotAddedText } from './documentFailure';
 import { DOCUMENTS_OFF } from './requestErrors.core';
 import { AUDIO_EXTENSIONS, VIDEO_EXTENSIONS } from './mediaFiles';
@@ -222,6 +223,9 @@ export function describeUploadError(t: Translate, { filename, error, status, kin
     if (serverReason) {
         // The file is fine; the model server didn't answer.
         return { title: serverNotAddedText(kind, filename, t) ?? t('docs.notAddedServer', { name: filename }), detail: serverReason, icon: 'warning', report: null };
+    }
+    if (kind === DISK_FULL) {
+        return { title: t('docs.uploadError.failed', { name: filename }), detail: localizeDiskFull(t, error), icon: 'warning', report: null };
     }
     if (kind === 'too_large') {
         return { title: t('docs.tooLarge', { name: filename }), detail: error, icon: 'warning', report: null };

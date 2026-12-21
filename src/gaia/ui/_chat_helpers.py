@@ -38,6 +38,15 @@ from gaia.agents.base.history_compaction import compaction_enabled
 from gaia.agents.install_hints import LEGACY_FLAGSHIP_AGENT_IDS
 from gaia.credential_shapes import redact_url_userinfo
 from gaia.daemon.broker_client import BrokerUnavailableError, LeaseWaitCancelled
+from gaia.disk_full import (
+    DISK_FULL,
+    DiskFullError,
+    disk_full_message,
+    full_drive,
+    is_disk_full,
+    says_disk_full,
+    unsaved_answer_message,
+)
 from gaia.llm import lemonade_client as _lemonade_client_mod
 from gaia.llm.hybrid import HybridConfigError, candidate_models, is_hybrid_model
 from gaia.llm.inference_location import InferenceLocation, resolve_inference_location
@@ -1135,15 +1144,16 @@ def _set_provisional_title(db: ChatDatabase, session_id: str, user_msg: str) -> 
         return
     try:
         private = _private_title(title, None)
+        named = not private and db.set_provisional_title(session_id, title)
     except sqlite3.Error as exc:
         # The chat stays unnamed until its after-turn title; the send goes on.
         logger.warning(
-            "Auto-title: could not check session %s's question against memory: %s",
+            "Auto-title: could not name session %s after its question: %s",
             session_id[:8],
             exc,
         )
         return
-    if not private and db.set_provisional_title(session_id, title):
+    if named:
         logger.info("Named session %s after its first question", session_id[:8])
 
 
@@ -4147,9 +4157,10 @@ def _agent_ui_wording(text: str) -> str:
 
 
 def _model_failure_text(exc: BaseException, model_id: Optional[str]) -> Optional[str]:
-    """What the chat says when *exc* failed a model call, naming its fault record.
+    """What the chat says when *exc* failed a model call, naming its fault record,
+    or when the disk filled up.
 
-    None when *exc* is not a model-call failure. Blocks on short local probes,
+    None when *exc* is neither. Blocks on short local probes,
     so async callers run it in a thread.
     """
     from gaia.llm.failure_record import (
@@ -4158,6 +4169,8 @@ def _model_failure_text(exc: BaseException, model_id: Optional[str]) -> Optional
         record_note,
     )
 
+    if is_disk_full(exc):
+        return disk_full_message(full_drive(exc))
     classified = _classify_chat_exception(exc)
     if classified is not None:
         message = wording_for_model(classified.user_message, model_id)
@@ -4846,6 +4859,29 @@ def _done_event(
         event["documents_added"] = documents_added
     if library_notices:
         event["library_notices"] = library_notices
+    return event
+
+
+def _unsaved_done_event(
+    answer: str, failed: bool, turn_cancelled: bool, drive: str
+) -> dict:
+    """The closing ``done`` of a turn a full disk kept from being saved.
+
+    It has no ``message_id``. ``not_saved`` is the sentence that says so; a turn
+    with no answer to keep carries the plain disk-full one as its content.
+    """
+    event: dict = {
+        "type": "done",
+        "content": answer or disk_full_message(drive),
+        "not_saved": (
+            unsaved_answer_message(drive) if answer else disk_full_message(drive)
+        ),
+    }
+    if turn_cancelled:
+        event["cancelled"] = True
+    elif failed or not answer:
+        event["failed"] = True
+        event["failure"] = DISK_FULL
     return event
 
 
@@ -5745,6 +5781,10 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
     cleanup_done = False
     # When the turn was stopped and its thread got its grace period already.
     stop_grace_spent = False
+    # What the error path keeps of a turn whose save failed.
+    full_response = ""
+    turn_failed = False
+    turn_cancelled = False
     from gaia.agents.base.agent import TurnCancel
 
     # Cooperative cancel signal for the producer's agent loop. Set when the
@@ -6273,6 +6313,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 # the exception chain so we catch errors raised inside
                 # AgentSDK that wrap the original LemonadeError.
                 failure = _model_failure_text(e, model_id)
+                if is_disk_full(e):
+                    result_holder["failure"] = DISK_FULL
                 if failure is not None:
                     result_holder["error"] = failure
                     result_holder["error_explained"] = True
@@ -6403,6 +6445,16 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     event = {
                         **event,
                         "content": wording_for_model(event["content"], model_id),
+                    }
+                if (
+                    (event_type == "agent_error" and event.get("fatal"))
+                    or (event_type == "answer" and event.get("failed"))
+                ) and says_disk_full(event.get("content")):
+                    # A relayed agent sends only text, often the raw system error.
+                    event = {
+                        **event,
+                        "content": disk_full_message(full_drive(text=event["content"])),
+                        "failure": DISK_FULL,
                     }
                 if event_type == "tool_start":
                     last_tool_args = {}
@@ -7099,6 +7151,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     ]
             failure_kind = (
                 refusal_failure
+                or result_holder.get("failure")
                 or _turn_failure_kind(answer_event, result_holder.get("result"))
                 if turn_failed
                 else None
@@ -7309,6 +7362,13 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
     except Exception as e:
         logger.error("Chat streaming error: %s", e, exc_info=True)
         await _cleanup_stream()
+        if is_disk_full(e):
+            # Any answer stays on screen, marked unsaved; nothing can be stored now.
+            drive = full_drive(e)
+            yield _sse(
+                _unsaved_done_event(full_response, turn_failed, turn_cancelled, drive)
+            )
+            return
         if isinstance(e, (AwakeClockError, WorkingDirEnvError)):
             # Each names its fix; a resend would fail the same way.
             error_msg = str(e)
@@ -7866,6 +7926,8 @@ async def _index_document(
             )
             if kind in PERMANENT_INDEX_FAILURES:
                 raise UnreadableDocumentError(message, kind)
+            if says_disk_full(error):
+                raise DiskFullError(full_drive(text=error))
             if result.get("error_type") == "embedding_unavailable":
                 if result.get("lemonade_unreachable"):
                     raise ModelServerIndexError(message, "model_server_down")

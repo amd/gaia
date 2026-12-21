@@ -10,6 +10,7 @@
 import * as api from '../services/api';
 import { useChatStore } from '../stores/chatStore';
 import type { Document } from '../types';
+import { DISK_FULL } from './diskFull.core';
 import { needsRetry, waitsForServerReturn } from './documentFailure';
 import { log } from './logger';
 
@@ -57,7 +58,7 @@ export async function addDroppedFiles(sessionId: string | null, files: File[]): 
             const doc = await api.uploadDocumentBlob(file);
             if (doc?.indexing_status === 'failed') {
                 // Attaching it would promise the chat a file it can't search.
-                const stage = waitsForServerReturn(doc.error_kind)
+                const stage = doc.error_kind === DISK_FULL ? 'upload' : waitsForServerReturn(doc.error_kind)
                     ? 'server'
                     : needsRetry(doc.error_kind) ? 'busy' : 'unreadable';
                 log.doc.warn(`"${file.name}" couldn't be added (${doc.error_kind ?? 'unreadable'}); not attaching it`);

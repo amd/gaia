@@ -4,6 +4,7 @@
 import { ApiError } from '../services/apiErrors';
 import { ref, type Param } from '../i18n/registry';
 import type { Translate } from '../i18n/translator';
+import { diskFullRef } from './diskFull.core';
 
 const NETWORK_ERROR_RE = /failed to fetch|networkerror|load failed/i;
 
@@ -24,9 +25,10 @@ export function requestErrorParam(err: unknown): Param {
         // not reflect that CLI-only instruction back into this surface.
         if (/\blocal only is on\b/i.test(err.detail)) return ref('settings.privacy.localOnlyBlocked');
         if (err.reason === DOCUMENTS_OFF) return ref('docs.offInFeatures');
-        return err.detail || err.message;
+        return diskFullRef(err.detail) ?? (err.detail || err.message);
     }
-    return err instanceof Error ? err.message : String(err);
+    const text = err instanceof Error ? err.message : String(err);
+    return diskFullRef(text) ?? text;
 }
 
 /** The same reason as a line of its own. */
