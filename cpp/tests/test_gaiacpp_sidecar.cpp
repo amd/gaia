@@ -894,6 +894,35 @@ std::string contentPieces(const std::vector<std::string>& pieces) {
 }
 }  // namespace
 
+TEST_F(GaiacppSidecar, LocalWritingSpeedExcludesTheFirstTokenAndResetsWhenTheModelChanges) {
+    mock().enableSseStreaming(true);
+    const auto stream = contentPieces({"Hello", " there", "!"});
+    mock().pushPacedSseStream(stream, 320);
+    mock().pushPacedSseStream(stream, 320);
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn local(port_, queryBody("speed1", "hello", {{"session_id", "chat-speed"}, {"model", "local-GGUF"}}));
+    ASSERT_TRUE(local.waitDone()) << local.describe();
+    const auto events = local.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final"));
+    EXPECT_TRUE(events.back().value("session_created", false));
+    int reports = 0;
+    for (const auto& e : events) {
+        if (e.value("type", "") != "speed") continue;
+        ++reports;
+        EXPECT_GE(e.at("ms").get<int>(), 500);
+        EXPECT_GT(e.at("tokens").get<int>(), 0);
+        EXPECT_LE(e.at("tokens").get<int>(), 2);
+    }
+    EXPECT_GT(reports, 0) << local.describe();
+
+    Turn other(port_, queryBody("speed2", "hi", {{"session_id", "chat-speed"}, {"model", "other"}}));
+    ASSERT_TRUE(other.waitDone()) << other.describe();
+    const auto next = other.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(next, "final"));
+    EXPECT_FALSE(next.back().contains("session_created"));
+    for (const auto& e : next) EXPECT_NE(e.value("type", ""), "speed");
+}
+
 TEST_F(GaiacppSidecar, ThinkingInsideThinkTagsShowsReasoningProgress) {
     mock().enableSseStreaming(true);
     // Both tags split across tokens.
@@ -3084,7 +3113,8 @@ TEST_F(GaiacppSidecar, ADeletedChatIsForgottenButNotWhileItAnswers) {
     mock().pushResponse(answerReply("again"));
     Turn again(port_, queryBody("r3", "hi", {{"session_id", "chat-gone"}}));
     ASSERT_TRUE(again.waitDone()) << again.describe();
-    EXPECT_NO_FATAL_FAILURE(expectSingleTerminal(again.events(), "final"));
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(again.events(), "final"));
+    EXPECT_TRUE(again.events().back().value("session_created", false));
 }
 
 TEST_F(GaiacppSidecar, ATurnWithoutASessionIsAddressedByItsRunIdWhileItRuns) {

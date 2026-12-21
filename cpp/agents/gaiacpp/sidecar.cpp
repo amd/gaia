@@ -240,10 +240,19 @@ public:
         run_ = std::move(run);
         reasoning_ = reasoning;
         tools_ = 0;
+        measure_ = false;
     }
     void detach() {
         std::lock_guard<std::mutex> lock(mu_);
         run_.reset();
+    }
+    // Like the Python Lemonade provider, count streamed deltas only for
+    // local llama.cpp models. Other backends can batch many tokens per delta.
+    void measureWriting(const std::string& model, bool local) {
+        std::lock_guard<std::mutex> lock(mu_);
+        auto suffix = model.size() >= 5 ? detail::lowerAscii(model.substr(model.size() - 5)) : "";
+        measure_ = local && (suffix == "-gguf" || suffix == ".gguf");
+        first_.reset();
     }
     int toolsUsed() {
         std::lock_guard<std::mutex> lock(mu_);
@@ -257,8 +266,12 @@ public:
         emit({{"type", "status"}, {"message", "Step " + std::to_string(step) + " of " + std::to_string(limit)}});
     }
     void printStateInfo(const std::string& m) override { emit({{"type", "status"}, {"message", m}}); }
-    void printThought(const std::string& t) override { printReasoningDelta(t); }
+    void printThought(const std::string& t) override { showReasoning(t); }
     void printReasoningDelta(const std::string& piece) override {
+        if (!piece.empty()) written();
+        showReasoning(piece);
+    }
+    void showReasoning(const std::string& piece) {
         bool reasoning;
         {
             std::lock_guard<std::mutex> lock(mu_);
@@ -274,6 +287,7 @@ public:
     }
     void printToolUsage(const std::string& toolName) override {
         std::lock_guard<std::mutex> lock(mu_);
+        first_.reset();  // a tool wait is not decoding time
         tool_ = toolName;
         if (toolName != kPlanTool) ++tools_;
     }
@@ -329,7 +343,14 @@ public:
     void stopProgress() override {}
     void printFinalAnswer(const std::string&, const UsageStats&) override {}
     void printCompletion(int, int) override {}
-    void printStreamToken(const std::string& token) override { emit({{"type", "token"}, {"delta", token}}); }
+    void printStreamToken(const std::string& token) override {
+        if (!token.empty()) written();
+        emit({{"type", "token"}, {"delta", token}});
+    }
+    void printStreamEnd() override {
+        std::lock_guard<std::mutex> lock(mu_);
+        first_.reset();
+    }
     void printAnswerRetracted(const std::string&) override {
         emit({{"type", "status"},
               {"phase", "answer_check"},
@@ -347,6 +368,35 @@ public:
     }
 
 private:
+    // Exclude the wait for the first token. Report only counts, even when
+    // reasoning is hidden, and never hold the console lock while publishing.
+    void written() {
+        std::shared_ptr<Run> run;
+        long long elapsed;
+        int tokens;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            if (!measure_ || !run_) return;
+            const auto now = std::chrono::steady_clock::now();
+            if (!first_) {
+                first_ = now;
+                next_ = now + std::chrono::milliseconds(500);
+                written_ = 0;
+                return;
+            }
+            ++written_;
+            if (now < next_) return;
+            next_ = now + std::chrono::milliseconds(500);
+            elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - *first_).count();
+            tokens = written_;
+            run = run_;
+        }
+        run->push({{"type", "speed"}, {"tokens", tokens}, {"ms", elapsed}});
+    }
+    bool measure_ = false;
+    int written_ = 0;
+    std::optional<std::chrono::steady_clock::time_point> first_;
+    std::chrono::steady_clock::time_point next_;
     static constexpr const char* kPlanTool = "update_plan";
     std::mutex mu_;
     std::shared_ptr<Run> run_;
@@ -359,6 +409,7 @@ private:
 
 struct Session {
     std::string id;
+    bool reportedCreation = false;  // only the current turn writes this
     bool temporary = false;  // no session_id: dropped after its one turn
     std::mutex agentMu;      // held to swap `agent` and by readers on other threads
     std::unique_ptr<GaiaAgent> agent;
@@ -2546,6 +2597,8 @@ private:
                 // Only the whole chat can be summarized; a fitted one was already cut by the app.
                 cfg.historyCompaction = turnsComplete && historyCompactionEnabled();
                 s->agent->setConfig(cfg);
+                s->console->measureWriting(cfg.modelId, isLoopbackUrl(cfg.baseUrl) &&
+                                                       s->agent->resolveCloudProvider(cfg).empty());
                 // A file inside a folder still attached, or let in at a card, stays readable.
                 auto under = [](const std::string& p, const std::set<std::string>& roots) {
                     return std::any_of(roots.begin(), roots.end(),
@@ -2823,6 +2876,13 @@ private:
                             {"output_tokens", tally->outputTokens}};
                 if (!why.empty()) end["why"] = redactCredentials(maskCredentials(why)).substr(0, 600);
                 logLine("turn " + run->id + " end " + end.dump(-1, ' ', false, json::error_handler_t::replace));
+            }
+            // Approvals belong to the Session. Rebuilding its agent for new
+            // tools keeps them. Only a fresh chat (including reuse after
+            // eviction) invalidates the UI's snapshot of previous approvals.
+            if (!s->temporary && !s->reportedCreation) {
+                terminal["session_created"] = true;
+                s->reportedCreation = true;
             }
             if (s->console) s->console->detach();
             {

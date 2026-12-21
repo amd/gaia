@@ -2119,6 +2119,11 @@ Answer any question about your provider, model, or whether you are local or clou
            (tools().hasTool("web_fetch") && tools().isEnabled("web_fetch")
                 ? std::string(" If the request gives a web link, open it with web_fetch first: don't search for it on "
                               "disk or fetch it with curl or another shell command.") +
+                  (tools().hasTool("bash_execute") && tools().isEnabled("bash_execute")
+                       ? " For a GitHub issue or PR named by number and repository without a link, read it first "
+                         "with gh issue view NUMBER --repo OWNER/REPO or gh pr view. If you can't read it, "
+                         "ask for the text instead of guessing. A draft stays in chat."
+                       : "") +
                   (tools().hasTool("download_file") && tools().isEnabled("download_file")
                        ? " For a request to save a direct file link, use download_file instead of web_fetch."
                        : "")

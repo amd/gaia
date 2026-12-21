@@ -384,7 +384,14 @@ TEST(GaiaAgentTest, ThePromptOpensAGivenLinkWithWebFetchFirst) {
     EXPECT_LT(at, prompt.find("\n2. Use tools")) << "the rule belongs in step 1, before the file steps run";
     EXPECT_NE(prompt.find("fetch it with curl or another shell command"), std::string::npos);
 
+    const std::string issue = "gh issue view NUMBER --repo OWNER/REPO";
+    EXPECT_NE(prompt.find(issue), std::string::npos);
+    agent.toolRegistry().withholdTools({"bash_execute"});
+    agent.rebuildSystemPrompt();
+    EXPECT_EQ(agent.systemPrompt().find(issue), std::string::npos);
+
     GaiaAgent offline(cfgFor(mock), optionsFor(w));
+    EXPECT_EQ(offline.systemPrompt().find(issue), std::string::npos);
     EXPECT_EQ(offline.systemPrompt().find(rule), std::string::npos) << "no web_fetch, no rule naming it";
 }
 
