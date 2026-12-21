@@ -281,7 +281,12 @@ it('shows where a verified icon click landed without echoing its description', (
         operation: 'click', app: 'Clock', query: 'visual icon private',
     }) };
     expect(transcriptSummary([row])).toBe('Clicked in Clock · Top left');
-    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Clicking in Clock');
+    expect(desktopProgress([{ ...row, active: true, timestamp: 123 }], false)).toEqual({
+        label: 'Checking Clock', urgent: false, readingSince: 123,
+    });
+    const live = { ...row, active: true, detail: 'operation: click, app: Clock, query: visual icon three line navigation menu' };
+    expect(desktopProgress([live], false)?.label).toBe('Checking Clock · Navigation menu');
+    expect(desktopProgress([live], true)?.readingSince).toBeUndefined();
     expect(transcriptSummary([{ ...row, windowRegion: undefined }])).toBe('Checked Clock');
     expect(transcriptSummary([{ ...row, desktopObservation: 'unconfirmed' }])).not.toContain('Clicked in Clock');
 });

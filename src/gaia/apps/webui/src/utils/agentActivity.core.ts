@@ -410,7 +410,17 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
         const menu = notepadMenu(args);
         if (menu && last.active) return { label: t('activity.notepadMenuClicking', { menu }), urgent };
         const query = args.query;
-        if (typeof query === 'string' && (query.startsWith('visual label ') || (app && query.startsWith('visual icon ')))) {
+        // The icon operation spends most of its time locating the target.
+        // Only report a click once the worker supplies a receipt.
+        if (typeof query === 'string' && query.startsWith('visual icon ')) {
+            if (!last.active) return { label: toolRowText(last, t), urgent };
+            const target = desktopPermissionTarget(args);
+            return {
+                label: target ? t('activity.checkingSection', { target }) : t('activity.desktopScreen'),
+                urgent, readingSince: last.timestamp,
+            };
+        }
+        if (typeof query === 'string' && query.startsWith('visual label ')) {
             const active = app ? t('activity.desktopClickingIn', { app }) : t('activity.desktopLabelSearch');
             return { label: last.active ? active : toolRowText(last, t), urgent };
         }
