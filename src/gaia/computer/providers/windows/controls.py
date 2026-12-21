@@ -58,6 +58,7 @@ from gaia.computer.errors import (
     NotFound,
     NotSupported,
     Refused,
+    UserInterrupted,
 )
 from gaia.computer.gate import app_key
 from gaia.computer.labels import looks_irreversible
@@ -1393,8 +1394,12 @@ class _Win32:
         on_sent: Optional[Callable[[int], None]] = None,
         *,
         visual_frame: tuple[int, ...] = (),
+        activate_edit: Optional[Tuple[int, int]] = None,
     ) -> Optional[int]:
-        """Left-click at ``(x, y)``, only if that point is in *hwnd* and it is in front.
+        """Left-click in the foreground target or activate its exposed search edit.
+
+        The activation path requires an exact native child match under the
+        pointer while the original foreground window retains focus.
 
         Everything is prepared first; the check and the send are back to back,
         so a popup that appears earlier is caught and nothing runs in between.
@@ -1426,7 +1431,22 @@ class _Win32:
         under_root = int(user32.GetAncestor(under, 2) or under or 0)
         front = user32.GetForegroundWindow()
         front_root = int(user32.GetAncestor(front, 2) or front or 0)
-        if not click_target_ok(hwnd, under_root, front_root):
+        if activate_edit is not None:
+            previous, edit = activate_edit
+            if not (
+                previous
+                and previous != hwnd
+                and edit
+                and front_root == previous
+                and under == edit
+                and under_root == hwnd
+                and self.class_name(edit) == "Edit"
+                and self.pid(edit) == self.pid(hwnd)
+            ):
+                raise Refused(
+                    "The search field is covered or focus changed. Did not click."
+                )
+        elif not click_target_ok(hwnd, under_root, front_root):
             raise ComputerError(
                 "Did not click: another window is in front of the control or has "
                 "taken the focus. Call pc_find again once it is gone."
@@ -2090,7 +2110,7 @@ class ControlProvider(Provider):
             self._uia = _Uia()
         return self._uia
 
-    def focus_window(self, hwnd, check):
+    def focus_window(self, hwnd, check, *, native_only=False):
         """Activate only the requested window, without a synthetic click or key."""
         win = self.win
         pid = win.pid(hwnd)
@@ -2106,6 +2126,11 @@ class ControlProvider(Provider):
         if win.bring_to_front(hwnd):
             return win.pid(hwnd) == pid
         if not check or win.is_hung(hwnd) or win.elevated(pid):
+            return False
+        if native_only:
+            # Root.SetFocus can change GetLastInputInfo whether or not
+            # Windows transfers focus. Never reset the takeover marker.
+            check()
             return False
 
         # A background worker may be denied SetForegroundWindow. Ask the
@@ -3596,11 +3621,23 @@ class ControlProvider(Provider):
         self._require_visible(hwnd)
         self._check_window(hwnd)
         guard = None
+        activation_front = None
         if self.input_guard:
             guard = self.input_guard.checkpoint()
             if action == "type" and _classic_search(ident, text):
-                if not self.focus_window(hwnd, guard[1]):
-                    raise Refused("Could not bring the search field forward.")
+                front = self.win.foreground()
+                if not self.focus_window(hwnd, guard[1], native_only=True):
+                    if (
+                        not front
+                        or front == hwnd
+                        or self.win.class_name(front) == "Shell_SystemDialog"
+                        or self.win.foreground() != front
+                        or self.win.is_hung(hwnd)
+                        or self.win.elevated(self.win.pid(hwnd))
+                        or not self.win.ensure_dpi_aware()
+                    ):
+                        raise Refused("Could not bring the search field forward.")
+                    activation_front = front
             if (
                 action == "type"
                 and _settings_query(ident)
@@ -3658,7 +3695,7 @@ class ControlProvider(Provider):
             old = self._com(lambda ui: self._suggestion_rows(ui, hwnd))
         detail = self._com(
             lambda ui: self._perform(
-                ui, hwnd, gen, n, ident, action, text, expected, guard
+                ui, hwnd, gen, n, ident, action, text, expected, guard, activation_front
             ),
             _ACT_TIMEOUT,
         )
@@ -3825,6 +3862,7 @@ class ControlProvider(Provider):
         text: str,
         expected: Risk,
         guard=None,
+        activation_front=None,
     ) -> str:
         el, found, state = self._fresh_or_refuse(
             ui, hwnd, gen, n, ident, action, expected
@@ -3880,7 +3918,40 @@ class ControlProvider(Provider):
                     or state.get("offscreen") is not False
                 ):
                     raise Refused("The search field changed. No text sent.")
-                el.SetFocus()
+                if activation_front is None:
+                    el.SetFocus()
+                else:
+                    # Focus only the exposed native edit itself. Never click
+                    # an overlay, an enclosing pane or an OCR label.
+                    edit = int(el.CurrentNativeWindowHandle or 0)
+                    if (
+                        not previewed
+                        or found.rect[3] <= found.rect[1]
+                        or not edit
+                        or any(
+                            self.win.user32.GetAsyncKeyState(k) & 0x8000
+                            for k in (2, 4, 16, 17, 18, 91, 92)
+                        )
+                        or state.get("enabled") is not True
+                        or self.win.foreground() != activation_front
+                        or self.win.class_name(activation_front) == "Shell_SystemDialog"
+                    ):
+                        raise Refused("The search field is unavailable. No text sent.")
+                    check()
+                    release = self.win.click(
+                        *found.centre(),
+                        hwnd,
+                        self._pointer.pulse,
+                        activate_edit=(activation_front, edit),
+                    )
+                    if release is None:
+                        raise UserInterrupted(
+                            "User input interrupted the action. No text sent."
+                        )
+
+                    def check():
+                        ui.cancel.check()
+                        self.input_guard.check_since(release)
 
                 def check_field():
                     check()

@@ -1006,6 +1006,7 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
     let unnamed: string | undefined;
     let typed = false;
     let searched = false;
+    let unavailablePress = false;
     let launched = false;
     let visualTarget = false;
     let screenChecked = false;
@@ -1044,6 +1045,15 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
         } else {
             if (unnamed || (app && app !== name)) return;
             app = name;
+        }
+        // The worker rejected an unavailable press before sending input.
+        // Only count it as recovered after a fresh read and one Search click.
+        if (typed && !performed && !unavailablePress && args.operation === 'press'
+            && row.success === false && (row.count ?? 1) === 1
+            && /^(?:error: )?Find the app's controls again and choose an available action\.$/.test(row.result?.trim() ?? '')) {
+            unavailablePress = true;
+            located = false;
+            continue;
         }
         if (typed && args.operation !== 'click' && args.operation !== 'controls') return;
         if (args.operation === 'scroll' && row === rows[rows.length - 1]
@@ -1128,6 +1138,10 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
     if (typed) {
         if (clicks === 1 && !failures && !rejected && !imageRequired
             && !rows.some(row => row.desktopObservation === 'unconfirmed')) {
+            if (unavailablePress) {
+                if (searched && app) return t('activity.desktopSearchRecovered', { app });
+                return;
+            }
             if (searched && app) return t('activity.desktopSearchIn', { app });
             if (!launched) return t(checked ? 'activity.desktopTypedChecked' : 'activity.desktopTypedClicked');
         }

@@ -1189,6 +1189,7 @@ const messages: Messages = {
     'activity.desktop_drag.done': 'تم رسم شكل في الرسام',
     'activity.desktop_type.active': 'جارٍ إدخال النص',
     'activity.desktop_type.done': 'تم إدخال النص',
+    'activity.desktopSearchRecovered': 'تم البحث في {app} بعد محاولة غير ناجحة',
     'activity.desktopSearchIn': 'تم البحث في {app}',
     'activity.desktopTypedClicked': 'تم إدخال النص والنقر',
     'activity.desktopTypedChecked': 'تم إدخال النص والنقر وفحص النافذة',

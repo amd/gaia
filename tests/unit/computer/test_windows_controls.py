@@ -3576,3 +3576,121 @@ def test_recheck_changed_text_is_fresh_and_read_only(case):
         assert p._last_display is None
     else:
         assert not items
+
+
+@pytest.mark.parametrize("case", ["toast", "other_app", "system_dialog", "user"])
+def test_failed_native_activation_does_not_inject_uia_focus(case):
+    from unittest.mock import Mock
+
+    p = ControlProvider()
+    w = p._win = Mock()
+    w.foreground.return_value = 7
+    w.class_name.return_value = {
+        "toast": "Windows.UI.Core.CoreWindow",
+        "system_dialog": "Shell_SystemDialog",
+    }.get(case, "ApplicationFrameWindow")
+    w.bring_to_front.return_value = w.is_hung.return_value = w.elevated.return_value = (
+        False
+    )
+    p._com = Mock(return_value=False)
+    check = Mock()
+    if case == "user":
+        check.side_effect = [None, c.UserInterrupted("user moved")]
+        with pytest.raises(c.UserInterrupted):
+            p.focus_window(10, check, native_only=True)
+    elif case == "system_dialog":
+        with pytest.raises(Refused):
+            p.focus_window(10, check, native_only=True)
+        w.bring_to_front.assert_not_called()
+    else:
+        assert not p.focus_window(10, check, native_only=True)
+    p._com.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["ready", "covered", "different_edit", "different_owner", "moved", "class", "held"],
+)
+def test_search_activation_click_requires_exact_exposed_child(monkeypatch, case):
+    import ctypes
+    from ctypes import wintypes
+    from unittest.mock import Mock
+
+    from gaia.computer.providers.windows import input_guard
+
+    w = object.__new__(c._Win32)
+    w.ctypes, w.wt = ctypes, wintypes
+    u = w.user32 = Mock()
+    u.GetSystemMetrics.side_effect = {76: 0, 77: 0, 78: 1920, 79: 1080}.get
+    u.WindowFromPoint.return_value = 4 if case == "different_edit" else 3
+    u.GetForegroundWindow.return_value = 8 if case == "moved" else 7
+    u.GetAncestor.side_effect = [
+        9 if case == "covered" else 10,
+        u.GetForegroundWindow.return_value,
+    ]
+    w.pid = lambda h: 44 if case == "different_owner" and h == 3 else 42
+    w.class_name = lambda h: "Button" if case == "class" else "Edit"
+    u.GetAsyncKeyState.return_value = 0x8000 if case == "held" else 0
+    u.SendInput.return_value = 3
+    monkeypatch.setattr(c.time, "sleep", lambda delay: None)
+    monkeypatch.setattr(input_guard, "last_input", lambda: (123, 0))
+    if case == "ready":
+        assert w.click(0, 0, 10, activate_edit=(7, 3)) == 123
+        u.SendInput.assert_called_once()
+    else:
+        with pytest.raises(Refused):
+            w.click(0, 0, 10, activate_edit=(7, 3))
+        u.SendInput.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "case", ["ready", "lost_focus", "interrupt", "modifier", "changed"]
+)
+def test_search_typing_after_activation_rechecks_field_and_input(case):
+    from unittest.mock import Mock
+
+    p = ControlProvider()
+    p._pointer = Mock()
+    p.input_guard = Mock()
+    w = p._win = Mock()
+    w.foreground.return_value = 7
+    w.user32.GetAsyncKeyState.return_value = 0x8000 if case == "modifier" else 0
+    w.click.return_value = None if case == "interrupt" else 123
+    field = ident(
+        "Search",
+        c.EDIT,
+        (c.VALUE,),
+        class_name="Edit",
+        runtime_id=(3,),
+        focusable=True,
+        rect=(10, 10, 30, 40),
+    )
+    ui = Mock()
+    ui.COMError = OSError
+    ui.auto.CompareElements.return_value = case != "lost_focus"
+    edit = Mock(CurrentNativeWindowHandle=3)
+    state = {"enabled": True, "offscreen": False, "value": ""}
+    p._fresh_or_refuse = Mock(return_value=(edit, field, state))
+    sent = []
+
+    def send(hwnd, check, text):
+        if case == "changed":
+            state["value"] = "Changed"
+        check()
+        sent.append(text)
+
+    w.type_query.side_effect = send
+
+    def perform():
+        p._perform(ui, 10, 1, 0, field, "type", "ABC", Risk.REVERSIBLE, (1, Mock()), 7)
+
+    if case == "ready":
+        perform()
+        assert sent == ["ABC"]
+        p.input_guard.check_since.assert_called_with(123)
+    else:
+        with pytest.raises(Refused):
+            perform()
+        assert not sent
+    assert w.click.call_count == int(case != "modifier")
+    edit.SetFocus.assert_not_called()

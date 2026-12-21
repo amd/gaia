@@ -8052,6 +8052,11 @@ TEST_F(GaiacppSidecar, DesktopLookupMouseSearchKeepsMixedTasksGeneral) {
     mock().pushResponse(answerReply("Done."));
     mock().pushResponse(answerReply("Done."));
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    mock().pushResponse(answerReply("Done."));
+    Turn natural(port_, queryBody("desktop-natural", "Open Character Map and look up the pound sign for me.",
+                                  {{"model", "Qwen4-35B-A3B-GGUF"}}));
+    ASSERT_TRUE(natural.waitDone()) << natural.describe();
+    EXPECT_NE(modelRequests().back().dump().find("==== SKILL: computer-use ===="), std::string::npos);
     const std::string task = "Open Studio, search for Ocean and click Search with the mouse.";
     Turn search(port_, queryBody("desktop-search", task, {{"model", "Qwen4-35B-A3B-GGUF"}}));
     ASSERT_TRUE(search.waitDone()) << search.describe();

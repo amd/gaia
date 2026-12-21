@@ -971,6 +971,16 @@ it('names a submitted search across the display name and Windows app ID', () => 
     const click = { ...reads[2], detail: 'app: app:charmap, operation: click, control: Search [0123456789ab]' };
     const rows = [launch, check, type, check, click, check];
     expect(stepsSummary(rows)).toBe('Searched in Character Map');
+    const press = { ...check, success: false, detail: 'app: app:charmap, operation: press',
+        result: "error: Find the app's controls again and choose an available action." };
+    const start = [launch, check, type, check, press];
+    const recovered = 'Searched in Character Map after one failed attempt';
+    expect(stepsSummary([...start, check, click])).toBe(recovered);
+    expect(stepsSummary([...start, click])).not.toBe(recovered);
+    expect(stepsSummary([...start, check, { ...click, success: false }])).not.toBe(recovered);
+    expect(stepsSummary([...start, check, { ...click, detail: click.detail.replace('Search', 'Send') }])).not.toBe(recovered);
+    expect(stepsSummary([...start, press, check, click])).not.toBe(recovered);
+    expect(stepsSummary([...start.slice(0, -1), { ...press, result: 'Uncertain click' }, check, click])).not.toBe(recovered);
     expect(stepsSummary([...rows, { ...check, success: false }])).not.toBe('Searched in Character Map');
 });
 

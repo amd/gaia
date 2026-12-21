@@ -1433,6 +1433,76 @@ TEST(ComputerUseAgentTest, NamedMenuDoesNotLaunchOrReverseTheRequestedChange) {
     }
 }
 
+TEST(ComputerUseAgentTest, DesktopLookupSuggestsFreshButtonReadOnlyAfterVerifiedSearchTyping) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
+    backend.set("sim");
+    for (const std::string scenario : {"verified", "ordinary", "different", "unconfirmed"}) {
+        SCOPED_TRACE(scenario);
+        Rig rig;
+        auto options = rig.options(false);
+        options.interactiveApps = true;
+        GaiaAgent agent(rig.config(), options);
+        const auto ref = scenario == "ordinary" ? "Subject [abcdef123456]" : "Search for : [abcdef123456]";
+        const json item = {{"name", "Field"}, {"address", ref}, {"actions", {"type"}},
+                           {"properties", {{"role", "field"}, {"value", ""}, {"enabled", true}}}};
+        observation.set(json{{"app", "app:studio"}, {"total", 1}, {"results", json::array({item})},
+                             {"address", ref}, {"confirmed", scenario != "unconfirmed"},
+                             {"now", scenario == "different" ? "Other" : "Ocean"}}.dump());
+        agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+            return ToolConfirmResult::ALLOW_ONCE;
+        });
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation", "controls"}, {"app", "Studio"}}));
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation", "type"}, {"app", "app:studio"},
+                                                   {"control", ref}, {"value", "Ocean"}}));
+        rig.mock.pushResponse(answer("Done."));
+        agent.processQuery("In Studio, enter Ocean into the field.");
+        const auto sent = rig.mock.receivedBodies();
+        ASSERT_GE(sent.size(), 2u);
+        EXPECT_EQ(sent[1].find("Omit query.") != std::string::npos, scenario != "ordinary");
+        EXPECT_EQ(sent.back().find("Never press the field") != std::string::npos, scenario == "verified");
+    }
+}
+
+TEST(ComputerUseAgentTest, DesktopLookupKeepsConsecutiveReadsOnTheConfirmedApp) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};
+    backend.set("sim");
+    for (const std::string scenario : {"same", "other", "error", "missing", "intervening", "overview", "wrong-source"}) {
+        SCOPED_TRACE(scenario);
+        Rig rig;
+        auto options = rig.options(false);
+        options.interactiveApps = true;
+        GaiaAgent agent(rig.config(), options);
+        auto& tools = agent.toolRegistry();
+        auto app = *tools.findTool("pc_app");
+        ASSERT_TRUE(tools.removeTool("pc_app"));
+        int reads = 0;
+        app.callback = [&](const json& args) -> json {
+            if (args.at("operation") == "open") return {{"address", "app:studio"}, {"confirmed", true}};
+            if (args.at("operation") == "find") return {{"results", json::array()}};
+            ++reads;
+            EXPECT_EQ(args.at("app"), "app:studio");
+            if (scenario == "error") return {{"error", "Unavailable"}};
+            if (scenario == "missing") return {{"results", json::array()}};
+            if (args.value("query", "") == "visual overview")
+                return {{"app", "app:studio"}, {"source", scenario == "overview" ? "window image" : "other"},
+                        {"regions", {{"top", {"app:elsewhere"}}}}};
+            return {{"app", scenario == "other" ? "app:elsewhere" : "app:studio"}, {"results", json::array()}};
+        };
+        tools.registerTool(app);
+        tools.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation", "open"}, {"query", "Studio"}}));
+        const bool image = scenario == "overview" || scenario == "wrong-source";
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation", "controls"}, {"query", image ? "visual overview" : "Ocean"}}));
+        if (scenario == "intervening")
+            rig.mock.pushResponse(toolCall("pc_app", {{"operation", "find"}, {"query", "running"}}));
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation", "controls"}, {"query", "Search"}}));
+        if (scenario == "same") rig.mock.pushResponse(toolCall("pc_app", {{"operation", "controls"}}));
+        rig.mock.pushResponse(answer("Done."));
+        agent.processQuery("Open Studio and look up Ocean.");
+        EXPECT_EQ(reads, scenario == "same" ? 3 : scenario == "overview" ? 2 : 1);
+    }
+}
+
 TEST(ComputerUseAgentTest, OnlyInspectTheAppJustOpenedWhenTheTargetIsOmitted) {
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
     backend.set("sim");

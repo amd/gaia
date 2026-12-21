@@ -1491,17 +1491,36 @@ void GaiaAgent::registerTools() {
                 }
             }
             if (op == "find") return args;
-            // Models sometimes omit the app when inspecting what they just
-            // opened. Bind only this read, never a change or a previous turn.
-            if (op == "controls" && !args.contains("app") && !turnToolCalls().empty()) {
-                const auto& last = turnToolCalls().back();
-                if (last.name == "pc_app" && last.succeeded && last.args.is_object() &&
-                    last.args.value("operation", "") == "open") {
-                    const auto page = json::parse(last.output, nullptr, false);
-                    if (page.contains("confirmed") && page.at("confirmed") == true &&
-                        !page.contains("error") && page.contains("address") && page.at("address").is_string() &&
-                        page.at("address").get_ref<const std::string&>().rfind("app:", 0) == 0)
-                        args["app"] = page.at("address");
+            // Keep consecutive reads bound to this turn's confirmed launch.
+            // An intervening action, error or differing app ends the chain.
+            // Never infer the target from whichever window now has focus.
+            if (op == "controls" && !args.contains("app")) {
+                std::string observed;
+                const auto& calls = turnToolCalls();
+                for (auto it = calls.rbegin(); it != calls.rend(); ++it) {
+                    if (it->name != "pc_app" || !it->succeeded || !it->args.is_object()) break;
+                    const auto previous = it->args.value("operation", "");
+                    if (previous != "open" && previous != "controls") break;
+                    const auto page = json::parse(it->output, nullptr, false);
+                    if (!page.is_object() || page.contains("error") || page.contains("unconfirmed_change")) break;
+                    if (previous == "open") {
+                        if (page.contains("confirmed") && page.at("confirmed") == true &&
+                            page.contains("address") && page.at("address").is_string() &&
+                            page.at("address").get_ref<const std::string&>().rfind("app:", 0) == 0 &&
+                            (observed.empty() || page.at("address") == observed))
+                            args["app"] = page.at("address");
+                        break;
+                    }
+                    // A window overview returns regions instead of controls.
+                    // Use only its worker-supplied app ID, never the OCR text.
+                    const bool listing = page.contains("results") && page.at("results").is_array();
+                    const bool overview = it->args.value("query", "") == "visual overview" &&
+                        page.contains("source") && page.at("source") == "window image" &&
+                        page.contains("regions") && page.at("regions").is_object();
+                    if ((!listing && !overview) || !page.contains("app") || !page.at("app").is_string()) break;
+                    const auto& address = page.at("app").get_ref<const std::string&>();
+                    if (address.rfind("app:", 0) != 0 || (!observed.empty() && observed != address)) break;
+                    observed = address;
                 }
             }
             if (op == "controls") {
@@ -1728,6 +1747,46 @@ void GaiaAgent::registerTools() {
                         return {{"status", "error"}, {"error", "Stopped before scrolling."}};
                 }
                 auto result = pipe->sendRequest("app.dispatch", params).at("result");
+                // Show the exact arguments for a lone empty search field.
+                // The model must still choose to type and supply the live ID.
+                static const std::regex field(R"(^(Search|Find)(?: for)? *:? \[[0-9a-f]{12}\]$)", std::regex::icase);
+                if (args.at("operation") == "controls" && !result.contains("error") &&
+                    result.contains("results") && result.at("results").is_array() &&
+                    result.at("results").size() == 1 && result.contains("total") && result.at("total") == 1 &&
+                    result.contains("app") && result.at("app").is_string()) {
+                    const auto& item = result.at("results").front();
+                    if (item.contains("address") && item.at("address").is_string() &&
+                        std::regex_match(item.at("address").get_ref<const std::string&>(), field) &&
+                        item.contains("actions") && item.at("actions").is_array() &&
+                        std::find(item.at("actions").begin(), item.at("actions").end(), "type") != item.at("actions").end() &&
+                        item.contains("properties")) {
+                        const auto& props = item.at("properties");
+                        if (props.contains("role") && props.at("role") == "field" &&
+                            props.contains("value") && props.at("value") == "" &&
+                            props.contains("enabled") && props.at("enabled") == true &&
+                            (!props.contains("offscreen") || props.at("offscreen") == false)) {
+                            result["guidance"] = "Only for a requested search, use pc_app with these arguments and add "
+                                "the search text in value. Omit query. " +
+                                json{{"operation", "type"}, {"app", result.at("app")}, {"control", item.at("address")}}.dump();
+                        }
+                    }
+                }
+                // Typing into a search field can enable a separate button.
+                // Do not send Enter, press the field, or reuse a pre-type ID.
+                if (args.at("operation") == "type" && args.contains("app") &&
+                    result.is_object() && !result.contains("error") && !result.contains("unconfirmed_change") &&
+                    result.contains("confirmed") && result.at("confirmed") == true &&
+                    result.contains("address") && result.at("address") == args.at("control") &&
+                    result.contains("now") && result.at("now") == args.at("value")) {
+                    const auto ref = args.at("control").get<std::string>();
+                    std::smatch match;
+                    if (std::regex_match(ref, match, field)) {
+                        result["guidance"] = "Text entered. Never press the field. If a search was requested, "
+                                             "inspect the button with pc_app " +
+                            json{{"operation", "controls"}, {"app", args.at("app")}, {"query", match.str(1)}}.dump() +
+                            ". Click only a matching button offering click. Check visible_text in the result.";
+                    }
+                }
                 // Give recovery advice only on the first empty filtered inspection.
                 // Adding it to every schema encouraged redundant searches after a hit.
                 if (args.at("operation") == "controls" && args.contains("query") && args.at("query") != "" &&
@@ -3716,6 +3775,10 @@ bool desktopLookupRequest(const std::string& request) {
     // workflow. The mixed-task exclusions below still take precedence.
     static const std::regex searchClick(
         R"(^(?:please +)?(?:open|launch|start) +[a-z0-9][a-z0-9 +_-]{0,48},? +(?:and +)?search +for +.+\bclick +.+\b(?:using|with) +(?:the +|a +)?mouse\b)");
+    // A lookup in a named desktop utility needs its app controls. Keep
+    // ambiguous web searches and mixed requests on the general route.
+    static const std::regex utilitySearch(
+        R"(^(?:please +)?(?:open|launch|start) +(?:character map|charmap|clock|calculator|notepad|paint) *,? +(?:and |then )?(?:look up |search for |find )\S)");
     const bool pointer = (std::regex_search(text, mouseClick) && std::regex_search(text, appContext)) ||
                          std::regex_search(text, searchClick);
     // Media transport controls are frequently drawn directly on a canvas.
@@ -3758,7 +3821,7 @@ bool desktopLookupRequest(const std::string& request) {
         static const std::regex menuLabel(R"(\b(?:edit|file) +menu\b)");
         scope = std::regex_replace(scope, menuLabel, "menu");
     }
-    return (image || namedMenu || section || pointer || media || drawingTool || reorder || (inspect && std::regex_search(text, appContext)) ||
+    return (image || namedMenu || section || pointer || std::regex_search(text, utilitySearch) || media || drawingTool || reorder || (inspect && std::regex_search(text, appContext)) ||
             ((std::regex_search(text, starts) || inspect) &&
              std::regex_search(text, target))) &&
            !std::regex_search(std::regex_replace(scope, claudeCode, "claude"), mixed);

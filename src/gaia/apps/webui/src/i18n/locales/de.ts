@@ -995,6 +995,7 @@ const messages: Messages = {
     'activity.desktop_drag.done': 'Form in Paint gezeichnet',
     'activity.desktop_type.active': 'Text wird eingegeben',
     'activity.desktop_type.done': 'Text eingegeben',
+    'activity.desktopSearchRecovered': 'Nach einem Fehlversuch in {app} gesucht',
     'activity.desktopSearchIn': 'In {app} gesucht',
     'activity.desktopTypedClicked': 'Text eingegeben und geklickt',
     'activity.desktopTypedChecked': 'Text eingegeben, geklickt und Fenster geprüft',

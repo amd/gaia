@@ -1154,6 +1154,7 @@ const messages: Messages = {
     'activity.desktop_drag.done': 'Desenhou uma forma no Paint',
     'activity.desktop_type.active': 'Digitando texto',
     'activity.desktop_type.done': 'Digitou o texto',
+    'activity.desktopSearchRecovered': 'Pesquisou em {app} após uma tentativa sem sucesso',
     'activity.desktopSearchIn': 'Pesquisou em {app}',
     'activity.desktopTypedClicked': 'Digitou o texto e clicou',
     'activity.desktopTypedChecked': 'Digitou o texto, clicou e verificou a janela',

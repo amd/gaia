@@ -1191,6 +1191,7 @@ export const enMessages = {
     'activity.desktop_drag.done': 'Drew a shape in Paint',
     'activity.desktop_type.active': 'Typing text',
     'activity.desktop_type.done': 'Entered text',
+    'activity.desktopSearchRecovered': 'Searched in {app} after one failed attempt',
     'activity.desktopSearchIn': 'Searched in {app}',
     'activity.desktopTypedClicked': 'Entered text and clicked',
     'activity.desktopTypedChecked': 'Entered text, clicked and checked the window',
