@@ -1012,6 +1012,8 @@ const messages: Messages = {
     'activity.desktopClicks': '{app} verwendet · {count} Klicks',
     'activity.desktopClicksChecked': '{app} nach {count} Klicks geprüft',
     'activity.desktopClickingIn': 'Klicke in {app}',
+    'activity.desktopLabelSearch': 'Beschriftung wird auf dem Bildschirm gesucht',
+    'activity.desktopLabelClick': 'Beschriftung angeklickt',
     'activity.desktopClickedIn': 'In {app} geklickt',
     'activity.desktopScreenClickChecked': 'Geklickt und den Bildschirm geprüft',
     'activity.desktopClickedChecked': 'In {app} geklickt und das Fenster geprüft',

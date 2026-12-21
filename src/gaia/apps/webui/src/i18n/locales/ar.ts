@@ -1206,6 +1206,8 @@ const messages: Messages = {
     'activity.desktopClicks': 'استخدم {app} · {count} نقرات',
     'activity.desktopClicksChecked': 'تم فحص {app} بعد النقرات وعددها {count}',
     'activity.desktopClickingIn': 'جارٍ النقر في {app}',
+    'activity.desktopLabelSearch': 'جارٍ تحديد النص على الشاشة',
+    'activity.desktopLabelClick': 'تم النقر على النص',
     'activity.desktopClickedIn': 'تم النقر في {app}',
     'activity.desktopScreenClickChecked': 'تم النقر وفحص الشاشة',
     'activity.desktopClickedChecked': 'تم النقر في {app} وفحص النافذة',

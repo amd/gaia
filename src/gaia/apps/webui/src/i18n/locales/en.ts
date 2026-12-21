@@ -1208,6 +1208,8 @@ export const enMessages = {
     'activity.desktopClicks': 'Used {app} · {count} clicks',
     'activity.desktopClicksChecked': 'Checked {app} after {count} clicks',
     'activity.desktopClickingIn': 'Clicking in {app}',
+    'activity.desktopLabelSearch': 'Finding the label on screen',
+    'activity.desktopLabelClick': 'Clicked the label',
     'activity.desktopClickedIn': 'Clicked in {app}',
     'activity.desktopScreenClickChecked': 'Clicked and checked the screen',
     'activity.desktopClickedChecked': 'Clicked in {app} and checked the window',

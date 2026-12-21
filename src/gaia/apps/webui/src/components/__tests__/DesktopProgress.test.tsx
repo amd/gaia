@@ -135,6 +135,16 @@ it('times long visual reads without repeating status announcements or timing per
     expect(vi.getTimerCount()).toBe(0);
 });
 
+it('shows measured click locations without leaking unfamiliar app names or labels', () => {
+    const row = { ...reads[0], windowRegion: 4, detail: JSON.stringify({
+        operation: 'click', app: 'PrivateEditor', query: 'visual label Confidential',
+    }) };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Finding the label on screen');
+    expect(transcriptSummary([row])).toBe('Clicked the label · Center');
+    expect(transcriptSummary([{ ...row, success: false }])).not.toContain('Clicked the label');
+    expect(transcriptSummary([{ ...row, desktopObservation: 'unconfirmed' }])).not.toContain('Clicked the label');
+});
+
 it('keeps the measured region for screenshot clicks outside Settings', () => {
     const row = { ...reads[0], windowRegion: 3, detail: JSON.stringify({
         operation: 'click', app: 'Slack', query: 'visual label Files',

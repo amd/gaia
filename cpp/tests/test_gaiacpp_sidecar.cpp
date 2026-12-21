@@ -7190,6 +7190,50 @@ TEST_F(GaiacppSidecar, DesktopLookupImageInstructionsAreTurnLocal) {
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupStopsWhenWindowResizes) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"status":"error","error":"No resource at target. The window image changed size. Find the target again."})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "missing-image"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "Settings"},
+                                                  {"query", "visual label Time & language"}}));
+    mock().pushResponse(answerReply("Unexpected second call."));
+    Turn run(port_, queryBody("missing-image", "Use the Windows Settings screenshot to click the Time & language label "
+                                         "with the mouse. Tell me if it opened.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("missing-image", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->value("answer", ""), "The window resized before I could verify the target. I didn't click.");
+    EXPECT_EQ(modelRequests().size(), 1u);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupStopsWhenVisualLabelMoves) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"status":"error","error":"No resource at target. The visual label changed or moved. Find it again."})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "missing-image"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "Settings"},
+                                                  {"query", "visual label Time & language"}}));
+    mock().pushResponse(answerReply("Unexpected second call."));
+    Turn run(port_, queryBody("missing-image", "Use the Windows Settings screenshot to click the Time & language label "
+                                         "with the mouse. Tell me if it opened.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("missing-image", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->value("answer", ""), "I couldn't confirm the label at the same spot in the window. I didn't click.");
+    EXPECT_EQ(modelRequests().size(), 1u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupStopsWhenExactScreenshotLabelIsMissing) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},

@@ -1171,6 +1171,8 @@ const messages: Messages = {
     'activity.desktopClicks': 'Usou {app} · {count} cliques',
     'activity.desktopClicksChecked': 'Verificou {app} após {count} cliques',
     'activity.desktopClickingIn': 'Clicando em {app}',
+    'activity.desktopLabelSearch': 'Procurando o rótulo na tela',
+    'activity.desktopLabelClick': 'Clique no rótulo',
     'activity.desktopClickedIn': 'Clicou em {app}',
     'activity.desktopScreenClickChecked': 'Clicou e verificou a tela',
     'activity.desktopClickedChecked': 'Clicou em {app} e verificou a janela',

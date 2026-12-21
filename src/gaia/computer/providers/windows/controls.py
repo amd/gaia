@@ -265,7 +265,8 @@ class Identity:
     visual: bool = False
     standalone: bool = False
     icon_pixels: bytes = field(default=b"", repr=False)
-    icon_frame: tuple[int, ...] = ()
+    # Physical screen origin and pixel dimensions of the captured window.
+    visual_frame: tuple[int, ...] = ()
     dismissible: bool = False
     window_region: str = ""
     # UIA identity corroborating an OCR fragment beside a navigation glyph.
@@ -277,6 +278,25 @@ class Identity:
     scroll_position: Optional[float] = None
     scroll_pane: str = ""
     scroll_peers: Tuple[Tuple[Tuple[int, ...], float], ...] = ()
+
+    def in_visual_frame(self, frame: tuple[int, ...]) -> "Identity":
+        """Translate only a whole-window move. Caller must revalidate the target."""
+        if frame == self.visual_frame:
+            return self
+        if (
+            len(frame) != 4
+            or len(self.visual_frame) != 4
+            or frame[2:] != self.visual_frame[2:]
+        ):
+            raise NotFound(
+                self.name, "The window image changed size. Find the target again."
+            )
+        dx, dy = frame[0] - self.visual_frame[0], frame[1] - self.visual_frame[1]
+        return replace(self.translated(dx, dy), visual_frame=frame)
+
+    def translated(self, dx: int, dy: int) -> "Identity":
+        l, t, r, b = self.rect
+        return replace(self, rect=(l + dx, t + dy, r + dx, b + dy))
 
     @property
     def role(self) -> str:
@@ -695,7 +715,7 @@ def _semantic_key(ident: Identity) -> Tuple[Any, ...]:
             ident.rect,
             ident.standalone,
             ident.icon_pixels,
-            ident.icon_frame,
+            ident.visual_frame,
             ident.visual_peer,
             ident.settings_navigation,
             ident.visual_selected,
@@ -1262,8 +1282,20 @@ class _Win32:
                 raise NotConfirmed("control", "dismiss", "Escape", "incomplete input")
             raise ComputerError("Refresh input was incomplete. Do not repeat it.")
 
+    def window_frame(self, hwnd: int) -> tuple[int, int, int, int]:
+        rect = self.wt.RECT()
+        if not self.user32.GetWindowRect(hwnd, self.ctypes.byref(rect)):
+            raise ComputerError("Cannot verify the window position. Did not click.")
+        return rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top
+
     def click(
-        self, x: int, y: int, hwnd: int, on_sent: Optional[Callable[[int], None]] = None
+        self,
+        x: int,
+        y: int,
+        hwnd: int,
+        on_sent: Optional[Callable[[int], None]] = None,
+        *,
+        visual_frame: tuple[int, ...] = (),
     ) -> Optional[int]:
         """Left-click at ``(x, y)``, only if that point is in *hwnd* and it is in front.
 
@@ -1291,6 +1323,8 @@ class _Win32:
                 mouse.dx, mouse.dy = nx, ny
         point, size, old = wt.POINT(x, y), ctypes.sizeof(INPUT), wt.POINT()
         user32.GetCursorPos(ctypes.byref(old))
+        if visual_frame and self.window_frame(hwnd) != visual_frame:
+            raise ComputerError("The window moved after the preview. Did not click.")
         under = user32.WindowFromPoint(point)
         under_root = int(user32.GetAncestor(under, 2) or under or 0)
         front = user32.GetForegroundWindow()
@@ -2657,7 +2691,7 @@ class ControlProvider(Provider):
                 visual=True,
                 standalone=True,
                 icon_pixels=icons.fingerprint(frame, origin, rect),
-                icon_frame=(*origin, *frame.size),
+                visual_frame=(*origin, *frame.size),
                 window_region=self._window_region(rect, origin, frame.size),
             )
         if menu:
@@ -2672,6 +2706,7 @@ class ControlProvider(Provider):
                     runtime_id=item.runtime_id,
                     rect=found.rect,
                     automation_id="visual menu",
+                    visual_frame=(*origin, *frame.size),
                     visual=True,
                     menu_open=expanded,
                     window_region=self._window_region(found.rect, origin, frame.size),
@@ -2806,6 +2841,7 @@ class ControlProvider(Provider):
             visual_selected=already_selected,
             rect=found.rect,
             automation_id="visual label",
+            visual_frame=(*origin, *frame.size),
             visual=True,
             standalone=found.standalone and not settings and not already_selected,
             window_region=self._window_region(found.rect, origin, frame.size),
@@ -3131,6 +3167,11 @@ class ControlProvider(Provider):
                 raise Refused("This control is outside the selected window.")
         return hwnd, gen, n, ident
 
+    def _translated_visual(self, hwnd, ident, frame):
+        if frame != ident.visual_frame and self.win.window_frame(hwnd) != frame:
+            raise ComputerError("The captured window position is stale. Did not click.")
+        return ident.in_visual_frame(frame)
+
     def _locate(self, ui: _Uia, hwnd: int, gen: int, n: int, ident: Identity):
         """The live element for the control, with its fresh identity and state."""
         ui.cancel.check()
@@ -3154,19 +3195,35 @@ class ControlProvider(Provider):
             self._require_visible(hwnd)
             self._check_window(hwnd)
             frame, origin = visual.capture(hwnd)
-            if (*origin, *frame.size) != ident.icon_frame or icons.fingerprint(
-                frame, origin, ident.rect
-            ) != ident.icon_pixels:
+            live = self._translated_visual(hwnd, ident, (*origin, *frame.size))
+            if icons.fingerprint(frame, origin, live.rect) != ident.icon_pixels:
                 raise NotFound(ident.name, "Icon changed or moved. Find it again.")
-            return None, ident, {"enabled": True}
+            return None, live, {"enabled": True}
         if ident.visual:
-            current = self._visual_match(
-                self._window_info(hwnd),
-                ident.name,
-                menu=ident.menu_open is not None,
-                ui=ui,
-            )
-            if current != ident:
+            # PrintWindow and OCR are separate from Win32 hit testing. A
+            # translation during that interval can produce a torn observation.
+            # Discard it once, before any input. Never retry a changed label
+            # on an otherwise stationary window.
+            info = self._window_info(hwnd)
+            check_owner = self._window_guard(info)
+            before = self.win.window_frame(hwnd)
+            for attempt in range(2):
+                current = self._visual_match(
+                    info, ident.name, menu=ident.menu_open is not None, ui=ui
+                )
+                check_owner()
+                after = self.win.window_frame(hwnd)
+                if before == after:
+                    break
+                if attempt or before[2:] != after[2:]:
+                    raise ComputerError(
+                        "The window moved during capture. Did not click."
+                    )
+                ui.cancel.check()
+                before = after
+            if current is None or current != self._translated_visual(
+                hwnd, ident, current.visual_frame
+            ):
                 raise NotFound(
                     ident.name, "The visual label changed or moved. Find it again."
                 )
@@ -3688,25 +3745,34 @@ class ControlProvider(Provider):
         sampled = False
 
         def aim():
-            nonlocal aimed, sampled
+            nonlocal aimed, sampled, ident
 
             def read(ui):
                 _, fresh, _ = self._fresh_or_refuse(
                     ui, hwnd, gen, n, ident, "click", expected
                 )
-                return fresh.centre(), (
+                return fresh, (
                     self._visual_tab(ui, hwnd, fresh)
                     if check_tab and fresh.menu_open is None
                     else None
                 )
 
-            point, tab = self._com(read)
+            fresh, tab = self._com(read)
+            if (
+                sampled
+                and aimed is not None
+                and fresh.visual_frame != ident.visual_frame
+            ):
+                # A navigation peer must have translated by the very same delta.
+                aimed = aimed.translated(
+                    fresh.rect[0] - ident.rect[0], fresh.rect[1] - ident.rect[1]
+                )
             if sampled and tab != aimed:
                 raise ComputerError(
                     "The tab changed during the preview. Did not click."
                 )
-            sampled, aimed = True, tab
-            return point
+            sampled, aimed, ident = True, tab, fresh
+            return fresh.centre()
 
         if guard:
             marker, check = guard
@@ -3714,14 +3780,23 @@ class ControlProvider(Provider):
                 aim,
                 lambda x, y: self._pointer.show(x, y, marker, label="Click"),
                 check,
-                lambda: False,
+                # _locate already compared the fresh target to the original
+                # relative position. Only one corrective glide is allowed.
+                lambda: bool(ident.visual_frame),
             )
             check()
         else:
             point = aim()
+        if self._table.owner(hwnd) != (self.win.pid(hwnd), self.win.class_name(hwnd)):
+            raise ComputerError("The window changed during the preview. Did not click.")
+        if guard:
+            check()
         self.step_check = None
         release = self.win.click(
-            *point, hwnd, on_sent=self._pointer.pulse if guard else None
+            *point,
+            hwnd,
+            on_sent=self._pointer.pulse if guard else None,
+            visual_frame=ident.visual_frame,
         )
         if guard and isinstance(release, int) and not isinstance(release, bool):
             self.input_guard.note_click(release)
@@ -3765,13 +3840,13 @@ class ControlProvider(Provider):
                 elif ident.icon_pixels:
                     after = icon_state()
                     effect = after if before and after and before != after else None
-                    if effect is None and after == before and ident.icon_frame:
+                    if effect is None and after == before and ident.visual_frame:
                         # Owner-drawn surfaces may expose only caption buttons.
                         # Observe the exact icon, never the whole window delta.
                         from gaia.computer.providers.windows import icons
 
                         frame, origin = visual.capture(hwnd)
-                        if (*origin, *frame.size) != ident.icon_frame:
+                        if (*origin, *frame.size) != ident.visual_frame:
                             break
                         pixels = icons.fingerprint(
                             frame, origin, ident.rect, observing=True

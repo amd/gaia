@@ -75,6 +75,9 @@ class FakeWin:
         self.classes = {10: cls}
         self.images = {pid: image}
 
+    def window_frame(self, hwnd):
+        return None
+
     def is_window(self, hwnd):
         return hwnd in self.pids
 
@@ -2093,6 +2096,140 @@ def test_canvas_click_observes_only_stable_shape_replacement(monkeypatch, case):
         assert len(live) >= 2
         assert "visual label" in outcome["detail"]
         assert "now" not in outcome
+
+
+@pytest.mark.parametrize("kind", ["label", "icon"])
+@pytest.mark.parametrize(
+    "case", ["before", "glide", "twice", "reflow", "resize", "stale", "replaced"]
+)
+def test_visual_aim_follows_only_verified_window_translation(monkeypatch, kind, case):
+    from unittest.mock import Mock
+
+    from PIL import Image
+
+    from gaia.computer.providers.windows import visual
+
+    if kind == "icon":
+        provider, target, frame, locate = _icon_window(monkeypatch)
+        centre = 25
+    else:
+        provider, label, _ = _window_ocr(monkeypatch)
+        (target,) = provider.find("control", "app visual label Timer")
+        frame = Image.new("RGB", (300, 200))
+        centre = 50
+
+    win = provider._win
+    win.click = Mock(return_value=None)
+    provider._pointer = Mock()
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+    monkeypatch.setattr(c, "_wait_for_preview", lambda _: None)
+    point = [-640, 85] if case == "before" else [0, 0]
+    win.window_frame = lambda hwnd: (
+        (0, 0, *frame.size) if case == "stale" else (*point, *frame.size)
+    )
+
+    def show(x, y, marker, label):
+        if case == "twice":
+            point[0] += 80
+        elif case != "before":
+            point[:] = [-640, 85]
+        if case == "replaced":
+            win.pids[10] += 1
+
+    provider._pointer.show.side_effect = show
+
+    def capture(hwnd):
+        if point[0] and case == "resize":
+            return frame.resize((frame.width + 10, frame.height)), tuple(point)
+        if point[0] and case == "reflow" and kind == "icon":
+            return Image.new("RGB", frame.size), tuple(point)
+        return frame, tuple(point)
+
+    def read(image, origin, query, verify=False):
+        if verify:
+            return None
+        x, y = origin
+        if x and case == "reflow":
+            x += 5
+        return visual.Label("Timer", (40 + x, 40 + y, 60 + x, 60 + y), True)
+
+    monkeypatch.setattr(visual, "capture", capture)
+    monkeypatch.setattr(visual, "read", read)
+    hwnd, gen, n, item = provider._entry(target.address)
+
+    def run():
+        return provider._visual_click(
+            hwnd, gen, n, item, c.action_risk(item, "click"), (1, lambda: None)
+        )
+
+    if case in ("before", "glide"):
+        result = run()
+        assert result["confirmed"] == (kind == "label")
+        win.click.assert_called_once()
+        assert win.click.call_args.args == (centre - 640, centre + 85, 10)
+        assert win.click.call_args.kwargs["visual_frame"] == (-640, 85, *frame.size)
+        assert provider._pointer.show.call_count == (1 if case == "before" else 2)
+    else:
+        with pytest.raises(ComputerError):
+            run()
+        win.click.assert_not_called()
+    if kind == "icon":
+        locate.assert_called_once()
+
+
+@pytest.mark.parametrize("case", ["moved", "covered", "focus", "unavailable"])
+def test_visual_click_final_native_hit_test_aborts_before_input(case):
+    import ctypes
+    from ctypes import wintypes
+    from unittest.mock import Mock
+
+    win = object.__new__(c._Win32)
+    win.ctypes, win.wt = ctypes, wintypes
+    win.user32 = api = Mock()
+    api.GetSystemMetrics.side_effect = {76: 0, 77: 0, 78: 1920, 79: 1080}.__getitem__
+
+    def rect(hwnd, pointer):
+        pointer._obj.left = 5 if case == "moved" else 0
+        pointer._obj.right = pointer._obj.left + 200
+        pointer._obj.bottom = 160
+        return case != "unavailable"
+
+    api.GetWindowRect.side_effect = rect
+    api.GetAncestor.side_effect = lambda hwnd, mode: hwnd
+    api.GetForegroundWindow.return_value = 11 if case == "focus" else 10
+    api.WindowFromPoint.return_value = 11 if case == "covered" else 10
+    with pytest.raises(ComputerError, match="Did not click"):
+        win.click(25, 25, 10, visual_frame=(0, 0, 200, 160))
+    api.SendInput.assert_not_called()
+
+
+@pytest.mark.parametrize("case", ["once", "twice", "resize", "changed", "missing"])
+def test_visual_lookup_discards_only_a_torn_translation(monkeypatch, case):
+    from unittest.mock import Mock
+
+    from gaia.computer.providers.windows import visual
+
+    provider, label, _ = _window_ocr(monkeypatch)
+    (target,) = provider.find("control", "app visual label Timer")
+    old = (0, 0, 300, 200)
+    new = (-400, 200, 300, 200)
+    if case == "resize":
+        new = (-400, 200, 320, 200)
+    positions = [old, new, old if case == "twice" else new]
+    provider._win.window_frame = Mock(side_effect=positions + [new] * 4)
+    monkeypatch.setattr(visual, "capture", lambda hwnd: (Mock(size=new[2:]), new[:2]))
+    x, y = new[:2]
+    if case == "changed":
+        x += 7
+    after = visual.Label("Timer", (x + 40, y + 40, x + 60, y + 60), True)
+    read = Mock(side_effect=[None, None if case == "missing" else after])
+    monkeypatch.setattr(visual, "read", read)
+    if case == "once":
+        assert provider._current(target.address)[2].centre() == (-350, 250)
+    else:
+        with pytest.raises(ComputerError):
+            provider._current(target.address)
+    assert read.call_count == (1 if case == "resize" else 2)
 
 
 def test_changed_icon_rejected_without_a_second_model_call(monkeypatch):

@@ -323,8 +323,10 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
     if (op === '_click') {
         const app = desktopAppName(last.detail ?? '');
         const query = desktopArgs(last.detail).query;
-        if (app && typeof query === 'string' && query.startsWith('visual label '))
-            return { label: last.active ? t('activity.desktopClickingIn', { app }) : toolRowText(last, t), urgent };
+        if (typeof query === 'string' && query.startsWith('visual label ')) {
+            const active = app ? t('activity.desktopClickingIn', { app }) : t('activity.desktopLabelSearch');
+            return { label: last.active ? active : toolRowText(last, t), urgent };
+        }
     }
     if (op === '_reorder' && last.success && !last.active && last.desktopObservation === 'transferred')
         return { label: t('activity.desktopTransferred'), urgent };
@@ -578,10 +580,10 @@ function visualMatchLabel(step: ActivityRow, t: Translate): string | undefined {
     const region = 'activity.desktopRegion' + index;
     // The harness may supply the visual query after the model emitted its arguments.
     // windowRegion is set only for a single verified window image result.
-    if (app && args.operation === 'click' && isMessageKey(region)
+    if (args.operation === 'click' && isMessageKey(region)
         && step.success === true && !step.active && step.desktopObservation !== 'unconfirmed'
         && typeof args.query === 'string' && args.query.startsWith('visual label '))
-        return t('activity.desktopClickedIn', { app }) + ' · ' + t(region);
+        return (app ? t('activity.desktopClickedIn', { app }) : t('activity.desktopLabelClick')) + ' · ' + t(region);
     if (app && args.operation === 'controls' && isMessageKey(region))
         return t('activity.desktopMatched', { app, region: t(region) });
 }

@@ -3841,6 +3841,20 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
     }
     if (error == "No readable short labels in the window image.")
         return "I couldn't read any labels in that window.";
+    if (!screenshotClickLabel(turnRequest()).empty() && error.is_string()) {
+        const auto& reason = error.get_ref<const std::string&>();
+        if (reason.find("The window image changed size. Find the target again.") != std::string::npos)
+            return "The window resized before I could verify the target. I didn't click.";
+        if (reason.find("The visual label changed or moved. Find it again.") != std::string::npos)
+            return "I couldn't confirm the label at the same spot in the window. I didn't click.";
+        if (reason == "The window moved during capture. Did not click." ||
+            reason == "The window moved after the preview. Did not click." ||
+            reason == "The control moved during the preview. Did not click." ||
+            reason == "The captured window position is stale. Did not click.")
+            return "The target moved before I could verify it. I didn't click.";
+        if (reason.find("Did not click: another window is in front") == 0)
+            return "Another window covered the target or took focus. I didn't click.";
+    }
     if (error == "Exact screenshot label not found.")
         return "I couldn't locate that exact label in the window. I didn't click.";
     if (error == "No unique clickable label in the window image.")
