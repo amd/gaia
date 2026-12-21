@@ -401,6 +401,32 @@ func TestDesktopRepeatedReadsMatchOnlyOneWindowTarget(t *testing.T) {
 	}
 }
 
+func TestDesktopSearchSummaryPreservesDetailsAndFailures(t *testing.T) {
+	step := func(op, app, control string) ActivityItem {
+		args, _ := json.Marshal(map[string]string{"operation": op, "app": app, "query": "Character Map", "control": control})
+		return ActivityItem{Kind: "tool", Tool: "pc_app", Call: desktopCall(args), Done: true}
+	}
+	read := step("controls", "Character Map", "")
+	click := step("click", "app:charmap", "Search [abcdef123456]")
+	items := []ActivityItem{step("open", "", ""), read, step("type", "charmap", ""), read, click, read}
+	got := buildEntries(items, false, true)
+	if len(got) != 1 || got[0].desktopSummary != "Searched in Character Map" || len(got[0].items) != len(items) {
+		t.Fatalf("unexpected summary %+v", got)
+	}
+	if len(buildEntries(items, true, true)) != len(items) {
+		t.Fatal("lost expanded steps")
+	}
+	for _, bad := range []ActivityItem{
+		step("controls", "Notepad", ""), click,
+		{Kind: "tool", Tool: "pc_app", Done: true, Call: read.Call, DesktopUnconfirmed: true},
+		{Kind: "tool", Tool: "pc_app", Done: true, Call: read.Call, Detail: "failed"},
+	} {
+		if len(buildEntries(append(items, bad), false, true)) == 1 {
+			t.Fatal("folded a different app, duplicate click or unverified outcome")
+		}
+	}
+}
+
 func TestDesktopImageClickSummary(t *testing.T) {
 	step := func(op, app, query string) ActivityItem {
 		args, _ := json.Marshal(map[string]string{"operation": op, "app": app, "query": query})

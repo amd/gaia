@@ -3516,3 +3516,63 @@ def test_action_receipt_only_marks_visible_changed_display_text(hidden, password
         ["Result 42"] if hidden is False and not password else []
     )
     assert c._judge("click", "", {"baseline": (rows, rows)}, now) is None
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "code",
+        "name",
+        "fragment",
+        "duplicate",
+        "hidden",
+        "stale",
+        "moved",
+        "owner",
+        "ambiguous",
+    ],
+)
+def test_recheck_changed_text_is_fresh_and_read_only(case):
+    from unittest.mock import Mock
+
+    p = ControlProvider()
+    p._win = Mock()
+    p._win.foreground.side_effect = [10, 11 if case == "moved" else 10]
+    p._win.pid.return_value = 6 if case == "owner" else 5
+    p._win.class_name.return_value = "Win"
+    info = WindowInfo(10, pid=5, app="studio", class_name="Win")
+    name = "U+00A3: Pound Sign"
+    gen, (n,) = p._table.register(10, 5, "Win", [ident("Search")])
+    labels = [name, "Other Sign"] if case == "ambiguous" else [name]
+    now = {
+        "fingerprint": [row(c.TEXT, str(i), s) for i, s in enumerate(labels)],
+        "visible_text": set(labels),
+    }
+    p._com = Mock(return_value=now)
+    result = p._confirm(10, gen, n, ident("Search"), "click", "", {}, "")
+    assert result["confirmed"]
+    ui = Mock()
+
+    def fresh(hwnd, *, visible_text):
+        assert hwnd == 10
+        value = "Other" if case == "stale" else name
+        if case != "hidden":
+            visible_text.add(value)
+        return [row(c.TEXT, "label", value)] * (2 if case == "duplicate" else 1)
+
+    ui.fingerprint.side_effect = fresh
+    p._com = lambda fn: fn(ui)
+    term = {"name": "pound sign", "fragment": "A3", "ambiguous": "sign"}.get(
+        case, "U+00A3"
+    )
+    items = p._recheck_display(info, c._words(term))
+    if case in {"code", "name"}:
+        assert len(items) == 1
+        assert items[0].name == name
+        assert items[0].properties["source"] == "Windows UI Automation"
+        assert items[0].actions == []
+        with pytest.raises(NotSupported):
+            p.act(items[0].address, "click", {})
+        assert p._last_display is None
+    else:
+        assert not items

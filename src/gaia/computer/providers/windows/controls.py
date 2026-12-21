@@ -342,6 +342,10 @@ class Identity:
                 and not looks_secret(self.name, "")
                 else []
             )
+        if self.control_type == TEXT:
+            # A static display label has no actionable surface. In particular
+            # it must not inherit the patternless control's click fallback.
+            return []
         if self.date_step:
             return ["click"]
         if self.control_type == SLIDER and RANGE in self.patterns:
@@ -2052,6 +2056,7 @@ class ControlProvider(Provider):
         self._win: Optional[_Win32] = None
         self._uia: Optional[_Uia] = None
         self._table = SnapshotTable()
+        self._last_display = None
         self.bags_dialog = False
         self.input_guard = None
         self.expected_visual_label = None
@@ -2387,6 +2392,8 @@ class ControlProvider(Provider):
                 )
             else:
                 out += self._find_in(info, plan.words)
+        if not out and not visual and len(open_) == 1 and plan.words:
+            out = self._recheck_display(open_[0], plan.words)
         if self.title_bar_only and not out and len(open_) == 1 and plan.words:
             out += self._visual_list(open_[0], plan.words)
         if len(open_) != 1:
@@ -3013,6 +3020,39 @@ class ControlProvider(Provider):
             return []
         return self._visual_resource(info, ident)
 
+    def _recheck_display(self, info, words):
+        """Re-read a recently changed label when no interactive control matched."""
+        if not self._last_display or info.app == "managedchrome":
+            return []
+        hwnd, owner, labels = self._last_display
+        if hwnd != info.hwnd or owner != (info.pid, info.class_name):
+            return []
+        # Use complete consecutive words. A fragment of a number or one of
+        # several matching labels is insufficient evidence for an answer.
+        needle = " " + " ".join(words) + " "
+        matches = [s for s in labels if needle in " " + " ".join(_words(s)) + " "]
+        if len(matches) != 1 or self.win.foreground() != hwnd:
+            return []
+        name = matches[0]
+        visible = set()
+        rows = self._com(lambda ui: ui.fingerprint(hwnd, visible_text=visible))
+        if (
+            name not in visible
+            or sum(r[0] == TEXT and r[2] == name for r in rows) != 1
+            or self.win.foreground() != hwnd
+            or self.win.pid(hwnd) != info.pid
+            or self.win.class_name(hwnd) != info.class_name
+        ):
+            return []
+        # No live element, patterns or coordinates. This evidence must never
+        # become a click target, even if the original provider offered Invoke.
+        label = Identity(control_type=TEXT, name=name, read_only=True)
+        resources = self._visual_resource(info, label)
+        resources[0].properties.update(
+            role="visible text", source="Windows UI Automation"
+        )
+        return resources
+
     def _visual_resource(self, info, ident):
         gen, (n,) = self._table.register(info.hwnd, info.pid, info.class_name, [ident])
         return [
@@ -3540,6 +3580,7 @@ class ControlProvider(Provider):
     # -- acting --------------------------------------------------------------
 
     def act(self, address: str, action: str, args: Dict[str, Any]) -> Dict[str, Any]:
+        self._last_display = None
         hwnd, gen, n, ident = self._entry(address)
         if action not in ident.actions:
             raise NotSupported(
@@ -3980,6 +4021,12 @@ class ControlProvider(Provider):
                     # state, never infer an Equals click from a stale result.
                     return {"confirmed": True, "calculator_display": display}
             if result is not None:
+                if action in ("click", "press") and result.get("visible_text"):
+                    self._last_display = (
+                        hwnd,
+                        self._table.owner(hwnd),
+                        tuple(result["visible_text"]),
+                    )
                 return result
             if time.monotonic() >= deadline:
                 break

@@ -320,6 +320,51 @@ func foldImageClick(entries []workEntry) []workEntry {
 	return []workEntry{{kind: "act", src: headDerived, desktopSummary: summary, items: calls}}
 }
 
+// Summarize only an uninterrupted search in one recognized app. The
+// expanded view still shows the typed action, click and individual reads.
+func foldDesktopSearch(entries []workEntry) []workEntry {
+	var calls []ActivityItem
+	var app string
+	located, typed, submitted := false, false, false
+	for _, entry := range entries {
+		if entry.kind != "act" || entry.src != headDerived || entry.desktopSummary != "" {
+			return entries
+		}
+		for _, it := range entry.items {
+			name := computerApp(it.Call.desktopTarget)
+			if name == "" || (app != "" && app != name) || !settledDesktopStep(it) || it.Detail != "" {
+				return entries
+			}
+			app = name
+			switch it.Call.desktopStep {
+			case "open":
+				if len(calls) != 0 {
+					return entries
+				}
+			case "controls":
+				located = true
+			case "type":
+				if typed || !located {
+					return entries
+				}
+				typed, located = true, false
+			case "submit-search":
+				if !typed || submitted || !located {
+					return entries
+				}
+				submitted = true
+			default:
+				return entries
+			}
+			calls = append(calls, it)
+		}
+	}
+	if !submitted {
+		return entries
+	}
+	return []workEntry{{kind: "act", src: headDerived, desktopSummary: "Searched in " + app, items: calls}}
+}
+
 // A failed action must stay visible, but a sequence of empty OCR
 // lookups leading to a match only needs the final region in compact mode.
 func joinImageSearch(e workEntry, it ActivityItem, src int) bool {
@@ -434,7 +479,7 @@ func buildEntries(items []ActivityItem, expanded, finished bool) []workEntry {
 		}
 	}
 	if finished && !expanded {
-		return foldImageClick(out)
+		return foldImageClick(foldDesktopSearch(out))
 	}
 	return out
 }

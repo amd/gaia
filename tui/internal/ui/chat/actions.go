@@ -116,7 +116,7 @@ func desktopCall(args json.RawMessage) callInfo {
 	app := computerApp(target)
 	op := argValue(args, "operation")
 	info := callInfo{Category: "desktop", desktopTarget: target, desktopStep: op}
-	if op == "find" {
+	if op == "find" || op == "open" {
 		info.desktopTarget = strings.TrimPrefix(strings.ToLower(argValue(args, "query")), "app:")
 	}
 	switch op {
@@ -210,6 +210,13 @@ func desktopCall(args json.RawMessage) callInfo {
 		info.Derived = strings.ToUpper(op[:1]) + op[1:] + targetKind
 		if app != "" {
 			info.Derived += " in " + app
+		}
+		if op == "click" && app != "" && app != "Chrome" {
+			label := desktopRef.ReplaceAllString(argValue(args, "control"), "")
+			if strings.EqualFold(label, "Search") || strings.EqualFold(label, "Find") {
+				info.desktopStep = "submit-search"
+				info.Derived = "Click " + label + " in " + app
+			}
 		}
 		if op == "click" && argValue(args, "control") == "" && argValue(args, "query") != "" {
 			info.desktopStep = "aim"
