@@ -756,7 +756,6 @@ def _lemonade_health(base_url: Optional[str]) -> Dict[str, Any]:
             "lemonade_base_url": tried,
             "lemonade_reachable": False,
             "lemonade_status": "bad-address",
-            "lemonade_status_detail": str(exc),
         }
     state: Dict[str, Any] = {"lemonade_base_url": client.base_url}
     try:
@@ -769,19 +768,23 @@ def _lemonade_health(base_url: Optional[str]) -> Dict[str, Any]:
     except Exception as exc:  # pylint: disable=broad-exception-caught
         logger.debug("[lemonade] health probe failed: %s", exc)
         state["lemonade_reachable"] = False
-        state["lemonade_status"] = _lemonade_failure_status(exc)
-        state["lemonade_status_detail"] = str(exc)
+        status = _lemonade_failure_status(exc)
+        if status is not None:
+            state["lemonade_status"] = status
     return state
 
 
-def _lemonade_failure_status(exc: Exception) -> str:
+def _lemonade_failure_status(exc: Exception) -> Optional[str]:
     """Why the health probe failed, in words the TUI's chip can show.
 
     The classes and the HTTP status come from the client's own error
     taxonomy, so a key-locked server is not reported as a stopped one and a
-    busy one (5xx) is not reported as either. Anything unrecognised is a
-    plain reachability failure.
+    busy one (5xx) is not reported as either. ``unreachable`` means only a
+    real transport failure; anything else unrecognised returns None and the
+    status ping leaves the field out rather than guess.
     """
+    import requests
+
     from gaia.llm.lemonade_client import (
         LemonadeAuthError,
         LemonadeServerDownError,
@@ -797,7 +800,13 @@ def _lemonade_failure_status(exc: Exception) -> str:
         return "not-running"
     if isinstance(exc, LemonadeUnresponsiveError):
         return "unresponsive"
-    return "unreachable"
+    cause: Optional[BaseException] = exc
+    while cause is not None:
+        # ConnectTimeout is a ConnectionError too.
+        if isinstance(cause, requests.exceptions.ConnectionError):
+            return "unreachable"
+        cause = cause.__cause__
+    return None
 
 
 def switch_model(

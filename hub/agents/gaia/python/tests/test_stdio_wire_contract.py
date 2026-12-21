@@ -444,11 +444,17 @@ def test_context_usage_matches_the_fixture(tmp_path):
 
 def test_every_lemonade_status_is_in_the_shared_vocabulary():
     """The values gaiapy and gaiacpp emit are listed once, in the wire fixture."""
+    import requests
+
     from gaia.llm.lemonade_client import (
         LemonadeAuthError,
+        LemonadeClientError,
         LemonadeServerDownError,
         LemonadeUnresponsiveError,
     )
+
+    refused = LemonadeClientError("Request failed: refused")
+    refused.__cause__ = requests.exceptions.ConnectionError("refused")
 
     allowed = set(WIRE["lemonade_status_values"])
     cases = [
@@ -456,7 +462,7 @@ def test_every_lemonade_status_is_in_the_shared_vocabulary():
         LemonadeAuthError("401"),
         LemonadeServerDownError(message="down"),
         LemonadeUnresponsiveError("slow"),
-        ConnectionRefusedError("refused"),
+        refused,
     ]
     assert "ok" in allowed
     for exc in cases:
