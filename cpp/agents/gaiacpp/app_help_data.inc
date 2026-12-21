@@ -578,7 +578,7 @@ constexpr SectionEntry kSections[] = {
      "Getting started \342\200\272 Other ways to install \342\200\272 npm",
      "The npm package handles everything \342\200\224 on first run it auto-installs Python, the GAIA backend, Lemonade Server, and a minimal model.\n"
          "\n"
-         "**Requires:** Node.js 20+ (`winget install OpenJS.NodeJS.LTS` on Windows, `brew install node@22` on macOS)\n"
+         "**Requires:** Node.js 26+ (`winget install OpenJS.NodeJS.LTS` on Windows, `brew install node` on macOS)\n"
          "\n"
          "```bash\n"
          "npm install -g @amd-gaia/agent-ui\n"

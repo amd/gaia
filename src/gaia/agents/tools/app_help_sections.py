@@ -283,7 +283,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Getting started › Other ways to install › npm",
-        "The npm package handles everything — on first run it auto-installs Python, the GAIA backend, Lemonade Server, and a minimal model.\n\n**Requires:** Node.js 20+ (`winget install OpenJS.NodeJS.LTS` on Windows, `brew install node@22` on macOS)\n\n```bash\nnpm install -g @amd-gaia/agent-ui\ngaia-ui\n```\n\nThe Agent UI opens automatically at http://127.0.0.1:4200.\n\n| Flag | Description |\n|------|-------------|\n| `gaia-ui --port 8080` | Custom port |\n| `gaia-ui --no-open` | Don't auto-open the browser |\n| `gaia-ui --serve` | Serve frontend only (Node.js static server) |\n| `gaia-ui --version` | Show version |\n\n**Update:**\n\n```bash\nnpm install -g @amd-gaia/agent-ui@latest\n```",
+        "The npm package handles everything — on first run it auto-installs Python, the GAIA backend, Lemonade Server, and a minimal model.\n\n**Requires:** Node.js 26+ (`winget install OpenJS.NodeJS.LTS` on Windows, `brew install node` on macOS)\n\n```bash\nnpm install -g @amd-gaia/agent-ui\ngaia-ui\n```\n\nThe Agent UI opens automatically at http://127.0.0.1:4200.\n\n| Flag | Description |\n|------|-------------|\n| `gaia-ui --port 8080` | Custom port |\n| `gaia-ui --no-open` | Don't auto-open the browser |\n| `gaia-ui --serve` | Serve frontend only (Node.js static server) |\n| `gaia-ui --version` | Show version |\n\n**Update:**\n\n```bash\nnpm install -g @amd-gaia/agent-ui@latest\n```",
     ),
     (
         "agent_ui",
