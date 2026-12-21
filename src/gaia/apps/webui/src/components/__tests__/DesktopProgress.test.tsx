@@ -543,6 +543,22 @@ it('distinguishes live flight work and waiting from completed price comparisons'
     }
 });
 
+it('folds a rejected day change followed by a verified pending grid into one outcome', () => {
+    const flight = (id: number, detail: string): ActivityRow => ({
+        ...reads[0], id, detail: 'app: app:managedchrome\n' + detail,
+    });
+    const rejected = { ...flight(1, 'operation: click\ncontrol: Departure previous day arrow [655b9301d00e]'),
+        success: false, result: 'error: Argument validation failed: Day arrows change the search dates.' };
+    const opened = { ...flight(2, 'operation: click\ncontrol: Date grid [aed8e0004275]'),
+        desktopObservation: 'pending' as const };
+    const pending = { ...flight(3, 'operation: controls\nquery: Scroll'), desktopObservation: 'pending' as const };
+    expect(transcriptSummary([rejected, opened, pending])).toBe('Calendar prices did not load (1 failed)');
+    expect(transcriptSummary([rejected, opened, { ...pending, success: false }]))
+        .not.toContain('Calendar prices did not load');
+    expect(transcriptSummary([rejected, opened, { ...pending, declined: true }]))
+        .not.toBe('Calendar prices did not load (1 failed)');
+});
+
 it('keeps the calendar outcome when a native call names Google Flights via app', () => {
     const open = { ...reads[0], detail: 'app: Google Flights\noperation: open\nvalue: SEA to LAS 2027-02-06 2027-02-11' };
     const grid = { ...reads[1], desktopObservation: 'pending' as const,

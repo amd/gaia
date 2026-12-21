@@ -1116,6 +1116,8 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
                 verified = 'activity.flightCheck';
             if (row.success && last === 'activity.flightGrid' && row.desktopObservation === 'prices')
                 verified = 'activity.flightGrid';
+            if (row.success && last === 'activity.flightPending' && row.desktopObservation === 'pending')
+                verified = 'activity.flightPending';
         }
         const summary = verified;
         if (summary)
