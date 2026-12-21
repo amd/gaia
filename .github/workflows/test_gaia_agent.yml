@@ -14,6 +14,7 @@ on:
     branches: [ main ]
     paths:
       - '.github/workflows/test_gaia_agent.yml'
+      - '.github/actions/setup-venv/**'
       - '.github/workflows/build_gaiapy.yml'
       # test_check_wheel_starter_skills.py reads this build action.
       - '.github/actions/build-agent-wheel/**'
@@ -94,6 +95,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - '.github/workflows/test_gaia_agent.yml'
+      - '.github/actions/setup-venv/**'
       - '.github/workflows/build_gaiapy.yml'
       # test_check_wheel_starter_skills.py reads this build action.
       - '.github/actions/build-agent-wheel/**'
@@ -195,7 +197,9 @@ jobs:
           python-version: '3.12'
 
       - name: Install uv
-        run: curl -LsSf https://astral.sh/uv/install.sh | sh
+        uses: ./.github/actions/setup-venv
+        with:
+          uv-only: 'true'
 
       - name: Install dependencies
         run: |
