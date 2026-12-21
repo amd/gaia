@@ -7393,6 +7393,24 @@ TEST_F(GaiacppSidecar, DesktopLookupInvalidRouteAsksOnceWithoutTryingOtherApps) 
     EXPECT_EQ(modelRequests().size(), 1u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupDeclinedAppDiscoveryEndsMouseRequest) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "skip-find"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation","find"}, {"query","Cloud"}}));
+    mock().pushResponse(answerReply("Unexpected recovery."));
+    Turn run(port_, queryBody("skip-find", "In Cloud, open chats. Then open home in Slack and check for threads. Use the mouse.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("skip-find", "deny", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(10))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->value("answer", ""), "I skipped the app lookup as requested.");
+    ASSERT_EQ(modelRequests().size(), 1u);
+    EXPECT_EQ(modelRequests().back().at("tools").size(), 1u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupStopsIdenticalRejectedLookupsInTerminal) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN}

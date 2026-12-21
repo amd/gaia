@@ -4341,7 +4341,13 @@ bool desktopLookupRequest(const std::string& request) {
     // ambiguous web searches and mixed requests on the general route.
     static const std::regex utilitySearch(
         R"(^(?:please +)?(?:open|launch|start) +(?:character map|charmap|clock|calculator|notepad|paint) *,? +(?:and |then )?(?:look up |search for |find )\S)");
-    const bool pointer = (std::regex_search(text, mouseGesture) && std::regex_search(text, mouseClick) &&
+    // App-first pointer navigation can name a third-party app outside the
+    // bundled tab routes. Keep discovery available and apply the mixed-task
+    // exclusions below before narrowing to the desktop.
+    static const std::regex appFirst(
+        R"(^(?:please +)?in +[a-z0-9][a-z0-9 +_-]{0,48}, +(?:open|select|click|switch to) +)");
+    const bool pointer = (std::regex_search(text, mouseGesture) &&
+                          (std::regex_search(text, mouseClick) || std::regex_search(text, appFirst)) &&
                           std::regex_search(text, appContext)) ||
                          std::regex_search(text, searchClick);
     // Media transport controls are frequently drawn directly on a canvas.
@@ -4864,6 +4870,15 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         if (result.contains("status") && result.at("status") == "denied" &&
             result.contains("hint") && result.at("hint") == ToolRegistry::declinedHint())
             return "I skipped the window check as requested.";
+    }
+    // Declining app discovery resolves a desktop-only request. Mixed tasks
+    // can still use unrelated tools for their remaining work.
+    if (desktopLookup_ && !options_.scheduledDesktop && result.contains("status") &&
+        result.at("status") == "denied" && result.contains("hint") &&
+        result.at("hint") == ToolRegistry::declinedHint() && !turnToolCalls().empty()) {
+        const auto& args = turnToolCalls().back().args;
+        if (args.is_object() && args.contains("operation") && args.at("operation") == "find")
+            return "I skipped the app lookup as requested.";
     }
     if (error == "No readable short labels in the window image.")
         return "I couldn't read any labels in that window.";
