@@ -252,6 +252,21 @@ public:
     /// history's length before the turn finds the turn's own messages from it.
     size_t messagesRemovedLastTurn() const { return removedLastTurn_; }
 
+    /// The agent-loop step the query in progress is on (0 before its first step).
+    int turnStep() const { return turnStep_; }
+
+    /// Tool calls the query in progress has made, and how many of them failed.
+    struct TurnToolCallCounts {
+        int calls = 0;
+        int errors = 0;
+    };
+    TurnToolCallCounts turnToolCallCounts() const {
+        TurnToolCallCounts counts;
+        counts.calls = static_cast<int>(turnToolCalls_.size());
+        for (const auto& call : turnToolCalls_) counts.errors += call.ok() ? 0 : 1;
+        return counts;
+    }
+
     /// Get a snapshot of the current conversation history (for session persistence).
     /// Returns a copy to avoid races with processQuery() on another thread.
     std::vector<Message> history() const {

@@ -1419,10 +1419,17 @@ def build_parser():
     parser.add_argument(
         "--output-format",
         dest="print_output_format",
-        choices=["text", "json"],
+        choices=["text", "json", "stream-json"],
         default=None,
         help="With -p: text (default) prints the answer; json prints one result object "
-        "with steps, tool calls and tokens",
+        "with steps, tool calls and tokens; stream-json prints one JSON line per step, "
+        "then the final record",
+    )
+    parser.add_argument(
+        "--quiet",
+        dest="print_quiet",
+        action="store_true",
+        help="With -p: no step trace on stderr, only the answer or record",
     )
     parser.add_argument(
         "--verbose",
@@ -5357,6 +5364,7 @@ def main(argv=None):
     print_only = {
         "--model": args.print_model is not None,
         "--output-format": args.print_output_format is not None,
+        "--quiet": args.print_quiet,
         "--verbose": args.print_verbose,
         "--max-steps": args.print_max_steps is not None,
         "--time-limit": args.print_time_limit is not None,
@@ -5475,6 +5483,7 @@ def main(argv=None):
                 no_web=args.print_no_web,
                 no_skills=args.print_no_skills,
                 yes=args.print_yes,
+                quiet=args.print_quiet,
             )
         )
 

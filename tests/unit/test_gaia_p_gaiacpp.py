@@ -389,6 +389,14 @@ def test_allowed_tools_reach_gaiacpp_as_one_list(monkeypatch, gaiacpp, started):
     ]
 
 
+def test_quiet_and_stream_json_reach_gaiacpp(monkeypatch, gaiacpp, started):
+    argv = ["-p", "hi", "--output-format", "stream-json", "--quiet"]
+    assert _main(monkeypatch, argv) == 0
+    assert started == [
+        [str(gaiacpp), "-p", "--output-format", "stream-json", "--quiet", "--", "hi"]
+    ]
+
+
 def test_time_limit_reaches_gaiacpp_as_its_own_time_limit(
     monkeypatch, gaiacpp, started
 ):
