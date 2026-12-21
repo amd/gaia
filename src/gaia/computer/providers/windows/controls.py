@@ -3277,6 +3277,21 @@ class ControlProvider(Provider):
     def _find_in(self, info: WindowInfo, words: Sequence[str]) -> List[Resource]:
         if info.app == "simpress":
             query = " ".join(words)
+            if query in {"slide position", "slide count", "current slide"}:
+                position = self._slide_position(info)
+                if not position:
+                    raise Refused(
+                        "Cannot verify the current slide. Show the Slides pane in Normal view."
+                    )
+                number, total = position
+                return self._visual_resource(
+                    info,
+                    Identity(
+                        name=f"Slide {number} of {total}",
+                        control_type=TEXT,
+                        read_only=True,
+                    ),
+                )
             if query in {"slide title", "title placeholder", "click to add title"}:
                 return self._visual_list(info, ["Click", "to", "add", "Title"])
             if query in {
@@ -3757,6 +3772,14 @@ class ControlProvider(Provider):
         ):
             raise Refused("The active dialog changed. Find it again.")
 
+    def _slide_position(self, info):
+        from gaia.computer.providers.windows import impress
+
+        owner = self._window_guard(info)
+        position = self._com(lambda ui: impress.position(ui, info.hwnd))
+        owner()
+        return position
+
     def _dismiss_dialog(self, info, ident):
         win = self.win
         popup = ident.dialog_hwnd
@@ -3962,6 +3985,20 @@ class ControlProvider(Provider):
             return self._click(hwnd, gen, n, ident, expected, guard, slide_text=text)
         if action == "click":
             return self._click(hwnd, gen, n, ident, expected, guard)
+        insertion = None
+        if (
+            action == "press"
+            and ident.control_type == MENUITEM
+            and " ".join(ident.name.split()).casefold()
+            in {"new slide", "new slide ctrl+m"}
+            and self._window_app(hwnd) == "simpress"
+        ):
+            info = self._window_info(hwnd)
+            insertion = self._slide_position(info)
+            if not insertion:
+                raise Refused(
+                    "Cannot verify the slide position. Show the Slides pane in Normal view."
+                )
         before = self._baseline(hwnd, gen, n, ident, action)
         search = (
             action == "type"
@@ -3986,7 +4023,17 @@ class ControlProvider(Provider):
                 action == "type" and _classic_search(ident, text)
             )
             verify = self.input_guard.watch() if injected else guard[1]
-        result = self._confirm(hwnd, gen, n, ident, action, text, before, detail)
+        if insertion:
+            from gaia.computer.providers.windows import impress
+
+            def observe():
+                if verify:
+                    verify()
+                return self._slide_position(info)
+
+            result = impress.confirm_insert(insertion, observe)
+        else:
+            result = self._confirm(hwnd, gen, n, ident, action, text, before, detail)
         if search and result.get("confirmed"):
             result["suggestions"] = self._settings_suggestions(
                 hwnd, gen, n, ident, text, verify, old

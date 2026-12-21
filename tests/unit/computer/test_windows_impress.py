@@ -102,3 +102,52 @@ def test_slide_entry_never_retypes(case, label, monkeypatch):
         return
     w.type_query.assert_called_once()
     w.dismiss.assert_called_once()
+
+
+@pytest.mark.parametrize("after", [None, (2, 4), (3, 4), (2, 5), (4, 6)])
+def test_insert_requires_both_position_and_count(monkeypatch, after):
+    monkeypatch.setattr(impress.time, "sleep", Mock())
+    with pytest.raises(NotConfirmed):
+        impress.confirm_insert((2, 4), lambda: after)
+
+
+def test_insert_waits_for_thumbnails(monkeypatch):
+    monkeypatch.setattr(impress.time, "sleep", Mock())
+    read = Mock(side_effect=[None, (3, 4), (3, 5)])
+    assert impress.confirm_insert((2, 4), read) == {
+        "confirmed": True,
+        "now": "Slide 3 of 5",
+        "previous_total": 4,
+        "slide_number": 3,
+        "slide_total": 5,
+    }
+    assert read.call_count == 3
+
+
+def test_insert_stops_on_interruption():
+    read = Mock(side_effect=UserInterrupted("input"))
+    with pytest.raises(UserInterrupted):
+        impress.confirm_insert((2, 4), read)
+    read.assert_called_once()
+
+
+def test_position_uses_unique_visible_page_and_real_slide_list():
+    def collection(*items):
+        return Mock(Length=len(items), GetElement=Mock(side_effect=items.__getitem__))
+
+    ui = Mock()
+    page = Mock(CurrentName="PageShape: Slide 1", CurrentIsOffscreen=False)
+    view = Mock(CurrentName="Slides View", CurrentIsOffscreen=False)
+    last = Mock(CurrentName="Slide 2")
+    view.FindAll.return_value = collection(Mock(CurrentName="Slide 1"), last)
+    root = ui.auto.ElementFromHandle.return_value
+    root.FindAll.return_value = collection(page, view)
+    assert impress.position(ui, 123) == (1, 2)
+    last.CurrentName = "other"
+    assert impress.position(ui, 123) is None
+    last.CurrentName = "Slide 2"
+    root.FindAll.return_value = collection(page, view, page)
+    assert impress.position(ui, 123) is None
+    root.FindAll.return_value = collection(page, view)
+    view.CurrentIsOffscreen = True
+    assert impress.position(ui, 123) is None

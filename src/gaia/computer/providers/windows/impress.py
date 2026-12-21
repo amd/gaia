@@ -2,10 +2,66 @@
 # SPDX-License-Identifier: MIT
 """Enter one line in a freshly located blank Impress placeholder."""
 
+import re
 import time
 
 from gaia.computer.errors import NotConfirmed, Refused
 from gaia.computer.providers.windows import visual
+
+
+def position(ui, hwnd):
+    """Cross-check the active page against the thumbnail pane in Normal view."""
+    u = ui.U
+    root = ui.auto.ElementFromHandle(hwnd)
+    panes = root.FindAll(
+        u.TreeScope_Descendants,
+        ui.auto.CreatePropertyCondition(
+            u.UIA_ControlTypePropertyId, u.UIA_CustomControlTypeId
+        ),
+    )
+    pages, lists = [], []
+    for i in range(panes.Length):
+        pane = panes.GetElement(i)
+        name = pane.CurrentName or ""
+        match = re.fullmatch(r"PageShape: Slide ([1-9][0-9]*)", name)
+        if match and not pane.CurrentIsOffscreen:
+            pages.append(int(match[1]))
+        if name == "Slides View" and not pane.CurrentIsOffscreen:
+            lists.append(pane)
+    if len(pages) != 1 or len(lists) != 1:
+        return None
+    children = lists[0].FindAll(u.TreeScope_Children, ui.auto.CreateTrueCondition())
+    number = pages[0]
+    if (
+        number > children.Length
+        or children.GetElement(number - 1).CurrentName != f"Slide {number}"
+    ):
+        return None
+    if (
+        children.GetElement(children.Length - 1).CurrentName
+        != f"Slide {children.Length}"
+    ):
+        return None
+    return number, children.Length
+
+
+def confirm_insert(previous, read):
+    """Never repeat the edit. The page and thumbnails can update separately."""
+    number, total = previous
+    for delay in (0, 0.04, 0.08, 0.16, 0.24, 0.32):
+        if delay:
+            time.sleep(delay)
+        if read() == (number + 1, total + 1):
+            return {
+                "confirmed": True,
+                "now": f"Slide {number+1} of {total+1}",
+                "previous_total": total,
+                "slide_number": number + 1,
+                "slide_total": total + 1,
+            }
+    raise NotConfirmed(
+        "control", "press", "New Slide", "slide count or position not verified"
+    )
 
 
 def _empty_caret(image, point, height):
