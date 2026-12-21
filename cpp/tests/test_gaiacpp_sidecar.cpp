@@ -7327,6 +7327,26 @@ TEST_F(GaiacppSidecar, DesktopLookupStopsTabRouteOnFirstMissingTarget) {
     EXPECT_EQ(modelRequests().back().at("tools").size(), 1u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupTabSequenceAcceptsSpokenVisibilityChecks) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json opts = {{"surface","agent_ui"}, {"session_id","visible-route"}, {"model","Qwen4-35B-A3B-GGUF"}};
+    int n = 0;
+    for (const auto& prompt : {
+            "In Claude, open Chats, then go to Home in Slack and check if Threads is visible.",
+            "Open Chats in Claude then in Slack, open Home and tell me if Threads appears.",
+            "Switch to Chats in Claude, then click Home in Slack with the mouse and check whether Threads shows up."}) {
+        mock().pushResponse(answerReply("Unable to confirm."));
+        mock().pushResponse(answerReply("Unable to confirm."));
+        Turn run(port_, queryBody("visible-route-" + std::to_string(++n), prompt, opts));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto tools = modelRequests().back().at("tools");
+        ASSERT_EQ(tools.size(), 1u) << prompt;
+        const auto& props = tools.at(0).at("function").at("parameters").at("properties");
+        EXPECT_EQ(props.at("operation").at("enum"), json::array({"navigate"})) << prompt;
+        EXPECT_EQ(props.at("query").at("enum"), json::array({"Claude Chats > Slack Home"})) << prompt;
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupNamedMouseOutcomeRequiresMatchingEvidence) {
     // Simulate a click receipt that confirms a different label. Never echo
     // this as proof of the user's requested destination.
@@ -7401,6 +7421,9 @@ TEST_F(GaiacppSidecar, DesktopLookupSpokenAppNavigationBindsOnlySingleTab) {
             {"Click Home in Slack then click Code in Claude then delete a file", ""},
             {"Click Home in Slack, then don't click Chats in Claude", ""},
             {"Click Home in Slack then click Code in Claude then click Files in Slack then click Chats in Claude then click Home in Slack", ""},
+            {"Open Chats in Claude then open Home in Slack and check if Threads or Files is visible.", ""},
+            {"Open Chats in Claude then open Home in Slack and check for Threads and delete files.", ""},
+            {"Open Chats in Claude then open Home in Slack and check if Home is visible.", ""},
             {"Select files in Slack", ""}}) {
         mock().pushResponse(answerReply("I could not verify that."));
         mock().pushResponse(answerReply("Unable to confirm."));

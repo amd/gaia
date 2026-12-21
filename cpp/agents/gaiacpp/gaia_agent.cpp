@@ -967,7 +967,7 @@ std::string slackNavigationLabel(const std::string& request) {
     auto text = detail::lowerAscii(detail::trim(request));
     if (text.find("slack") == std::string::npos) return {};
     static const std::regex action(
-        R"(^(?:please |can you |could you )?(in slack,? )?(click(?: on)?|select|go to|switch to) (?:the )?(home|files|activity|dms|direct messages)( tab)?( in slack)?(?: (?:with|using) (?:the |your )?mouse)?(?:,? and tell me (?:when|if) (?:it's|it’s|it is) selected)?[.?!]?$)");
+        R"(^(?:please |can you |could you )?(in slack,? )?(click(?: on)?|select|go to|switch to|open) (?:the )?(home|files|activity|dms|direct messages)( tab)?( in slack)?(?: (?:with|using) (?:the |your )?mouse)?(?:,? and tell me (?:when|if) (?:it's|it’s|it is) selected)?[.?!]?$)");
     std::smatch m;
     if (!std::regex_match(text, m, action) || m[1].matched == m[5].matched ||
         (m[2] == "select" && !m[4].matched)) return {};
@@ -1099,7 +1099,7 @@ std::string claudeNavigationLabel(const std::string& request) {
     if (detail::lowerAscii(check.app) == "claude" || detail::lowerAscii(check.app) == "claudecode")
         text = "in claude, click " + detail::lowerAscii(check.target);
     static const std::regex action(
-        R"(^(?:please |can you |could you )?(in claude(?: code)?(?: app)?,? )?(?:click(?: on)?|switch to|go to|select) (?:the )?(chats|code)(?: tab| mode| button)?( in claude(?: code)?(?: app)?)?(?: (?:with|using) (?:the |your )?mouse)?[.?!]?$)");
+        R"(^(?:please |can you |could you )?(in claude(?: code)?(?: app)?,? )?(?:click(?: on)?|switch to|go to|select|open) (?:the )?(chats|code)(?: tab| mode| button)?( in claude(?: code)?(?: app)?)?(?: (?:with|using) (?:the |your )?mouse)?[.?!]?$)");
     std::smatch m;
     if (!std::regex_match(text, m, action) || m[1].matched == m[3].matched) return {};
     return m[2] == "chats" ? "Chats" : "Code";
@@ -1147,19 +1147,32 @@ TabRoute tabRoute(const std::string& request) {
         request.find_first_of("\r\n") != std::string::npos) return {};
     static const std::regex mouse(R"(\. use the mouse[.!]?$)", std::regex::icase);
     static const std::regex split(R"((?:[.,] | and | )then )", std::regex::icase);
-    static const std::regex check(R"((?: with the mouse)? and check for ([a-z0-9][a-z0-9 &-]{0,47})[.?!]?$)",
-                                  std::regex::icase);
+    // Parse the observation separately so either app-first or tab-first
+    // navigation can carry the same visible-label requirement.
+    static const std::regex check(
+        R"(,? and (?:check for ([a-z0-9][a-z0-9 &-]{0,47})|(?:tell me if|check (?:if|whether)|verify that) ([a-z0-9][a-z0-9 &-]{0,47}?) (?:appears|is visible|shows up))[.?!]?$)",
+        std::regex::icase);
+    static const std::regex compound(R"(\b(and|then|or|click|press|type|send|delete|drag|double|open|close|save|select|switch)\b)",
+                                     std::regex::icase);
     const auto text = std::regex_replace(detail::trim(request), mouse, "");
     TabRoute route;
     for (std::sregex_token_iterator it(text.begin(), text.end(), split, -1), end; it != end; ++it) {
         if (route.steps.size() == 4) return {};
-        const auto clause = std::regex_replace(it->str(), check, " with the mouse and tell me if $1 appears");
+        auto clause = it->str();
+        std::smatch observation;
+        std::string expected;
+        if (std::regex_search(clause, observation, check)) {
+            expected = detail::trim(observation[1].matched ? observation.str(1) : observation.str(2));
+            if (std::regex_search(expected, compound)) return {};
+            clause = observation.prefix().str();
+        }
         const auto tab = navigationLabel(clause);
         const auto app = navigationApp(clause);
-        if (tab.empty() || app == "Clock") return {};
+        if (tab.empty() || app == "Clock" || detail::lowerAscii(tab) == detail::lowerAscii(expected))
+            return {};
         if (!route.query.empty()) route.query += " > ";
         route.query += app + " " + tab;
-        route.steps.push_back({app, tab, visualOutcome(clause).expected});
+        route.steps.push_back({app, tab, expected});
     }
     if (route.steps.size() < 2) return {};
     return route;
