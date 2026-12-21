@@ -955,6 +955,43 @@ TEST(ComputerUseAgentTest, NamedTabRequiresUniqueLiveOwnerAndSelectionReceipt) {
     }
 }
 
+TEST(ComputerUseAgentTest, ImageIconChecksTargetAndReadsPaneWithoutRepeatingInput) {
+    const std::string ref = "navigation menu [abcdef123456]";
+    const json row = {{"address", ref}, {"name", "navigation menu"}, {"actions", {"click"}},
+        {"properties", {{"app", "time"}, {"source", "window image"}, {"role", "visual icon"}, {"enabled", true}}}};
+    const json page = {{"app", "app:time"}, {"total", 1}, {"results", json::array({row})}};
+    auto run = [&](json listing, bool confirmed, int expected) {
+        int calls = 0;
+        auto result = clickWindowLabel("Clock", "navigation menu", [&](const json& step) -> json {
+            if (++calls == 1) {
+                EXPECT_EQ(step.at("query"), "visual icon navigation menu");
+                return listing;
+            }
+            if (calls == 2) {
+                EXPECT_EQ(step.at("control"), ref);
+                EXPECT_EQ(step.at("operation"), "click");
+                EXPECT_EQ(step.at("_image_request"), true);
+                return {{"action", "click"}, {"confirmed", confirmed}, {"address", ref}};
+            }
+            EXPECT_EQ(step.at("query"), "clock navigation");
+            return {{"app", "app:time"}, {"section", "Timer"}, {"navigation_open", false}};
+        }, true);
+        EXPECT_EQ(calls, expected);
+        return result;
+    };
+    EXPECT_EQ(run(page, true, 3).at("navigation_open"), false);
+    EXPECT_EQ(run(page, false, 2).at("unconfirmed_change"), true);
+    auto bad = page;
+    bad["total"] = 2;
+    EXPECT_TRUE(run(bad, true, 1).contains("error"));
+    bad = page;
+    bad["results"][0]["properties"]["role"] = "visible text";
+    EXPECT_TRUE(run(bad, true, 1).contains("error"));
+    bad = page;
+    bad["app"] = "app:other";
+    EXPECT_TRUE(run(bad, true, 1).contains("error"));
+}
+
 TEST(ComputerUseAgentTest, ImageLabelRequiresMatchingAppPixelsAndFreshReference) {
     const std::string ref = "Files [abcdef123456]";
     const json row = {{"address", ref}, {"name", "Files"}, {"actions", {"click"}},

@@ -98,7 +98,7 @@ json clickNamedTab(const std::string& app, const std::string& tab,
                    const std::function<json(const json&)>& dispatch,
                    const std::string& expectedLabel = {}, bool verifyOnly = false);
 json clickWindowLabel(const std::string& app, const std::string& label,
-                      const std::function<json(const json&)>& dispatch);
+                      const std::function<json(const json&)>& dispatch, bool icon = false);
 
 /// Whether this control reference was issued on a specific app's result page.
 bool listedDesktopControl(const json& page, const std::string& control);

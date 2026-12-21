@@ -7203,7 +7203,14 @@ TEST_F(GaiacppSidecar, DesktopLookupImageInstructionsAreTurnLocal) {
             return tool.at("function").at("name") == "pc_app";
         });
         ASSERT_NE(app, tools.end());
-        const bool image = index == 1 || index == 4 || index == 7 || index == 8 || index == 12;
+        if (index == 4) {
+            const auto& props = app->at("function").at("parameters").at("properties");
+            EXPECT_EQ(props.at("operation").at("enum"), json::array({"click"}));
+            EXPECT_EQ(props.at("app").at("enum"), json::array({"Clock"}));
+            EXPECT_EQ(props.at("query").at("enum"), json::array({"visual icon three-line navigation menu"}));
+            continue;
+        }
+        const bool image = index == 1 || index == 7 || index == 8 || index == 12;
         EXPECT_EQ(app->dump().find("visual icon") != std::string::npos, image) << prompt;
         EXPECT_EQ(app->dump().find("visual label") != std::string::npos, image) << prompt;
         const auto description = app->at("function").at("description").get<std::string>();

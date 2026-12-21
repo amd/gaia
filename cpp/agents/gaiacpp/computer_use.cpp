@@ -538,17 +538,17 @@ json navigateTabs(const std::vector<NavigationStep>& steps, const std::function<
 }
 
 json clickWindowLabel(const std::string& app, const std::string& label,
-                      const std::function<json(const json&)>& dispatch) {
-    const auto page = dispatch({{"operation", "controls"}, {"app", app}, {"query", "visual label " + label}});
+                      const std::function<json(const json&)>& dispatch, bool icon) {
+    const auto page = dispatch({{"operation", "controls"}, {"app", app}, {"query", (icon ? "visual icon " : "visual label ") + label}});
     if (page.contains("error")) return page;
     const bool settings = app == "Settings";
     const auto owner = settings ? "systemsettings" : app == "Paint" ? "mspaint" :
                        app == "Clock" ? "time" : app == "Calculator" ? "calculatorapp" : detail::lowerAscii(app);
-    if (page.is_object() && page.contains("app") && page.at("app") == "app:" + owner &&
+    if (!icon && page.is_object() && page.contains("app") && page.at("app") == "app:" + owner &&
         page.contains("total") && page.at("total") == 0 && page.contains("results") &&
         page.at("results") == json::array() && (!page.contains("more") || page.at("more") == false))
         return {{"status", "error"}, {"error", "Exact screenshot label not found."}};
-    const json missing = {{"status", "error"}, {"error", settings ?
+    const json missing = {{"status", "error"}, {"error", icon ? "No unique clickable icon in the window image." : settings ?
         "No unique clickable Settings section in the window image." : "No unique clickable label in the window image."}};
     if (!page.is_object() || !page.contains("app") || page.at("app") != "app:" + owner ||
         !page.contains("total") || page.at("total") != 1 || (page.contains("more") && page.at("more") != false) ||
@@ -560,7 +560,7 @@ json clickWindowLabel(const std::string& app, const std::string& label,
         !row.contains("address") || !row.at("address").is_string()) return missing;
     const auto& props = row.at("properties");
     if (!props.contains("source") || props.at("source") != "window image" ||
-        !props.contains("role") || props.at("role") != "visible text" ||
+        !props.contains("role") || props.at("role") != (icon ? "visual icon" : "visible text") ||
         !props.contains("enabled") || props.at("enabled") != true ||
         !props.contains("app") || props.at("app") != owner) return missing;
     const auto ref = row.at("address").get<std::string>();
@@ -582,6 +582,16 @@ json clickWindowLabel(const std::string& app, const std::string& label,
         (settings && (!result.contains("navigation_selected") || result.at("navigation_selected") != true)))
         return {{"status", "error"}, {"unconfirmed_change", true},
                 {"error", settings ? "Settings selection was not verified." : "Visual selection was not verified."}};
+    if (icon) {
+        result.erase("navigation_open");
+        if (app == "Clock" && (label == "navigation menu" || label == "three-line navigation menu" ||
+                               label == "three line navigation menu")) {
+            auto state = dispatch({{"operation", "controls"}, {"app", app}, {"query", "clock navigation"}});
+            if (state.is_object() && !state.contains("error") && state["app"] == "app:time" &&
+                state["navigation_open"].is_boolean() && state["section"].is_string())
+                result["navigation_open"] = state["navigation_open"];
+        }
+    }
     // Carry the single measured region through live and persisted activity.
     result["results"] = page.at("results");
     return result;

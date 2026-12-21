@@ -1107,7 +1107,27 @@ VisualOutcome visualOutcome(const std::string& request) {
 }
 
 // One named image target. Leave mixed instructions and workflows unrestricted.
+// Only bind an explicit single click. Compound and inspection requests
+// stay on the ordinary discovery path.
+std::string screenshotIcon(const std::string& request) {
+    if (request.size() > 160) return {};
+    const auto text = detail::lowerAscii(detail::trim(request));
+    if (text.find(" icon") == std::string::npos) return {};
+    static const std::regex single(
+        R"(^(?:please )?use (?:the )?(clock|calculator|slack|paint|notepad|claude|chrome)(?: window)? (?:image|screenshot) to find (?:the )?([a-z0-9 -]{1,48}) icon and click it once[.!]?$)");
+    static const std::regex mixed(R"(\b(and|then|not|except|or|click|press|type|never|instead)\b)");
+    std::smatch m;
+    if (!std::regex_match(text, m, single)) return {};
+    const auto label = detail::trim(m[2].str());
+    return std::regex_search(label, mixed) ? std::string{} : label;
+}
+
+std::string visualQueryPrefix(const std::string& request) {
+    return screenshotIcon(request).empty() ? "visual label " : "visual icon ";
+}
+
 std::string screenshotClickLabel(const std::string& request) {
+    if (auto icon = screenshotIcon(request); !icon.empty()) return icon;
     if (auto check = visualOutcome(request); !check.target.empty()) return check.target;
     if (auto label = settingsNavigationLabel(request); !label.empty()) return label;
     if (request.size() > 180) return {};
@@ -1131,7 +1151,7 @@ std::string screenshotClickApp(const std::string& request) {
     if (!settingsNavigationLabel(request).empty()) return "Settings";
     if (screenshotClickLabel(request).empty()) return {};
     static const std::regex target(
-        R"(^(?:please +)?use +(?:the +)?(?:live +|current +|open +)?(windows settings|[a-z0-9-]+)(?: +window)? +screenshot )");
+        R"(^(?:please +)?use +(?:the +)?(?:live +|current +|open +)?(windows settings|[a-z0-9-]+)(?: +window)? +(?:screenshot|image) )");
     const auto text = detail::lowerAscii(detail::trim(request));
     std::smatch m;
     if (!std::regex_search(text, m, target)) return {};
@@ -1202,7 +1222,7 @@ std::string clockNavigationLabel(const std::string& request) {
     if (text.find("clock") == std::string::npos) return {};
     if (const auto section = openClockSection(request); !section.empty()) return section;
     if (const auto check = clockVisibility(request); !check.target.empty()) return check.target;
-    if (!visualOutcome(request).expected.empty()) return {};
+    if (!screenshotIcon(request).empty() || !visualOutcome(request).expected.empty()) return {};
     if (screenshotClickApp(request) == "Clock")
         text = "in clock, click " + detail::lowerAscii(screenshotClickLabel(request));
     static const std::regex action(
@@ -1828,8 +1848,8 @@ void GaiaAgent::registerTools() {
                     if (const auto target = screenshotClickApp(turnRequest()); !target.empty()) {
                         if (detail::lowerAscii(args.value("app", "")) != detail::lowerAscii(target) ||
                             op != "click" || args.size() != 3 ||
-                            detail::lowerAscii(args.value("query", "")) != "visual label " + detail::lowerAscii(label))
-                            throw std::invalid_argument("Use click with only " + target + " and the requested visual label.");
+                            detail::lowerAscii(args.value("query", "")) != visualQueryPrefix(turnRequest()) + detail::lowerAscii(label))
+                            throw std::invalid_argument("Use click with only " + target + " and the requested visual query.");
                         if (!turnToolCalls().empty())
                             throw std::invalid_argument("Visual click already attempted. Do not repeat.");
                         return args;
@@ -2238,7 +2258,8 @@ void GaiaAgent::registerTools() {
                         return clickNamedTab(app, tab, dispatch, tabObservation(turnRequest()).expected);
                     }
                     if (const auto target = screenshotClickApp(turnRequest()); !target.empty())
-                        return clickWindowLabel(target, screenshotClickLabel(turnRequest()), dispatch);
+                        return clickWindowLabel(target, screenshotClickLabel(turnRequest()), dispatch,
+                                                !screenshotIcon(turnRequest()).empty());
                 }
                 if (args.at("operation") == "calculate") {
                     const auto request = detail::lowerAscii(turnRequest());
@@ -3368,7 +3389,7 @@ std::string GaiaAgent::getSystemPrompt() const {
                    "It clicks only if needed and verifies selection.";
         if (const auto target = screenshotClickApp(turnRequest()); !target.empty())
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
-                   "\nUse pc_app click once with app " + target + " and query 'visual label " +
+                   "\nUse pc_app click once with app " + target + " and query '" + visualQueryPrefix(turnRequest()) +
                    screenshotClickLabel(turnRequest()) +
                    "'. Always call it for this new request, even if identical to a previous request. "
                    "It checks the live image and skips an already selected tab. Never click twice in one turn.";
@@ -4473,11 +4494,13 @@ json GaiaAgent::nativeToolSchemas() const {
                 {"control", {{"type", "string"}, {"description", "For click only. Full reference with brackets."}}}};
             params["required"] = {"operation", "app"};
             if (const auto target = screenshotClickApp(turnRequest()); !target.empty()) {
-                fn["description"] = "Find the label in the window image, click once and check the result.";
+                fn["description"] = screenshotIcon(turnRequest()).empty()
+                    ? "Find the label in the window image, click once and check the result."
+                    : "Find the icon in the live window image and click once.";
                 params["properties"] = {
                     {"operation", {{"type", "string"}, {"enum", {"click"}}}},
                     {"app", {{"type", "string"}, {"enum", {target}}}},
-                    {"query", {{"type", "string"}, {"enum", {"visual label " + label}}}}};
+                    {"query", {{"type", "string"}, {"enum", {visualQueryPrefix(turnRequest()) + label}}}}};
                 params["required"] = {"operation", "app", "query"};
                 params["additionalProperties"] = false;
             }
@@ -4895,6 +4918,8 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         return "I couldn't read any labels in that window.";
     if (!screenshotClickLabel(turnRequest()).empty() && error.is_string()) {
         const auto& reason = error.get_ref<const std::string&>();
+        if (reason == "No unique clickable icon in the window image.")
+            return "I couldn't identify a single clickable icon. I didn't click.";
         if (reason.find("The window image changed size. Find the target again.") != std::string::npos)
             return "The window resized before I could verify the target. I didn't click.";
         if (reason.find("The visual label changed or moved. Find it again.") != std::string::npos)
@@ -5231,6 +5256,12 @@ std::string GaiaAgent::completedToolAnswer() const {
                 if (result["visible_label"] != check.expected)
                     return "I couldn't confirm that " + check.expected + " was visible in " + target + ".";
                 return "I clicked " + check.target + " in " + target + " and saw " + check.expected + ".";
+            }
+            if (!screenshotIcon(turnRequest()).empty()) {
+                auto answer = "I clicked the " + label + " icon in " + target + " once.";
+                if (result["navigation_open"].is_boolean())
+                    answer += result["navigation_open"] == true ? " The pane is open." : " The pane is closed.";
+                return answer;
             }
             if (result["navigation_selected"] != true && result["now"] != "selected")
                 return "I clicked " + address.substr(0, suffix) + " in " + target +
@@ -10250,7 +10281,7 @@ std::optional<std::string> GaiaAgent::reviewFinalAnswer(const std::string& answe
         return "No section checked. Use pc_app click with the named app and requested section.";
     if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
         !screenshotClickApp(turnRequest()).empty())
-        return "No click occurred. Use pc_app click once with the named app and visual label.";
+        return "No click occurred. Use pc_app click once with the named app and requested visual query.";
     if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && !screenshotClickLabel(turnRequest()).empty() &&
         turnToolCalls().empty())
         return "No click occurred. Use controls with the requested visual label, then click the returned target once.";
