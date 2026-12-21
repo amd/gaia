@@ -99,6 +99,18 @@ it('shows only recognized navigation steps and keeps unverified routes out of th
     expect(transcriptSummary([{ ...row, detail: row.detail.replace('Chats', 'private') }])).not.toContain('private');
 });
 
+it('folds failed navigation and inspection retries without hiding other actions', () => {
+    const route = { ...reads[0], detail: '{"operation":"navigate","query":"Claude Chats > Slack Home"}', success: false };
+    const find = { ...reads[1], detail: '{"operation":"find","query":"Claude"}' };
+    const inspect = { ...reads[2], detail: '{"operation":"controls","query":"Chats"}', success: false };
+    const rows = [route, { ...route, id: reads[3].id }, find, inspect];
+    const summary = 'Couldn’t verify the desktop steps · Claude · Chats → Slack · Home';
+    expect(transcriptSummary(rows)).toBe(summary);
+    expect(transcriptSummary([...rows, { ...route, success: true }])).not.toBe(summary);
+    expect(transcriptSummary([...rows, { ...find, detail: '{"operation":"click"}' }])).not.toBe(summary);
+    expect(transcriptSummary([...rows, { ...route, detail: route.detail.replace('Home', 'Files') }])).not.toBe(summary);
+});
+
 it('counts only successful clicks in a mixed desktop transcript', () => {
     const click = { ...reads[0], detail: 'operation: click, app: Slack, control: private' };
     const other = { ...click, detail: 'operation: click, app: Claude, control: private' };

@@ -1219,6 +1219,16 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
     if (failed.length && rows.every(r => r.type === 'thinking' || (r.type === 'tool' && r.tool === 'pc_app'
         && !r.active && !r.skipped && !r.declined && !r.refused && !r.timedOut && !r.autoDeclined
         && !desktopPaused(r) && r.success !== undefined))) {
+        // A refused route followed by read-only discovery is still one
+        // unfinished task. Keep individual attempts in the expanded log.
+        const route = desktopRoute(failed[0].detail);
+        if (route && desktopArgs(failed[0].detail).operation === 'navigate'
+            && rows.every(row => {
+                if (row.type === 'thinking') return true;
+                const { operation } = desktopArgs(row.detail);
+                return operation === 'find' || operation === 'controls'
+                    || (operation === 'navigate' && row.success === false && desktopRoute(row.detail) === route);
+            })) return t('activity.desktopStepsUnconfirmed') + ' · ' + route;
         let last: MessageKey | undefined;
         let verified: MessageKey | undefined;
         for (const row of rows) {
