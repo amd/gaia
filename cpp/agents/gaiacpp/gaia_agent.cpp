@@ -1938,7 +1938,7 @@ void GaiaAgent::registerTools() {
             // A model may propose the final menu operation with a bare
             // lookup query. Treat only that first, explicitly named request
             // as a read. Never infer a mutation from a label or stale ID.
-            if (desktopLookup_ && !options_.scheduledDesktop && turnToolCalls().empty() &&
+            if (!options_.scheduledDesktop && turnToolCalls().empty() &&
                 (op == "expand" || op == "collapse") && args.size() == 3 &&
                 args.contains("app") && args.contains("query")) {
                 const auto text = detail::lowerAscii(turnRequest());

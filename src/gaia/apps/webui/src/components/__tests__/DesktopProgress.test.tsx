@@ -403,6 +403,9 @@ it('names only recognized Notepad menus after a confirmed action', () => {
         expect(stepsSummary([open, check, action])).toBe(label);
         const click = { ...action, detail: action.detail.replace(expand ? 'expand' : 'collapse', 'click') };
         expect(stepsSummary([check, click])).toBe(label);
+        const running = { ...check, detail: 'operation: find, query: running' };
+        expect(stepsSummary([running, check, click, check])).toBe(label);
+        expect(stepsSummary([check, click, running])).not.toBe(label);
         const stale = { ...click, desktopObservation: undefined, success: false,
             result: 'The visual label changed or moved. Find it again.' };
         expect(stepsSummary([check, stale, check, click, check])).toBe(label);

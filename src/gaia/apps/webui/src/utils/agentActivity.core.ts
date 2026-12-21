@@ -1413,10 +1413,13 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
         const section = reads.find(row => row.desktopObservation === 'expanded' || row.desktopObservation === 'collapsed');
         if (section && (section.count ?? 1) === 1) {
             const app = desktopAppName(section.detail ?? '');
-            if (app && reads.every(row => {
+            const changeIndex = reads.indexOf(section);
+            if (app && reads.every((row, index) => {
                 const args = desktopArgs(row.detail);
                 if (row === section) return args.operation === 'click' || args.operation === (section.desktopObservation === 'expanded' ? 'expand' : 'collapse');
                 if (row.reusedWindow && args.operation === 'open') return knownApp(args.query) === app;
+                if (args.operation === 'find' && args.query === 'running')
+                    return index < changeIndex;
                 return args.operation === 'find' ? knownApp(args.query) === app
                     : args.operation === 'controls' && knownApp(args.app) === app;
             })) return toolRowText(section, t);
