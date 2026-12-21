@@ -7858,6 +7858,29 @@ TEST_F(GaiacppSidecar, DesktopLookupOpensCalculatorWithOneModelCall) {
     EXPECT_EQ(props.at("query").at("enum"), json::array({"Calculator"}));
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupVerifiesNewImpressSlideOnce) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"by_operation":{"controls":{"app":"app:simpress","results":[{"address":"Slide Show [111111111111]","actions":["expand"]},{"address":"Slide [abcdef123456]","actions":["expand"]},{"address":"New Slide Ctrl+M [123456abcdef]","actions":["press"]}]},"expand":{"address":"Slide [abcdef123456]","confirmed":true},"press":{"address":"New Slide Ctrl+M [123456abcdef]","confirmed":true,"slide_number":3,"slide_total":5,"previous_total":4}}})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "insert"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation","controls"},{"app","LibreOffice Impress"},{"query","Slide"}}));
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation","expand"},{"app","app:simpress"},{"control","Slide [abcdef123456]"}}));
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation","controls"},{"app","app:simpress"},{"query","New Slide"}}));
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation","press"},{"app","app:simpress"},{"control","New Slide Ctrl+M [123456abcdef]"}}));
+    mock().pushResponse(answerReply("Unexpected extra model call."));
+    Turn run(port_, queryBody("insert", "Add one new slide after the current slide in LibreOffice Impress. Leave the new slide empty.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("insert", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result) << run.describe();
+    EXPECT_EQ(result->value("answer", ""), "I added slide 3 in Impress. The presentation now has 5 slides.") << run.describe();
+    ASSERT_EQ(modelRequests().size(), 4u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupDismissesImpressPickerWithoutCheckingClosedWindowAgain) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},

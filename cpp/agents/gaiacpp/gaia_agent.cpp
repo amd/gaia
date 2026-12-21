@@ -1320,6 +1320,33 @@ SlideEdit blankSlideEdit(const std::string& request) {
     return {value, detail::lowerAscii(match[1].str()) != "title"};
 }
 
+bool insertImpressSlide(const std::string& request) {
+    if (request.size() > 180) return false;
+    static const std::regex command(
+        R"(^(?:please |can you |could you )?(?:add|insert) (?:a |one )?(?:new )?slide (?:after (?:the |this )?current slide )?in (?:libreoffice )?impress(?:[.,]? (?:and )?leave (?:it|the new slide) empty)?[.!?]?$)");
+    return std::regex_match(detail::lowerAscii(detail::trim(request)), command);
+}
+
+// A query for Slide also lists Slide Show, layouts and transitions.
+std::string slideCommand(const json& page, bool insert) {
+    if (!page.contains("app") || page.at("app") != "app:simpress" || page.contains("error") ||
+        !page.contains("results") || !page.at("results").is_array()) return {};
+    static const std::regex menu(R"(Slide \[[a-f0-9]{12}\])");
+    static const std::regex item(R"(New Slide(?: Ctrl\+M)? \[[a-f0-9]{12}\])");
+    std::string match;
+    for (const auto& row : page.at("results")) {
+        if (!row.contains("address") || !row.at("address").is_string() ||
+            !row.contains("actions") || !row.at("actions").is_array()) continue;
+        const auto ref = row.at("address").get<std::string>();
+        if (!std::regex_match(ref, insert ? item : menu)) continue;
+        const auto& actions = row.at("actions");
+        if (!match.empty() || std::find(actions.begin(), actions.end(), insert ? "press" : "expand") == actions.end())
+            return {};
+        match = ref;
+    }
+    return match;
+}
+
 // Only finish early for a standalone dismissal. A request to continue
 // editing the slide needs the full workflow after the chooser closes.
 bool dismissImpressPicker(const std::string& request) {
@@ -1611,6 +1638,28 @@ void GaiaAgent::registerTools() {
                     if (!turnToolCalls().empty() || (args != read && args != echo))
                         throw std::invalid_argument("Only check the current Clock section once.");
                     return read;
+                }
+                if (insertImpressSlide(turnRequest())) {
+                    const auto& calls = turnToolCalls();
+                    const auto index = calls.size();
+                    const auto app = args.value("app", "");
+                    const std::string query = index < 2 ? "Slide" : "New Slide";
+                    if (index >= 4 || (app != "LibreOffice Impress" && app != "app:simpress") ||
+                        (index && (!calls.back().succeeded || calls.back().name != "pc_app")))
+                        throw std::invalid_argument("Stop after the first slide insertion attempt.");
+                    if (index % 2 == 0) {
+                        if (args.size() != 3 || op != "controls" || args.value("query", "") != query)
+                            throw std::invalid_argument("Inspect the requested Slide menu command first.");
+                        args["app"] = index ? "app:simpress" : "LibreOffice Impress";
+                        return args;
+                    }
+                    const auto ref = slideCommand(json::parse(calls.back().output, nullptr, false), index == 3);
+                    if (args.value("query", "") == query) args.erase("query");
+                    if (!args.contains("control")) args["control"] = ref;
+                    if (ref.empty() || args.size() != 3 || args.at("control") != ref ||
+                        op != (index == 1 ? "expand" : "press"))
+                        throw std::invalid_argument("Use only the listed Slide menu or New Slide command.");
+                    args["app"] = "app:simpress";
                 }
                 const auto slide = blankSlideEdit(turnRequest());
                 if (slide || dismissImpressPicker(turnRequest())) {
@@ -3098,6 +3147,11 @@ std::string GaiaAgent::getSystemPrompt() const {
                    "\nUse pc_app controls with app 'LibreOffice Impress' and query '" + slide.query() + "'. "
                    "Then type once with the returned app address and full control reference, using value for the requested line. "
                    "Typing clicks and verifies. Stop on error.";
+        if (insertImpressSlide(request) && !options_.scheduledDesktop)
+            return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
+                   "\nUse pc_app one call at a time in LibreOffice Impress. First controls query 'Slide', "
+                   "then expand Slide using its full control reference, then controls query 'New Slide', "
+                   "then press New Slide Ctrl+M once. Use app:simpress after the first lookup. Stop on error.";
         if (dismissImpressPicker(request) && !options_.scheduledDesktop)
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nUse pc_app controls with app 'LibreOffice Impress' and query 'Select a Template'. "
@@ -3996,7 +4050,7 @@ bool desktopLookupRequest(const std::string& request) {
     if (!calculatorExpression(request).empty() || !calculatorAmount(request).empty() ||
         !overviewApp(request).empty() ||
         !settingsSearch(request).empty() || !tabRoute(request).steps.empty() || !navigationLabel(request).empty() || !visualOutcome(request).expected.empty() ||
-        blankSlideEdit(request) || dismissImpressPicker(request) || !standaloneLaunch(request).empty() || desktopInventoryHint(request) || settingsAppRequest(request) || !settingsNavigationLabel(request).empty() ||
+        blankSlideEdit(request) || insertImpressSlide(request) || dismissImpressPicker(request) || !standaloneLaunch(request).empty() || desktopInventoryHint(request) || settingsAppRequest(request) || !settingsNavigationLabel(request).empty() ||
         !wheelDirection(request).empty()) return true;
     const auto text = detail::lowerAscii(detail::trim(request));
     static const std::regex starts(R"(^(please +)?(open|launch|start|find|locate|show|look for|where is|select|switch|click|press|toggle|which apps|what apps|list)\b)");
@@ -4160,7 +4214,8 @@ json GaiaAgent::nativeToolSchemas() const {
     }
     const bool layout = !primaryScreenRequest(turnRequest()) && desktopLayoutRequest(turnRequest());
     const auto slide = blankSlideEdit(turnRequest());
-    if (desktopLookup_ && !options_.scheduledDesktop && (slide || dismissImpressPicker(turnRequest()))) {
+    const bool insert = insertImpressSlide(turnRequest());
+    if (desktopLookup_ && !options_.scheduledDesktop && (slide || insert || dismissImpressPicker(turnRequest()))) {
         for (auto& schema : schemas) {
             auto& fn = schema.at("function");
             if (fn.at("name") != "pc_app") continue;
@@ -4173,6 +4228,11 @@ json GaiaAgent::nativeToolSchemas() const {
                 {"query", {{"type", "string"}, {"enum", {!slide ? "Select a Template" : slide.query()}}}},
                 {"control", {{"type", "string"}, {"description", "Full returned reference for the action only."}}}
             };
+            if (insert) {
+                fn["description"] = "Inspect Slide, expand it, inspect New Slide, press it once.";
+                params["properties"]["operation"]["enum"] = {"controls", "expand", "press"};
+                params["properties"]["query"]["enum"] = {"Slide", "New Slide"};
+            }
             if (slide) params["properties"]["value"] = {{"type", "string"}, {"enum", {slide.text}}};
             params["required"] = {"operation", "app"};
         }
@@ -4545,6 +4605,32 @@ std::string GaiaAgent::completedToolAnswer() const {
             page["navigation_open"].is_boolean() && page["section"] == "Stopwatch")
             return stopwatchAnswer(page);
         return "I couldn't verify the Stopwatch tab in Clock. I didn't repeat the click.";
+    }
+    if (insertImpressSlide(turnRequest())) {
+        const auto page = json::parse(last.output, nullptr, false);
+        const auto op = last.args.value("operation", "");
+        if (op == "controls") {
+            if (slideCommand(page, turnToolCalls().size() == 3).empty())
+                return "I couldn't identify a unique Slide command in Impress. I didn't add a slide.";
+            return {};
+        }
+        const bool verified = page.is_object() && !page.contains("error") && !page.contains("unconfirmed_change") &&
+            page.contains("confirmed") && page.at("confirmed") == true && page.contains("address") &&
+            page.at("address") == last.args.at("control");
+        if (op == "expand") {
+            if (verified) return {};
+            return "I couldn't verify the Slide menu opened. I didn't add a slide.";
+        }
+        if (verified && op == "press" && page.contains("slide_number") && page.at("slide_number").is_number_unsigned() &&
+            page.contains("slide_total") && page.at("slide_total").is_number_unsigned() &&
+            page.contains("previous_total") && page.at("previous_total").is_number_unsigned()) {
+            const auto number = page.at("slide_number").get<uint64_t>();
+            const auto total = page.at("slide_total").get<uint64_t>();
+            if (number > 1 && number <= total && page.at("previous_total") == total - 1)
+                return "I added slide " + std::to_string(number) + " in Impress. The presentation now has " +
+                       std::to_string(total) + " slides.";
+        }
+        return "I couldn't verify the new slide. Check Impress before adding another.";
     }
     if (const auto slide = blankSlideEdit(turnRequest())) {
         const auto page = json::parse(last.output, nullptr, false);
@@ -4971,7 +5057,7 @@ void GaiaAgent::onTurnStart() {
             (!settingsSearch(turnRequest()).empty() || !activeTabRoute(turnRequest(), *this).steps.empty() ||
              !navigationLabel(turnRequest()).empty() || !screenshotClickLabel(turnRequest()).empty() ||
              desktopLayoutRequest(turnRequest()) || !runningAppName(turnRequest()).empty() ||
-             blankSlideEdit(turnRequest()) || dismissImpressPicker(turnRequest()) || !standaloneLaunch(turnRequest()).empty() || (resume && pausedStopwatch(turnRequest(), priorMessages)) ||
+             blankSlideEdit(turnRequest()) || insertImpressSlide(turnRequest()) || dismissImpressPicker(turnRequest()) || !standaloneLaunch(turnRequest()).empty() || (resume && pausedStopwatch(turnRequest(), priorMessages)) ||
              inspectDesktopOnly(turnRequest()) ||
              !wheelDirection_.empty() || !namedMenuOperation(detail::lowerAscii(turnRequest())).empty() ||
              !calculatorExpression(turnRequest()).empty() ||
