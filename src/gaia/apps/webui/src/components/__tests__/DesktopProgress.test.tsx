@@ -882,6 +882,9 @@ it('distinguishes confirmed window reuse from launch without displaying arbitrar
     expect(transcriptSummary([JSON.parse(JSON.stringify(row))])).toContain('Used the existing Clock window');
     expect(stepsSummary([open('private project', true)])).toBe('Used an existing window');
     expect(stepsSummary([open('Clock', 'false')])).toBe('Opened app · Clock');
+    expect(stepsSummary([open('LibreOffice Calc', false)])).toBe('Opened app · LibreOffice Calc');
+    expect(stepsSummary([open('LibreOffice Impress', true)])).toBe('Used the existing LibreOffice Impress window');
+    expect(stepsSummary([open('LibreOffice Impress - Private', true)])).toBe('Used an existing window');
     expect(stepsSummary([open('private project', false)])).toBe('Opened app');
 });
 

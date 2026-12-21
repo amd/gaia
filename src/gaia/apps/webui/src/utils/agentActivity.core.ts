@@ -169,6 +169,12 @@ const desktopApps = new Map(Object.entries({
     excel: 'Excel', powerpoint: 'PowerPoint', teams: 'Teams', microsoftteams: 'Teams',
     microsoftedge: 'Edge', firefox: 'Firefox', claudecode: 'Claude Code',
     spotify: 'Spotify', discord: 'Discord', visualstudiocode: 'Visual Studio Code',
+    libreofficeimpress: 'LibreOffice Impress', simpress: 'LibreOffice Impress',
+    libreofficecalc: 'LibreOffice Calc', scalc: 'LibreOffice Calc',
+    libreofficewriter: 'LibreOffice Writer', swriter: 'LibreOffice Writer',
+    libreofficedraw: 'LibreOffice Draw', sdraw: 'LibreOffice Draw',
+    libreofficebase: 'LibreOffice Base', sbase: 'LibreOffice Base',
+    libreofficemath: 'LibreOffice Math', smath: 'LibreOffice Math',
 }));
 
 function knownApp(target: unknown) {
