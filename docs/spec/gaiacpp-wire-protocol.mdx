@@ -233,7 +233,7 @@ When the GAIA daemon starts `gaiacpp --host 127.0.0.1 --port <P>` with `GAIA_GAI
 | `draft` | `tool`, `text`, `target`: a `file_write` as the model writes it |
 | `needs_confirmation` | `run_id`, `action`, `summary`, `confirm_id`, `args`, `risk`, `tool_label`, `always_scope`, `always_label`, `prompt_context`. Unanswered after 10 minutes (`GAIA_CONFIRM_TIMEOUT_MS` in the daemon's environment changes it), it is refused as nobody's answer, not the user's no |
 | `followup_taken`, `followup_returned` | `text` / `texts`: whether a follow-up made it into the turn |
-| `final` | `answer`, `usage`, `performance`, `context` (the latest call Lemonade counted) or else `context_error`, and when they apply `failed`, `failure` (`model_server_down` when nothing answered), `time_limit_reached`, `withheld_tools`, `model_messages` (this turn's messages as said, never the summary) |
+| `final` | `answer`, `usage`, `performance`, `context` (the latest call Lemonade counted) or else `context_error`, and when they apply `failed`, `failure` (`model_server_down` when nothing answered, `reply_cut` when a reply broke off part-way: `answer` is then the text already written plus a plain sentence), `failure_detail` (the technical reason a reply broke off, for a log or problem report rather than the chat), `time_limit_reached`, `withheld_tools`, `model_messages` (this turn's messages as said, never the summary) |
 | `error` | `detail`, `status` (an HTTP-style code) |
 
 A turn nobody can answer for (no `session_id`, or `can_answer_questions: false`) never waits on an approval: it ends at the first gated tool with a failed `final` that names it.

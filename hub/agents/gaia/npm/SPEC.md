@@ -709,6 +709,13 @@ reached; the turn fails at once instead of retrying, and its `answer` names the
 server, not the provider. Offer to start the server. Older binaries never send
 `failure`, so read it only when present.
 
+`"reply_cut"` (from `gaiacpp`) means the reply broke off part-way, for example
+because the model server stopped. Its `answer` is the text already written, a
+blank line, then a plain sentence saying what happened, so show all of it. If
+the server is still down, `failure` is `"model_server_down"` and `answer` still
+keeps the text. Either way `failure_detail` holds the technical reason: log it,
+don't show it.
+
 A one-shot run's `final` carries `time_limit_reached: true` when its
 `time_limit` stopped the turn (treat the answer as incomplete), and
 `withheld_tools` when `disallowed_tools`, `no_web` or `no_skills` withheld any

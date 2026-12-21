@@ -589,6 +589,8 @@ struct UnreadableAttachment : std::runtime_error {
 
 // What the Agent UI reads to offer its own Start button (contract: final.failure).
 constexpr const char* kModelServerDown = "model_server_down";
+// The reply broke off after part of it was shown, and the server answers again: `answer` keeps that part.
+constexpr const char* kReplyCut = "reply_cut";
 
 Surface surfaceOf(const std::string& name) { return name == "agent_ui" ? Surface::App : Surface::Terminal; }
 
@@ -2489,6 +2491,7 @@ private:
                     if (r.value("status", "success") == "error") {
                         terminal["failed"] = true;
                         terminal["failure"] = r.value("error", r.value("result", "The turn failed"));
+                        const json cut = r.value("reply_cut", json());
                         // The server may have gone mid-turn: say so, not the transport's generic advice.
                         LemonadeClient probe(server.baseUrl);
                         probe.setApiKey(server.apiKey);
@@ -2498,6 +2501,21 @@ private:
                         if (!down.empty()) {
                             terminal["answer"] = down;
                             terminal["failure"] = nothing ? std::string(kModelServerDown) : down;
+                        }
+                        // The apps show `answer` in place of the streamed text, so it carries that text too.
+                        if (cut.is_object()) {
+                            const std::string told = cut.value("told", "");
+                            std::string note = r.value("result", "");
+                            if (!down.empty()) {
+                                const std::string lead = kServerStoppedUnanswered;
+                                const std::string remedy = down.rfind(lead, 0) == 0 ? down.substr(lead.size()) : down;
+                                note = cut.value("note", "") + " " + remedy + note.substr((std::min)(told.size(), note.size()));
+                            } else {
+                                terminal["failure"] = kReplyCut;
+                            }
+                            const std::string text = cut.value("text", "");
+                            terminal["answer"] = text.empty() ? note : text + "\n\n" + note;
+                            terminal["failure_detail"] = redactCredentials(maskCredentials(cut.value("detail", "")));
                         }
                     }
                     if (!s->temporary && !terminal.value("failed", false)) {

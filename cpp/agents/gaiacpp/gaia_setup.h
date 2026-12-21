@@ -162,6 +162,10 @@ void dropForeignLemonadeKey(const GaiaServer& server);
 std::string keyForNamedServer(const GaiaServer& own, const std::string& url, const std::string& lemonadeKey,
                               ServerOrigin& origin);
 
+/// How serverDownReason() opens in the app; the remedy follows. A reply that was
+/// partly written keeps the remedy and drops this.
+constexpr const char* kServerStoppedUnanswered = "GAIA's model server stopped, so this message wasn't answered. ";
+
 /// "" when the model server answers its health check. Else why not, by what
 /// chose it: how to start it when nothing answers, or the key or address to
 /// fix when something answers with an error. Endpoints that are not Lemonade
