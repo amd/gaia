@@ -282,8 +282,10 @@ std::string lemonadeStatusOf(const HttpError& e) {
     switch (e.transport()) {
         case TransportFailure::BadAddress:
             return "bad-address";
-        case TransportFailure::ConnectionRefused:
-            return "not-running";
+        case TransportFailure::ConnectFailed:
+            // A refused connection, an unresolved host and no route look alike,
+            // so this can't claim the server is stopped.
+            return "unreachable";
         case TransportFailure::Timeout:
             return "unresponsive";
         case TransportFailure::None:

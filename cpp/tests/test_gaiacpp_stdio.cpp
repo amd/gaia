@@ -596,8 +596,9 @@ TEST_F(GaiacppStdio, StartupStatusIsSentWhenNoModelServerAnswers) {
     EXPECT_EQ(status["lemonade_reachable"], false);
     EXPECT_EQ(status["model_id"], "mock-model");
     EXPECT_FALSE(status.contains("lemonade_version"));
-    // A typed reason, so a stopped server is not confused with a rejected key.
-    EXPECT_EQ(status["lemonade_status"], "not-running");
+    // A failed connection is "unreachable": it can't tell a stopped server from a wrong host.
+    EXPECT_EQ(status["lemonade_status"], "unreachable");
+    expectKnownLemonadeStatus(status);
     EXPECT_TRUE(logBuf_.waitForText("did not answer"));
 
     ask("anyone there?");

@@ -74,13 +74,13 @@ GAIA_API std::string redactUrlCredentials(const std::string& url);
 
 /// Why a request never got a response, when the transport can say.
 ///
-/// Typed so a caller (a status ping, say) can tell a stopped server from a
+/// Typed so a caller (a status ping, say) can tell a failed connection from a
 /// wrong address or a slow one without parsing what().
 enum class TransportFailure {
-    None,               // a response arrived, or the cause is not a transport one
-    BadAddress,         // the URL could not be parsed, or its address family is unsupported
-    ConnectionRefused,  // nothing accepts a connection at that address
-    Timeout,            // the connection or the read gave up waiting
+    None,           // a response arrived, or the cause is not a transport one
+    BadAddress,     // the URL could not be parsed, or its address family is unsupported
+    ConnectFailed,  // no connection: refused, unresolved host, no route, or connect timeout
+    Timeout,        // no complete response: a read/write timeout or a mid-request reset
 };
 
 /// Thrown for every HTTP failure: connection refused, timeout, TLS

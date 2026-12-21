@@ -495,9 +495,9 @@ struct HttpClient::Impl {
             TransportFailure transport = TransportFailure::None;
             switch (result.error()) {
                 case httplib::Error::Connection:
-                    transport = TransportFailure::ConnectionRefused;
-                    break;
                 case httplib::Error::ConnectionTimeout:
+                    transport = TransportFailure::ConnectFailed;
+                    break;
                 case httplib::Error::Timeout:
                 case httplib::Error::Read:
                 case httplib::Error::Write:
