@@ -253,7 +253,26 @@ class ManagedSite:
 
         if not hwnd or not owned() or win.elevated(win.pid(hwnd)):
             raise Refused("The managed Chrome window is unavailable.")
-        previous, expected = controls._com(lambda ui: snapshot(ui, before_reload=True))
+        # Chrome can replace accessibility nodes while its calendar is
+        # loading. Re-read the document once before sending any input. Never
+        # retry focus or F5 after a failed action.
+        try:
+            previous, expected = controls._com(
+                lambda ui: snapshot(ui, before_reload=True)
+            )
+        except NotFound:
+            time.sleep(0.15)
+            check()
+            if not owned() or win.elevated(win.pid(hwnd)):
+                raise Refused("The managed Chrome window is unavailable.")
+            try:
+                previous, expected = controls._com(
+                    lambda ui: snapshot(ui, before_reload=True)
+                )
+            except NotFound as exc:
+                raise Refused(
+                    "The current route and dates could not be verified. No refresh sent."
+                ) from exc
         if not previous or not expected:
             raise Refused(
                 "The current route and dates could not be verified. No refresh sent."

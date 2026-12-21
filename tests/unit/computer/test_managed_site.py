@@ -85,7 +85,18 @@ def test_rejects_invalid_managed_site(bad):
 
 
 @pytest.mark.parametrize(
-    "outcome", ["loaded", "stale", "changed", "interrupt", "focus", "foreign"]
+    "outcome",
+    [
+        "loaded",
+        "stale",
+        "changed",
+        "interrupt",
+        "focus",
+        "foreign",
+        "repaint",
+        "gone",
+        "repaint_interrupted",
+    ],
 )
 def test_refresh_requires_new_document_and_unchanged_trip(monkeypatch, outcome):
     from unittest.mock import Mock
@@ -111,26 +122,31 @@ def test_refresh_requires_new_document_and_unchanged_trip(monkeypatch, outcome):
     after = dict(before, lowest_listed_round_trip_usd=109)
     if outcome == "changed":
         after["dates_iso"] = ["2027-01-24", "2027-01-28"]
-    controls._com.side_effect = [
+    reads = [
         ((1,), before["dates_iso"]),
         ((1,), before),
         ((2,), dict(after, dates_iso=None)),
         ((2,), after),
     ]
+    if outcome in ("repaint", "gone", "repaint_interrupted"):
+        reads.insert(0, managed_site.NotFound("control", "Chrome repainted"))
+        if outcome == "gone":
+            reads.insert(0, managed_site.NotFound("control", "Chrome repainted again"))
+    controls._com.side_effect = reads
     clock = Mock()
     clock.monotonic.side_effect = [0, 0, 0, 8] if outcome == "stale" else [0] * 8
     monkeypatch.setattr(managed_site, "time", clock)
-    if outcome == "interrupt":
+    if outcome in ("interrupt", "repaint_interrupted"):
         controls.input_guard.begin.return_value.side_effect = Refused("interrupted")
     flight = managed_site.flight_request("SEA to LAS")
-    if outcome == "loaded":
+    if outcome in ("loaded", "repaint"):
         result = site.refresh(controls, flight)
         assert result["flight_search"] == after and result["confirmed"]
     else:
         with pytest.raises(Refused):
             site.refresh(controls, flight)
     assert controls.win.reload_flights.call_count == (
-        0 if outcome in ("interrupt", "foreign") else 1
+        0 if outcome in ("interrupt", "foreign", "gone", "repaint_interrupted") else 1
     )
 
 
