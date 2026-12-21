@@ -93,7 +93,7 @@ int parsePort(const std::string& token, const std::string& url) {
     if (!allDigits || port < 1 || port > 65535) {
         throw HttpError("Invalid port '" + token + "' in URL: " + url +
                             ". Expected a number in 1-65535.",
-                        url);
+                        url, 0, "", false, "", TransportFailure::BadAddress);
     }
     return static_cast<int>(port);
 }
@@ -206,13 +206,15 @@ std::string redactUrlCredentials(const std::string& url) {
 }
 
 HttpError::HttpError(const std::string& message, std::string url, int status, std::string body,
-                     bool certificateRejected, std::string retryAfter)
+                     bool certificateRejected, std::string retryAfter,
+                     TransportFailure transport)
     : std::runtime_error(message),
       url_(std::move(url)),
       status_(status),
       body_(std::move(body)),
       certificateRejected_(certificateRejected),
-      retryAfter_(std::move(retryAfter)) {}
+      retryAfter_(std::move(retryAfter)),
+      transport_(transport) {}
 
 // ---------------------------------------------------------------------------
 // Impl
@@ -490,11 +492,29 @@ struct HttpClient::Impl {
             const char* tail = isTlsError(result.error())
                                    ? "."
                                    : ". Check that the service is running and that the URL is correct.";
+            TransportFailure transport = TransportFailure::None;
+            switch (result.error()) {
+                case httplib::Error::Connection:
+                    transport = TransportFailure::ConnectionRefused;
+                    break;
+                case httplib::Error::ConnectionTimeout:
+                case httplib::Error::Timeout:
+                case httplib::Error::Read:
+                case httplib::Error::Write:
+                    transport = TransportFailure::Timeout;
+                    break;
+                case httplib::Error::UnsupportedAddressFamily:
+                    transport = TransportFailure::BadAddress;
+                    break;
+                default:
+                    break;
+            }
             throw HttpError(std::string(method) + " " + t.url + " failed: " +
                                 describeError(result.error(), connectTimeoutSec,
                                               readTimeoutSec, elapsedSec) +
                                 tail,
-                            t.url, 0, "", isCertificateRejection(result.error()));
+                            t.url, 0, "", isCertificateRejection(result.error()), "",
+                            transport);
         }
 
         HttpResponse response;

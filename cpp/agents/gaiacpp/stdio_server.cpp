@@ -275,6 +275,26 @@ void StdioServer::watchHost() {
     }
 }
 
+namespace {
+/// The status ping's reason for an HttpError, in the vocabulary gaiapy shares
+/// (see #11159). Empty for a case it does not recognise, so no field is sent.
+std::string lemonadeStatusOf(const HttpError& e) {
+    switch (e.transport()) {
+        case TransportFailure::BadAddress:
+            return "bad-address";
+        case TransportFailure::ConnectionRefused:
+            return "not-running";
+        case TransportFailure::Timeout:
+            return "unresponsive";
+        case TransportFailure::None:
+            break;
+    }
+    if (e.status() == 401 || e.status() == 403) return "unauthorized";
+    if (e.status() >= 500) return "server-error";
+    return "";
+}
+}  // namespace
+
 json StdioServer::statusEvent() {
     const AgentConfig cfg = agent_.config();
     const std::string provider = cloudProviderOf(cfg.modelId);
@@ -311,6 +331,7 @@ json StdioServer::statusEvent() {
         const bool lemonade = base.size() >= 7 && base.compare(base.size() - 7, 7, "/api/v1") == 0;
         const json health = parseBoundedJsonOrDiscarded(http.get(lemonade ? "/health" : "/models").body);
         event["lemonade_reachable"] = true;
+        event["lemonade_status"] = "ok";
         if (provider.empty()) {
             const std::string resolved = agent_.resolveCloudProvider(cfg);
             if (!resolved.empty()) {
@@ -321,6 +342,13 @@ json StdioServer::statusEvent() {
         if (health.is_object() && health.contains("version") && health["version"].is_string()) {
             event["lemonade_version"] = health["version"];
         }
+    } catch (const HttpError& e) {
+        // A typed reason, so the TUI can say a key was rejected or the server is
+        // busy instead of showing one down chip for everything (#11163).
+        const std::string status = lemonadeStatusOf(e);
+        if (!status.empty()) event["lemonade_status"] = status;
+        std::lock_guard<std::mutex> lock(logMutex_);
+        log() << "[gaiacpp] the model server at " << base << " did not answer: " << e.what() << std::endl;
     } catch (const std::exception& e) {
         std::lock_guard<std::mutex> lock(logMutex_);
         log() << "[gaiacpp] the model server at " << base << " did not answer: " << e.what() << std::endl;
