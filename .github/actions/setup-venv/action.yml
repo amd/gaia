@@ -2,9 +2,13 @@
 # SPDX-License-Identifier: MIT
 
 name: 'Setup Virtual Environment'
-description: 'Create a Python virtual environment using uv for fast, reliable installs'
+description: 'Install uv and optionally create a Python virtual environment'
 
 inputs:
+  uv-only:
+    description: 'Install only uv for jobs that manage their own Python environment'
+    required: false
+    default: 'false'
   venv-name:
     description: 'Name for the virtual environment directory (will be created in workspace)'
     required: false
@@ -33,31 +37,13 @@ outputs:
 runs:
   using: "composite"
   steps:
-    # Install uv on Windows
-    - name: Install uv (Windows)
-      if: runner.os == 'Windows'
-      shell: powershell
-      run: |
-        Write-Host "Installing uv package manager..."
-        irm https://astral.sh/uv/install.ps1 | iex
-        # Add to PATH for this job
-        "$env:USERPROFILE\.local\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-        # Also add to current session
-        $env:PATH = "$env:USERPROFILE\.local\bin;$env:PATH"
-        Write-Host "uv installed successfully"
-
-    # Install uv on Linux/macOS
-    - name: Install uv (Linux/macOS)
-      if: runner.os != 'Windows'
-      shell: bash
-      run: |
-        echo "Installing uv package manager..."
-        curl -LsSf https://astral.sh/uv/install.sh | sh
-        # Add to PATH for this job
-        echo "$HOME/.local/bin" >> $GITHUB_PATH
-        # Also add to current session
-        export PATH="$HOME/.local/bin:$PATH"
-        echo "uv installed successfully"
+    - name: Install uv
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      with:
+        prune-cache: true
+        # Release builds restore no cache: any job that writes main's cache could poison them.
+        # uv-only callers include agent jobs, so they never cache either.
+        enable-cache: ${{ inputs.uv-only != 'true' && !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'auto' || 'false' }}
 
     # Ensure the Microsoft Visual C++ 2015-2022 redistributable is properly registered (Windows).
     # uv-managed standalone CPython (python-build-standalone) needs the full redist — not just a
@@ -66,7 +52,7 @@ runs:
     # existing is NOT proof the redist is installed), and install it when the key is absent or
     # older than 14.40: binaries built with VS 17.10+ crash at start on an older runtime.
     - name: Ensure Visual C++ Redistributable (Windows)
-      if: runner.os == 'Windows'
+      if: inputs.uv-only != 'true' && runner.os == 'Windows'
       shell: powershell
       run: |
         $ErrorActionPreference = "Stop"
@@ -101,16 +87,13 @@ runs:
     # Create venv and install packages (Windows)
     - name: Create virtual environment (Windows)
       id: create-venv-windows
-      if: runner.os == 'Windows'
+      if: inputs.uv-only != 'true' && runner.os == 'Windows'
       shell: powershell
       run: |
         $ErrorActionPreference = "Stop"
         $VENV_NAME = "${{ inputs.venv-name }}"
         $VENV_PATH = "$env:GITHUB_WORKSPACE\$VENV_NAME"
         $PYTHON_VERSION = "${{ inputs.python-version }}"
-
-        # Ensure uv is in PATH
-        $env:PATH = "$env:USERPROFILE\.local\bin;$env:PATH"
 
         Write-Host "Creating virtual environment at $VENV_PATH with Python $PYTHON_VERSION..."
 
@@ -139,15 +122,12 @@ runs:
     # Create venv and install packages (Linux/macOS)
     - name: Create virtual environment (Linux/macOS)
       id: create-venv-linux
-      if: runner.os != 'Windows'
+      if: inputs.uv-only != 'true' && runner.os != 'Windows'
       shell: bash
       run: |
         VENV_NAME="${{ inputs.venv-name }}"
         VENV_PATH="$GITHUB_WORKSPACE/$VENV_NAME"
         PYTHON_VERSION="${{ inputs.python-version }}"
-
-        # Ensure uv is in PATH
-        export PATH="$HOME/.local/bin:$PATH"
 
         echo "Creating virtual environment at $VENV_PATH with Python $PYTHON_VERSION..."
 
@@ -174,10 +154,9 @@ runs:
 
     # Install requirements file (Windows)
     - name: Install requirements file (Windows)
-      if: inputs.requirements-file != '' && runner.os == 'Windows'
+      if: inputs.uv-only != 'true' && inputs.requirements-file != '' && runner.os == 'Windows'
       shell: powershell
       run: |
-        $env:PATH = "$env:USERPROFILE\.local\bin;$env:PATH"
         $VENV_PATH = "${{ steps.create-venv-windows.outputs.venv-path }}"
 
         Write-Host "Installing requirements from ${{ inputs.requirements-file }} using uv..."
@@ -185,10 +164,9 @@ runs:
 
     # Install requirements file (Linux/macOS)
     - name: Install requirements file (Linux/macOS)
-      if: inputs.requirements-file != '' && runner.os != 'Windows'
+      if: inputs.uv-only != 'true' && inputs.requirements-file != '' && runner.os != 'Windows'
       shell: bash
       run: |
-        export PATH="$HOME/.local/bin:$PATH"
         VENV_PATH="${{ steps.create-venv-linux.outputs.venv-path }}"
 
         echo "Installing requirements from ${{ inputs.requirements-file }} using uv..."
@@ -196,10 +174,9 @@ runs:
 
     # Install package (Windows)
     - name: Install package (Windows)
-      if: inputs.install-package != '' && runner.os == 'Windows'
+      if: inputs.uv-only != 'true' && inputs.install-package != '' && runner.os == 'Windows'
       shell: powershell
       run: |
-        $env:PATH = "$env:USERPROFILE\.local\bin;$env:PATH"
         $VENV_PATH = "${{ steps.create-venv-windows.outputs.venv-path }}"
 
         Write-Host "Installing package: ${{ inputs.install-package }} using uv..."
@@ -208,10 +185,9 @@ runs:
 
     # Install package (Linux/macOS)
     - name: Install package (Linux/macOS)
-      if: inputs.install-package != '' && runner.os != 'Windows'
+      if: inputs.uv-only != 'true' && inputs.install-package != '' && runner.os != 'Windows'
       shell: bash
       run: |
-        export PATH="$HOME/.local/bin:$PATH"
         VENV_PATH="${{ steps.create-venv-linux.outputs.venv-path }}"
 
         echo "Installing package: ${{ inputs.install-package }} using uv..."

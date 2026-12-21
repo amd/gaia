@@ -1378,10 +1378,15 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Install uv
+        if: steps.existing.outputs.fix == ''
+        uses: ./.github/actions/setup-venv
+        with:
+          uv-only: 'true'
+
       - name: Install dependencies
         if: steps.existing.outputs.fix == ''
         run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
           # pypdf is required by tests/unit/test_doc_examples_runnable.py;
           # PHASE 3 below runs the full tests/unit/ suite with -x.
           uv pip install --system pytest pytest-cov pytest-asyncio pytest-mock pyfakefs \
