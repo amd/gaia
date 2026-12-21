@@ -1913,9 +1913,10 @@ int runPrint(const Cli& cli) {
     } catch (...) {
         std::cout.rdbuf(stdoutBuf);
         g_agent = nullptr;
+        const gaia::Agent::TurnToolCallCounts calls = agent.turnToolCallCounts();
         g_partialTurn.steps = agent.turnStep();
-        g_partialTurn.toolCalls = static_cast<int>(agent.turnToolCalls().size());
-        for (const auto& call : agent.turnToolCalls()) g_partialTurn.toolErrors += call.ok() ? 0 : 1;
+        g_partialTurn.toolCalls = calls.calls;
+        g_partialTurn.toolErrors = calls.errors;
         throw;
     }
     std::cout.rdbuf(stdoutBuf);
