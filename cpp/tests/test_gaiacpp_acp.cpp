@@ -890,6 +890,33 @@ TEST_F(AcpBridge, AFolderPromptEndsWithItsAnswer) {
     ASSERT_TRUE(result(id).is_object());
 }
 
+TEST_F(AcpBridge, ARunningCallThatNeedsApprovalWaitsOnItsCardUntilAllowed) {
+    open();
+    const int id = prompt("run it");
+    ASSERT_TRUE(sentQuery().is_object());
+    emit({{"type", "tool_call"}, {"tool", "run_shell_command"}, {"args", {{"command", "rm x"}}}});
+    emit({{"type", "needs_confirmation"}, {"run_id", "run-1"}, {"action", "run_shell_command"},
+          {"summary", "rm x"}, {"confirm_id", "c-1"}, {"risk", "shell"}});
+    const json asked = permissionRequest();
+    ASSERT_TRUE(asked.is_object());
+    const json card = update("tool_call");
+    const json waiting = update("tool_call_update", 1);
+    ASSERT_TRUE(waiting.is_object()) << "the card is set back to waiting before permission is asked";
+    EXPECT_EQ(card["status"], "in_progress");
+    EXPECT_EQ(waiting["toolCallId"], card["toolCallId"]);
+    EXPECT_EQ(waiting["status"], "pending");
+
+    reply(asked["id"], {{"outcome", {{"outcome", "selected"}, {"optionId", "allow"}}}});
+    ASSERT_TRUE(sentControl("tool_decision").is_object());
+    const json resumed = update("tool_call_update", 2);
+    ASSERT_TRUE(resumed.is_object());
+    EXPECT_EQ(resumed["status"], "in_progress");
+    emit({{"type", "tool_result"}, {"tool", "run_shell_command"}, {"data", {{"status", "success"}}}});
+    emit({{"type", "final"}, {"answer", "Done."}});
+    ASSERT_TRUE(result(id).is_object());
+    EXPECT_EQ(update("tool_call_update", 3)["status"], "completed");
+}
+
 TEST_F(AcpBridge, ACancelDropsOpenApprovalsSoALateAnswerApprovesNothing) {
     open();
     const int id = prompt("write it");

@@ -294,7 +294,7 @@ gaiacpp acp
 | `agent_message_chunk` | Answer text, as it streams; an answer that wasn't streamed arrives as one chunk at the end |
 | `agent_thought_chunk` | The model's reasoning, as it streams, for a model that reasons |
 | `tool_call` | A tool starts (`status` `in_progress`), or an approval is about to be asked for one (`pending`). Carries `toolCallId`, `title`, `kind` and `rawInput` |
-| `tool_call_update` | The same `toolCallId` moves to `in_progress`, `completed` or `failed`, with `rawOutput` and a short `content` |
+| `tool_call_update` | The same `toolCallId` moves to `in_progress`, `completed` or `failed`, with `rawOutput` and a short `content`. A running call that then needs approval goes back to `pending` until the user allows it |
 | `config_option_update` | The model changed some other way, such as `/model <id>` typed as a prompt |
 
 **Approvals** are `session/request_permission` requests from gaiacpp to the client, with the options `allow` (`allow_once`), `deny` (`reject_once`), and `always` (`allow_always`) only where gaiacpp offers it. The client's `selected` option is the decision; `cancelled`, an option gaiacpp didn't offer, or an error counts as no. A cancelled turn drops its open requests, so a late answer approves nothing.

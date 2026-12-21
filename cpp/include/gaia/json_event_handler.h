@@ -196,6 +196,7 @@ private:
     void status(const std::string& message);
     void flushTokens();
     void flushTokensLocked();
+    void emitReasoningLocked(const std::string& piece);
     void resetStream();
 
     JsonEventOptions options_;

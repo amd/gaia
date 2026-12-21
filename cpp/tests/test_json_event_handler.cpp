@@ -828,6 +828,21 @@ TEST(JsonEventStdio, ReasoningIsSentOnlyToAnEmbedderThatAsksAndInOrder) {
         if (e["type"] == "token") answer += e["delta"].get<std::string>();
     }
     EXPECT_EQ(answer, "Before. After.");
+
+    // One token that ends the thought and starts the answer keeps that order.
+    LineSink one;
+    std::ostream oneOut(&one);
+    JsonEventOptions oo = stdioOptions(oneOut);
+    oo.reasoningDeltas = true;
+    JsonEventOutputHandler oneH(oo);
+    oneH.printStreamToken("<think>");
+    oneH.printStreamToken("plan</think>Answer");
+    oneH.printStreamEnd();
+    std::string order;
+    for (const auto& e : one.events()) {
+        if (e["type"] == "reasoning" || e["type"] == "token") order += e["type"].get<std::string>() + ":" + e["delta"].get<std::string>() + "|";
+    }
+    EXPECT_EQ(order, "reasoning:plan|token:Answer|");
 }
 
 // The step list a multi-step ask keeps rides a status line; its bookkeeping call is no tool row.

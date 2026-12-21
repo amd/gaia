@@ -90,6 +90,7 @@ private:
         std::string confirmId;
         std::string callId;
         bool folderPrompt = false;
+        bool wasRunning = false;  ///< the card showed the call running before the approval was asked
     };
     struct Session {
         std::string id;

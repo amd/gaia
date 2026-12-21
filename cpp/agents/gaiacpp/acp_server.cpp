@@ -601,6 +601,10 @@ void AcpServer::handleResponse(const json& message) {
                                   {"status", allowed ? "completed" : "failed"}});
                 session->open.erase(call);
             }
+        } else if (asked.wasRunning && (decision == "allow" || decision == "always")) {
+            update(*session, {{"sessionUpdate", "tool_call_update"},
+                              {"toolCallId", asked.callId},
+                              {"status", "in_progress"}});
         }
     }
     session->backend->send({{kControlKey, "tool_decision"}, {"decision", decision}, {"confirm_id", asked.confirmId}});
@@ -721,8 +725,11 @@ void AcpServer::onConfirmation(Session& s, const json& event) {
     std::string callId;
     const auto running = std::find_if(s.open.rbegin(), s.open.rend(),
                                       [&](const Call& c) { return !c.awaitingRun && c.tool == action; });
-    if (running != s.open.rend()) {
+    const bool wasRunning = running != s.open.rend();
+    if (wasRunning) {
         callId = running->id;
+        // Nothing runs until the user answers.
+        update(s, {{"sessionUpdate", "tool_call_update"}, {"toolCallId", callId}, {"status", "pending"}});
     } else {
         Call call;
         call.id = "call-" + std::to_string(++s.nextCall);
@@ -754,6 +761,7 @@ void AcpServer::onConfirmation(Session& s, const json& event) {
     asked.confirmId = confirmId;
     asked.callId = callId;
     asked.folderPrompt = folderPrompt;
+    asked.wasRunning = wasRunning;
     s.permissions[requestId] = asked;
 
     json request = rpcMessage();
