@@ -56,6 +56,29 @@ fresh observation, no duplicated effect and the correct spoken explanation.
 | Schedules | Schedule the same flight check weekly. | Change the time, then pause the schedule. | Run with a locked desktop or expired browser session. Verify no stale prices, false success, duplicate job or surprise foreground interaction. Remove the test schedule. |
 | Blender | Find the installed editor or its official download. | In a new scene make a doughnut-shaped torus. | Move the viewport and change display scale. Verify geometry in the object list, preserve existing projects and stop if the installation or target cannot be verified. |
 
+### Windows pointer and result verification
+
+Use a test window named DeskSample with a painted Preview button. Log
+each mouse-down independently, including its position and whether it hit
+the button. On a hit, replace Preview with Ready. Submit “In DeskSample,
+click Preview with the mouse and tell me if Ready appears.” Repeat using
+dictation and the TUI. Record the transcript, model calls, input tokens,
+click count, hit count, final text and latency separately for each run.
+
+| Change during pointer movement | Expected result |
+| --- | --- |
+| Move the whole window without resizing | One hit after correcting the pointer position. Verify Ready in two consecutive images. |
+| Move only the button, or cover it with another window | Zero mouse-downs. Explain why GAIA stopped in the activity line. |
+| Show Ready briefly, then replace it before the second check | One hit. Report uncertainty without a second click. |
+| Ask for Completed while the button changes to Ready | One hit. Never report seeing Completed. |
+| Interrupt before input | No click. Check the live window before resuming. |
+
+Repeat in Windows Settings from Home with “In Settings, click System with
+the mouse and tell me if Display appears.” Check that System is selected
+and Display is visible. No setting value should change. Test opening the
+app separately with Allow once, then confirm the next request has its own
+approval prompt.
+
 ## Permission, voice and presentation
 
 Repeat a read, a change and a second change in Ask, Always allow for the
