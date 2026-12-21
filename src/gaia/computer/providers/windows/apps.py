@@ -1128,6 +1128,34 @@ class AppProvider(Provider):
                 return f"window:{window.hwnd}"
         return None
 
+    def activate_packaged_window(self, address: str, controls) -> Optional[str]:
+        """Open can reuse one existing packaged app without relaunching its frame."""
+        entry = self._entry(address)
+        if (
+            not entry.exe
+            or not entry.launch_id
+            or "!" not in entry.launch_id
+            or control_of(entry.exe, entry.key, entry.name) == TIER_NEVER
+        ):
+            return None
+        windows = [w for w in self._windows() if w.app == entry.exe]
+        if len(windows) != 1 or windows[0].state == "minimized":
+            return None
+        hwnd = windows[0].hwnd
+        guard = controls.input_guard
+        check = guard.begin() if guard else None
+        if check:
+            check()
+        if controls._window_app(hwnd) != entry.exe:
+            raise ComputerError("The app window changed before activation.")
+        if not controls.focus_window(hwnd, check):
+            raise ComputerError("Windows did not bring the existing app to the front.")
+        if check:
+            check()
+        if self.foreground_window(address) != f"window:{hwnd}":
+            raise ComputerError("The requested window is not in front.")
+        return f"window:{hwnd}"
+
     def _launch(self, entry: AppEntry, timeout: float) -> Dict[str, Any]:
         timeout = max(1.0, min(timeout, 120.0))
         if entry.launch_id and entry.launch_id.startswith("system32:"):

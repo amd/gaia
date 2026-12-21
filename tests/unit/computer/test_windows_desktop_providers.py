@@ -933,6 +933,37 @@ def test_a_timed_out_restore_stops_before_moving_more():
     gate.set()
 
 
+def test_open_activates_only_one_verified_packaged_window(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    provider = A.AppProvider()
+    entry = A.AppEntry("time", "Clock", "Package!App", "time", None, True, 1)
+    monkeypatch.setattr(provider, "_entry", lambda address: entry)
+    window = SimpleNamespace(hwnd=10, app="time", focused=False, state="normal")
+    windows = [window]
+    monkeypatch.setattr(provider, "_windows", lambda: windows)
+    controls = Mock()
+    controls._window_app.return_value = "time"
+    activate = provider.activate_packaged_window
+    windows.append(window)
+    assert activate("app:time", controls) is None
+    windows.pop()
+    window.state = "minimized"
+    assert activate("app:time", controls) is None
+    window.state = "normal"
+    controls.focus_window.assert_not_called()
+    controls._window_app.return_value = "other"
+    with pytest.raises(A.ComputerError, match="changed"):
+        activate("app:time", controls)
+    controls.focus_window.assert_not_called()
+    controls._window_app.return_value = "time"
+    with pytest.raises(A.ComputerError, match="not in front"):
+        activate("app:time", controls)
+    window.focused = True
+    assert activate("app:time", controls) == "window:10"
+
+
 def test_open_reuses_only_the_exact_visible_foreground_app(monkeypatch):
     from types import SimpleNamespace
 

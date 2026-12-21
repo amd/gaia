@@ -896,6 +896,19 @@ class AppSession:
                             "reused": True,
                             "detail": "Already in front. No launch needed.",
                         }
+                    window = provider.activate_packaged_window(
+                        address, self.pc._providers_for("control")[0]
+                    )
+                    if window:
+                        self.apps.add(address)
+                        return {
+                            "address": address,
+                            "window": window,
+                            "running": True,
+                            "confirmed": True,
+                            "reused": True,
+                            "detail": "Brought the existing window to the front.",
+                        }
                 result = self._launch(address)
                 self.apps.add(address)
                 return result

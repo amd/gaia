@@ -3565,6 +3565,10 @@ def test_clock_navigation_matches_content_after_pane_closes():
         return item, {"selected": selected}, None
 
     menu = row("MenuButton", "Toggle navigation")
+    for label, active in [("Start", False), ("Resume", False), ("Pause", True)]:
+        button = row("StopwatchPlayPauseButton", label)
+        assert ControlProvider._clock_state([menu, button])["stopwatch_running"] is active
+        assert "stopwatch_running" not in ControlProvider._clock_state([menu, button, button])
     for key, section in [
         ("AddTimerButton", "Timer"),
         ("AddAlarmButton", "Alarm"),

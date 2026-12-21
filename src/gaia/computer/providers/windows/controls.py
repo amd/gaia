@@ -2686,6 +2686,7 @@ class ControlProvider(Provider):
         sections = set()
         visible = set()
         menus = 0
+        stopwatch = []
         for item, state, _ in rows:
             key = item.automation_id
             if item.control_type == 50000:
@@ -2693,17 +2694,22 @@ class ControlProvider(Provider):
                     menus += 1
                 if key in markers:
                     sections.add(markers[key])
+                if key == "StopwatchPlayPauseButton":
+                    stopwatch.append(item.name)
             elif item.control_type == 50007 and key in tabs and item.name == tabs[key]:
                 visible.add(key)
                 if state.get("selected") is True:
                     sections.add(tabs[key])
         if menus != 1 or len(sections) > 1 or (visible and len(visible) != len(tabs)):
             raise Refused("Clock navigation is not stable.")
-        return {
+        result = {
             "app": "app:time",
             "navigation_open": bool(visible),
             "section": next(iter(sections), ""),
         }
+        if len(stopwatch) == 1 and stopwatch[0] in ("Start", "Resume", "Pause"):
+            result["stopwatch_running"] = stopwatch[0] == "Pause"
+        return result
 
     def clock_navigation(self):
         windows = [
