@@ -7207,7 +7207,7 @@ TEST_F(GaiacppSidecar, DesktopLookupImageInstructionsAreTurnLocal) {
             const auto& props = app->at("function").at("parameters").at("properties");
             EXPECT_EQ(props.at("operation").at("enum"), json::array({"click"}));
             EXPECT_EQ(props.at("app").at("enum"), json::array({"Clock"}));
-            EXPECT_EQ(props.at("query").at("enum"), json::array({"visual icon three-line navigation menu"}));
+            EXPECT_EQ(props.at("query").at("enum"), json::array({"visual icon three line navigation menu"}));
             continue;
         }
         const bool image = index == 1 || index == 7 || index == 8 || index == 12;

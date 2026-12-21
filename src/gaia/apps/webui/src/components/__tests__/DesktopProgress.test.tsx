@@ -276,6 +276,16 @@ it('shows measured click locations without leaking unfamiliar app names or label
     expect(transcriptSummary([{ ...row, desktopObservation: 'unconfirmed' }])).not.toContain('Clicked the label');
 });
 
+it('shows where a verified icon click landed without echoing its description', () => {
+    const row = { ...reads[0], windowRegion: 0, detail: JSON.stringify({
+        operation: 'click', app: 'Clock', query: 'visual icon private',
+    }) };
+    expect(transcriptSummary([row])).toBe('Clicked in Clock · Top left');
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Clicking in Clock');
+    expect(transcriptSummary([{ ...row, windowRegion: undefined }])).toBe('Checked Clock');
+    expect(transcriptSummary([{ ...row, desktopObservation: 'unconfirmed' }])).not.toContain('Clicked in Clock');
+});
+
 it('keeps the measured region for screenshot clicks outside Settings', () => {
     const row = { ...reads[0], windowRegion: 3, detail: JSON.stringify({
         operation: 'click', app: 'Slack', query: 'visual label Files',

@@ -410,7 +410,7 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
         const menu = notepadMenu(args);
         if (menu && last.active) return { label: t('activity.notepadMenuClicking', { menu }), urgent };
         const query = args.query;
-        if (typeof query === 'string' && query.startsWith('visual label ')) {
+        if (typeof query === 'string' && (query.startsWith('visual label ') || (app && query.startsWith('visual icon ')))) {
             const active = app ? t('activity.desktopClickingIn', { app }) : t('activity.desktopLabelSearch');
             return { label: last.active ? active : toolRowText(last, t), urgent };
         }
@@ -693,7 +693,7 @@ function visualMatchLabel(step: ActivityRow, t: Translate): string | undefined {
         && typeof args.query === 'string') {
         const section = desktopSection(step.detail);
         if (section) return t('activity.clickedSection', { target: sectionTarget(section, t) });
-        if (args.query.startsWith('visual label '))
+        if (args.query.startsWith('visual label ') || (app && args.query.startsWith('visual icon ')))
             return (app ? t('activity.desktopClickedIn', { app }) : t('activity.desktopLabelClick')) + ' · ' + t(region);
     }
     if (app && args.operation === 'controls' && isMessageKey(region))
@@ -775,7 +775,7 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
                 const args = desktopArgs(step.detail);
                 const app = knownApp(args.app);
                 if (args.operation === 'click' && app && step.desktopObservation !== 'unconfirmed'
-                    && typeof args.query === 'string' && args.query.startsWith('visual label '))
+                    && typeof args.query === 'string' && /^visual (label|icon) /.test(args.query))
                     return t('activity.desktopChecked', { app });
             }
             if (match) return match;

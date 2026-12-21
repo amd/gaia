@@ -1118,7 +1118,9 @@ std::string screenshotIcon(const std::string& request) {
     static const std::regex mixed(R"(\b(and|then|not|except|or|click|press|type|never|instead)\b)");
     std::smatch m;
     if (!std::regex_match(text, m, single)) return {};
-    const auto label = detail::trim(m[2].str());
+    // The Windows provider tokenizes icon descriptions at punctuation.
+    static const std::regex separators("[- ]+");
+    const auto label = detail::trim(std::regex_replace(m[2].str(), separators, " "));
     return std::regex_search(label, mixed) ? std::string{} : label;
 }
 
