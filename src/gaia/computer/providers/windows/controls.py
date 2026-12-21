@@ -37,6 +37,7 @@ import sys
 import threading
 import time
 from collections import Counter
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from typing import (
     Any,
@@ -2132,7 +2133,7 @@ class ControlProvider(Provider):
             self._uia = _Uia()
         return self._uia
 
-    def focus_window(self, hwnd, check, *, native_only=False):
+    def focus_window(self, hwnd, check, *, native_only=False, activation_only=False):
         """Activate only the requested window, without a synthetic click or key."""
         win = self.win
         pid = win.pid(hwnd)
@@ -2146,6 +2147,8 @@ class ControlProvider(Provider):
         if front and win.class_name(front) == "Shell_SystemDialog":
             raise Refused("A Windows prompt needs your attention. Dismiss it first.")
         if win.bring_to_front(hwnd):
+            if activation_only and check:
+                check()
             return win.pid(hwnd) == pid
         if not check or win.is_hung(hwnd) or win.elevated(pid):
             return False
@@ -2157,7 +2160,10 @@ class ControlProvider(Provider):
 
         # A background worker may be denied SetForegroundWindow. Ask the
         # target's accessibility provider to focus its own root instead.
+        requested_focus = False
+
         def focus(ui):
+            nonlocal requested_focus
             root = ui.auto.ElementFromHandle(hwnd)
             ui.cancel.check()
             check()
@@ -2166,6 +2172,7 @@ class ControlProvider(Provider):
             if win.foreground() != hwnd:
                 try:
                     root.SetFocus()
+                    requested_focus = True
                 except ui.COMError as exc:
                     logger.warning(
                         "Window focus request failed (0x%08X)", _hresult(exc)
@@ -2175,17 +2182,35 @@ class ControlProvider(Provider):
 
         # The first COM call also creates the automation client. Do not
         # abandon it before its connection and transaction deadlines.
-        if not self._com(focus, timeout=_READ_TIMEOUT if self._uia is None else 4.5):
-            return False
-        for _ in range(12):
-            if win.pid(hwnd) != pid:
+        from gaia.computer.providers.windows import device_activity
+
+        # A local UIA SetFocus can update GetLastInputInfo itself. Only an
+        # activation with no following input may accept that exact event.
+        # Never change the guard's baseline for a later click or keystroke.
+        monitor = (
+            activation_only
+            and self.input_guard is not None
+            and not win.user32.GetSystemMetrics(0x1000)  # SM_REMOTESESSION
+        )
+        with (
+            device_activity.activity(focus=True) if monitor else nullcontext()
+        ) as events:
+            timeout = _READ_TIMEOUT if self._uia is None else 4.5
+            if not self._com(focus, timeout=timeout):
                 return False
-            if win.foreground() == hwnd:
-                # Activation has already completed. As on the native path,
-                # the calling action rechecks its marker before any input.
-                return True
-            check()
-            time.sleep(0.02)
+            for _ in range(12):
+                if win.pid(hwnd) != pid:
+                    return False
+                if win.foreground() == hwnd:
+                    if activation_only:
+                        marker = events() if events and requested_focus else None
+                        if marker is None:
+                            check()
+                        else:
+                            self.input_guard.check_since(marker)
+                    return True
+                check()
+                time.sleep(0.02)
         logger.warning("Windows did not confirm foreground after UI Automation focus")
         return False
 

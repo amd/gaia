@@ -950,7 +950,8 @@ def test_calculator_open_reuses_frontmost_visible_frame(monkeypatch):
     controls = Mock()
     controls._window_app.return_value = "calculatorapp"
 
-    def focus(hwnd, check):
+    def focus(hwnd, check, *, activation_only):
+        assert activation_only
         assert hwnd == 30
         windows[1].focused = True
         return True

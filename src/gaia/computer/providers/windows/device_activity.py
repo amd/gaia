@@ -1,6 +1,6 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Detect keyboard and mouse activity during a drag without reading any input data."""
+"""Detect keyboard and mouse activity during a gesture or focus change without reading any input data."""
 
 import ctypes as ct
 from contextlib import contextmanager
@@ -27,8 +27,16 @@ class _Header(ct.Structure):
     ]
 
 
+def _focus_marker(previous, kind, device, tick):
+    # Only a single device-less keyboard event can be attributed to SetFocus.
+    # A mouse, a physical device or a second event is always a takeover.
+    if previous is not None or kind != 1 or device:
+        raise UserInterrupted("The user resumed control. Recheck the target when idle.")
+    return tick
+
+
 @contextmanager
-def activity():
+def activity(*, focus=False):
     """Watch physical devices in this thread without reading key or pointer data.
 
     WinUI synthesizes device-less keyboard notifications while dragging a
@@ -87,7 +95,7 @@ def activity():
     count = wt.UINT()
     if registered(None, ct.byref(count), size) or count.value:
         raise ComputerError(
-            "Cannot monitor this drag without changing existing input registration."
+            "Cannot monitor this action without changing existing input registration."
         )
     hwnd = create(0, "STATIC", None, 0, 0, 0, 0, 0, -3, None, None, None)
     if not hwnd:
@@ -98,9 +106,10 @@ def activity():
 
     def check():
         msg = wt.MSG()
+        marker = None
         for _ in range(64):
             if not peek(ct.byref(msg), hwnd, 0xFF, 0xFF, 1):  # WM_INPUT
-                return
+                return marker
             head = _Header()
             length = wt.UINT(ct.sizeof(head))
             copied = header(
@@ -111,6 +120,9 @@ def activity():
                 ct.sizeof(head),
             )
             dispatch(ct.byref(msg))
+            if focus and copied == ct.sizeof(head):
+                marker = _focus_marker(marker, head.kind, head.device, msg.time)
+                continue
             if copied == ct.sizeof(head) and not head.device:
                 continue
             raise UserInterrupted(

@@ -827,6 +827,76 @@ def test_invalid_cached_element_requires_a_fresh_match(replaced):
     old.BuildUpdatedCache.assert_called_once()
 
 
+def test_focus_marker_requires_one_device_less_keyboard_notification():
+    from gaia.computer.providers.windows.device_activity import _focus_marker
+
+    assert _focus_marker(None, 1, None, 93) == 93
+    for previous, kind, device in [
+        (None, 1, 12),
+        (None, 0, None),
+        (None, 0, 12),
+        (None, 2, None),
+        (0, 1, None),
+        (93, 1, None),
+    ]:
+        with pytest.raises(c.UserInterrupted):
+            _focus_marker(previous, kind, device, 93)
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["focus", "remote", "native", "missing", "new_input", "cancelled", "physical"],
+)
+def test_open_only_accepts_exact_local_focus_marker(monkeypatch, case):
+    from contextlib import nullcontext
+    from unittest.mock import Mock
+
+    from gaia.computer.providers.windows import device_activity
+    from gaia.computer.providers.windows.input_guard import InputGuard
+
+    provider = ControlProvider()
+    win = provider._win = Mock()
+    win.foreground.return_value = 77
+    win.pid.return_value = 11
+    win.root.return_value = 23
+    win.user32.GetSystemMetrics.return_value = case == "remote"
+    win.is_hung.return_value = win.elevated.return_value = False
+    ui = Mock()
+    provider._com = lambda fn, timeout: fn(ui)
+    marker = 80
+    guard = provider.input_guard = InputGuard(
+        lambda: case == "cancelled" and marker != 80, sample=lambda: (marker, 2)
+    )
+    check = guard.begin()
+
+    def activate():
+        nonlocal marker
+        win.foreground.return_value = 23
+        marker = 94 if case == "new_input" else 93
+        return True
+
+    win.bring_to_front.side_effect = lambda hwnd: case == "native" and activate()
+    ui.auto.ElementFromHandle.return_value.SetFocus.side_effect = activate
+    events = Mock(return_value=None if case == "missing" else 93)
+    if case == "physical":
+        events.side_effect = c.UserInterrupted("physical input")
+    monitor = Mock(return_value=nullcontext(events))
+    monkeypatch.setattr(device_activity, "activity", monitor)
+    if case == "focus":
+        assert provider.focus_window(23, check, activation_only=True)
+        # Even this exception for activation cannot authorize a future click.
+        with pytest.raises(c.UserInterrupted):
+            check()
+    else:
+        with pytest.raises(c.Cancelled if case == "cancelled" else c.UserInterrupted):
+            provider.focus_window(23, check, activation_only=True)
+    if case in ("native", "remote"):
+        monitor.assert_not_called()
+    else:
+        monitor.assert_called_once_with(focus=True)
+    win.click.assert_not_called()
+
+
 def test_system_prompt_keeps_focus_and_explains_the_blocker():
     from unittest.mock import Mock
 

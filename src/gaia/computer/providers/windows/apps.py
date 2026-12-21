@@ -1153,10 +1153,8 @@ class AppProvider(Provider):
             check()
         if controls._window_app(hwnd) != entry.exe:
             raise ComputerError("The app window changed before activation.")
-        if not controls.focus_window(hwnd, check):
+        if not controls.focus_window(hwnd, check, activation_only=True):
             raise ComputerError("Windows did not bring the existing app to the front.")
-        if check:
-            check()
         if self.foreground_window(address) != f"window:{hwnd}":
             raise ComputerError("The requested window is not in front.")
         return f"window:{hwnd}"
