@@ -3855,6 +3855,11 @@ TEST(GaiaAgentTest, AnOfferToReadInsteadOfReadingIsSentBack) {
     EXPECT_TRUE(GaiaAgent::handBackNote(
         "I read the tests. I will search the current directory for these files now.", listed));
     EXPECT_TRUE(GaiaAgent::handBackNote("I'll inspect this repository.", listed));
+    EXPECT_TRUE(GaiaAgent::handBackNote("The edit is done. I need to read the existing test file first.", listed));
+    EXPECT_FALSE(GaiaAgent::handBackNote("I need to read the file first.", {}));
+    EXPECT_FALSE(GaiaAgent::handBackNote("Do I need to read the file first?", listed));
+    EXPECT_FALSE(GaiaAgent::handBackNote("I need to read the file first. It contains two records.", listed));
+    EXPECT_FALSE(GaiaAgent::handBackNote("I need to delete the file first.", listed));
     EXPECT_FALSE(GaiaAgent::handBackNote("I checked the current directory and found no logs.", listed));
     EXPECT_FALSE(GaiaAgent::handBackNote("I will review the proposal.", listed));
     EXPECT_TRUE(GaiaAgent::handBackNote(

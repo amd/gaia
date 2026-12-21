@@ -4880,6 +4880,16 @@ std::optional<std::string> GaiaAgent::announcedStepNote(const std::string& answe
     const std::string plain = plainPunctuation(answer, "-");
     const std::string tail = plain.size() > 600 ? plain.substr(plain.size() - 600) : plain;
     std::smatch m;
+    // A prerequisite can be the last sentence after a partial edit. Require a concrete local
+    // read and "first" so a general explanation of what would be needed stays conversational.
+    static const std::regex prerequisite(
+        R"((?:^|[.!?\n]\s*)i (?:still )?need to (read|open|inspect|check) )"
+        R"((?:the |this )?(?:(?:existing|current|original|source|test|config|configuration) ){0,2}files? first[.!]?\s*$)",
+        std::regex::icase);
+    if (!calls.empty() && std::regex_search(tail, m, prerequisite)) {
+        return "You stopped before a local read you identified as necessary. If it is within the user's request "
+               "and permitted, do that read and finish the requested work. If blocked, explain the blocker.";
+    }
     // "I will read orders.csv." as the last line: the turn ends there, so the read never happens.
     static const std::regex announces(
         R"(\b(?:i will|i'll|i am going to|i'm going to|let me)\s+(?:(?:now|next|first|also|then)\s+)*)"
