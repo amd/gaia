@@ -885,6 +885,29 @@ bool desktopWasPaused(const std::vector<Message>& history) {
     return false;
 }
 
+// Bind a read-only recheck to the immediately interrupted native Clock call.
+// Never reuse its window handle, control reference or click.
+bool pausedStopwatch(const std::string& request, const std::vector<Message>& history) {
+    if (!resumeRequest(request) || history.size() < 4 || !desktopWasPaused(history)) return false;
+    const auto end = history.size();
+    const auto& original = history[end - 4];
+    const auto& plan = history[end - 3];
+    const auto& result = history[end - 2];
+    if (original.role != MessageRole::USER || plan.role != MessageRole::ASSISTANT ||
+        plan.toolCalls.size() != 1 || result.role != MessageRole::TOOL || result.name != "pc_app" ||
+        result.toolCallId.empty() || plan.toolCalls.front().id != result.toolCallId ||
+        plan.toolCalls.front().name != "pc_app" ||
+        openClockSection(history_summary::userWords(original.content)) != "Stopwatch") return false;
+    const auto args = json::parse(plan.toolCalls.front().arguments, nullptr, false);
+    return args == json{{"operation", "click"}, {"app", "Clock"}, {"query", "Stopwatch"}};
+}
+
+std::string stopwatchAnswer(const json& page) {
+    if (!page.contains("stopwatch_running") || !page.at("stopwatch_running").is_boolean())
+        return "Stopwatch is open in Clock. I couldn't verify whether it's running.";
+    return page.at("stopwatch_running") == true ? "The stopwatch is running." : "The stopwatch is not running.";
+}
+
 struct CalculatorResume {
     std::string expression;
     json clicks = nullptr;
@@ -1443,6 +1466,12 @@ void GaiaAgent::registerTools() {
                     if (op != "find" || args.size() != 2 || args.value("query", "") != "desktop layout" ||
                         !turnToolCalls().empty())
                         throw std::invalid_argument("Check the desktop layout once using find.");
+                    return args;
+                }
+                if (pausedStopwatch(turnRequest(), history())) {
+                    if (args != json{{"operation", "controls"}, {"app", "Clock"}, {"query", "clock navigation"}} ||
+                        !turnToolCalls().empty())
+                        throw std::invalid_argument("Only check the current Clock section once.");
                     return args;
                 }
                 if (const auto app = standaloneLaunch(turnRequest()); !app.empty()) {
@@ -2836,6 +2865,9 @@ std::string GaiaAgent::getSystemPrompt() const {
     if (desktopLookup_) {
         const auto request = detail::lowerAscii(turnRequest());
         if (resumeRequest(request)) {
+            if (!options_.scheduledDesktop && pausedStopwatch(request, history()))
+                return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
+                       "\nRecheck Clock once with pc_app controls, app Clock, query 'clock navigation'. Do not click.";
             const auto resume = calculatorResume(request, history());
             if (!resume.expression.empty())
                 return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
@@ -4024,6 +4056,16 @@ json GaiaAgent::nativeToolSchemas() const {
         for (auto& schema : schemas) {
             auto& fn = schema.at("function");
             if (fn.at("name") != "pc_app") continue;
+            if (!options_.scheduledDesktop && pausedStopwatch(request, history())) {
+                fn["description"] = "Read the current Clock section and stopwatch state.";
+                fn["parameters"]["properties"] = {
+                    {"operation", {{"type", "string"}, {"enum", {"controls"}}}},
+                    {"app", {{"type", "string"}, {"enum", {"Clock"}}}},
+                    {"query", {{"type", "string"}, {"enum", {"clock navigation"}}}}
+                };
+                fn["parameters"]["required"] = {"operation", "app", "query"};
+                continue;
+            }
             fn["description"] = "Inspect the current desktop before resuming. Use controls for a known app or find for running apps.";
             fn["parameters"]["properties"]["operation"] = {{"type", "string"}, {"enum", {"controls", "find"}}};
         }
@@ -4265,6 +4307,14 @@ std::string GaiaAgent::completedToolAnswer() const {
         options_.scheduledDesktop) return {};
     const auto& last = turnToolCalls().back();
     if (!last.succeeded || last.name != "pc_app" || !last.args.is_object()) return {};
+    if (last.args.value("operation", "") == "controls" && last.args.value("query", "") == "clock navigation" &&
+        pausedStopwatch(turnRequest(), history())) {
+        auto page = json::parse(last.output, nullptr, false);
+        if (page.is_object() && !page.contains("error") && page["app"] == "app:time" &&
+            page["navigation_open"].is_boolean() && page["section"] == "Stopwatch")
+            return stopwatchAnswer(page);
+        return "I couldn't verify the Stopwatch tab in Clock. I didn't repeat the click.";
+    }
     if (const auto app = standaloneLaunch(turnRequest()); !app.empty()) {
         const auto page = json::parse(last.output, nullptr, false);
         const std::string address = app == "Calculator" ? "app:calculatorapp" : app == "Clock" ? "app:time" :
@@ -4401,11 +4451,7 @@ std::string GaiaAgent::completedToolAnswer() const {
         auto r = json::parse(last.output, nullptr, false);
         if (r.is_object() && !r.contains("error") && !r.contains("unconfirmed_change") &&
             r["confirmed"] == true && r["clock_section"] == tab && navigationApp(turnRequest()) == "Clock") {
-            if (tab == "Stopwatch" && !openClockSection(turnRequest()).empty()) {
-                if (!r["stopwatch_running"].is_boolean())
-                    return "Stopwatch is open in Clock. I couldn't verify whether it's running.";
-                return r["stopwatch_running"] == true ? "The stopwatch is running." : "The stopwatch is not running.";
-            }
+            if (tab == "Stopwatch" && !openClockSection(turnRequest()).empty()) return stopwatchAnswer(r);
             return tab + (r["already_selected"] == true ? " is already open in Clock." : " is open in Clock.");
         }
         if (navigationApp(turnRequest()) == "Claude" && r.is_object() && !r.contains("error") &&
@@ -4659,7 +4705,7 @@ void GaiaAgent::onTurnStart() {
             (!settingsSearch(turnRequest()).empty() || !tabRoute(turnRequest()).steps.empty() ||
              !navigationLabel(turnRequest()).empty() || !screenshotClickLabel(turnRequest()).empty() ||
              desktopLayoutRequest(turnRequest()) || !runningAppName(turnRequest()).empty() ||
-             !standaloneLaunch(turnRequest()).empty() ||
+             !standaloneLaunch(turnRequest()).empty() || (resume && pausedStopwatch(turnRequest(), priorMessages)) ||
              inspectDesktopOnly(turnRequest()) ||
              !wheelDirection_.empty() || !namedMenuOperation(detail::lowerAscii(turnRequest())).empty() ||
              !calculatorExpression(turnRequest()).empty() ||
