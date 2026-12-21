@@ -4293,9 +4293,11 @@ class ControlProvider(Provider):
                             "User input interrupted the action. No text sent."
                         )
 
-                    def check():
+                    def check_after_release():
                         ui.cancel.check()
                         self.input_guard.check_since(release)
+
+                    check = check_after_release
 
                 def check_field():
                     check()

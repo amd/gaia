@@ -61,6 +61,7 @@ def app(monkeypatch):
 @pytest.mark.parametrize("state", ["selected", "lost", "wrong owner", "expired"])
 def test_selected_tab_reveal_is_bound_to_listed_control(monkeypatch, state):
     from unittest.mock import Mock
+
     from gaia.computer import app_worker
 
     approval = PersonApproval("test")
@@ -112,7 +113,10 @@ def test_selected_tab_reveal_is_bound_to_listed_control(monkeypatch, state):
             request["query"] = "Threads"
             for visible in (False, True):
                 provider.selected_label_visible.reset_mock()
-                provider.selected_label_visible.side_effect = [visible, state == "selected"]
+                provider.selected_label_visible.side_effect = [
+                    visible,
+                    state == "selected",
+                ]
                 assert session.dispatch(request, approval) == {
                     "app": "app:slack",
                     "control": ref,
@@ -2565,6 +2569,7 @@ def test_window_query_binds_one_turn_and_expires_previous_controls(app, monkeypa
 
 def test_composition_pins_the_original_presentation_and_checks_each_slide(monkeypatch):
     from unittest.mock import Mock
+
     from gaia.computer import app_worker
 
     monkeypatch.setattr(app_worker.sys, "platform", "win32")

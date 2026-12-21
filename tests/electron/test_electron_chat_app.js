@@ -701,7 +701,7 @@ describe('Chat App Integration', () => {
     });
 
     it('should start a chat from a prompt', () => {
-      expect(appContent).toMatch(/const startChat = useCallback\(async \(text: string\)/);
+      expect(appContent).toMatch(/const startChat = useCallback\(async \(text: string, voice = false\)/);
     });
 
     it('should pass prompt handler to child components', () => {
@@ -922,7 +922,7 @@ describe('Chat App Integration', () => {
     });
 
     it('should surface a failed chat start as an alert', () => {
-      expect(newChatContent).toContain('await onSend(message)');
+      expect(newChatContent).toContain('await (voice ? onSend(message, true) : onSend(message))');
       expect(newChatContent).toContain('role="alert"');
     });
 

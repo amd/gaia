@@ -1029,7 +1029,9 @@ def test_calculator_open_reuses_frontmost_visible_frame(monkeypatch):
         return True
 
     controls.focus_window.side_effect = focus
-    assert provider.activate_packaged_window("app:calculatorapp", controls) == "window:30"
+    assert (
+        provider.activate_packaged_window("app:calculatorapp", controls) == "window:30"
+    )
     controls.focus_window.assert_called_once()
 
 

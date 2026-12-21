@@ -571,6 +571,7 @@ def test_radio_switch_offers_physical_selection_without_typing():
 )
 def test_selection_outcome_needs_same_window_and_control(monkeypatch, case):
     from unittest.mock import Mock
+
     from gaia.computer.providers.windows import visual
 
     p = Mock()
@@ -589,8 +590,8 @@ def test_selection_outcome_needs_same_window_and_control(monkeypatch, case):
     reveal = case in ("reveal", "refused", "takeover")
     if reveal:
         # The real provider cannot verify selection in the background.
-        p._selected_navigation_id.side_effect = (
-            lambda *_: (9,) if p.focus_window.called else None
+        p._selected_navigation_id.side_effect = lambda *_: (
+            (9,) if p.focus_window.called else None
         )
         p.win.foreground.side_effect = [11, 10, 10]
         p.focus_window.return_value = case != "refused"
@@ -674,7 +675,9 @@ def test_selected_tab_yields_to_input_throughout_observation(monkeypatch, phase)
     p.win.click.assert_not_called()
 
 
-@pytest.mark.parametrize("state", ["front", "background", "lost", "blocked", "no guard"])
+@pytest.mark.parametrize(
+    "state", ["front", "background", "lost", "blocked", "no guard"]
+)
 def test_reveal_selected_tab_without_click_or_capture(state):
     from unittest.mock import Mock
 
@@ -1727,6 +1730,7 @@ def test_pending_grid_offers_cancel_and_arrows_from_one_snapshot(monkeypatch):
 
 def test_visual_outcome_ignores_subtitle_without_weakening_pointer_match(monkeypatch):
     from types import SimpleNamespace
+
     from gaia.computer.providers.windows import visual
 
     image = SimpleNamespace(size=(300, 200))
@@ -3598,9 +3602,10 @@ def test_empty_search_requires_visible_exact_query_status():
 def test_settings_search_box_is_the_only_typing_exception():
     from dataclasses import replace
     from unittest.mock import Mock
+
     from gaia.computer.engine import Computer
-    from gaia.computer.model import Risk
     from gaia.computer.gate import Gate
+    from gaia.computer.model import Risk
 
     field = ident(
         "Search",
@@ -3852,8 +3857,12 @@ def test_clock_navigation_matches_content_after_pane_closes():
     menu = row("MenuButton", "Toggle navigation")
     for label, active in [("Start", False), ("Resume", False), ("Pause", True)]:
         button = row("StopwatchPlayPauseButton", label)
-        assert ControlProvider._clock_state([menu, button])["stopwatch_running"] is active
-        assert "stopwatch_running" not in ControlProvider._clock_state([menu, button, button])
+        assert (
+            ControlProvider._clock_state([menu, button])["stopwatch_running"] is active
+        )
+        assert "stopwatch_running" not in ControlProvider._clock_state(
+            [menu, button, button]
+        )
     for key, section in [
         ("AddTimerButton", "Timer"),
         ("AddAlarmButton", "Alarm"),
