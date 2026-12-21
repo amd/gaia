@@ -4598,16 +4598,32 @@ class ControlProvider(Provider):
             if not self.focus_window(hwnd, check_input, activation_only=True):
                 return False
             check_owner()
+        # Activation can generate its own input marker. Once an observation
+        # starts, keep one baseline through every retry and the final UIA read.
+        watch = self.input_guard.watch() if self.input_guard else None
+
+        def selected():
+            if watch:
+                watch()
+            current = self._selected_navigation_id(hwnd, target)
+            if watch:
+                watch()
+            return bool(current)
+
         if label is None:
-            return bool(self._selected_navigation_id(hwnd, target))
+            return selected()
         previous = None
         for delay in (0, 0.12, 0.24, 0.36):
             if delay:
                 time.sleep(delay)
-            if not self._selected_navigation_id(hwnd, target):
+            if not selected():
                 return False
             frame, origin, check = self._capture_window(info)
+            if watch:
+                watch()
             found = visual.read(frame, origin, label, verify=True, whole_line=True)
+            if watch:
+                watch()
             check()
             if self.win.foreground() != hwnd:
                 return False
@@ -4619,7 +4635,7 @@ class ControlProvider(Provider):
                 previous = None
                 continue
             if found.rect == previous:
-                return bool(self._selected_navigation_id(hwnd, target))
+                return selected()
             previous = found.rect
         return False
 

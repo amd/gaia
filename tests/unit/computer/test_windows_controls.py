@@ -622,6 +622,58 @@ def test_selection_outcome_needs_same_window_and_control(monkeypatch, case):
     p.win.click.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "phase", ["selection", "capture", "read", "delay", "final", "no label"]
+)
+def test_selected_tab_yields_to_input_throughout_observation(monkeypatch, phase):
+    from unittest.mock import Mock
+
+    from gaia.computer.errors import UserInterrupted
+    from gaia.computer.providers.windows import visual
+    from gaia.computer.providers.windows.input_guard import InputGuard
+
+    p = Mock()
+    p._entry.return_value = (10, 1, 1, ident("Home", c.TABITEM, (c.SELECT,)))
+    p.win.foreground.return_value = 10
+    marker = 1
+    p.input_guard = InputGuard(lambda: False, sample=lambda: (marker, 2.0))
+
+    def activity(at):
+        nonlocal marker
+        if phase == at:
+            marker += 1
+
+    def selection(*args):
+        if phase == "no label":
+            activity("no label")
+        else:
+            activity(
+                "final" if p._selected_navigation_id.call_count == 3 else "selection"
+            )
+        return (9,)
+
+    def capture(info):
+        activity("capture")
+        return Mock(), (0, 0), Mock()
+
+    def read(*args, **kwargs):
+        activity("read")
+        return visual.Label("Threads", (0, 0, 60, 30), True)
+
+    p._selected_navigation_id.side_effect = selection
+    p._capture_window.side_effect = capture
+    reader = Mock(side_effect=read)
+    monkeypatch.setattr(visual, "read", reader)
+    monkeypatch.setattr(c.time, "sleep", lambda _: activity("delay"))
+    with pytest.raises(UserInterrupted):
+        ControlProvider.selected_label_visible(
+            p, "control:10/1.1", None if phase == "no label" else "Threads", reveal=True
+        )
+    assert reader.call_count == {"read": 1, "delay": 1, "final": 2}.get(phase, 0)
+    p.focus_window.assert_not_called()
+    p.win.click.assert_not_called()
+
+
 @pytest.mark.parametrize("state", ["front", "background", "lost", "blocked", "no guard"])
 def test_reveal_selected_tab_without_click_or_capture(state):
     from unittest.mock import Mock
