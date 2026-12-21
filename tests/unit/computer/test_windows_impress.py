@@ -241,3 +241,43 @@ def test_body_line_keeps_absolute_coordinates(monkeypatch):
     assert origin == (-465, 62)
     assert image.size == (365, 32)
     assert text == "One" and read.call_args.kwargs == {"whole_line": True}
+
+
+@pytest.mark.parametrize(
+    "start,stop,expected",
+    [
+        (174, 473, True),
+        (141, 473, True),
+        (17, 325, False),
+        (100, 450, False),
+        (0, 490, False),
+        (17, 490, False),
+        (469, 473, False),
+    ],
+)
+def test_impress_scroll_limit(start, stop, expected):
+    strip = Image.new("L", (17, 490), 23)
+    ImageDraw.Draw(strip).rectangle((8, start, 9, stop - 1), fill=149)
+    assert impress.thumb_at_bottom(strip) is expected
+    assert impress.thumb_at_bottom(strip.point(lambda p: 255 - p)) is expected
+    assert not impress.thumb_at_bottom(Image.new("L", (17, 490), 23))
+
+
+def test_scroll_limit_needs_selected_tile_and_attached_bar(monkeypatch):
+    ui, root, view, tile = Mock(), Mock(), Mock(), Mock()
+    view.CurrentBoundingRectangle = Mock(top=40, bottom=530, right=150)
+    tile.CurrentBoundingRectangle = Mock(top=460, bottom=523)
+    tile.GetCurrentPropertyValue.return_value = 2
+    bar = Mock(CurrentIsOffscreen=False)
+    bar.CurrentBoundingRectangle = Mock(top=40, bottom=530, left=150, right=167)
+    root.FindAll.return_value.Length = 1
+    root.FindAll.return_value.GetElement.return_value = bar
+    frame = Image.new("L", (400, 600), 23)
+    ImageDraw.Draw(frame).rectangle((148, 200, 149, 492), fill=149)
+    monkeypatch.setattr(impress.visual, "capture", lambda hwnd: (frame, (10, 20)))
+    assert impress.at_end(ui, root, 123, view, tile)
+    bar.CurrentBoundingRectangle.left = 151
+    assert not impress.at_end(ui, root, 123, view, tile)
+    bar.CurrentBoundingRectangle.left = 150
+    tile.GetCurrentPropertyValue.return_value = 0
+    assert not impress.at_end(ui, root, 123, view, tile)

@@ -49,6 +49,13 @@ def position(ui, hwnd):
         or children.GetElement(children.Length - 1).CurrentName != f"Slide {last}"
     ):
         return None
+    # Impress may leave the previous slide count painted indefinitely
+    # after Invoke. A selected last thumbnail and a scrollbar at its lower
+    # limit give independent evidence without waiting on the stale label.
+    if number == last and at_end(
+        ui, root, hwnd, lists[0], children.GetElement(children.Length - 1)
+    ):
+        return number, last
     bars = root.FindAll(
         u.TreeScope_Descendants,
         ui.auto.CreatePropertyCondition(
@@ -60,6 +67,69 @@ def position(ui, hwnd):
     rect = bars.GetElement(0).CurrentBoundingRectangle
     return read_counter(
         hwnd, number, last, (rect.left, rect.top, rect.right, rect.bottom)
+    )
+
+
+def at_end(ui, root, hwnd, view, thumbnail):
+    u = ui.U
+    state = thumbnail.GetCurrentPropertyValue(u.UIA_LegacyIAccessibleStatePropertyId)
+    if not isinstance(state, int) or not state & 2:  # STATE_SYSTEM_SELECTED
+        return False
+    pane = view.CurrentBoundingRectangle
+    tile = thumbnail.CurrentBoundingRectangle
+    if not (pane.top <= tile.top < tile.bottom <= pane.bottom):
+        return False
+    scrollbars = root.FindAll(
+        u.TreeScope_Descendants,
+        ui.auto.CreatePropertyCondition(
+            u.UIA_ControlTypePropertyId, u.UIA_ScrollBarControlTypeId
+        ),
+    )
+    for index in range(scrollbars.Length):
+        bar = scrollbars.GetElement(index)
+        rect = bar.CurrentBoundingRectangle
+        width = rect.right - rect.left
+        if (
+            bar.CurrentIsOffscreen
+            or not 8 <= width <= 64
+            or (rect.left, rect.top, rect.bottom) != (pane.right, pane.top, pane.bottom)
+            or pane.bottom - tile.bottom > width
+        ):
+            continue
+        frame, (x, y) = visual.capture(hwnd)
+        if not (
+            x <= rect.left < rect.right <= x + frame.width
+            and y <= rect.top < rect.bottom <= y + frame.height
+        ):
+            return False
+        return thumb_at_bottom(
+            frame.crop((rect.left - x, rect.top - y, rect.right - x, rect.bottom - y))
+        )
+    return False
+
+
+def thumb_at_bottom(strip):
+    """Impress reserves one square at each end of the narrow scroll track."""
+    width, height = strip.size
+    if height < 5 * width:
+        return False
+    gray = strip.convert("L")
+    center = width // 2
+    # Sample a thin, contiguous thumb against the adjacent track. A flat
+    # or fully highlighted track is not evidence of the scroll position.
+    pixels = gray.load()
+    active = [
+        abs(pixels[center, y] - pixels[width // 4, y]) >= 45 for y in range(height)
+    ]
+    if not any(active):
+        return False
+    start = active.index(True)
+    stop = height - active[::-1].index(True)
+    return (
+        start >= width
+        and stop - start >= width
+        and abs(height - stop - width) <= 1
+        and all(active[start:stop])
     )
 
 
