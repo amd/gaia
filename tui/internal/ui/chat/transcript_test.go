@@ -525,6 +525,15 @@ func TestADeniedStepIsNeverTheLiveLine(t *testing.T) {
 	}
 }
 
+func TestDesktopApprovalFitsNextToAction(t *testing.T) {
+	text, ok := confirmationOutcomeText(components.ConfirmationDecidedMsg{
+		Approved: true, Always: true, AlwaysScope: "desktop app control in this chat",
+	})
+	if !ok || text != "desktop access allowed for this chat" {
+		t.Fatalf("unexpected desktop grant: %q", text)
+	}
+}
+
 // Review finding: agent-supplied scope text reaches the row through clean().
 func TestTheAlwaysScopeIsSanitized(t *testing.T) {
 	text, _ := confirmationOutcomeText(components.ConfirmationDecidedMsg{

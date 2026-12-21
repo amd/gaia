@@ -11,6 +11,21 @@ import (
 	"github.com/amd/gaia/tui/internal/event"
 )
 
+func TestDesktopPreambleRemainsInExpandedView(t *testing.T) {
+	call := desktopCall(json.RawMessage(`{"operation":"controls","app":"LibreOffice Impress","query":"slide title"}`))
+	note := "I'll help you set the title on the slide in LibreOffice Impress. Let me first find the slide title control."
+	items := []ActivityItem{{Kind: "note", Content: note}, {Kind: "tool", Tool: "pc_app", Call: call, Content: call.Derived, Done: true}}
+	if len(buildEntries(items, false, true)) != 1 || len(buildEntries(items, true, true)) != 2 {
+		t.Fatal("expected just the action when folded and the original narration on expansion")
+	}
+	for _, text := range []string{note + " Is that right?", "I found the title.", "I'll help you in Paint. Let me first find the label."} {
+		items[0].Content = text
+		if len(buildEntries(items, false, true)) != 2 {
+			t.Errorf("hid %q", text)
+		}
+	}
+}
+
 func TestDesktopImpressActivityNamesOnlyKnownFields(t *testing.T) {
 	for _, tc := range []struct{ op, app, query, control, want string }{
 		{"controls", "LibreOffice Impress", "slide body", "", "Find the text placeholder in Impress"},

@@ -234,6 +234,22 @@ func foldSectionChecks(entries []workEntry) []workEntry {
 	return entries[:len(entries)-2]
 }
 
+// Keep a model's short planning preamble in Ctrl+O when the next
+// desktop lookup identifies the same app. Keep questions and findings visible.
+func lookupPreamble(text, app string) bool {
+	if app == "" || len(text) > 180 {
+		return false
+	}
+	s := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(text)), ".")
+	if !strings.HasPrefix(s, "i'll help you ") && !strings.HasPrefix(s, "i’ll help you ") {
+		return false
+	}
+	intro, next, ok := strings.Cut(s, ". let me first ")
+	return ok && strings.Contains(intro, strings.ToLower(app)) &&
+		(strings.HasPrefix(next, "find ") || strings.HasPrefix(next, "locate ")) &&
+		!strings.ContainsAny(intro+next, ".!?;:\n0123456789") && !strings.Contains(s, " but ")
+}
+
 func clickAnnouncement(text string) bool {
 	s := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(text)), ".")
 	return (strings.HasPrefix(s, "i'll click ") || strings.HasPrefix(s, "i’ll click ")) &&
@@ -487,6 +503,11 @@ func buildEntries(items []ActivityItem, expanded, finished bool) []workEntry {
 				it.Done && it.Detail == "Flight results loaded" &&
 				(it.Call.Derived == "Read Chrome" || it.Call.Derived == "Check flight results") {
 				it.Call.Derived = it.Detail
+			}
+			if !expanded && it.Tool == "pc_app" && it.Call.desktopStep == "controls" {
+				if n := len(out); n > 0 && out[n-1].kind == "say" && lookupPreamble(out[n-1].text, computerApp(it.Call.desktopTarget)) {
+					out = out[:n-1]
+				}
 			}
 			// A click request can finish with a read. Describe only the
 			// worker receipt, keeping the original plan in expanded activity.

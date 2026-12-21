@@ -609,6 +609,9 @@ func confirmationOutcomeText(msg components.ConfirmationDecidedMsg) (text string
 		return "not answered in " + components.HumanTimeout(msg.Timeout) +
 			" — skipped, and the agent was told it timed out", false
 	case msg.Always:
+		if msg.AlwaysScope == "desktop app control in this chat" {
+			return "desktop access allowed for this chat", true
+		}
 		return "approved — '" + clean(msg.AlwaysScope) + "' won't ask again this session", true
 	case msg.Approved && (msg.Deliverable || msg.ConfirmURL != ""):
 		return "approved", true
