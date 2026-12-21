@@ -86,8 +86,8 @@ it('identifies a desktop layout read without listing windows in progress', () =>
     expect(transcriptSummary([{ ...row, success: false }])).not.toBe('Checked open windows');
 });
 
-it('shows the scope of a local screen check without repeating the observation', () => {
-    const row = { ...reads[0], detail: 'operation: controls, app: Primary display, query: visual question', result: 'private' };
+it.each(['visual question', 'Describe everything visible in detail.'])('shows a local screen check for %s', query => {
+    const row = { ...reads[0], detail: 'operation: controls, app: Primary display, query: ' + query, result: 'private' };
     expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Reading the primary screen locally');
     expect(transcriptSummary([row])).toBe('Checked the primary screen locally');
     expect(transcriptSummary([{ ...row, success: false }])).not.toBe('Checked the primary screen locally');

@@ -47,7 +47,8 @@ function primaryScreen(args: Record<string, unknown>): boolean {
 }
 
 function visualLookup(args: Record<string, unknown>): boolean {
-    return args.operation === 'controls' && /^visual (?:label|icon|menu|overview|question)(?:\s|$)/i.test(windowQuery(args.query));
+    return args.operation === 'controls' && (primaryScreen(args)
+        || /^visual (?:label|icon|menu|overview|question)(?:\s|$)/i.test(windowQuery(args.query)));
 }
 
 export function desktopVisualRead(detail = ''): boolean {

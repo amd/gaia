@@ -23,7 +23,7 @@ func TestDesktopApprovalDetailDoesNotRepeatHeadlineTime(t *testing.T) {
 }
 
 func TestPrimaryScreenProgress(t *testing.T) {
-	info := desktopCall(json.RawMessage(`{"operation":"controls","app":"Primary display","query":"visual question"}`))
+	info := desktopCall(json.RawMessage(`{"operation":"controls","app":"Primary display","query":"Describe everything visible on the screen in detail."}`))
 	if info.Derived != "Read the primary screen locally" || info.desktopStep != "image" {
 		t.Fatalf("unexpected primary display progress: %+v", info)
 	}
