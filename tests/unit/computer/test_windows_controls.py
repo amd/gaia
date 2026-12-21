@@ -4192,3 +4192,34 @@ def test_complex_canvas_uses_the_image_reader(case):
     if case == "incomplete":
         pen.line([(30, 30), (30, 150), (200, 150)], fill="black", width=4)
     assert paint.outline_description(image, "What shapes are on the canvas?") is None
+
+
+def test_paint_observation_uses_only_canvas_pixels_and_keeps_color_questions(
+    monkeypatch,
+):
+    from unittest.mock import Mock
+
+    from PIL import Image, ImageDraw
+
+    from gaia.computer.providers.windows import icons, paint, visual
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    provider._require_visible = lambda hwnd: "mspaint"
+    info = WindowInfo(10, provider.win.pid(10), "mspaint")
+    frame = Image.new("RGB", (500, 400), "white")
+    draw = ImageDraw.Draw(frame)
+    draw.rectangle((0, 0, 499, 98), fill="red")
+    draw.ellipse((50, 130, 170, 250), outline="black", width=4)
+    monkeypatch.setattr(visual, "capture", lambda hwnd: (frame, (-100, 80)))
+    canvas = Identity(rect=(-100, 180, 400, 480))
+    monkeypatch.setattr(paint, "visible_canvas", lambda *_: (None, canvas, {}))
+    reader = Mock(return_value="A black outline.")
+    monkeypatch.setattr(icons, "describe", reader)
+    rows = provider._visual_question(info, "What shapes are on the canvas?")
+    assert rows[0].properties["value"] == "I see 1 ellipse on the visible canvas."
+    reader.assert_not_called()
+    provider._visual_question(info, "What color is the outline on the canvas?")
+    reader.assert_called_once()
+    draw.rectangle((250, 200, 390, 310), outline="yellow", width=3)
+    provider._visual_question(info, "What shapes are on the canvas?")
+    assert reader.call_count == 2

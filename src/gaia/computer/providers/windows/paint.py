@@ -104,10 +104,10 @@ def outline_description(frame, question):
 
     if not isinstance(frame, Image.Image) or frame.width * frame.height > 4_000_000:
         return None
-    if not re.search(r"\b(canvas|drawing|picture)\b", question, re.I):
+    if not re.search(r"\b(canvas|drawing|picture)\b", question, re.IGNORECASE):
         return None
     if not re.search(
-        r"\b(what(?:'s| is| shapes)|describe|how many shapes)\b", question, re.I
+        r"\b(what(?:'s| is| shapes)|describe|how many shapes)\b", question, re.IGNORECASE
     ):
         return None
     if re.search(
@@ -115,7 +115,7 @@ def outline_description(frame, question):
         r"selected|tool|text|top|bottom|larger|smaller|width|height|zoom|"
         r"dimensions|pixels?|center|centre|behind|inside|outside|written|says?|font|read|meaning|icon|button|pattern|direction|distance)\b",
         question,
-        re.I,
+        re.IGNORECASE,
     ):
         return None
     # Bound flood fill cost even on large or photographic canvases.
