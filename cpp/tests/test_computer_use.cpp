@@ -679,6 +679,49 @@ TEST(ComputerUseAgentTest, NamedTabRequiresUniqueLiveOwnerAndSelectionReceipt) {
     }
 }
 
+TEST(ComputerUseAgentTest, ImageLabelRequiresMatchingAppPixelsAndFreshReference) {
+    const std::string ref = "Files [abcdef123456]";
+    const json row = {{"address", ref}, {"name", "Files"}, {"actions", {"click"}},
+        {"properties", {{"app", "slack"}, {"source", "window image"}, {"role", "visible text"},
+                        {"enabled", true}, {"window_region", "middle left"}}}};
+    const json valid = {{"app", "app:slack"}, {"total", 1}, {"results", json::array({row})}};
+    const json clicked = {{"action", "click"}, {"address", ref}, {"confirmed", true}, {"now", "selected"}};
+    auto run = [&](json page, json receipt, int count) {
+        int calls = 0;
+        auto result = clickWindowLabel("Slack", "files", [&](const json& step) {
+            if (++calls == 1) {
+                EXPECT_EQ(step.at("app"), "Slack");
+                EXPECT_EQ(step.at("query"), "visual label files");
+                return page;
+            }
+            EXPECT_EQ(step.at("control"), ref);
+            EXPECT_EQ(step.at("app"), "app:slack");
+            EXPECT_EQ(step.at("_image_request"), true);
+            return receipt;
+        });
+        EXPECT_EQ(count, calls);
+        return result;
+    };
+    EXPECT_EQ(run(valid, clicked, 2).at("results"), valid.at("results"));
+    auto page = valid;
+    page["results"][0]["properties"]["selected"] = true;
+    EXPECT_TRUE(run(page, clicked, 1).contains("error"));
+    page["results"][0].erase("actions");
+    EXPECT_EQ(run(page, clicked, 1).at("already_selected"), true);
+    page = valid;
+    page["app"] = "app:claude";
+    EXPECT_TRUE(run(page, clicked, 1).contains("error"));
+    page = valid;
+    page["results"][0]["properties"]["app"] = "claude";
+    EXPECT_TRUE(run(page, clicked, 1).contains("error"));
+    page = valid;
+    page["results"][0]["properties"].erase("source");
+    EXPECT_TRUE(run(page, clicked, 1).contains("error"));
+    auto receipt = clicked;
+    receipt["address"] = "Files [0123456789ab]";
+    EXPECT_EQ(run(valid, receipt, 2).at("unconfirmed_change"), true);
+}
+
 TEST(ComputerUseAgentTest, SettingsSelectionUsesOneFreshVerifiedImageReference) {
     const std::string ref = "Apps [abcdef123456]";
     const json row = {{"address", ref}, {"name", "Apps"}, {"actions", {"click"}},
@@ -688,7 +731,7 @@ TEST(ComputerUseAgentTest, SettingsSelectionUsesOneFreshVerifiedImageReference) 
     const json clicked = {{"action", "click"}, {"address", ref}, {"confirmed", true}, {"navigation_selected", true}};
     auto run = [&](json page, json receipt, int count) {
         int calls = 0;
-        auto result = clickSettingsSection("Apps", [&](const json& step) {
+        auto result = clickWindowLabel("Settings", "Apps", [&](const json& step) {
             if (++calls == 1) {
                 EXPECT_EQ(step.at("query"), "visual label Apps");
                 EXPECT_EQ(step.at("operation"), "controls");

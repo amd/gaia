@@ -443,11 +443,20 @@ json clickNamedTab(const std::string& app, const std::string& tab,
     return result;
 }
 
-json clickSettingsSection(const std::string& label, const std::function<json(const json&)>& dispatch) {
-    const auto page = dispatch({{"operation", "controls"}, {"app", "Settings"}, {"query", "visual label " + label}});
+json clickWindowLabel(const std::string& app, const std::string& label,
+                      const std::function<json(const json&)>& dispatch) {
+    const auto page = dispatch({{"operation", "controls"}, {"app", app}, {"query", "visual label " + label}});
     if (page.contains("error")) return page;
-    const json missing = {{"status", "error"}, {"error", "No unique clickable Settings section in the window image."}};
-    if (!page.is_object() || !page.contains("app") || page.at("app") != "app:systemsettings" ||
+    const bool settings = app == "Settings";
+    const auto owner = settings ? "systemsettings" : app == "Paint" ? "mspaint" :
+                       app == "Clock" ? "time" : app == "Calculator" ? "calculatorapp" : detail::lowerAscii(app);
+    if (page.is_object() && page.contains("app") && page.at("app") == "app:" + owner &&
+        page.contains("total") && page.at("total") == 0 && page.contains("results") &&
+        page.at("results") == json::array() && (!page.contains("more") || page.at("more") == false))
+        return {{"status", "error"}, {"error", "Exact screenshot label not found."}};
+    const json missing = {{"status", "error"}, {"error", settings ?
+        "No unique clickable Settings section in the window image." : "No unique clickable label in the window image."}};
+    if (!page.is_object() || !page.contains("app") || page.at("app") != "app:" + owner ||
         !page.contains("total") || page.at("total") != 1 || (page.contains("more") && page.at("more") != false) ||
         !page.contains("results") || !page.at("results").is_array() || page.at("results").size() != 1) return missing;
     const auto& row = page.at("results").front();
@@ -459,7 +468,7 @@ json clickSettingsSection(const std::string& label, const std::function<json(con
     if (!props.contains("source") || props.at("source") != "window image" ||
         !props.contains("role") || props.at("role") != "visible text" ||
         !props.contains("enabled") || props.at("enabled") != true ||
-        !props.contains("app") || props.at("app") != "systemsettings") return missing;
+        !props.contains("app") || props.at("app") != owner) return missing;
     const auto ref = row.at("address").get<std::string>();
     const auto prefix = row.at("name").get<std::string>() + " ";
     static const std::regex id(R"(\[[a-f0-9]{12}\])");
@@ -476,8 +485,9 @@ json clickSettingsSection(const std::string& label, const std::function<json(con
         !result.contains("action") || result.at("action") != "click" ||
         !result.contains("address") || result.at("address") != ref ||
         !result.contains("confirmed") || result.at("confirmed") != true ||
-        !result.contains("navigation_selected") || result.at("navigation_selected") != true)
-        return {{"status", "error"}, {"unconfirmed_change", true}, {"error", "Settings selection was not verified."}};
+        (settings && (!result.contains("navigation_selected") || result.at("navigation_selected") != true)))
+        return {{"status", "error"}, {"unconfirmed_change", true},
+                {"error", settings ? "Settings selection was not verified." : "Visual selection was not verified."}};
     // Carry the single measured region through live and persisted activity.
     result["results"] = page.at("results");
     return result;

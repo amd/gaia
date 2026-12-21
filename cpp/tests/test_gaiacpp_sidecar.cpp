@@ -7196,7 +7196,7 @@ TEST_F(GaiacppSidecar, DesktopLookupStopsWhenExactScreenshotLabelIsMissing) {
         {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:systemsettings","total":0,"results":[]})"}
     }));
     const json opts = {{"surface", "agent_ui"}, {"session_id", "missing-image"}, {"model", "Qwen4-35B-A3B-GGUF"}};
-    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Settings"},
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "Settings"},
                                                   {"query", "visual label Time & language"}}));
     mock().pushResponse(answerReply("Unexpected second call."));
     Turn run(port_, queryBody("missing-image", "Use the Windows Settings screenshot to click the Time & language label "
@@ -7284,6 +7284,22 @@ TEST_F(GaiacppSidecar, DesktopLookupSpokenSettingsNavigationRetainsOnlyTheNamedS
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupRejectsStaleSelectionEvenAfterReview) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "stale-selection"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    int i = 0;
+    for (const auto* request : {"Use the Slack screenshot to click the Files label with the mouse.",
+                                "In Slack, click Files with the mouse."}) {
+        mock().pushResponse(answerReply("I selected Files in Slack."));
+        mock().pushResponse(answerReply("The click was successful and verified."));
+        Turn run(port_, queryBody("stale-selection-" + std::to_string(++i), request, opts));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        auto final = run.waitType("final");
+        ASSERT_TRUE(final) << run.describe();
+        EXPECT_EQ(final->value("answer", ""), "I didn't check the window or click this time.");
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupPhysicalLabelClickDoesNotOfferLaunch) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json opts = {{"surface", "agent_ui"}, {"session_id", "visual"}, {"model", "Qwen4-35B-A3B-GGUF"}};
@@ -7295,8 +7311,9 @@ TEST_F(GaiacppSidecar, DesktopLookupPhysicalLabelClickDoesNotOfferLaunch) {
     const auto tools = modelRequests().front().at("tools");
     ASSERT_EQ(tools.size(), 1u);
     const auto& props = tools.at(0).at("function").at("parameters").at("properties");
-    EXPECT_EQ(props.at("operation").at("enum"), json::array({"controls", "click"}));
+    EXPECT_EQ(props.at("operation").at("enum"), json::array({"click"}));
     EXPECT_EQ(props.at("query").at("enum"), json::array({"visual label Accessibility"}));
+    EXPECT_EQ(props.at("app").at("enum"), json::array({"Settings"}));
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupKeepsSplitToolTagsOutOfLiveAnswer) {

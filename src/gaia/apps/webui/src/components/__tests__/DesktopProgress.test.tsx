@@ -78,6 +78,19 @@ it('describes a Slack tab check without assuming it needed a click', () => {
     expect(transcriptSummary([{ ...row, refused: true }])).not.toBe('Checked Slack');
 });
 
+it('keeps the measured region for screenshot clicks outside Settings', () => {
+    const row = { ...reads[0], windowRegion: 3, detail: JSON.stringify({
+        operation: 'click', app: 'Slack', query: 'visual label Files',
+    }) };
+    expect(transcriptSummary([{ ...row, windowRegion: undefined }])).toBe('Checked Slack');
+    const label = 'Clicked in Slack · Middle left';
+    expect(transcriptSummary([row])).toBe(label);
+    expect(desktopProgress([row], false)?.label).toBe(label);
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Clicking in Slack');
+    expect(transcriptSummary([{ ...row, success: false }])).not.toBe(label);
+    expect(transcriptSummary([{ ...row, desktopObservation: 'unconfirmed' }])).not.toBe(label);
+});
+
 it('shows the verified region for a combined Settings lookup and click', () => {
     const row = { ...reads[0], windowRegion: 3, detail: JSON.stringify({
         operation: 'click', app: 'Settings', query: 'visual label Accessibility',

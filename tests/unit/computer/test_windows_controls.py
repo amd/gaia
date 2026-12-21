@@ -2628,6 +2628,45 @@ def test_image_query_preserves_punctuation_only_for_visual_text(label):
     assert c._image_terms(icon, c._words(icon)[1:]) == c._words(label)
 
 
+def test_compact_tab_requires_caption_pixels_again_after_hover(monkeypatch):
+    from unittest.mock import Mock
+
+    from gaia.computer.providers.windows import visual
+
+    provider = ControlProvider()
+    provider._win = Mock()
+    provider._win.pid.return_value = 20
+    provider._require_visible = Mock(return_value="slack")
+    provider._check_window = Mock()
+    ui = Mock()
+    provider._com = lambda fn: fn(ui)
+    item = Identity(
+        name="Files",
+        runtime_id=(42, 123),
+        control_type=c.TABITEM,
+        patterns=frozenset({c.SELECT}),
+        rect=(10, 10, 62, 79),
+    )
+    state = {"enabled": True, "offscreen": False, "selected": False}
+    ui.walk.return_value = [(item, state, Mock())]
+    frame = Mock(size=(700, 600))
+    monkeypatch.setattr(visual, "capture", lambda _: (frame, (0, 0)))
+    monkeypatch.setattr(visual, "blank_content", lambda _: False)
+    crop = Mock(return_value=visual.Label("Files", (25, 60, 48, 70), False))
+    monkeypatch.setattr(visual, "read_small_label", crop)
+    monkeypatch.setattr(visual, "read", Mock(return_value=None))
+    info = WindowInfo(10, 20, "slack", class_name="Chrome_WidgetWin_1")
+    match = provider._visual_match(info, "files")
+    crop.assert_called_once_with(frame, (0, 0), (10, 44, 62, 79), "files")
+    assert match.visual_peer == item.runtime_id and "click" in match.actions
+    assert provider._visual_match(info, "Files", ui=ui) == match
+    state["selected"] = True
+    selected = provider._visual_match(info, "Files")
+    assert not selected.actions and control_properties(selected, {})["selected"]
+    crop.return_value = None
+    assert provider._visual_match(info, "Files", ui=ui) is None
+
+
 def test_selected_settings_section_uses_sidebar_crop_without_offering_click(
     monkeypatch,
 ):
@@ -2664,6 +2703,6 @@ def test_selected_settings_section_uses_sidebar_crop_without_offering_click(
     )
     match = provider._visual_match(WindowInfo(10, 20, "systemsettings"), "Apps")
     crop.assert_called_once_with(frame, (0, 0), item.rect, "Apps")
-    assert match.settings_selected and not match.actions
+    assert match.visual_selected and not match.actions
     assert control_properties(match, {})["selected"] is True
     assert not match.settings_navigation

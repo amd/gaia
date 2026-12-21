@@ -905,6 +905,28 @@ std::string screenshotClickLabel(const std::string& request) {
     return std::regex_search(label, mixed) ? std::string{} : label;
 }
 
+// Bind the screenshot and the physical input to the same named application.
+// Window titles are not app identifiers. Keep complex titles on the lookup path.
+std::string screenshotClickApp(const std::string& request) {
+    if (!settingsNavigationLabel(request).empty()) return "Settings";
+    if (screenshotClickLabel(request).empty()) return {};
+    static const std::regex target(
+        R"(^(?:please +)?use +(?:the +)?(?:live +|current +|open +)?(windows settings|[a-z0-9-]+)(?: +window)? +screenshot )");
+    const auto text = detail::lowerAscii(detail::trim(request));
+    std::smatch m;
+    if (!std::regex_search(text, m, target)) return {};
+    if (m[1] == "windows settings" || m[1] == "settings") return "Settings";
+    if (m[1] == "slack") return "Slack";
+    if (m[1] == "paint") return "Paint";
+    if (m[1] == "notepad") return "Notepad";
+    if (m[1] == "claude") return "Claude";
+    if (m[1] == "clock") return "Clock";
+    if (m[1] == "calculator") return "Calculator";
+    if (m[1] == "chrome") return "Chrome";
+    if (m[1] == "window") return {};
+    return m[1].str();
+}
+
 bool windowImageInspection(const std::string& request) {
     const auto text = detail::lowerAscii(request);
     return namedWindowImage(text) && desktopImageRequest(text) && inspectDesktopOnly(request);
@@ -1094,16 +1116,13 @@ void GaiaAgent::registerTools() {
                     return args;
                 }
                 if (const auto label = screenshotClickLabel(turnRequest()); !label.empty()) {
-                    if (!settingsNavigationLabel(turnRequest()).empty()) {
-                        const auto app = detail::lowerAscii(args.value("app", ""));
-                        if (app != "settings" && app != "windows settings" && app != "app:systemsettings" &&
-                            app != "systemsettings")
-                            throw std::invalid_argument("Use Settings for this navigation request.");
-                        if (op != "click" || args.size() != 3 ||
+                    if (const auto target = screenshotClickApp(turnRequest()); !target.empty()) {
+                        if (detail::lowerAscii(args.value("app", "")) != detail::lowerAscii(target) ||
+                            op != "click" || args.size() != 3 ||
                             detail::lowerAscii(args.value("query", "")) != "visual label " + detail::lowerAscii(label))
-                            throw std::invalid_argument("Use click with only Settings and the requested visual label.");
+                            throw std::invalid_argument("Use click with only " + target + " and the requested visual label.");
                         if (!turnToolCalls().empty())
-                            throw std::invalid_argument("Settings navigation was already attempted. Do not repeat.");
+                            throw std::invalid_argument("Visual click already attempted. Do not repeat.");
                         return args;
                     }
                     if (op != "click" && (op != "controls" ||
@@ -1363,8 +1382,8 @@ void GaiaAgent::registerTools() {
                     };
                     if (const auto tab = slackNavigationLabel(turnRequest()); !tab.empty())
                         return clickNamedTab("Slack", tab, dispatch);
-                    if (const auto section = settingsNavigationLabel(turnRequest()); !section.empty())
-                        return clickSettingsSection(section, dispatch);
+                    if (const auto target = screenshotClickApp(turnRequest()); !target.empty())
+                        return clickWindowLabel(target, screenshotClickLabel(turnRequest()), dispatch);
                 }
                 if (args.at("operation") == "calculate") {
                     const auto request = detail::lowerAscii(turnRequest());
@@ -2437,11 +2456,14 @@ std::string GaiaAgent::getSystemPrompt() const {
         if (const auto tab = slackNavigationLabel(turnRequest()); !tab.empty())
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nUse pc_app click once with app Slack and query '" + tab +
-                   "'. It locates the tab, clicks with the mouse if needed and verifies selection.";
-        if (const auto label = settingsNavigationLabel(turnRequest()); !label.empty())
+                   "'. Always check again for this new request. Previous turns cannot prove the current state. "
+                   "It clicks only if needed and verifies selection.";
+        if (const auto target = screenshotClickApp(turnRequest()); !target.empty())
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
-                   "\nUse pc_app click once with app Settings and query 'visual label " + label +
-                   "'. It locates and verifies the selection. Never retry or use a shell.";
+                   "\nUse pc_app click once with app " + target + " and query 'visual label " +
+                   screenshotClickLabel(turnRequest()) +
+                   "'. Always call it for this new request, even if identical to a previous request. "
+                   "It checks the live image and skips an already selected tab. Never click twice in one turn.";
         if (const auto label = screenshotClickLabel(turnRequest()); !label.empty())
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nUse pc_app controls directly on the named app with query 'visual label " + label +
@@ -3449,11 +3471,11 @@ json GaiaAgent::nativeToolSchemas() const {
                            {"description", "Required only for controls."}}},
                 {"control", {{"type", "string"}, {"description", "For click only. Full reference with brackets."}}}};
             params["required"] = {"operation", "app"};
-            if (!settingsNavigationLabel(turnRequest()).empty()) {
-                fn["description"] = "Find the section in the Settings screenshot, click once and verify selection.";
+            if (const auto target = screenshotClickApp(turnRequest()); !target.empty()) {
+                fn["description"] = "Find the label in the window image, click once and check the result.";
                 params["properties"] = {
                     {"operation", {{"type", "string"}, {"enum", {"click"}}}},
-                    {"app", {{"type", "string"}, {"enum", {"Settings"}}}},
+                    {"app", {{"type", "string"}, {"enum", {target}}}},
                     {"query", {{"type", "string"}, {"enum", {"visual label " + label}}}}};
                 params["required"] = {"operation", "app", "query"};
                 params["additionalProperties"] = false;
@@ -3618,6 +3640,12 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         return "I couldn't identify a single matching tab in Slack. I didn't click.";
     if (error == "Tab selection was not verified.")
         return "I couldn't confirm the tab selection in Slack. I didn't repeat the click.";
+    if (error == "Exact screenshot label not found.")
+        return "I couldn't locate that exact label in the window. I didn't click.";
+    if (error == "No unique clickable label in the window image.")
+        return "I couldn't verify a single clickable label in the window. I didn't click.";
+    if (error == "Visual selection was not verified.")
+        return "I couldn't confirm the selection. I didn't repeat the click.";
     if (error == "No unique clickable Settings section in the window image.")
         return "I couldn't verify a single clickable section in Settings. I didn't click.";
     if (error == "Settings selection was not verified.")
@@ -3729,22 +3757,26 @@ std::string GaiaAgent::completedToolAnswer() const {
             auto result = json::parse(last.output, nullptr, false);
             if (result.is_object() && !result.contains("error") && !result.contains("unconfirmed_change") &&
                 result["already_selected"] == true && result["confirmed"] == true && result["action"] == "controls" &&
-                result["address"].is_string() && !settingsNavigationLabel(turnRequest()).empty()) {
+                result["address"].is_string() && !screenshotClickApp(turnRequest()).empty()) {
                 const auto address = result["address"].get<std::string>();
                 if (detail::lowerAscii(address).find(detail::lowerAscii(label) + " [") == 0)
-                    return label + " is already selected in Settings.";
+                    return "I found " + label + " already selected in " + screenshotClickApp(turnRequest()) + ".";
                 return {};
             }
             if (!result.is_object() || result.contains("error") || result.contains("unconfirmed_change") ||
                 !result.contains("action") || result.at("action") != "click" ||
                 !result.contains("confirmed") || result.at("confirmed") != true ||
-                !result.contains("navigation_selected") || result.at("navigation_selected") != true ||
                 !result.contains("address") || !result.at("address").is_string()) return {};
             const auto address = result.at("address").get<std::string>();
             const auto suffix = address.rfind(" [");
             if (suffix == std::string::npos || detail::lowerAscii(address.substr(0, suffix)) != detail::lowerAscii(label))
                 return {};
-            return address.substr(0, suffix) + " is selected in Settings.";
+            const auto target = screenshotClickApp(turnRequest());
+            if (target.empty()) return {};
+            if (result["navigation_selected"] != true && result["now"] != "selected")
+                return "I clicked " + address.substr(0, suffix) + " in " + target +
+                       ", but couldn't verify what opened.";
+            return "I selected " + address.substr(0, suffix) + " in " + target + ".";
         }
     }
     if (last.args.value("operation", "") == "click" && !pointerMenuLabel(turnRequest()).empty()) {
@@ -8745,6 +8777,9 @@ std::optional<std::string> GaiaAgent::reviewFinalAnswer(const std::string& answe
     if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
         !slackNavigationLabel(turnRequest()).empty())
         return "No tab checked. Use pc_app click with Slack and the requested tab.";
+    if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
+        !screenshotClickApp(turnRequest()).empty())
+        return "No click occurred. Use pc_app click once with the named app and visual label.";
     if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && !screenshotClickLabel(turnRequest()).empty() &&
         turnToolCalls().empty())
         return "No click occurred. Use controls with the requested visual label, then click the returned target once.";
@@ -9365,6 +9400,10 @@ bool GaiaAgent::turnMayHaveChangedFiles() const {
 }
 
 std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) {
+    // A previous turn's selection is not evidence about the live window.
+    if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
+        (!screenshotClickLabel(turnRequest()).empty() || !slackNavigationLabel(turnRequest()).empty()))
+        return ClaimGap{"I didn't check the window or click this time.", ClaimGap::Kind::NoAction};
     if (claimedMissingClick(reviewedPart(answer), turnToolCalls()))
         return ClaimGap{"I did not click. The requested change is unconfirmed.",
                         ClaimGap::Kind::NoAction};

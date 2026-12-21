@@ -271,7 +271,7 @@ class Identity:
     # UIA identity corroborating an OCR fragment beside a navigation glyph.
     visual_peer: tuple[int, ...] = ()
     settings_navigation: bool = False
-    settings_selected: bool = False
+    visual_selected: bool = False
     # OCR supplies the point. The menu peer supplies a checkable state.
     menu_open: Optional[bool] = None
     scroll_position: Optional[float] = None
@@ -497,7 +497,7 @@ def control_properties(
         props["vertical_percent"] = ident.scroll_position
     if ident.visual:
         props["source"] = "window image"
-        if ident.settings_selected:
+        if ident.visual_selected:
             props["selected"] = True
         if ident.menu_open is not None:
             props["expanded"] = ident.menu_open
@@ -698,7 +698,7 @@ def _semantic_key(ident: Identity) -> Tuple[Any, ...]:
             ident.icon_frame,
             ident.visual_peer,
             ident.settings_navigation,
-            ident.settings_selected,
+            ident.visual_selected,
             ident.menu_open,
             ident.runtime_id,
         )
@@ -2356,12 +2356,14 @@ class ControlProvider(Provider):
 
     @staticmethod
     def _selection_peer(
-        ui, hwnd, name, rect, *, selected, settings=False, aiming=False
+        ui, hwnd, name, rect, *, selected, settings=False, aiming=False, rows=None
     ):
         """Confirm a full navigation label when OCR groups it with an adjacent icon."""
         left, top, right, bottom = rect
         peers = []
-        for item, state, el in ui.walk(hwnd, listing=True):
+        if rows is None:
+            rows = ui.walk(hwnd, listing=True)
+        for item, state, el in rows:
             if (
                 item.name.casefold() != name.casefold()
                 or item.control_type not in INTERACTIVE_TYPES
@@ -2501,15 +2503,27 @@ class ControlProvider(Provider):
         settings = info.app == "systemsettings"
         # The selected sidebar label also appears as a page heading.
         # Prefer the unique sidebar crop before searching the full frame.
-        found = None if settings else visual.read(frame, origin, query)
-        if (chromium or settings) and not found:
+        found = None
+        region = None
+        tab_rows = [] if chromium and not settings else None
+        if chromium or settings:
             # A compact sidebar label can be below the OCR resolution of
             # the full frame. Accessibility suggests a crop, never the text
             # or the click point. Re-read the pixels even on revalidation.
             def navigation_region(reader):
+                rows = reader.walk(info.hwnd, listing=True)
+                if tab_rows is not None:
+                    # One tree per image. Retain only matching values, never COM
+                    # elements. The next aim must independently see the same ID.
+                    tab_rows.extend(
+                        (item, state, None)
+                        for item, state, _ in rows
+                        if item.name.casefold() == query.casefold()
+                    )
+                    rows = tab_rows
                 matches = [
                     item.rect
-                    for item, state, _ in reader.walk(info.hwnd, listing=True)
+                    for item, state, _ in rows
                     if (
                         (chromium and item.control_type == TABITEM)
                         or (
@@ -2531,9 +2545,19 @@ class ControlProvider(Provider):
                 else self._com(navigation_region)
             )
             check_owner()
-            if region:
+            if region and chromium:
+                # Compact vertical tabs put a glyph above the caption. Hover
+                # changes the glyph and can change full-frame OCR segmentation.
+                # Use the same caption crop before and after moving the pointer.
+                left, top, right, bottom = region
+                if 0 < right - left <= 120 and right - left < bottom - top <= 160:
+                    caption = (left, (top + bottom) // 2, right, bottom)
+                    found = visual.read_small_label(frame, origin, caption, query)
+                if not found:
+                    found = visual.read(frame, origin, query)
+            if region and not found:
                 found = visual.read_small_label(frame, origin, region, query)
-        if settings and not found:
+        if not found and (not chromium or not region):
             found = visual.read(frame, origin, query)
         if not found:
             return None
@@ -2543,6 +2567,19 @@ class ControlProvider(Provider):
 
             def corroborate(reader):
                 nonlocal already_selected
+                if tab_rows is not None and region and ui is None:
+                    already_selected = bool(
+                        self._selection_peer(
+                            reader,
+                            info.hwnd,
+                            found.text,
+                            found.rect,
+                            selected=True,
+                            rows=tab_rows,
+                        )
+                    )
+                    if already_selected:
+                        return ()
                 if settings and ui is None:
                     already_selected = bool(
                         self._selection_peer(
@@ -2564,19 +2601,23 @@ class ControlProvider(Provider):
                     selected=False,
                     settings=settings,
                     aiming=ui is not None,
+                    rows=tab_rows,
                 )
 
-            peer = corroborate(ui) if ui is not None else self._com(corroborate)
+            if tab_rows is not None:
+                peer = corroborate(None)
+            else:
+                peer = corroborate(ui) if ui is not None else self._com(corroborate)
             check_owner()
         return Identity(
             name=found.text,
             visual_peer=peer,
             settings_navigation=settings and bool(peer),
-            settings_selected=already_selected,
+            visual_selected=already_selected,
             rect=found.rect,
             automation_id="visual label",
             visual=True,
-            standalone=found.standalone and not settings,
+            standalone=found.standalone and not settings and not already_selected,
             window_region=self._window_region(found.rect, origin, frame.size),
         )
 

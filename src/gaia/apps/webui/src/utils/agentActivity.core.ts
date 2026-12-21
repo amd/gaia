@@ -301,10 +301,11 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
     const op = desktopOperation(last.detail);
     if (slackTab(last.detail))
         return { label: last.active ? t('activity.desktopClickingIn', { app: 'Slack' }) : toolRowText(last, t), urgent };
-    if (op === '_click' && desktopAppName(last.detail ?? '') === 'Settings') {
+    if (op === '_click') {
+        const app = desktopAppName(last.detail ?? '');
         const query = desktopArgs(last.detail).query;
-        if (typeof query === 'string' && query.startsWith('visual label '))
-            return { label: last.active ? t('activity.desktopClickingIn', { app: 'Settings' }) : toolRowText(last, t), urgent };
+        if (app && typeof query === 'string' && query.startsWith('visual label '))
+            return { label: last.active ? t('activity.desktopClickingIn', { app }) : toolRowText(last, t), urgent };
     }
     if (op === '_reorder' && last.success && !last.active && last.desktopObservation === 'transferred')
         return { label: t('activity.desktopTransferred'), urgent };
@@ -549,7 +550,7 @@ function visualMatchLabel(step: ActivityRow, t: Translate): string | undefined {
     const region = 'activity.desktopRegion' + index;
     // The harness may supply the visual query after the model emitted its arguments.
     // windowRegion is set only for a single verified window image result.
-    if (app === 'Settings' && args.operation === 'click' && isMessageKey(region)
+    if (app && args.operation === 'click' && isMessageKey(region)
         && step.success === true && !step.active && step.desktopObservation !== 'unconfirmed'
         && typeof args.query === 'string' && args.query.startsWith('visual label '))
         return t('activity.desktopClickedIn', { app }) + ' · ' + t(region);
@@ -557,13 +558,13 @@ function visualMatchLabel(step: ActivityRow, t: Translate): string | undefined {
         return t('activity.desktopMatched', { app, region: t(region) });
 }
 
-/** The one plain line a tool row shows by default, and the live line while it runs. */
 function slackTab(detail?: string): boolean {
     const args = desktopArgs(detail);
     return args.operation === 'click' && knownApp(args.app) === 'Slack' && !args.control
         && typeof args.query === 'string' && /^(home|files|activity|dms)$/i.test(args.query);
 }
 
+/** The one plain line a tool row shows by default, and the live line while it runs. */
 export function toolRowText(step: AgentStep, t: Translate = tEn): string {
     const failure = tabOrderFailure(step, t) ?? desktopConnectorFailure(step, t);
     if (failure) return failure;
@@ -579,9 +580,10 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
             const match = visualMatchLabel(step, t);
             if (!match && step.windowRegion == null) {
                 const args = desktopArgs(step.detail);
-                if (args.operation === 'click' && knownApp(args.app) === 'Settings'
+                const app = knownApp(args.app);
+                if (args.operation === 'click' && app && step.desktopObservation !== 'unconfirmed'
                     && typeof args.query === 'string' && args.query.startsWith('visual label '))
-                    return t('activity.desktopChecked', { app: 'Settings' });
+                    return t('activity.desktopChecked', { app });
             }
             if (match) return match;
             const context = flightSummary(step);
@@ -1074,7 +1076,7 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
     }
     if (pausedDesktopRun(rows)) return t('activity.desktopPaused');
     if (rows.length === 1 && rows[0].tool === 'pc_app' && desktopOperation(rows[0].detail) === '_click'
-        && desktopAppName(rows[0].detail ?? '') === 'Settings' && typeof desktopArgs(rows[0].detail).query === 'string')
+        && desktopAppName(rows[0].detail ?? '') && typeof desktopArgs(rows[0].detail).query === 'string')
         return toolRowText(rows[0], t);
     if (rows.length === 1 && rows[0].tool === 'pc_app' && slackTab(rows[0].detail))
         return toolRowText(rows[0], t);
