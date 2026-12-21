@@ -2880,8 +2880,60 @@ class ControlProvider(Provider):
         row.properties["source"] = "Windows UI Automation"
         return [row]
 
+    def _dialog_title(self, info):
+        """Read only an active, visible dialog owned by this exact frame."""
+        win = self.win
+        check = self._window_guard(info)
+        popup = win.foreground()
+        missing = "I couldn't verify an active dialog in this window."
+
+        def verify():
+            check()
+            if (
+                not popup
+                or popup == info.hwnd
+                or win.foreground() != popup
+                or win.user32.GetAncestor(popup, 3) != info.hwnd
+                or win.pid(popup) != info.pid
+                or not win.user32.IsWindowVisible(popup)
+                or win.user32.GetLastActivePopup(info.hwnd) != popup
+            ):
+                raise ComputerError(missing)
+
+        def read(ui):
+            dialog = ui.auto.ElementFromHandle(popup)
+            if (
+                dialog.CurrentControlType != ui.U.UIA_WindowControlTypeId
+                or dialog.CurrentIsOffscreen
+                or dialog.CurrentIsPassword
+                or dialog.CurrentProcessId != info.pid
+            ):
+                raise ComputerError(missing)
+            return dialog.CurrentName
+
+        verify()
+        title = self._com(read)
+        verify()
+        if (
+            not isinstance(title, str)
+            or not re.fullmatch(r"[\w][\w &'().,-]{0,78}", title)
+            or win.text(popup) != title
+        ):
+            raise ComputerError(missing)
+        row = self._visual_resource(info, Identity(name="Dialog", visual=True))[0]
+        row.properties["value"] = f'The active dialog is "{title}".'
+        row.properties["source"] = "Windows UI Automation"
+        return [row]
+
     def _visual_question(self, info, question):
         from gaia.computer.providers.windows import icons
+
+        if re.match(
+            r"^(?:please )?(?:what|which) (?:dialog|dialog box|popup) is (?:open|visible) in ",
+            question.strip(),
+            re.I,
+        ):
+            return self._dialog_title(info)
 
         if info.app == "time" and re.fullmatch(
             r"(?:please )?(?:(?:look at|check|read) (?:the )?(?:windows )?clock"

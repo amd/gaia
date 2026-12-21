@@ -706,6 +706,58 @@ def test_actions_follow_patterns():
     assert "type" not in actions_for({c.VALUE}, read_only=True)
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "valid",
+        "frame",
+        "other process",
+        "other owner",
+        "focus changed",
+        "hidden",
+        "stale",
+        "password",
+        "unsafe",
+    ],
+)
+def test_active_dialog_matches_its_window_twice(case):
+    from unittest.mock import Mock
+
+    p = Mock()
+    info = Mock(hwnd=10, pid=123)
+    popup = 10 if case == "frame" else 20
+    p.win.foreground.side_effect = [
+        popup,
+        popup,
+        30 if case == "focus changed" else popup,
+    ]
+    p.win.pid.return_value = 321 if case == "other process" else 123
+    p.win.user32.GetAncestor.return_value = 11 if case == "other owner" else 10
+    p.win.user32.GetLastActivePopup.return_value = popup
+    p.win.user32.IsWindowVisible.return_value = case != "hidden"
+    title = "private\\ntext" if case == "unsafe" else "Select a Template"
+    p.win.text.return_value = "Other" if case == "stale" else title
+    ui = Mock()
+    ui.U.UIA_WindowControlTypeId = 50032
+    ui.auto.ElementFromHandle.return_value = Mock(
+        CurrentName=title,
+        CurrentControlType=50032,
+        CurrentProcessId=123,
+        CurrentIsOffscreen=False,
+        CurrentIsPassword=case == "password",
+    )
+    p._com.side_effect = lambda read: read(ui)
+    p._visual_resource.return_value = [Mock(properties={})]
+    if case == "valid":
+        (row,) = ControlProvider._dialog_title(p, info)
+        assert row.properties["value"] == 'The active dialog is "Select a Template".'
+    else:
+        with pytest.raises(c.ComputerError, match="active dialog"):
+            ControlProvider._dialog_title(p, info)
+    p.focus_window.assert_not_called()
+    p._capture_window.assert_not_called()
+
+
 def test_legacy_hit_test_requires_same_button_window_and_physical_bounds():
     target = ident("Next", rect=(-140, 50, -100, 80))
     bounds = (-140, 50, 40, 30)
