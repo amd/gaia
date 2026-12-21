@@ -79,6 +79,10 @@ async def test_real_client_roundtrip_and_revocation(tmp_path, backend):
                 {"job_id": job["id"], "operation_id": "op1", "expected_revision": 1},
             )
             assert result.is_error
+            # A stale revision says so, so the app knows to re-read it.
+            assert "Job changed; read its current revision and retry" in (
+                result.content[0].text
+            )
             result = await session.call_tool(
                 "report_diagnosis",
                 {"job_id": job["id"], "report": "Configuration issue; no patch needed"},
@@ -94,6 +98,8 @@ async def test_real_client_roundtrip_and_revocation(tmp_path, backend):
             result = await session.call_tool("get_context", {"job_id": job["id"]})
             assert result.is_error
             assert "violet-otter-92" not in result.content[0].text
+            # The reason reaches the app, not just a generic tool error.
+            assert "No active sharing grant" in result.content[0].text
 
 
 def test_gaia_mcp_engineering_refuses_without_developer_mode_and_no_traceback(tmp_path):
