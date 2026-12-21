@@ -196,7 +196,14 @@ func desktopCall(args json.RawMessage) callInfo {
 		if app == "LibreOffice Impress" {
 			info.Derived = "Enter text in Impress"
 			control := argValue(args, "control")
-			if desktopRef.MatchString(control) {
+			if control == "" {
+				switch argValue(args, "query") {
+				case "slide title":
+					info.Derived = "Set the slide title in Impress"
+				case "slide body":
+					info.Derived = "Add body text in Impress"
+				}
+			} else if desktopRef.MatchString(control) {
 				switch strings.ToLower(desktopRef.ReplaceAllString(control, "")) {
 				case "click to add title":
 					info.Derived = "Set the slide title in Impress"

@@ -53,8 +53,14 @@ function visualLookup(args: Record<string, unknown>): boolean {
 
 function slideField(detail = ''): 'body' | 'title' | undefined {
     const args = desktopArgs(detail);
-    if (args.operation !== 'type' || knownApp(args.app) !== 'LibreOffice Impress'
-        || typeof args.control !== 'string') return;
+    if (args.operation !== 'type' || knownApp(args.app) !== 'LibreOffice Impress') return;
+    // Qwen can echo the lookup query. gaiacpp resolves the reference from
+    // this turn, while the activity stream retains the original arguments.
+    if (args.control === undefined) {
+        if (args.query === 'slide title') return 'title';
+        if (args.query === 'slide body') return 'body';
+    }
+    if (typeof args.control !== 'string') return;
     const label = /^Click to add (Title|Text) \[[0-9a-f]{12}\]$/i.exec(args.control);
     if (label) return label[1].toLowerCase() === 'title' ? 'title' : 'body';
 }
