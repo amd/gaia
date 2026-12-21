@@ -7806,6 +7806,7 @@ async def _index_document(
     def _do_index():
         from gaia.agents.registry import machine_embedding_model
         from gaia.daemon.broker_client import lease_cancel_scope, lease_wait_listener
+        from gaia.rag import extraction_worker
         from gaia.rag.sdk import RAGSDK, RAGConfig
 
         _step()
@@ -7821,6 +7822,13 @@ async def _index_document(
             allowed_paths=allowed, embedding_model=machine_embedding_model()
         )
         rag = RAGSDK(config)
+        if extraction_worker.offloads(str(filepath)):
+            # A big spreadsheet is read in a child process, so the server's
+            # loop keeps answering while it is cut into chunks.
+            worker = extraction_worker.default_worker()
+            rag.extraction_runner = lambda cfg, path, beat: worker.run(
+                cfg, path, heartbeat=beat, stop=stop
+            )
         loaded = batch.pop("embedder", None) if batch is not None else None
         if loaded is not None:
             rag.llm_client = rag.embedder = loaded

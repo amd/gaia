@@ -628,10 +628,11 @@ void JsonEventOutputHandler::prettyPrintJson(const json& data,
         if (data.is_object() && data.contains("status") && data["status"].is_string()) {
             status = data["status"].get<std::string>();
         }
+        const auto commandFailure = shellCommandFailure(currentTool_, data);
         json event = {
             {"type", "tool_result"},
             {"title", currentTool_},
-            {"success", status != "error" && status != "denied"}
+            {"success", status != "error" && status != "denied" && !commandFailure}
         };
 
         // Include command_output if the tool result has stdout/stderr.
@@ -646,6 +647,8 @@ void JsonEventOutputHandler::prettyPrintJson(const json& data,
         // Summary: prefer error message, then a short description.
         if (data.contains("error")) {
             event["summary"] = data["error"];
+        } else if (commandFailure) {
+            event["summary"] = *commandFailure;
         } else if (data.contains("stdout") && data["stdout"].is_string()) {
             const auto& out = data["stdout"].get_ref<const std::string&>();
             event["summary"] = out.size() > 200 ? out.substr(0, 200) + "..." : out;

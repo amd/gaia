@@ -2404,8 +2404,18 @@ one else's:
   </Accordion>
 
   <Accordion title="POST /api/documents/index-folder">
-    Index the supported files in a folder (`recursive`, default `true`, also
-    takes subfolders). Returns `indexed`, `failed` with one line per file in
+    Start adding the supported files in a folder (`recursive`, default `true`,
+    also takes subfolders) and answer at once with a job: `job_id`, `state`
+    (`running`, `done` or `cancelled`), `folder`, `total`, and `files`, one
+    entry per file with its `file` path inside the folder and its `state`
+    (`queued`, `extracting` with `pages_done`/`pages_total` for a PDF,
+    `embedding` with `chunks_done`/`chunks_total`, `done` with `doc_id` and
+    `chunk_count`, `failed` with `error` and `error_kind`, or `cancelled`).
+    The files are indexed one at a time in the background; large text files
+    (CSV, XLSX, DOCX, TXT and the like over 1 MiB) are read and chunked in a
+    helper process so the server keeps answering. Each document is listed by
+    `GET /api/documents` as soon as it finishes. The counts below are those so
+    far while the job runs, and final once it ends: `indexed`, `failed` with one line per file in
     `errors` and, in the same order, one `failures` entry per file with its
     `file` name and its error `kind` (`corrupted`, `encrypted`, `empty`,
     `empty_file`, `unsupported_workbook`, `model_server_down`,
@@ -2420,6 +2430,24 @@ one else's:
     `failed` library row with
     its `last_error`, so it can be retried with `reindex`; it is not in
     `documents`.
+  </Accordion>
+
+  <Accordion title="GET /api/documents/index-jobs">
+    The folder jobs the server knows: `jobs`, running ones first, each in the
+    shape `index-folder` returns. A finished job is kept for ten minutes.
+  </Accordion>
+
+  <Accordion title="GET /api/documents/index-jobs/{job_id}">
+    One folder job, in the shape `index-folder` returns, with each file's
+    current state; poll it while `state` is `running`. 404 once the job has
+    been forgotten.
+  </Accordion>
+
+  <Accordion title="POST /api/documents/index-jobs/{job_id}/cancel">
+    Stop a running folder job: the file it is on and the rest are left
+    (`cancelled`), and the files already added stay in the library. Returns
+    `cancelled: true`; 409 when the job had already ended, 404 for an unknown
+    one.
   </Accordion>
 
   <Accordion title="POST /api/documents/{doc_id}/reindex">

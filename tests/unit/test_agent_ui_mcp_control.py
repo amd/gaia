@@ -949,6 +949,48 @@ def test_settings_tools_hit_the_ui_endpoints(monkeypatch):
     ]
 
 
+def test_index_folder_says_why_a_second_folder_was_refused(monkeypatch):
+    from unittest.mock import MagicMock, patch
+
+    import requests
+
+    resp = requests.Response()
+    resp.status_code = 409
+    resp._content = (
+        b'{"detail": {"status": "folder_job_running", "message": '
+        b'"A folder is already being added", "folder": "C:/reports"}}'
+    )
+    resp.raise_for_status = MagicMock(
+        side_effect=requests.exceptions.HTTPError(response=resp)
+    )
+    tools = _server(monkeypatch)._tool_manager._tools
+    with (
+        patch("gaia.mcp.servers.agent_ui_mcp.auth_headers", return_value={}),
+        patch("gaia.mcp.servers.agent_ui_mcp.requests.post", return_value=resp),
+    ):
+        result = tools["index_folder"].fn(folder_path="C:/minutes")
+
+    assert result == {"status": "error", "detail": "A folder is already being added"}
+
+
+def test_index_folder_stops_polling_on_an_error(monkeypatch):
+    from unittest.mock import patch
+
+    monkeypatch.setattr(
+        "gaia.mcp.servers.agent_ui_mcp.INDEX_FOLDER_POLL_S", 0, raising=True
+    )
+    replies = [
+        {"job_id": "j1", "state": "running"},
+        {"status": "error", "detail": "Cannot connect to GAIA backend. Is it running?"},
+    ]
+    tools = _server(monkeypatch)._tool_manager._tools
+    with patch("gaia.mcp.servers.agent_ui_mcp._api", side_effect=replies) as api:
+        result = tools["index_folder"].fn(folder_path="C:/reports")
+
+    assert result["status"] == "error"
+    assert api.call_count == 2
+
+
 def _http_app(monkeypatch, host="localhost"):
     mcp = _server(monkeypatch)
     from gaia.mcp.servers.agent_ui_control import transport_security_settings

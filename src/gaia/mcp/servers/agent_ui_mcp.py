@@ -18,6 +18,7 @@ import logging
 import os
 import sys
 import tempfile
+import time
 import webbrowser
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from urllib.parse import quote, urlsplit
@@ -178,6 +179,11 @@ INDEX_DOCUMENT_TIMEOUT_S = 900
 
 #: Longest card text a transcript carries; a full 100-item list fits.
 CARD_TEXT_MAX_CHARS = 8000
+
+#: A folder of large documents indexes for a long while; the tool waits this
+#: long for the job before handing back its state so far.
+INDEX_FOLDER_TIMEOUT_S = 4 * 3600.0
+INDEX_FOLDER_POLL_S = 1.0
 
 _GUIDE_SECTIONS = {
     "recipe": ("Ingredients", "Steps"),
@@ -772,13 +778,34 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
 
     @mcp.tool()
     def index_folder(folder_path: str, recursive: bool = True) -> Dict[str, Any]:
-        """Index all supported documents in a folder for RAG."""
-        return _api(
+        """Index all supported documents in a folder for RAG.
+
+        The server adds the files one at a time as a background job; this
+        waits for it to end and returns its report, with each file's state.
+        """
+        job = _api(
             backend_url,
             "post",
             "/documents/index-folder",
             json={"folder_path": folder_path, "recursive": recursive},
         )
+        job_id = job.get("job_id")
+        if not job_id:
+            return job
+        deadline = time.monotonic() + INDEX_FOLDER_TIMEOUT_S
+        while job.get("state") == "running":
+            if time.monotonic() > deadline:
+                job["error"] = (
+                    f"Folder job {job_id} was still running after "
+                    f"{INDEX_FOLDER_TIMEOUT_S:g} s; it goes on in the Agent UI, "
+                    "whose Documents dialog shows its progress."
+                )
+                return job
+            time.sleep(INDEX_FOLDER_POLL_S)
+            job = _api(backend_url, "get", f"/documents/index-jobs/{job_id}")
+            if job.get("status") == "error":
+                return job
+        return job
 
     # ── File Browsing ──────────────────────────────────────────────
 

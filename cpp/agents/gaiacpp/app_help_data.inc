@@ -1461,6 +1461,38 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "Documents, files and history \342\200\272 Ask about a document \342\200\272 Adding a whole folder",
+     "Type or paste a folder's path into the library's path box and GAIA adds the\n"
+         "documents directly inside it, or in its subfolders too when **Include\n"
+         "subfolders** is ticked, one at a time, while you carry on. The dialog\n"
+         "lists every file in the folder with what it is doing: **Waiting**, **Reading**,\n"
+         "**Embedding 412 of 1,180**, **Added**, or **Couldn't add** with the reason\n"
+         "beside it (\"looks damaged\", \"is empty\", \"needs a password to open\"). Every\n"
+         "file shows in the library at once, waiting, and each is ready the moment it\n"
+         "finishes, so you can attach and ask about the first ones before the last one\n"
+         "is done. Large spreadsheets and\n"
+         "text files are read in a helper process, so chat and the rest of the app keep\n"
+         "answering while a big CSV is cut into passages.\n"
+         "\n"
+         "**Stop adding** leaves the file it is on and the rest; the files already\n"
+         "added stay in the library, and the summary says how far it got. Closing the\n"
+         "dialog doesn't stop anything: reopen it and the list is still there. When the\n"
+         "folder is done, a line sums up what was added, skipped and couldn't be read,\n"
+         "and a file that failed keeps a row in the library with its reason, to retry\n"
+         "from.",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 Ask about a document \342\200\272 Adding a whole folder",
+     "One folder is added at a time: adding another while one runs says so, and you\n"
+         "can add it once the first is done or stopped. Quitting GAIA while a folder is\n"
+         "being added asks first. If GAIA closes or stops partway through, the files it\n"
+         "hadn't added show in the library marked interrupted, each with **Retry**, and\n"
+         "adding the folder again picks them up. Removing a file that is still waiting\n"
+         "takes it out of the folder, and files with the same contents keep one row.",
+     "",
+     ""},
+    {"agent_ui",
      "Documents, files and history \342\200\272 Ask about a document",
      "Indexing problems are covered under Troubleshooting.",
      "",

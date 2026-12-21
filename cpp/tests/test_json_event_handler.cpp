@@ -196,6 +196,28 @@ TEST(JsonEventHandlerTest, ToolResultError) {
     EXPECT_EQ(result["summary"], "command not found");
 }
 
+TEST(JsonEventHandlerTest, AShellCommandThatFailedIsAFailedToolResult) {
+    JsonEventOutputHandler handler;
+    CoutCapture cap;
+
+    handler.printToolUsage("bash_execute");
+    handler.prettyPrintJson({{"exit_code", 7}, {"timed_out", false}, {"stdout", "partial"}, {"stderr", "boom"}},
+                            "Tool Result");
+    handler.prettyPrintJson({{"exit_code", -1}, {"timed_out", true}, {"stdout", ""}, {"stderr", ""}}, "Tool Result");
+    handler.prettyPrintJson({{"exit_code", 1}, {"timed_out", false}, {"stdout", ""},
+                             {"expected_exit", "grep exits 1 when nothing matches"}},
+                            "Tool Result");
+
+    auto events = cap.lines();
+    ASSERT_EQ(events.size(), 4);
+    EXPECT_EQ(events[1]["success"], false);
+    EXPECT_EQ(events[1]["summary"], "the command exited with code 7");
+    EXPECT_EQ(events[1]["command_output"]["stderr"], "boom") << "the output still goes with it";
+    EXPECT_EQ(events[2]["success"], false);
+    EXPECT_EQ(events[2]["summary"], "the command was stopped at its time limit");
+    EXPECT_EQ(events[3]["success"], true) << "grep finding nothing is its answer";
+}
+
 TEST(JsonEventHandlerTest, OddToolResultsDoNotThrow) {
     JsonEventOutputHandler handler;
     CoutCapture cap;

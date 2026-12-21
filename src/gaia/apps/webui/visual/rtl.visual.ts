@@ -3606,6 +3606,41 @@ test('document being indexed', async ({ page }) => {
 });
 
 for (const locale of ['en', 'ar']) {
+    // Adding a folder is a background job: the dialog lists each file with its state, and a failed one says why (#10930).
+    test(`a folder being added shows each file's state (${locale})`, async ({ page }) => {
+        const folder = 'C:\\Users\\me\\Documents\\reports';
+        const job = {
+            job_id: 'job-1', state: 'running', folder, recursive: false, total: 5, indexed: 1, failed: 1, skipped: 0,
+            skipped_files: [], skipped_images: 0, documents: [], errors: ['broken.docx: The file appears to be corrupted'],
+            failures: [{ file: 'broken.docx', kind: 'corrupted' }],
+            files: [
+                { file: 'q3-board.pdf', state: 'done', doc_id: 'd1', chunk_count: 44 },
+                { file: 'broken.docx', state: 'failed', error_kind: 'corrupted', error: 'RAG indexing failed for broken.docx: The file appears to be corrupted' },
+                { file: 'readings-2026.csv', state: 'embedding', chunks_done: 412, chunks_total: 1180 },
+                { file: 'lease-agreement-final.pdf', state: 'queued' },
+                { file: 'تقرير الميزانية.xlsx', state: 'queued' },
+            ],
+        };
+        await open(page, '', locale, async (p) => {
+            await p.route('**/api/documents/upload-path', (route) =>
+                route.fulfill({ status: 400, json: { detail: { status: 'is_folder', message: `${folder} is a folder, not a file.` } } }));
+            await p.route('**/api/documents/index-folder', (route) => route.fulfill({ json: job }));
+            await p.route('**/api/documents/index-jobs/job-1', (route) => route.fulfill({ json: job }));
+        });
+        await page.locator('.sb').getByRole('button', { name: /Documents/ }).click();
+        await page.locator('.path-input').fill(folder);
+        await page.locator('.path-input').press('Enter');
+        const box = page.locator('.doc-folder-job');
+        await expect(box.locator('.doc-folder-job-file')).toHaveCount(5);
+        await expect(box).toContainText(locale === 'ar' ? 'يبدو أن' : 'looks damaged');
+        await expect(box.getByRole('button')).toBeVisible();
+        if (locale === 'ar') expect(await untranslated(page, '.doc-folder-job', 'bdi')).toEqual([]);
+        await shot(page, `documents-${locale}-folder-job`);
+        expect(await audit(page)).toEqual([]);
+    });
+}
+
+for (const locale of ['en', 'ar']) {
     // A long library: one-line drop zone, a filter, and which chats each document is in.
     test(`a long document library says where each document is used (${locale})`, async ({ page }) => {
         const docs = ['q3-board.pdf', 'lease-agreement-final.pdf', 'garden-notes.txt', 'تقرير الميزانية.xlsx', 'meeting-notes.md', 'recipes.docx', 'taxes-2025.pdf']
