@@ -1253,6 +1253,8 @@ export const enMessages = {
     'activity.desktopCollapsing': 'Collapsing section',
     'activity.desktopExpandSent': 'Requested expansion',
     'activity.desktopCollapseSent': 'Requested collapse',
+    'activity.notepadMenuClicking': 'Clicking the {menu} menu in Notepad',
+    'activity.notepadMenuFailed': 'Couldn’t click the {menu} menu in Notepad',
     'activity.notepadMenuOpened': 'Opened the {menu} menu in Notepad',
     'activity.notepadMenuClosed': 'Closed the {menu} menu in Notepad',
     'activity.desktopExpandedIn': 'Expanded a section in {app}',

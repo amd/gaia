@@ -1057,6 +1057,8 @@ const messages: Messages = {
     'activity.desktopCollapsing': 'Abschnitt wird zugeklappt',
     'activity.desktopExpandSent': 'Aufklappen angefordert',
     'activity.desktopCollapseSent': 'Zuklappen angefordert',
+    'activity.notepadMenuClicking': 'Klicke auf das Menü {menu} in Notepad',
+    'activity.notepadMenuFailed': 'Klick auf das Menü {menu} in Notepad fehlgeschlagen',
     'activity.notepadMenuOpened': 'Menü {menu} in Notepad geöffnet',
     'activity.notepadMenuClosed': 'Menü {menu} in Notepad geschlossen',
     'activity.desktopExpandedIn': 'Abschnitt in {app} aufgeklappt',

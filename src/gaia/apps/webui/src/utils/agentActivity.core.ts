@@ -143,6 +143,11 @@ export function desktopConnectorFailure(step: AgentStep | undefined, t: Translat
     }
 }
 
+function notepadMenu(args: Record<string, unknown>) {
+    return knownApp(args.app) === 'Notepad' && typeof args.control === 'string'
+        ? /^(File|Edit|View) \[[0-9a-f]{12}\]$/.exec(args.control)?.[1] : undefined;
+}
+
 function desktopTargetFailure(step: AgentStep, t: Translate): string | undefined {
     if (step.tool !== 'pc_app' || step.success !== false || step.active
         || step.skipped || step.declined || step.refused || step.timedOut || step.autoDeclined) return;
@@ -160,11 +165,14 @@ function desktopTargetFailure(step: AgentStep, t: Translate): string | undefined
         if (text === 'No unique enabled tab.' || text === 'Exact screenshot label not found.')
             return t('activity.desktopTargetMissing');
         if (text === 'GAIA covers the target. Did not click.'
+            || text === 'The menu is covered or moved.'
             || text?.startsWith('Something covers that control, so a click would land elsewhere.')
             || text?.startsWith('Did not click: another window is in front of the control or has taken the focus.'))
             return t('activity.desktopClickCovered');
         if (text?.endsWith('The visual label changed or moved. Find it again.'))
             return t('activity.desktopClickMoved');
+        const menu = notepadMenu(desktopArgs(step.detail));
+        if (menu) return t('activity.notepadMenuFailed', { menu });
     }
     if (op !== '_reorder') return;
     if (text === 'A tab is covered or the pointer would hit another control.') return t('activity.desktopTabCovered');
@@ -398,7 +406,10 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
         return { label: last.active ? t('activity.checkingSection', { target: sectionTarget(section, t) }) : toolRowText(last, t), urgent };
     if (op === '_click') {
         const app = desktopAppName(last.detail ?? '');
-        const query = desktopArgs(last.detail).query;
+        const args = desktopArgs(last.detail);
+        const menu = notepadMenu(args);
+        if (menu && last.active) return { label: t('activity.notepadMenuClicking', { menu }), urgent };
+        const query = args.query;
         if (typeof query === 'string' && query.startsWith('visual label ')) {
             const active = app ? t('activity.desktopClickingIn', { app }) : t('activity.desktopLabelSearch');
             return { label: last.active ? active : toolRowText(last, t), urgent };
@@ -558,8 +569,7 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
             const app = knownApp(args.app);
             const expand = menuClick ? mcp?.desktopObservation === 'expanded' : op === '_expand';
             const confirmed = mcp?.desktopObservation === (expand ? 'expanded' : 'collapsed');
-            const menu = app === 'Notepad' && typeof args.control === 'string'
-                ? /^(File|Edit|View) \[[0-9a-f]{12}\]$/.exec(args.control)?.[1] : null;
+            const menu = notepadMenu(args);
             if (confirmed && menu) return {
                 label: ref(expand ? 'activity.notepadMenuOpened' : 'activity.notepadMenuClosed', { menu }),
                 activeLabel: ref(expand ? 'activity.desktopExpanding' : 'activity.desktopCollapsing'),

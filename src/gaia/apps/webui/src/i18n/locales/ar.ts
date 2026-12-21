@@ -1251,6 +1251,8 @@ const messages: Messages = {
     'activity.desktopCollapsing': 'جارٍ طي القسم',
     'activity.desktopExpandSent': 'تم طلب توسيع القسم',
     'activity.desktopCollapseSent': 'تم طلب طي القسم',
+    'activity.notepadMenuClicking': 'جارٍ النقر على قائمة {menu} في المفكرة',
+    'activity.notepadMenuFailed': 'تعذّر النقر على قائمة {menu} في المفكرة',
     'activity.notepadMenuOpened': 'تم فتح قائمة {menu} في المفكرة',
     'activity.notepadMenuClosed': 'تم إغلاق قائمة {menu} في المفكرة',
     'activity.desktopExpandedIn': 'تم توسيع قسم في {app}',

@@ -383,6 +383,15 @@ it('folds a keypad sequence without claiming that the arithmetic was verified', 
     expect(stepsSummary([...rows, { ...click, active: true }])).not.toBe(summary);
 });
 
+it('names the menu while clicking or after failure without exposing arbitrary labels', () => {
+    const row = { ...reads[2], detail: 'app: Notepad, operation: click, control: View [123456abcdef]' };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Clicking the View menu in Notepad');
+    const failed = { ...row, success: false };
+    expect(desktopProgress([failed], false)?.label).toBe('Couldn’t click the View menu in Notepad');
+    expect(desktopProgress([{ ...failed, detail: row.detail.replace('View', 'private') }], false)?.label)
+        .not.toContain('private');
+});
+
 it('names only recognized Notepad menus after a confirmed action', () => {
     const open = { ...reads[0], detail: 'operation: open, query: Notepad', reusedWindow: true };
     const check = { ...reads[1], detail: 'app: Notepad, operation: controls, query: private' };
