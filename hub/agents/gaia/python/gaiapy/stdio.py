@@ -777,8 +777,9 @@ def _lemonade_health(base_url: Optional[str]) -> Dict[str, Any]:
 def _lemonade_failure_status(exc: Exception) -> str:
     """Why the health probe failed, in words the TUI's chip can show.
 
-    The classes come from the client's own error taxonomy, so a key-locked
-    server is not reported as a stopped one. Anything unrecognised is a
+    The classes and the HTTP status come from the client's own error
+    taxonomy, so a key-locked server is not reported as a stopped one and a
+    busy one (5xx) is not reported as either. Anything unrecognised is a
     plain reachability failure.
     """
     from gaia.llm.lemonade_client import (
@@ -787,14 +788,15 @@ def _lemonade_failure_status(exc: Exception) -> str:
         LemonadeUnresponsiveError,
     )
 
-    if isinstance(exc, LemonadeAuthError):
+    status = getattr(exc, "http_status", None)
+    if status is not None and status >= 500:
+        return "server-error"
+    if isinstance(exc, LemonadeAuthError) or status in (401, 403):
         return "unauthorized"
     if isinstance(exc, LemonadeServerDownError):
-        return "server-down"
+        return "not-running"
     if isinstance(exc, LemonadeUnresponsiveError):
         return "unresponsive"
-    if isinstance(exc, TimeoutError):
-        return "timeout"
     return "unreachable"
 
 

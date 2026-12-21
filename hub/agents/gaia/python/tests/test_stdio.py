@@ -2695,34 +2695,41 @@ def test_model_list_offers_only_models_that_chat(monkeypatch):
     ]
 
 
+class _HttpReply:
+    def __init__(self, status_code):
+        self.status_code = status_code
+        self.text = "{}"
+
+    def json(self):
+        return {}
+
+
 @pytest.mark.parametrize(
-    "exc, expected",
+    "reply, expected",
     [
-        (
-            __import__(
-                "gaia.llm.lemonade_client", fromlist=["LemonadeAuthError"]
-            ).LemonadeAuthError("401"),
-            "unauthorized",
-        ),
-        (
-            __import__(
-                "gaia.llm.lemonade_client", fromlist=["LemonadeServerDownError"]
-            ).LemonadeServerDownError(message="500"),
-            "server-down",
-        ),
-        (
-            __import__(
-                "gaia.llm.lemonade_client", fromlist=["LemonadeUnresponsiveError"]
-            ).LemonadeUnresponsiveError("stall"),
-            "unresponsive",
-        ),
-        (TimeoutError("slow"), "timeout"),
-        (ConnectionRefusedError("refused"), "unreachable"),
+        (_HttpReply(401), "unauthorized"),
+        (_HttpReply(500), "server-error"),
+        (__import__("requests").exceptions.ConnectionError("refused"), "unreachable"),
+        (__import__("requests").exceptions.ReadTimeout("slow"), "unresponsive"),
     ],
+    ids=["key-rejected", "server-error", "connection-refused", "read-timeout"],
 )
-def test_a_health_failure_keeps_its_reason(exc, expected):
-    """A rejected key or a busy server is not a stopped one (#11159)."""
-    assert stdio._lemonade_failure_status(exc) == expected
+def test_the_probe_keeps_why_lemonade_could_not_be_used(monkeypatch, reply, expected):
+    """The real client's mapping, not hand-built exceptions (#11159).
+
+    A 401, a 5xx, a refused connection and a read timeout are four different
+    problems; the status ping must name each instead of a single "down".
+    """
+
+    def get(*_args, **_kwargs):
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    monkeypatch.setattr("gaia.llm.lemonade_client.requests.get", get)
+    state = stdio._lemonade_health("http://127.0.0.1:13305/api/v1")
+    assert state["lemonade_reachable"] is False
+    assert state["lemonade_status"] == expected
 
 
 def test_a_bad_address_is_its_own_reason(monkeypatch):

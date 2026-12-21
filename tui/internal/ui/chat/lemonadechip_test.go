@@ -124,9 +124,9 @@ func TestADownServerNamesItsReason(t *testing.T) {
 	cases := map[string]string{
 		"bad-address":   "address",
 		"unauthorized":  "key",
-		"server-down":   "server error",
+		"server-error":  "server error",
+		"not-running":   "not running",
 		"unresponsive":  "not responding",
-		"timeout":       "timed out",
 		"":              "down",
 		"something-new": "down",
 	}

@@ -36,12 +36,12 @@ func lemonadeChipText(status string) string {
 		return "lemonade address invalid"
 	case "unauthorized":
 		return "lemonade key rejected"
-	case "server-down":
+	case "server-error":
 		return "lemonade server error"
+	case "not-running":
+		return "lemonade not running"
 	case "unresponsive":
 		return "lemonade not responding"
-	case "timeout":
-		return "lemonade timed out"
 	default:
 		return "lemonade down"
 	}

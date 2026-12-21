@@ -13147,21 +13147,28 @@ class LemonadeClient:
             # Also keeps ``_execute_with_auto_download._is_model_error`` from
             # substring-matching an auth message into a model-not-found retry.
             if response.status_code == 401:
-                raise LemonadeAuthError(
+                error = LemonadeAuthError(
                     "Lemonade returned 401 Unauthorized. Verify LEMONADE_API_KEY "
                     f"is correct (currently {'set' if self.api_key else 'unset'}). "
                     "See https://lemonade-server.ai/docs/guide/configuration/"
                     "#api-key-and-security"
                 )
+                error.http_status = response.status_code
+                raise error
 
             if response.status_code >= 400:
                 body = http_body_text(response)
                 if _admin_key_required(response.status_code, body):
-                    raise AdminKeyRequiredError(ADMIN_KEY_REQUIRED)
-                raise LemonadeClientError(
-                    f"Request failed with status {response.status_code}: "
-                    f"{_brief_body(body, self.base_url)}"
-                )
+                    error = AdminKeyRequiredError(ADMIN_KEY_REQUIRED)
+                else:
+                    error = LemonadeClientError(
+                        f"Request failed with status {response.status_code}: "
+                        f"{_brief_body(body, self.base_url)}"
+                    )
+                # Kept so a caller can tell a busy server (5xx) from a stopped
+                # one without reading the message.
+                error.http_status = response.status_code
+                raise error
 
             return response.json()
 
