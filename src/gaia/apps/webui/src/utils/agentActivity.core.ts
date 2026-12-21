@@ -330,6 +330,8 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
         return { label: t('activity.desktopScreen') + (app ? ' · ' + app : ''), urgent, readingSince: last.timestamp };
     }
     const op = desktopOperation(last.detail);
+    const route = desktopRoute(last.detail);
+    if (route) return { label: last.active ? t('activity.desktopRead', { app: route }) : toolRowText(last, t), urgent };
     const section = desktopSection(last.detail);
     if (section)
         return { label: last.active ? t('activity.desktopRead', { app: section.app }) + ' · ' + section.label : toolRowText(last, t), urgent };
@@ -601,6 +603,15 @@ function visualMatchLabel(step: ActivityRow, t: Translate): string | undefined {
         return t('activity.desktopMatched', { app, region: t(region) });
 }
 
+function desktopRoute(detail?: string): string | undefined {
+    const args = desktopArgs(detail);
+    if (args.operation !== 'navigate' || typeof args.query !== 'string') return;
+    const steps = args.query.split(' > ');
+    if (steps.length < 2 || steps.length > 4 ||
+        !steps.every(step => /^(Slack (Home|Files|Activity|DMs)|Claude (Chats|Code))$/.test(step))) return;
+    return steps.map(step => step.replace(' ', ' · ')).join(' → ');
+}
+
 function desktopSection(detail?: string): { app: string; label: string } | undefined {
     const args = desktopArgs(detail);
     if (args.operation !== 'click' || args.control || typeof args.query !== 'string') return;
@@ -619,9 +630,14 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
         ? t('activity.desktopClickUnconfirmed') : t('activity.desktopUnconfirmed');
     if (desktopPaused(step)) return t('activity.desktopPaused');
     if (step.tool === 'pc_app') {
+        if (desktopRoute(step.detail) && step.success === false && !step.active &&
+            !step.skipped && !step.declined && !step.refused && !step.timedOut && !step.autoDeclined)
+            return t('activity.desktopStepsUnconfirmed');
         // A single completed tool row bypasses the grouped summary.
         if (step.success === true && !step.active && !step.skipped && !step.declined
             && !step.refused && !step.timedOut && !step.autoDeclined) {
+            const route = desktopRoute(step.detail);
+            if (route) return t('activity.desktopChecked', { app: route });
             const section = desktopSection(step.detail);
             if (section && step.windowRegion == null && step.desktopObservation !== 'unconfirmed')
                 return t('activity.desktopChecked', { app: section.app }) + ' · ' + section.label;
@@ -1131,7 +1147,7 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
     if (rows.length === 1 && rows[0].tool === 'pc_app' && desktopOperation(rows[0].detail) === '_click'
         && desktopAppName(rows[0].detail ?? '') && typeof desktopArgs(rows[0].detail).query === 'string')
         return toolRowText(rows[0], t);
-    if (rows.length === 1 && rows[0].tool === 'pc_app' && desktopSection(rows[0].detail))
+    if (rows.length === 1 && rows[0].tool === 'pc_app' && (desktopSection(rows[0].detail) || desktopRoute(rows[0].detail)))
         return toolRowText(rows[0], t);
     const desktopAction = desktopActionSummary(rows, t);
     if (desktopAction) return desktopAction;
@@ -1274,7 +1290,10 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
             const shown = k.allFailed && k.failedLabel ? k.failedLabel : k.label;
             const label = sayIn(shown.ref, shown.params);
             const text = i === 0 ? label : label.charAt(0).toLowerCase() + label.slice(1);
-            const counted = k.count > 1 ? `${text} ×${k.count}` : text;
+            // Rejected click requests never moved the pointer.
+            const count = k.label.ref === 'activity.desktop_click.done' && !k.allFailed
+                ? k.count - k.failures : k.count;
+            const counted = count > 1 ? `${text} ×${count}` : text;
             // "Ran command ×3" over one that failed would hide the failure.
             const some = k.failedLabel && !k.allFailed && k.failures > 0;
             const withFailures = some ? sayIn('activity.someFailed', { text: counted, n: k.failures }) : counted;

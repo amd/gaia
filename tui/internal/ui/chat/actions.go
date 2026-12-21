@@ -106,6 +106,7 @@ type fileChange struct {
 
 var desktopVisual = regexp.MustCompile(`(?i)^(?:window [^|]+\|\s*)?visual (?:label|icon|menu|overview|question)(?:\s|$)`)
 var desktopRef = regexp.MustCompile(` \[[0-9a-f]{12}\]$`)
+var desktopRoute = regexp.MustCompile(`^(Slack (Home|Files|Activity|DMs)|Claude (Chats|Code))( > (Slack (Home|Files|Activity|DMs)|Claude (Chats|Code))){1,3}$`)
 var desktopFare = regexp.MustCompile(`^[$€£][0-9,]+, (?:[a-z]+ price, )?[A-Z][a-z]{2} [0-9]{1,2} to [A-Z][a-z]{2} [0-9]{1,2}$`)
 
 // Desktop labels come from known app IDs and a fixed vocabulary. Control
@@ -119,6 +120,11 @@ func desktopCall(args json.RawMessage) callInfo {
 		info.desktopTarget = strings.TrimPrefix(strings.ToLower(argValue(args, "query")), "app:")
 	}
 	switch op {
+	case "navigate":
+		info.Derived = "Check app tabs"
+		if route := argValue(args, "query"); desktopRoute.MatchString(route) {
+			info.Derived = "Check " + strings.ReplaceAll(route, " > ", " → ")
+		}
 	case "find":
 		info.Category = "desktop-read"
 		info.Derived = "Check installed apps"

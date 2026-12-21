@@ -83,6 +83,22 @@ it('distinguishes a stopped pointer from an unverified click', () => {
     expect(transcriptSummary([{ ...moved, desktopObservation: 'unconfirmed' }])).toBe('Click not verified');
 });
 
+it('shows only recognized navigation steps and keeps unverified routes out of the success label', () => {
+    const row = { ...reads[0], detail: JSON.stringify({ operation: 'navigate', query: 'Slack Files > Claude Chats' }) };
+    const route = 'Slack · Files → Claude · Chats';
+    expect(transcriptSummary([row])).toBe('Checked ' + route);
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Reading ' + route);
+    expect(transcriptSummary([{ ...row, success: false }])).toBe('Couldn’t verify the desktop steps');
+    expect(transcriptSummary([{ ...row, detail: row.detail.replace('Chats', 'private') }])).not.toContain('private');
+});
+
+it('counts only successful clicks in a mixed desktop transcript', () => {
+    const click = { ...reads[0], detail: 'operation: click, app: Slack, control: private' };
+    const other = { ...click, detail: 'operation: click, app: Claude, control: private' };
+    expect(transcriptSummary([{ ...click, success: false }, { ...other, success: false }, click, other]))
+        .toContain('Clicked control ×2 (2 failed)');
+});
+
 it('shows the requested Claude mode without claiming an unnecessary click', () => {
     const row = { ...reads[0], detail: JSON.stringify({ operation: 'click', app: 'Claude', query: 'Chats' }) };
     expect(transcriptSummary([row])).toBe('Checked Claude · Chats');

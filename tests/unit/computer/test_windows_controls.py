@@ -460,7 +460,17 @@ def test_radio_switch_offers_physical_selection_without_typing():
 
 
 @pytest.mark.parametrize(
-    "case", ["stable", "missing", "selection lost", "moved", "focus lost"]
+    "case",
+    [
+        "stable",
+        "missing",
+        "selection lost",
+        "moved",
+        "focus lost",
+        "reveal",
+        "refused",
+        "takeover",
+    ],
 )
 def test_selection_outcome_needs_same_window_and_control(monkeypatch, case):
     from unittest.mock import Mock
@@ -479,6 +489,12 @@ def test_selection_outcome_needs_same_window_and_control(monkeypatch, case):
         None if case == "selection lost" else (9,),
     ]
     p._capture_window.return_value = (Mock(), (0, 0), Mock())
+    reveal = case in ("reveal", "refused", "takeover")
+    if reveal:
+        p._selected_navigation_id.side_effect = None
+        p._selected_navigation_id.return_value = (9,)
+        p.win.foreground.side_effect = [11, 10, 10]
+        p.focus_window.return_value = case != "refused"
     p.win.foreground.return_value = 11 if case == "focus lost" else 10
     monkeypatch.setattr(c.time, "sleep", lambda _: None)
 
@@ -492,9 +508,18 @@ def test_selection_outcome_needs_same_window_and_control(monkeypatch, case):
         p._selected_navigation_id.side_effect = None
         p._selected_navigation_id.return_value = (9,)
     monkeypatch.setattr(visual, "read", read)
-    assert ControlProvider.selected_label_visible(p, "control:10/1.1", "New chat") is (
-        case == "stable"
-    )
+    if case == "takeover":
+        p.input_guard.begin.return_value.side_effect = RuntimeError("interrupted")
+        with pytest.raises(RuntimeError, match="interrupted"):
+            ControlProvider.selected_label_visible(
+                p, "control:10/1.1", "New chat", reveal=True
+            )
+        p._capture_window.assert_not_called()
+        return
+    assert ControlProvider.selected_label_visible(
+        p, "control:10/1.1", "New chat", reveal=reveal
+    ) is (case in ("stable", "reveal"))
+    assert p.focus_window.call_count == int(reveal)
     p.win.click.assert_not_called()
 
 

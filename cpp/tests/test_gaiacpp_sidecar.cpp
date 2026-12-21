@@ -7253,6 +7253,28 @@ TEST_F(GaiacppSidecar, DesktopLookupStopsWhenVisualLabelMoves) {
     EXPECT_EQ(modelRequests().size(), 1u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupStopsTabRouteOnFirstMissingTarget) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:slack","total":0,"results":[]})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "route"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation","navigate"}, {"query","Slack Files > Claude Chats"}}));
+    mock().pushResponse(answerReply("Unexpected second call."));
+    Turn run(port_, queryBody("route", "In Slack, click Files and check for Canvases. Then in Claude, "
+                              "click Chats and check for New chat. Use the mouse.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("route", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->value("answer", ""), "I couldn't verify Files in Slack. I stopped there.");
+    ASSERT_EQ(modelRequests().size(), 1u);
+    EXPECT_EQ(modelRequests().back().at("tools").size(), 1u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupNamedMouseOutcomeRequiresMatchingEvidence) {
     // Simulate a click receipt that confirms a different label. Never echo
     // this as proof of the user's requested destination.
@@ -7324,6 +7346,9 @@ TEST_F(GaiacppSidecar, DesktopLookupSpokenAppNavigationBindsOnlySingleTab) {
             {"Go to Activity in Slack", "Activity"},
             {"In Slack, don't click Home.", ""},
             {"In Slack, click Files and download a file", ""},
+            {"Click Home in Slack then click Code in Claude then delete a file", ""},
+            {"Click Home in Slack, then don't click Chats in Claude", ""},
+            {"Click Home in Slack then click Code in Claude then click Files in Slack then click Chats in Claude then click Home in Slack", ""},
             {"Select files in Slack", ""}}) {
         mock().pushResponse(answerReply("I could not verify that."));
         mock().pushResponse(answerReply("Unable to confirm."));
@@ -7336,6 +7361,8 @@ TEST_F(GaiacppSidecar, DesktopLookupSpokenAppNavigationBindsOnlySingleTab) {
                 if (fn.at("name") != "pc_app") continue;
                 const auto& props = fn.at("parameters").at("properties");
                 if (props.contains("app")) EXPECT_FALSE(props.at("app").contains("enum")) << prompt;
+                if (props.contains("operation"))
+                    EXPECT_NE(props.at("operation").value("enum", json::array()), json::array({"navigate"})) << prompt;
             }
             continue;
         }

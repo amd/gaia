@@ -444,7 +444,10 @@ json clickNamedTab(const std::string& app, const std::string& tab,
         // This observation can fail independently of a verified selection.
         // Never turn a missed label into another click.
         auto read = dispatch({{"operation", "controls"}, {"app", page["app"]},
-                              {"_selected_control", ref}, {"query", expectedLabel}});
+                              {"_selected_control", ref}, {"query", expectedLabel},
+                              {"_reveal_selected", selected}});
+        if (read.contains("error") &&
+            (desktopInputError(read.at("error")) || read.at("error") == kWindowsPromptBlocked)) return read;
         if (read.is_object() && !read.contains("error") && read["app"] == page["app"] &&
             read["control"] == ref && read["visible_label"] == expectedLabel)
             receipt["visible_label"] = expectedLabel;
@@ -459,6 +462,23 @@ json clickNamedTab(const std::string& app, const std::string& tab,
         return {{"status", "error"}, {"unconfirmed_change", true}, {"error", "Tab selection was not verified."}};
     result.erase("visible_label");
     return checkLabel(std::move(result));
+}
+
+json navigateTabs(const std::vector<NavigationStep>& steps, const std::function<json(const json&)>& dispatch) {
+    json done = json::array();
+    for (const auto& step : steps) {
+        auto result = clickNamedTab(step.app, step.tab, dispatch, step.expected);
+        if (result.contains("error")) {
+            result["verified_steps"] = done;
+            return result;
+        }
+        if (!step.expected.empty() && result.value("visible_label", "") != step.expected)
+            return {{"status", "error"}, {"error", "Selected tab but could not verify label."},
+                    {"verified_steps", done}};
+        done.push_back({{"app", step.app}, {"tab", step.tab}, {"visible_label", step.expected},
+                        {"already_selected", result.value("already_selected", false)}});
+    }
+    return {{"confirmed", true}, {"verified_steps", done}};
 }
 
 json clickWindowLabel(const std::string& app, const std::string& label,

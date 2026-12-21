@@ -690,6 +690,7 @@ TEST(ComputerUseAgentTest, NamedModeChecksExpectedLabelEvenWhenAlreadySelected) 
                 if (step.contains("_selected_control")) {
                     ++reads;
                     EXPECT_EQ(step.at("query"), "New chat");
+                    EXPECT_EQ(step.at("_reveal_selected"), selected);
                     EXPECT_EQ(step.at("_selected_control"), ref);
                     return {{"app", "app:claude"}, {"control", matches ? ref : "another"}, {"visible_label", "New chat"}};
                 }
@@ -706,6 +707,34 @@ TEST(ComputerUseAgentTest, NamedModeChecksExpectedLabelEvenWhenAlreadySelected) 
             EXPECT_EQ(clicks, selected ? 0 : 1);
             EXPECT_EQ(reads, 1);
         }
+    }
+}
+
+TEST(ComputerUseAgentTest, TabSequenceStopsOnMissingEvidenceAndDoesNotRepeatSelection) {
+    for (bool found : {true, false}) {
+        int calls = 0;
+        const std::string ref = "Files [abcdef123456]";
+        auto result = navigateTabs({{"Slack", "Files", "Canvases"}, {"Claude", "Chats", ""}},
+            [&](const json& step) -> json {
+                ++calls;
+                EXPECT_EQ(step.at("operation"), "controls");
+                if (calls == 1)
+                    return json::parse(R"({"app":"app:slack","total":1,"results":[{"name":"Files",
+                        "address":"Files [abcdef123456]","properties":{"app":"slack","role":"tab",
+                        "enabled":true,"selected":true}}]})");
+                if (calls == 2) {
+                    EXPECT_EQ(step.at("_selected_control"), ref);
+                    EXPECT_EQ(step.at("_reveal_selected"), true);
+                    return {{"app","app:slack"},{"control",ref},{"visible_label",found ? "Canvases" : "Other"}};
+                }
+                EXPECT_EQ(step.at("app"), "Claude");
+                return json::parse(R"({"app":"app:claude","total":1,"results":[{"name":"Chats",
+                    "address":"Chats [abcdef123456]","properties":{"app":"claude","role":"radio button",
+                    "enabled":true,"selected":true}}]})");
+            });
+        EXPECT_EQ(calls, found ? 3 : 2);
+        EXPECT_EQ(result.contains("error"), !found);
+        EXPECT_EQ(result.at("verified_steps").size(), found ? 2u : 0u);
     }
 }
 

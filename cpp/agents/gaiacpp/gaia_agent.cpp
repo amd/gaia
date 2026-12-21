@@ -1093,6 +1093,58 @@ std::string navigationApp(const std::string& request) {
     return slackTabRequest(request).empty() ? "Clock" : "Slack";
 }
 
+// Compose only fully understood tab requests. All other workflows keep the general planner.
+struct TabRoute {
+    std::vector<NavigationStep> steps;
+    std::string query;
+};
+
+TabRoute tabRoute(const std::string& request) {
+    if (request.size() > 512 || detail::lowerAscii(request).find("then ") == std::string::npos ||
+        request.find_first_of("\r\n") != std::string::npos) return {};
+    static const std::regex mouse(R"(\. use the mouse[.!]?$)", std::regex::icase);
+    static const std::regex split(R"((?:[.,] | and | )then )", std::regex::icase);
+    static const std::regex check(R"((?: with the mouse)? and check for ([a-z0-9][a-z0-9 &-]{0,47})[.?!]?$)",
+                                  std::regex::icase);
+    const auto text = std::regex_replace(detail::trim(request), mouse, "");
+    TabRoute route;
+    for (std::sregex_token_iterator it(text.begin(), text.end(), split, -1), end; it != end; ++it) {
+        if (route.steps.size() == 4) return {};
+        const auto clause = std::regex_replace(it->str(), check, " with the mouse and tell me if $1 appears");
+        const auto tab = navigationLabel(clause);
+        const auto app = navigationApp(clause);
+        if (tab.empty() || app == "Clock") return {};
+        if (!route.query.empty()) route.query += " > ";
+        route.query += app + " " + tab;
+        route.steps.push_back({app, tab, visualOutcome(clause).expected});
+    }
+    if (route.steps.size() < 2) return {};
+    return route;
+}
+
+std::string tabRouteAnswer(const TabRoute& route, const json& result) {
+    if (!result.is_object() || !result.contains("verified_steps") || !result.at("verified_steps").is_array())
+        return "I couldn't verify the requested tabs.";
+    const auto& done = result.at("verified_steps");
+    std::string answer;
+    size_t i = 0;
+    for (const auto& step : route.steps) {
+        if (!answer.empty()) answer += " ";
+        if (i >= done.size() || !done[i].is_object() || done[i].value("app", "") != step.app ||
+            done[i].value("tab", "") != step.tab || done[i].value("visible_label", "") != step.expected) {
+            if (result.value("error", "") == "Selected tab but could not verify label.")
+                return answer + step.app + " has " + step.tab + " selected, but I couldn't verify " + step.expected + ". I stopped there.";
+            return answer + "I couldn't verify " + step.tab + " in " + step.app + ". I stopped there.";
+        }
+        if (step.expected.empty())
+            answer += step.tab + " is selected in " + step.app + ".";
+        else
+            answer += "I saw " + step.expected + " in " + step.app + " under " + step.tab + ".";
+        ++i;
+    }
+    return answer;
+}
+
 bool windowImageInspection(const std::string& request) {
     const auto text = detail::lowerAscii(request);
     return namedWindowImage(text) && desktopImageRequest(text) && inspectDesktopOnly(request);
@@ -1285,6 +1337,13 @@ void GaiaAgent::registerTools() {
             const auto error = ToolRegistry::validateArgsAgainstSchema(params, args);
             if (!error.empty()) throw std::invalid_argument(error);
             const std::string op = args.at("operation");
+            const auto route = tabRoute(turnRequest());
+            if (op == "navigate" || (desktopLookup_ && !options_.scheduledDesktop && !route.steps.empty())) {
+                if (!desktopLookup_ || options_.scheduledDesktop || route.steps.empty() || op != "navigate" ||
+                    args.size() != 2 || args.value("query", "") != route.query || !turnToolCalls().empty())
+                    throw std::invalid_argument("Use navigate once with the requested tabs in order.");
+                return args;
+            }
             if (args.contains("_primary_screen"))
                 throw std::invalid_argument("Screen capture scope is set by the desktop harness.");
             if (primaryScreenRequest(turnRequest()) && (!desktopLookup_ || options_.scheduledDesktop))
@@ -1581,7 +1640,7 @@ void GaiaAgent::registerTools() {
                     std::lock_guard<std::mutex> turnLock(turnListingMu_);
                     params["_turn"] = turnCount_;
                 }
-                if (args.at("operation") == "click" && desktopLookup_ && !options_.scheduledDesktop &&
+                if ((args.at("operation") == "click" || args.at("operation") == "navigate") && desktopLookup_ && !options_.scheduledDesktop &&
                     !args.contains("control")) {
                     auto dispatch = [&](json step) -> json {
                         if (isCancelled() || (unattendedCheck_ && unattendedCheck_()))
@@ -1594,6 +1653,8 @@ void GaiaAgent::registerTools() {
                         step["_turn"] = params.at("_turn");
                         return pipe->sendRequest("app.dispatch", step).at("result");
                     };
+                    if (args.at("operation") == "navigate")
+                        return navigateTabs(tabRoute(turnRequest()).steps, dispatch);
                     if (const auto tab = navigationLabel(turnRequest()); !tab.empty()) {
                         const auto app = navigationApp(turnRequest());
                         if (app == "Clock") return navigateClock(tab, dispatch);
@@ -2670,6 +2731,10 @@ std::string GaiaAgent::getSystemPrompt() const {
                        "\nResume using pc_app once with operation calculate, app Calculator, value " + resume.expression +
                        ". It checks the live display and clicks only remaining buttons. Stop on error.";
         }
+        if (const auto route = tabRoute(turnRequest()); !route.steps.empty())
+            return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
+                   "\nCall pc_app once now with operation navigate and query '" + route.query +
+                   "'. It checks each tab in order, clicks if needed and verifies the requested labels.";
         if (const auto tab = navigationLabel(turnRequest()); !tab.empty())
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nUse pc_app click once with app " + navigationApp(turnRequest()) + " and query '" + tab +
@@ -3584,7 +3649,7 @@ bool desktopLookupRequest(const std::string& request) {
     if (request.empty() || request.size() > 512) return false;
     if (!calculatorExpression(request).empty() || !calculatorAmount(request).empty() ||
         !overviewApp(request).empty() ||
-        !navigationLabel(request).empty() || !visualOutcome(request).expected.empty() ||
+        !tabRoute(request).steps.empty() || !navigationLabel(request).empty() || !visualOutcome(request).expected.empty() ||
         desktopInventoryHint(request) || settingsAppRequest(request) || !settingsNavigationLabel(request).empty() ||
         !wheelDirection(request).empty()) return true;
     const auto text = detail::lowerAscii(detail::trim(request));
@@ -3675,6 +3740,21 @@ json GaiaAgent::nativeToolSchemas() const {
                 "If the label is unreadable, use an icon only if it is clearly identifiable. "
                 "For find/open use the app name.";
         }
+    }
+    if (const auto route = tabRoute(turnRequest());
+        desktopLookup_ && !options_.scheduledDesktop && !route.steps.empty()) {
+        for (auto& schema : schemas) {
+            auto& fn = schema.at("function");
+            if (fn.at("name") != "pc_app") continue;
+            fn["description"] = "Verify the requested tabs in order. Stop on the first failed check.";
+            auto& params = fn["parameters"];
+            params["properties"] = {
+                {"operation", {{"type", "string"}, {"enum", {"navigate"}}}},
+                {"query", {{"type", "string"}, {"enum", {route.query}}}}};
+            params["required"] = {"operation", "query"};
+            params["additionalProperties"] = false;
+        }
+        return schemas;
     }
     if (const auto tab = navigationLabel(turnRequest());
         desktopLookup_ && !options_.scheduledDesktop && !tab.empty()) {
@@ -3884,8 +3964,12 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
     if (desktopLookup_ && !options_.scheduledDesktop && result.contains("status") &&
         result.at("status") == "denied" && result.contains("hint") &&
         result.at("hint") == ToolRegistry::declinedHint() &&
-        (!screenshotClickApp(turnRequest()).empty() || !navigationLabel(turnRequest()).empty()))
+        (!tabRoute(turnRequest()).steps.empty() || !screenshotClickApp(turnRequest()).empty() || !navigationLabel(turnRequest()).empty()))
         return "I skipped the click as requested.";
+    if (result.contains("verified_steps") && !desktopInputError(error) && error != kWindowsPromptBlocked) {
+        const auto route = tabRoute(turnRequest());
+        if (!route.steps.empty()) return tabRouteAnswer(route, result);
+    }
     // A desktop permission prompt needs the person. End the turn before
     // error recovery can retry the action or try to answer it for them.
     if (error == kBlankAppWindow) return kBlankAppWindow;
@@ -4018,6 +4102,8 @@ std::string GaiaAgent::completedToolAnswer() const {
         options_.scheduledDesktop) return {};
     const auto& last = turnToolCalls().back();
     if (!last.succeeded || last.name != "pc_app" || !last.args.is_object()) return {};
+    if (last.args.value("operation", "") == "navigate")
+        return tabRouteAnswer(tabRoute(turnRequest()), json::parse(last.output, nullptr, false));
     if (last.args.value("operation", "") == "controls") {
         if (!visualQuestionApp(turnRequest()).empty()) {
             auto page = json::parse(last.output, nullptr, false);
@@ -4372,7 +4458,7 @@ void GaiaAgent::onTurnStart() {
                               "mcp_gaia-computer_pc_set", "mcp_gaia-computer_pc_batch",
                               "mcp_gaia-computer_pc_wait", "search_tools", "read_tool_output"};
         } else if (desktopLookup_ && !options_.scheduledDesktop &&
-            (!navigationLabel(turnRequest()).empty() || !screenshotClickLabel(turnRequest()).empty() ||
+            (!tabRoute(turnRequest()).steps.empty() || !navigationLabel(turnRequest()).empty() || !screenshotClickLabel(turnRequest()).empty() ||
              desktopLayoutRequest(turnRequest()) || !runningAppName(turnRequest()).empty() ||
              inspectDesktopOnly(turnRequest()) ||
              !wheelDirection_.empty() || !namedMenuOperation(detail::lowerAscii(turnRequest())).empty() ||
@@ -9177,6 +9263,9 @@ std::optional<std::string> GaiaAgent::reviewFinalAnswer(const std::string& answe
         return "The user chose the " + wheelPane_ + " pane. No action ran this turn. Call pc_app scroll with app " +
                wheelApp_ + " and value " + wheelDirection_ + ". The harness supplies the pane.";
     if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
+        !tabRoute(turnRequest()).steps.empty())
+        return "Use pc_app navigate once for the requested tabs in order.";
+    if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
         !navigationLabel(turnRequest()).empty())
         return "No section checked. Use pc_app click with the named app and requested section.";
     if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
@@ -9810,7 +9899,7 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
         return ClaimGap{"I couldn't check the current window.", ClaimGap::Kind::NoAction};
     // A previous turn's selection is not evidence about the live window.
     if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
-        (!screenshotClickLabel(turnRequest()).empty() || !navigationLabel(turnRequest()).empty()))
+        (!tabRoute(turnRequest()).steps.empty() || !screenshotClickLabel(turnRequest()).empty() || !navigationLabel(turnRequest()).empty()))
         return ClaimGap{"I didn't check the window or click this time.", ClaimGap::Kind::NoAction};
     if (claimedMissingClick(reviewedPart(answer), turnToolCalls()))
         return ClaimGap{"I did not click. The requested change is unconfirmed.",

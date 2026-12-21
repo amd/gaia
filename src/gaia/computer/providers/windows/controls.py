@@ -4086,7 +4086,7 @@ class ControlProvider(Provider):
             "detail": "Click sent. Selection not verified. Do not click again.",
         }
 
-    def selected_label_visible(self, address, label):
+    def selected_label_visible(self, address, label, *, reveal=False):
         """Check the requested text twice in the selected control's own window."""
         from gaia.computer.providers.windows import visual
 
@@ -4094,6 +4094,18 @@ class ControlProvider(Provider):
         if target.control_type not in (RADIOBUTTON, TABITEM):
             raise Refused("Choose a tab or radio button.")
         info = self._window_info(hwnd)
+        # Only reveal a previously selected tab. After a physical click,
+        # losing focus is evidence of interruption, never a reason to refocus.
+        if reveal and self.win.foreground() != hwnd:
+            if not self.input_guard or not self._selected_navigation_id(hwnd, target):
+                return False
+            check_input = self.input_guard.begin()
+            check_owner = self._window_guard(info)
+            check_owner()
+            if not self.focus_window(hwnd, check_input):
+                return False
+            check_input()
+            check_owner()
         previous = None
         for delay in (0, 0.12, 0.24, 0.36):
             if delay:

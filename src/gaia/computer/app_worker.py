@@ -1007,7 +1007,11 @@ class AppSession:
                             "Choose a current app selection and a short label."
                         )
                     provider = self.pc._providers_for("control")[0]
-                    visible = provider.selected_label_visible(previous[3], query)
+                    visible = provider.selected_label_visible(
+                        previous[3],
+                        query,
+                        reveal=request.get("_reveal_selected") is True,
+                    )
                     return {
                         "app": address,
                         "control": ref,

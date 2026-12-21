@@ -444,3 +444,18 @@ func TestDesktopImageClickSummary(t *testing.T) {
 		})
 	}
 }
+
+func TestDesktopRouteLabels(t *testing.T) {
+	for query, want := range map[string]string{
+		"Slack Files > Claude Chats": "Check Slack Files → Claude Chats",
+		"Slack Files > private":      "Check app tabs",
+	} {
+		args, err := json.Marshal(map[string]string{"operation": "navigate", "query": query})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := desktopCall(args).Derived; got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}
