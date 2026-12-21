@@ -7290,6 +7290,10 @@ TEST_F(GaiacppSidecar, DesktopLookupSpokenAppNavigationBindsOnlySingleTab) {
             {"In Clock, open the navigation menu using the mouse.", "Navigation menu"},
             {"Open World clock in the Clock app", "World clock"},
             {"In Clock, go to Timer.", "Timer"},
+            {"In Claude, click Chats with the mouse and tell me if New chat appears.", "Chats"},
+            {"Switch to Code in Claude", "Code"},
+            {"In Slack, click Files with the mouse and check whether Canvases is visible.", "Files"},
+            {"In Claude, click Code and type a message", ""},
             {"Use the Clock window screenshot to click the Alarm label with the mouse.", "Alarm"},
             {"In Clock, open Timer and start a timer", ""},
             {"In Clock, do not open the navigation menu", ""},
@@ -7319,7 +7323,8 @@ TEST_F(GaiacppSidecar, DesktopLookupSpokenAppNavigationBindsOnlySingleTab) {
         ASSERT_EQ(tools.size(), 1u) << prompt;
         const auto& props = tools.at(0).at("function").at("parameters").at("properties");
         EXPECT_EQ(props.at("query").at("enum"), json::array({label})) << prompt;
-        EXPECT_EQ(props.at("app").at("enum"), json::array({prompt.find("Clock") == std::string::npos ? "Slack" : "Clock"}));
+        EXPECT_EQ(props.at("app").at("enum"), json::array({prompt.find("Claude") != std::string::npos ? "Claude" :
+            prompt.find("Clock") == std::string::npos ? "Slack" : "Clock"}));
         EXPECT_EQ(props.at("operation").at("enum"), json::array({"click"}));
         EXPECT_FALSE(props.contains("control"));
     }

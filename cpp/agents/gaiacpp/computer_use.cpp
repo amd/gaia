@@ -410,7 +410,8 @@ std::string issuedClickReference(const json& page, const std::string& app, const
 }
 
 json clickNamedTab(const std::string& app, const std::string& tab,
-                   const std::function<json(const json&)>& dispatch) {
+                   const std::function<json(const json&)>& dispatch,
+                   const std::string& expectedLabel) {
     const json missing = {{"status", "error"}, {"error", "No unique enabled tab."}};
     auto page = dispatch({{"operation", "controls"}, {"app", app}, {"query", tab}});
     if (page.contains("error")) return page;
@@ -424,7 +425,10 @@ json clickNamedTab(const std::string& app, const std::string& tab,
         if (!row.is_object() || !row["name"].is_string() || !row["properties"].is_object()) return missing;
         const auto name = row["name"].get<std::string>();
         auto& props = row["properties"];
-        if (detail::lowerAscii(name) != detail::lowerAscii(tab) || props["role"] != "tab") continue;
+        const bool mode = app == "Claude";
+        const bool status = mode && tab == "Code" && name == "Code, awaiting your input";
+        if ((!status && detail::lowerAscii(name) != detail::lowerAscii(tab)) ||
+            props["role"] != (mode ? "radio button" : "tab")) continue;
         if (!ref.empty() || props["app"] != owner || props["enabled"] != true ||
             !props["selected"].is_boolean() || !row["address"].is_string()) return missing;
         ref = row["address"].get<std::string>();
@@ -435,14 +439,26 @@ json clickNamedTab(const std::string& app, const std::string& tab,
             return missing;
     }
     if (ref.empty()) return missing;
-    if (selected) return {{"action", "controls"}, {"confirmed", true}, {"already_selected", true},
-                          {"now", "selected"}, {"address", ref}};
+    auto checkLabel = [&](json receipt) {
+        if (expectedLabel.empty()) return receipt;
+        // This observation can fail independently of a verified selection.
+        // Never turn a missed label into another click.
+        auto read = dispatch({{"operation", "controls"}, {"app", page["app"]},
+                              {"_selected_control", ref}, {"query", expectedLabel}});
+        if (read.is_object() && !read.contains("error") && read["app"] == page["app"] &&
+            read["control"] == ref && read["visible_label"] == expectedLabel)
+            receipt["visible_label"] = expectedLabel;
+        return receipt;
+    };
+    if (selected) return checkLabel({{"action", "controls"}, {"confirmed", true}, {"already_selected", true},
+                                     {"now", "selected"}, {"address", ref}});
     auto result = dispatch({{"operation", "click"}, {"app", page["app"]}, {"control", ref}});
     if (result.contains("error")) return result;
     if (!result.is_object() || result.contains("unconfirmed_change") || result["action"] != "click" ||
         result["address"] != ref || result["confirmed"] != true || result["now"] != "selected")
         return {{"status", "error"}, {"unconfirmed_change", true}, {"error", "Tab selection was not verified."}};
-    return result;
+    result.erase("visible_label");
+    return checkLabel(std::move(result));
 }
 
 json clickWindowLabel(const std::string& app, const std::string& label,

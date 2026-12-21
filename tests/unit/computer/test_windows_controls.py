@@ -384,6 +384,93 @@ def test_role_of(ctype, patterns, cls, role):
     assert role_of(ctype, patterns, cls) == role
 
 
+@pytest.mark.parametrize(
+    "app, runtime, ok",
+    [("claude", (9,), True), ("claude", (10,), False), ("other", (9,), False)],
+)
+def test_status_clearing_does_not_redirect_mode_click(app, runtime, ok):
+    from dataclasses import replace
+    from unittest.mock import Mock
+
+    mode = ident(
+        "Code, awaiting your input",
+        c.RADIOBUTTON,
+        (c.SELECT, c.INVOKE, c.VALUE),
+        runtime_id=(9,),
+        rect=(10, 20, 40, 50),
+    )
+    ui = Mock()
+    state = {"enabled": True, "selected": True, "offscreen": False}
+    ui.walk.return_value = [
+        (replace(mode, name="Code", runtime_id=runtime), state, None)
+    ]
+    p = Mock()
+    p._com.side_effect = lambda fn: fn(ui)
+    p._window_app.return_value = app
+    p.win.foreground.return_value = 10
+    p._table.owner.return_value = (p.win.pid(10), p.win.class_name(10))
+    assert bool(ControlProvider._selected_navigation_id(p, 10, mode)) is ok
+
+
+def test_radio_switch_offers_physical_selection_without_typing():
+    from dataclasses import replace
+
+    mode = ident(
+        "Chats",
+        c.RADIOBUTTON,
+        (c.SELECT, c.INVOKE, c.VALUE),
+        runtime_id=(9,),
+        focusable=True,
+    )
+    assert mode.actions == ["press", "select", "click", "focus"]
+    for unsafe in (
+        replace(mode, runtime_id=()),
+        replace(mode, is_password=True),
+        replace(mode, name="Delete"),
+        replace(mode, patterns=frozenset({c.SELECT, c.EXPAND})),
+    ):
+        assert "click" not in unsafe.actions
+
+
+@pytest.mark.parametrize(
+    "case", ["stable", "missing", "selection lost", "moved", "focus lost"]
+)
+def test_selection_outcome_needs_same_window_and_control(monkeypatch, case):
+    from unittest.mock import Mock
+    from gaia.computer.providers.windows import visual
+
+    p = Mock()
+    p._entry.return_value = (
+        10,
+        1,
+        1,
+        ident("Chats", c.RADIOBUTTON, (c.SELECT,), runtime_id=(9,)),
+    )
+    p._selected_navigation_id.side_effect = [
+        (9,),
+        (9,),
+        None if case == "selection lost" else (9,),
+    ]
+    p._capture_window.return_value = (Mock(), (0, 0), Mock())
+    p.win.foreground.return_value = 11 if case == "focus lost" else 10
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+
+    def read(*args, **kwargs):
+        if case == "missing":
+            return None
+        x = p._capture_window.call_count if case == "moved" else 0
+        return visual.Label("New chat", (x, 0, 60, 30), True)
+
+    if case in ("missing", "moved"):
+        p._selected_navigation_id.side_effect = None
+        p._selected_navigation_id.return_value = (9,)
+    monkeypatch.setattr(visual, "read", read)
+    assert ControlProvider.selected_label_visible(p, "control:10/1.1", "New chat") is (
+        case == "stable"
+    )
+    p.win.click.assert_not_called()
+
+
 def test_actions_follow_patterns():
     assert actions_for({c.INVOKE}) == ["press"]
     assert actions_for({c.TOGGLE}, focusable=True) == ["toggle", "focus"]

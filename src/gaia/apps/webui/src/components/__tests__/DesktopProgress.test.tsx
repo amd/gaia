@@ -80,6 +80,13 @@ it('distinguishes a stopped pointer from an unverified click', () => {
     expect(transcriptSummary([{ ...moved, desktopObservation: 'unconfirmed' }])).toBe('Click not verified');
 });
 
+it('shows the requested Claude mode without claiming an unnecessary click', () => {
+    const row = { ...reads[0], detail: JSON.stringify({ operation: 'click', app: 'Claude', query: 'Chats' }) };
+    expect(transcriptSummary([row])).toBe('Checked Claude · Chats');
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Reading Claude · Chats');
+    expect(transcriptSummary([{ ...row, success: false }])).not.toBe('Checked Claude · Chats');
+});
+
 it('shows the requested Clock section without inventing clicks', () => {
     const row = { ...reads[0], detail: JSON.stringify({ operation: 'click', app: 'Clock', query: 'World clock' }) };
     expect(transcriptSummary([row])).toBe('Checked Clock · World clock');

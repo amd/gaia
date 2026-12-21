@@ -1061,13 +1061,36 @@ std::string clockNavigationLabel(const std::string& request) {
     return label;
 }
 
+std::string claudeNavigationLabel(const std::string& request) {
+    if (request.size() > 180) return {};
+    auto text = detail::lowerAscii(detail::trim(request));
+    if (text.find("claude") == std::string::npos) return {};
+    const auto check = visualOutcome(request);
+    if (detail::lowerAscii(check.app) == "claude" || detail::lowerAscii(check.app) == "claudecode")
+        text = "in claude, click " + detail::lowerAscii(check.target);
+    static const std::regex action(
+        R"(^(?:please |can you |could you )?(in claude(?: code)?(?: app)?,? )?(?:click(?: on)?|switch to|go to|select) (?:the )?(chats|code)(?: tab| mode| button)?( in claude(?: code)?(?: app)?)?(?: (?:with|using) (?:the |your )?mouse)?[.?!]?$)");
+    std::smatch m;
+    if (!std::regex_match(text, m, action) || m[1].matched == m[3].matched) return {};
+    return m[2] == "chats" ? "Chats" : "Code";
+}
+
+std::string slackTabRequest(const std::string& request) {
+    const auto check = visualOutcome(request);
+    if (detail::lowerAscii(check.app) == "slack")
+        return slackNavigationLabel("In Slack, click " + check.target);
+    return slackNavigationLabel(request);
+}
+
 std::string navigationLabel(const std::string& request) {
-    const auto tab = slackNavigationLabel(request);
+    if (auto label = claudeNavigationLabel(request); !label.empty()) return label;
+    const auto tab = slackTabRequest(request);
     return tab.empty() ? clockNavigationLabel(request) : tab;
 }
 
 std::string navigationApp(const std::string& request) {
-    return slackNavigationLabel(request).empty() ? "Clock" : "Slack";
+    if (!claudeNavigationLabel(request).empty()) return "Claude";
+    return slackTabRequest(request).empty() ? "Clock" : "Slack";
 }
 
 bool windowImageInspection(const std::string& request) {
@@ -1565,13 +1588,17 @@ void GaiaAgent::registerTools() {
                             return {{"status", "error"}, {"error", "Stopped before navigation input."}};
                         if (step.at("operation") == "click") {
                             const auto check = visualOutcome(turnRequest());
-                            if (!check.expected.empty()) step["_expected_label"] = check.expected;
+                            if (!check.expected.empty() && step.value("_image_request", false))
+                                step["_expected_label"] = check.expected;
                         }
                         step["_turn"] = params.at("_turn");
                         return pipe->sendRequest("app.dispatch", step).at("result");
                     };
-                    if (const auto tab = navigationLabel(turnRequest()); !tab.empty())
-                        return navigationApp(turnRequest()) == "Clock" ? navigateClock(tab, dispatch) : clickNamedTab("Slack", tab, dispatch);
+                    if (const auto tab = navigationLabel(turnRequest()); !tab.empty()) {
+                        const auto app = navigationApp(turnRequest());
+                        if (app == "Clock") return navigateClock(tab, dispatch);
+                        return clickNamedTab(app, tab, dispatch, visualOutcome(turnRequest()).expected);
+                    }
                     if (const auto target = screenshotClickApp(turnRequest()); !target.empty())
                         return clickWindowLabel(target, screenshotClickLabel(turnRequest()), dispatch);
                 }
@@ -3869,6 +3896,12 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         result.value("status", "") != "denied")
         return "I couldn't confirm " + clockNavigationLabel(turnRequest()) +
                " in Clock. Check that one Clock window is visible. I stopped without retrying the click.";
+    if (!claudeNavigationLabel(turnRequest()).empty()) {
+        if (error == "No unique enabled tab.")
+            return "I couldn't identify a single matching mode in Claude. I didn't click.";
+        if (error == "Tab selection was not verified.")
+            return "I couldn't confirm the mode in Claude. I didn't repeat the click.";
+    }
     if (error == "No unique enabled tab.")
         return "I couldn't identify a single matching tab in Slack. I didn't click.";
     if (error == "Tab selection was not verified.")
@@ -4084,10 +4117,25 @@ std::string GaiaAgent::completedToolAnswer() const {
         if (r.is_object() && !r.contains("error") && !r.contains("unconfirmed_change") &&
             r["confirmed"] == true && r["clock_section"] == tab && navigationApp(turnRequest()) == "Clock")
             return tab + (r["already_selected"] == true ? " is already open in Clock." : " is open in Clock.");
+        if (navigationApp(turnRequest()) == "Claude" && r.is_object() && !r.contains("error") &&
+            !r.contains("unconfirmed_change") && r["confirmed"] == true && r["now"] == "selected") {
+            const auto expected = visualOutcome(turnRequest()).expected;
+            std::string answer = (r["already_selected"] == true ? "Claude is already in " : "Claude is in ") + tab + " mode.";
+            if (!expected.empty())
+                answer += r["visible_label"] == expected ? " I saw " + expected + "." :
+                                                           " I couldn't verify " + expected + ".";
+            return answer;
+        }
         if (navigationApp(turnRequest()) == "Slack" && r.is_object() && !r.contains("error") && !r.contains("unconfirmed_change") &&
-            r["confirmed"] == true && r["now"] == "selected")
-            return "The " + tab + (r["already_selected"] == true ? " tab is already selected" : " tab is selected") +
-                   " in Slack.";
+            r["confirmed"] == true && r["now"] == "selected") {
+            auto answer = "The " + tab + (r["already_selected"] == true ? " tab is already selected" : " tab is selected") +
+                          " in Slack.";
+            const auto expected = visualOutcome(turnRequest()).expected;
+            if (!expected.empty())
+                answer += r["visible_label"] == expected ? " I saw " + expected + "." :
+                                                           " I couldn't verify " + expected + ".";
+            return answer;
+        }
         return {};
     }
     if (last.args.value("operation", "") == "click") {

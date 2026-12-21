@@ -990,6 +990,29 @@ class AppSession:
                 finally:
                     self.pc.journal.record(entry)
             if op == "controls":
+                if "_selected_control" in request:
+                    ref = request["_selected_control"]
+                    previous = self.listed.get(ref) if isinstance(ref, str) else None
+                    if (
+                        not previous
+                        or previous[:2] != (address, owner)
+                        or offset
+                        or sys.platform != "win32"
+                        or simulated()
+                        or owner == "managedchrome"
+                        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 &-]{0,47}", query)
+                        or self.pc.app_for(previous[3]) != owner
+                    ):
+                        raise Refused(
+                            "Choose a current app selection and a short label."
+                        )
+                    provider = self.pc._providers_for("control")[0]
+                    visible = provider.selected_label_visible(previous[3], query)
+                    return {
+                        "app": address,
+                        "control": ref,
+                        "visible_label": query if visible else None,
+                    }
                 if (
                     owner == "time"
                     and query == "clock navigation"

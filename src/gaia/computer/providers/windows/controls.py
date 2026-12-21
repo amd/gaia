@@ -356,11 +356,16 @@ class Identity:
             and action_risk(self, "click") is Risk.REVERSIBLE
         ):
             actions.insert(len(actions) - int(self.focusable), "click")
-        # A native selection does not deliver pointer events. Offer a real
-        # click for navigation items whose only interaction is selection.
+        # Chromium exposes some segmented switches as radios with a Value
+        # pattern. They accept selection and pointer input, never typing.
+        radio = self.control_type == RADIOBUTTON and SELECT in self.patterns
+        if radio and "type" in actions:
+            actions.remove("type")
         if (
-            self.control_type in (TABITEM, TREEITEM)
-            and self.patterns == {SELECT}
+            (
+                (self.control_type in (TABITEM, TREEITEM) and self.patterns == {SELECT})
+                or (radio and self.patterns <= {SELECT, INVOKE, VALUE})
+            )
             and self.runtime_id
             and self.name.strip()
             and not self.is_password
@@ -4060,15 +4065,56 @@ class ControlProvider(Provider):
             "detail": "Click sent. Selection not verified. Do not click again.",
         }
 
+    def selected_label_visible(self, address, label):
+        """Check the requested text twice in the selected control's own window."""
+        from gaia.computer.providers.windows import visual
+
+        hwnd, _, _, target = self._entry(address)
+        if target.control_type not in (RADIOBUTTON, TABITEM):
+            raise Refused("Choose a tab or radio button.")
+        info = self._window_info(hwnd)
+        previous = None
+        for delay in (0, 0.12, 0.24, 0.36):
+            if delay:
+                time.sleep(delay)
+            if not self._selected_navigation_id(hwnd, target):
+                return False
+            frame, origin, check = self._capture_window(info)
+            found = visual.read(frame, origin, label, verify=True, whole_line=True)
+            check()
+            if self.win.foreground() != hwnd:
+                return False
+            if (
+                not found
+                or not found.standalone
+                or found.text.casefold() != label.casefold()
+            ):
+                previous = None
+                continue
+            if found.rect == previous:
+                return bool(self._selected_navigation_id(hwnd, target))
+            previous = found.rect
+        return False
+
     def _selected_navigation_id(self, hwnd, target, toggle_to=None):
         """Read only. Electron may rebuild a tab in response to a click."""
+
+        names = {target.name}
+        # Claude can clear the notification suffix on selection. The radio
+        # must still have the original runtime ID, geometry and automation ID.
+        if (
+            target.control_type == RADIOBUTTON
+            and target.name == "Code, awaiting your input"
+            and self._window_app(hwnd) == "claude"
+        ):
+            names.add("Code")
 
         def sample(ui):
             matches = [
                 (item, state)
                 for item, state, _ in ui.walk(hwnd, listing=True)
                 if item.control_type == target.control_type
-                and item.name == target.name
+                and item.name in names
                 and item.automation_id == target.automation_id
                 and state.get("offscreen") is False
             ]
@@ -4122,7 +4168,10 @@ class ControlProvider(Provider):
         step = ident.date_step
         aimed = ident
         toggle_to = None
-        navigation = ident.control_type in (TABITEM, TREEITEM) or ident.pointer_toggle
+        navigation = (
+            ident.control_type in (TABITEM, TREEITEM, RADIOBUTTON)
+            or ident.pointer_toggle
+        )
 
         def same_item(found):
             return (

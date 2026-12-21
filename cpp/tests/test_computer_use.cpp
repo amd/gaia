@@ -662,6 +662,53 @@ TEST(ComputerUseAgentTest, ClockNavigationChecksPageWithoutRepeatingInput) {
     }
 }
 
+TEST(ComputerUseAgentTest, CodeModeOnlyAcceptsKnownRadioStatus) {
+    for (const std::string name : {"Code, awaiting your input", "Code, accept", "Code editor"}) {
+        int clicks = 0;
+        const auto ref = name + " [abcdef123456]";
+        const auto result = clickNamedTab("Claude", "Code", [&](const json& step) -> json {
+            if (step.at("operation") == "click") {
+                ++clicks;
+                EXPECT_EQ(step.at("control"), ref);
+                return {{"action","click"},{"confirmed",true},{"now","selected"},{"address",ref}};
+            }
+            const json row = {{"name",name},{"address",ref},{"actions",{"click"}},
+                              {"properties",{{"role","radio button"},{"enabled",true},{"selected",false},{"app","claude"}}}};
+            return {{"app","app:claude"},{"total",1},{"results",json::array({row})}};
+        });
+        EXPECT_EQ(clicks, name == "Code, awaiting your input" ? 1 : 0);
+        EXPECT_EQ(result.contains("error"), clicks == 0);
+    }
+}
+
+TEST(ComputerUseAgentTest, NamedModeChecksExpectedLabelEvenWhenAlreadySelected) {
+    const std::string ref = "Chats [abcdef123456]";
+    for (bool selected : {false, true}) {
+        for (bool matches : {false, true}) {
+            int clicks = 0, reads = 0;
+            auto result = clickNamedTab("Claude", "Chats", [&](const json& step) -> json {
+                if (step.contains("_selected_control")) {
+                    ++reads;
+                    EXPECT_EQ(step.at("query"), "New chat");
+                    EXPECT_EQ(step.at("_selected_control"), ref);
+                    return {{"app", "app:claude"}, {"control", matches ? ref : "another"}, {"visible_label", "New chat"}};
+                }
+                if (step.at("operation") == "click") {
+                    ++clicks;
+                    return {{"action", "click"}, {"confirmed", true}, {"now", "selected"},
+                            {"address", ref}, {"visible_label", "New chat"}};
+                }
+                const json row = {{"name","Chats"}, {"address",ref}, {"actions",{"click"}},
+                    {"properties",{{"enabled",true},{"app","claude"},{"role","radio button"},{"selected",selected}}}};
+                return {{"app","app:claude"},{"total",1},{"results",json::array({row})}};
+            }, "New chat");
+            EXPECT_EQ(result.contains("visible_label"), matches);
+            EXPECT_EQ(clicks, selected ? 0 : 1);
+            EXPECT_EQ(reads, 1);
+        }
+    }
+}
+
 TEST(ComputerUseAgentTest, NamedTabRequiresUniqueLiveOwnerAndSelectionReceipt) {
     const std::string ref = "Files [abcdef123456]";
     const json row = {{"address", ref}, {"name", "Files"}, {"actions", {"select", "click"}},
