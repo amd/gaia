@@ -55,6 +55,7 @@ GaiaAgent::GaiaAgent(const AgentConfig& config) : GaiaAgent(config, Options{}) {
 
 GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     : Agent(config), options_(options) {
+    setPinsConversationSlot(true);
     // An "always" answer lasts for this run: a saved one would outlive the chat that gave it.
     setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
     if (options_.skills) {

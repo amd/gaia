@@ -529,6 +529,10 @@ protected:
     /// Tests only: move the clock the time limit is measured on forward, as a long command would.
     void advanceClockForTest(std::chrono::steady_clock::duration d) { clockSkew_ += d; }
 
+    /// This agent holds a chat: its turns go to the model's conversation slot
+    /// (LemonadeClient::conversationSlot). A helper running beside it leaves this off.
+    void setPinsConversationSlot(bool pins) { pinsConversationSlot_ = pins; }
+
     /// Initialize the agent after construction.
     /// Call this at the end of subclass constructors to register tools.
     /// This exists because virtual dispatch doesn't work from base constructors in C++.
@@ -1022,6 +1026,7 @@ private:
     size_t removedLastTurn_ = 0;
     // A summary call is running: thinking off, and at most this many seconds.
     int sideCallTimeoutSec_ = 0;
+    bool pinsConversationSlot_ = false;
 
     // Security: persistent allowed-tools store (shared with tools_)
     std::shared_ptr<AllowedToolsStore> allowedToolsStore_;
