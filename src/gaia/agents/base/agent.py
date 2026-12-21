@@ -276,6 +276,7 @@ from gaia.llm.providers.lemonade import (
     LemonadeContextOverflowError,
     LemonadeReplyStalledError,
     LemonadeStreamCutOffError,
+    LemonadeToolCallFloodError,
     classify_lemonade_exception,
 )
 from gaia.llm.reasoning import split_reasoning as _split_reasoning
@@ -1840,9 +1841,21 @@ _MAX_CUT_OFF_CONTINUATIONS = 2
 # A stream that closed before the model finished: asked for again, never parsed.
 _MAX_STREAM_CUT_OFF_RETRIES = 2
 STREAM_CUT_OFF_ERROR = "stream_cut_off"
+# Mirrors gaiacpp (#10972): a streamed reply may begin at most 48 calls (the
+# stream is cut off past that), and at most 24 of them run; the rest is dropped
+# with a note. Three cut-off replies in a row end the turn as failed.
+_MAX_STREAMED_TOOL_CALLS_PER_REPLY = 48
+_MAX_TOOL_CALLS_PER_REPLY = 24
+_MAX_TOOL_CALL_FLOODS = 2
+TOOL_CALL_FLOOD_ERROR = "tool_call_flood"
 # Errors the loop recovered from once a later reply parsed: not a failed turn.
 _RECOVERABLE_ERROR_TYPES = frozenset(
-    {"tool_call_parse_error", STREAM_CUT_OFF_ERROR, "output_truncated"}
+    {
+        "tool_call_parse_error",
+        STREAM_CUT_OFF_ERROR,
+        TOOL_CALL_FLOOD_ERROR,
+        "output_truncated",
+    }
 )
 _CUT_OFF_CONTINUE_PROMPT = (
     "Your last reply was cut off at the output-token limit before it finished, "
@@ -1883,6 +1896,18 @@ _CUT_OFF_NEXT_STEP = (
     "To get the rest done, ask for it in smaller parts, for example half of the "
     "items at a time, so each reply stays short."
 )
+# A request of at most this many characters that the model only thinks about,
+# never answers, is one to rephrase: "ask in smaller parts" fits a long one.
+_SHORT_REQUEST_CHARS = 400
+_UNREADABLE_REQUEST_ANSWER = (
+    "I couldn't make sense of that message: I spent my whole reply thinking "
+    "about it without reaching an answer. Try rephrasing it."
+)
+# Shown while a reply that spent its whole limit thinking is asked for again
+# with less reasoning.
+_NO_THINKING_RETRY_STATUS = "Trying again without extended reasoning"
+# Output cap for that one retry, so a second runaway think costs seconds.
+_NO_THINKING_RETRY_TOKENS = 4096
 
 # Unfinished-answer guard: a "final answer" that is really a plan,
 # a narrated next step, or a tool call typed out as text.
@@ -1914,6 +1939,55 @@ _ENVELOPE_KEYS = ("thought", "goal", "tool", "tool_args", "plan")
 # Every field the loop reads off a decoded reply. A JSON object carrying none
 # of them is the model's data, not a protocol envelope.
 _PROTOCOL_KEYS = frozenset(_ENVELOPE_KEYS) | {"answer", "tool_calls", "needs_plan"}
+# The fields that ask the loop to act rather than answer.
+_ACTION_KEYS = ("tool", "tool_calls", "plan", "needs_plan")
+
+
+def _json_text(value: Any) -> str:
+    """*value* as text, spelled as JSON: ``true``, ``42``, ``["a"]``."""
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _with_typed_fields(parsed: Any) -> Any:
+    """A decoded reply whose fields hold the types the loop reads them as.
+
+    A model can write any JSON value in any field. Free text that arrives as a
+    number or an object is kept as its text; a tool name or a plan step that is
+    not usable raises ``ValueError``, which the loop answers with a retry.
+    """
+    if not isinstance(parsed, dict):
+        return parsed
+    for key in ("thought", "goal"):
+        if key in parsed and parsed[key] is None:
+            parsed[key] = ""
+        value = parsed.get(key)
+        if value is not None and not isinstance(value, str):
+            parsed[key] = _json_text(value)
+    if "tool" in parsed and parsed["tool"] is None:
+        del parsed["tool"]
+    tool = parsed.get("tool")
+    if tool is not None and not isinstance(tool, str):
+        raise ValueError(
+            f'Malformed tool call: "tool" must be a tool name, got {type(tool).__name__}.'
+        )
+    plan = parsed.get("plan")
+    if isinstance(plan, list):
+        for index, step in enumerate(plan, start=1):
+            if not isinstance(step, dict):
+                continue
+            if "tool" in step and not isinstance(step["tool"], str):
+                raise ValueError(
+                    f'Malformed plan: step {index}\'s "tool" must be a tool name, '
+                    f"got {type(step['tool']).__name__}."
+                )
+            if "tool_args" in step and not isinstance(step["tool_args"], dict):
+                raise ValueError(
+                    f'Malformed plan: step {index}\'s "tool_args" must be a JSON '
+                    f"object, got {type(step['tool_args']).__name__}."
+                )
+    return parsed
+
+
 #: Times the model is told its plan is malformed before the turn ends.
 _MAX_PLAN_CORRECTIONS = 2
 _PLAN_FORMAT_FAILURE_ANSWER = (
@@ -4075,6 +4149,10 @@ class Agent(metaclass=_AgentMeta):
     _thinking_cut_offs: int = 0
     # Whether this turn's first model call has been made; outside a turn, it has.
     _first_reply_done: bool = True
+    # Whether this turn already spent its one retry with thinking off.
+    _no_thinking_retried: bool = False
+    # The next model call is that retry.
+    _no_thinking_retry_pending: bool = False
     # Whether this turn already spent its one error-recovery thinking reply.
     _error_recovery_thought: bool = False
 
@@ -4878,6 +4956,8 @@ Do NOT wrap conversational replies in JSON.
         cap = self._output_token_cap()
         if self._first_reply_thinks():
             cap = min(cap, FIRST_REPLY_THINKING_TOKENS)
+        if self._no_thinking_retry_pending:
+            cap = min(cap, _NO_THINKING_RETRY_TOKENS)
         return self._time_capped_output_tokens(cap)
 
     def _first_reply_thinks(self) -> bool:
@@ -5037,7 +5117,12 @@ Do NOT wrap conversational replies in JSON.
         if hasattr(self, "_response_format_template") and not (
             self._uses_native_tool_calls()
         ):
-            parts.append(self._response_format_template)
+            from gaia.agents.tools.plan_tools import PLAN_TOOL, with_stages_first
+
+            response_format = self._response_format_template
+            if PLAN_TOOL in self._tools_registry:
+                response_format = with_stages_first(response_format)
+            parts.append(response_format)
 
         # Out of the system prompt entirely: see ``session_context``.
         self._session_context_cache = "\n\n".join(p for p in volatile_mixins if p)
@@ -7824,7 +7909,7 @@ Do NOT wrap conversational replies in JSON.
         reasoning paragraph that is only released once it is finished. Each of
         those is reported as it actually starts, never on a timer.
         """
-        reading = "Reading the tool results" if after_tools else "Reading your request"
+        reading = "Going over what it found" if after_tools else "Reading your request"
         phase = "reading"
         if self._tool_list_notice():
             phase, reading = "loading_tools", "Loading more tools"
@@ -7837,6 +7922,8 @@ Do NOT wrap conversational replies in JSON.
             provider.reasoning_progress = self._report_reasoning_progress
         if provider is not None and hasattr(provider, "writing_speed"):
             provider.writing_speed = self._report_writing_speed
+        if provider is not None and hasattr(provider, "max_tool_calls_per_reply"):
+            provider.max_tool_calls_per_reply = _MAX_STREAMED_TOOL_CALLS_PER_REPLY
         backend = getattr(provider, "_backend", None)
         if backend is not None and hasattr(backend, "model_load_listener"):
             backend.model_load_listener = self._model_load_listener(
@@ -8539,17 +8626,29 @@ Do NOT wrap conversational replies in JSON.
         raw_calls = parsed.get("tool_calls")
         if raw_calls and not (
             isinstance(raw_calls, list)
-            and all(isinstance(c, dict) and "tool_args" in c for c in raw_calls)
+            and all(
+                isinstance(c, dict)
+                and "tool_args" in c
+                and isinstance(c.get("name"), str)
+                and c["name"]
+                for c in raw_calls
+            )
         ):
             raise ValueError(
                 "Malformed tool_calls: expected a list of calls, each with a "
                 f"name and tool_args, got {type(raw_calls).__name__}."
             )
-        calls = raw_calls or (
+        for idx, call in enumerate(raw_calls or []):
+            if not isinstance(call.get("id"), str) or not call["id"]:
+                # The loop links each result to its call by this id.
+                call["id"] = f"call_{idx}_{uuid.uuid4().hex[:8]}"
+        single = (
             [{"name": parsed["tool"], "tool_args": parsed.get("tool_args", {})}]
             if parsed.get("tool")
             else []
         )
+        # Both are checked: a reply may carry a "tool" beside its "tool_calls".
+        calls = [*(raw_calls or []), *single]
         for call in calls:
             if not isinstance(call["tool_args"], dict):
                 raise ValueError(
@@ -8565,7 +8664,29 @@ Do NOT wrap conversational replies in JSON.
             not _PROTOCOL_KEYS.intersection(parsed) or self._is_data_not_a_plan(parsed)
         ):
             return {"thought": "", "goal": "", "answer": (response or "").strip()}
-        return parsed
+        if (
+            isinstance(parsed, dict)
+            and parsed.get("answer") is not None
+            and not isinstance(parsed["answer"], str)
+            and not any(parsed.get(key) for key in _ACTION_KEYS)
+        ):
+            if not (parsed.get("thought") or parsed.get("goal")):
+                # A bare object whose "answer" is a number or an object is data.
+                return {"thought": "", "goal": "", "answer": (response or "").strip()}
+            parsed["answer"] = _json_text(parsed["answer"])
+            return _with_typed_fields(parsed)
+        if isinstance(parsed, dict) and not isinstance(parsed.get("answer", ""), str):
+            # null, or a non-text "answer" beside a tool call or a plan: there is
+            # no answer yet, and the rest of the reply stands.
+            if parsed["answer"] is not None:
+                logger.warning(
+                    "[PARSE] dropped a non-text answer (%s) written beside a "
+                    "tool call or plan from %s",
+                    type(parsed["answer"]).__name__,
+                    self.model_id,
+                )
+            del parsed["answer"]
+        return _with_typed_fields(parsed)
 
     def _is_data_not_a_plan(self, parsed: Dict[str, Any]) -> bool:
         """Whether *parsed* only looks like a plan: nothing in it can be run.
@@ -8685,6 +8806,11 @@ Do NOT wrap conversational replies in JSON.
                     "Malformed native tool_calls envelope: parsed prefix "
                     "lacks __tool_calls__ key."
                 )
+            if not isinstance(raw_tool_calls, list):
+                raise ValueError(
+                    "Malformed native tool_calls envelope: __tool_calls__ must "
+                    f"be a list, got {type(raw_tool_calls).__name__}."
+                )
             finish_reason = envelope.get("finish_reason", "")
             if finish_reason == "length":
                 # ``finish_reason="length"`` from the OpenAI completions API
@@ -8716,8 +8842,14 @@ Do NOT wrap conversational replies in JSON.
             # poisons that one call's parse, not the others.
             normalised: list[Dict[str, Any]] = []
             for idx, tc in enumerate(raw_tool_calls):
-                name = tc["function"]["name"]
-                arguments_raw = tc["function"].get("arguments")
+                function = tc.get("function") if isinstance(tc, dict) else None
+                name = function.get("name") if isinstance(function, dict) else None
+                if not isinstance(name, str) or not name:
+                    raise ValueError(
+                        f"Malformed native tool_calls envelope: call {idx + 1} "
+                        "needs a function with a tool name."
+                    )
+                arguments_raw = function.get("arguments")
                 # ``arguments`` is canonically a JSON string per OpenAI spec,
                 # but llama.cpp 4B-class models occasionally emit it
                 # pre-parsed as a dict. Accept both shapes — only call
@@ -9651,6 +9783,13 @@ Do NOT wrap conversational replies in JSON.
             ),
         }
 
+    def _call_identity(self, tool_name: str, tool_args: Any) -> Any:
+        """*tool_args* less what only labels the call, per the tool's ``dedup_key``."""
+        dedup_key = (self._tools_registry.get(tool_name) or {}).get("dedup_key")
+        if not dedup_key or not isinstance(tool_args, dict):
+            return tool_args
+        return {name: value for name, value in tool_args.items() if name in dedup_key}
+
     def _note_declined_call(self, tool_name: str, tool_args: Any) -> None:
         """Keep this exact call off the approval card for the rest of the chat.
 
@@ -9660,7 +9799,9 @@ Do NOT wrap conversational replies in JSON.
         """
         if getattr(self, "_declined_calls", None) is None:
             self._declined_calls = DeclinedCalls()
-        self._declined_calls.record(tool_name, tool_args)
+        self._declined_calls.record(
+            tool_name, Agent._call_identity(self, tool_name, tool_args)
+        )
         recent = self._declined_calls.most_recent()
         if recent is not None:
             recent_tool, recent_args, rendered = recent
@@ -9760,7 +9901,13 @@ Do NOT wrap conversational replies in JSON.
     ) -> Optional[Dict[str, Any]]:
         """The refusal for a call the user already declined in this chat, or None."""
         declined = getattr(self, "_declined_calls", None)
-        shown = declined.declined(tool_name, tool_args) if declined else None
+        shown = (
+            declined.declined(
+                tool_name, Agent._call_identity(self, tool_name, tool_args)
+            )
+            if declined
+            else None
+        )
         if shown is None:
             return None
         logger.info("Refused %s (%s): the user declined it earlier", tool_name, shown)
@@ -11122,13 +11269,23 @@ Do NOT wrap conversational replies in JSON.
             text += f"Where I'd got to:\n\n{latest}\n\n"
         return text
 
-    def _cut_off_failure_answer(self, conversation: List[Dict]) -> str:
-        """What a turn the output-token limit kept cutting off tells the user."""
-        return (
-            f"{_CUT_OFF_FAILURE_ANSWER}\n\n"
-            f"{self._work_done_so_far(conversation, findings=True)}"
-            f"{_CUT_OFF_NEXT_STEP}"
-        )
+    def _cut_off_failure_answer(
+        self, conversation: List[Dict], user_input: str = "", all_thinking: bool = False
+    ) -> str:
+        """What a turn the output-token limit kept cutting off tells the user.
+
+        A short request that drew nothing but thinking, with no tool run, is one
+        the model could not read: it is asked to be rephrased, not broken up.
+        """
+        work = self._work_done_so_far(conversation, findings=True)
+        if (
+            all_thinking
+            and not work
+            and len(user_input) <= _SHORT_REQUEST_CHARS
+            and self._thinking_cut_offs >= 1
+        ):
+            return _UNREADABLE_REQUEST_ANSWER
+        return f"{_CUT_OFF_FAILURE_ANSWER}\n\n{work}{_CUT_OFF_NEXT_STEP}"
 
     _LATEST_FINDINGS_CHARS = 4000
 
@@ -12826,12 +12983,17 @@ Do NOT wrap conversational replies in JSON.
     def _reasoning_request_kwargs(self) -> Dict[str, Any]:
         """The reasoning effort for the next model call, if any is asked for.
 
-        The agent's own choice (ReasoningEffortToolsMixin), except right after
-        a reply cut off with nothing but thinking in it, and for the rest of a
-        turn that has had two such replies.
+        The agent's own choice (ReasoningEffortToolsMixin), except for a local
+        model's one retry with thinking off after a reply cut off with nothing
+        but thinking in it, and for a cloud model right after such a reply and
+        for the rest of a turn that has had two.
         """
+        if self._no_thinking_retry_pending:
+            self._no_thinking_retry_pending = False
+            least = self._least_reasoning_kwargs()
+            if least is not None:
+                return least
         if self._thinking_cut_off or self._thinking_cut_offs >= 2:
-            # Thinking used a whole reply: ask a cloud model for its least.
             from gaia.llm.lemonade_client import cloud_lowest_reasoning_effort
 
             effort = cloud_lowest_reasoning_effort(getattr(self, "model_id", None))
@@ -12845,6 +13007,44 @@ Do NOT wrap conversational replies in JSON.
             kwargs["chat_template_kwargs"] = template
         self._first_reply_done = True
         return kwargs
+
+    def _current_model_id(self) -> Optional[str]:
+        model_id = getattr(self, "model_id", None)
+        if not isinstance(model_id, str):
+            model_id = getattr(getattr(self, "chat", None), "effective_model", None)
+        return model_id if isinstance(model_id, str) else None
+
+    def _can_retry_without_thinking(self) -> bool:
+        """Whether a reply that thought to the limit gets one retry, thinking off.
+
+        Once a turn, only for a local model (a cloud provider may refuse the
+        switch), and never for one that already runs with thinking off.
+        """
+        if self._no_thinking_retried:
+            return False
+        from gaia.llm.lemonade_client import cloud_model_provider, requested_thinking
+
+        model_id = self._current_model_id()
+        if model_id is None or cloud_model_provider(model_id):
+            return False
+        chosen = getattr(self, "reasoning_effort_kwargs", None)
+        template = (chosen() if chosen is not None else {}).get("chat_template_kwargs")
+        return requested_thinking(model_id, template) is not False
+
+    def _least_reasoning_kwargs(self) -> Optional[Dict[str, Any]]:
+        """Request fields running a local model with its least reasoning, or None.
+
+        Thinking off (any template ignores a switch it lacks); a template that
+        grades its reasoning instead gets its lowest grade.
+        """
+        from gaia.llm.lemonade_client import no_thinking_kwargs
+
+        model_id = self._current_model_id()
+        if model_id is None:
+            return None
+        least = dict(no_thinking_kwargs(model_id))
+        least.setdefault("chat_template_kwargs", {"enable_thinking": False})
+        return least
 
     def context_state(self) -> Dict[str, Any]:
         """What was moved out of the window to keep going, for the Context panel."""
@@ -12862,10 +13062,43 @@ Do NOT wrap conversational replies in JSON.
         """
         history = getattr(self, "conversation_history", None) or []
         if self.resend_reasoning_across_requests:
-            return list(history)
-        return [
-            {k: v for k, v in m.items() if k != "reasoning_content"} for m in history
-        ]
+            messages = list(history)
+        else:
+            messages = [
+                {k: v for k, v in m.items() if k != "reasoning_content"}
+                for m in history
+            ]
+        for index, message in enumerate(messages):
+            calls = message.get("tool_calls")
+            if message.get("role") != "assistant" or not isinstance(calls, list):
+                continue
+            repaired_calls = []
+            changed = False
+            for call in calls:
+                function = call.get("function") if isinstance(call, dict) else None
+                if not isinstance(function, dict):
+                    repaired_calls.append(call)
+                    continue
+                arguments = function.get("arguments")
+                if isinstance(arguments, dict):
+                    replacement = json.dumps(arguments, ensure_ascii=False)
+                elif isinstance(arguments, str) and arguments:
+                    try:
+                        parsed = json.loads(arguments)
+                    except json.JSONDecodeError:
+                        parsed = None
+                    replacement = arguments if isinstance(parsed, dict) else "{}"
+                else:
+                    replacement = "{}"
+                if replacement == arguments:
+                    repaired_calls.append(call)
+                    continue
+                changed = True
+                repaired_function = {**function, "arguments": replacement}
+                repaired_calls.append({**call, "function": repaired_function})
+            if changed:
+                messages[index] = {**message, "tool_calls": repaired_calls}
+        return messages
 
     def _build_assistant_message(
         self,
@@ -14580,8 +14813,23 @@ Do NOT wrap conversational replies in JSON.
         if not names_a_skill(typed):
             return user_input
         # Rescanned: the user may have added the skill since this chat began.
-        command = parse_skill_command(typed, self.skill_manager.discover(force=True))
+        installed = self.skill_manager.discover(force=True)
+        command = parse_skill_command(typed, installed)
         if command is None:
+            builtin = parse_skill_command(typed, ("gaia-browser",))
+            if builtin is not None:
+                if "browser-pane" in installed and _tool_permitted(self, "load_skill"):
+                    activate("browser-pane", how="user")
+                body = builtin.request.strip() or "Open the GAIA browser pane."
+                return (
+                    memory
+                    + builtin.lead
+                    + "[GAIA Browser command: use GAIA's built-in side browser pane tools "
+                    "(browser_open — omit url to show the pane, or pass a URL — plus "
+                    "browser_snapshot, browser_click, browser_type, browser_find, "
+                    "browser_back). Never use shell commands to launch a browser.]\n\n"
+                    + body
+                )
             return user_input
         # A withheld load_skill covers the typed command too, not just the model.
         if command.name not in self.loaded_skills and not _tool_permitted(
@@ -15125,6 +15373,8 @@ Do NOT wrap conversational replies in JSON.
         self._thinking_cut_off = False
         self._thinking_cut_offs = 0
         self._first_reply_done = False
+        self._no_thinking_retried = False
+        self._no_thinking_retry_pending = False
         self._error_recovery_thought = False
 
         # Store query for error context (used in _execute_tool for error formatting)
@@ -15291,6 +15541,7 @@ Do NOT wrap conversational replies in JSON.
         corrected_test_claims: set = set()
         cut_off_continuations = 0
         stream_cut_offs = 0
+        tool_call_floods = 0
         completion_corrections = 0
         answer_repaired = False
         # Whether this turn already ran the calls required_calls() named.
@@ -15925,7 +16176,10 @@ Do NOT wrap conversational replies in JSON.
                 _retried_after_trim_stream = False
                 _model_step_retries = 0
                 full_response = ""
-                self._announce_model_call(after_tools=bool(tool_call_history))
+                # Steps run from a plan never enter the loop window, so ask the turn's record.
+                self._announce_model_call(
+                    after_tools=bool(tool_call_history or self._turn_tool_executions)
+                )
                 while True:
                     try:
                         self._before_model_call(messages)
@@ -16024,6 +16278,59 @@ Do NOT wrap conversational replies in JSON.
                         )
                         if full_response:
                             self._restart_answer()
+                        continue
+                    except LemonadeToolCallFloodError as e:
+                        # A looping model began more calls than one reply may
+                        # carry: nothing from it ran. Ask again, told the cap,
+                        # as gaiacpp does; three in a row end the turn.
+                        self.console.print_streaming_text("", end_of_stream=True)
+                        tool_call_floods += 1
+                        self.error_history.append(
+                            {
+                                "step": steps_taken,
+                                "error": str(e),
+                                "type": TOOL_CALL_FLOOD_ERROR,
+                            }
+                        )
+                        if tool_call_floods > _MAX_TOOL_CALL_FLOODS:
+                            logger.warning(
+                                "[WORKFLOW] Reply began too many tool calls %d "
+                                "times in a row this turn; stopping (step %d/%d)",
+                                tool_call_floods,
+                                steps_taken,
+                                steps_limit,
+                            )
+                            self._turn_model_retries["failed"] = True
+                            final_answer = (
+                                "Unable to complete task: three replies in a row "
+                                f"each began more than {e.limit} tool calls, so "
+                                "the model is repeating itself. Ask for a smaller "
+                                "step."
+                            )
+                            loop_break_answer_unprinted = True
+                            break
+                        logger.warning(
+                            "[WORKFLOW] Reply began more than %d tool calls; "
+                            "requesting it again (%d/%d)",
+                            e.limit,
+                            tool_call_floods,
+                            _MAX_TOOL_CALL_FLOODS,
+                        )
+                        if full_response:
+                            self._restart_answer()
+                        messages.append(
+                            {
+                                "role": "user",
+                                "content": (
+                                    "[Your reply was cut off after it began more "
+                                    f"than {e.limit} tool calls, and none of them "
+                                    "ran. Send at most "
+                                    f"{_MAX_TOOL_CALLS_PER_REPLY} tool calls in one "
+                                    "reply, each with complete arguments, and wait "
+                                    "for their results before sending more.]"
+                                ),
+                            }
+                        )
                         continue
                     except ConnectionError as e:
                         # A transient endpoint failure the client already
@@ -16406,7 +16713,11 @@ Do NOT wrap conversational replies in JSON.
                     )
                     self._turn_model_retries["failed"] = True
                     self._turn_stop_hint = STOP_OUTPUT_CAP
-                    final_answer = self._cut_off_failure_answer(conversation)
+                    final_answer = self._cut_off_failure_answer(
+                        conversation,
+                        user_input,
+                        _was_all_thinking(response, reasoning, response_stats),
+                    )
                     # Printed like the other give-ups, so it carries the turn's
                     # token counts and the UI can price it.
                     loop_break_answer_unprinted = True
@@ -16424,6 +16735,10 @@ Do NOT wrap conversational replies in JSON.
                     response, reasoning, response_stats
                 )
                 self._thinking_cut_offs += self._thinking_cut_off
+                if self._thinking_cut_off and self._can_retry_without_thinking():
+                    self._no_thinking_retried = True
+                    self._no_thinking_retry_pending = True
+                    self.console.print_info(_NO_THINKING_RETRY_STATUS)
                 messages.append(
                     {
                         "role": "user",
@@ -16449,7 +16764,24 @@ Do NOT wrap conversational replies in JSON.
                 # Budget is consecutive: a clean parse gives the retries back.
                 parse_failures = 0
                 markup_retries = 0
+                tool_call_floods = 0
                 self._mark_errors_recovered()
+                # One reply runs at most _MAX_TOOL_CALLS_PER_REPLY calls, capped here,
+                # before the assistant turn is recorded, so every recorded call has
+                # a matching result, as when gaiacpp resizes before emitting its turn.
+                over_cap_note = ""
+                if (
+                    parsed.get("tool_calls")
+                    and len(parsed["tool_calls"]) > _MAX_TOOL_CALLS_PER_REPLY
+                ):
+                    over_cap_note = (
+                        f"[Only the first {_MAX_TOOL_CALLS_PER_REPLY} of your "
+                        f"{len(parsed['tool_calls'])} tool calls ran. Send the rest "
+                        "in later replies.]"
+                    )
+                    parsed["tool_calls"] = parsed["tool_calls"][
+                        :_MAX_TOOL_CALLS_PER_REPLY
+                    ]
             except ValueError as parse_exc:
                 error_count += 1
                 parse_failures += 1
@@ -16464,6 +16796,7 @@ Do NOT wrap conversational replies in JSON.
                 )
                 if given_up is not None:
                     final_answer = given_up
+                    loop_break_answer_unprinted = True
                     break
                 if self._console_cancelled():
                     cancelled_by_console = True
@@ -16648,6 +16981,7 @@ Do NOT wrap conversational replies in JSON.
                             steps_taken,
                         )
                         cancelled_by_console = final_answer is None
+                        loop_break_answer_unprinted = True
                         break
                     messages.append(
                         {
@@ -16744,6 +17078,7 @@ Do NOT wrap conversational replies in JSON.
                             steps_taken,
                         )
                         cancelled_by_console = final_answer is None
+                        loop_break_answer_unprinted = True
                         break
                     # The "continue" below asks the LLM to correct itself —
                     # not a fatal top-level failure.
@@ -16794,6 +17129,7 @@ Do NOT wrap conversational replies in JSON.
                             steps_taken,
                         )
                         cancelled_by_console = final_answer is None
+                        loop_break_answer_unprinted = True
                         break
                     # The "continue" below asks the LLM to correct itself —
                     # not a fatal top-level failure.
@@ -17078,6 +17414,8 @@ Do NOT wrap conversational replies in JSON.
                 # tool results to immediately follow the assistant tool-call
                 # turn. Dedup guidance belongs after the complete result group.
                 messages.extend(post_tool_messages)
+                if over_cap_note:
+                    messages.append({"role": "user", "content": over_cap_note})
 
                 if fanout_repeat_break:
                     break  # break outer while
@@ -18511,6 +18849,8 @@ Do NOT wrap conversational replies in JSON.
                         conversation, tool_steps, steps_limit, findings=True
                     ).rstrip()
                 final_answer += f"\n\n{self._closing_failure_note(e, 'The summary of what I found')}"
+                # Nothing has printed it, and a terminal chat shows only what is printed.
+                loop_break_answer_unprinted = True
             else:
                 if cap_answer is None:
                     cancelled_by_console = True

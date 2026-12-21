@@ -803,7 +803,7 @@ def require_service_runs_python() -> None:
         raise PrintModeError(
             "This runs the Python agent, and here it runs through GAIA's "
             f"background service, which is set to run {flagship}. Choose the "
-            "Python agent in Settings › Agent & model, or run `gaia config set "
+            "Python agent in Settings › Agent, or run `gaia config set "
             f"flagship_agent {PYTHON_FLAGSHIP}`, then try again. Plain `gaia -p` "
             "runs gaiacpp."
         )

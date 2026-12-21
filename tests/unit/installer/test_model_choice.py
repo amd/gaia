@@ -107,6 +107,17 @@ def test_untested_engine_models_are_chat_models_only_with_experimental_backends(
     assert mc.is_chat_catalog_entry(entry, experimental=True) is True
 
 
+def test_only_proven_npu_builds_or_the_users_own_are_offered():
+    from gaia.llm.lemonade_client import NPU_OFFERED_MODELS
+
+    assert mc.withheld_npu_build(FLM, ()) is True
+    assert mc.withheld_npu_build(FLM, [FLM.lower()]) is False
+    for model_id in NPU_OFFERED_MODELS:
+        assert mc.withheld_npu_build(model_id, ()) is False
+    # Only NPU builds: any other model passes through to the other checks.
+    assert mc.withheld_npu_build(QWEN, ()) is False
+
+
 # ── the skip list ──────────────────────────────────────────────────────────
 
 
@@ -161,12 +172,15 @@ def test_fit_gives_the_numbers_behind_the_verdict():
 
 
 def test_a_loom_model_is_charged_what_it_holds_not_its_download():
-    """Qwen4's Loom build is a 38.2 GB download but holds ~49 GB running."""
+    """A 38.2 GB Loom download holds ~49 GB running."""
     pool = MachineCapacity(45, "AMD iGPU", None)
-    assert mc.memory_fit(LOOM, 38.2, pool, "llamacpp")["fits"] is True
-    fit = mc.memory_fit(LOOM, 38.2, pool, "loom")
+    other = "Some-35B-Loom"
+    assert mc.memory_fit(other, 38.2, pool, "llamacpp")["fits"] is True
+    fit = mc.memory_fit(other, 38.2, pool, "loom")
     assert fit["fits"] is False and fit["fit_code"] == mc.FIT_MEMORY
     assert fit["need_gb"] > round(48 * GB_PER_GIB, 1)
+    # GAIA's own Loom model is charged the same, from its MODELS entry.
+    assert mc.memory_fit(LOOM, 38.2, pool)["need_gb"] == fit["need_gb"]
 
 
 def test_fit_ignores_disk_a_downloaded_model_no_longer_needs():

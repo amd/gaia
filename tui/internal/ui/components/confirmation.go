@@ -150,13 +150,20 @@ var confirmationRiskTiers = map[string]RiskTier{
 	"generate_image":    RiskWrite,
 	"take_screenshot":   RiskWrite,
 	"web_fetch":         RiskWrite,
-	"forget":            RiskDestructive,
-	"update_memory":     RiskWrite,
-	"remember":          RiskWrite,
-	"git_status":        RiskExecute,
-	"git_diff":          RiskExecute,
-	"git_log":           RiskExecute,
-	"git_show":          RiskExecute,
+	"browser_open":           RiskWrite,
+	"browser_snapshot":       RiskWrite,
+	"browser_browse":         RiskWrite,
+	"browser_click":          RiskWrite,
+	"browser_type":           RiskWrite,
+	"browser_upload":         RiskWrite,
+	"browser_wait_for_login": RiskWrite,
+	"forget":                 RiskDestructive,
+	"update_memory":          RiskWrite,
+	"remember":               RiskWrite,
+	"git_status":             RiskExecute,
+	"git_diff":               RiskExecute,
+	"git_log":                RiskExecute,
+	"git_show":               RiskExecute,
 	"create_automation": RiskWrite,
 	"edit_automation":   RiskWrite,
 	"pause_automation":  RiskWrite,
@@ -218,7 +225,14 @@ var actionTitles = map[string]string{
 	"git_log":           "Run git in this repository?",
 	"git_show":          "Run git in this repository?",
 	"web_fetch":         "Open this web page?",
-	"create_automation": "Create this automation?",
+	"browser_open":           "Open this page in GAIA Browser?",
+	"browser_snapshot":       "Read this page in GAIA Browser?",
+	"browser_browse":         "Browse pages with GAIA Browser?",
+	"browser_click":          "Click this item in GAIA Browser?",
+	"browser_type":           "Type into GAIA Browser?",
+	"browser_upload":         "Upload files in GAIA Browser?",
+	"browser_wait_for_login": "Open this sign-in page in GAIA Browser?",
+	"create_automation":      "Create this automation?",
 	"edit_automation":   "Change this automation?",
 	"pause_automation":  "Pause this automation?",
 	"resume_automation": "Resume this automation?",
@@ -625,7 +639,24 @@ func (m *ConfirmationModel) SetMaxRows(rows int) {
 }
 
 func (m ConfirmationModel) textLines() []string {
-	return strings.Split(WrapText(m.body(), m.innerWidth()), "\n")
+	var parts []string
+	for _, part := range append(m.leadIn(), m.body()) {
+		parts = append(parts, WrapText(part, m.innerWidth()))
+	}
+	return strings.Split(strings.Join(parts, "\n\n"), "\n")
+}
+
+// leadIn is what a scrolling prompt says above the call: whose calendar it
+// changes, and that the user declined it before.
+func (m ConfirmationModel) leadIn() []string {
+	var lead []string
+	if m.calendarAccount != "" {
+		lead = append(lead, "Calendar: "+m.calendarAccount)
+	}
+	if said := m.rerunSaid(); said != "" {
+		lead = append(lead, said)
+	}
+	return lead
 }
 
 func (m ConfirmationModel) innerWidth() int {

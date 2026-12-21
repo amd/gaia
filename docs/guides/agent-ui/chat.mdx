@@ -26,7 +26,7 @@ Type your message and press `Enter` to send; `Shift+Enter` starts a new line. Us
   session panel.
 - **Fast and light:** shown beside the run-mode chip while the Fast and
   light agent (`gaiacpp`) answers, so you know which agent you're talking to.
-  Click it to open **Settings › Agent & model**. Full-featured shows no chip.
+  Click it to open **Settings › Agent**. Full-featured shows no chip.
 - **Research:** the telescope chip next to the message box. While it is on,
   each message in that chat is researched: GAIA searches the web, reads the
   sources and writes a report that cites each page it read. Turned on before a
@@ -52,30 +52,50 @@ sent message; hover it to read what the skill does. See [Skills](/guides/gaia#sk
 
 ## While GAIA works
 
-The reply builds up as a timeline: short notes, one line per step with its own timer, and live reasoning under **Thinking**. GAIA's eyes, two small pixel eyes, sit in the icon spot of whatever is running. When the answer is in, the steps fold into one line you can open.
+One quiet line with GAIA's eyes says what it is doing now, opens to a card of its steps, and folds to a summary once the answer is in. On a longer job, GAIA lists its stages above the line and ticks each one off as it finishes.
 
 <AccordionGroup>
 
 <Accordion title="The timeline, step by step">
 
-- **While GAIA works** the reply builds up as a timeline. Short notes GAIA
-  writes before a tool call ("I'll check the forecast first") appear in full,
-  each step shows as one line with its own timer, and live reasoning scrolls
-  by under **Thinking**. A line at the end says what the model is doing between
-  steps. Picking up a skill gets its own highlighted line.
-- **Once the answer is in**, the steps between two notes fold into one line
-  ("Read web page, read file") you can open for the detail, and reasoning
-  folds to "Thought for 8s".
+- **While GAIA works** one quiet line says what it is doing now and for how
+  long ("Running tests · 12s"). Short notes GAIA writes before a
+  tool call ("I'll check the forecast first") appear in full above it. Click
+  the line for a card of the steps so far, one row each, with the running one
+  last and thinking shown as "Thought for 3s". An error, a warning or an offer
+  to download a model never hides behind the line. If a local model spends a
+  whole reply thinking without answering, the line reads "Trying again without
+  extended reasoning" while GAIA asks it once more with thinking off.
+- **On a longer job** GAIA first lists the stages it will go through, two to
+  five short lines in its own words ("Get the price", "Check market signals",
+  "Weigh the evidence"), and ticks each one off as it finishes. The list stays
+  put, and under it one line with GAIA's eyes says what it is doing now and how
+  long the turn has run; click it for the steps of the stage under way. Click a
+  finished stage to see the steps it took. A quick question gets no stages,
+  only its steps.
+- **Open a step** for what went in and what came out: the command or the file
+  name in one block and its output in another, with a note when GAIA ran it
+  without asking because Full access was on. A step that failed says
+  "failed" at the end of its row and why when you open it. **Details** under
+  the output shows the tool's name, its raw arguments and, for a command, the
+  folder it ran in and its exit code.
+- **Once the answer is in**, the whole turn folds into one muted line above it
+  ("Ran 30 commands, read 8 files, 1 failed · 2m 10s") that opens to the same
+  card, with the notes and steps. A turn with stages opens to its stages, all
+  ticked off. Reopened chats show it folded too. A turn that failed, was
+  stopped or was cut off stays open, so you can see what happened, and a
+  stopped turn marks the stage it reached and shows its steps.
+  Reasoning folds to "Thought for 8s".
 
 </Accordion>
 
 <Accordion title="GAIA's eyes and how they react">
 
-- **GAIA's eyes** sit in the icon spot of whatever is running: two small pixel
-  eyes that look around while GAIA thinks, scan while it reads, strain while a
-  tool runs, and look up at you when it needs an answer. When a step finishes,
-  its icon takes their place, all in the same blue, and a finished thought's
-  eyes turn into a small pixel brain. The spot never changes size, so the text
+- **GAIA's eyes** lead the turn's one live line, and stay there until the turn
+  ends: two small pixel eyes that look around while GAIA thinks, scan while it
+  reads, strain while a tool runs, and look up at you when it needs an answer.
+  In the card of steps each step shows its own icon, all in the same blue, and
+  a thought shows a small pixel brain. The spot never changes size, so the text
   beside it never moves. They first react for a couple of
   seconds to your message, as GAIA would: a small bow at a thank-you, sadness
   when you share bad news, a glare if you insult her, a determined look when
@@ -93,7 +113,7 @@ The reply builds up as a timeline: short notes, one line per step with its own t
   question mark when GAIA ends by asking you something, so you know it is
   your turn. Hover it, or listen with a
   screen reader, for what it means ("GAIA is sad"). It sits on the
-  thought that led to the answer, or on the folded line of steps; a reply
+  thought that led to the answer, or on the folded line of the turn; a reply
   with no steps gets it on a short line of its own, and only when it is not
   the brain. Each state plays a
   little differently every time. In Arabic the eyes are mirrored, so they read
@@ -213,8 +233,7 @@ rather than a wall of text. A new chat offers up to three starters under the
 message box: up to two tasks for what this PC is set up for, such as asking about
 your indexed documents or working on code in your folder, and an example that
 ends in a card. Picking one fills in the message box for you to edit and send;
-nothing is sent until you do. The first card you get carries a short tip on what
-it can do.
+nothing is sent until you do.
 
 | Card | What you can do with it |
 |------|------------------------|
@@ -399,16 +418,17 @@ When a chat gets long, GAIA folds its oldest turns into a short summary instead 
 Once a chat nears the model's history budget, GAIA folds its oldest turns into one
 summary instead of dropping them: your questions quoted in your own words, then a
 short account of what was found, decided and changed. The chat says "Summarized N
-earlier turns so this conversation can keep going; the full messages are still
-saved." The summary stays the same until the next fold, many turns later, so the
+earlier turns so this conversation can keep going", and the full messages stay
+saved. The summary stays the same until the next fold, many turns later, so the
 turns in between stay fast. If a summary can't be written, the summary the chat
 already has stays in view; only the turns after it that still don't fit drop out
 of view, and the chat says why.
 
 This is on by default. Turn it off under Settings › Memory (**Summarize long
-chats**). It runs in every mode, Light included, except when the history budget is
-under 4K tokens (a context window under about 8K), where the oldest turns drop as
-before.
+chats**). It runs in every mode, Light included, except in a context window too
+small for it, since GAIA's own instructions take part of the window: under about
+20K tokens with the Fast and light agent, or about 28K with Full-featured. There the
+oldest turns drop as before.
 A smaller context window, including one you set, makes it fold sooner.
 
 </Accordion>
@@ -421,7 +441,7 @@ A smaller context window, including one you set, makes it fold sooner.
 
 **Context size** sits at the top of the session panel's **Context &
 performance** section, and the meter's breakdown links to it with **Change
-context size**. It lists the same sizes as Settings › Agent & model:
+context size**. It lists the same sizes as Settings › Agent:
 **Automatic** and every size up to the largest that fits this PC, 1M tokens
 included where it fits. Under it, the panel says how many tokens this chat's
 history takes and how much of it the model keeps in view at the current size.
@@ -521,6 +541,12 @@ gaia chat --ui
 ```
 
 An invalid value (not a whole number, or out of range) stops the Agent UI server at startup with an error naming the variable, rather than quietly using the default.
+
+</Accordion>
+
+<Accordion title="When the model thinks without answering">
+
+If a short message still gets no answer after GAIA tries again without extended reasoning, GAIA says it couldn't make sense of the message and asks you to rephrase it.
 
 </Accordion>
 

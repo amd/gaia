@@ -5,6 +5,7 @@ import { Check, Circle, Loader2, X } from 'lucide-react';
 import { useT, type Translate } from '../../i18n/useT';
 import type { SetupCatalogEntry, SetupComponent, SetupPlan, SetupRunStatus } from '../../types';
 import { formatSize } from './format';
+import { CopyPre } from './CopyPre';
 
 type RunState = 'active' | 'done' | 'failed' | undefined;
 
@@ -17,8 +18,8 @@ function stateText(c: SetupComponent, state: RunState, t: Translate, modelFailed
     return modelFailed ? t('setup.contents.waitingOnModels') : t('setup.contents.waiting');
 }
 
-function sizeText(gb: number | null, t: Translate): string {
-    return gb == null ? t('setup.contents.sizeOnDownload') : formatSize(gb);
+function sizeText(gb: number | null): string {
+    return gb == null ? '' : formatSize(gb);
 }
 
 function Icon({ state }: { state: RunState }) {
@@ -49,7 +50,7 @@ function FailedReason({ id, error, transient, onRetry, disabled }: { id: SetupCo
             {error && (
                 <details className="dl-details">
                     <summary>{t('setup.progress.details')}</summary>
-                    <pre dir="ltr">{error}</pre>
+                    <CopyPre text={error} />
                 </details>
             )}
             {onRetry && (
@@ -76,13 +77,12 @@ export function DownloadContents({ plan, run, models = [], onRetry, retryDisable
                         <span className="setup-content-icon"><Icon state={state ?? (c.installed ? 'done' : undefined)} /></span>
                         <span className="setup-content-main">
                             <span className="setup-content-name">{t(`setup.component.${c.id}`)}</span>
-                            <span className="setup-content-note">{t(`setup.component.${c.id}Note`)}</span>
                             {c.bundled
                                 ? <span className="setup-content-from">{t('setup.contents.bundled')}</span>
                                 : <span className="setup-content-from">{t('setup.contents.from')} <bdi dir="ltr">{c.source}</bdi></span>}
                         </span>
                         <span className="setup-content-side">
-                            <bdi dir="ltr">{sizeText(c.size_gb, t)}</bdi>
+                            <bdi dir="ltr">{sizeText(c.size_gb)}</bdi>
                             <span>{stateText(c, state, t, (run?.models ?? []).some((m) => m.state === 'failed'))}</span>
                         </span>
                         {state === 'failed' && ended && !run?.problem && <FailedReason id={c.id} error={run?.error} transient={run?.component_kinds?.[c.id] === 'transient'} onRetry={onRetry} disabled={retryDisabled} />}
@@ -98,7 +98,7 @@ export function DownloadContents({ plan, run, models = [], onRetry, retryDisable
                         {e.source && <span className="setup-content-from">{t('setup.contents.from')} <bdi dir="ltr">{e.source}</bdi></span>}
                     </span>
                     <span className="setup-content-side">
-                        <bdi dir="ltr">{sizeText(e.size_gb, t)}</bdi>
+                        <bdi dir="ltr">{sizeText(e.size_gb)}</bdi>
                     </span>
                 </li>
             ))}

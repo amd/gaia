@@ -196,6 +196,28 @@ TEST(JsonEventHandlerTest, ToolResultError) {
     EXPECT_EQ(result["summary"], "command not found");
 }
 
+TEST(JsonEventHandlerTest, AShellCommandThatFailedIsAFailedToolResult) {
+    JsonEventOutputHandler handler;
+    CoutCapture cap;
+
+    handler.printToolUsage("bash_execute");
+    handler.prettyPrintJson({{"exit_code", 7}, {"timed_out", false}, {"stdout", "partial"}, {"stderr", "boom"}},
+                            "Tool Result");
+    handler.prettyPrintJson({{"exit_code", -1}, {"timed_out", true}, {"stdout", ""}, {"stderr", ""}}, "Tool Result");
+    handler.prettyPrintJson({{"exit_code", 1}, {"timed_out", false}, {"stdout", ""},
+                             {"expected_exit", "grep exits 1 when nothing matches"}},
+                            "Tool Result");
+
+    auto events = cap.lines();
+    ASSERT_EQ(events.size(), 4);
+    EXPECT_EQ(events[1]["success"], false);
+    EXPECT_EQ(events[1]["summary"], "the command exited with code 7");
+    EXPECT_EQ(events[1]["command_output"]["stderr"], "boom") << "the output still goes with it";
+    EXPECT_EQ(events[2]["success"], false);
+    EXPECT_EQ(events[2]["summary"], "the command was stopped at its time limit");
+    EXPECT_EQ(events[3]["success"], true) << "grep finding nothing is its answer";
+}
+
 TEST(JsonEventHandlerTest, OddToolResultsDoNotThrow) {
     JsonEventOutputHandler handler;
     CoutCapture cap;
@@ -744,6 +766,8 @@ TEST(JsonEventStdio, PreviewAndNarrationAreTheStdioServersOwn) {
     EXPECT_EQ(toolResultPreview("bash_execute", {{"exit_code", 2}, {"stderr", "boom"}}), "Failed (exit 2): boom");
     EXPECT_EQ(toolResultPreview("file_write", {{"path", "C:\\w\\a.txt"}, {"bytes_written", 1}}),
               "Saved a.txt (1 byte)");
+    EXPECT_EQ(toolResultPreview("file_write", {{"path", "C:\\w\\a.txt"}, {"bytes_written", 7}, {"file_bytes", 13}}),
+              "Added 7 bytes to a.txt");
     EXPECT_EQ(toolResultPreview("web_search", {{"results", json::array()}}), "No results found");
     EXPECT_EQ(toolResultPreview("x", {{"error", "nope"}, {"message", "m"}}), "nope");
     EXPECT_EQ(toolResultPreview("x", {{"a_b", 1}, {"nested", {{"k", 1}}}}), "a b: 1");
@@ -766,6 +790,44 @@ TEST(JsonEventStdio, ThinkTagsStayOutOfTokensEvenWhenSplit) {
     }
     EXPECT_EQ(said, "Hello <b> world");
     expectStdioContract(sink.lines());
+}
+
+// The step list a multi-step ask keeps rides a status line; its bookkeeping call is no tool row.
+TEST(JsonEventStdio, AKeptStepListIsAStatusPlanAndItsToolCallIsNotSent) {
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOutputHandler h(stdioOptions(out));
+    h.printPlan(json::array({{{"tool", "file_read"}, {"tool_args", {{"path", "a.txt"}}}}}), -1);  // only sketched
+    h.printToolUsage("update_plan");
+    h.prettyPrintJson(json{{"items", json::array({{{"content", "Gather prices"}, {"status", "completed"}}})}},
+                      "Tool Args");
+    h.printPlan(json::array({"Gather prices", "Compare trends"}), 1);
+    h.prettyPrintJson(json{{"status", "ok"}}, "Tool Result");
+    const auto ev = sink.events();
+    expectStdioContract(sink.lines());
+    ASSERT_EQ(ev.size(), 1u) << sink.lines().size();
+    EXPECT_EQ(ev[0], json({{"type", "status"},
+                           {"message", ""},
+                           {"plan",
+                            {{"steps", json::array({{{"description", "Gather prices"}}, {{"description", "Compare trends"}}})},
+                             {"current_step", 1}}}}));
+}
+
+// A turn whose only call kept its step list used no tools.
+TEST(JsonEventStdio, StepListCallsAreNotCountedAsToolsUsed) {
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOutputHandler h(stdioOptions(out));
+    const json plan = {{"name", "update_plan"}};
+    h.emitRunResult({{"status", "success"}, {"result", "Done."}, {"tool_calls", 2},
+                     {"telemetry", {{"tool_calls", json::array({plan, {{"name", "file_read"}}})}}}});
+    h.emitRunResult({{"status", "success"}, {"result", "Done."}, {"tool_calls", 1},
+                     {"telemetry", {{"tool_calls", json::array({plan})}}}});
+    const auto ev = sink.events();
+    expectStdioContract(sink.lines());
+    ASSERT_EQ(ev.size(), 2u);
+    EXPECT_EQ(ev[0]["usage"]["tools_used"], 1) << ev[0].dump();
+    EXPECT_FALSE(ev[1].contains("usage") && ev[1]["usage"].contains("tools_used")) << ev[1].dump();
 }
 
 TEST(JsonEventStdio, AStepErrorIsAStatusAndTheRunEndsInOneTerminalEvent) {
@@ -793,6 +855,33 @@ TEST(JsonEventStdio, AStepErrorIsAStatusAndTheRunEndsInOneTerminalEvent) {
     EXPECT_EQ(ev[5], json({{"type", "final"}, {"answer", ""}}));
     EXPECT_EQ(ev[6], json({{"type", "error"}, {"detail", "it threw"}}));
     EXPECT_THROW(h.emitRunResult("not an object"), std::invalid_argument);
+}
+
+// The terminal UI keeps a line in the chat only when it carries history_cut.
+TEST(JsonEventStdio, TheLineSayingOlderTurnsWereSummarizedIsMarkedToKeep) {
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOutputHandler h(stdioOptions(out));
+    h.printHistoryCut("Summarized 3 earlier turns.", 3, 900, false);
+    h.printHistoryCut("Couldn't summarize.", 1, 40, true);
+    const auto ev = sink.events();
+    expectStdioContract(sink.lines());
+    ASSERT_EQ(ev.size(), 2u);
+    EXPECT_EQ(ev[0], json({{"type", "status"},
+                           {"message", "Summarized 3 earlier turns."},
+                           {"history_cut", {{"turns", 3}, {"tokens", 900}}}}));
+    EXPECT_EQ(ev[1]["history_cut"], json({{"turns", 1}, {"tokens", 40}}));
+}
+
+TEST(JsonEventStdio, LegacySchemaHistoryCutIsStillAnInfoOrWarningStatus) {
+    JsonEventOutputHandler handler;
+    CoutCapture cap;
+    handler.printHistoryCut("Summarized 3 earlier turns.", 3, 900, false);
+    handler.printHistoryCut("Couldn't summarize.", 1, 40, true);
+    const auto ev = cap.lines();
+    ASSERT_EQ(ev.size(), 2u);
+    EXPECT_EQ(ev[0], json({{"type", "status"}, {"status", "info"}, {"message", "Summarized 3 earlier turns."}}));
+    EXPECT_EQ(ev[1], json({{"type", "status"}, {"status", "warning"}, {"message", "Couldn't summarize."}}));
 }
 
 TEST(JsonEventStdio, AHugeResultIsCutButItsPreviewIsKept) {

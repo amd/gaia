@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import socket
+import sqlite3
 import ssl
 import threading
 import time
@@ -28,9 +29,10 @@ from fastapi.testclient import TestClient
 
 from gaia.config import GaiaConfig
 from gaia.ui.devices import listener as listener_module
+from gaia.ui.devices import storage
 from gaia.ui.devices.access import DeviceAccess
 from gaia.ui.devices.listener import DeviceGate, ListenerError
-from gaia.ui.devices.store import token_hash
+from gaia.ui.devices.store import DeviceStore, token_hash
 from gaia.ui.routers import sessions as sessions_router
 from gaia.ui.security import ListenerScopeMiddleware
 from gaia.ui.server import create_app
@@ -652,3 +654,109 @@ def test_listener_that_cannot_finish_tls_does_not_report_listening(
             await access.shutdown()
 
     asyncio.run(scenario())
+
+
+def _damaged_table(tmp_path):
+    folder = storage.ensure_private_folder(tmp_path / "devices")
+    table = folder / "paired.db"
+    storage.write_private(table, b"not a database " * 100)
+    return table
+
+
+def test_a_damaged_device_table_does_not_stop_gaia_starting(tmp_path):
+    table = _damaged_table(tmp_path)
+    before = table.read_bytes()
+    GaiaConfig.save_key("device_pairing", True)
+    app = create_app(db_path=":memory:")
+    access = DeviceAccess(app, folder=table.parent, host="127.0.0.1", port=0)
+    app.state.devices = access
+
+    asyncio.run(access.resume())
+
+    client = TestClient(
+        app,
+        client=PC,
+        base_url="http://127.0.0.1:4200",
+        headers={
+            "X-Gaia-UI": "1",
+            "Authorization": f"Bearer {app.state.ui_api_token}",
+        },
+    )
+    status = client.get("/api/devices/status").json()
+    assert status["listening"] is False
+    assert status["error_code"] == "start_failed"
+    assert "Reset pairing" in status["error_detail"]
+    # Settings shows that reason only if the list loads beside it.
+    assert client.get("/api/devices").json() == {"devices": []}
+    assert table.read_bytes() == before, "the damaged file was changed"
+
+    # The remedy it names works, and only then does the file go.
+    reply = client.post("/api/devices/pairing/reset")
+    assert reply.status_code == 200, reply.text
+    assert reply.json()["error_code"] is None
+    asyncio.run(access.shutdown())
+
+
+def test_turning_access_on_with_a_damaged_table_says_why(tmp_path):
+    table = _damaged_table(tmp_path)
+    GaiaConfig.save_key("device_pairing", True)
+    app = create_app(db_path=":memory:")
+    access = DeviceAccess(app, folder=table.parent, host="127.0.0.1", port=0)
+    with pytest.raises(ListenerError, match="Reset pairing"):
+        asyncio.run(access.start())
+    assert access.status()["error_code"] == "start_failed"
+
+
+def test_a_table_that_fails_when_read_does_not_stop_gaia_starting(
+    tmp_path, monkeypatch
+):
+    GaiaConfig.save_key("device_pairing", True)
+    folder = storage.ensure_private_folder(tmp_path / "devices")
+    DeviceStore(folder / "paired.db").close()
+
+    def unreadable(_self, _key):
+        raise sqlite3.DatabaseError("database disk image is malformed")
+
+    monkeypatch.setattr(DeviceStore, "setting", unreadable)
+    app = create_app(db_path=":memory:")
+    access = DeviceAccess(app, folder=folder, host="127.0.0.1", port=0)
+    asyncio.run(access.resume())
+    assert "malformed" in access.status()["error_detail"]
+    asyncio.run(access.shutdown())
+
+
+@pytest.mark.parametrize(
+    "method, path, broken",
+    [
+        ("GET", "/api/devices", "devices"),
+        ("POST", "/api/devices/some-id/allow", "allow"),
+        ("DELETE", "/api/devices/some-id", "revoke"),
+    ],
+)
+def test_a_table_that_breaks_while_access_is_on_says_why(
+    tmp_path, monkeypatch, method, path, broken
+):
+    GaiaConfig.save_key("device_pairing", True)
+    folder = storage.ensure_private_folder(tmp_path / "devices")
+    DeviceStore(folder / "paired.db").close()
+
+    def unreadable(*_args, **_kwargs):
+        raise sqlite3.DatabaseError("database disk image is malformed")
+
+    monkeypatch.setattr(DeviceStore, broken, unreadable)
+    monkeypatch.setattr(DeviceAccess, "listening", True)
+    app = create_app(db_path=":memory:")
+    access = DeviceAccess(app, folder=folder, host="127.0.0.1", port=0)
+    app.state.devices = access
+    client = TestClient(
+        app,
+        client=PC,
+        base_url="http://127.0.0.1:4200",
+        headers={
+            "X-Gaia-UI": "1",
+            "Authorization": f"Bearer {app.state.ui_api_token}",
+        },
+    )
+    reply = client.request(method, path)
+    assert reply.status_code == 409, reply.text
+    assert "Reset pairing" in reply.json()["detail"]["message"]

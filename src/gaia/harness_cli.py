@@ -43,6 +43,7 @@ GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
     "--max-turn-seconds": True,
     "--no-documents": False,
     "--no-final-check": False,
+    "--no-full-model-server": False,
     "--no-learned-skills": False,
     "--no-memory": False,
     "--no-resend-reasoning": False,

@@ -41,6 +41,10 @@ inline constexpr const char* LEMONADE_COMPACT_LLAMACPP_ARGS =
 inline constexpr const char* LEMONADE_GPU_TOKEN_EMBD_ARGS =
     "--override-tensor token_embd=Vulkan0";
 
+/// Load chat models on the compact model server (one slot) for the rest of the
+/// process, whatever the GAIA config says. gaiacpp --no-full-model-server does so.
+GAIA_API void setFullModelServerOff(bool off);
+
 // ---- Config ----
 
 /// Configuration for LemonadeClient.
@@ -131,6 +135,13 @@ GAIA_API int hostedWindowFor(int listed, int cap);
 /// spaces and a leading "user." are ignored, and an empty id matches nothing.
 /// Mirrors Python _model_ids_match.
 GAIA_API bool modelIdsMatch(const std::string& a, const std::string& b);
+
+/// A streamed reply began more tool calls than maxToolCallsPerReply() allows, so the rest of
+/// it was not read. Nothing from it may run: the calls past the limit are cut off part-way.
+struct GAIA_API ToolCallFlood : std::runtime_error {
+    ToolCallFlood(const std::string& what, size_t limit) : std::runtime_error(what), limit(limit) {}
+    size_t limit;  // the cap that was passed
+};
 
 /// HTTP client for the Lemonade inference server.
 ///
@@ -380,6 +391,12 @@ public:
     }
     size_t maxReplyBytes() const { return maxReplyBytes_; }
 
+    /// Most tool calls one streamed reply may begin; 0 (the default) means no cap. A reply that
+    /// starts one more is cut off at once and chatCompletionsStreaming throws ToolCallFlood,
+    /// instead of reading a looping model to its token limit.
+    void setMaxToolCallsPerReply(size_t calls) { maxToolCalls_ = calls; }
+    size_t maxToolCallsPerReply() const { return maxToolCalls_; }
+
     /// Polled on every streamed chunk; returning true ends the stream early.
     void setAbortCheck(std::function<bool()> check) {
         abortCheck_ = check;
@@ -423,6 +440,7 @@ private:
     bool hasApiKey_ = false;
     std::string apiKeyHeaderName_;  // the header setApiKey last set, removed on the next call
     size_t maxReplyBytes_ = LEMONADE_MAX_REPLY_BYTES;
+    size_t maxToolCalls_ = 0;
     std::function<bool()> abortCheck_;
     StreamCallback reasoningCallback_;
     std::function<void(const ToolCall&)> toolCallCallback_;

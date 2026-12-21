@@ -140,6 +140,7 @@ TEST(ToolCallDraftTest, ADraftArgumentMustNameAStringParameter) {
 
 struct Emitted {
     std::string tool, text, target;
+    bool append = false;
 };
 
 TEST(ToolDraftReporterTest, DraftsGoOutAtMostOncePerInterval) {
@@ -248,6 +249,27 @@ TEST_F(FileWriteDraft, AFileOutsideTheWorkspaceLeavesTheDraftUnnamed) {
     EXPECT_EQ(unconfined->target, path);
 }
 
+TEST_F(FileWriteDraft, AnAppendingWriteIsDraftedAsAnAppend) {
+    const ToolInfo tool = Workspace::confine(FileIOTools::fileWrite(),
+                                             std::make_shared<Workspace>(std::vector<std::string>{work_.u8string()}),
+                                             {"path"});
+    const auto draft = [&tool](const std::string& arguments) { return toolCallDraft(tool, arguments); };
+
+    const auto before = draft(R"({"path":"p.md","append":true,"content":"more text)");
+    ASSERT_TRUE(before);
+    EXPECT_TRUE(before->append) << "an append written before the content marks the draft";
+
+    const auto off = draft(R"({"path":"p.md","append":false,"content":"more text)");
+    ASSERT_TRUE(off);
+    EXPECT_FALSE(off->append);
+
+    // The append argument can arrive after the content: the draft is not an
+    // append until its whole `true` has been read.
+    EXPECT_FALSE(draft(R"({"path":"p.md","content":"more text)")->append);
+    EXPECT_FALSE(draft(R"({"path":"p.md","content":"more","append":tru)")->append);
+    EXPECT_TRUE(draft(R"({"path":"p.md","content":"more","append":true)")->append);
+}
+
 TEST_F(FileWriteDraft, TheOtherFileToolsDraftNothing) {
     EXPECT_TRUE(FileIOTools::fileRead().draftArgument.empty());
     EXPECT_TRUE(FileIOTools::fileEdit().draftArgument.empty());
@@ -259,8 +281,9 @@ TEST_F(FileWriteDraft, TheOtherFileToolsDraftNothing) {
 class DraftConsole : public SilentConsole {
 public:
     explicit DraftConsole(std::vector<Emitted>& out) : SilentConsole(true), out_(out) {}
-    void printToolDraft(const std::string& tool, const std::string& text, const std::string& target) override {
-        out_.push_back({tool, text, target});
+    void printToolDraft(const std::string& tool, const std::string& text, const std::string& target,
+                        bool append = false) override {
+        out_.push_back({tool, text, target, append});
     }
 
 private:

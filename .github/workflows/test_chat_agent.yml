@@ -18,6 +18,7 @@ on:
       # test_registry.py's importorskip cases actually run (#2240).
       - 'src/gaia/agents/registry.py'
       - 'tests/unit/agents/test_registry.py'
+      - 'src/gaia/browser/**'
       - 'src/gaia/web/**'
       - 'src/gaia/rag/**'
       - 'src/gaia/chat/**'
@@ -109,6 +110,7 @@ on:
       # test_registry.py's importorskip cases actually run (#2240).
       - 'src/gaia/agents/registry.py'
       - 'tests/unit/agents/test_registry.py'
+      - 'src/gaia/browser/**'
       - 'src/gaia/web/**'
       - 'src/gaia/rag/**'
       - 'src/gaia/chat/**'

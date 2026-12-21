@@ -34,11 +34,13 @@ on:
       - 'tests/fixtures/offline_commands.json'
       - 'tests/fixtures/local_only_policy_cases.json'
       - 'tests/fixtures/summary_imitation_cases.json'
+      - 'tests/fixtures/folder_note_cases.json'
       - 'tests/fixtures/credential_mask_cases.json'
       - 'tests/fixtures/memory_tool_policy_cases.json'
       - 'tests/fixtures/skill_command_cases.json'
       - 'tests/fixtures/write_guard_cases.json'
       - 'tests/fixtures/shell_write_guard_cases.json'
+      - 'tests/fixtures/shell_tier_cases.json'
       - 'tests/fixtures/web_address_cases.json'
       - 'tests/fixtures/summary_close_like_cases.json'
       - 'tests/fixtures/gaia/tiers_documents/**'
@@ -71,11 +73,13 @@ on:
       - 'tests/fixtures/offline_commands.json'
       - 'tests/fixtures/local_only_policy_cases.json'
       - 'tests/fixtures/summary_imitation_cases.json'
+      - 'tests/fixtures/folder_note_cases.json'
       - 'tests/fixtures/credential_mask_cases.json'
       - 'tests/fixtures/memory_tool_policy_cases.json'
       - 'tests/fixtures/skill_command_cases.json'
       - 'tests/fixtures/write_guard_cases.json'
       - 'tests/fixtures/shell_write_guard_cases.json'
+      - 'tests/fixtures/shell_tier_cases.json'
       - 'tests/fixtures/web_address_cases.json'
       - 'tests/fixtures/summary_close_like_cases.json'
       - 'tests/fixtures/gaia/tiers_documents/**'
@@ -144,7 +148,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # windows-2022 has Visual Studio 2022, the compiler the docs name. Its std::regex is slower
+        # and reads ^ and $ per line, so a check that passes on windows-latest can fail there.
+        os: [ubuntu-latest, windows-latest, windows-2022, macos-latest]
 
     steps:
       - uses: actions/checkout@v7

@@ -14,6 +14,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "gaia/export.h"
 
@@ -82,6 +83,50 @@ private:
     std::function<bool()> check_;
     const std::function<bool()>* previous_;
 };
+
+/// While one is alive, every process this thread starts through ProcessRunner or a
+/// ShellSession gets `vars` on top of its environment, whatever the call or an earlier
+/// command set for those names. A ShellSession never keeps them: a command can't export one
+/// away for the next, and a session used later without the scope runs without them. Scopes
+/// nest, the inner one winning a name both set. An empty `vars` changes nothing.
+class GAIA_API ChildEnvScope {
+public:
+    explicit ChildEnvScope(std::map<std::string, std::string> vars);
+    ~ChildEnvScope();
+
+    /// The variables of the scopes alive on this thread; empty with none.
+    static const std::map<std::string, std::string>& current();
+
+    ChildEnvScope(const ChildEnvScope&) = delete;
+    ChildEnvScope& operator=(const ChildEnvScope&) = delete;
+
+private:
+    std::map<std::string, std::string> vars_;
+    const std::map<std::string, std::string>* previous_;
+};
+
+/// While one is alive, a command this thread runs through ProcessRunner or a
+/// ShellSession hands `onOutput` each piece of stdout or stderr as it is read,
+/// and an empty piece about ten times a second while it waits, so a caller can
+/// send on what it holds. On Windows pieces come from reader threads, so
+/// `onOutput` must be safe to call from two threads at once. Scopes nest.
+class GAIA_API CommandOutputScope {
+public:
+    explicit CommandOutputScope(std::function<void(const std::string&)> onOutput);
+    ~CommandOutputScope();
+
+    CommandOutputScope(const CommandOutputScope&) = delete;
+    CommandOutputScope& operator=(const CommandOutputScope&) = delete;
+
+private:
+    std::function<void(const std::string&)> onOutput_;
+    const std::function<void(const std::string&)>* previous_;
+};
+
+/// The last `maxLines` lines of `text` that hold something, as a terminal shows
+/// them: a carriage return starts its line over, and escape sequences and other
+/// control characters are dropped. A last line still being written counts.
+GAIA_API std::vector<std::string> lastOutputLines(const std::string& text, size_t maxLines);
 
 /// Cross-platform process execution utility.
 ///
@@ -256,6 +301,11 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+
+/// Windows: the home folder a ShellSession gives a POSIX shell when HOME is not set, chosen as
+/// Git Bash chooses it: HOMEDRIVE and HOMEPATH when that folder exists, else USERPROFILE. Forward
+/// slashes. "" when HOME is set or neither folder exists, and always "" off Windows.
+GAIA_API std::string shellHomeFallback();
 
 /// Windows: the full path of a bare program name found in an absolute PATH folder, trying
 /// .com, .exe, .bat and .cmd in each folder unless the name has an extension. Never the working

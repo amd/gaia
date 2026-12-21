@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, type ReactNode } from 'react';
 import { latencyByMessage } from '@webui/utils/answerStats.core';
 
 import type { Message } from '@/api/client.types';
-import { useMessages } from '@/data';
+import { useMessages, useQueryFailure } from '@/data';
 import { describeError, useT } from '@/i18n/useT';
 import { ErrorState, List, ListSkeleton, Stack } from '@/ui';
 
@@ -95,11 +95,12 @@ export function MessageList({
     fixShownBelowId?: number | null;
 }) {
     const query = useMessages(sessionId);
+    const { failed, error } = useQueryFailure(query);
     return (
         <MessageListView
             messages={query.data?.messages ?? []}
-            loading={query.isPending}
-            error={query.error}
+            loading={query.isPending && !failed}
+            error={failed ? error : undefined}
             onRetry={() => void query.refetch()}
             live={live}
             fixShownBelowId={fixShownBelowId}

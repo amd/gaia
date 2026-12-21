@@ -5,6 +5,7 @@
 #include "gaia/json_utils.h"
 
 #include "gaia/ignore.h"
+#include "gaia/process.h"
 #include "tool_limits.h"
 #include "text_util.h"
 
@@ -134,6 +135,18 @@ std::string ToolRegistry::resolveName(const std::string& name) const {
     }
 
     return "";
+}
+
+json ToolRegistry::callIdentity(const std::string& name, const json& args) const {
+    const ToolInfo* tool = findTool(name);
+    if (!tool) {
+        const std::string resolved = resolveName(name);
+        if (!resolved.empty()) tool = findTool(resolved);
+    }
+    if (!tool || tool->displayOnlyArgs.empty() || !args.is_object()) return args;
+    json out = args;
+    for (const auto& key : tool->displayOnlyArgs) out.erase(key);
+    return out;
 }
 
 bool ToolRegistry::hasTool(const std::string& name) const {
@@ -280,10 +293,34 @@ std::vector<std::string> ToolRegistry::enabledTools() const {
     return result;
 }
 
-std::string ToolRegistry::formatForPrompt() const {
+bool ToolRegistry::setListed(const std::string& name, bool listed) {
+    auto it = tools_.find(name);
+    if (it == tools_.end()) return false;
+    it->second.listed = listed;
+    return true;
+}
+
+bool ToolRegistry::isListed(const std::string& name) const {
+    const ToolInfo* tool = findTool(name);
+    return tool && tool->listed;
+}
+
+json ToolRegistry::callHeldBackTool(const std::string& name, const json& args) {
+    // A tool that is already listed needs no detour: the model can call it
+    // directly, and saying so keeps one route per tool rather than two. An
+    // unknown name falls through to executeTool, which names it as missing.
+    if (tools_.count(name) && findTool(name)->listed) {
+        return json{{"status", "error"},
+                    {"error", "Tool '" + name + "' is already in your tool list: call it directly, not through call_tool."},
+                    {"executed", false}};
+    }
+    return executeTool(name, args);
+}
+
+std::string ToolRegistry::formatForPrompt(bool withDescriptions) const {
     std::ostringstream oss;
     for (const auto& [name, tool] : tools_) {
-        if (!tool.enabled) continue;
+        if (!tool.enabled || !tool.listed) continue;
         oss << "- " << name << "(";
 
         bool first = true;
@@ -296,7 +333,9 @@ std::string ToolRegistry::formatForPrompt() const {
             oss << ": " << paramTypeToString(param.type);
         }
 
-        oss << "): " << tool.description << "\n";
+        oss << ")";
+        if (withDescriptions) oss << ": " << tool.description;
+        oss << "\n";
     }
     return oss.str();
 }
@@ -320,7 +359,7 @@ bool isValidOpenAiFunctionName(const std::string& name) {
 json ToolRegistry::buildOpenAiToolSchemas() const {
     json schemas = json::array();
     for (const auto& [name, tool] : tools_) {
-        if (!tool.enabled) continue;
+        if (!tool.enabled || !tool.listed) continue;
 
         if (!isValidOpenAiFunctionName(name)) {
             throw std::invalid_argument(
@@ -450,6 +489,8 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     const std::string riskNote = callGate_ ? callGate_(*tool, effectiveArgs) : "";
 
     // 3. CONFIRM check
+    // A reworded title is the same call: yes and no are remembered without it.
+    const json callArgs = callIdentity(resolvedName, effectiveArgs);
     if (!riskNote.empty() ||
         (tool->policy == ToolPolicy::CONFIRM && !(tool->needsConfirm && !tool->needsConfirm(effectiveArgs)))) {
         // Fast path: already permanently allowed (only when the tool permits standing grants)
@@ -466,7 +507,7 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
                 return json{{"status", "error"}, {"error", "Tool '" + resolvedName + "' requires confirmation but no callback is set"}};
             }
 
-            if (auto refused = declinedRefusal(resolvedName, effectiveArgs)) return *refused;
+            if (auto refused = declinedRefusal(resolvedName, callArgs)) return *refused;
 
             const bool preApproved = preApproval_ && preApproval_(*tool, effectiveArgs);
             ToolConfirmResult decision = ToolConfirmResult::ALLOW_ONCE;
@@ -480,14 +521,14 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
                 if (decision == ToolConfirmResult::ALWAYS_ALLOW) decision = ToolConfirmResult::ALLOW_ONCE;
             }
             if (decision == ToolConfirmResult::ALWAYS_ALLOW || decision == ToolConfirmResult::ALLOW_ONCE) {
-                noteApproved(resolvedName, effectiveArgs);
+                noteApproved(resolvedName, callArgs);
             }
             if (decision == ToolConfirmResult::ALWAYS_ALLOW) {
                 if (allowedStore_ && !grantKey.empty()) {
                     allowedStore_->addAlwaysAllowed(grantKey);
                 }
             } else if (decision == ToolConfirmResult::DENY) {
-                noteDeclined(resolvedName, effectiveArgs);
+                noteDeclined(resolvedName, callArgs);
                 return json{{"status", "denied"},
                             {"error", deniedActionLabel(resolvedName) +
                                         " was declined by the user, so it did not run."},
@@ -506,6 +547,8 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
 
     // 4. Execute
     try {
+        const ChildEnvScope marked(toolChildEnv_);
+        if (runObserver_) runObserver_(*tool, effectiveArgs);
         return tool->callback(effectiveArgs);
     } catch (const std::exception& e) {
         return json{{"status", "error"}, {"error", std::string("Tool execution failed: ") + e.what()}};
@@ -1164,6 +1207,24 @@ json ToolRegistry::coerceArgsToSchema(const std::vector<ToolParameter>& params,
     return out;
 }
 
+namespace {
+bool allowsNull(const json& schema) {
+    if (!schema.is_object()) return false;
+    const auto type = schema.find("type");
+    if (type != schema.end()) {
+        return type->is_array() ? std::find(type->begin(), type->end(), "null") != type->end() : *type == "null";
+    }
+    for (const char* key : {"anyOf", "oneOf"}) {
+        const auto branches = schema.find(key);
+        if (branches != schema.end() && branches->is_array() &&
+            std::any_of(branches->begin(), branches->end(), allowsNull)) {
+            return true;
+        }
+    }
+    return false;
+}
+}  // namespace
+
 std::string ToolRegistry::validateArgsAgainstSchema(
     const std::vector<ToolParameter>& params, const json& args) {
     // args should be an object (or null/missing treated as empty object)
@@ -1217,7 +1278,7 @@ std::string ToolRegistry::validateArgsAgainstSchema(
                     typeOk = true;  // accept anything
                     break;
             }
-            if (!typeOk) {
+            if (!typeOk && !(val.is_null() && allowsNull(param.schema))) {
                 return "parameter '" + param.name + "' should be " +
                        paramTypeToString(param.type) + ", got " +
                        std::string(val.type_name());

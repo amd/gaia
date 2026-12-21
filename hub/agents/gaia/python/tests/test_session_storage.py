@@ -4,6 +4,7 @@
 
 import json
 import re
+import threading
 from pathlib import Path
 
 import pytest
@@ -35,6 +36,22 @@ def test_default_dir_is_gaia_home_not_cwd(gaia_home, work_cwd):
     assert manager.session_dir == gaia_home / "sessions"
     assert (gaia_home / "sessions" / "session_1.json").is_file()
     assert list(work_cwd.iterdir()) == []
+
+
+def test_a_save_waits_for_a_reader_to_let_go(tmp_path):
+    """Windows refuses to rename over a chat another program is reading."""
+    manager = SessionManager(session_dir=str(tmp_path), auto_cleanup=False)
+    session = manager.create_session("session_1")
+    assert manager.save_session(session)
+    path = tmp_path / "session_1.json"
+    reader = open(path, "rb")  # pylint: disable=consider-using-with
+    threading.Timer(0.2, reader.close).start()
+
+    session.chat_history = [{"role": "user", "content": "hello"}]
+    assert manager.save_session(session)
+
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["chat_history"] == session.chat_history
 
 
 @pytest.mark.usefixtures("work_cwd")

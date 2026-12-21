@@ -55,6 +55,8 @@ _NON_CHAT_LABELS = frozenset(
         "classification",
         "upscaling",
         "3d",
+        "video",
+        "image-to-video",
     }
 )
 

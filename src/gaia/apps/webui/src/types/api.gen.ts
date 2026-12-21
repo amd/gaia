@@ -160,8 +160,11 @@ export interface ApiSchemas {
   ImageModel: ImageModel;
   ImageSettings: ImageSettings;
   ImageSettingsUpdate: ImageSettingsUpdate;
+  IndexFolderJobResponse: IndexFolderJobResponse;
   IndexFolderRequest: IndexFolderRequest;
-  IndexFolderResponse: IndexFolderResponse;
+  IndexJobCancelResponse: IndexJobCancelResponse;
+  IndexJobFile: IndexJobFile;
+  IndexJobListResponse: IndexJobListResponse;
   IndexProgressResponse: IndexProgressResponse;
   InferenceCommit: InferenceCommit;
   InferenceCommitItem: InferenceCommitItem;
@@ -489,7 +492,7 @@ export interface ActiveRunsResponse {
  * A skill loaded in the chat, and how it came to be.
  */
 export interface ActiveSkill {
-  how: "model" | "auto" | "always";
+  how: "model" | "auto" | "always" | "user";
   name: string;
   [k: string]: unknown | undefined;
 }
@@ -497,6 +500,7 @@ export interface ActiveSkill {
  * An OpenAI-compatible provider to add: its name, API address and key.
  */
 export interface AddProviderRequest {
+  allow_server_change?: boolean;
   api_key: string;
   auth_header_name?: string | null;
   auth_header_prefix?: string | null;
@@ -612,6 +616,7 @@ export interface AgentMcpsResponse {
  */
 export interface AgentStepResponse {
   active?: boolean;
+  autoApproved?: ("full_access" | "accept_edits") | null;
   autoDeclined?: boolean | null;
   commandOutput?: CommandOutputResponse | null;
   currentStep?: number | null;
@@ -629,6 +634,7 @@ export interface AgentStepResponse {
   mcpServer?: string | null;
   mcpServerLabel?: string | null;
   mcpTool?: string | null;
+  modelTitle?: boolean | null;
   narration?: string | null;
   needsModel?: string | null;
   params?: {
@@ -644,6 +650,7 @@ export interface AgentStepResponse {
   result?: string | null;
   ruleIds?: string[] | null;
   skipped?: boolean | null;
+  stageStatuses?: ("pending" | "in_progress" | "completed")[] | null;
   success?: boolean | null;
   timedOut?: boolean | null;
   timestamp?: number;
@@ -1038,6 +1045,7 @@ export interface ConfirmToolResponse {
  * Register a cloud provider in Lemonade; ``api_key`` blank keeps the current key.
  */
 export interface ConnectRequest {
+  allow_server_change?: boolean;
   api_key?: string | null;
   auth_header_name?: string | null;
   auth_header_prefix?: string | null;
@@ -1655,7 +1663,7 @@ export interface DocumentStatusResponse {
  */
 export interface IndexProgressResponse {
   done: number;
-  phase: "reading" | "embedding";
+  phase: "starting" | "reading" | "embedding";
   total: number | null;
   [k: string]: unknown | undefined;
 }
@@ -2127,25 +2135,44 @@ export interface ImageSettingsUpdate {
   steps?: number | null;
 }
 /**
- * Request to index all supported documents in a folder.
+ * A folder indexing job: the counts of ``IndexFolderResponse`` so far, plus each file.
+ *
+ * ``POST /api/documents/index-folder`` answers with it at once, while
+ * ``state`` is ``running``; ``GET /api/documents/index-jobs/{job_id}``
+ * returns the same shape as the job goes on. ``documents`` lists the files
+ * indexed so far, and the library lists them as soon as each finishes.
  */
-export interface IndexFolderRequest {
-  folder_path: string;
-  recursive?: boolean;
-}
-/**
- * Response from folder indexing operation.
- */
-export interface IndexFolderResponse {
+export interface IndexFolderJobResponse {
   documents?: DocumentResponse[];
   errors?: string[];
   failed?: number;
   failures?: FolderFailure[];
+  files?: IndexJobFile[];
+  folder: string;
   indexed?: number;
+  job_id: string;
+  recursive?: boolean;
   skipped?: number;
   skipped_files?: SkippedFile[];
   skipped_files_truncated?: boolean;
   skipped_images?: number;
+  state: "running" | "done" | "cancelled";
+  total?: number;
+}
+/**
+ * One file of a folder indexing job, and how far it has got.
+ */
+export interface IndexJobFile {
+  chunk_count?: number;
+  chunks_done?: number | null;
+  chunks_total?: number | null;
+  doc_id?: string | null;
+  error?: string | null;
+  error_kind?: string | null;
+  file: string;
+  pages_done?: number | null;
+  pages_total?: number | null;
+  state: "queued" | "extracting" | "embedding" | "done" | "failed" | "cancelled";
 }
 /**
  * One file left out of folder indexing, with the reason it was left out.
@@ -2153,6 +2180,26 @@ export interface IndexFolderResponse {
 export interface SkippedFile {
   file: string;
   reason: "unsupported_type" | "credential_file";
+}
+/**
+ * Request to index all supported documents in a folder.
+ */
+export interface IndexFolderRequest {
+  folder_path: string;
+  recursive?: boolean;
+}
+/**
+ * Confirmation that a folder job was told to stop; files already added stay.
+ */
+export interface IndexJobCancelResponse {
+  cancelled: boolean;
+  job_id: string;
+}
+/**
+ * The folder jobs the server knows, running ones first.
+ */
+export interface IndexJobListResponse {
+  jobs?: IndexFolderJobResponse[];
 }
 export interface InferenceCommit {
   insights: InferenceCommitItem[];
@@ -2345,6 +2392,7 @@ export interface LoadedModelInfo {
   backend_source?: string | null;
   ctx_size?: number | null;
   device?: string | null;
+  experimental?: boolean;
   model_type?: string | null;
   name?: string | null;
   recipe?: string | null;
@@ -4535,6 +4583,7 @@ export interface WarmUpStatus {
   device?: string | null;
   elapsed_seconds?: number | null;
   error?: string | null;
+  error_cause?: string | null;
   model?: string | null;
   prompt_tokens?: number | null;
   state: string;

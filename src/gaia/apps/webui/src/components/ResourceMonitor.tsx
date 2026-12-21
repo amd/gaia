@@ -406,7 +406,7 @@ export function ResourceMonitor({ onClose, sessionId, busy = false }: ResourceMo
 
     return (
         <>
-            {lastClosedLabel ? (
+            {lastClosedLabel && (
                 <div className="resource-strip resource-hidden-note" role="status">
                     <span>{t('resources.tileHidden', { label: lastClosedLabel })}</span>
                     <button type="button" className="resource-hidden-undo" onClick={prefs.undoClose}>{t('resources.undo')}</button>
@@ -414,12 +414,6 @@ export function ResourceMonitor({ onClose, sessionId, busy = false }: ResourceMo
                     {prefs.auto && prefs.closes >= 2 && (
                         <button type="button" className="resource-hidden-undo" onClick={() => prefs.setAuto(false)}>{t('resources.stopNew')}</button>
                     )}
-                </div>
-            ) : prefs.hint === 'showing' && (
-                <div className="resource-strip resource-hidden-note" role="status">
-                    <span>{t('resources.hint')}</span>
-                    <button type="button" className="resource-hidden-undo" onClick={prefs.dismissHint}>{t('resources.gotIt')}</button>
-                    <button type="button" className="resource-hidden-undo" onClick={() => { prefs.dismissHint(); onClose(); }}>{t('resources.turnOff')}</button>
                 </div>
             )}
             <section className="resource-strip" aria-label={t('resources.region')}>

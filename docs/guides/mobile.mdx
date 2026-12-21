@@ -41,12 +41,24 @@ are on the same home network.
 The phone talks to your PC over an encrypted connection tied to your PC's own certificate,
 so only the PC you paired with can answer it.
 
+A phone can be paired with more than one PC. It shows one PC's chats at a time, and drops them from
+the phone when you switch to another PC or forget that one.
+
 ## What the phone does
 
-- Read and continue your chats, start new ones, and stop a reply.
+- Read and continue your chats, start new ones, and stop a reply. A first message sent while GAIA is
+  still starting waits, then goes out on its own.
 - Approve or deny permission requests, answer GAIA's questions, and see notifications.
+- See which chats are running, waiting for you or done, including ones you started on the PC. While
+  the app is open, a banner tells you when one needs your approval, asks a question or finishes.
 - Check on scheduled tasks and goals.
 - Use the same languages as the desktop app, including right-to-left layout.
+
+Answers show formulas as their TeX source, and HTML as the text it was written as. Images and
+audio GAIA made show a note instead: open the chat in GAIA on your PC to see or play them.
+
+If a chat you have open can't be refreshed, its messages stay on screen under a note that says so,
+with **Try again**.
 
 ## What stays on the PC
 
@@ -69,7 +81,15 @@ The same section lists failed pairing attempts, so you can see if someone tried.
 - **The phone can't find the PC.** Check that both are on the same Wi-Fi network and that
   **Allow paired devices to connect** is on. On Windows, make sure the network is set to the
   Private profile so the firewall allows the connection.
+- **The phone stopped finding the PC after the router or network changed.** The phone remembers the
+  PC's home-network address, and the router may have given the PC a new one. Show a new code on the
+  PC and pair again. To keep it from happening, reserve the PC's address in your router's settings.
+- **The phone says "Pair again".** The PC's certificate no longer matches the one the phone paired
+  with, usually because pairing was reset on the PC. Tap **Pair again**, then scan a new code. With
+  another PC already paired, the app moves to that one; add the first again from **Your PCs**.
 - **"Port in use."** Another app holds the port. Close it, then turn the setting off and on.
+- **The phone says it's waiting, then loses the PC.** It keeps checking until the code expires, so
+  reconnect to the same Wi-Fi and choose **Allow** on the PC. **Cancel** stops it.
 - **The code doesn't work.** It may have expired or already been used. Show a new code.
 
 ## Build the app

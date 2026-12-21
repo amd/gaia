@@ -106,8 +106,13 @@ class DeviceStore:
         self._seen_written: Dict[str, float] = {}
         self._conn = sqlite3.connect(str(path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
-        with self._lock, self._conn:
-            self._conn.executescript(_SCHEMA)
+        try:
+            with self._lock, self._conn:
+                self._conn.executescript(_SCHEMA)
+        except sqlite3.Error:
+            # An open handle would keep Windows from deleting the file on a reset.
+            self._conn.close()
+            raise
 
     def close(self) -> None:
         with self._lock:

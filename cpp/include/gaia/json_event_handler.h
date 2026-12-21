@@ -71,6 +71,10 @@ struct JsonEventOptions {
     std::function<void(const json& event)> sink;
 };
 
+/// A checklist the agent keeps (printPlan with a current step) as the `plan` a `status`
+/// event carries: `{"steps": [{"description"} or {"tool", "args"}], "current_step"}`.
+GAIA_API json planOnWire(const json& plan, int currentStep);
+
 /// Emits structured JSONL events for gaia-tui, the Agent UI, or any embedder.
 ///
 /// Thread-safe: lines are written whole under a mutex, and requestConfirmation(),
@@ -152,6 +156,8 @@ public:
     void printToolComplete() override;
     void prettyPrintJson(const json& data, const std::string& title) override;
     void printToolProgress(const std::string& phase, const std::string& message) override;
+    void printToolOutput(const std::vector<std::string>& lines) override;
+    void printHistoryCut(const std::string& message, int turns, long tokens, bool lost) override;
     void printReasoningProgress(size_t words) override;
 
     // === Status Messages ===

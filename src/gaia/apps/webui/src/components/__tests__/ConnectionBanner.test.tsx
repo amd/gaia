@@ -72,6 +72,15 @@ describe('a model picked from the list', () => {
             useChatStore.setState({ locale: 'en' });
         }
     });
+
+    it('says the model server stopped, in plain words, without the exception (#11028)', () => {
+        const reason = "Request failed: ('Connection aborted.', ConnectionResetError(10054))";
+        useModelStore.setState({ pickLoad: { model: QWEN, seconds: 9, error: { key: 'banner.pickLoad.serverStopped', reason } } });
+        render(<ConnectionBanner />);
+        const alert = screen.getByRole('alert');
+        expect(alert).toHaveTextContent(`Couldn't load ${QWEN}. The model server stopped while loading it. Try again.`);
+        expect(alert).not.toHaveTextContent('ConnectionResetError');
+    });
 });
 
 describe('the start-up banner', () => {
@@ -84,7 +93,6 @@ describe('the start-up banner', () => {
 
     it.each([
         ['check_server', 'Checking LLM server', 'Checking the model server', 'جارٍ فحص خادم النماذج'],
-        ['load_libraries', 'Loading ML libraries', 'Getting document search ready', 'جارٍ تجهيز البحث في المستندات'],
         ['load_model', 'Loading AI model', 'Loading the model', 'جارٍ تحميل النموذج'],
     ])('names the %s step in the interface language, not the server\'s label', (step, name, en, ar) => {
         booting(step, name);

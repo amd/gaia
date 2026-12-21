@@ -35,19 +35,26 @@ def prompt(job):
     return next(s for s in job["steps"] if s.get("id") == "claude")["with"]["prompt"]
 
 
-def test_an_open_fix_pr_stops_every_step_that_could_push(job):
+def test_an_existing_fix_stops_every_step_that_could_push(job):
     steps = job["steps"]
-    assert steps[0].get("id") == "existing"
-    assert "--state open" in steps[0]["run"]
-    assert "autofix/issue-$ISSUE_NUMBER" in steps[0]["run"]
-    for s in steps[1:]:
-        if s["name"] in ("Check the auto-fix outcome", "Notify on auto-fix failure"):
+    # The egress block runs first, before anything that reads outside text.
+    assert steps[0]["name"] == "Block network egress outside the allowlist"
+    # The check runs main's util/, so only a plain checkout may come before it.
+    assert steps[1]["uses"].startswith("actions/checkout@")
+    assert steps[2].get("id") == "existing"
+    assert "util/autofix_existing_fix.py" in steps[2]["run"]
+    for s in steps[3:]:
+        if s["name"] in (
+            "Check that Claude followed no injection",
+            "Check the auto-fix outcome",
+            "Notify on auto-fix failure",
+        ):
             continue
         if s["name"] in ("Package the fix", "Upload the fix"):
             # Only reachable through the outcome step, which needs Claude to have run.
             assert s.get("if") == "steps.outcome.outputs.outcome == 'A'", s["name"]
             continue
-        assert s.get("if") == "steps.existing.outputs.pr == ''", s["name"]
+        assert s.get("if") == "steps.existing.outputs.fix == ''", s["name"]
 
 
 def test_the_outcome_is_checked_before_the_failure_notice(job):
@@ -79,10 +86,19 @@ needs_bash = pytest.mark.skipif(
 
 
 FAKE_GH = """#!/bin/sh
+[ -n "$GH_LOG" ] && echo "$*" >> "$GH_LOG"
 [ -n "$FAIL_GH" ] && { echo "HTTP 502" >&2; exit 1; }
 case "$1" in
-  pr) printf "%s" "$FAKE_PR" ;;
+  pr) printf "%s" "${FAKE_PR:-[]}" ;;
   issue) printf "%s" "$FAKE_LINKED" ;;
+  api)
+    case "$*" in
+      *rate_limit*) echo '{"remaining": 4000, "reset": 0}' ;;
+      *graphql*) echo '{"data": {"repository": {"issue": {"closedByPullRequestsReferences": {"nodes": []}}}}}' ;;
+      *timeline*) printf "%s" "$FAKE_TIMELINE" ;;
+      */comments*) printf "%s" "${FAKE_COMMENTS:-[[]]}" ;;
+      *) printf "%s" "$FAKE_ISSUE" ;;
+    esac ;;
 esac
 """
 
@@ -100,7 +116,15 @@ def run_step(job, tmp_path):
     output = tmp_path / "output"
 
     def run(
-        name, content=None, open_pr="", linked="", fail_gh=False, exec_file="", cwd=ROOT
+        name,
+        content=None,
+        open_pr="",
+        linked="",
+        fail_gh=False,
+        exec_file="",
+        cwd=ROOT,
+        timeline=(),
+        comments=((),),
     ):
         if content is not None:
             outcome.write_text(content, encoding="utf-8")
@@ -109,6 +133,10 @@ def run_step(job, tmp_path):
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
             "FAKE_PR": open_pr,
             "FAKE_LINKED": linked,
+            "FAKE_ISSUE": json.dumps({"state": "open", "user": {"login": "someone"}}),
+            "FAKE_TIMELINE": json.dumps([list(timeline)]),
+            "FAKE_COMMENTS": json.dumps([list(page) for page in comments]),
+            "GH_LOG": str(tmp_path / "gh.log"),
             "FAIL_GH": "1" if fail_gh else "",
             "ISSUE_NUMBER": "42",
             "REPO": "amd/gaia",
@@ -274,33 +302,123 @@ def test_no_bug_label_dispatches_nothing(run_handoff, labels):
     assert "workflow run" not in calls
 
 
+def _open_pr_mention(number):
+    return {
+        "event": "cross-referenced",
+        "actor": {"login": "maint"},
+        "source": {
+            "issue": {
+                "number": number,
+                "state": "open",
+                "html_url": f"https://github.com/amd/gaia/pull/{number}",
+                "user": {"login": "maint"},
+                "author_association": "MEMBER",
+                "pull_request": {"merged_at": None},
+            }
+        },
+    }
+
+
 @needs_bash
-@pytest.mark.parametrize("open_pr, linked", [("12", ""), ("", "77")])
-def test_an_open_fix_pr_skips_the_run(run_step, open_pr, linked):
+def test_an_existing_fix_skips_the_run_and_says_so_on_the_issue(run_step, tmp_path):
     result, summary, outputs = run_step(
-        "Skip if a fix PR is already open", open_pr=open_pr, linked=linked
+        "Skip if the issue already has a fix", timeline=[_open_pr_mention(77)]
     )
-    assert result.returncode == 0
-    assert f"pr={open_pr or linked}" in outputs
+    assert result.returncode == 0, result.stderr
+    assert "fix=PR #77 by @maint is open" in outputs
     assert "did not run" in summary
+    log = (tmp_path / "gh.log").read_text(encoding="utf-8")
+    assert "issue comment 42 --repo amd/gaia" in log
+    assert "Auto-fix didn't start: PR #77 by @maint is open and mentions it" in log
+    assert "re-add the `bug` label" in log
 
 
 @needs_bash
-def test_no_open_fix_pr_lets_the_run_start(run_step):
-    result, _, outputs = run_step("Skip if a fix PR is already open")
-    assert result.returncode == 0
-    assert outputs.strip() == "pr="
+def test_a_skip_already_said_on_the_issue_is_not_said_again(run_step, tmp_path):
+    said = {
+        "user": {"login": "github-actions[bot]"},
+        "body": "<!-- autofix-deferred: PR #77 by @maint is open and mentions it -->",
+    }
+    result, _, outputs = run_step(
+        "Skip if the issue already has a fix",
+        timeline=[_open_pr_mention(77)],
+        comments=[[said]],
+    )
+    assert result.returncode == 0, result.stderr
+    assert "fix=PR #77" in outputs
+    assert "issue comment" not in (tmp_path / "gh.log").read_text(encoding="utf-8")
+
+
+@needs_bash
+def test_no_existing_fix_lets_the_run_start(run_step):
+    result, _, outputs = run_step("Skip if the issue already has a fix")
+    assert result.returncode == 0, result.stderr
+    assert outputs.strip() == "fix="
 
 
 @needs_bash
 def test_a_failing_lookup_stops_the_run_before_it_can_push(run_step):
-    result, _, _ = run_step("Skip if a fix PR is already open", fail_gh=True)
+    result, _, _ = run_step("Skip if the issue already has a fix", fail_gh=True)
     assert result.returncode != 0
+
+
+def test_publish_rechecks_with_the_same_lookup(job, publish):
+    assert (
+        "util/autofix_existing_fix.py"
+        in step(job, "Skip if the issue already has a fix")["run"]
+    )
+    recheck = step(publish, "Re-check for a fix that landed meanwhile")
+    assert "util/autofix_existing_fix.py" in recheck["run"]
+    assert (
+        step(publish, "Push the branch and open the PR")["if"]
+        == "steps.recheck.outputs.fix == ''"
+    )
+
+
+@needs_bash
+def test_a_dropped_fix_says_on_the_issue_what_it_deferred_to(publish, tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "gh").write_text(FAKE_GH, encoding="utf-8")
+    (bin_dir / "gh").chmod(0o755)
+    log, output = tmp_path / "gh.log", tmp_path / "output"
+    result = subprocess.run(
+        [
+            "bash",
+            "-e",
+            "-c",
+            step(publish, "Re-check for a fix that landed meanwhile")["run"],
+        ],
+        env={
+            **os.environ,
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "GH_LOG": str(log),
+            "FAKE_ISSUE": '{"state": "closed"}',
+            "FAKE_TIMELINE": "[[]]",
+            "ISSUE_NUMBER": "42",
+            "REPO": "amd/gaia",
+            "GITHUB_OUTPUT": str(output),
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md"),
+        },
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "fix=the issue is closed" in output.read_text(encoding="utf-8")
+    calls = log.read_text(encoding="utf-8")
+    assert "issue comment 42 --repo amd/gaia" in calls
+    assert "this issue was closed meanwhile, so no PR was opened" in calls
 
 
 def test_a_stalled_fix_is_handed_to_a_maintainer(job):
     notify = step(job, "Notify on auto-fix failure")
-    assert notify["if"] == "failure() || steps.outcome.outputs.outcome == 'FAILED'"
+    assert notify["if"] == (
+        "(failure() || steps.outcome.outputs.outcome == 'FAILED')"
+        " && steps.exfil.outputs.flagged != 'true'"
+    )
     assert step(job, "Check the auto-fix outcome")["id"] == "outcome"
     assert job["permissions"]["issues"] == "write"
 

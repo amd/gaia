@@ -42,15 +42,18 @@ import uuid
 from typing import Any, Callable, ContextManager, Dict, List, Optional
 
 from gaia.agents.base.call_risk import RISK_NOTE_ARG, SCRIPT_ARG
+from gaia.agents.base.live_output import COMMAND_OUTPUT_PHASE
 from gaia.agents.base.tool_grants import (
     PATH_ACCESS_PROMPT_TOOL,
     PROJECT_TRUST_PROMPT_TOOL,
     SITE_ARG,
 )
+from gaia.agents.base.tools import reasoning_progress_message
 from gaia.agents.tools.app_help import APP_HELP_CARD_KIND, APP_HELP_TOOL, app_card_in
 from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
 from gaia.logger import get_logger
 from gaia.ui import saved_grants
+from gaia.ui.error_wording import plain_error
 from gaia.ui.event_narration import (
     MEMORY_WRITE_TOOLS,
     derive_narration,
@@ -58,6 +61,9 @@ from gaia.ui.event_narration import (
     is_private_memory_write,
     sanitize_memory_args,
     sanitize_memory_result,
+    step_reason,
+    unasked_mode,
+    unasked_notice,
 )
 from gaia.ui.sidecar.native_tools import (
     NATIVE_MUTATING_TOOLS,
@@ -127,6 +133,38 @@ _MODEL_SERVER_RE = re.compile(
 #: What the chat says when the model server refused the connection; the
 #: address and socket error go to the log, and the app's banner offers Start.
 SERVER_DOWN_MESSAGE = "The model server isn't answering, so GAIA couldn't reply."
+
+
+def _plan_event(plan: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The sidecar's checklist (a status event's ``plan``) as the chat's ``plan`` event."""
+    steps = plan.get("steps")
+    if not isinstance(steps, list):
+        return None
+    labels: List[str] = []
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        text = str(step.get("description") or "").strip()
+        if not text and step.get("tool"):
+            tool, args = as_flagship_call(str(step["tool"]), step.get("args") or {})
+            text = derive_narration(tool, args if isinstance(args, dict) else {})
+        if text:
+            labels.append(text)
+    if not labels:
+        return None
+    current = plan.get("current_step")
+    at = current if isinstance(current, int) else 0
+    return {
+        "type": "plan",
+        "steps": labels,
+        "step_narrations": labels,
+        "current_step": at,
+        # gaiacpp sends only the step under way; the ones before it are done.
+        "stage_statuses": [
+            "completed" if i < at else "in_progress" if i == at else "pending"
+            for i in range(len(labels))
+        ],
+    }
 
 
 def _loop_state_directive(args: Dict[str, Any]) -> Dict[str, Any]:
@@ -521,33 +559,70 @@ def _dispatch_one(
             handler._emit(request)
             return False
 
+    if etype == "status" and isinstance(event.get("plan"), dict):
+        plan_event = _plan_event(event["plan"])
+        if plan_event:
+            handler._emit(plan_event)
+        # A plan's status line is empty: the checklist is the whole update.
+        if not str(event.get("message") or "").strip():
+            return False
+
     if etype == "status":
         status: Dict[str, Any] = {
             "type": "status",
             "message": str(event.get("message", "")),
         }
         skipped = event.get("auto_approved")
+        unasked = unasked_mode(status["message"])
         if isinstance(skipped, dict):
-            # Full access ran a gated tool: word it as the in-process agent does.
+            # gaiacpp ran a gated tool unasked: word it as the Python engine does.
             raw_args = skipped.get("args")
             tool, args = as_flagship_call(
                 str(skipped.get("action", "")),
                 raw_args if isinstance(raw_args, dict) else {},
             )
-            status["message"] = (
-                "Full access is on, so GAIA didn't ask first. "
-                f"{derive_narration(tool, args if isinstance(args, dict) else {})}"
+            status["message"] = unasked_notice(
+                "full_access", tool, args if isinstance(args, dict) else {}
             )
+            status["auto_approved"] = {"action": tool, "mode": "full_access"}
+        elif unasked:
+            # The Python engine sends only the line; the UI marks the call's step from it.
+            status["auto_approved"] = {"mode": unasked}
         if event.get("level") == "warning":
             status["status"] = "warning"
             if isinstance(event.get("key"), str):
                 status["key"] = event["key"]
                 if isinstance(event.get("params"), dict):
                     status["params"] = event["params"]
+        cut = event.get("history_cut")
+        if isinstance(cut, dict):
+            # The chat keeps this line above the reply, as for an in-process agent.
+            status["status"] = "history_cut"
+            for key in ("turns", "tokens"):
+                if isinstance(cut.get(key), int):
+                    status[key] = cut[key]
         # The phase is what makes it the live line ("Reading your request").
         for key in ("phase", "words", "chars", "queue"):
             if key in event:
                 status[key] = event[key]
+        words = event.get("words")
+        if (
+            event.get("phase") == "reasoning"
+            and isinstance(words, int)
+            and not isinstance(words, bool)
+        ):
+            # gaiacpp words its count its own way; both engines say it the same.
+            status["message"] = reasoning_progress_message(words)
+        if event.get("phase") == COMMAND_OUTPUT_PHASE:
+            lines = event.get("lines")
+            if not isinstance(lines, list) or not all(
+                isinstance(line, str) for line in lines
+            ):
+                raise TypeError(
+                    f"a {COMMAND_OUTPUT_PHASE} status needs `lines`, a list of "
+                    f"strings; the agent sent {lines!r}"
+                )
+            status["lines"] = lines
         if event.get("retracts_answer"):
             status["retracts_answer"] = True
         handler._emit(status)
@@ -562,6 +637,9 @@ def _dispatch_one(
         }
         if event.get("target"):
             draft["target"] = str(event["target"])
+        # An appending draft's text is only the new part: the flag must reach the pane.
+        if event.get("append"):
+            draft["append"] = True
         handler._emit(draft)
 
     elif etype == "token":
@@ -614,8 +692,18 @@ def _dispatch_one(
                 narration = derived
             else:
                 narration = raw_narration
+        elif tool == "run_shell_command":
+            # gaiacpp narrates the raw command; GAIA titles it in plain words.
+            narration = derived
         else:
-            narration = str(raw_narration or NATIVE_TOOL_LABELS.get(tool) or derived)
+            native_label = NATIVE_TOOL_LABELS.get(tool)
+            if raw_narration:
+                narration = raw_narration
+            elif native_label:
+                detail = derived.split(": ", 1)[1] if ": " in derived else ""
+                narration = f"{native_label}: {detail}" if detail else native_label
+            else:
+                narration = derived
         start: Dict[str, Any] = {
             "type": "tool_start",
             "tool": tool,
@@ -623,16 +711,18 @@ def _dispatch_one(
             "narration": narration,
         }
         start.update({k: event[k] for k in MCP_TOOL_FIELDS if event.get(k)})
+        args_event: Dict[str, Any] = {
+            "type": "tool_args",
+            "tool": tool,
+            "args": safe_args,
+            "detail": _format_tool_args(tool, safe_args) or label,
+            "narration": narration,
+        }
+        if narration == step_reason(tool, args_dict):
+            # The model's own words: the UI shows them as written, untranslated.
+            start["model_title"] = args_event["model_title"] = True
         handler._emit(start)
-        handler._emit(
-            {
-                "type": "tool_args",
-                "tool": tool,
-                "args": safe_args,
-                "detail": _format_tool_args(tool, safe_args) or label,
-                "narration": narration,
-            }
-        )
+        handler._emit(args_event)
         if tool in profile.mutating_tools or sent_tool in NATIVE_MUTATING_TOOLS:
             handler._emit(
                 {
@@ -864,7 +954,7 @@ def _full_access_error(
         "type": "agent_error",
         "content": (
             f"Couldn't {action} Full access for the {profile.display_name} "
-            f"agent, so this turn was stopped: {exc}. Send the message again; "
+            f"agent, so this turn was stopped: {plain_error(exc)}. Send the message again; "
             "if it keeps failing, restart the agent from its card."
         ),
         "fatal": True,
@@ -901,7 +991,7 @@ def _send_internet_switch(
                     "content": (
                         f"Internet was turned off as this message started, but "
                         f"the {profile.display_name} agent couldn't be told "
-                        f"({exc}), so the Agent UI ended this turn. Send the "
+                        f"({plain_error(exc)}), so the Agent UI ended this turn. Send the "
                         "message again."
                     ),
                     "fatal": True,

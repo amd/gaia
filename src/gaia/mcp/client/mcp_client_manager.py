@@ -240,6 +240,14 @@ class MCPClientManager:
         self._clients.clear()
         self._failed.clear()
 
+    def pause_all(self) -> List[str]:
+        """Stop every running server until its next tool call.
+
+        Returns:
+            List[str]: names of the servers that were stopped
+        """
+        return [name for name, client in list(self._clients.items()) if client.pause()]
+
     def reload(self) -> None:
         """Hot-reload server config without restarting GAIA.
 

@@ -60,11 +60,18 @@ except ImportError:
     )
 
 
+# Error handlers that never raise while encoding; any other one (strict, and
+# the surrogateescape Windows CPython gives a redirected stdout) can raise.
+_NON_RAISING_ENCODE_ERRORS = frozenset(
+    {"replace", "backslashreplace", "xmlcharrefreplace", "namereplace", "ignore"}
+)
+
+
 def _tolerate_unencodable_output() -> None:
     """Let a non-UTF-8 stdout/stderr replace emoji instead of raising.
 
     Embedding apps skip ``gaia.logger.configure()``, so a redirected stdout on
-    Windows stays strict cp1252 and the first emoji raises UnicodeEncodeError.
+    Windows keeps cp1252 and the first emoji raises UnicodeEncodeError.
     The host's encoding is kept; only the error handler changes.
     """
     for name in ("stdout", "stderr"):
@@ -76,7 +83,10 @@ def _tolerate_unencodable_output() -> None:
         ):
             continue
         encoding = (getattr(stream, "encoding", None) or "").lower().replace("_", "-")
-        if encoding.startswith("utf") or getattr(stream, "errors", None) != "strict":
+        if (
+            encoding.startswith("utf")
+            or getattr(stream, "errors", None) in _NON_RAISING_ENCODE_ERRORS
+        ):
             continue
         try:
             stream.reconfigure(errors="replace")
@@ -606,6 +616,9 @@ class OutputHandler(ABC):
 
     def report_speed(self, tokens: int, ms: int) -> None:
         """How fast the model is writing: *tokens* after its first, *ms* since it. Optional."""
+
+    def report_tool_output(self, lines: List[str]) -> None:
+        """The last few lines the running tool's command printed, masked. Optional."""
 
     def report_context(self, usage: Dict[str, Any]) -> None:
         """What a model call held, in the ``context_usage`` shape, after each call. Optional."""
@@ -1287,6 +1300,9 @@ class AgentConsole(TerminalConfirmationMixin, OutputHandler):
     Confirmation-gated tools prompt on the terminal when stdin is interactive and
     are denied otherwise (#2210) — see ``confirm_tool_execution``.
     """
+
+    #: Seconds a stopped spinner gets to clear its transient line before printing.
+    progress_clear_s: float = 0.15
 
     def __init__(self, auto_approve_gated_tools: bool = False):
         """Initialize the AgentConsole with appropriate display capabilities.
@@ -2065,7 +2081,7 @@ class AgentConsole(TerminalConfirmationMixin, OutputHandler):
         """Stop the spinner but keep _last_progress_message so resume_progress can restart it."""
         self.progress.stop()
         if self.rich_available:
-            time.sleep(0.15)
+            time.sleep(self.progress_clear_s)
             print()
 
     def resume_progress(self) -> None:
@@ -2096,7 +2112,7 @@ class AgentConsole(TerminalConfirmationMixin, OutputHandler):
         # Ensure clean line separation after progress stops
         if self.rich_available:
             # Longer delay to ensure the transient display is FULLY cleared
-            time.sleep(0.15)
+            time.sleep(self.progress_clear_s)
             # Explicitly move to a new line
             print()  # Use print() instead of console.print() to avoid Live display conflicts
 

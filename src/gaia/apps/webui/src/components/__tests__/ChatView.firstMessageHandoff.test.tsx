@@ -7,10 +7,12 @@
  * find the message to hand back, or it is cleaned up with the empty chat.
  */
 
-import { act, render } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatView } from '../ChatView';
 import { useChatStore } from '../../stores/chatStore';
+import { forgetModelChecks, useModelNeededStore } from '../../stores/modelNeededStore';
+import { chatDraftKey, clearSavedDraft, readSavedDraft, writeSavedDraft } from '../../utils/savedDraft';
 import type { Session } from '../../types';
 import * as api from '../../services/api';
 
@@ -50,6 +52,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    useModelNeededStore.setState({ need: null });
+    clearSavedDraft(chatDraftKey(SESSION.id));
     vi.useRealTimers();
     vi.clearAllMocks();
 });
@@ -92,5 +96,66 @@ describe("a new chat's first message", () => {
         expect(mockedApi.sendMessageStream).toHaveBeenCalledTimes(1);
         expect(mockedApi.sendMessageStream.mock.calls[0][1]).toBe(TEXT);
         expect(useChatStore.getState().pendingPrompt).toBeNull();
+    });
+
+    it('comes back in the box when the chat could not send it (#11028)', async () => {
+        forgetModelChecks();
+        mockedApi.getModelNeed.mockResolvedValue({
+            job: 'chat', needed: true, model: { id: 'm', name: 'M', size_gb: 6, source: null }, disk_free_gb: 400,
+        });
+        await openLoaded();
+        await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+        expect(useModelNeededStore.getState().need).not.toBeNull();
+
+        await act(async () => { useModelNeededStore.getState().settle(false); });
+
+        expect(mockedApi.sendMessageStream).not.toHaveBeenCalled();
+        expect(screen.getByLabelText('Message')).toHaveValue(TEXT);
+    });
+
+    describe('when the user left the chat before it could not be sent', () => {
+        async function leaveDuringModelCheck() {
+            forgetModelChecks();
+            mockedApi.getModelNeed.mockResolvedValue({
+                job: 'chat', needed: true, model: { id: 'm', name: 'M', size_gb: 6, source: null }, disk_free_gb: 400,
+            });
+            const view = await openLoaded();
+            await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+            expect(useModelNeededStore.getState().need).not.toBeNull();
+            view.unmount();
+        }
+
+        it('waits in that chat\'s box when it is opened again, and is not sent', async () => {
+            await leaveDuringModelCheck();
+            await act(async () => { useModelNeededStore.getState().settle(false); });
+
+            expect(useChatStore.getState().pendingPrompt).toBeNull();
+            expect(readSavedDraft(chatDraftKey(SESSION.id))).toBe(TEXT);
+
+            await openLoaded();
+            await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+
+            expect(screen.getByLabelText('Message')).toHaveValue(TEXT);
+            expect(mockedApi.sendMessageStream).not.toHaveBeenCalled();
+        });
+
+        it('is kept when another chat is started in between', async () => {
+            const other = { sessionId: 'sess-other', text: 'Another first message' };
+            await leaveDuringModelCheck();
+            // What startChat does for the next new chat.
+            act(() => { useChatStore.getState().setPendingPrompt(other); });
+            await act(async () => { useModelNeededStore.getState().settle(false); });
+
+            expect(useChatStore.getState().pendingPrompt).toEqual(other);
+            expect(readSavedDraft(chatDraftKey(SESSION.id))).toBe(TEXT);
+        });
+
+        it('goes above what was already typed in that chat\'s box', async () => {
+            writeSavedDraft(chatDraftKey(SESSION.id), 'typed earlier');
+            await leaveDuringModelCheck();
+            await act(async () => { useModelNeededStore.getState().settle(false); });
+
+            expect(readSavedDraft(chatDraftKey(SESSION.id))).toBe(`${TEXT}\n\ntyped earlier`);
+        });
     });
 });

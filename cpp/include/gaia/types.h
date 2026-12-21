@@ -46,6 +46,10 @@ using json = nlohmann::json;
 /// the caller to supply an explicit mimeType.
 GAIA_API std::string detectImageMimeType(const std::uint8_t* data, std::size_t size);
 
+/// Why a FastFlowLM (NPU) model can't be sent an image of this MIME type, or "".
+/// FastFlowLM 1.0.15 takes PNG, JPEG and WebP only.
+GAIA_API std::string npuImageRefusal(const std::string& modelId, const std::string& mimeType);
+
 /// A single piece of message content — either text or a base64 data-URI image.
 struct ContentPart {
     enum class Kind { TEXT, IMAGE_URL };
@@ -87,6 +91,16 @@ public:
 
     /// Produce the raw data URI string (same value as toContentPart().imageUrl).
     GAIA_API std::string toDataUri() const;
+
+    /// The most pixels a picture is sent to a model with. A 1400x900 screenshot
+    /// crashes Qwen4 on Loom, and past this size every model only gets slower.
+    static constexpr std::size_t kMaxModelPixels = 1000000;
+
+    /// This image with at most maxPixels pixels, proportions kept, re-encoded
+    /// as PNG (transparency flattened onto white). An image already within the
+    /// limit, or a WebP (not decodable here), comes back unchanged.
+    /// Throws std::invalid_argument when the bytes don't decode as an image.
+    GAIA_API Image fitWithin(std::size_t maxPixels = kMaxModelPixels) const;
 
 private:
     Image() = default;
@@ -246,8 +260,8 @@ struct ToolParameter {
     ToolParamType type = ToolParamType::UNKNOWN;
     bool required = true;
     std::string description;
-    /// The JSON schema sent for this parameter in place of the bare type, for an array or
-    /// object whose shape the model must be told. Null = type and description only.
+    /// The JSON schema sent for this parameter in place of the bare type, for a parameter
+    /// whose shape the model must be told. Null = type and description only.
     json schema = nullptr;
 };
 
@@ -293,6 +307,10 @@ struct ToolInfo {
     bool atomic = false;
     ToolPolicy policy = ToolPolicy::ALLOW;                // default = backwards-compatible
     bool enabled = true;                                  // false = hidden from prompt + rejected on execute
+    // false = held back from the sent tool list, so it costs prompt room only
+    // when a run picks it into the starting set or reaches it through
+    // call_tool. Still searchable, still runnable, still permission-checked.
+    bool listed = true;
     std::optional<ToolValidateCallback> validateArgs;     // per-tool argument validator
 
     // MCP metadata (populated when tool comes from MCP server)
@@ -332,6 +350,10 @@ struct ToolInfo {
     /// False only when the tool never reads or changes the process's working folder
     /// (including relative paths), so a multi-chat host can run it without locking it.
     bool usesWorkingFolder = true;
+
+    /// Arguments that only title the call for a person (a command's "description").
+    /// The tool ignores them, and an approval or a no is remembered without them.
+    std::vector<std::string> displayOnlyArgs;
 };
 
 // ---- LLM Usage Statistics ----

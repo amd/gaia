@@ -66,7 +66,7 @@ class RetryBudget:
 
 
 #: Lemonade model labels that never make a chat model.
-_NON_CHAT_LABELS = frozenset(
+NON_CHAT_LABELS = frozenset(
     {
         "embeddings",
         "embedding",
@@ -78,6 +78,11 @@ _NON_CHAT_LABELS = frozenset(
         "stt",
         "transcription",
         "realtime-transcription",
+        "classification",
+        "video",
+        "image-to-video",
+        "3d",
+        "audio-generation",
     }
 )
 _NETWORK_RE = re.compile(
@@ -134,7 +139,17 @@ def is_chat_catalog_entry(entry: Dict[str, Any], *, experimental: bool) -> bool:
     if "embed" in str(entry.get("id") or "").lower():
         return False
     # ``chat`` wins: FLM omni models are labeled both ``chat`` and ``audio``.
-    return "chat" in labels or not labels & _NON_CHAT_LABELS
+    return "chat" in labels or not labels & NON_CHAT_LABELS
+
+
+def withheld_npu_build(model_id: str, chosen: Iterable[str]) -> bool:
+    """True for an NPU build no list offers: not one of ``NPU_OFFERED_MODELS``
+    and not in *chosen*, the models the user already picked or added."""
+    from gaia.llm.lemonade_client import NPU_OFFERED_MODELS, runs_on_npu
+
+    return runs_on_npu(model_id) and not any(
+        ids_match(model_id, m) for m in (*NPU_OFFERED_MODELS, *chosen)
+    )
 
 
 def roles_for(model_id: str, chat_model: Optional[str]) -> List[str]:
@@ -383,8 +398,8 @@ def memory_fit(
                 "tight": False,
             }
     mr = find_model_requirement(model_id)
-    kv = kv_cache_for(mr, capacity) if mr else 0.0
-    kv += runtime_extra_gb(recipe, float(size_gb))
+    # A MODELS entry's charge already holds its engine's extra memory.
+    kv = kv_cache_for(mr, capacity) if mr else runtime_extra_gb(recipe, float(size_gb))
     memory_only = MachineCapacity(capacity.memory_gb, capacity.memory_source, None)
     verdict = check_fit(float(size_gb), memory_only, kv)
     need = required_memory_gb(float(size_gb), kv)

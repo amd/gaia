@@ -599,6 +599,42 @@ def test_run_text_prints_only_the_answer(stub_env, capsys):
     assert agent.console.silence_final_answer is True
 
 
+class _PlannedAgent(_StubAgent):
+    """Sketches a plan through the real headless console, as the agent does."""
+
+    def __init__(self, config):
+        super().__init__(config)
+        from gaia.agents.base.console import SilentConsole
+
+        self.console = SilentConsole()
+
+    def process_query(self, text):
+        self.console.print_plan([{"tool": "web_search", "tool_args": {}}], 0)
+        self.console.print_final_answer("pong")
+        return {"status": "success", "result": "pong"}
+
+
+@pytest.mark.parametrize("fmt", ["text", "json"])
+def test_a_plan_never_shows_in_gaia_p_output(stub_env, monkeypatch, capsys, fmt):
+    monkeypatch.setattr(sys.modules["gaiapy.agent"], "GaiaAgent", _PlannedAgent)
+    assert print_mode.run("say pong", model="m1", output_format=fmt) == 0
+    captured = capsys.readouterr()
+    assert "plan" not in captured.err.lower()
+    if fmt == "text":
+        assert captured.out == "pong\n"
+    else:
+        record = json.loads(captured.out)
+        assert record["result"] == "pong"
+        assert record["num_tool_calls"] == 0
+
+
+def test_gaia_p_builds_its_agent_without_the_step_list(stub_env):
+    """No update_plan and no stage rule: a benchmark's prompt and call count stay honest."""
+    assert print_mode.run("say pong", model="m1", output_format="json") == 0
+    config = _StubAgent.instances[-1].config
+    assert not getattr(config, "step_list", False)
+
+
 def test_run_json_prints_one_parseable_object(stub_env, capsys):
     _StubAgent.result = {
         "status": "success",
@@ -1647,7 +1683,7 @@ def test_a_relayed_turn_refuses_a_service_set_to_another_harness(
     out, err = capsys.readouterr()
     assert json.loads(out)["is_error"] is True
     assert "set to run gaiacpp" in err
-    assert "Settings › Agent & model" in err
+    assert "Settings › Agent" in err
     assert "gaia config set flagship_agent gaiapy" in err
     assert relay == []
     downloads.assert_not_called()

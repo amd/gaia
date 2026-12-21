@@ -131,9 +131,3 @@
     gap: 6px;
 }
 
-/* Where Undo would be, on an agent that keeps no record to undo from. */
-.turn-changes.is-unavailable {
-    display: flex;
-    flex-wrap: wrap;
-    color: var(--text-muted);
-}

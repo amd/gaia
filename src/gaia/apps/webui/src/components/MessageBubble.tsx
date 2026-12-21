@@ -23,10 +23,12 @@ import { remarkKeepIndent } from '../utils/remarkKeepIndent';
 import { remarkSkillCommand } from '../utils/remarkSkillCommand';
 import { useInstalledSkills } from '../utils/installedSkills';
 import { namesASkill } from '../utils/skillCommand';
+import { mergeWithBuiltinCommands } from '../utils/builtinCommands';
+import { browserPaneApi } from '../stores/browserPaneStore';
 import { SkillMention } from './SkillMention';
 import { normalizeMathDelimiters } from '../utils/mathDelimiters';
 import { remarkNumericColumns } from '../utils/remarkNumericColumns';
-import { AgentActivity, timelineShowsFinalGlyph, toolActionLabel } from './AgentActivity';
+import { AgentActivity, InLiveRow, timelineShowsFinalGlyph, toolActionLabel } from './AgentActivity';
 import { EmailConnectCta, isAuthRequiredMessage } from './email/EmailConnectCta';
 import { RenderCard } from './render/RenderCard';
 import * as api from '../services/api';
@@ -35,6 +37,7 @@ import { plainAnswerText } from '../utils/plainText';
 import { AnswerStats } from './AnswerStats';
 import { dropErrorsEchoedInAnswer, isErrorContent, isModelFailure, namesAgentLog } from '../utils/answerErrors.core';
 import { SERVER_CANCELLED_TEXT, splitCutOff, turnEnding } from '../utils/turnEnding.core';
+export { SERVER_CANCELLED_TEXT };
 
 export { dropErrorsEchoedInAnswer, isErrorContent, isModelFailure, namesAgentLog, splitCutOff, turnEnding };
 import { displayModelName, useInferencePlace, useModelNames } from '../stores/modelStore';
@@ -45,7 +48,6 @@ import { LiveEyes, MoodEyes } from './StepGlyph';
 import type { Message, AgentStep, RenderCardData, SkillInfo } from '../types';
 import { TurnChanges } from './TurnChanges';
 import { DocumentCards } from './artifact-pane/DocumentCards';
-import { ranChangingTool } from '../hooks/useSessionProgram';
 import { ReadAloudButton, ReadAloudError, ReadAloudNote } from './ReadAloudButton';
 import { TroubleshootingReport, namesFailureRecord, type ReportClasses } from './TroubleshootingReport';
 import { CODE_COLLAPSE_LINES, CODE_PREVIEW_LINES, ExpandToggle, countLines, isLongUserMessage, lineCount, messageExcerpt, sizeLabel } from './LongContent';
@@ -112,19 +114,21 @@ interface MessageBubbleProps {
     latencyMs?: number;
     /** A fix under the bubble explains the failure, so it drops its own banner. */
     fixShownBelow?: boolean;
-    /** The model's current phase while streaming; null shows "Thinking...". */
+    /** The model's current phase while streaming; null shows "Thinking". */
     liveStatus?: string | null;
     /** What a running tool's own model calls are doing; shown on that tool's row. */
     toolStatus?: string | null;
     /** The run is blocked on the user's approval or answer; the indicator says so instead of timing the model. */
     awaitingUser?: boolean;
+    /** When the running turn began, so its live clock counts from there after a chat switch too. */
+    turnStartedAt?: number;
 }
 
 
 
 /**
  * Live status next to GAIA's name: the model's current phase ("Reading your request",
- * "Reasoning — 38 words so far"), or "Thinking..." until the first one arrives.
+ * "Reasoning — 38 words so far"), or "Thinking" until the first one arrives.
  * One calm line in the UI font; the whole label shows at once.
  */
 function ThinkingIndicator({ active, label, awaitingUser = false, glyph = 'brain' }: { active: boolean; label?: string | null; awaitingUser?: boolean; glyph?: EyesGlyph }) {
@@ -135,6 +139,8 @@ function ThinkingIndicator({ active, label, awaitingUser = false, glyph = 'brain
     const waitingOnModel = active && !awaitingUser && isModelWaitLabel(label);
     const modelWaitElapsed = useElapsedSeconds(waitingOnModel);
     const place = useInferencePlace();
+    // On a run's live line, that line's eyes and clock already show.
+    const inRow = useContext(InLiveRow);
 
     // Her mood often arrives with the answer's first words: the eyes stay to play it, then fold away.
     if (!active) return <MoodEyes glyph={glyph} />;
@@ -143,10 +149,10 @@ function ThinkingIndicator({ active, label, awaitingUser = false, glyph = 'brain
 
     return (
         <span className={`thinking-indicator${!awaitingUser ? ' is-live' : ''}`}>
-            <span className="step-glyph is-live" aria-hidden="true"><LiveEyes phase={eyesPhase(label, awaitingUser)} /></span>
+            {!inRow && <span className="step-glyph is-live" aria-hidden="true"><LiveEyes phase={eyesPhase(label, awaitingUser)} /></span>}
             <span>
                 <span className="thinking-indicator-text">{text}</span>
-                {!awaitingUser && elapsed >= PHASE_ELAPSED_MIN_S && (
+                {!inRow?.clock && !awaitingUser && elapsed >= PHASE_ELAPSED_MIN_S && (
                     <span className="thinking-indicator-elapsed"> · <bdi dir="ltr">{elapsed}s</bdi></span>
                 )}
             </span>
@@ -315,7 +321,7 @@ function formatCutOffTools(
     return Array.from(new Set(labels)).join(', ');
 }
 
-export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActive, cards, onDelete, onResend, extraActions, onTryAgain, onContinue, onRegenerate, onEditStart, editing = false, editDraft = null, onEditDraft, onEdit, onEditCancel, laterCount = 0, latest = false, latencyMs, fixShownBelow = false, liveStatus, toolStatus, awaitingUser }: MessageBubbleProps) {
+export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActive, cards, onDelete, onResend, extraActions, onTryAgain, onContinue, onRegenerate, onEditStart, editing = false, editDraft = null, onEditDraft, onEdit, onEditCancel, laterCount = 0, latest = false, latencyMs, fixShownBelow = false, liveStatus, toolStatus, awaitingUser, turnStartedAt }: MessageBubbleProps) {
     const t = useT();
     useModelNames();
     const echo = useMemo(() => {
@@ -366,10 +372,13 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
             : cleanedContent),
         [cleanedContent, isStreaming, message.failure, message.role, t],
     );
-    // What the user typed marks the skill command it ran; an answer is left as written.
+    // What the user typed marks the skill or built-in command it ran; an answer is left as written.
     const namesSkill = userParts !== null && namesASkill(userParts.text);
     const installed = useInstalledSkills(namesSkill);
-    const userSkills = namesSkill ? installed : null;
+    const userSkills = useMemo(
+        () => (namesSkill ? mergeWithBuiltinCommands(installed, !!browserPaneApi(), (key) => t(key)) : null),
+        [namesSkill, installed, t],
+    );
     // What GAIA's eyes settle on once the reply is done: a strong reaction's icon,
     // a question mark when it ends on a question, otherwise the brain.
     const settledMood = useMemo(
@@ -381,6 +390,9 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
         : 'brain';
     // Where this turn's mood and icon live: on its last thought, or on a line of their own.
     // Decided once, so nothing appears or moves when the reply finishes.
+    // A turn that ended short stays open, so the user sees what happened.
+    const endedShort = message.role === 'assistant' && !isStreaming
+        && turnEnding(message.content, stopState, isError || Boolean(endedBy)) !== undefined;
     const finalOnTimeline = useMemo(() => timelineShowsFinalGlyph(echo.steps ?? [], cleanedContent), [echo.steps, cleanedContent]);
     const hasAnswerText = Boolean(cleanedContent.trim()) && !(stopState && cleanedContent.trim() === SERVER_CANCELLED_TEXT);
     // Stopped before its answer: what it had written to the user is in its notes, so Copy takes those.
@@ -541,9 +553,14 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             awaitingUser={awaitingUser}
                             toolStatus={isStreaming ? toolStatus : null}
                             answer={isStreaming ? undefined : cleanedContent}
+                            workedMs={latencyMs}
+                            keepOpen={endedShort}
+                            startedAt={isStreaming ? turnStartedAt : undefined}
                             liveLine={isStreaming && (
                                 <ThinkingIndicator active={!!agentStepsActive || !cleanedContent} label={liveStatus} awaitingUser={awaitingUser} glyph={final} />
                             )}
+                            modelWorking={!!isStreaming && (!!agentStepsActive || !cleanedContent)}
+                            livePhase={eyesPhase(liveStatus, !!awaitingUser)}
                             // Only once the live line is gone: while it shows, it has the eyes.
                             moodHost={finalOnTimeline && (isStreaming ? !agentStepsActive && !!cleanedContent : latest)}
                             finalGlyph={final}
@@ -731,8 +748,6 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                         <TurnChanges
                             sessionId={message.session_id}
                             messageId={message.id}
-                            ranChangingTool={ranChangingTool(agentSteps)}
-                            agentProgram={message.agentProgram}
                         />
                     )}
                     {message.role === 'assistant' && <ReadAloudNote messageId={readAloudId} />}

@@ -393,7 +393,7 @@ class TestGaiaDispatch:
         content = event["content"]
         assert event["type"] == "agent_error"
         assert content.count("downloaded") == 1
-        assert "Settings > Agent & model" in content
+        assert "Settings > Model provider" in content
         assert ("Local only is on" in content) is local_only
         assert ("Settings > Privacy" in content) is local_only
         for developer_word in ("CLI", "agent card", "re-check", "lemonade-server.ai"):
@@ -1004,7 +1004,7 @@ class TestPlainUserCopy:
             "the daemon refused to ensure the 'gaia' sidecar: Cannot start the "
             "GAIA agent: /bin/gaiacpp --version did not print a version (exit 1): "
             "'gaiacpp: fatal: cannot load model runtime\\n'. Switch back to the "
-            "Python agent in Settings \u203a Agent & model. Sidecar logs: /x/logs.\n"
+            "Python agent in Settings \u203a Agent. Sidecar logs: /x/logs.\n"
             "A problem report for this was saved on this PC as "
             "GF-20261130-001904-b74e; nothing was sent anywhere."
         )
@@ -1050,7 +1050,7 @@ _GAIACPP_NEVER_RAN = (
     "the daemon refused to ensure the 'gaia' sidecar: Cannot start the GAIA "
     "agent: could not run C:\\Users\\me\\.gaia\\bin\\gaiacpp.exe --version to "
     "read its version: [WinError 193] %1 is not a valid Win32 application. "
-    "Switch back to the Python agent in Settings \u203a Agent & model. Sidecar "
+    "Switch back to the Python agent in Settings \u203a Agent. Sidecar "
     "logs: C:\\Users\\me\\.gaia\\agents\\gaia\\logs.\n"
     "A problem report for this was saved on this PC as "
     "GF-20261130-001904-b74e; nothing was sent anywhere."

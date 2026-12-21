@@ -46,6 +46,7 @@ from typing import (
     FrozenSet,
     Iterable,
     List,
+    Mapping,
     Optional,
     Pattern,
     Sequence,
@@ -229,6 +230,7 @@ class ToolLoader:
         mcp_only: bool = False,
         mode: str = "jump",
         triggers: Sequence[Tuple[Pattern[str], FrozenSet[str]]] = (),
+        companions: Optional[Mapping[str, FrozenSet[str]]] = None,
     ) -> None:
         """Build a tool loader.
 
@@ -257,6 +259,8 @@ class ToolLoader:
                 whole registry on the first need outside the list.
             triggers: ``(pattern, tool names)`` pairs; a request matching the
                 pattern adds those tools in retrieval mode.
+            companions: Tool name to the tools it is little use without; in
+                retrieval mode, adding the first adds the rest.
 
         Raises:
             ValueError: *mcp_only* with *core_tools* or *bundles* given, or
@@ -275,6 +279,7 @@ class ToolLoader:
             )
         self._mode = mode
         self._triggers = tuple(triggers)
+        self._companions = dict(companions or {})
         self._core: FrozenSet[str] = frozenset(core_tools)
         self._bundles: List[ToolBundle] = list(bundles)
         self._optional: FrozenSet[str] = frozenset(optional_tools)
@@ -492,14 +497,20 @@ class ToolLoader:
         )
 
     def admit_tools(self, names: Sequence[str], registry: Dict[str, dict]) -> List[str]:
-        """Add a skill's exact *names* to the end of the list; return the list.
+        """Add *names* to the end of the list; return the list.
 
-        Names absent from *registry* are dropped rather than raised: a skill may
-        name a tool this agent does not have, and the loader must not invent
-        capability.
+        In retrieval mode each name brings its companions. Names absent from
+        *registry* are dropped rather than raised: a skill may name a tool this
+        agent does not have, and the loader must not invent capability.
         """
         admitted = []
-        for name in names:
+        wanted = list(names)
+        if self._mode == "retrieval":
+            for name in names:
+                wanted += sorted(
+                    self._companions.get(name, frozenset()) & set(registry)
+                )
+        for name in wanted:
             if name in registry and name not in self._added:
                 self._added.append(name)
                 admitted.append(name)

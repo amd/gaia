@@ -10,6 +10,8 @@ the guard is broken.
 import os
 from pathlib import Path
 
+import pytest
+
 from gaia.daemon import client
 from gaia.llm import lemonade_service
 from gaia.llm.lemonade_embedded import EmbeddedLemonade
@@ -20,8 +22,17 @@ EmbeddedLemonade.stop = lambda self, *a, **k: CALLS.append(("stop", self.root))
 client._spawn_and_wait = lambda *a, **k: CALLS.append(("spawn", None))
 lemonade_service._post_start = lambda *a, **k: CALLS.append(("post_start", None))
 
-REAL_HOME = Path(os.path.expanduser("~")) / ".gaia"
+# The root conftest points HOME at a tmp dir before this file is imported, and
+# records the account's own home here; "~" is the tmp one.
+REAL_USER_HOME = Path(os.environ.get("_GAIA_TEST_REAL_HOME") or os.path.expanduser("~"))
+REAL_HOME = REAL_USER_HOME / ".gaia"
 REAL_DAEMON_HOME = REAL_HOME / "host"
+
+
+@pytest.fixture(autouse=True)
+def _fresh_calls():
+    # One test's recorded call must not fail the next.
+    CALLS.clear()
 
 
 def test_embedded_stop_on_the_real_home_is_refused():
@@ -39,6 +50,9 @@ def test_embedded_stop_on_a_tmp_home_runs(tmp_path):
 
 def test_daemon_spawn_without_gaia_home_is_refused(monkeypatch):
     monkeypatch.delenv("GAIA_HOME", raising=False)
+    # A daemon with no GAIA_HOME uses the home of whoever started it.
+    monkeypatch.setenv("HOME", str(REAL_USER_HOME))
+    monkeypatch.setenv("USERPROFILE", str(REAL_USER_HOME))
     try:
         client._spawn_and_wait(1.0)
     finally:

@@ -1010,8 +1010,21 @@ def test_the_static_server_holds_its_port_on_ipv6_loopback_too(tmp_path):
 
 
 @needs_ipv6
-def test_a_static_server_whose_ipv6_half_is_taken_fails_loudly(tmp_path):
+def test_a_static_server_whose_ipv6_half_is_taken_fails_loudly(tmp_path, monkeypatch):
     from gaia.browser import static_server
+
+    # The IPv4 half takes a port the OS hands out, so a parallel test holding
+    # 127.0.0.1 on the same number can't fail it first.
+    real_serve = static_server.serve
+    ipv4_servers = []
+
+    def serve(directory, port, host="127.0.0.1"):
+        if ":" in host:
+            return real_serve(directory, port, host)
+        ipv4_servers.append(real_serve(directory, 0, host))
+        return ipv4_servers[-1]
+
+    monkeypatch.setattr(static_server, "serve", serve)
 
     with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as held:
         held.bind(("::1", 0))
@@ -1019,6 +1032,8 @@ def test_a_static_server_whose_ipv6_half_is_taken_fails_loudly(tmp_path):
         port = held.getsockname()[1]
         with pytest.raises(OSError, match=r"\[::1\]"):
             static_server.serve_loopback(str(tmp_path), port)
+        # The IPv4 half it had already bound is let go.
+        assert [s.socket.fileno() for s in ipv4_servers] == [-1]
         # And GAIA never picks such a port in the first place.
         assert dev_servers._free_loopback_port(port) is None
 

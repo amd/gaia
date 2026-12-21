@@ -16,6 +16,8 @@
 #include <limits>
 #include <random>
 
+#include "support/env.h"
+
 using namespace gaia;
 namespace fs = std::filesystem;
 
@@ -126,6 +128,45 @@ TEST(DocumentIndexTest, ReindexReplacesAFilesChunks) {
     auto hits = idx.query("epsilon", 5);
     ASSERT_FALSE(hits.empty());
     EXPECT_NE(hits[0].chunk.text.find("epsilon"), std::string::npos);
+}
+
+// Word ids freed by a removed file are reused, so an index that lost and gained files must
+// still answer exactly as one built from the files it ends up with.
+TEST(DocumentIndexTest, AnIndexThatLostAndGainedFilesAnswersAsAFreshOne) {
+    TempDir d;
+    const auto words = [](int seed, int n) {
+        std::string out;
+        for (int i = 0; i < n; ++i) out += "w" + std::to_string((seed * 31 + i * i * 7) % 97) + (i % 12 == 11 ? ". " : " ");
+        return out;
+    };
+    std::vector<std::string> files;
+    for (int i = 0; i < 6; ++i) files.push_back(d.write("f" + std::to_string(i) + ".txt", "only" + std::to_string(i) + " " + words(i, 900)));
+
+    DocumentIndex used;
+    for (int i : {0, 1, 2, 3}) used.indexFile(files[i]);
+    used.removeFile(files[0]);
+    used.removeFile(files[2]);
+    used.indexFile(files[4]);
+    used.removeFile(files[1]);
+    used.indexFile(files[5]);
+    DocumentIndex fresh;
+    for (int i : {3, 4, 5}) fresh.indexFile(files[i]);
+
+    EXPECT_EQ(used.files(), fresh.files());
+    for (const std::string gone : {"only0", "only1", "only2"}) EXPECT_TRUE(used.query(gone, 5).empty()) << gone;
+    for (const std::string q : {"only3", "only4 w7", "only5", "w1 w2 w3", "w40 w41 w96", "w12 nothing"}) {
+        const auto a = used.query(q, 5), b = fresh.query(q, 5);
+        ASSERT_EQ(a.size(), b.size()) << q;
+        ASSERT_FALSE(a.empty()) << q;
+        for (size_t i = 0; i < a.size(); ++i) {
+            EXPECT_EQ(a[i].chunk.text, b[i].chunk.text) << q;
+            EXPECT_DOUBLE_EQ(a[i].score, b[i].score) << q;
+        }
+    }
+    used.clear();
+    EXPECT_TRUE(used.query("w1", 5).empty());
+    used.indexFile(files[0]);
+    EXPECT_FALSE(used.query("only0", 5).empty());
 }
 
 // A directory run asks shouldStop before each file: stopped at once, nothing is indexed; stopped
@@ -331,7 +372,7 @@ TEST(DocumentIndexTest, APdfIsReadWithoutPdftotext) {
 TEST(DocumentIndexTest, AMissingPdfReaderSaysWhatToInstallOrUseInstead) {
     const MissingDocumentReader missing("C:/docs/report.pdf", "pdftotext");
     const std::string user = MissingDocumentReader::remedy("report.pdf", "pdftotext");
-    for (const char* part : {"report.pdf", "pdftotext", "not installed", "poppler", "Full-featured", "Agent & model",
+    for (const char* part : {"report.pdf", "pdftotext", "not installed", "poppler", "Full-featured", "Settings > Agent",
                              "--agent-program gaiapy"}) {
         EXPECT_NE(user.find(part), std::string::npos) << part << " in: " << user;
     }
@@ -344,6 +385,23 @@ TEST(DocumentIndexTest, UnreadableFilesFailLoudly) {
     EXPECT_THROW(DocumentIndex::extractPages((d.path / "missing.pdf").string()), std::runtime_error);
     const std::string fake = d.write("fake.docx", "not a zip");
     EXPECT_THROW(DocumentIndex::extractPages(fake), std::runtime_error);
+}
+
+TEST(DocumentIndexTest, APathInTheHomeFolderIsJudgedAndIndexedThere) {
+    testsupport::ScopedHome home;
+    std::ofstream(home.path() / "policy.txt") << "Remote work requires manager approval.";
+    DocumentIndex idx;
+    ToolRegistry reg;
+    std::vector<std::string> judged;
+    idx.registerTools(reg, [&judged](const std::string& p) {
+        judged.push_back(p);
+        return std::string();
+    });
+    const json r = reg.executeTool("index_document", json{{"path", "~/policy.txt"}});
+    EXPECT_EQ(r["status"], "success") << r.dump();
+    ASSERT_FALSE(judged.empty());
+    EXPECT_TRUE(fs::equivalent(fs::u8path(judged[0]), home.path() / "policy.txt")) << judged[0];
+    EXPECT_EQ(idx.files().count((home.path() / "policy.txt").u8string()), 1u);
 }
 
 TEST(DocumentIndexTest, ToolsIndexFolderQueryAndRespectPathCheck) {

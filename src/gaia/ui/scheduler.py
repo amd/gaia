@@ -767,14 +767,29 @@ def compute_next_run(config: ScheduleConfig, after: datetime = None) -> datetime
         end_h = config.end_hour if config.end_hour is not None else 24
         # "10pm to 2am" (or same start and end) wraps past midnight.
         wraps = end_h <= start_h
+
+        def inside(hour: int) -> bool:
+            if wraps:
+                return hour >= start_h or hour < end_h
+            return start_h <= hour < end_h
+
+        if config.interval_seconds <= 0:
+            raise ValueError("A schedule window needs a positive interval")
         local = candidate.astimezone(zone)
+        if local.fold and inside(local.hour):
+            # Only a whole number of intervals repeats a scheduled wall time.
+            rollback = local.replace(fold=0).utcoffset() - local.utcoffset()
+            if rollback % interval == timedelta(0):
+                # Jump over the repeat, or just its remaining slots on resume.
+                if not local_now.fold:
+                    candidate += rollback
+                    local = candidate.astimezone(zone)
+                else:
+                    while local.fold:
+                        candidate += interval
+                        local = candidate.astimezone(zone)
 
-        if wraps:
-            inside = local.hour >= start_h or local.hour < end_h
-        else:
-            inside = start_h <= local.hour < end_h
-
-        if not inside:
+        if not inside(local.hour):
             start_on_day = _at_local(local.date(), start_h, 0, zone)
             if candidate < start_on_day:
                 candidate = start_on_day

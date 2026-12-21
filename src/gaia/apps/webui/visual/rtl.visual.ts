@@ -12,7 +12,7 @@
 
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
-import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
+import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, answersLike, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
 import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, WRAPPED_DOCUMENT_TEXT, declineDraft, holdOnDraft, withDocument } from './document-scenes';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, agentRow, expectSnugTags, scene, withSetup } from './setup-scenes';
 import { stripIsolates, translateBare } from '../src/i18n/registry';
@@ -992,7 +992,7 @@ for (const locale of ['en', 'ar']) {
             await shot(page, `${hash ? 'chat' : 'new-chat'}-agent-menu-${width}-${locale}`);
             if (width > 480) expect(await audit(page)).toEqual([]);
             await menu.getByRole('button', { name: locale === 'ar' ? 'إعدادات الوكيل…' : 'Agent settings…' }).click();
-            await expect(page.locator('.settings-pane-title')).toHaveText(locale === 'ar' ? /الوكيل والنموذج/ : /^Agent & model$/);
+            await expect(page.locator('.settings-pane-title')).toHaveText(locale === 'ar' ? /^\u2067?الوكيل/ : /^Agent$/);
         });
     }
 }
@@ -1027,6 +1027,89 @@ for (const locale of ['en', 'ar']) {
         const actionsBox = (await page.locator('.sb-row:has(.sb-row-edit) .sb-row-actions').boundingBox())!;
         const overlap = Math.min(editBox.x + editBox.width, actionsBox.x + actionsBox.width) - Math.max(editBox.x, actionsBox.x);
         expect(overlap, 'pin and delete cover the name being typed').toBeLessThanOrEqual(0);
+    });
+
+    // The sidebar once read as one blob: same size and weight everywhere, a gold unread dot.
+    test(`sidebar rows have a type hierarchy, a selection pill and an orange unread dot (${locale})`, async ({ page }) => {
+        const unreadTitle = SESSIONS[1].title;
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await p.route((url) => url.pathname === '/api/sessions', (route) => (route.request().method() === 'GET'
+                ? route.fulfill({ json: { sessions: SESSIONS.map((s) => (s.title === unreadTitle ? { ...s, unread: true, last_run_status: 'done' } : s)), total: SESSIONS.length } })
+                : route.fallback()));
+        });
+        const active = page.locator('.sb-row.is-active');
+        await expect(active).toBeVisible();
+        await expect(page.locator('.sb-row.is-unread .sb-dot')).toBeVisible();
+        await page.mouse.move(700, 450);
+        await shot(page, `sidebar-hierarchy-${locale}`);
+        const m = await page.evaluate(() => {
+            const probe = document.createElement('span');
+            probe.style.cssText = 'position:absolute;background:var(--accent-orange);color:var(--accent-dim)';
+            document.body.append(probe);
+            const want = getComputedStyle(probe);
+            const orange = want.backgroundColor;
+            const pill = want.color;
+            probe.remove();
+            const css = (sel: string) => getComputedStyle(document.querySelector(sel)!);
+            const groups = [...document.querySelectorAll('.sb-group')];
+            const gaps = groups.slice(1).map((g, i) => g.getBoundingClientRect().top - groups[i].getBoundingClientRect().bottom);
+            const row = css('.sb-row.is-active');
+            return {
+                titleSize: css('.sb-row-title').fontSize, titleWeight: css('.sb-row-title').fontWeight,
+                navSize: css('.sb-nav-item').fontSize, navWeight: css('.sb-nav-item').fontWeight,
+                labelSize: css('.sb-group-label').fontSize,
+                dot: css('.sb-row.is-unread .sb-dot').backgroundColor, orange,
+                pillFill: row.backgroundColor, pill, pillBorder: row.borderTopWidth,
+                gaps,
+                kbd: document.querySelectorAll('.sb-nav-kbd').length,
+            };
+        });
+        expect(m.titleSize, 'chat title size').toBe('14px');
+        expect(Number(m.titleWeight), 'chat title weight').toBeGreaterThanOrEqual(600);
+        expect(m.navSize, 'nav label size').toBe('14px');
+        expect(Number(m.navWeight), 'nav label weight').toBeGreaterThanOrEqual(600);
+        expect(m.labelSize, 'group label size').toBe('11px');
+        expect(m.dot, 'unread dot is not the warm orange').toBe(m.orange);
+        expect(m.pillFill, 'selected row is not the accent pill').toBe(m.pill);
+        expect(m.pillBorder, 'selected row has a border').toBe('0px');
+        for (const gap of m.gaps) expect(gap, 'groups sit too close together').toBeGreaterThanOrEqual(23);
+        expect(m.kbd, 'New chat still shows a shortcut box').toBe(0);
+        expect(await audit(page)).toEqual([]);
+
+        // A message hit shows a second line: smaller and lighter than the title above it.
+        await page.route((url) => url.pathname === '/api/sessions/search', (route) => route.fulfill({ json: {
+            query: 'permit', truncated: false,
+            results: [{ session_id: ANSWER_SESSION, title: SESSIONS[0].title, field: 'message', snippet: { before: 'Maya: send the trail-', match: 'permit', after: ' renewal to the county by Sep 5.' } }],
+        } }));
+        await page.locator('.sb-search input').fill('permit');
+        const snippet = page.locator('.sb-row-snippet');
+        await expect(snippet).toBeVisible();
+        await shot(page, `sidebar-hierarchy-snippet-${locale}`);
+        const line = await snippet.evaluate((el) => ({ size: getComputedStyle(el).fontSize, weight: getComputedStyle(el).fontWeight }));
+        expect(line.size, 'second line size').toBe('12px');
+        expect(Number(line.weight), 'second line weight').toBeLessThan(600);
+        expect(await audit(page)).toEqual([]);
+    });
+
+    test(`the collapsed sidebar keeps its icons centred (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await p.addInitScript(() => window.localStorage.setItem('gaia-chat-sidebar-collapsed', 'true'));
+        });
+        const sb = page.locator('.sb.is-collapsed');
+        await expect(sb).toBeVisible();
+        await page.mouse.move(700, 450);
+        await shot(page, `sidebar-collapsed-${locale}`);
+        const off = await sb.evaluate((el) => {
+            const box = el.getBoundingClientRect();
+            const mid = box.left + (box.width - 1) / 2;
+            return [...el.querySelectorAll('.sb-nav-item svg')].map((svg) => {
+                const r = svg.getBoundingClientRect();
+                return Math.abs(r.left + r.width / 2 - mid);
+            });
+        });
+        expect(off.length).toBeGreaterThan(0);
+        for (const d of off) expect(d, 'a collapsed nav icon is off centre').toBeLessThanOrEqual(2);
+        expect(await audit(page)).toEqual([]);
     });
 
     test(`right-clicking a sidebar chat opens its context menu cleanly (${locale})`, async ({ page }) => {
@@ -1128,6 +1211,32 @@ for (const locale of ['ar', 'en']) {
             expect(m.overlap, 'rename, pin and delete cover the title').toBeLessThanOrEqual(0);
         });
     }
+}
+
+const NEXT_CHAT = SESSIONS[1];
+const NEXT_CHAT_MESSAGES = {
+    ...MESSAGES,
+    messages: MESSAGES.messages.map((m) => ({ ...m, session_id: NEXT_CHAT.id, content: m.role === 'user' ? 'Draft the volunteer email' : 'Here is a draft for the Kestrel trail crew.' })),
+};
+
+for (const locale of ['ar', 'en']) {
+    // The open chat was deleted from another window: the view once kept its messages under a "New chat" header (#10931).
+    test(`a chat deleted elsewhere leaves the screen for the next chat (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => answersLike(p, NEXT_CHAT.id, NEXT_CHAT_MESSAGES));
+        await expect(page.locator('.msg-assistant').first()).toContainText('Rainier this weekend');
+        const remaining = SESSIONS.filter((s) => s.id !== ANSWER_SESSION);
+        await page.route((url) => url.pathname === '/api/sessions', (route) => (route.request().method() === 'GET'
+            ? route.fulfill({ json: { sessions: remaining, total: remaining.length } })
+            : route.fallback()));
+        // The chat list is checked every 5 s; the event stream stays quiet in these scenes.
+        await expect(page.locator('.sb-row')).toHaveCount(remaining.length, { timeout: 15_000 });
+        await expect(page.locator('.task-title')).toContainText(NEXT_CHAT.title);
+        await expect(page.locator('.sb-row.is-active .sb-row-title')).toContainText(NEXT_CHAT.title);
+        await expect(page.locator('.msg-assistant')).toHaveCount(1);
+        await expect(page.locator('.msg-assistant')).toContainText('Kestrel trail crew');
+        await shot(page, `chat-deleted-elsewhere-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
 }
 
 const START_TASKS = {
@@ -1284,6 +1393,8 @@ for (const locale of ['ar', 'en']) {
         await open(page, `#${ANSWER_SESSION}`, locale, withGuideCards);
         await expect(page.locator('.render-guide__title', { hasText: 'خبز الموز' })).toBeVisible();
         await expect(page.locator('.render-calc')).toBeVisible();
+        // The card's buttons are its own explanation: no tip banner over them.
+        await expect(page.locator('.render-guide [role="note"]')).toHaveCount(0);
         expect(await audit(page)).toEqual([]);
         const boxDrop = await page.locator('.render-calc__field').evaluateAll((fields) =>
             fields.map((f) => Math.round(f.querySelector('.render-calc__box')!.getBoundingClientRect().top - f.getBoundingClientRect().top)));
@@ -1623,10 +1734,7 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
-/** The backend's English notice for a call Full access approved without asking. */
-const FULL_ACCESS_NOTICE = "Full access is on, so GAIA didn't ask first. Writing file: notes.txt";
-
-/** A turn that wrote a file in Full access: the notice above the answer, the changed-files row under it. */
+/** A turn that wrote a file in Full access: the call's unasked mark, the changed-files row under the answer. */
 async function withFullAccessWrite(page: Page): Promise<void> {
     await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) =>
         route.fulfill({
@@ -1636,8 +1744,7 @@ async function withFullAccessWrite(page: Page): Promise<void> {
                     {
                         id: 2, session_id: ANSWER_SESSION, role: 'assistant', content: 'كتبت ملاحظاتك في الملف.', created_at: NOW.toISOString(), rag_sources: null,
                         agent_steps: [
-                            { id: 1, type: 'status', label: FULL_ACCESS_NOTICE, active: false, success: false, timestamp: 1 },
-                            { id: 2, type: 'tool', label: 'Write file', tool: 'write_file', narration: 'Writing file: notes.txt', active: false, success: true, timestamp: 2 },
+                            { id: 2, type: 'tool', label: 'Write file', tool: 'write_file', narration: 'Writing file: notes.txt', active: false, success: true, autoApproved: 'full_access', timestamp: 2 },
                         ],
                     },
                 ],
@@ -1659,12 +1766,13 @@ async function withFullAccessWrite(page: Page): Promise<void> {
 }
 
 for (const locale of ['ar', 'en']) {
-    test(`the Full access notice and the changed-files row follow the UI language (${locale})`, async ({ page }) => {
+    test(`the Full access mark and the changed-files row follow the UI language (${locale})`, async ({ page }) => {
         await open(page, `#${ANSWER_SESSION}`, locale, withFullAccessWrite);
         const answer = page.locator('.msg-assistant');
         await expect(answer.locator('.turn-changes-row')).toBeVisible();
-        // One quiet chip for the calls Full access ran without asking, not a warning line each.
-        await expect(answer.locator('.flow-auto-approved .quiet-note-chip')).toBeVisible();
+        // A step that changed something keeps its own row; opened, it says it ran unasked.
+        await answer.locator('.flow-tool-header').first().click();
+        await expect(answer.locator('.flow-tool-unasked')).toBeVisible();
         await expect(answer.locator('.flow-warning')).toHaveCount(0);
         await shot(page, `full-access-write-${locale}`);
         expect(await audit(page)).toEqual([]);
@@ -1703,32 +1811,14 @@ async function withNativeWrite(page: Page): Promise<void> {
 }
 
 for (const locale of ['ar', 'en']) {
-    test(`a gaiacpp turn that wrote a file says undo is not available (${locale})`, async ({ page }) => {
+    test(`a gaiacpp turn that wrote a file shows no undo area at all (${locale})`, async ({ page }) => {
         await open(page, `#${ANSWER_SESSION}`, locale, withNativeWrite);
-        const note = page.locator('.msg-assistant .turn-changes.is-unavailable');
-        await expect(note).toBeVisible();
-        await expect(note).toContainText(locale === 'ar' ? 'سريع وخفيف' : 'Fast and light');
-        await shot(page, `native-no-undo-chip-${locale}`);
-        await note.locator('.quiet-note-chip').click();
-        await expect(note.locator('.quiet-note-detail')).toContainText(locale === 'ar' ? 'لا يسجّل' : "doesn't record");
+        await expect(page.locator('.msg-assistant')).toBeVisible();
+        await nextFrames(page);
+        await expect(page.locator('.msg-assistant .turn-changes')).toHaveCount(0);
         await expect(page.locator('.msg-assistant .turn-changes-btn')).toHaveCount(0);
-        if (locale === 'ar') expect(await untranslated(page, '.turn-changes')).toEqual([]);
         await shot(page, `native-no-undo-${locale}`);
         expect(await audit(page)).toEqual([]);
-    });
-
-    test(`the same turn on the Python agent has no such line (${locale})`, async ({ page }) => {
-        // The line waits on this answer, so its absence is only checked once it has arrived.
-        const asked = page.waitForResponse((res) => new URL(res.url()).pathname === `/api/sessions/${ANSWER_SESSION}/capabilities`);
-        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
-            await withNativeWrite(p);
-            await p.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/capabilities`, (route) =>
-                route.fulfill({ json: { session_id: ANSWER_SESSION, agent_type: 'gaia', skills: [], program: 'gaiapy', tools: [] } }));
-        });
-        await expect(page.locator('.msg-assistant')).toBeVisible();
-        await asked;
-        await nextFrames(page);
-        await expect(page.locator('.turn-changes.is-unavailable')).toHaveCount(0);
     });
 }
 
@@ -1946,6 +2036,167 @@ for (const locale of ['ar', 'en']) {
         await expect(page.locator('.msg-assistant')).not.toContainText('read back to confirm');
         expect(await audit(page)).toEqual([]);
         await page.screenshot({ path: info.outputPath(`checked-answer-${locale}.png`) });
+    });
+}
+
+const STAGE_TEXTS = ['Get the price', 'Check market signals', 'Weigh the evidence'];
+
+/** A Bitcoin turn the model split into stages: finished, or stopped on the second stage. */
+function withStages(stopped: boolean) {
+    const step = (id: number, extra: Record<string, unknown>) => ({ id, active: false, timestamp: id * 1000, ...extra });
+    const stages = (id: number, marks: string[]) => step(id, {
+        type: 'plan', label: 'Created plan', planSteps: STAGE_TEXTS, planNarrations: STAGE_TEXTS, stageStatuses: marks, success: true,
+    });
+    const read = (id: number, page: string, done = true) => step(id, {
+        type: 'tool', label: 'Using fetch_page', tool: 'fetch_page', narration: `Reading web page: ${page}`, detail: `url: https://${page}`,
+        ...(done ? { success: true, result: 'ok' } : {}),
+    });
+    return async (page: Page): Promise<void> => {
+        await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) =>
+            route.fulfill({
+                json: {
+                    messages: [
+                        { id: 1, session_id: ANSWER_SESSION, role: 'user', content: 'Look up the BTC price and say whether it has bottomed', created_at: NOW.toISOString(), rag_sources: null },
+                        {
+                            id: 2, session_id: ANSWER_SESSION, role: 'assistant', created_at: NOW.toISOString(), rag_sources: null,
+                            content: stopped ? '' : 'Bitcoin is at **$42,400**, down 16.8% today. No bottom yet: it is still making lower lows.',
+                            ...(stopped ? { stopped: true } : {}),
+                            agent_steps: [
+                                stages(1, ['in_progress', 'pending', 'pending']),
+                                read(2, 'coingecko.com/en/coins/bitcoin'),
+                                stages(3, ['completed', 'in_progress', 'pending']),
+                                read(4, 'coindesk.com/markets/bitcoin-fear-and-greed', !stopped),
+                            ],
+                        },
+                    ],
+                    total: 2,
+                },
+            }),
+        );
+    };
+}
+
+for (const locale of ['ar', 'en']) {
+    test(`a finished turn opens to its stages, ticking only the ones it worked on (${locale})`, async ({ page }, info) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, withStages(false));
+        await page.locator('.msg-assistant .flow-steps-summary').first().click();
+        await expect(page.locator('.flow-stage')).toHaveCount(3);
+        // The model answered without ticking the last stage, and did no work under it.
+        expect(await page.locator('.flow-stage').evaluateAll((els) => els.map((el) => el.className))).toEqual([
+            'flow-stage done', 'flow-stage done', 'flow-stage pending',
+        ]);
+        // Each stage opens to its own steps.
+        await page.locator('.flow-stage').nth(1).locator('button.flow-stage-head').click();
+        await expect(page.locator('.flow-stage').nth(1).locator('.flow-stage-steps')).toContainText('coindesk.com');
+        expect(await audit(page)).toEqual([]);
+        await page.locator('.msg-assistant').screenshot({ path: info.outputPath(`stages-done-${locale}.png`) });
+    });
+
+    test(`a stopped turn folds, and opens on the stage it reached (${locale})`, async ({ page }, info) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, withStages(true));
+        await expect(page.locator('.msg-assistant .flow-steps-summary')).toHaveCount(1);
+        await expect(page.locator('.flow-stage')).toHaveCount(0);
+        await page.locator('.msg-assistant').screenshot({ path: info.outputPath(`stages-stopped-folded-${locale}.png`) });
+        await page.locator('.msg-assistant .flow-steps-summary').click();
+        await expect(page.locator('.flow-stage')).toHaveCount(3);
+        expect(await page.locator('.flow-stage').evaluateAll((els) => els.map((el) => el.className))).toEqual([
+            'flow-stage done', 'flow-stage stopped', 'flow-stage pending',
+        ]);
+        expect(await audit(page)).toEqual([]);
+        await page.locator('.msg-assistant').screenshot({ path: info.outputPath(`stages-stopped-${locale}.png`) });
+    });
+}
+
+/** A saved answer whose turn took the given steps. */
+function withTurn(agentSteps: Record<string, unknown>[], content = 'Done.') {
+    return async (page: Page): Promise<void> => {
+        await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) =>
+            route.fulfill({
+                json: {
+                    messages: [
+                        { id: 1, session_id: ANSWER_SESSION, role: 'user', content: 'Look up the BTC price and say whether it has bottomed', created_at: NOW.toISOString(), rag_sources: null },
+                        { id: 2, session_id: ANSWER_SESSION, role: 'assistant', created_at: NOW.toISOString(), rag_sources: null, content, agent_steps: agentSteps },
+                    ],
+                    total: 2,
+                },
+            }),
+        );
+    };
+}
+
+const turnStep = (id: number, extra: Record<string, unknown>) => ({ id, active: false, timestamp: id * 1000, ...extra });
+const stageList = (id: number, marks: string[], texts = STAGE_TEXTS) => turnStep(id, {
+    type: 'plan', label: 'Created plan', planSteps: texts, planNarrations: texts, stageStatuses: marks, success: true,
+});
+const pageRead = (id: number, page: string) => turnStep(id, {
+    type: 'tool', label: 'Using fetch_page', tool: 'fetch_page', narration: `Reading web page: ${page}`, detail: `url: https://${page}`, success: true, result: 'ok',
+});
+
+for (const locale of ['ar', 'en']) {
+    test(`a folded turn with stages keeps its warning in view (${locale})`, async ({ page }, info) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, withTurn([
+            stageList(1, ['in_progress', 'pending', 'pending']),
+            pageRead(2, 'coingecko.com/en/coins/bitcoin'),
+            pageRead(3, 'coindesk.com/markets/bitcoin-fear-and-greed'),
+            turnStep(4, { type: 'status', label: 'Detected repetitive tool call pattern. Execution paused.', success: false }),
+        ], 'Bitcoin is at **$42,400**. I stopped repeating the same lookup.'));
+        await expect(page.locator('.msg-assistant .flow-steps-summary')).toHaveCount(1);
+        await expect(page.locator('.flow-stages')).toHaveCount(0);
+        await expect(page.locator('.msg-assistant .flow-warning')).toHaveCount(1);
+        // A line still in English reads left to right in Arabic too, so its full stop stays at the end.
+        expect(await page.locator('.msg-assistant .flow-warning span').evaluate((el) => getComputedStyle(el).direction)).toBe('ltr');
+        expect(await audit(page)).toEqual([]);
+        await page.locator('.msg-assistant').screenshot({ path: info.outputPath(`stages-folded-warning-${locale}.png`) });
+    });
+
+    test(`a replan files the earlier work under one line (${locale})`, async ({ page }, info) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, withTurn([
+            stageList(1, ['in_progress', 'pending', 'pending']),
+            pageRead(2, 'coingecko.com/en/coins/bitcoin'),
+            stageList(3, ['in_progress', 'pending'], ['Compare with gold', 'Write the verdict']),
+            pageRead(4, 'goldprice.org'),
+        ], 'Bitcoin fell further than gold this week.'));
+        await page.locator('.msg-assistant .flow-steps-summary').first().click();
+        expect(await page.locator('.flow-stage').evaluateAll((els) => els.map((el) => el.className))).toEqual([
+            'flow-stage done earlier', 'flow-stage done', 'flow-stage pending',
+        ]);
+        await page.locator('.flow-stage.earlier button.flow-stage-head').click();
+        await expect(page.locator('.flow-stage.earlier .flow-stage-steps')).toContainText('coingecko.com');
+        expect(await audit(page)).toEqual([]);
+        await page.locator('.msg-assistant').screenshot({ path: info.outputPath(`stages-replan-${locale}.png`) });
+    });
+
+    test(`a long stage list shows five and offers the rest (${locale})`, async ({ page }, info) => {
+        const seven = ['Get the price', 'Check volume', 'Check funding rates', 'Read the news', 'Compare with gold', 'Weigh the evidence', 'Write the verdict'];
+        await open(page, `#${ANSWER_SESSION}`, locale, withTurn([
+            stageList(1, ['completed', 'completed', 'completed', 'completed', 'in_progress', 'pending', 'pending'], seven),
+            pageRead(2, 'goldprice.org'),
+        ], 'Bitcoin fell further than gold this week.'));
+        await page.locator('.msg-assistant .flow-steps-summary').first().click();
+        await expect(page.locator('.flow-stage:not(.more)')).toHaveCount(5);
+        await expect(page.locator('.flow-stage.more')).toHaveCount(1);
+        expect(await audit(page)).toEqual([]);
+        await page.locator('.msg-assistant').screenshot({ path: info.outputPath(`stages-long-${locale}.png`) });
+        await page.locator('.flow-stage.more button').click();
+        await expect(page.locator('.flow-stage')).toHaveCount(7);
+    });
+
+    test(`a command GAIA ran without asking is marked on its row (${locale})`, async ({ page }, info) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, withTurn([
+            turnStep(1, {
+                type: 'tool', label: 'Using run_shell_command', tool: 'run_shell_command', narration: 'Listing files in src', modelTitle: true,
+                autoApproved: 'full_access', detail: 'command: rm -rf ~/Documents/old-drafts, description: Listing files in src', success: true, result: 'ok',
+            }),
+        ], 'Done.'));
+        const row = page.locator('.msg-assistant .flow-tool-header');
+        await expect(row).toHaveCount(1);
+        await expect(row).toHaveAttribute('title', 'rm -rf ~/Documents/old-drafts');
+        await expect(row.locator('.flow-tool-unasked-mark')).toBeVisible();
+        expect(await audit(page)).toEqual([]);
+        await page.locator('.msg-assistant').screenshot({ path: info.outputPath(`unasked-row-${locale}.png`) });
+        await row.click();
+        await expect(page.locator('.msg-assistant .flow-io-in')).toHaveText('rm -rf ~/Documents/old-drafts');
+        await page.locator('.msg-assistant').screenshot({ path: info.outputPath(`unasked-row-opened-${locale}.png`) });
     });
 }
 
@@ -2514,11 +2765,15 @@ for (const [locale, reading] of [['ar', 'جارٍ قراءة طلبك'], ['en', 
         const line = page.locator('.thinking-indicator').last();
         await expect(line.locator('.thinking-indicator-text')).toContainText(reading);
         await page.clock.setFixedTime(NOW.getTime() + 12_000);
-        const seconds = line.locator('.thinking-indicator-elapsed bdi');
+        // The line has one clock, counting from when the message was sent.
+        const seconds = page.locator('.flow-live-row').last().locator('.flow-tool-latency');
         await expect(seconds).toHaveText(/^\d+s$/);
+        await expect(line.locator('.thinking-indicator-elapsed')).toHaveCount(0);
         expect(await seconds.evaluate((el) => getComputedStyle(el).direction)).toBe('ltr');
         // GAIA's eyes lead the line: a drawn 16px square on the side the text starts from.
-        const eyes = line.locator('.gaia-eyes');
+        // They are the turn's line's own, so they stay put once the first step starts.
+        const row = page.locator('.flow-live-row').last();
+        const eyes = row.locator('.gaia-eyes');
         await expect(eyes).toHaveAttribute('data-eyes', 'read');
         const eyesBox = (await eyes.boundingBox())!;
         const textBox = (await line.locator('.thinking-indicator-text').boundingBox())!;
@@ -2530,7 +2785,7 @@ for (const [locale, reading] of [['ar', 'جارٍ قراءة طلبك'], ['en', 
         expect(await eyes.evaluate((el) => getComputedStyle(el).scale))
             .toBe(locale === 'ar' ? '-1 1' : 'none');
         // They sit in a fixed slot, the same as a step's icon, so the text beside them never moves.
-        const slot = (await line.locator('.step-glyph').boundingBox())!;
+        const slot = (await row.locator('.step-glyph').boundingBox())!;
         expect([slot.width, slot.height]).toEqual([16, 16]);
         await shot(page, `live-status-${locale}`);
         expect(await audit(page)).toEqual([]);
@@ -2570,7 +2825,7 @@ for (const locale of ['ar', 'en']) {
 }
 
 for (const locale of ['en', 'ar']) {
-    test(`GAIA's eyes take each running step's icon spot, then become its blue icon (${locale})`, async ({ page }, testInfo) => {
+    test(`GAIA's eyes take the running step's icon spot, then each step gets its own icon (${locale})`, async ({ page }, testInfo) => {
         const theme = testInfo.project.name === 'dark' ? 'dark' : 'light';
         await page.addInitScript(() => {
             const real = window.fetch;
@@ -2597,24 +2852,24 @@ for (const locale of ['en', 'ar']) {
         // Measured in one pass: a row can re-render between two separate calls.
         // Only slots that are rendered count; one inside a folded part of the page has no box.
         const edges = async () => {
-            const boxes = await page.locator('.agent-activity .step-glyph').evaluateAll((glyphs) =>
+            const boxes = await page.locator('.agent-activity .flow-card .step-glyph').evaluateAll((glyphs) =>
                 glyphs.filter((g) => g.checkVisibility()).map((g) => { const b = g.getBoundingClientRect(); return [b.x, b.width, b.height]; }));
             expect(boxes.length).toBeGreaterThanOrEqual(2);
             for (const [, width, height] of boxes) expect([width, height]).toEqual([16, 16]);
             return boxes.map(([x, width]) => (locale === 'ar' ? Math.round(x + width) : Math.round(x)));
         };
 
-        // 1. A live thought: the eyes, where the spinner used to be.
+        // 1. A live thought: the eyes, on the turn's one line.
+        const line = page.locator('.flow-live-row');
         await send([{ type: 'thinking', content: 'The minutes are in notes.txt.' }]);
-        await expect(page.locator('.flow-reasoning.live .step-glyph .gaia-eyes')).toHaveAttribute('data-eyes', 'think');
+        await expect(line.locator('.step-glyph .gaia-eyes')).toHaveAttribute('data-eyes', 'think');
         await expect(page.locator('.flow-tool-spinner')).toHaveCount(0);
         await shot(page, `step-rows-thinking-${theme}-${locale}`);
         expect(await audit(page)).toEqual([]);
 
-        // 2. A running call: the eyes move to its spot.
+        // 2. A running call: the line names it, and the eyes read.
         await send([{ type: 'tool_start', tool: 'read_file', narration: 'Reading file: notes.txt' }]);
-        const call = page.locator('.flow-tool').last();
-        await expect(call.locator('.step-glyph .gaia-eyes')).toHaveAttribute('data-eyes', 'read');
+        await expect(line.locator('.step-glyph .gaia-eyes')).toHaveAttribute('data-eyes', 'read');
         await expect(page.locator('.flow-tool-spinner')).toHaveCount(0);
         await shot(page, `step-rows-tool-${theme}-${locale}`);
         expect(await audit(page)).toEqual([]);
@@ -2627,12 +2882,102 @@ for (const locale of ['en', 'ar']) {
         ]);
         // The page clock is frozen; let the moment the last step waits for GAIA's mood pass.
         await page.clock.setFixedTime(NOW.getTime() + 10_000);
+        // The line opens to the steps so far, each with its own icon.
+        await line.click();
+        const call = page.locator('.flow-card .flow-tool').last();
         await expect(call.locator('.step-glyph .gaia-eyes')).toHaveCount(0);
         await expect(call.locator('.step-glyph svg.flow-tool-icon')).toBeVisible();
-        await expect(page.locator('.flow-reasoning').last().locator('.step-glyph .gaia-eyes')).toHaveAttribute('data-eyes', 'brain');
+        await expect(page.locator('.flow-card .flow-reasoning').last().locator('.step-glyph .gaia-eyes')).toHaveAttribute('data-eyes', 'brain');
         // Every label starts at the same edge, eyes or icon.
         expect(new Set(await edges()).size).toBe(1);
         await shot(page, `step-rows-done-${theme}-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+}
+
+for (const locale of ['en', 'ar']) {
+    test(`a turn with stages keeps one live line, and the same eyes, under its list (${locale})`, async ({ page }, testInfo) => {
+        const theme = testInfo.project.name === 'dark' ? 'dark' : 'light';
+        await page.addInitScript(() => {
+            const real = window.fetch;
+            window.fetch = (input, init) => {
+                if (!String(input).includes('/chat/send')) return real(input, init);
+                const body = new ReadableStream({
+                    start(controller) {
+                        (window as unknown as { __send: (e: unknown) => void }).__send = (event) =>
+                            controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+                    },
+                });
+                return Promise.resolve(new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }));
+            };
+        });
+        await open(page, `#${ANSWER_SESSION}`, locale, undefined, theme);
+        const send = (events: unknown[]) => page.evaluate((list) => {
+            for (const e of list) (window as unknown as { __send: (e: unknown) => void }).__send(e);
+        }, events);
+        const box = page.getByRole('textbox').first();
+        await box.fill('Look up the BTC price and say whether it has bottomed');
+        await box.press('Enter');
+        await page.waitForFunction(() => '__send' in window);
+        const stages = (marks: string[]) => ({ type: 'plan', steps: STAGE_TEXTS, step_narrations: STAGE_TEXTS, stage_statuses: marks });
+
+        await send([
+            stages(['in_progress', 'pending', 'pending']),
+            { type: 'tool_start', tool: 'fetch_page', narration: 'Reading web page: coingecko.com/en/coins/bitcoin' },
+        ]);
+        const line = page.locator('.flow-live-row');
+        await expect(line).toHaveCount(1);
+        await expect(line).toContainText('coingecko.com');
+        await page.evaluate(() => { (window as unknown as { __eyes: Element | null }).__eyes = document.querySelector('.flow-live-row .step-glyph'); });
+
+        await send([
+            { type: 'tool_end', success: true },
+            stages(['completed', 'in_progress', 'pending']),
+            { type: 'tool_start', tool: 'fetch_page', narration: 'Reading web page: coindesk.com/markets/bitcoin-fear-and-greed' },
+        ]);
+        await expect(line).toContainText('coindesk.com');
+        await expect(page.locator('.flow-stage.done')).toHaveCount(1);
+        // The line is under the list, not in a stage, and its eyes are the same ones: they never jumped.
+        await expect(page.locator('.flow-stages .flow-live-row')).toHaveCount(0);
+        expect(await page.evaluate(() => {
+            const kept = (window as unknown as { __eyes: Element | null }).__eyes;
+            return !!kept && kept.isConnected && kept === document.querySelector('.flow-live-row .step-glyph');
+        })).toBe(true);
+        await expect(line.locator('.step-glyph.is-live')).toHaveCount(1);
+        await shot(page, `stages-running-${theme}-${locale}`);
+        expect(await audit(page)).toEqual([]);
+
+        // A finished stage opens to the steps it took.
+        const first = page.locator('.flow-stage').first().locator('button.flow-stage-head');
+        await first.click();
+        await expect(first).toHaveAttribute('aria-expanded', 'true');
+        await expect(page.locator('.flow-stage').first().locator('.flow-stage-steps')).toContainText('coingecko.com');
+        await shot(page, `stages-running-opened-${theme}-${locale}`);
+        expect(await audit(page)).toEqual([]);
+
+        // The model's words inside a stage add no second folded line: what came before opens with the live card.
+        await send([
+            { type: 'tool_end', success: true },
+            { type: 'commentary', content: 'The fear and greed index loaded. Now the funding rates.' },
+            { type: 'tool_start', tool: 'fetch_page', narration: 'Reading web page: coinglass.com/FundingRate' },
+        ]);
+        await expect(line).toContainText('coinglass.com');
+        await expect(page.locator('.agent-activity.active .flow-steps-summary')).toHaveCount(0);
+        await shot(page, `stages-running-words-${theme}-${locale}`);
+        await line.click();
+        await expect(page.locator('.flow-live + .flow-card, .flow-group .flow-card').last()).toContainText('coindesk.com');
+        await shot(page, `stages-running-words-opened-${theme}-${locale}`);
+        await line.click();
+        expect(await audit(page)).toEqual([]);
+
+        // While GAIA waits on an approval, the stage under way says so.
+        await send([
+            { type: 'tool_end', success: true },
+            { type: 'tool_start', tool: 'run_shell_command', narration: 'Running command: ls ~/Downloads' },
+            { type: 'permission_request', tool: 'run_shell_command', tool_label: 'Running a shell command', confirm_id: 'c-stage', args: { command: 'ls ~/Downloads' } },
+        ]);
+        await expect(page.locator('.flow-stage.waiting')).toHaveCount(1);
+        await shot(page, `stages-waiting-${theme}-${locale}`);
         expect(await audit(page)).toEqual([]);
     });
 }
@@ -2804,13 +3149,15 @@ for (const locale of ['ar', 'en'] as const) {
         const box = page.getByRole('textbox').first();
         await box.fill('Read the four files');
         await box.press('Enter');
-        const live = page.locator('.flow-steps.live');
+        // The turn's one line opens to the steps so far.
+        await page.locator('.flow-live-row').click();
+        const live = page.locator('.agent-activity.active .flow-card');
         await expect(live.locator('.flow-tool')).toHaveCount(4);
-        await expect(live.locator('.flow-tool-thought-mark')).toHaveCount(4);
         await expect(live.locator('.flow-reasoning')).toHaveCount(1);
         await expect(live.locator('.flow-thought-hacker')).toHaveCount(0);
         await shot(page, `thoughtful-steps-${locale}`);
         await live.locator('.flow-tool-header').first().click();
+        await live.locator('.flow-tool-thought .flow-details-toggle').first().click();
         await expect(live.locator('.flow-tool-thought')).toContainText('expenses_oct.csv');
         await shot(page, `thoughtful-steps-open-${locale}`);
         expect(await audit(page)).toEqual([]);
@@ -2834,6 +3181,8 @@ async function expectClearOfPanel(page: Page): Promise<void> {
             const left = Math.max(x, rowBox.x);
             width = Math.max(0, Math.min(x + width, rowBox.x + rowBox.width) - left);
             x = left;
+            // Scrolled wholly out of the row, so not drawn at all.
+            if (width === 0) continue;
         }
         expect(x + width <= panel.x || x >= panel.x + panel.width).toBe(true);
     }
@@ -2848,6 +3197,8 @@ test('resource usage strip', async ({ page }) => {
     // The unit follows the Arabic figures, not only the English in brackets, which a narrow tile cuts.
     await expect(strip.locator('.kind-network')).toContainText(/↑[^(]*0[^(]*↓[^(]*8\.0[^(]*Kbps/);
     await expect(strip.locator('.kind-speed .resource-value')).toHaveText('41.2 tok/s');
+    // Stats appear without a banner explaining that they do.
+    await expect(page.locator('.resource-hidden-note')).toHaveCount(0);
     // The close button sits at the row's end, which is the left in rtl.
     const closeBox = (await strip.getByRole('button', { name: 'إخفاء استخدام الموارد' }).boundingBox())!;
     const firstTile = (await strip.locator('li').first().boundingBox())!;
@@ -2856,6 +3207,24 @@ test('resource usage strip', async ({ page }) => {
     expect(await audit(page)).toEqual([]);
     await page.screenshot({ path: 'visual/test-results/resource-strip-ar.png' });
 });
+
+for (const lang of ['en', 'de', 'es-419', 'ar'] as const) {
+    test(`a network reading changing length moves no tile (${lang})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, lang, withResourceStrip);
+        const strip = page.locator('section.resource-strip');
+        await expect(strip.locator('li[data-kind]')).toHaveCount(10);
+        const detail = strip.locator('.kind-network .resource-detail');
+        const reading = (await detail.textContent())!;
+        const boxes = () => strip.locator('li[data-kind]').evaluateAll((items) =>
+            items.map((li) => { const r = li.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top), Math.round(r.width)]; }));
+        const show = (text: string) => detail.evaluate((el, s) => { el.textContent = s; }, text);
+        await show(reading.replace(/\d+(\.\d+)?/g, '0'));
+        const narrow = await boxes();
+        // The widest a rate gets: formatRate gives "99.9" below 100 and "160" above.
+        await show(reading.replace(/\d+(\.\d+)?/g, '99.9').replace(/[KG]bps/, 'Mbps'));
+        expect(await boxes()).toEqual(narrow);
+    });
+}
 
 /** Each stat label the strip cuts short or its close button covers, as "label: why". */
 const hiddenStatLabels = (page: Page): Promise<string[]> =>
@@ -2909,7 +3278,7 @@ test.describe('on a touch screen', () => {
             await box.press('Enter');
             const live = page.locator('.streaming-bubble');
             await expect(live).toContainText('The action items from the Aug 28 meeting are');
-            await expect(live.locator('.flow-tool')).toHaveCount(1);
+            await expect(live.locator('.flow-live-row')).toBeVisible();
             await expect(page.locator('.composer-send.is-stop')).toBeVisible();
             const strip = page.locator('section.resource-strip');
             await expect(strip.locator('.kind-speed')).toHaveClass(/is-live/);
@@ -2919,17 +3288,20 @@ test.describe('on a touch screen', () => {
             expect(stripBox.y + stripBox.height <= bubbleBox.y || bubbleBox.y + bubbleBox.height <= stripBox.y).toBe(true);
             expect(await audit(page)).toEqual([]);
             await page.screenshot({ path: `visual/test-results/resource-strip-touch-mid-reply-${lang}.png` });
+            await live.locator('.flow-live-row').click();
+            await expect(live.locator('.flow-tool')).toHaveCount(1);
         });
     }
 });
 
-test('closing the resource usage strip says how to bring it back', async ({ page }) => {
+test('closing the resource usage strip offers it back in one short line', async ({ page }) => {
     await withPanelOpen(page);
     await open(page, `#${ANSWER_SESSION}`, 'ar', withResourceStrip);
     await page.getByRole('region', { name: 'استخدام الموارد على هذا الجهاز' }).getByRole('button', { name: 'إخفاء استخدام الموارد' }).click();
     const note = page.locator('.resource-hidden-note');
-    await expect(note).toContainText('أيقونة النبض');
+    await expect(note).toContainText('استخدام الموارد مخفي.');
     await expect(note.getByRole('button')).toBeVisible();
+    expect((await note.boundingBox())!.height, 'the note wraps onto a second line').toBeLessThan(40);
     await expectClearOfPanel(page);
     expect(await audit(page)).toEqual([]);
     await page.screenshot({ path: 'visual/test-results/resource-strip-ar-closed.png' });
@@ -3122,8 +3494,8 @@ for (const locale of ['ar', 'en'] as const) {
             const box = page.getByRole('textbox').first();
             await box.fill('List every action item in the minutes');
             await box.press('Enter');
-            const row = page.locator('.flow-tool.active').last();
-            await expect.poll(() => shownText(row.locator('.flow-tool-label'))).toContain(status[locale]);
+            const row = page.locator('.flow-live-row');
+            await expect.poll(() => shownText(row.locator('.flow-live-title'))).toContain(status[locale]);
             expect(await row.evaluate((el) => getComputedStyle(el).direction)).toBe(locale === 'ar' ? 'rtl' : 'ltr');
             await shot(page, `tool-status-${status.name}-${locale}`);
             expect(await audit(page)).toEqual([]);
@@ -3151,7 +3523,7 @@ test('a long running command in an Arabic step row shows the start of the comman
     const box = page.getByRole('textbox').first();
     await box.fill('Build the report');
     await box.press('Enter');
-    const label = page.locator('.flow-tool.active').last().locator('.flow-tool-label');
+    const label = page.locator('.flow-live-title');
     await expect(label).toContainText('cd /var/folders');
     const start = await label.evaluate((el) => {
         const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
@@ -3172,6 +3544,71 @@ test('a long running command in an Arabic step row shows the start of the comman
     expect(start!.right).toBeLessThanOrEqual(start!.boxRight + 1);
     await shot(page, 'running-command-ar-long');
 });
+
+for (const locale of ['ar', 'en'] as const) {
+    test(`a running command shows its last lines under its row (${locale})`, async ({ page }) => {
+        const lines = ['step 1', 'step 2', `copying ${'build/output/'.repeat(20)}report.pdf`];
+        await runCommandPrinting(page, locale, lines);
+        // Shut, the turn's one line carries the output; opened, the running row in the card does.
+        await expect(page.locator('.flow-live > .flow-tool-live .flow-tool-live-line')).toHaveCount(3);
+        await page.locator('.flow-live-row').last().click();
+        const row = page.locator('.flow-tool.active').last();
+        const live = row.locator('.flow-tool-live');
+        await expect(live.locator('.flow-tool-live-line')).toHaveCount(3);
+        // Output is left-to-right code even in an Arabic page, and sits under the row on its start side.
+        const layout = await row.evaluate((el) => {
+            const block = el.querySelector('.flow-tool-live') as HTMLElement;
+            const pre = block.querySelector('pre') as HTMLElement;
+            const first = block.querySelector('.flow-tool-live-line') as HTMLElement;
+            const label = el.querySelector('.flow-tool-label') as HTMLElement;
+            const r = block.getBoundingClientRect();
+            const l = label.getBoundingClientRect();
+            const t = document.createRange();
+            t.selectNodeContents(first);
+            const text = t.getBoundingClientRect();
+            const long = block.querySelectorAll('.flow-tool-live-line')[2] as HTMLElement;
+            const row = el.getBoundingClientRect();
+            const rtl = getComputedStyle(el).direction === 'rtl';
+            return {
+                startGap: rtl ? row.right - r.right : r.left - row.left,
+                labelGap: rtl ? row.right - l.right : l.left - row.left,
+                rowDir: getComputedStyle(el).direction,
+                preDir: getComputedStyle(pre).direction,
+                textLeft: text.left - first.getBoundingClientRect().left,
+                insideRow: r.left >= el.getBoundingClientRect().left - 1 && r.right <= el.getBoundingClientRect().right + 1,
+                longCut: long.scrollWidth > long.clientWidth,
+            };
+        });
+        expect(layout.rowDir).toBe(locale === 'ar' ? 'rtl' : 'ltr');
+        expect(layout.preDir).toBe('ltr');
+        expect(layout.textLeft).toBeLessThan(2);
+        // Indented from the row's start side, so it reads as the step's own output.
+        expect(layout.startGap).toBeGreaterThan(10);
+        expect(layout.startGap).toBeLessThanOrEqual(layout.labelGap + 1);
+        expect(layout.insideRow).toBe(true);
+        expect(layout.longCut).toBe(true);
+        expect(await live.getAttribute('aria-label')).toBeTruthy();
+        await shot(page, `running-command-output-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+
+    test(`a command's short output sits against its row's start edge (${locale})`, async ({ page }) => {
+        await runCommandPrinting(page, locale, ['step 1', 'step 2']);
+        await page.locator('.flow-live-row').last().click();
+        const block = page.locator('.flow-tool.active .flow-tool-live').last();
+        await expect(block.locator('.flow-tool-live-line')).toHaveCount(2);
+        const gap = await block.evaluate((el) => {
+            const r = el.getBoundingClientRect();
+            const t = document.createRange();
+            t.selectNodeContents(el.querySelector('.flow-tool-live-line') as HTMLElement);
+            const text = t.getBoundingClientRect();
+            // From the border on the start side to the nearest edge of the text.
+            return getComputedStyle(el).direction === 'rtl' ? r.right - text.right : text.left - r.left;
+        });
+        expect(gap).toBeLessThan(40);
+        expect(await audit(page)).toEqual([]);
+    });
+}
 
 test('documents', async ({ page }) => {
     await open(page);
@@ -3208,6 +3645,41 @@ test('document being indexed', async ({ page }) => {
 });
 
 for (const locale of ['en', 'ar']) {
+    // Adding a folder is a background job: the dialog lists each file with its state, and a failed one says why (#10930).
+    test(`a folder being added shows each file's state (${locale})`, async ({ page }) => {
+        const folder = 'C:\\Users\\me\\Documents\\reports';
+        const job = {
+            job_id: 'job-1', state: 'running', folder, recursive: false, total: 5, indexed: 1, failed: 1, skipped: 0,
+            skipped_files: [], skipped_images: 0, documents: [], errors: ['broken.docx: The file appears to be corrupted'],
+            failures: [{ file: 'broken.docx', kind: 'corrupted' }],
+            files: [
+                { file: 'q3-board.pdf', state: 'done', doc_id: 'd1', chunk_count: 44 },
+                { file: 'broken.docx', state: 'failed', error_kind: 'corrupted', error: 'RAG indexing failed for broken.docx: The file appears to be corrupted' },
+                { file: 'readings-2026.csv', state: 'embedding', chunks_done: 412, chunks_total: 1180 },
+                { file: 'lease-agreement-final.pdf', state: 'queued' },
+                { file: 'تقرير الميزانية.xlsx', state: 'queued' },
+            ],
+        };
+        await open(page, '', locale, async (p) => {
+            await p.route('**/api/documents/upload-path', (route) =>
+                route.fulfill({ status: 400, json: { detail: { status: 'is_folder', message: `${folder} is a folder, not a file.` } } }));
+            await p.route('**/api/documents/index-folder', (route) => route.fulfill({ json: job }));
+            await p.route('**/api/documents/index-jobs/job-1', (route) => route.fulfill({ json: job }));
+        });
+        await page.locator('.sb').getByRole('button', { name: /Documents/ }).click();
+        await page.locator('.path-input').fill(folder);
+        await page.locator('.path-input').press('Enter');
+        const box = page.locator('.doc-folder-job');
+        await expect(box.locator('.doc-folder-job-file')).toHaveCount(5);
+        await expect(box).toContainText(locale === 'ar' ? 'يبدو أن' : 'looks damaged');
+        await expect(box.getByRole('button')).toBeVisible();
+        if (locale === 'ar') expect(await untranslated(page, '.doc-folder-job', 'bdi')).toEqual([]);
+        await shot(page, `documents-${locale}-folder-job`);
+        expect(await audit(page)).toEqual([]);
+    });
+}
+
+for (const locale of ['en', 'ar']) {
     // A long library: one-line drop zone, a filter, and which chats each document is in.
     test(`a long document library says where each document is used (${locale})`, async ({ page }) => {
         const docs = ['q3-board.pdf', 'lease-agreement-final.pdf', 'garden-notes.txt', 'تقرير الميزانية.xlsx', 'meeting-notes.md', 'recipes.docx', 'taxes-2025.pdf']
@@ -3216,7 +3688,7 @@ for (const locale of ['en', 'ar']) {
             await p.route('**/api/documents', (route) => route.fulfill({ json: { documents: docs, total: docs.length, total_size_bytes: 1, total_chunks: 1 } }));
         });
         await page.locator('.sb').getByRole('button', { name: /Documents/ }).click();
-        await expect(page.locator('.doc-usage')).toHaveCount(docs.length);
+        await expect(page.locator('.doc-meta')).toHaveCount(docs.length);
         await expect(page.locator('.doc-filter-input')).toBeVisible();
         await page.locator('.doc-row').nth(1).hover();
         await shot(page, `documents-${locale}-long-library`);
@@ -3224,6 +3696,61 @@ for (const locale of ['en', 'ar']) {
         await page.locator('.doc-filter-input').fill('notes');
         await expect(page.locator('.doc-row:visible')).toHaveCount(2);
         await shot(page, `documents-${locale}-filtered`);
+        expect(await audit(page)).toEqual([]);
+    });
+}
+
+for (const locale of ['en', 'ar']) {
+    // Every line in the library was the same grey weight: seven lines of explanation before the first document.
+    test(`the document library leads with one action and reads as grouped rows (${locale})`, async ({ page }) => {
+        const docs = [
+            { id: 'h1', filename: 'Quarterly business review for the regional sales team final draft v7.pdf', sessions_using: 3 },
+            { id: 'o1', filename: 'garden-notes.txt', sessions_using: 0 },
+            { id: 'o2', filename: 'تقرير الميزانية.xlsx', sessions_using: 2 },
+        ].map((d) => ({ ...d, filepath: `C:/docs/${d.filename}`, file_size: 82, chunk_count: 1, indexing_status: 'complete', indexed_at: new Date(NOW.getTime() - 3 * 60_000).toISOString(), last_accessed_at: null }));
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await p.route((url) => url.pathname === '/api/documents', (route) =>
+                route.fulfill({ json: { documents: docs, total: docs.length, total_size_bytes: 246, total_chunks: 3 } }));
+            const sessions = SESSIONS.map((s) => (s.id === ANSWER_SESSION ? { ...s, document_ids: ['h1'] } : s));
+            await p.route((url) => url.pathname === '/api/sessions', (route) =>
+                route.fulfill({ json: { sessions, total: sessions.length } }));
+        });
+        await page.locator('.sb').getByRole('button', { name: /Documents|المستندات/ }).click();
+        const modal = page.locator('.doc-modal');
+        await expect(modal.locator('.doc-row')).toHaveCount(3);
+        // Browse sits inside the drop zone; the formats are its tooltip, not a line of text.
+        await expect(modal.locator('.drop-zone .drop-zone-browse')).toBeVisible();
+        await expect(modal.locator('.drop-zone')).toHaveAttribute('title', /PDF/);
+        await expect(modal.locator('.drop-hint, .doc-target-hint, .doc-path-hint, .path-hint')).toHaveCount(0);
+        await expect(modal.locator('.path-subfolders input[type="checkbox"]')).not.toBeChecked();
+        // The open chat's documents come first, under a heading; no per-row usage tag.
+        const titles = modal.locator('.doc-group-title');
+        await expect(titles).toHaveCount(2);
+        await expect(modal.locator('.doc-group').first().locator('.doc-row')).toHaveCount(1);
+        // Rows: no border, a bolder name than the muted line under it, actions hidden until hover or focus.
+        const look = await modal.locator('.doc-row').first().evaluate((row) => {
+            const name = getComputedStyle(row.querySelector('.doc-name')!);
+            const meta = getComputedStyle(row.querySelector('.doc-meta')!);
+            return {
+                border: getComputedStyle(row).borderTopWidth,
+                nameWeight: Number(name.fontWeight), metaWeight: Number(meta.fontWeight),
+                nameColor: name.color, metaColor: meta.color,
+                actions: getComputedStyle(row.querySelector('.doc-row-actions')!).opacity,
+            };
+        });
+        expect(look.border).toBe('0px');
+        expect(look.nameWeight).toBeGreaterThan(look.metaWeight);
+        expect(look.nameColor).not.toBe(look.metaColor);
+        expect(look.actions).toBe('0');
+        // A long name loses its middle, so the extension stays in view.
+        await expect(modal.locator('.doc-name-tail').first()).toHaveText(/\.pdf$/);
+        await expect(modal.locator('.doc-name-tail').first()).toBeInViewport();
+        await shot(page, `documents-${locale}-grouped`);
+        expect(await audit(page)).toEqual([]);
+        // Keyboard focus reveals a row's actions as hover does.
+        await modal.locator('.doc-row').nth(1).locator('.doc-delete').focus();
+        await expect.poll(() => modal.locator('.doc-row').nth(1).locator('.doc-row-actions').evaluate((el) => getComputedStyle(el).opacity)).toBe('1');
+        await shot(page, `documents-${locale}-grouped-focus`);
         expect(await audit(page)).toEqual([]);
     });
 }
@@ -3251,6 +3778,7 @@ for (const locale of ['en', 'ar']) {
         await page.locator('.sb').getByRole('button', { name: /Documents/ }).click();
         await expect(page.locator('.empty-docs')).toBeVisible();
         const topEmpty = await settledTop();
+        await shot(page, `documents-${locale}-empty`);
         listed = true;
         // Re-open, which lists again: the same dialog with three rows.
         await page.keyboard.press('Escape');
@@ -3457,9 +3985,9 @@ for (const locale of ['ar', 'en']) {
 
         listable = true;
         await page.locator('.doc-load-error button').click();
-        // Row actions used to be invisible until hover, even with keyboard focus on them.
+        // Row actions rest hidden for a clean list, but keyboard focus must still reveal them.
         const actions = page.locator('.doc-row-actions').first();
-        expect(Number(await actions.evaluate((el) => getComputedStyle(el).opacity))).toBeGreaterThanOrEqual(0.5);
+        await expect(actions).toHaveCSS('opacity', '0');
         await page.locator('.doc-delete').focus();
         await expect(actions).toHaveCSS('opacity', '1');
         await page.locator('.doc-delete').click();
@@ -4418,12 +4946,12 @@ test.describe('English', () => {
         expect(await audit(page)).toEqual([]);
     });
 
-    test('closing the resource usage strip says how to bring it back', async ({ page }) => {
+    test('closing the resource usage strip offers it back in one short line', async ({ page }) => {
         await withPanelOpen(page);
         await open(page, `#${ANSWER_SESSION}`, 'en', withResourceStrip);
         await page.getByRole('button', { name: 'Hide resource usage' }).click();
         const note = page.locator('.resource-hidden-note');
-        await expect(note).toContainText('pulse icon');
+        await expect(note).toHaveText(/^Resource usage hidden\./);
         await expectClearOfPanel(page);
         expect(await audit(page)).toEqual([]);
         await page.screenshot({ path: 'visual/test-results/resource-strip-en-closed.png' });
@@ -4753,6 +5281,30 @@ const leftoverEnglish = (root: Page) =>
 
 
 /** Saves what a test sees when GAIA_VISUAL_SHOTS names a folder, so a person can read it. */
+// Sends a message whose reply is a shell command still running, having printed `lines`.
+async function runCommandPrinting(page: Page, locale: string, lines: string[]): Promise<void> {
+    await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+        await p.addInitScript((shown) => {
+            const realFetch = window.fetch.bind(window);
+            window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+                const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+                if (!url.includes('/api/chat/send')) return realFetch(input, init);
+                const send = (e: object) => new TextEncoder().encode(`data: ${JSON.stringify(e)}\n\n`);
+                const body = new ReadableStream<Uint8Array>({
+                    start(controller) {
+                        controller.enqueue(send({ type: 'tool_start', tool: 'run_shell_command', detail: '', narration: 'Running command: ./build.sh' }));
+                        controller.enqueue(send({ type: 'status', phase: 'command_output', message: shown[shown.length - 1], lines: shown }));
+                    },
+                });
+                return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+            };
+        }, lines);
+    });
+    const box = page.getByRole('textbox').first();
+    await box.fill('Build it');
+    await box.press('Enter');
+}
+
 async function shot(page: Page, name: string): Promise<void> {
     await expectNoFixtureGap(page);
     const dir = process.env.GAIA_VISUAL_SHOTS;
@@ -4766,9 +5318,11 @@ interface ModelPageOptions {
     fireworks?: Record<string, unknown>;
     localOnly?: boolean;
     agent?: AgentProgramsAnswers;
+    /** Settings › Agent (the agent, the model in use, its context and thinking) or Model provider. */
+    section?: 'agent' | 'model';
 }
 
-async function openModelPage(page: Page, locale: string, { models = MODEL_LIST, status, theme = 'light', fireworks, localOnly = false, agent }: ModelPageOptions = {}): Promise<void> {
+async function openModelPage(page: Page, locale: string, { models = MODEL_LIST, status, theme = 'light', fireworks, localOnly = false, agent, section = 'model' }: ModelPageOptions = {}): Promise<void> {
     await open(page, '', locale, async (p) => {
         await withModelPage(p, models, SETUP_PLAN, status, fireworks, localOnly);
         if (agent) await withAgentPrograms(p, agent);
@@ -4776,8 +5330,8 @@ async function openModelPage(page: Page, locale: string, { models = MODEL_LIST, 
     const sidebar = page.getByRole('button', { name: /Open sidebar/ });
     if (await sidebar.isVisible()) await sidebar.click();
     await page.getByRole('button', { name: /Settings/ }).first().click();
-    await page.getByRole('dialog').locator('[data-section="model"]').click();
-    await expect(page.locator('.model-in-use-name')).toBeVisible();
+    await page.getByRole('dialog').locator(`[data-section="${section}"]`).click();
+    await expect(page.locator(section === 'agent' ? '.model-in-use-name' : '.run-mode-card').first()).toBeVisible();
 }
 
 const scrollPane = (page: Page, to: 'top' | 'bottom') =>
@@ -4789,7 +5343,7 @@ for (const locale of ['ar', 'en']) {
     test.describe(`settings model page (${locale})`, () => {
         // A terminal session put the GAIA agent on gaiacpp while gaiapy is saved: the card says which answers.
         test('the agent choice while the other program answers', async ({ page }) => {
-            await openModelPage(page, locale, { agent: { running: 'gaiacpp' } });
+            await openModelPage(page, locale, { agent: { running: 'gaiacpp' }, section: 'agent' });
             const agent = page.locator('.agent-choice');
             const note = agent.locator('.agent-choice-why[role="status"]');
             await expect(note).toBeVisible();
@@ -4807,7 +5361,7 @@ for (const locale of ['ar', 'en']) {
             for (const expanded of [false, true]) {
                 const state = `${noGaiacpp ? 'unavailable-' : ''}${expanded ? 'expanded' : 'collapsed'}`;
                 test(`the agent choice (${state})`, async ({ page }) => {
-                    await openModelPage(page, locale, noGaiacpp ? { agent: { gaiacpp: 'unavailable' } } : {});
+                    await openModelPage(page, locale, { ...(noGaiacpp ? { agent: { gaiacpp: 'unavailable' as const } } : {}), section: 'agent' });
                     const agent = page.locator('.agent-choice');
                     await expect(agent.locator('[role="radio"]')).toHaveCount(2);
                     await expect(agent.locator('.agent-choice-off')).toHaveCount(noGaiacpp ? 1 : 0);
@@ -4842,8 +5396,7 @@ for (const locale of ['ar', 'en']) {
                         expect(await name.evaluate((el) => getComputedStyle(el).direction)).toBe('ltr');
                     }
                     await expectSnugTags(agent);
-                    // The section is named for both: the nav and the pane's title.
-                    await expect(page.locator('.settings-pane-title')).toHaveText(locale === 'ar' ? /الوكيل والنموذج/ : /^Agent & model$/);
+                    await expect(page.locator('.settings-pane-title')).toHaveText(locale === 'ar' ? /^\u2067?الوكيل/ : /^Agent$/);
                     await shot(page, `model-${locale}-agent-${state}`);
                     expect(await audit(page)).toEqual([]);
                 });
@@ -4851,7 +5404,7 @@ for (const locale of ['ar', 'en']) {
         }
 
         test('gaiacpp not on this PC: a Download button on its row, and Download shows a bar', async ({ page }) => {
-            await openModelPage(page, locale, { agent: { gaiacpp: 'downloadable', poll: AGENT_DOWNLOADING } });
+            await openModelPage(page, locale, { agent: { gaiacpp: 'downloadable', poll: AGENT_DOWNLOADING }, section: 'agent' });
             const agent = page.locator('.agent-choice');
             const button = agent.locator('.agent-choice-download');
             await expect(button).toBeVisible();
@@ -4879,7 +5432,7 @@ for (const locale of ['ar', 'en']) {
         });
 
         test('a gaiacpp from another GAIA release is marked out of date, with Update on its row', async ({ page }) => {
-            await openModelPage(page, locale, { agent: { gaiacpp: 'outdated', poll: AGENT_DOWNLOADING } });
+            await openModelPage(page, locale, { agent: { gaiacpp: 'outdated', poll: AGENT_DOWNLOADING }, section: 'agent' });
             const agent = page.locator('.agent-choice');
             const row = agentRow(agent, 'gaiacpp');
             // Still pickable: an older copy is flagged, not blocked.
@@ -4915,7 +5468,7 @@ for (const locale of ['ar', 'en']) {
         });
 
         test('a failed gaiacpp download says so in the card, with Retry', async ({ page }) => {
-            await openModelPage(page, locale, { agent: { gaiacpp: 'downloadable', download: AGENT_DOWNLOADING, poll: AGENT_DOWNLOAD_FAILED } });
+            await openModelPage(page, locale, { agent: { gaiacpp: 'downloadable', download: AGENT_DOWNLOADING, poll: AGENT_DOWNLOAD_FAILED }, section: 'agent' });
             const failed = page.locator('.agent-choice .dl-fail');
             await expect(failed).toBeVisible();
             await expect(failed.getByRole('button')).toBeVisible();
@@ -4924,14 +5477,13 @@ for (const locale of ['ar', 'en']) {
             expect(await audit(page)).toEqual([]);
         });
 
-        test('the model in use and its controls sit above the list', async ({ page }) => {
-            await openModelPage(page, locale);
+        test('Settings › Agent shows the model in use with its context and thinking controls in view', async ({ page }) => {
+            await openModelPage(page, locale, { section: 'agent' });
             await expect(page.locator('#ctx-size')).toBeVisible();
             await expect(page.locator('#thinking-level')).toBeVisible();
             const pane = await page.locator('.settings-scroll').boundingBox();
             const context = await page.locator('#ctx-size').boundingBox();
             expect(context!.y + context!.height).toBeLessThan(pane!.y + pane!.height);
-            await expect(page.locator('.settings-disclosure', { hasText: /Available to download/ }).locator('.model-row').first()).toBeHidden();
             await shot(page, `model-${locale}-top`);
             expect(await audit(page)).toEqual([]);
         });
@@ -5006,12 +5558,11 @@ for (const locale of ['ar', 'en']) {
             expect(await audit(page)).toEqual([]);
         });
 
-        test('cloud tab keeps the local model in use on screen', async ({ page }) => {
+        test('the cloud tab lists its models under the run modes, Local still in use', async ({ page }) => {
             await openModelPage(page, locale);
-            await expect(page.locator('.model-in-use .is-device')).toHaveText('GPU');
             await page.getByRole('radio', { name: /Fireworks AI/ }).click();
             await expect(page.locator('.settings-card .model-row').first()).toBeVisible();
-            await expect(page.locator('.model-in-use .is-device')).toHaveText('GPU');
+            await expect(page.locator('.run-mode-card').first()).toHaveClass(/is-active/);
             await shot(page, `model-${locale}-cloud`);
             expect(await audit(page)).toEqual([]);
         });
@@ -5581,7 +6132,7 @@ for (const locale of ['ar', 'en']) {
             await expect(notice).toBeVisible();
             // First thing in the dialog, above the controls it turns off.
             expect(await notice.evaluate((el) => el.parentElement?.firstElementChild === el)).toBe(true);
-            await expect(page.locator('.doc-modal .drop-zone')).toHaveAttribute('aria-disabled', 'true');
+            await expect(page.locator('.doc-modal .drop-zone-target')).toHaveAttribute('aria-disabled', 'true');
             await expect(page.locator('.doc-modal .path-input')).toBeDisabled();
             await expect(page.getByRole('button', { name: /Browse files/ })).toBeDisabled();
             await shot(page, `documents-${locale}-features-off`);
@@ -5726,7 +6277,7 @@ for (const locale of ['en', 'ar']) {
         await open(page, '', locale, (p) => withModelPage(p, MODEL_LIST, null, undefined, { models_discovered: false, key_source: null, key_hint: null }));
         await modeChip(page).click();
         const menu = page.getByRole('dialog');
-        await expect(menu.getByRole('option').nth(1)).toContainText('Fireworks AI');
+        await expect(menu.getByRole('option').nth(1)).toContainText(locale === 'ar' ? 'غير متصل' : 'Not connected');
         await menu.getByRole('option').nth(1).click();
         await expect(menu.locator('.run-mode-models').getByRole('option')).toHaveCount(1);
         await shot(page, `run-mode-menu-no-key-${locale}`);
@@ -5747,7 +6298,56 @@ for (const locale of ['en', 'ar']) {
     });
 }
 
-/** Settings › Run mode, opened from the run-mode menu's Customize (the way in at every width). */
+/** The AMD LLM Gateway reachable beside a Fireworks key: the menu's three choices. */
+async function withGatewayReachable(page: Page): Promise<void> {
+    await withModelPage(page, MODEL_LIST, null);
+    await page.route('**/api/providers', (route) => route.fulfill({
+        json: {
+            providers: [
+                { id: 'local', name: 'Local', remote: false, privacy_notice: 'Runs on this PC. Nothing leaves your machine.' },
+                { id: 'amd', name: 'AMD LLM Gateway', remote: true, models_discovered: true, key_source: 'stored', key_hint: 'c3d4', network: { reachable: true }, privacy_notice: 'Chat history is sent to the AMD LLM Gateway.' },
+                { id: 'fireworks', name: 'Fireworks AI', remote: true, models_discovered: true, key_source: 'stored', key_hint: 'a1b2', env_var: 'FIREWORKS_API_KEY', privacy_notice: 'Chat history is sent to Fireworks AI.' },
+            ],
+        },
+    }));
+    await page.route('**/api/providers/amd/models', (route) => route.fulfill({
+        json: { provider: 'amd', models: [{ id: 'amd.DeepSeek-V4.1-Flash', context_length: 131072, downloaded: true, labels: [], rank: 1, note: null, evidence: null, price: null }] },
+    }));
+    const view = runModes('local') as { active: string; modes: Array<Record<string, unknown>> };
+    const gateway = {
+        id: 'gateway', active: false, capabilities: (view.modes[1] as { capabilities: unknown }).capabilities,
+        chat: { model: 'amd.DeepSeek-V4.1-Flash', display_name: 'DeepSeek-V4.1-Flash', provider: 'amd', provider_name: 'AMD LLM Gateway', default_model: 'amd.DeepSeek-V4.1-Flash', default_display_name: 'DeepSeek-V4.1-Flash', customized: false },
+    };
+    await page.route('**/api/run-modes', (route) => route.fulfill({ json: { ...view, modes: [view.modes[0], gateway, view.modes[1]] } }));
+}
+
+for (const locale of ['en', 'ar']) {
+    test(`the run-mode menu offers Local, the AMD LLM Gateway and Cloud, each with its own models (${locale})`, async ({ page }) => {
+        await open(page, '', locale, withGatewayReachable);
+        await modeChip(page).click();
+        const menu = page.getByRole('dialog');
+        await expect(menu.getByRole('option')).toHaveCount(3);
+        if (locale === 'en') {
+            await expect(menu.getByRole('option').nth(0)).toContainText('On this PC');
+            await expect(menu.getByRole('option').nth(1)).toContainText('AMD LLM Gateway');
+            await expect(menu.getByRole('option').nth(1)).toContainText("AMD's network");
+            await expect(menu.getByRole('option').nth(2)).toContainText('Third-party providers');
+        }
+        await shot(page, `run-mode-menu-gateway-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        // The gateway's model sits under its own choice, and Cloud lists none of its models.
+        const modelRows = (name: RegExp) => menu.locator('[role="option"]:not([data-row^="mode:"])', { hasText: name });
+        await menu.locator('.run-mode-expand').nth(1).click();
+        await expect(modelRows(/DeepSeek-V4\.1-Flash/)).toHaveCount(1);
+        await menu.locator('.run-mode-expand').nth(2).click();
+        await expect(modelRows(/glm-5p3-flash/).first()).toBeVisible();
+        await expect(modelRows(/DeepSeek-V4\.1-Flash/)).toHaveCount(1);
+        await shot(page, `run-mode-menu-gateway-open-${locale}`);
+        expect((await audit(page)).filter((p) => !p.startsWith('popover opens scrolled'))).toEqual([]);
+    });
+}
+
+/** Settings › Model provider's run-mode cards, opened from the run-mode menu's Customize (the way in at every width). */
 async function openRunModes(page: Page, locale: string, before: (page: Page) => Promise<void>, theme: 'light' | 'dark' = 'light'): Promise<void> {
     await open(page, '', locale, before, theme);
     await modeChip(page).click();
@@ -5859,6 +6459,28 @@ for (const locale of ['en', 'ar']) {
         const tags = await menu.locator('.popover-subheading ~ .popover-row .mc-chip').evaluateAll((chips) => chips.map((c) => c.classList.contains('is-verified')));
         expect(tags[0]).toBe(true);
         expect(tags.slice(tags.indexOf(false))).not.toContain(true);
+    });
+}
+
+for (const locale of ['en', 'de', 'ar']) {
+    test(`the model menu shows a tagged model's whole name and tags an untested backend once (${locale})`, async ({ page }) => {
+        // What Experimental backends adds to the list: Qwen4 on an untested NPU build, and on Loom.
+        const npu = { ...MODEL_LIST[1], id: 'qwen4-35b-a3b-FLM', display_name: 'Qwen4 35B A3B NPU', recipe: 'flm', size_gb: 45, support: 'untested', backend_untested: true };
+        const loom = { ...MODEL_LIST[1], id: 'Qwen4-35B-A3B-Loom', display_name: 'Qwen4 35B A3B on Loom', recipe: 'loom', downloaded: false, state: 'not_downloaded', size_gb: 38.2, support: 'verified', experimental: true };
+        await open(page, '', locale, (p) => withModelPage(p, [MODEL_LIST[0], MODEL_LIST[2], npu, MODEL_LIST[1], loom], null));
+        await modeChip(page).click();
+        const menu = page.getByRole('dialog');
+        await menu.locator('.run-mode-expand').first().click();
+        const npuRow = menu.getByRole('option', { name: /Qwen4 35B A3B NPU/ });
+        await expect(npuRow).toBeVisible();
+        await expect(npuRow.locator('.mc-chip')).toHaveCount(1);
+        await expect(npuRow.locator('.mc-chip')).toHaveClass(/is-untested-backend/);
+        for (const name of ['Qwen4 35B A3B NPU', 'Qwen4 35B A3B on Loom']) {
+            const title = menu.locator('.popover-item-title.is-model', { hasText: name });
+            expect(await title.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), `${name} is cut`).toBe(true);
+        }
+        await shot(page, `model-menu-tagged-names-${locale}`);
+        expect(await audit(page)).toEqual([]);
     });
 }
 
@@ -6537,7 +7159,7 @@ for (const locale of ['ar', 'en']) {
         if (await sidebar.isVisible()) await sidebar.click();
         await page.getByRole('button', { name: /Settings/ }).first().click();
         await page.getByRole('dialog').locator('[data-section="model"]').click();
-        await expect(page.locator('.model-in-use-name')).toBeVisible();
+        await expect(page.locator('.run-mode-card').first()).toBeVisible();
         await expect(page.getByText(/downloaded yet/)).toHaveCount(0);
         await shot(page, `model-${locale}-cloud-from-lemonade-list`);
         expect(await audit(page)).toEqual([]);
@@ -7126,9 +7748,10 @@ for (const locale of ['ar', 'en']) {
         });
         await page.getByRole('button', { name: /Settings/ }).first().click();
         await page.getByRole('dialog').locator('[data-section="model"]').click();
-        await expect(page.locator('.settings-notice')).toHaveCount(1);
+        const notice = page.locator('.settings-notice:not(.run-mode-card .settings-notice)');
+        await expect(notice).toHaveCount(1);
         await expect(page.getByText('HTTPConnectionPool')).toBeHidden();
-        await expect(page.locator('.settings-notice .btn-secondary')).toBeVisible();
+        await expect(notice.locator('.btn-secondary')).toBeVisible();
         await shot(page, `model-${locale}-server-down`);
         expect(await audit(page)).toEqual([]);
     });
@@ -8487,7 +9110,7 @@ test.describe('labels once left in English are in Arabic', () => {
         expect(aria.split('Engineering workflows').length - 1).toBeLessThanOrEqual(1);
     });
 
-    test("the AMD gateway's offline tooltip", async ({ page }) => {
+    test("the AMD gateway is left out of Settings off the network", async ({ page }) => {
         await open(page, '', 'ar', async (p) => {
             await withModelPage(p, MODEL_LIST, SETUP_PLAN);
             await p.route(/\/api\/providers(\?|$)/, (route) => route.fulfill({ json: { providers: [
@@ -8497,7 +9120,8 @@ test.describe('labels once left in English are in Arabic', () => {
         });
         await page.getByRole('button', { name: /Settings/ }).first().click();
         await page.getByRole('dialog').locator('[data-section="model"]').click();
-        await expect(page.getByRole('radio', { name: /AMD/ })).toHaveAttribute('title', arabicText);
+        await expect(page.getByRole('radio').first()).toBeVisible();
+        await expect(page.getByRole('radio', { name: /AMD/ })).toHaveCount(0);
     });
 
     test("a memory's context and source in the Advanced table", async ({ page }) => {
@@ -8632,6 +9256,7 @@ for (const locale of ['ar', 'en']) {
         await page.locator('textarea').first().fill('Transcribe this recording');
         await page.keyboard.press('Enter');
         const live = page.locator('.streaming-bubble');
+        await live.locator('.flow-live-row').click();
         await expect(live.locator('.flow-done')).toBeVisible();
         // In time order (#7865): the download finished first, so it is drawn first.
         const [done, running] = [await live.locator('.flow-done').boundingBox(), await live.locator('.flow-tool.active').first().boundingBox()];
@@ -8674,6 +9299,24 @@ for (const locale of ['ar', 'en']) {
         expect(await audit(page)).toEqual([]);
         if (locale === 'ar') expect(await untranslated(page, '.perm-card', 'bdi, pre')).toEqual([]);
         await shot(page, `permission-python-${locale}`);
+    });
+}
+
+for (const [locale, left] of [['en', /^10:00 left$|^9:5\d left$/], ['de', /^noch (10:00|9:5\d)$/], ['ar', /^يتبقى (10:00|9:5\d)( \(.*\))?$/]] as const) {
+    test(`a permission prompt's countdown says it is time left, not a clock time (${locale})`, async ({ page }) => {
+        await page.addInitScript(streamThenWait, [{ ...PYTHON_PROMPT[0], timeout_seconds: 600 }]);
+        await open(page, `#${ANSWER_SESSION}`, locale);
+        await page.locator('textarea').first().fill('count the characters in my notes');
+        await page.keyboard.press('Enter');
+        const timer = page.locator('.perm-card-timer');
+        await expect(timer).toBeVisible();
+        expect((await timer.textContent())!.replace(/[\u2066-\u2069]/g, '')).toMatch(left);
+        // On one line, inside the card's head.
+        const [box, head] = [(await timer.boundingBox())!, (await page.locator('.perm-card-head').boundingBox())!];
+        expect(box.height).toBeLessThan(24);
+        expect(box.x >= head.x && box.x + box.width <= head.x + head.width + 0.5).toBe(true);
+        expect(await audit(page)).toEqual([]);
+        await page.locator('.perm-card').screenshot({ path: `visual/test-results/permission-countdown-${locale}.png` });
     });
 }
 
@@ -8804,6 +9447,7 @@ for (const locale of ['ar', 'en'] as const) {
         await page.keyboard.press('Enter');
         const risk = page.locator('.perm-card-risk');
         await expect(risk).toBeVisible();
+        await page.locator('.flow-live-row').click();
         const step = page.locator('.flow-tool-label').filter({ hasText: /documents|المستندات/ }).first();
         if (locale === 'ar') {
             await expect(risk).toContainText('لا يستطيع GAIA التحقق');
@@ -9030,7 +9674,7 @@ for (const locale of ['ar', 'en'] as const) {
     test(`a reopened chat still offers the vision model, with its steps folded (${locale})`, async ({ page }, info) => {
         await open(page, `#${ANSWER_SESSION}`, locale, withSavedVisionOffer);
         const reply = page.locator('.msg-assistant').last();
-        await expect(reply.locator('.flow-steps.folded')).toBeVisible();
+        await expect(reply.locator('.agent-activity.folded')).toBeVisible();
         await expect(reply.locator('.flow-tool-offer')).toHaveCount(1);
         await expect(reply.locator('.flow-tool-offer').getByRole('button')).toBeVisible();
         await expect(reply).not.toContainText('Gemma-4-E4B-it-GGUF');
@@ -9041,6 +9685,100 @@ for (const locale of ['ar', 'en'] as const) {
         await expect(reply.locator('.flow-tool-failure')).toHaveCount(0);
         expect(await audit(page)).toEqual([]);
         await reply.screenshot({ path: info.outputPath(`vision-offer-open-${locale}.png`) });
+    });
+}
+
+/** Four commands, then a fifth still running: the turn shows as one live line. */
+const LOOK_COMMANDS = ['ls -la', 'git log --oneline -20', 'find . -name "*.py" | wc -l', 'cat README.md'];
+const shellEvents = (command: string, done = true) => [
+    { type: 'tool_start', tool: 'run_shell_command', narration: `Running command: ${command}` },
+    { type: 'tool_args', tool: 'run_shell_command', args: { command }, detail: `command: ${command}`, narration: `Running command: ${command}` },
+    ...(done ? [{ type: 'tool_result', success: true, summary: 'ok' }, { type: 'tool_end', success: true }] : []),
+];
+const LOOKING_AROUND = [...LOOK_COMMANDS.flatMap((command) => shellEvents(command)), ...shellEvents('cat src/app.py', false)];
+
+for (const locale of ['ar', 'en'] as const) {
+    test(`a running turn shows one line that opens to its steps so far (${locale})`, async ({ page }) => {
+        await page.addInitScript(streamThenWait, LOOKING_AROUND);
+        await open(page, `#${ANSWER_SESSION}`, locale);
+        await page.locator('textarea').first().fill('look around this project');
+        await page.keyboard.press('Enter');
+        const line = page.locator('.flow-live-row');
+        await expect(line.locator('.flow-live-title')).toContainText('cat src/app.py');
+        await expect(line).toHaveAttribute('aria-expanded', 'false');
+        await expect(page.locator('.agent-activity .flow-tool')).toHaveCount(0);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.flow-live-row', 'bdi, code')).toEqual([]);
+        await shot(page, `steps-live-${locale}`);
+        await line.click();
+        await expect(line).toHaveAttribute('aria-expanded', 'true');
+        const rows = page.locator('.agent-activity.active .flow-steps-window .flow-tool');
+        await expect(rows).toHaveCount(5);
+        // The running step is last.
+        await expect(rows.last()).toHaveClass(/active/);
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `steps-live-open-${locale}`);
+    });
+}
+
+/** A finished turn reopened: four looks, one change, and the time it took. */
+async function withSavedLongTurn(page: Page): Promise<void> {
+    const shell = (id: number, command: string) => ({
+        id, type: 'tool', tool: 'run_shell_command', label: 'Using run_shell_command', detail: `command: ${command}`,
+        narration: `Running command: ${command}`, success: true, active: false, timestamp: NOW.getTime() + id * 1000, latencyMs: 300,
+        result: `ran ${command}`,
+    });
+    await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, json({
+        messages: [
+            { id: 1, session_id: ANSWER_SESSION, role: 'user', content: 'Look around this project and make an out folder', created_at: NOW.toISOString(), rag_sources: null },
+            {
+                id: 2, session_id: ANSWER_SESSION, role: 'assistant', created_at: NOW.toISOString(), rag_sources: null,
+                content: 'It is a small recipe app with four commits. I made the out folder.',
+                stats: { seconds: 130 },
+                agent_steps: [...LOOK_COMMANDS.map((command, i) => shell(i + 1, command)), shell(5, 'mkdir out')],
+            },
+        ],
+        total: 2,
+    }));
+}
+
+for (const locale of ['ar', 'en'] as const) {
+    test(`a finished turn folds to one quiet line that opens to a card of its steps (${locale})`, async ({ page }, info) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, withSavedLongTurn);
+        const reply = page.locator('.msg-assistant').last();
+        const line = reply.locator('.flow-steps-summary');
+        await expect(reply.locator('.agent-activity.folded')).toBeVisible();
+        await expect(line).toContainText(locale === 'ar' ? 'نفّذ أوامر' : 'Ran 5 commands');
+        await expect(line).toContainText('2m 10s');
+        await expect(line).not.toContainText('×');
+        await expect(line).toHaveAttribute('aria-expanded', 'false');
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.flow-steps-summary', 'bdi, code')).toEqual([]);
+        await reply.screenshot({ path: info.outputPath(`turn-folded-${locale}.png`) });
+        await line.click();
+        const card = reply.locator('.flow-card');
+        // The card is the group: one row per step, nothing nested.
+        await expect(card.locator(':scope > .flow-tool')).toHaveCount(5);
+        await expect(card.locator('.flow-card')).toHaveCount(0);
+        expect(await audit(page)).toEqual([]);
+        await reply.screenshot({ path: info.outputPath(`turn-open-${locale}.png`) });
+        await card.locator('.flow-tool-header', { hasText: 'cat README.md' }).click();
+        await expect(card.locator('.flow-io-in')).toHaveText('cat README.md');
+        await expect(card.locator('.flow-io-in')).toHaveCSS('direction', 'ltr');
+        await expect(card.locator('.flow-io-out')).toContainText('ran cat README.md');
+        // English output keeps its own order and starts at the left, even in Arabic.
+        const out = card.locator('.flow-io-out .detail-result-content');
+        await expect(out).toHaveCSS('unicode-bidi', 'plaintext');
+        const [textLeft, boxLeft] = await out.evaluate((el) => {
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            return [range.getBoundingClientRect().left, el.getBoundingClientRect().left];
+        });
+        expect(textLeft - boxLeft).toBeLessThan(4);
+        await expect(card.locator('.flow-details-toggle')).toHaveAttribute('aria-expanded', 'false');
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.flow-card', 'bdi, code, pre, .flow-io')).toEqual([]);
+        await reply.screenshot({ path: info.outputPath(`turn-step-open-${locale}.png`) });
     });
 }
 
@@ -9156,7 +9894,8 @@ for (const locale of ['ar', 'en'] as const) {
         await open(page, `#${ANSWER_SESSION}`, locale);
         await page.locator('textarea').first().fill('what colour is the picture?');
         await page.keyboard.press('Enter');
-        const rows = page.locator('.flow-steps.live .flow-tool');
+        await page.locator('.flow-live-row').click();
+        const rows = page.locator('.agent-activity.active .flow-card .flow-tool');
         await expect(rows).toHaveCount(3);
         await expect(rows.nth(1)).toHaveClass(/declined/);
         if (locale === 'en') await expect(rows.nth(1).locator('.flow-tool-label')).toHaveText('You declined: Running Python');
@@ -9182,10 +9921,11 @@ for (const locale of ['ar', 'en'] as const) {
         await open(page, `#${ANSWER_SESSION}`, locale);
         await page.locator('textarea').first().fill('clone the repo');
         await page.keyboard.press('Enter');
-        const rows = page.locator('.flow-steps.live .flow-tool');
+        await page.locator('.flow-live-row').click();
+        const rows = page.locator('.agent-activity.active .flow-card .flow-tool');
         await expect(rows).toHaveCount(2);
         await expect(rows.nth(0)).toHaveClass(/declined/);
-        if (locale === 'en') await expect(rows.nth(0).locator('.flow-tool-label')).toHaveText('Blocked by GAIA: Running command');
+        if (locale === 'en') await expect(rows.nth(0).locator('.flow-tool-label')).toHaveText('Blocked by GAIA: Running git clone');
         expect(await audit(page)).toEqual([]);
         if (locale === 'ar') await expect(rows.nth(0).locator('.flow-tool-label')).toContainText('حظرها GAIA');
         await shot(page, `refused-step-${locale}`);
@@ -9209,7 +9949,8 @@ for (const locale of ['ar', 'en'] as const) {
         await open(page, `#${ANSWER_SESSION}`, locale);
         await page.locator('textarea').first().fill('translate "Good morning" to French');
         await page.keyboard.press('Enter');
-        const row = page.locator('.flow-steps.live .flow-tool').first();
+        await page.locator('.flow-live-row').click();
+        const row = page.locator('.agent-activity.active .flow-card .flow-tool').first();
         await expect(row).toBeVisible();
         if (locale === 'en') await expect(row.locator('.flow-tool-label')).toHaveText(/^Not run, not needed for this request: /);
         await expect(row.locator('.flow-tool-label')).not.toContainText('You declined');
@@ -9768,6 +10509,20 @@ test('the library path row fits a phone', async ({ page }) => {
         }).length,
     );
     expect(clipped).toBe(0);
+    // A row's muted line wraps on a phone; the part that wraps must not start its line with a dot.
+    const leadingDots = await page.locator('.doc-meta').evaluateAll((metas) => metas.flatMap((meta) => {
+        const box = meta.getBoundingClientRect();
+        const rtl = getComputedStyle(meta).direction === 'rtl';
+        const parts = [...meta.querySelectorAll('.doc-meta-items > *')];
+        return parts.filter((part, i) => {
+            const r = part.getBoundingClientRect();
+            const dotShown = rtl ? r.right <= box.right + 0.5 : r.left >= box.left - 0.5;
+            const afterAnother = parts.slice(0, i).some((p) => Math.abs(p.getBoundingClientRect().top - r.top) < 2);
+            return dotShown && !afterAnother;
+        }).map((part) => part.textContent);
+    }));
+    expect(leadingDots).toEqual([]);
+    await shot(page, 'documents-ar-phone');
 });
 
 test('each line of an email being approved takes its own direction', async ({ page }) => {
@@ -10448,6 +11203,15 @@ const PICK_SCENES = [
         },
         text: /3\.7 GB/,
     },
+    {
+        // #11028: the backend's text quotes a Python repr; the banner words this cause itself.
+        name: 'server-stopped',
+        warmUp: {
+            state: 'failed', elapsed_seconds: 9, model: PICKED, device: 'gpu', error_cause: 'model_server_down',
+            error: `Could not load ${PICKED} before answering: Request failed: ('Connection aborted.', ConnectionResetError(10054))`,
+        },
+        text: /stopped while loading it|توقّف خادم النماذج/,
+    },
 ];
 
 for (const locale of ['ar', 'en']) {
@@ -10949,7 +11713,7 @@ async function withBrowserPane(page: Page, tabs = 1, width?: number): Promise<vo
         const list = Array.from({ length: count as number }, (_, i) => ({
             id: `tab-${i + 1}`, url: 'https://example.com/', title: `Example Domain ${i + 1}`, loading: false,
             canGoBack: true, canGoForward: false, devToolsOpen: false, notice: null, openedBy: null,
-            agentBusy: false, agentActing: false, control: 'shared', viewport: null, dialog: null,
+            agentBusy: false, agentActing: false, control: 'shared', pauseReason: null, viewport: null, dialog: null,
         }));
         const state = { chat, visible: true, occluded: false, tabs: list, activeTabId: 'tab-1', recent: [], picking: false, devServers: [] };
         const done = () => Promise.resolve();
@@ -10960,7 +11724,7 @@ async function withBrowserPane(page: Page, tabs = 1, width?: number): Promise<vo
                 setBounds: () => {}, setView: () => {}, claimDraft: () => {}, forgetChat: () => {},
                 setOccluded: () => Promise.resolve(null), openTab: () => Promise.resolve('tab-2'),
                 closeTab: done, selectTab: done, navigate: done, history: done, toggleDevTools: done,
-                clearBrowsingData: done, openExternal: done, setControl: done, setViewport: done,
+                clearBrowsingData: done, listSignedInSites: () => Promise.resolve([]), signOutSite: () => Promise.resolve([]), openExternal: done, setControl: done, setViewport: done,
                 togglePicking: done, stopDevServer: done,
             },
         });
@@ -11011,8 +11775,9 @@ for (const locale of ['en', 'ar']) {
         const answer = page.locator('.msg-assistant').last();
         await answer.locator('.flow-tool-header').click();
         const box = answer.locator('.cmd-output');
-        for (const part of ['.cmd-line', '.cmd-stdout']) await expect(box.locator(part)).toHaveCSS('direction', 'ltr');
-        await expect(box.locator('.cmd-header')).toHaveCSS('direction', locale === 'ar' ? 'rtl' : 'ltr');
+        await expect(answer.locator('.flow-io-in')).toHaveCSS('direction', 'ltr');
+        await expect(box.locator('.cmd-stdout')).toHaveCSS('direction', 'ltr');
+        await expect(answer.locator('.flow-details-toggle')).toHaveCSS('direction', locale === 'ar' ? 'rtl' : 'ltr');
         await shot(page, `terminal-box-${locale}`);
         expect(await audit(page)).toEqual([]);
         expect(await forcedLeftToRight(page, '.cmd-output')).toEqual([]);
@@ -11474,6 +12239,10 @@ for (const locale of ['en', 'ar']) {
 
         // Three calls: every row in view, nothing faded.
         await send([...shellCall(1), ...shellCall(2), shellCall(3)[0]]);
+        const line = page.locator('.agent-activity.active .flow-live-row');
+        await expect(line).toHaveAttribute('aria-expanded', 'false');
+        await expect(page.locator('.flow-steps-window')).toHaveCount(0);
+        await line.click();
         await expect(page.locator('.flow-steps-window .flow-tool')).toHaveCount(3);
         expect(await stepsWindowBox(page)).toMatchObject({ overflows: false, faded: false, lastInside: true });
         await shot(page, `steps-window-3-${locale}`);
@@ -11530,7 +12299,7 @@ function withStoredTurn(steps: unknown[], content: string) {
 for (const locale of ['en', 'ar']) {
     test(`a finished long turn folds, and opens into the capped window (${locale})`, async ({ page }) => {
         await open(page, `#${ANSWER_SESSION}`, locale, withStoredTurn(storedShellSteps(60), 'Your inbox has 4 items that need a reply.'));
-        const group = page.locator('.flow-steps').first();
+        const group = page.locator('.agent-activity.done').first();
         await expect(group).toHaveClass(/folded/);
         await expect(page.locator('.flow-steps-window')).toHaveCount(0);
         await shot(page, `steps-window-folded-${locale}`);
@@ -11548,10 +12317,10 @@ for (const locale of ['en', 'ar']) {
     test(`a turn error stays in view below a long run's window (${locale})`, async ({ page }) => {
         const error = { id: 99, type: 'error', label: 'Error', detail: 'The model stopped responding. Send your message again.', active: false, success: false, timestamp: 99 };
         await open(page, `#${ANSWER_SESSION}`, locale, withStoredTurn([...storedShellSteps(30), error], ''));
-        const group = page.locator('.flow-steps').first();
+        const group = page.locator('.agent-activity.done').first();
         await expect(group).toHaveClass(/open/);
         await expect(page.locator('.flow-steps-window .flow-error')).toHaveCount(0);
-        await expect(group.locator(':scope > .flow-error')).toBeVisible();
+        await expect(group.locator('.flow-card > .flow-error')).toBeVisible();
         await shot(page, `steps-window-turn-error-${locale}`);
         expect(await audit(page)).toEqual([]);
     });
@@ -11586,7 +12355,7 @@ for (const locale of ['en', 'ar'] as const) {
         await open(page, `#${ANSWER_SESSION}`, locale, withMixedSaves);
         const summary = page.locator('.flow-steps-text').first();
         await expect(summary).toBeVisible();
-        await expect(summary).toHaveText(locale === 'en' ? 'Saved to memory (1 not saved)' : /\(لم يُحفظ 1\)/);
+        await expect(summary).toHaveText(locale === 'en' ? 'Saved 1 thing to memory (1 not saved)' : /\(لم يُحفظ 1\)/);
         await shot(page, `memory-mixed-saves-${locale}`);
         expect(await audit(page)).toEqual([]);
     });

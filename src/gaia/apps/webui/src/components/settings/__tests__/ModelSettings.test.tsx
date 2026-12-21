@@ -4,18 +4,28 @@
 import { StrictMode } from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AgentSettings } from '../AgentSettings';
 import { ModelSettings } from '../ModelSettings';
 import { useModelStore } from '../../../stores/modelStore';
 import { useChatStore } from '../../../stores/chatStore';
 import * as api from '../../../services/api';
+import * as providersApi from '../../../services/providersApi';
 import * as thinkingApi from '../../../services/thinkingApi';
-import { mockSetupApis, SETTINGS } from '../../../test/setupApiMocks';
+import { mockSetupApis, NO_AGENT_DOWNLOAD, SETTINGS } from '../../../test/setupApiMocks';
+import { runModesView } from '../../../test/runModes';
 import type { ActiveModel, ProviderInfo, ProviderModel } from '../../../types';
 
-vi.mock('../../../services/api');
+vi.mock('../../../services/api', async (importOriginal) => {
+    const real = await importOriginal<typeof api>();
+    const mocked = Object.fromEntries(Object.entries(real).map(([k, v]) => [k, typeof v === 'function' ? vi.fn() : v]));
+    // The error class stays real, so a tagged 409 reads as one.
+    return { ...mocked, ApiError: real.ApiError };
+});
+vi.mock('../../../services/providersApi');
 vi.mock('../../../services/thinkingApi');
 
 const mockedApi = vi.mocked(api);
+const mockedProvidersApi = vi.mocked(providersApi);
 const mockedThinking = vi.mocked(thinkingApi);
 
 const LOCAL_ACTIVE: ActiveModel = {
@@ -60,10 +70,10 @@ beforeEach(() => {
     });
 });
 
-describe('ModelSettings agent', () => {
+describe('AgentSettings', () => {
     it('picks the agent at the top of the page; the comparison says when a switch applies', async () => {
         mockedApi.updateSettings.mockResolvedValue({ ...SETTINGS, flagship_agent: 'gaiacpp' });
-        render(<ModelSettings />);
+        render(<AgentSettings />);
         const card = await screen.findByRole('region', { name: 'Agent' });
         fireEvent.click(await within(card).findByRole('button', { name: 'Compare the two' }));
         expect(within(card).getByText('A switch applies from the next message in every chat.')).toBeVisible();
@@ -213,15 +223,18 @@ describe('ModelSettings provider keys', () => {
     });
 
     it('says the OS is asking for keychain access instead of "No key yet", then updates', async () => {
+        const waiting = {
+            providers: [LOCAL, fireworks({
+                key_state: 'waiting_for_os_permission' as const,
+                key_message: 'macOS is asking GAIA for keychain access to read your saved Fireworks AI key.',
+            })],
+            active: LOCAL_ACTIVE,
+            lemonade_error: null,
+        };
+        // The run-mode cards at the top read the providers first, then the provider tabs.
         mockedApi.listProviders
-            .mockResolvedValueOnce({
-                providers: [LOCAL, fireworks({
-                    key_state: 'waiting_for_os_permission',
-                    key_message: 'macOS is asking GAIA for keychain access to read your saved Fireworks AI key.',
-                })],
-                active: LOCAL_ACTIVE,
-                lemonade_error: null,
-            })
+            .mockResolvedValueOnce(waiting)
+            .mockResolvedValueOnce(waiting)
             .mockResolvedValue({ providers: [LOCAL, fireworks({ key_source: 'stored' })], active: LOCAL_ACTIVE, lemonade_error: null });
         const card = await openFireworks();
         expect(within(card).getByText(/asking GAIA for keychain access/)).toBeInTheDocument();
@@ -291,6 +304,37 @@ describe('ModelSettings provider keys', () => {
         fireEvent.change(within(card).getByLabelText('Fireworks AI API key'), { target: { value: 'bad' } });
         fireEvent.click(within(card).getByRole('button', { name: 'Connect' }));
         expect(await within(card).findByRole('alert')).toHaveTextContent('Fireworks rejected the key (401)');
+    });
+
+    it("asks before setting a provider up on the user's own Lemonade, then connects with the yes", async () => {
+        const ask = "Your Lemonade Server at http://localhost:13305/api/v1 doesn't have Fireworks AI set up.";
+        mockedApi.connectProviderWaitingForOs
+            .mockRejectedValueOnce(new api.ApiError(ask, 409, ask, 'users_server_ask', [], { status: 'users_server_ask', message: ask }))
+            .mockResolvedValueOnce({ ...fireworks(), models_discovered: true, remembered: true, remember_error: null });
+        const card = await openFireworks();
+        fireEvent.change(within(card).getByLabelText('Fireworks AI API key'), { target: { value: 'fw-secret' } });
+        fireEvent.click(within(card).getByRole('button', { name: 'Connect' }));
+        const sheet = await screen.findByRole('alertdialog', { name: /Add Fireworks AI to your Lemonade Server/ });
+        expect(within(sheet).getByText(/doesn't have Fireworks AI set up/)).toBeInTheDocument();
+        expect(within(card).queryByRole('alert')).not.toBeInTheDocument();
+        fireEvent.click(within(sheet).getByRole('button', { name: 'Add it' }));
+        await waitFor(() => expect(mockedApi.connectProviderWaitingForOs).toHaveBeenLastCalledWith(
+            'fireworks', { api_key: 'fw-secret', allow_server_change: true }, expect.any(Function), expect.any(Function),
+        ));
+    });
+
+    it("says nothing changed when the user declines setting up their own Lemonade", async () => {
+        const ask = "Your Lemonade Server doesn't have Fireworks AI set up.";
+        mockedApi.connectProviderWaitingForOs.mockRejectedValueOnce(
+            new api.ApiError(ask, 409, ask, 'users_server_ask', [], { status: 'users_server_ask', message: ask }),
+        );
+        const card = await openFireworks();
+        fireEvent.change(within(card).getByLabelText('Fireworks AI API key'), { target: { value: 'fw-secret' } });
+        fireEvent.click(within(card).getByRole('button', { name: 'Connect' }));
+        const sheet = await screen.findByRole('alertdialog', { name: /Add Fireworks AI to your Lemonade Server/ });
+        fireEvent.click(within(sheet).getByRole('button', { name: 'Cancel' }));
+        await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+        expect(mockedApi.connectProviderWaitingForOs).toHaveBeenCalledTimes(1);
     });
 
     it('removes a stored key only after confirming', async () => {
@@ -449,7 +493,7 @@ describe('ModelSettings model list', () => {
         expect(within(card).queryByRole('button', { name: 'Show all models' })).not.toBeInTheDocument();
     });
 
-    it('keeps unranked models visible by default for other providers', async () => {
+    it('hides unranked models by default for other providers too, behind Show all models', async () => {
         const amd: ProviderInfo = {
             id: 'amd',
             name: 'AMD LLM Gateway',
@@ -474,8 +518,10 @@ describe('ModelSettings model list', () => {
         fireEvent.click(await screen.findByRole('radio', { name: /AMD LLM Gateway/ }));
         const card = await screen.findByRole('region', { name: 'AMD LLM Gateway' });
         expect(await within(card).findByRole('button', { name: 'Use recommended' })).toBeInTheDocument();
-        expect(within(card).getByRole('button', { name: 'Use other' })).toBeInTheDocument();
-        expect(within(card).queryByRole('button', { name: 'Show all models' })).not.toBeInTheDocument();
+        expect(within(card).queryByRole('button', { name: 'Use other' })).not.toBeInTheDocument();
+        expect(within(card).getByRole('button', { name: 'Show all models' })).toBeInTheDocument();
+        fireEvent.click(within(card).getByRole('button', { name: 'Show all models' }));
+        expect(await within(card).findByRole('button', { name: 'Use other' })).toBeInTheDocument();
     });
 });
 
@@ -489,13 +535,21 @@ describe('ModelSettings: an unreachable AMD gateway (#5604)', () => {
         };
     }
 
-    it('greys out the gateway tab and says there is no network', async () => {
-        mockedApi.listProviders.mockResolvedValue({ providers: [LOCAL, fireworks(), amd()], active: LOCAL_ACTIVE, lemonade_error: null });
+    it('leaves the gateway out off the network, even one that was connected before', async () => {
+        mockedApi.listProviders.mockResolvedValue({
+            providers: [LOCAL, fireworks(), amd({ models_discovered: true, key_source: 'stored' })], active: LOCAL_ACTIVE, lemonade_error: null,
+        });
         render(<ModelSettings />);
-        const tab = await screen.findByRole('radio', { name: /AMD LLM Gateway/ });
-        expect(tab).toBeDisabled();
-        expect(tab).toHaveAttribute('title', "Unavailable: needs AMD's network or VPN.");
-        expect(screen.getByRole('radio', { name: /Fireworks AI/ })).toBeEnabled();
+        expect(await screen.findByRole('radio', { name: /Fireworks AI/ })).toBeEnabled();
+        expect(screen.queryByRole('radio', { name: /AMD LLM Gateway/ })).not.toBeInTheDocument();
+    });
+
+    it('lists the gateway once the network reaches it', async () => {
+        mockedApi.listProviders.mockResolvedValue({
+            providers: [LOCAL, fireworks(), amd({ network: { reachable: true, detail: null } })], active: LOCAL_ACTIVE, lemonade_error: null,
+        });
+        render(<ModelSettings />);
+        expect(await screen.findByRole('radio', { name: /AMD LLM Gateway/ })).toBeEnabled();
     });
 
     it('on the gateway, shows no key form until the network is back, and checks again', async () => {
@@ -535,5 +589,74 @@ describe('ModelSettings in Arabic', () => {
         fireEvent.click(screen.getByRole('radio', { name: /Fireworks AI/ }));
         const card = await screen.findByRole('region', { name: 'Fireworks AI' });
         expect(card).toHaveTextContent('يُرسَل سجل المحادثة إلى Fireworks AI. قد يترتب على الاستخدام رسوم.');
+    });
+});
+
+describe('ModelSettings refresh cloud models', () => {
+    it('refreshes a connected cloud provider list and displays newly discovered models', async () => {
+        withProviders(fireworks({ models_discovered: true, key_source: 'stored' }));
+        mockedApi.listProviderModels.mockImplementation(async (id) => ({
+            provider: id,
+            models: id === 'fireworks'
+                ? [{ id: 'fireworks.old-model', context_length: null, downloaded: true, labels: [], rank: 1, note: null, evidence: null, display_name: 'old-model' }]
+                : [],
+        }));
+        mockedProvidersApi.refreshProviderModels.mockResolvedValue({
+            provider: 'fireworks',
+            models: [
+                { id: 'fireworks.old-model', context_length: null, downloaded: true, labels: [], rank: 1, note: null, evidence: null, display_name: 'old-model' },
+                { id: 'fireworks.deepseek-v4.1-flash-1214', context_length: null, downloaded: true, labels: [], rank: 2, note: null, evidence: null, display_name: 'deepseek-v4.1-flash-1214' },
+            ],
+        });
+
+        render(<ModelSettings />);
+        fireEvent.click(await screen.findByRole('radio', { name: /Fireworks AI/ }));
+        const card = await screen.findByRole('region', { name: 'Fireworks AI' });
+        expect(await within(card).findByText('old-model')).toBeInTheDocument();
+
+        fireEvent.click(within(card).getByRole('button', { name: 'Refresh' }));
+        await waitFor(() => expect(mockedProvidersApi.refreshProviderModels).toHaveBeenCalledWith('fireworks'));
+        expect(await within(card).findByText('deepseek-v4.1-flash-1214')).toBeInTheDocument();
+    });
+});
+
+describe('ModelSettings on the AMD LLM Gateway with Lemonade run by the user', () => {
+    // The state that crashed the page: chat on the gateway, a server the user runs, and a
+    // gaiacpp this build can't download, with a reason code the page names in its own words.
+    it('renders, and names why gaiacpp is unavailable', async () => {
+        const amdActive: ActiveModel = {
+            provider: 'amd', model: 'amd.DeepSeek-V4.1-Flash', label: 'DeepSeek', remote: true, is_default: false,
+            provider_name: 'AMD LLM Gateway',
+        };
+        const gateway: ProviderInfo = {
+            id: 'amd', name: 'AMD LLM Gateway', remote: true, models_discovered: true, registered: true,
+            key_source: 'lemonade', privacy_notice: 'Chat history is sent to the AMD LLM Gateway.',
+            network: { reachable: null, detail: null },
+        };
+        useModelStore.setState({ active: amdActive, error: null, restoreNotice: null });
+        mockedApi.getActiveModel.mockResolvedValue(amdActive);
+        mockedApi.listProviders.mockResolvedValue({ providers: [LOCAL, fireworks(), gateway], active: amdActive, lemonade_error: null });
+        mockedApi.listProviderModels.mockImplementation(async (id) => ({
+            provider: id, models: id === 'amd' ? [{ id: 'amd.DeepSeek-V4.1-Flash', context_length: null, downloaded: true, labels: [], rank: 1, note: 'recommended', evidence: null }] : [],
+        }));
+        mockedApi.getAgentPrograms.mockResolvedValue({
+            current: 'gaiapy',
+            programs: [
+                { id: 'gaiapy', installed: true, size_bytes: 412_000_000, can_download: false, unavailable_reason: null },
+                {
+                    id: 'gaiacpp', installed: false, size_bytes: null, can_download: false,
+                    unavailable_reason: 'custom build', unavailable_code: 'custom_build',
+                },
+            ],
+            download: NO_AGENT_DOWNLOAD,
+        });
+        mockedApi.getRunModes.mockResolvedValue(runModesView('gateway'));
+        const agent = render(<AgentSettings />);
+        const card = await screen.findByRole('region', { name: 'Agent' });
+        expect(await within(card).findByText(/this custom build of GAIA has none to download/)).toBeInTheDocument();
+        agent.unmount();
+        render(<ModelSettings />);
+        await waitFor(() => expect(document.getElementById('run-mode-gateway')?.closest('.run-mode-card')).toHaveClass('is-active'));
+        expect((await screen.findAllByRole('region', { name: 'AMD LLM Gateway' })).length).toBeGreaterThan(0);
     });
 });

@@ -33,6 +33,7 @@
 #include "gaia/shell_guard.h"
 #include "gaia/types.h"
 #include "gaia/workspace.h"
+#include "support/env.h"
 
 using gaia::json;
 
@@ -577,6 +578,44 @@ TEST(ShellConfinementWindows, CertutilHashNamesSha256sumInGitBash) {
     const std::string refusal = workspace.outsideRefusal(byPath.outsideWord, byPath.outsideWhy);
     EXPECT_NE(refusal.find("sha256sum (in Git Bash)"), std::string::npos) << refusal;
     EXPECT_NE(byPath.opaque.find("sha256sum (in Git Bash)"), std::string::npos) << byPath.opaque;
+    std::error_code ec;
+    fs::remove_all(base, ec);
+}
+
+// PATH holds folders separated by ';' on Windows, and a program there has an extension.
+TEST(ShellConfinementWindows, ProgramsAreLookedUpInEachFolderOnPath) {
+    const fs::path base = freshBase("gaia-win-path");
+    const fs::path ws = base / "ws";
+    const fs::path before = base / "before";
+    fs::create_directories(ws / "tools");
+    fs::create_directories(ws / "sub");
+    fs::create_directories(before);
+    std::ofstream(before / "elsewhere.exe") << "MZ";
+    for (const char* name : {"cat.exe", "grep.cmd", "sort.bat", "head", "wc.com", "cut.vbs", "uniq.js", "elsewhere.exe"}) {
+        std::ofstream(ws / "tools" / name) << "x";
+    }
+    std::ofstream(ws / "in.txt") << "x";
+    testsupport::EnvGuard pathEnv("PATH"), extensions("PATHEXT");
+    extensions.set(".COM;.EXE;.BAT;.CMD;.VBS");
+    pathEnv.set(before.u8string() + ";;\"" + (ws / "tools").u8string() + "\";");
+    gaia::Workspace workspace({ws.u8string()});
+    const auto judge = [&](const std::string& command) {
+        return gaia::judgeShellCommand(command, ws.u8string(), {}, &workspace);
+    };
+    for (const char* command : {"cat in.txt", "grep x in.txt", "sort in.txt", "head in.txt", "wc in.txt", "cut -c1 in.txt"}) {
+        EXPECT_NE(judge(command).opaque.find("a folder this agent may write to"), std::string::npos)
+            << command << ": '" << judge(command).opaque << "'";
+    }
+    EXPECT_TRUE(judge("uniq in.txt").inside()) << "PATHEXT leaves .js out: " << judge("uniq in.txt").opaque;
+    EXPECT_TRUE(judge("tail in.txt").inside()) << judge("tail in.txt").opaque;
+    EXPECT_EQ(judge("elsewhere in.txt").opaque.find("a folder this agent may write to"), std::string::npos)
+        << "the first match on PATH is the one that runs";
+    EXPECT_NE(judge("touch tools/new.txt").opaque.find("programs are run from"), std::string::npos);
+    // The file system ignores case, and the folder itself counts too.
+    EXPECT_NE(judge("touch TOOLS/new.txt").opaque.find("programs are run from"), std::string::npos);
+    EXPECT_TRUE(judge("touch sub/new.txt").inside()) << judge("touch sub/new.txt").opaque;
+    EXPECT_TRUE(judge("touch new.txt").inside()) << "an empty entry is not the working folder: "
+                                                 << judge("touch new.txt").opaque;
     std::error_code ec;
     fs::remove_all(base, ec);
 }

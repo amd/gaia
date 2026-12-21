@@ -186,8 +186,6 @@ ContextEvictor::ContextEvictor(int keepSteps, long thresholdTokens, long minBatc
     }
 }
 
-void ContextEvictor::beginTurn() { resultStep_.clear(); }
-
 std::vector<size_t> ContextEvictor::select(const std::vector<Message>& messages, int step, long liveTokens,
                                            int window) {
     const EvictionLimits limits = evictionLimits(window, thresholdTokens_, minBatchTokens_);

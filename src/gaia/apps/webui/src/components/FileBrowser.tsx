@@ -151,7 +151,7 @@ async function indexAndAttachFiles(
     for (const filepath of supported) {
         try {
             if (folderPaths.has(filepath)) {
-                const result = await api.indexFolder(filepath, true, sessionId);
+                const result = await api.indexFolder(filepath, true);
                 const newIds: string[] = [];
                 result.documents.forEach(d => { if (d.id) newIds.push(d.id); });
                 skippedImages += result.skipped_images ?? 0;
@@ -170,7 +170,7 @@ async function indexAndAttachFiles(
                 }
             } else {
                 if (!(await ensureSearchModel())) break;
-                const doc = await api.uploadDocumentByPath(filepath, sessionId);
+                const doc = await api.uploadDocumentByPath(filepath);
                 if (doc?.indexing_status === 'failed') {
                     // Neither attached nor held for the next chat: GAIA can't search it.
                     failed++;

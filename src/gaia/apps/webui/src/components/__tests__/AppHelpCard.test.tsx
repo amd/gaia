@@ -156,7 +156,7 @@ describe('open buttons', () => {
 
     it('jump to a setting on the provider view that holds it', () => {
         show({ open: 'settings.model.cloud_keys' });
-        fireEvent.click(button('Open Settings › Agent & model')!);
+        fireEvent.click(button('Open Settings › Model provider')!);
         expect(useChatStore.getState().settingsJump?.target).toBe('[data-settings-target="cloud-key"]');
         expect(useChatStore.getState().settingsProvider).toBe('fireworks');
     });
@@ -165,6 +165,13 @@ describe('open buttons', () => {
         show({ open: 'settings.memory' });
         fireEvent.click(button('Open Settings › Memory')!);
         expect(useChatStore.getState().settingsSection).toBe('memory');
+        expect(useChatStore.getState().settingsJump).toBeNull();
+    });
+
+    it('opens Browser settings from the help card', () => {
+        show({ open: 'settings.browser' });
+        fireEvent.click(button('Open Settings › Browser')!);
+        expect(useChatStore.getState().settingsSection).toBe('browser');
         expect(useChatStore.getState().settingsJump).toBeNull();
     });
 

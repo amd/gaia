@@ -54,18 +54,17 @@ Any **other** `gh` failure is a bug in the command you sent, not a missing `gh`.
 Quote the error and fix the command. Never diagnose it as "not installed".
 
 Never refuse a GitHub request up front because you doubt `gh` is installed,
-signed in, or allowed: run `check_cli_setup("gh")` and act on its `state`. Never
-promise the user that a read runs without asking, either: that depends on which
-GAIA agent is running you (see *What the grant allows*).
+signed in, or allowed: run `check_cli_setup("gh")` and act on its `state`.
 
 ## What the grant allows
 
 Four tiers. Which one a command lands in is decided by GAIA, not by this skill.
 
-They apply on GAIA's Python agent. The native agent (gaiacpp) does not read this
-grant: there every `gh` command, read or write, runs only with Full access or
-the user's approval. When a `gh` command comes back held, that is why. Say so,
-and give the user the exact command, or ask them to turn on Full access.
+Both GAIA agents apply them. On the native agent (gaiacpp) an API write
+(`gh api -X POST`, `-f`/`--field`, `graphql`) is refused outright rather than
+offered once. A command GAIA can't place in a tier, such as one piped or chained
+to another, asks like any other shell command. On Windows without Git Bash,
+gaiacpp asks about every `gh` command it doesn't refuse.
 *Reading code* below is not part of the grant: clone first and keep each command
 pure `gh` on every agent, with or without Full access.
 

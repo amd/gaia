@@ -1254,7 +1254,7 @@ class TestGrantsEndpoints:
         assert resp.status_code == 200
         assert "grants" in resp.json()
 
-    def test_put_grant_with_header_succeeds(self, ui_api_client):
+    def test_put_grant_with_header_succeeds(self, google_provider, ui_api_client):
         from gaia.connectors.store import save_connection
 
         save_connection(
@@ -1262,7 +1262,8 @@ class TestGrantsEndpoints:
             account_email="alice@example.com",
             refresh_token="rt",
             scopes=["openid"],
-            client_id_hash="h",
+            # The server's startup sweep clears a connection made under another client.
+            client_id_hash=google_provider.client_id_hash,
         )
         resp = ui_api_client.put(
             "/api/connectors/google/grants/builtin:chat",
@@ -1283,7 +1284,9 @@ class TestGrantsEndpoints:
         assert resp.status_code == 401
         assert resp.json()["detail"]["error"] == "not_connected"
 
-    def test_put_grant_exceeding_connection_scopes_returns_403(self, ui_api_client):
+    def test_put_grant_exceeding_connection_scopes_returns_403(
+        self, google_provider, ui_api_client
+    ):
         from gaia.connectors.store import save_connection
 
         save_connection(
@@ -1291,7 +1294,8 @@ class TestGrantsEndpoints:
             account_email="alice@example.com",
             refresh_token="rt",
             scopes=["openid"],
-            client_id_hash="h",
+            # The server's startup sweep clears a connection made under another client.
+            client_id_hash=google_provider.client_id_hash,
         )
         resp = ui_api_client.put(
             "/api/connectors/google/grants/builtin:chat",

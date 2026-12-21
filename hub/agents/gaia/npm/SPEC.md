@@ -561,6 +561,21 @@ before the new text or the check's next `tool_call`, and the client drops the
 `token` text since the last `tool_call`, so a turn shows one answer. A check
 that keeps the answer sends no retraction.
 
+While a shell command runs, a `status` with `"phase": "command_output"`
+carries `lines`: the command's last 5 lines that hold something, stdout and
+stderr as they arrived, escape sequences dropped, each cut to 200 characters,
+and masked as the finished result is. `message` is the last of them. One comes
+at most four times a second (twice on the Python agent), only when the lines
+change; each replaces the last, and the call's `tool_result` ends them. A
+command that prints nothing sends none, and neither does the Python agent on
+Windows, whose readers hand over output only at the end.
+
+A warning `status` (`level: "warning"`, for example configured MCP servers
+that were dropped or memory that is unavailable) may also carry `key`, a locale
+message key, and `params`, its string-valued interpolations, so a client can
+show the warning in its own language. A client that doesn't know the key shows
+`message`, the English sentence, as before.
+
 ```json
 {
   "query": "What's in this directory?",
@@ -812,6 +827,12 @@ response stream's first event is a `{"type":"status","status":"warning",...}`
 telling the caller that per-turn state — most visibly any loaded skill — did
 not survive and should be reloaded. That turn's `final` or `error` also carries
 `session_created: true` (§5.1).
+
+A session's MCP servers stop sooner than the session does: once it has gone
+**15 minutes** without a turn (`GAIA_MCP_IDLE_SECONDS`, in seconds), the
+servers it started are stopped to free their memory. The session, its
+conversation and its tools stay, and the next call to one of those tools starts
+its server again. Anything a server held only in memory is gone by then.
 
 A second `/query` reusing a `run_id` that is still in flight gets `409` —
 `run_id` is caller-minted, so mint a fresh UUID per request; reusing one would
@@ -1229,10 +1250,9 @@ stdout belongs to the TUI once it is exec'd, and to machine-readable JSON for
   in the host process, or `developer_mode: true` in `~/.gaia/config.json` (the
   Developer mode switch in both apps); `GAIA_DEVELOPER_MODE=0` turns a saved
   switch off.
-- **Model gate.** It runs only when the chat model is `fireworks.deepseek-v4p1-flash`
-  or `fireworks.deepseek-v4-pro-0813`. On any other model the skill and tools are
-  not loaded, and after a mid-chat model switch each tool refuses until the chat
-  is back on one of them. `gaia engineering` and the engineering MCP server accept only
+- **Model gate.** It runs only when the chat model is `fireworks.deepseek-v4p1-flash`.
+  On any other model the skill and tools are not loaded, and after a mid-chat
+  model switch each tool refuses until the chat is back on it. `gaia engineering` and the engineering MCP server accept only
   the explicit `--developer-mode` flag. It is separate from diagnostic `--dev`.
 - **Surface.** Only in that mode does the agent load the `gaia-harness-engineering`
   skill and the `share_engineering_context`, `append_engineering_context`,

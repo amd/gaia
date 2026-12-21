@@ -24,7 +24,7 @@ import (
 const updateCommandPrefix = "/update"
 
 const updateUsage = "Usage: /update (check) · /update now (install the newest) · " +
-	"/update v0.25.1 (install that exact version and pin it) · /update back (return to the version before the last update) · /update list · " +
+	"/update v0.28.0 (install that exact version and pin it) · /update back (return to the version before the last update) · /update list · " +
 	"/update auto on|off · /update rc on|off (also offer release candidates) · /update unpin · /update cancel"
 
 // updateCheckTimeout bounds a check: GitHub not answering must not leave
@@ -195,7 +195,7 @@ func (m ChatModel) handleUpdateChecked(msg updateCheckedMsg) (tea.Model, tea.Cmd
 	switch msg.then {
 	case "now":
 		if update.IsDevBuild() {
-			return m.statusNote(st.Summary() + " Install a release with /update v0.25.1."), nil
+			return m.statusNote(st.Summary() + " Install a release with /update v0.28.0."), nil
 		}
 		if !st.Available {
 			return m.statusNote(st.Summary()), nil

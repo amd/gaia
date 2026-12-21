@@ -472,10 +472,15 @@ function App() {
 
     useEffect(() => runWhileVisible(statusPoller.start), [statusPoller]);
     // The desktop app restarts a crashed backend on a new port; re-check once it's back.
-    useEffect(() => followBackendLifecycle(() => { void checkSystemStatus(); }), [checkSystemStatus]);
+    useEffect(() => followBackendLifecycle(() => {
+        void checkSystemStatus();
+        void useDeviceStore.getState().refreshIfUnknown();
+    }), [checkSystemStatus]);
 
     // ── Chats ───────────────────────────────────────────────────────────
     const sessionFingerprint = useRef('');
+    /** The ids the server listed last time; a chat created here since is not yet among them. */
+    const listedIds = useRef<Set<string>>(new Set());
     useEffect(() => {
         const load = (initial: boolean) =>
             api.listSessions()
@@ -483,6 +488,12 @@ function App() {
                     const list = data.sessions || [];
                     // Never wipe a populated list on a transient empty reply.
                     if (!initial && list.length === 0 && useChatStore.getState().sessions.length > 0) return;
+                    // The open chat was listed and is now gone: deleted elsewhere, and the event stream missed it.
+                    const openId = useChatStore.getState().currentSessionId;
+                    if (openId && listedIds.current.has(openId) && !list.some((s) => s.id === openId)) {
+                        useChatStore.getState().closeDeletedSession(openId);
+                    }
+                    listedIds.current = new Set(list.map((s) => s.id));
                     // Includes the model and inference location, so a model change reaches the indicators.
                     const fp = list
                         .map((s) => `${s.id}|${s.updated_at}|${s.title}|${s.inference_remote}|${s.inference_provider}|${s.inference_description}|${s.effective_model}|${s.unread}|${s.pinned}|${s.last_run_status}|${s.kind}`)
@@ -571,6 +582,10 @@ function App() {
 
     // Whether paired devices exist for this window: their section and indicator show only on the PC with pairing on.
     useEffect(() => { void useDeviceStore.getState().refresh(); }, []);
+    // The first read can run before the backend answers; ask again once setup finds it.
+    useEffect(() => {
+        if (setup.state === 'ready') void useDeviceStore.getState().refreshIfUnknown();
+    }, [setup.state]);
 
     // Another client (MCP bridge) can ask this window to show a chat.
     useEffect(() => {
@@ -591,6 +606,10 @@ function App() {
                     return;
                 }
                 if (handleDeviceEvent(data)) return;
+                if (data.type === 'session_deleted' && data.session_id) {
+                    useChatStore.getState().closeDeletedSession(data.session_id);
+                    return;
+                }
                 if (data.type === 'set_active_session' && data.session_id
                     && data.session_id !== useChatStore.getState().currentSessionId) {
                     setCurrentSession(data.session_id);

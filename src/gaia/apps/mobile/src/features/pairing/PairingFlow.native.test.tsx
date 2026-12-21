@@ -1,11 +1,12 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { act, fireEvent, render, screen } from '@testing-library/react-native';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react-native';
 import type { ReactNode } from 'react';
 import { BackHandler, Platform, StyleSheet } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+import { GaiaPinMismatchError } from '@/api/errors';
 import { translator } from '@/i18n/useT';
 import { useConnectionStore } from '@/state/connection';
 import { UIProvider } from '@/ui';
@@ -13,6 +14,7 @@ import { UIProvider } from '@/ui';
 import { createFakePairingService } from './fakePairingService';
 import { PairingFlow } from './PairingFlow';
 import { setPairingService } from './registry';
+import type { PairingStatus } from './service';
 
 const describeNative = Platform.OS === 'web' ? describe.skip : describe;
 const t = translator('en');
@@ -116,5 +118,94 @@ describeNative('PairingFlow', () => {
         await screen.findByText(t('mobileApp.pairing.waiting.title'));
         expect(await screen.findByText(t('mobileApp.pairing.refused.title'), {}, { timeout: 6000 })).toBeTruthy();
         expect(calls).toBe(2);
+    });
+
+    describe('while it waits for Allow', () => {
+        const missed = (expiresInS: number): PairingStatus => ({ state: 'unreachable', pcName: 'Office PC', expiresAt: Date.now() / 1000 + expiresInS });
+
+        /** Opens on the waiting screen, then answers each check with `next`. */
+        async function waitingOn(next: () => Promise<PairingStatus>) {
+            const service = createFakePairingService();
+            const status = jest.fn(next);
+            let opened = false;
+            service.status = () => {
+                if (opened) return status();
+                opened = true;
+                return Promise.resolve({ state: 'pending', pcName: 'Office PC' });
+            };
+            service.cancel = jest.fn(async () => {});
+            setPairingService(service);
+            const onPaired = jest.fn();
+            await render(<PairingFlow initialStep="how" onPaired={onPaired} />, { wrapper: wrap });
+            await screen.findByText(t('mobileApp.pairing.waiting.title'));
+            return { service, status, onPaired };
+        }
+        const pass = (ms: number) => act(async () => void (await jest.advanceTimersByTimeAsync(ms)));
+
+        beforeEach(() => jest.useFakeTimers());
+        afterEach(async () => {
+            // Unmounting after the clock changes back hangs on iOS.
+            await cleanup();
+            jest.useRealTimers();
+        });
+
+        it('checks again after a missed check, says so, and finishes once the PC allows it', async () => {
+            let answer: PairingStatus = missed(600);
+            const { onPaired } = await waitingOn(async () => answer);
+            await pass(6_000);
+            expect(screen.getByText(t('mobileApp.pairing.waiting.title'))).toBeTruthy();
+            expect(screen.getByTestId('pairing-missed')).toBeTruthy();
+
+            answer = { state: 'paired', pc: { id: 'a', name: 'Office PC', connection: { baseUrl: 'https://192.168.1.20:4243', pcId: 'a' } } };
+            await pass(2_000);
+            expect(onPaired).toHaveBeenCalledTimes(1);
+            expect(useConnectionStore.getState().connection?.pcId).toBe('a');
+            // The drawer keeps the screen mounted, ready for another PC.
+            expect(screen.getByText(t('mobileApp.pairing.how.title'))).toBeTruthy();
+        });
+
+        it("gives up once the code has expired and the PC still can't be reached", async () => {
+            const expiresAt = Date.now() / 1000 + 5;
+            const { status } = await waitingOn(async () => ({ state: 'unreachable', pcName: 'Office PC', expiresAt }));
+            await pass(4_000);
+            expect(screen.getByText(t('mobileApp.pairing.waiting.title'))).toBeTruthy();
+            await pass(4_000);
+            expect(screen.getByText(t('mobileApp.pairing.off.title'))).toBeTruthy();
+            const checks = status.mock.calls.length;
+            await pass(10_000);
+            expect(status).toHaveBeenCalledTimes(checks);
+        });
+
+        it('stops on Cancel, even with a check still out', async () => {
+            let answer!: (result: PairingStatus) => void;
+            const { service, status } = await waitingOn(() => new Promise((resolve) => (answer = resolve)));
+            await pass(2_000);
+            await fireEvent.press(screen.getByText(t('mobileApp.pairing.waiting.cancel')));
+            expect(service.cancel).toHaveBeenCalledTimes(1);
+            await act(async () => answer(missed(600)));
+            await pass(10_000);
+            expect(screen.getByText(t('mobileApp.pairing.how.title'))).toBeTruthy();
+            expect(status).toHaveBeenCalledTimes(1);
+        });
+
+        it("shows an error the network isn't to blame for, and offers another try or Cancel", async () => {
+            let answer: () => Promise<PairingStatus> = () => Promise.reject(new GaiaPinMismatchError());
+            const { service, status } = await waitingOn(() => answer());
+            await pass(2_000);
+            expect(screen.getByText(t('mobileApp.pairing.pinMismatch'))).toBeTruthy();
+            expect(screen.queryByText(t('mobileApp.pairing.waiting.title'))).toBeNull();
+            await pass(10_000);
+            expect(status).toHaveBeenCalledTimes(1);
+
+            await fireEvent.press(screen.getByText(t('mobileApp.pairing.refused.retry')));
+            expect(screen.getByText(t('mobileApp.pairing.waiting.title'))).toBeTruthy();
+            await pass(2_000);
+            expect(status).toHaveBeenCalledTimes(2);
+
+            answer = async () => missed(600);
+            await fireEvent.press(screen.getByText(t('mobileApp.pairing.waiting.cancel')));
+            expect(service.cancel).toHaveBeenCalledTimes(1);
+            expect(screen.getByText(t('mobileApp.pairing.how.title'))).toBeTruthy();
+        });
     });
 });

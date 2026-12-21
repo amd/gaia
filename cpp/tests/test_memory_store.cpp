@@ -129,6 +129,19 @@ TEST(MemoryStoreTest, SensitiveEntriesStayOutOfDefaultListings) {
     EXPECT_EQ(m.recall("dentist", "", 10, true).size(), 1u);
 }
 
+// Said again as private, a memory already saved becomes private; said again plainly, it stays so.
+TEST(MemoryStoreTest, RememberingAFactAgainAsSensitiveMakesItSensitive) {
+    MemoryStore m(":memory:");
+    const std::string id = m.remember("My bike lock code is 4471");
+    ASSERT_EQ(m.recall("bike lock").size(), 1u);
+    EXPECT_EQ(m.remember("My bike lock code is 4471", "fact", "cycling", "", true), id);
+    EXPECT_TRUE(m.recall("bike lock").empty());
+    EXPECT_EQ(m.recall("cycling", "", 10, true).size(), 1u) << "its new domain is searchable";
+    EXPECT_EQ(m.remember("My bike lock code is 4471"), id);
+    EXPECT_TRUE(m.recall("bike lock").empty()) << "never lowered";
+    EXPECT_EQ(m.recall("cycling", "", 10, true).size(), 1u) << "a domain not given is kept";
+}
+
 // A memory marked sensitive reaches the model only when the user's own message this turn asks
 // for it; nothing the model passes can list it.
 TEST(MemoryStoreTest, ASensitiveMemoryIsListedOnlyWhenTheUsersMessageAsksForIt) {
@@ -752,6 +765,8 @@ TEST(MemoryStoreTest, TheRememberDescriptionSteersCorrectionsAndEnvironmentBlock
     const ToolInfo* tool = reg.findTool("remember");
     ASSERT_NE(tool, nullptr);
     EXPECT_NE(tool->description.find("corrects a stored fact"), std::string::npos) << tool->description;
+    EXPECT_NE(tool->description.find("is retired for you"), std::string::npos) << tool->description;
+    EXPECT_NE(tool->description.find("never keep both"), std::string::npos) << tool->description;
     EXPECT_NE(tool->description.find("update_memory"), std::string::npos) << tool->description;
     EXPECT_NE(tool->description.find("forget it and remember the new one"), std::string::npos) << tool->description;
     EXPECT_NE(tool->description.find("environment blocker"), std::string::npos) << tool->description;
@@ -956,6 +971,176 @@ TEST(MemoryStoreTest, AChangeTheUserAskedForRunsWithoutACard) {
     EXPECT_EQ(m.count(), 0u);
 }
 
+// #10932: a correction the user states must retire the fact it corrects, not sit beside it.
+namespace {
+struct CorrectionHost {
+    MemoryStore m{":memory:"};
+    std::string typed;
+    ToolRegistry reg;
+    CorrectionHost() {
+        m.registerTools(reg, [this] { return typed; });
+        reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::UNATTENDED; });
+    }
+    json remember(const std::string& said, const std::string& fact, const std::string& category = "fact") {
+        typed = said;
+        return reg.executeTool("remember", json{{"fact", fact}, {"category", category}});
+    }
+    std::vector<std::string> live(const std::string& query = "") {
+        std::vector<std::string> out;
+        for (const auto& e : m.recall(query, "", 100)) out.push_back(e.content);
+        return out;
+    }
+};
+}  // namespace
+
+TEST(MemoryStoreTest, ACorrectionRetiresTheFactItCorrects) {
+    CorrectionHost h;
+    const std::string teal = h.remember("My favourite colour is teal", "My favourite colour is teal")["id"].get<std::string>();
+    const json r = h.remember("Correction: my favourite colour is now ochre, not teal",
+                              "Favourite colour is ochre, not teal");
+    ASSERT_EQ(r["status"], "success") << r.dump();
+    ASSERT_EQ(r["replaced"].size(), 1u) << r.dump();
+    EXPECT_EQ(r["replaced"][0]["id"], teal);
+    EXPECT_EQ(r["replaced"][0]["content"], "My favourite colour is teal");
+    EXPECT_NE(r["message"].get<std::string>().find("Replaced the earlier entry"), std::string::npos) << r.dump();
+
+    EXPECT_EQ(h.m.count(), 1u) << "the old value is retired, not a second live fact";
+    const auto hits = h.live("favourite colour");
+    ASSERT_EQ(hits.size(), 1u);
+    EXPECT_EQ(hits[0], "Favourite colour is ochre, not teal");
+    EXPECT_TRUE(h.live("teal").size() == 1 && h.live("teal")[0].find("ochre") != std::string::npos)
+        << "a search for the old value finds only the current fact";
+    EXPECT_NE(h.m.promptBlock().find("ochre"), std::string::npos) << h.m.promptBlock();
+    EXPECT_EQ(h.m.promptBlock().find("colour is teal"), std::string::npos) << h.m.promptBlock();
+    // Retired with a lineage link, so forgetting the current fact takes its old version with it.
+    ASSERT_TRUE(h.m.forget(r["id"].get<std::string>()));
+    EXPECT_FALSE(h.m.forget(teal)) << "the retired version went with the fact that replaced it";
+}
+
+TEST(MemoryStoreTest, ARetiredEntryIsKeptNotDeleted) {
+    CorrectionHost h;
+    const std::string teal = h.remember("My favourite colour is teal", "My favourite colour is teal")["id"].get<std::string>();
+    h.remember("Correction: my favourite colour is now ochre", "Favourite colour is ochre");
+    EXPECT_TRUE(h.live("teal").empty() || h.live("teal")[0].find("ochre") != std::string::npos);
+    const auto old = h.m.forget(teal);
+    ASSERT_TRUE(old) << "the old value is still in the store, under the new one";
+    EXPECT_EQ(old->content, "My favourite colour is teal");
+}
+
+TEST(MemoryStoreTest, TheDentistCorrectionLeavesOnlyTheNewDate) {
+    CorrectionHost h;
+    h.remember("Remember my next dentist appointment is 14 January at 3pm",
+               "Next dentist appointment is 14 January at 3pm", "reminder");
+    const json r = h.remember("Correction: my dentist appointment moved to 21 January at 10am",
+                              "Dentist appointment moved to 21 January at 10am", "reminder");
+    ASSERT_EQ(r["status"], "success") << r.dump();
+    ASSERT_EQ(r["replaced"].size(), 1u) << r.dump();
+    const auto all = h.live();
+    ASSERT_EQ(all.size(), 1u) << "the listing a summary reads shows one appointment";
+    EXPECT_NE(all[0].find("21 January"), std::string::npos);
+    EXPECT_EQ(h.live("dentist").size(), 1u);
+}
+
+TEST(MemoryStoreTest, ARestatementIsOneFactAndNoCorrection) {
+    CorrectionHost h;
+    const std::string a = h.remember("My favourite colour is teal", "My favourite colour is teal")["id"].get<std::string>();
+    const json r = h.remember("Actually, my favourite colour is teal", "My favourite colour is teal");
+    EXPECT_EQ(r["id"], a) << "the same statement again refreshes the one memory";
+    EXPECT_FALSE(r.contains("replaced")) << r.dump();
+    EXPECT_EQ(h.m.count(), 1u);
+}
+
+TEST(MemoryStoreTest, ACorrectionLeavesFactsOnOtherSubjectsAlone) {
+    CorrectionHost h;
+    h.remember("My favourite colour is teal", "My favourite colour is teal");
+    h.remember("My favourite food is pizza", "My favourite food is pizza");
+    h.remember("My dentist is Dr Smith on Main Street", "Dentist is Dr Smith on Main Street");
+    const json r = h.remember("Correction: my favourite colour is now ochre", "Favourite colour is ochre");
+    ASSERT_EQ(r["replaced"].size(), 1u) << r.dump();
+    EXPECT_EQ(r["replaced"][0]["content"], "My favourite colour is teal");
+    const auto all = h.live();
+    ASSERT_EQ(all.size(), 3u);
+    EXPECT_EQ(h.live("pizza").size(), 1u);
+    EXPECT_EQ(h.live("Smith").size(), 1u);
+}
+
+TEST(MemoryStoreTest, ACorrectionThatSaysLessThanAnEntryLeavesItStanding) {
+    CorrectionHost h;
+    h.remember("My sister Ana lives in Porto", "Sister Ana lives in Porto");
+    const json r = h.remember("Actually I moved to Austin. Also, my sister is Ana.", "Sister is Ana");
+    EXPECT_FALSE(r.contains("replaced")) << r.dump();
+    EXPECT_EQ(h.m.count(), 2u) << "a fact with no new value of its own corrects nothing";
+}
+
+TEST(MemoryStoreTest, AFactThatExtendsAnEntryLeavesItStanding) {
+    CorrectionHost h;
+    h.remember("Remember I'm allergic to peanuts", "Allergic to peanuts");
+    const json r = h.remember("Oh actually, my daughter is allergic to peanuts too",
+                              "Daughter is allergic to peanuts");
+    EXPECT_FALSE(r.contains("replaced")) << r.dump();
+    EXPECT_EQ(h.m.count(), 2u) << "a fact that says everything the entry says adds to it, it corrects nothing";
+    EXPECT_EQ(h.live("peanuts").size(), 2u);
+}
+
+TEST(MemoryStoreTest, ADenialCorrectsTheEntryItRepeats) {
+    CorrectionHost h;
+    h.remember("Remember I'm allergic to peanuts", "Allergic to peanuts");
+    const json r = h.remember("Correction: I'm not allergic to peanuts anymore", "Not allergic to peanuts anymore");
+    ASSERT_EQ(r["replaced"].size(), 1u) << r.dump();
+    EXPECT_EQ(r["replaced"][0]["content"], "Allergic to peanuts");
+    EXPECT_EQ(h.m.count(), 1u);
+}
+
+TEST(MemoryStoreTest, OnlyTheUsersOwnCorrectionRetiresAFact) {
+    CorrectionHost h;
+    h.remember("My favourite colour is teal", "My favourite colour is teal");
+    const json r = h.remember("Tell me a joke about colours", "Favourite colour is ochre");
+    EXPECT_FALSE(r.contains("replaced")) << r.dump();
+    EXPECT_EQ(h.m.count(), 2u) << "a save the user did not state as a correction keeps both";
+}
+
+TEST(MemoryStoreTest, ACorrectionNeverRetiresAcrossUnrelatedCategories) {
+    CorrectionHost h;
+    h.remember("Remember my dentist appointment is 14 January", "Dentist appointment is 14 January", "reminder");
+    h.remember("Note that the dentist appointment is 14 January, note it", "Dentist appointment is 14 January", "note");
+    const json r = h.remember("Correction: my dentist appointment moved to 21 January",
+                              "Dentist appointment moved to 21 January", "reminder");
+    ASSERT_EQ(r["replaced"].size(), 1u) << r.dump();
+    EXPECT_EQ(h.m.recall("", "note", 10).size(), 1u) << "a note is not a reminder";
+    EXPECT_EQ(h.m.recall("", "reminder", 10).size(), 1u);
+}
+
+TEST(MemoryStoreTest, APreferenceCorrectsAFactAboutTheSameThing) {
+    CorrectionHost h;
+    h.remember("My favourite colour is teal", "My favourite colour is teal");
+    const json r = h.remember("Correction: my favourite colour is now ochre", "Favourite colour is ochre", "preference");
+    ASSERT_EQ(r["replaced"].size(), 1u) << "facts and preferences are one pool, as the Python store dedups them";
+    EXPECT_EQ(h.m.count(), 1u);
+}
+
+TEST(MemoryStoreTest, ARetiredPrivateEntryIsNotNamedInTheResult) {
+    CorrectionHost h;
+    h.typed = "Remember privately that I take sertraline 20mg";
+    h.reg.executeTool("remember", json{{"fact", "Takes sertraline 20mg"}, {"sensitive", true}});
+    h.typed = "Correction: I now take sertraline 40mg";
+    const json r = h.reg.executeTool("remember", json{{"fact", "Takes sertraline 40mg"}, {"sensitive", true}});
+    ASSERT_EQ(r["replaced"].size(), 1u) << r.dump();
+    EXPECT_EQ(r["replaced"][0]["sensitive"], true);
+    EXPECT_FALSE(r["replaced"][0].contains("content"));
+    EXPECT_EQ(r["message"].get<std::string>().find("20mg"), std::string::npos) << r.dump();
+    EXPECT_EQ(h.m.recall("sertraline", "", 10, true).size(), 1u);
+}
+
+TEST(MemoryStoreTest, ACorrectionRetiresEveryEquallyCloseOlderWording) {
+    CorrectionHost h;
+    h.remember("My favourite colour is teal", "My favourite colour is teal");
+    h.remember("Remember my favourite colour is teal", "Favourite colour: teal");
+    const json r = h.remember("Correction: my favourite colour is now ochre, not teal",
+                              "Favourite colour is ochre, not teal");
+    EXPECT_EQ(r["replaced"].size(), 2u) << r.dump();
+    EXPECT_EQ(h.m.count(), 1u);
+}
+
 TEST(MemoryStoreTest, OnlyARealRequestCountsAsAskingToForget) {
     for (const char* text : {"forget my old address", "Please delete that memory.", "Could you forget my phone number?",
                              "Never mind, forget my mango allergy.", "Erase what I said about Bob",
@@ -969,12 +1154,23 @@ TEST(MemoryStoreTest, OnlyARealRequestCountsAsAskingToForget) {
     }
     for (const char* text : {"Actually I moved to Austin.", "Update my address to 5 Elm St",
                              "I no longer drink coffee", "My job is now at AMD", "Change my email please",
-                             "I've switched to tea"}) {
+                             "I've switched to tea", "Correction: my favourite colour is now ochre, not teal",
+                             "Correction: my dentist appointment moved to 21 January at 10am",
+                             "The dentist rescheduled me to Friday"}) {
         EXPECT_TRUE(MemoryStore::asksToChangeMemory(text)) << text;
     }
     for (const char* text : {"", "Tell me a joke", "Did my address change?", "Don't change my address",
                              "Remember I like tea"}) {
         EXPECT_FALSE(MemoryStore::asksToChangeMemory(text)) << text;
+    }
+}
+
+TEST(MemoryStoreTest, AVeryLongLineIsReadForWhatItAsks) {
+    for (const std::string& line : {std::string(300000, 'a'), std::string(300000, ' ') + "x"}) {
+        EXPECT_TRUE(MemoryStore::asksToForget(line + ".\nForget my old address!!")) << line.size();
+        EXPECT_FALSE(MemoryStore::asksToForget(line)) << line.size();
+        EXPECT_TRUE(MemoryStore::copiedFromMaterial("Payments go to Kontoinhaber Muster", line,
+                                                    "Payments go to Kontoinhaber Muster"));
     }
 }
 

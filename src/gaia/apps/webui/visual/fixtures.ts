@@ -238,7 +238,6 @@ export const SYSTEM_STATUS = {
     expected_model_loaded: true, download_progress: null, init_state: 'ready',
     init_tasks: [
         { name: 'Checking LLM server', step: 'check_server', status: 'done' },
-        { name: 'Loading ML libraries', step: 'load_libraries', status: 'done' },
         { name: 'Loading AI model', step: 'load_model', status: 'done' },
     ],
     warm_up: { state: 'done', elapsed_seconds: 2.0, prompt_tokens: 1800, cached_tokens: 1800, error: null },
@@ -294,7 +293,7 @@ export async function withAgentPrograms(page: Page, { gaiacpp = 'installed', dow
         : gaiacpp === 'downloadable' ? { ...AGENT_PROGRAMS.programs[1], installed: false, can_download: true }
             // A copy an older installer left on PATH, under a newer app.
             : gaiacpp === 'outdated' ? { ...AGENT_PROGRAMS.programs[1], can_download: true, update_available: true, version: '0.27.0-rc.8', release_version: '0.27.0-rc.10' }
-            : { ...AGENT_PROGRAMS.programs[1], installed: false, size_bytes: null, unavailable_reason: 'this GAIA release has no gaiacpp to download. Use the Python agent, or update GAIA.', unavailable_code: 'no_release' };
+            : { ...AGENT_PROGRAMS.programs[1], installed: false, size_bytes: null, unavailable_reason: 'this GAIA release has no gaiacpp to download. Use the Full-featured agent, or update GAIA.', unavailable_code: 'no_release' };
     const py = gaiapy === 'installed' ? AGENT_PROGRAMS.programs[0] : { ...AGENT_PROGRAMS.programs[0], installed: false, size_bytes: 153_000_000 };
     const listing = { ...AGENT_PROGRAMS, current, running, programs: [py, cpp], download };
     await page.route((url) => url.pathname.startsWith('/api/agent-programs'), async (route) => {
@@ -450,6 +449,8 @@ const ROUTES: Record<string, unknown> = {
     'GET /automations': { automations: [], delivers: true },
     'GET /goals/health': { error: null },
     'GET /documents': DOCUMENTS,
+    // The Documents dialog asks which folders are still being added when it opens.
+    'GET /documents/index-jobs': { jobs: [] },
     // Installed, so no screen shows the "GAIA agent isn't installed" notice unless its test asks.
     'GET /agents': { agents: [{ id: 'gaia', name: 'GAIA', description: '', source: 'installed', conversation_starters: [], models: [] }], total: 1 },
     'GET /connectors': { connectors: [] },
@@ -540,6 +541,18 @@ export async function mockApi(page: Page): Promise<string[]> {
         await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(ROUTES[key]) });
     });
     return unhandled;
+}
+
+/** Another chat's own endpoints, answered as the answer chat's are, with `messages` as its messages. */
+export async function answersLike(page: Page, sessionId: string, messages: unknown): Promise<void> {
+    await page.route((url) => url.pathname.includes(sessionId), (route: Route) => {
+        const url = new URL(route.request().url());
+        const path = url.pathname.replace(/^\/api/, '').split(sessionId).join(ANSWER_SESSION);
+        const key = `${route.request().method()} ${path}`;
+        if (key === `GET /sessions/${ANSWER_SESSION}/messages`) return route.fulfill({ json: messages });
+        if (key in ROUTES) return route.fulfill({ json: ROUTES[key] });
+        return route.fallback();
+    });
 }
 
 /** No flagship agent installed, so the app shows its "GAIA agent isn't installed" notice. */

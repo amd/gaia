@@ -38,6 +38,8 @@ export interface PressableProps {
     onAccessibilityAction?: (event: AccessibilityActionEvent) => void;
     /** False lets a screen reader reach the children (links) instead of reading one element. */
     accessible?: boolean;
+    /** It has other controls inside: a screen reader reaches each of them, and a `PressTarget` inside stands for this press. */
+    holdsControls?: boolean;
     /** Minimum hit area in points; 48 unless a parent already guarantees it. */
     minSize?: number;
     /** Sizes to its content (a short label in a row of text); a horizontal hit slop keeps the target `minSize` wide. */
@@ -64,6 +66,7 @@ export function Pressable({
     accessibilityActions,
     onAccessibilityAction,
     accessible,
+    holdsControls,
     minSize = PRESSABLE_MIN_SIZE,
     inline,
     round,
@@ -87,7 +90,9 @@ export function Pressable({
             accessibilityRole={accessibilityRole}
             accessibilityLabel={accessibilityLabel}
             accessibilityHint={accessibilityHint}
-            accessible={accessible}
+            accessible={holdsControls ? false : accessible}
+            // Android's screen reader stops on a focusable view even when it isn't accessible.
+            focusable={holdsControls && Platform.OS === 'android' ? false : undefined}
             accessibilityActions={accessibilityActions}
             onAccessibilityAction={onAccessibilityAction}
             accessibilityState={{ ...accessibilityState, disabled: !!disabled }}
@@ -124,6 +129,27 @@ export function Pressable({
             >
                 {pressable}
             </View>
+        </View>
+    );
+}
+
+/**
+ * What a screen reader presses in a `Pressable` that `holdsControls`.
+ * Touches pass through to that Pressable, so give both the same `onPress`.
+ */
+export function PressTarget({ label, selected, onPress, children }: { label: string; selected?: boolean; onPress: () => void; children: ReactNode }) {
+    return (
+        <View
+            accessible
+            accessibilityRole="button"
+            accessibilityLabel={label}
+            accessibilityState={selected === undefined ? undefined : { selected }}
+            onAccessibilityTap={onPress}
+            // iOS would list this as an extra action beside its own activation.
+            accessibilityActions={Platform.OS === 'android' ? [{ name: 'activate' }] : undefined}
+            onAccessibilityAction={Platform.OS === 'android' ? (e) => e.nativeEvent.actionName === 'activate' && onPress() : undefined}
+        >
+            {children}
         </View>
     );
 }

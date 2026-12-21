@@ -619,6 +619,42 @@ def _lead_negates_forget(lead: str) -> bool:
     return bool(_FORGET_NEGATION.search(_FORGET_ASIDES.sub("", lead)))
 
 
+#: A statement that a stored fact changed, as gaiacpp's asksToChangeMemory reads it.
+_CHANGE_VERB = re.compile(
+    r"\b(?:update|change|correct(?:ion|ed)?|actually|anymore|no\s+longer"
+    r"|rescheduled|moved\s+to)\b|\b(?:i|is|are)\s+now\b|\bnow\s+(?:i|my)\b"
+    r"|\bi(?:'ve|\s+have)?\s+(?:moved|switched|changed)\b",
+    re.IGNORECASE,
+)
+
+
+def asks_to_change_memory(user_input: str) -> bool:
+    """Whether the user's own message corrects or changes a stored fact.
+
+    A question ("Did my address change?") or a negated lead ("Don't change
+    my address") asks for nothing, the same sentence rules as a forget.
+    """
+    text = _straight_apostrophes(user_input or "")
+    for sentence in _FORGET_SENTENCE.findall(text):
+        sentence = sentence.strip()
+        if sentence.endswith("?") and not _FORGET_POLITE_ASK.match(sentence):
+            continue
+        for verb in _CHANGE_VERB.finditer(sentence):
+            lead = _FORGET_LEAD_BOUNDARY.split(sentence[: verb.start()])[-1]
+            if not _lead_negates_forget(lead):
+                return True
+    return False
+
+
+def _turn_user_message(mixin) -> str:
+    """The user's own message this turn, never tool or file text."""
+    for attr in ("_memory_turn_query", "_original_user_input"):
+        text = getattr(mixin, attr, None)
+        if text:
+            return str(text)
+    return ""
+
+
 def _restates_forget(content: str, user_input: str) -> bool:
     """Whether *content* only says what *user_input* asked to forget."""
     stems = content_stems(content)
@@ -4024,10 +4060,6 @@ class MemoryMixin(ProceduralMemoryMixin):
             return "owner"
         return "none"
 
-    def _user_asked_for_sensitive(self) -> bool:
-        """Whether the user's own message this turn asks for sensitive items, at any tier."""
-        return self._sensitive_gate_tier() != "none"
-
     def _memory_upkeep_held_for_cloud(self) -> bool:
         """True when upkeep must wait because the chat model runs in the cloud.
 
@@ -6922,12 +6954,13 @@ class MemoryMixin(ProceduralMemoryMixin):
         ) -> dict:
             """Store a fact, preference, or learning in persistent memory.
 
-            Store the user's statement verbatim, one call per distinct fact,
-            never a concatenated blob. Never store a detail the user says to
-            leave out: skip it and tell them you left it out. Credentials and
-            transient observations are refused. Allergies and dietary
-            restrictions are ordinary facts, not private, so later chats can
-            apply them to food suggestions.
+            Store the user's statement verbatim, one call per distinct fact.
+            Never store a detail the user says to leave out: skip it and
+            tell them you left it out. Credentials and transient observations
+            are refused. Allergies and dietary restrictions are ordinary
+            facts, not private. When the user corrects a stored fact, remember
+            the corrected statement: the entry it corrects is retired and
+            named in the result.
 
             Args:
                 fact: The statement to store, in the user's own words.
@@ -7063,6 +7096,14 @@ class MemoryMixin(ProceduralMemoryMixin):
             )
             mixin._note_if_sensitive(knowledge_id)
 
+            # The user's own correction retires the fact it corrects (#10932);
+            # a save the model chose on its own never does.
+            replaced: List[Dict] = []
+            if asks_to_change_memory(_turn_user_message(mixin)):
+                replaced = mixin._memory_store.retire_corrected(knowledge_id)
+                for old in replaced:
+                    mixin._vector_remove(old["id"])
+
             msg = f"Remembered: {fact[:80]}"
             if ignored:
                 msg = f"{_saved_despite(ignored, knowledge_id)} {msg}"
@@ -7076,6 +7117,31 @@ class MemoryMixin(ProceduralMemoryMixin):
             }
             if ignored:
                 result["ignored"] = ignored
+            if replaced:
+                items = []
+                named = []
+                for old in replaced:
+                    item: Dict[str, Any] = {"knowledge_id": old["id"]}
+                    # A private entry's text stays out of the result and its logs.
+                    if old.get("sensitive") or MemoryMixin._looks_like_credential(
+                        old["content"]
+                    ):
+                        item["sensitive"] = True
+                    else:
+                        item["content"] = old["content"]
+                        named.append(old["content"][:80])
+                    items.append(item)
+                result["replaced"] = items
+                what = (
+                    "the earlier entry"
+                    if len(replaced) == 1
+                    else f"{len(replaced)} earlier entries"
+                )
+                result["message"] += (
+                    f" Replaced {what}"
+                    + (f": {'; '.join(named)}." if named else ".")
+                    + " Tell the user the old value is no longer kept."
+                )
             return result
 
         @tool

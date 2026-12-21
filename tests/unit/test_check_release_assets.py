@@ -667,15 +667,22 @@ def jobs() -> dict:
     return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
 
 
-@pytest.mark.parametrize("job", ["approve-publish", "github-release"])
-def test_a_final_publishes_nothing_without_its_windows_setup(jobs, job):
-    assert "windows-setup" in jobs[job]["needs"]
-    assert FINAL_ONLY_SETUP in jobs[job]["if"]
+def test_a_final_publishes_nothing_without_its_windows_setup(jobs):
+    # approve-publish runs for a final only, so it needs the setup outright.
+    approve = jobs["approve-publish"]
+    assert "windows-setup" in approve["needs"]
+    assert "needs.windows-setup.outputs.ok == 'true'" in approve["if"]
+    assert "needs.validate.outputs.is_rc != 'true'" in approve["if"]
+    release = jobs["github-release"]
+    assert "windows-setup" in release["needs"]
+    assert FINAL_ONLY_SETUP in release["if"]
 
 
 def test_nothing_publishes_ahead_of_the_approval_gate(jobs):
     for job in ("publish-pypi", "publish-npm"):
         assert "approve-publish" in jobs[job]["needs"]
+    for job in ("publish-pypi-rc", "publish-npm-rc"):
+        assert "approve-publish-rc" in jobs[job]["needs"]
 
 
 def test_the_check_runs_after_the_attach_even_if_it_failed(jobs):

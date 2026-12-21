@@ -51,6 +51,14 @@ describe('PermissionModeChip on an existing chat', () => {
         expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
 
+    it('scrolls the confirmation into view, since it lands below the last mode', async () => {
+        render(<PermissionModeChip sessionId="chat-1" />);
+        await waitFor(() => expect(mockedApi.getPermissions).toHaveBeenCalled());
+        const menu = openMenu();
+        fireEvent.click(within(menu).getByRole('button', { name: /Full access/ }));
+        expect(vi.mocked(HTMLElement.prototype.scrollIntoView).mock.contexts).toContain(within(menu).getByRole('alert'));
+    });
+
     it('says the question already waiting still needs an answer after switching to full access', async () => {
         useNotificationStore.setState({
             notifications: [{

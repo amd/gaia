@@ -63,6 +63,8 @@ on:
       - 'src/gaia/ui/routers/chat.py'
       - 'src/gaia/ui/routers/sessions.py'
       - 'src/gaia/ui/routers/system.py'
+      # The model list check_npu_agent_chat.py reads for the untested NPU models.
+      - 'src/gaia/ui/routers/providers.py'
       - 'src/gaia/ui/sidecar/**'
       - 'src/gaia/daemon/sidecars/**'
       - 'src/gaia/daemon/lemonade.py'
@@ -99,6 +101,8 @@ on:
       - 'src/gaia/ui/routers/chat.py'
       - 'src/gaia/ui/routers/sessions.py'
       - 'src/gaia/ui/routers/system.py'
+      # The model list check_npu_agent_chat.py reads for the untested NPU models.
+      - 'src/gaia/ui/routers/providers.py'
       - 'src/gaia/ui/sidecar/**'
       - 'src/gaia/daemon/sidecars/**'
       - 'src/gaia/daemon/lemonade.py'

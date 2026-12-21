@@ -161,7 +161,7 @@ def test_with_no_reader_downloaded_gaiacpp_is_told_why_and_what_to_download(
     assert "vision_model" not in body, "the picture must not go to the chat model"
     why = body["vision_unavailable"]
     assert f"reads images with {DEFAULT_MODEL_NAME}, which isn't downloaded" in why
-    assert "Settings > Agent & model > Manage downloads" in why
+    assert "Settings > Model provider > Manage downloads" in why
     assert "`gaia " not in why, "a desktop user can't run a gaia command"
     assert not [e for e in events if e["type"] == "agent_error"]
 

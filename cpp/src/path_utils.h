@@ -50,15 +50,34 @@ inline std::string homeDir() {
 #endif
 }
 
-/// Expand a leading ~ (or ~/ and ~\) to the home folder. Other ~user forms are
-/// left alone, as Python's expanduser leaves unknown users alone.
+/// Expand a leading ~ or ~/ (and ~\ on Windows) to the home folder. Other ~user
+/// forms are left alone, as Python's expanduser leaves unknown users alone.
 inline std::string expandUser(const std::string& value) {
     if (value.empty() || value[0] != '~') return value;
-    if (value.size() > 1 && value[1] != '/' && value[1] != '\\') return value;
+#ifdef _WIN32
+    const char* const separators = "/\\";
+#else
+    const char* const separators = "/";
+#endif
+    if (value.size() > 1 && value.find_first_of(separators, 1) != 1) return value;
     const std::string home = homeDir();
     if (home.empty()) return value;
-    if (value.size() == 1) return home;
-    return (std::filesystem::u8path(home) / std::filesystem::u8path(value.substr(2))).u8string();
+    // "~//x" is x below home: joined as written, "/x" would replace home.
+    const std::string::size_type rest = value.find_first_not_of(separators, 1);
+    if (rest == std::string::npos) return home;
+    return (std::filesystem::u8path(home) / "").u8string() + value.substr(rest);
+}
+
+/// Git Bash spells C:\Users as /c/Users or /cygdrive/c/Users; this gives the Windows path.
+inline std::string fromShellPath(std::string p) {
+#ifdef _WIN32
+    if (p.rfind("/cygdrive/", 0) == 0) p.erase(0, 9);
+    if (p.size() >= 2 && p[0] == '/' && std::isalpha(static_cast<unsigned char>(p[1])) &&
+        (p.size() == 2 || p[2] == '/')) {
+        p = std::string(1, p[1]) + ":" + (p.size() == 2 ? "/" : p.substr(2));
+    }
+#endif
+    return p;
 }
 
 /// Expand $VAR and ${VAR}, plus %VAR% on Windows, in one pass. A variable that

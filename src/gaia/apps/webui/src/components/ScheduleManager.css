@@ -57,8 +57,7 @@
     color: var(--text-secondary);
 }
 
-.schedule-field-hint,
-.schedule-prompt-hint {
+.schedule-field-hint {
     font-size: 11px;
     color: var(--text-muted);
 }

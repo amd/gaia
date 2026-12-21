@@ -83,7 +83,7 @@ _DEVICE_REMEDY = {
     ),
     "gpu": (
         "No AMD GPU available on this host; run `gaia init` to set up GPU "
-        "acceleration, or choose --device cpu"
+        "acceleration"
     ),
     "cpu": "CPU is unavailable on this host",
 }
@@ -1899,7 +1899,7 @@ class LemonadeManager:
             f"ctx_size={requested_ctx}, but reports a {reported_ctx}-token "
             f"window after {attempts} reload(s); GAIA needs {min_context_size}. "
             "Free memory by closing other models or apps, or lower the context "
-            "size in Settings > Agent & model; GAIA tries the reload again after about "
+            "size in Settings > Agent; GAIA tries the reload again after about "
             f"a minute. {lemonade_log_hint(base_url)}"
         )
 

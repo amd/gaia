@@ -249,18 +249,23 @@ std::string serverFailure(const std::string& url, const ServerOrigin& origin, co
     return unreachable(url, origin, e.what());
 }
 
-std::string sizeText(const json& entry) {
-    if (!entry.contains("size") || !entry["size"].is_number()) return "";
-    const double gb = entry["size"].get<double>();
+// GB `model` downloads: GAIA's figure where Lemonade lists only what it loads.
+double downloadGb(const std::string& model, const json* entry) {
+    if (const double known = knownDownloadGb(model); known > 0) return known;
+    if (!entry || !entry->contains("size") || !(*entry)["size"].is_number()) return 0;
+    return (*entry)["size"].get<double>();
+}
+
+std::string sizeText(const std::string& model, const json* entry) {
+    const double gb = downloadGb(model, entry);
     if (gb <= 0) return "";
     std::ostringstream s;
     s << " (" << std::fixed << std::setprecision(1) << gb << " GB)";
     return s.str();
 }
 
-uint64_t plannedBytes(const json* entry) {
-    if (!entry || !entry->contains("size") || !(*entry)["size"].is_number()) return 0;
-    const double gb = (*entry)["size"].get<double>();
+uint64_t plannedBytes(const std::string& model, const json* entry) {
+    const double gb = downloadGb(model, entry);
     return gb > 0 ? static_cast<uint64_t>(gb * 1e9) : 0;
 }
 
@@ -376,7 +381,7 @@ bool onDisk(const json& entry) {
 void downloadAfterYes(LemonadeClient& client, const std::string& model, const json* entry, bool yes,
                       const DownloadPrompt& prompt, const std::string& instead,
                       const std::string& checkpoint = "", const std::string& recipe = "") {
-    const std::string size = entry ? sizeText(*entry) : "";
+    const std::string size = sizeText(model, entry);
     if (!yes) {
         const std::string missing = model + " is not downloaded" + size;
         if (!prompt.interactive || !prompt.in || !prompt.err) {
@@ -399,7 +404,7 @@ void downloadAfterYes(LemonadeClient& client, const std::string& model, const js
     }
     std::ostream& err = prompt.err ? *prompt.err : std::cerr;
     err << "gaiacpp: downloading " << model << size << ". Ctrl+C stops the download.\n" << std::flush;
-    DownloadProgress progress(err, prompt.interactive, model, plannedBytes(entry));
+    DownloadProgress progress(err, prompt.interactive, model, plannedBytes(model, entry));
     client.pullModel(model, checkpoint, recipe, [&progress](const PullProgress& e) { progress(e); });
     progress.finish();
 }
@@ -449,7 +454,7 @@ std::string savedThinkingLevel(const std::string& modelId) {
     const json cfg = readJsonObject(path);
     const auto levels = cfg.find("thinking_levels");
     if (levels == cfg.end() || levels->is_null() || modelId.empty()) return "";
-    const std::string fix = " Choose a thinking level under Settings > Agent & model, or remove \"thinking_levels\" "
+    const std::string fix = " Choose a thinking level under Settings > Agent, or remove \"thinking_levels\" "
                             "from the file.";
     if (!levels->is_object()) {
         throw std::runtime_error("GAIA's settings at " + path.u8string() +
@@ -469,7 +474,7 @@ std::string savedThinkingLevel(const std::string& modelId) {
             for (const auto& l : taken) list += (list.empty() ? "" : ", ") + l;
             throw std::runtime_error("The thinking level saved for " + name + " (\"" + chosen +
                                      "\") is not one it takes (" + (list.empty() ? "it offers no choice" : list) +
-                                     "). Reset it, or choose another level, in Settings > Agent & model.");
+                                     "). Reset it, or choose another level, in Settings > Agent.");
         }
         return chosen;
     }

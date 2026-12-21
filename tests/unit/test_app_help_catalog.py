@@ -171,7 +171,7 @@ def test_no_security_setting_is_a_control():
         ("turn on dark mode", "Settings › General"),
         ("turn off memory", "Settings › Memory"),
         ("connect Gmail", "Connectors"),
-        ("switch model", "Switching models"),
+        ("switch model", "Settings › Model provider"),
         ("what does full access mean", "Permissions"),
         ("pin a chat", "Your chats"),
         ("where are the logs", "Logs"),

@@ -15,6 +15,7 @@
 
 #include "gaia/http_client.h"
 #include "gaia/json_utils.h"
+#include "gaia/model_registry.h"
 #include "gaia/process.h"
 #include "gaia/secure_random.h"
 #include "gaia/skill_signing.h"
@@ -640,6 +641,61 @@ void SkillLibrary::refresh() {
     }
 }
 
+namespace {
+// Skills name the Python agent's tools; these do the same job here under another name.
+bool renamedHere(const std::string& tool) {
+    static const std::set<std::string> kRenamed = {
+        "read_file", "write_file", "edit_file", "find_files", "search_file_content", "run_shell_command",
+        "run_python", "search_web", "fetch_page", "search_code_index"};
+    return kRenamed.count(tool) > 0;
+}
+}  // namespace
+
+std::string SkillLibrary::toolsNotice(const Skill& skill) const {
+    std::string names;
+    if (registry_) {
+        for (const auto& tool : skill.gaia.toolsRequired) {
+            if (renamedHere(tool) || registry_->hasTool(tool)) continue;
+            names += (names.empty() ? "" : ", ") + tool;
+        }
+    }
+    std::string notice = skill.missingToolsNotice();
+    if (names.empty()) return notice;
+    if (!notice.empty()) notice += "\n\n";
+    return notice + "IMPORTANT: these instructions name tools that do not exist in this agent: " + names +
+           ". If one of your own tools does the same job, use it. Otherwise that step can't run: don't look "
+           "on this computer for the tool or for another program to stand in for it, and don't install one. "
+           "Do the part you can. If the request itself needs a missing tool, stop there and say in a "
+           "sentence or two what you can't do here, and that GAIA's Full-featured agent may be able to: they "
+           "can switch to it from the agent menu under the message box in the app, or with /agent in the "
+           "terminal app.";
+}
+
+std::string SkillLibrary::cannotOffer(const Skill& skill) const {
+    const auto& needed = skill.gaia.toolsRequired;
+    if (!registry_ || needed.empty()) return "";
+    // Listed, it would only cost a failed load.
+    const bool compact = compact_;
+    const auto& tierWithheld = compactWithheldTools();
+    for (const auto& tool : needed) {
+        // Only the PC or the model's tier blocks a skill: one the chat's memory switch turns off doesn't.
+        const bool offForTier = compact &&
+                                std::find(tierWithheld.begin(), tierWithheld.end(), tool) != tierWithheld.end() &&
+                                registry_->hasTool(tool) && !registry_->isEnabled(tool);
+        if (registry_->isWithheld(tool) || offForTier) {
+            return "it needs " + tool + ", which this model is not offered";
+        }
+    }
+    if (!compact) return "";
+    const bool runsAny = std::any_of(needed.begin(), needed.end(), [this](const std::string& tool) {
+        return renamedHere(tool) || registry_->hasTool(tool);
+    });
+    if (runsAny) return "";
+    std::string names;
+    for (const auto& tool : needed) names += (names.empty() ? "" : ", ") + tool;
+    return "it needs " + names + ", and this agent has none of them";
+}
+
 std::string SkillLibrary::renderPrompt() const {
     std::ostringstream out;
     bool any = false;
@@ -647,7 +703,9 @@ std::string SkillLibrary::renderPrompt() const {
         const bool listed = std::any_of(roots_.begin(), roots_.end(), [&](const SkillRoot& r) {
             return r.label == skill.root && r.listed;
         });
-        if (!listed) continue;
+        // A skill this setup can't load is left out, as gaiapy's catalogue does: listed, the model offers it.
+        if (!listed || !unavailableReason(skill).empty()) continue;
+        if (!cannotOffer(skill).empty()) continue;
         if (!any) out << kCatalogHeader << "\n";
         any = true;
         out << "- " << name << ": " << catalogDescription(skill.description) << "\n";
@@ -659,6 +717,8 @@ std::string SkillLibrary::renderPrompt() const {
             out << "Skill directory: " << skill.directory()
                 << " (resolve relative paths in these instructions against it)\n";
         }
+        const std::string notice = toolsNotice(skill);
+        if (!notice.empty()) out << notice << "\n\n";
         out << learnedBody(skill, nullptr) << "\n";
     }
     return out.str();
@@ -704,6 +764,7 @@ Skill SkillLibrary::loadEffective(const std::string& name, size_t* applied) cons
 }
 
 void SkillLibrary::registerTools(ToolRegistry& registry) {
+    registry_ = &registry;
     ToolInfo list;
     list.name = "list_skills";
     list.description =
@@ -714,6 +775,7 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
     list.callback = [this](const json&) -> json {
         json items = json::array();
         for (const auto& [name, s] : skills_) {
+            if (!cannotOffer(s).empty() || !unavailableReason(s).empty()) continue;
             items.push_back({{"name", name},
                              {"description", s.description},
                              {"root", s.root},
@@ -743,22 +805,28 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
         } catch (const std::exception& e) {
             return json{{"status", "error"}, {"error", e.what()}};
         }
+        if (const std::string why = unavailableReason(s); !why.empty()) {
+            return json{{"status", "error"}, {"error", why}};
+        }
+        const std::string why = cannotOffer(s);
+        if (!why.empty()) {
+            return json{{"status", "error"},
+                        {"error", "The " + s.name + " skill can't be used here: " + why +
+                                      ". Do the task with the tools you have, and don't call another tool "
+                                      "in place of a missing one."}};
+        }
         if (!s.directory().empty()) {
             std::lock_guard<std::mutex> lock(loadedMutex_);
             opened_.insert(s.directory());
         }
+        // Ahead of the instructions, so "call X first" is not read as an order to follow.
+        const std::string notice = toolsNotice(s);
         json out = {{"status", "success"},
                     {"name", s.name},
                     {"directory", s.directory()},
                     {"tier", s.securityTier()},
-                    {"instructions", s.body}};
+                    {"instructions", notice.empty() ? s.body : notice + "\n\n" + s.body}};
         if (learned) out["learned_changes"] = learned;
-        if (!s.isInstructionOnly()) {
-            out["note"] = "This skill also ships Python tools (" +
-                          json(s.toolNames()).dump() +
-                          "), which need the Python GAIA runtime. Follow the instructions with "
-                          "the tools you have.";
-        }
         return out;
     };
     registry.registerTool(std::move(load));
@@ -1001,6 +1069,25 @@ std::vector<std::string> SkillLibrary::loadedDirectories() const {
         if (seen.insert(dir).second) out.push_back(dir);
     }
     return out;
+}
+
+bool SkillLibrary::grantsBinary(const std::string& binary) const {
+    const std::string wanted = "shell:execute:" + binary;
+    const auto grants = [&wanted](const Skill& s) {
+        if (s.readOnly || (s.root != "agent-bundled" && s.root != "user") || s.securityTier() == "experimental") {
+            return false;
+        }
+        return std::any_of(s.gaia.permissions.begin(), s.gaia.permissions.end(),
+                           [&wanted](const std::string& p) { return gaia::detail::trimAllSpace(p) == wanted; });
+    };
+    std::lock_guard<std::mutex> lock(loadedMutex_);
+    for (const auto& [name, skill] : loaded_) {
+        if (grants(skill)) return true;
+    }
+    for (const auto& [name, skill] : skills_) {
+        if (opened_.count(skill.directory()) && grants(skill)) return true;
+    }
+    return false;
 }
 
 std::string SkillLibrary::loadedVersion(const std::string& name) const {

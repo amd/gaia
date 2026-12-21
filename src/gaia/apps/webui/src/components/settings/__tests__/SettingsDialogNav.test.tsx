@@ -23,7 +23,7 @@ describe('SettingsDialog nav', () => {
         const general = screen.getByRole('button', { name: 'General' });
         expect(general).toHaveFocus();
 
-        const model = screen.getByRole('button', { name: 'Agent & model' });
+        const model = screen.getByRole('button', { name: 'Model provider' });
         fireEvent.click(model);
 
         expect(model).toHaveFocus();
@@ -37,7 +37,7 @@ describe('SettingsDialog nav', () => {
         const pane = container.ownerDocument.querySelector('.settings-scroll') as HTMLElement;
         pane.scrollTop = 900;
 
-        fireEvent.click(screen.getByRole('button', { name: 'Agent & model' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Model provider' }));
 
         expect(pane.scrollTop).toBe(0);
     });

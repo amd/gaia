@@ -148,10 +148,12 @@ gaiacpp -p "List the Python files here" --output-format json
 
 The answer goes to stdout and the exit code is 0 or 1. The JSON record also
 carries the steps taken, the tokens used and `peak_rss_mb`, the run's peak
-memory. Tools that change something (shell commands that change something, file
-writes) are refused unless you pass `--dangerously-skip-permissions`, and each
-refusal is reported on stderr. A command GAIA cannot check, such as `python` or
-`make`, also needs `--full-access`, which lifts the folder limit too. See
+memory. A `-p` run has full access by default: every tool runs without asking and
+nothing is held to the `--cwd` folder (it only sets where the run works). Pass
+`--allow-dir DIR` (or `--allow-dir .` for the working folder alone) to hold it to
+those folders again, with the shell guardrails back on. Pass `--accept-edits` to
+allow only file edits in the working folder; every other gated tool is then
+refused, reported on stderr, and ends the run with exit 1. See
 [Headless runs](/cpp/gaia-agent#headless-runs).
 
 ## MCP

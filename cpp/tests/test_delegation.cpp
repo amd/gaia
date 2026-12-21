@@ -577,6 +577,36 @@ TEST(DelegateTask, AHelperWhoseQuoteIsNotInItsFileIsAskedAgainOnce) {
     EXPECT_EQ(r["summary"].get<std::string>().find("unconfirmed"), std::string::npos);
 }
 
+TEST(DelegateTask, AHelpersRelativePathIsCheckedInTheChatsFolder) {
+    Workdir w;
+    writeFile(w.path, "notes_01.md", "Owner: Diego Alvarez\n");
+    RoutedServer server([&](const json& body) {
+        const bool read = std::any_of(body["messages"].begin(), body["messages"].end(),
+                                      [](const json& m) { return m.value("role", "") == "tool"; });
+        if (!read) return RoutedServer::Reply{call("file_read", {{"path", "notes_01.md"}})};
+        return RoutedServer::Reply{answer("notes_01.md: \"Owner: Diego Alvarez\"")};
+    });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+    agent.setWorkingFolder(w.path.u8string());
+    // As the host does: the process stands in the chat's folder only while a tool runs.
+    agent.setToolRunner([&w](const ToolInfo*, const std::function<json()>& run) -> json {
+        struct Back {
+            fs::path was = fs::current_path();
+            ~Back() {
+                std::error_code ec;
+                fs::current_path(was, ec);
+            }
+        } back;
+        fs::current_path(w.path);
+        return run();
+    });
+    const json r = delegate(
+        agent, {{"tasks", json::array({{{"task", "Who owns it?"}, {"paths", json::array({"notes_01.md"})}}})}});
+    const json& evidence = r["helpers"][0]["evidence"];
+    EXPECT_EQ(evidence["matched"], 1) << r.dump(2);
+    EXPECT_FALSE(evidence.value("asked_again", false)) << r.dump(2);
+}
+
 TEST(DelegateTask, AHelperStillUnconfirmedIsCountedAndTheAgentWarned) {
     Workdir w;
     const std::string notes = writeFile(w.path, "notes_01.md", "Owner: Diego Alvarez\n");
@@ -1009,6 +1039,11 @@ TEST(DelegateTask, HelpersStopWhenTheTurnsTokenBudgetIsSpent) {
     Workdir w;
     std::atomic<int> n{0}, helperCalls{0}, parentCalls{0};
     RoutedServer server([&](const json& req) {
+        if (req.is_object() && req.contains("response_format") && req["response_format"].is_object() &&
+            req["response_format"].value("type", "") == "json_object" &&
+            has(text(req), "Decide if the user's request is a multi-step task")) {
+            return RoutedServer::Reply{answer(R"({"stages": null})", 0, 0)};
+        }
         if (isHelper(req)) {
             ++helperCalls;
             return RoutedServer::Reply{call("file_search", {{"pattern", "*" + std::to_string(++n) + ".txt"}}), 200, 20};

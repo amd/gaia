@@ -24,13 +24,16 @@
 #include <gaia/json_utils.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/memory_store.h>
+#include <gaia/shell_audit.h>
 #include <gaia/shell_guard.h>
 #include <gaia/workspace.h>
 
+#include "bash_tools.h"
 #include "cli_setup.h"
 #include "delegation.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
+#include "path_utils.h"
 #include "wire_util.h"
 
 namespace fs = std::filesystem;
@@ -168,7 +171,7 @@ bool editIsInside(const std::string& target, const std::vector<std::string>& roo
 bool acceptsEdit(const std::string& tool, const json& args, const std::vector<std::string>& roots) {
     if (tool != "file_write" && tool != "file_edit") return false;
     if (!args.is_object() || !args.contains("path") || !args["path"].is_string()) return false;
-    return editIsInside(args["path"].get<std::string>(), roots);
+    return editIsInside(paths::expandUser(args["path"].get<std::string>()), roots);
 }
 
 const std::vector<std::string>& StdioServer::eventTypes() {
@@ -509,14 +512,16 @@ void StdioServer::pumpStdin() {
     watchHost();
 }
 
+bool StdioServer::declinedThisTurn(const std::string& path) const {
+    return std::any_of(declinedPaths_.begin(), declinedPaths_.end(), [&](const std::string& d) {
+        return path.rfind(d, 0) == 0 &&
+               (path.size() == d.size() || path[d.size()] == '/' || path[d.size()] == '\\');
+    });
+}
+
 bool StdioServer::askForPath(const std::string& path) {
     // One prompt per place per turn: a no is not asked again for what is inside it.
-    for (const auto& d : declinedPaths_) {
-        if (path.rfind(d, 0) == 0 &&
-            (path.size() == d.size() || path[d.size()] == '/' || path[d.size()] == '\\')) {
-            return false;
-        }
-    }
+    if (declinedThisTurn(path)) return false;
     json args = {{"path", path}};
     std::error_code ec;
     if (fs::is_directory(fs::u8path(path), ec)) args["kind"] = "folder";
@@ -584,7 +589,8 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
 json StdioServer::switchableModels() {
     static const std::set<std::string> notChat = {"embeddings", "image", "reranker", "reranking", "transcription",
                                                   "realtime-transcription", "tts", "audio-generation",
-                                                  "voice-design", "classification", "upscaling", "3d"};
+                                                  "voice-design", "classification", "upscaling", "3d",
+                                                  "video", "image-to-video"};
     const json catalog = agent_.lemonade().listModels(true);
     if (!catalog.is_object() || !catalog.contains("data") || !catalog["data"].is_array()) {
         throw std::runtime_error("its model list had no 'data' array");
@@ -838,6 +844,14 @@ int StdioServer::run() {
         });
         agent_.setAllowedToolsStore(grants_);
         agent_.setPathAccessPrompt([this](const std::string& path) { return askForPath(path); });
+        // With nobody asked, the audit log is the only record of what the shell ran.
+        agent_.toolRegistry().setRunObserver(shellAuditObserver(
+            [this] {
+                std::lock_guard<std::mutex> lock(mutex_);
+                return fullAccess_;
+            },
+            [] { return BashTools::defaultSession().cwd(); }));
+        agent_.setGrantedPathOpener([this](const std::string& path) { return !declinedThisTurn(path); });
         if (options_.preApproveTools) {
             agent_.setPreApproval([this] {
                 std::lock_guard<std::mutex> lock(mutex_);

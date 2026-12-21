@@ -228,6 +228,15 @@ describe('ArtifactPane', () => {
         expect(read).not.toHaveBeenCalled();
     });
 
+    it('says an appending draft is being added to the end, not that the file is rewritten', async () => {
+        read.mockRejectedValue(refusal(404, 'not_in_chat'));
+        render(<ArtifactPane />);
+        act(() => { followDocumentEvent(CHAT, { type: 'draft', tool: 'write_file', text: 'more lines', target: PLAN, append: true } as StreamEvent); });
+        expect(await screen.findByText('Adding to the end of the file')).toBeTruthy();
+        expect(screen.queryByText('GAIA is writing')).toBeNull();
+        expect(screen.getByText('more lines')).toBeTruthy();
+    });
+
     it('does not read a live draft the server says is not there yet', async () => {
         // #10068/#10067: while GAIA writes the file it is not on disk yet, so
         // the pane must not read it at all, and never once per 404.

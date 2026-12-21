@@ -45,6 +45,9 @@ std::string outcomeOf(const std::string& tool, const json& r) {
     if (tool == "file_edit" && number("replacements")) {
         return "Changed " + counted(r["replacements"].get<long long>(), "place", "places") + " in " + name;
     }
+    if (tool == "file_write" && number("bytes_written") && number("file_bytes")) {
+        return "Added " + counted(r["bytes_written"].get<long long>(), "byte", "bytes") + " to " + name;
+    }
     if (tool == "file_write" && number("bytes_written")) {
         return "Saved " + name + " (" + counted(r["bytes_written"].get<long long>(), "byte", "bytes") + ")";
     }
@@ -150,7 +153,18 @@ std::string promptSummary(const std::string& tool, const json& args) {
     }
     if (isShellTool(tool)) return visible(argOf(args, "command"), Shown::Command);
     if (tool == "file_write") {
-        return one("path") + "\n\nWhat will be saved:\n" + shownBlock(argOf(args, "content"));
+        const auto append = args.is_object() ? args.find("append") : args.end();
+        const bool adds = append != args.end() && append->is_boolean() && append->get<bool>();
+        const std::string content = argOf(args, "content");
+        if (!adds) return one("path") + "\n\nWhat will be saved:\n" + shownBlock(content);
+        const auto newLine = args.find("new_line");
+        const bool breaks = newLine != args.end() && newLine->is_boolean() && newLine->get<bool>();
+        const FileIOTools::AppendLanding landing = FileIOTools::appendLanding(argOf(args, "path"), content, breaks);
+        if (!landing.fileHasText) return one("path") + "\n\nWhat will be added to the end:\n" + shownBlock(content);
+        return one("path") + "\n\nThe file ends with:\n" + shownBlock(landing.lastLine) +
+               (landing.newLine ? "\n\nWhat will be added on a new line:\n"
+                                : "\n\nWhat will be added to the end of that line:\n") +
+               shownBlock(content);
     }
     if (tool == "file_edit") {
         return one("path") + "\n\nBefore:\n" + shownBlock(argOf(args, "old_string")) + "\n\nAfter:\n" +
@@ -225,7 +239,10 @@ std::string forwardingNote(const std::string& url) {
 
 std::string toolRisk(const std::string& tool) {
     if (isShellTool(tool) || tool.rfind("git_", 0) == 0) return "execute";
-    if (tool == "web_fetch" || tool == "web_search" || tool == "take_screenshot") return "read";
+    if (tool == "web_fetch" || tool == "web_search" || tool == "take_screenshot" ||
+        tool == "browser_open" || tool == "browser_snapshot" || tool == "browser_scroll" ||
+        tool == "browser_batch" || tool == "browser_find" || tool == "browser_back" ||
+        tool == "browser_tabs" || tool == "browser_wait_for_login") return "read";
     return "write";
 }
 
@@ -242,7 +259,14 @@ std::string grantLabel(const std::string& key) {
         const std::string folder = key.substr(family.size(), key.size() - family.size() - 2);
         return "changes to files in " + visible(std::filesystem::u8path(folder).make_preferred().u8string(), Shown::Name);
     }
-    return "Use " + visible(key.substr(0, key.find(':')), Shown::Name);
+    const size_t colon = key.find(':');
+    if (colon != std::string::npos) {
+        const std::string scope = key.substr(colon + 1);
+        if (scope.rfind("site:", 0) == 0) {
+            return "Use GAIA Browser on " + visible(scope.substr(5), Shown::Name);
+        }
+    }
+    return "Use " + visible(key.substr(0, colon), Shown::Name);
 }
 
 std::string toolNarration(const std::string& tool, const json& args) {

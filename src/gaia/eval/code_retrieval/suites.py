@@ -8,9 +8,12 @@ runs of a suite on the same code score the same queries over the same trees.
 Indexing throughput bounds every suite, so a suite's cost is its
 repositories' size. ``pr`` uses the three smallest SWE-bench
 Verified repositories, all of their instances. ``nightly`` samples Verified
-and SWE-rebench but skips any repository over :data:`NIGHTLY_MAX_CHUNKS`
-(named in the results, never silently). ``scale`` indexes five repositories
-from 1.7K to ~97K chunks and takes most of a working day.
+and SWE-rebench but skips any repository over :data:`NIGHTLY_MAX_CHUNKS`,
+measured at one stable representative: the lexicographically smallest issue ID
+in the full sampled candidate pool. Results name its issue ID, base commit and
+chunk count. This is a repository-level estimate, not a per-issue cutoff.
+``scale`` indexes five repositories from 1.7K to ~97K chunks and takes most of
+a working day.
 """
 
 from __future__ import annotations

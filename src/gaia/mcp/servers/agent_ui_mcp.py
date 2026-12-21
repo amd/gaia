@@ -18,6 +18,7 @@ import logging
 import os
 import sys
 import tempfile
+import time
 import webbrowser
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from urllib.parse import quote, urlsplit
@@ -93,6 +94,20 @@ MCP_DEFAULT_PORT = AGENT_UI_MCP_PORT
 MCP_DEFAULT_HOST = "localhost"
 
 
+def _detail_text(detail: Any) -> str:
+    """FastAPI's ``detail`` as text: a 422 sends a list, some routes an object."""
+    if isinstance(detail, list):
+        return "; ".join(_detail_text(item) for item in detail)
+    if isinstance(detail, dict):
+        text = detail.get("msg") or detail.get("message")
+        if not text:
+            return json.dumps(detail, default=str)
+        # loc starts with where the value was sent, like "body".
+        field = ".".join(str(part) for part in (detail.get("loc") or [])[1:])
+        return f"{field}: {text}" if field else str(text)
+    return str(detail or "")
+
+
 def _normalize_error(
     e: Exception, base_url: str, status_code: Optional[int] = None
 ) -> Dict[str, Any]:
@@ -116,7 +131,9 @@ def _normalize_error(
         if resp is not None:
             try:
                 body = resp.json()
-                detail = body.get("detail", "") if isinstance(body, dict) else ""
+                detail = _detail_text(
+                    body.get("detail") if isinstance(body, dict) else ""
+                )
             except (ValueError, KeyError):
                 detail = resp.text[:200] if resp.text else ""
         if not detail:
@@ -160,45 +177,13 @@ def _api(
 INDEX_DOCUMENT_TIMEOUT_S = 900
 
 
-# Keep in sync with gaia.ui._chat_helpers (not imported here: gaia.ui pulls the
-# optional [ui] FastAPI stack, and this bridge must stay importable without it).
-_EVAL_PROVIDER_ENV = "GAIA_EVAL_AGENT_PROVIDER"
-
-
-def _model_pin() -> Dict[str, Any]:
-    """The ``model`` entry for /api/chat/send, provider-aware.
-
-    Default (env unset): pin GAIA's canonical chat LLM so the UI backend can't
-    fall back to its installer-time ``default_model_name`` (currently
-    ``Qwen3.5-4B-GGUF``) and force Lemonade to swap models on every call.
-    Without this, an eval scenario that defaults the session ends up thrashing
-    Lemonade between Qwen↔Gemma for each turn, which routinely blew the
-    per-scenario 930s budget (rag_quality ``negation_handling`` was the
-    canary). Pin is harmless for users who haven't customised their default —
-    the agent layer was already going to dispatch to Gemma anyway.
-
-    ``GAIA_EVAL_AGENT_PROVIDER=claude``: NO Lemonade pin — the backend's
-    provider opt-in (``use_claude=True``) is authoritative, and pinning Gemma
-    here would force Lemonade model resolution on a run that must never touch
-    Lemonade. Any other value raises, mirroring the backend — never a silent
-    Lemonade fallback.
-    """
-    provider = os.environ.get(_EVAL_PROVIDER_ENV, "").strip().lower()
-    if provider and provider != "claude":
-        raise ValueError(
-            f"{_EVAL_PROVIDER_ENV}={provider!r} is not a supported eval agent "
-            "provider. Valid values: claude (or unset the variable for the "
-            "default Lemonade backend). Refusing to guess a backend."
-        )
-    if provider == "claude":
-        return {}
-    from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
-
-    return {"model": DEFAULT_MODEL_NAME}
-
-
 #: Longest card text a transcript carries; a full 100-item list fits.
 CARD_TEXT_MAX_CHARS = 8000
+
+#: A folder of large documents indexes for a long while; the tool waits this
+#: long for the job before handing back its state so far.
+INDEX_FOLDER_TIMEOUT_S = 4 * 3600.0
+INDEX_FOLDER_POLL_S = 1.0
 
 _GUIDE_SECTIONS = {
     "recipe": ("Ingredients", "Steps"),
@@ -258,7 +243,6 @@ def _stream_chat(base_url: str, session_id: str, message: str) -> Dict[str, Any]
         "session_id": session_id,
         "message": message,
         "stream": True,
-        **_model_pin(),
     }
 
     try:
@@ -374,8 +358,8 @@ def _stream_chat(base_url: str, session_id: str, message: str) -> Dict[str, Any]
                 f"{json.dumps(event.get('args') or {}, default=str)[:200]}"
             )
 
-        elif etype == "user_input_request":
-            event_log.append(f"[question to user] {event.get('message', '')[:500]}")
+        elif etype == "needs_input":
+            event_log.append(f"[question to user] {event.get('question', '')[:500]}")
 
         elif etype == "done":
             stats = event.get("stats")
@@ -794,13 +778,34 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
 
     @mcp.tool()
     def index_folder(folder_path: str, recursive: bool = True) -> Dict[str, Any]:
-        """Index all supported documents in a folder for RAG."""
-        return _api(
+        """Index all supported documents in a folder for RAG.
+
+        The server adds the files one at a time as a background job; this
+        waits for it to end and returns its report, with each file's state.
+        """
+        job = _api(
             backend_url,
             "post",
             "/documents/index-folder",
             json={"folder_path": folder_path, "recursive": recursive},
         )
+        job_id = job.get("job_id")
+        if not job_id:
+            return job
+        deadline = time.monotonic() + INDEX_FOLDER_TIMEOUT_S
+        while job.get("state") == "running":
+            if time.monotonic() > deadline:
+                job["error"] = (
+                    f"Folder job {job_id} was still running after "
+                    f"{INDEX_FOLDER_TIMEOUT_S:g} s; it goes on in the Agent UI, "
+                    "whose Documents dialog shows its progress."
+                )
+                return job
+            time.sleep(INDEX_FOLDER_POLL_S)
+            job = _api(backend_url, "get", f"/documents/index-jobs/{job_id}")
+            if job.get("status") == "error":
+                return job
+        return job
 
     # ── File Browsing ──────────────────────────────────────────────
 

@@ -172,7 +172,7 @@ def build_lemonade_patterns(version: str) -> list[tuple[str, str]]:
         # real floor is 10.2.0.
         (
             rf"[Ll]emonade[^|\n]{{0,60}}v(?P<version>{semver})"
-            rf"(?!\s*\+)(?!\s*\**\s*(?:or later|or newer|or above))",
+            rf"(?!\d)(?!\s*\+)(?!\s*\**\s*(?:or later|or newer|or above))",
             "Lemonade version reference in text",
         ),
         # A parenthesised CalVer pin with "Lemonade" on an earlier line, e.g.
@@ -208,9 +208,9 @@ def build_bare_pin_pattern() -> tuple[str, str]:
     # and the ``127.0.0`` inside ``http://127.0.0.1:9099``.
     gap = r"[^|\n:=]{0,60}?"
     not_mid_dotted = r"(?<![vV\d.])"
-    # Not the head of a longer dotted string — an IP's fourth octet. Checks for a dot
-    # followed by a DIGIT so a pin ending a sentence ("pins 2026.39.1.") still counts.
-    not_an_octet = r"(?!\.\d)"
+    # Not the head of a longer number: an IP's fourth octet, or "2026.50.1" cut out
+    # of "2026.50.10". A pin ending a sentence ("pins 2026.39.1.") still counts.
+    not_an_octet = r"(?!\.?\d)"
     # Floor markers, tolerating markup between the number and the words:
     # "11.8.1+", "**10.2.0** or newer".
     floor = r"(?!\s*\+)(?!\s*\**\s*(?:or later|or newer|or above))"

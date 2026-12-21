@@ -21,8 +21,8 @@ The tabs are listed here in the app's order. Each links to the page that explain
 |---|---|---|
 | **General** | Language, appearance, colors, resource stats, shortcuts; in the desktop app the tray switches and updates | [The tray](/guides/agent-ui/desktop#the-tray-icon), [updates](/guides/agent-ui/desktop#updates-and-installing-a-specific-version) |
 | **Setup** | What setup chose, and **Run setup again** | [Setup in detail](/guides/agent-ui/getting-started#setup-in-detail) |
-| **Run mode** | Local and Cloud side by side, with the chat model each uses | [Choose where GAIA runs](/guides/agent-ui/control#choose-where-gaia-runs) |
-| **Agent & model** | The agent, the model in use, context size, models on this PC, cloud providers and keys, this month's cloud spend | [Choose a model](/guides/agent-ui/control#choose-a-model) |
+| **Agent** | The agent program, the model in use, context size and thinking level | [The model in use](/guides/agent-ui/control#the-model-in-use) |
+| **Model provider** | Where chat runs (Local, AMD LLM Gateway, Cloud), models on this PC, cloud providers and keys, this month's cloud spend | [Choose where GAIA runs](/guides/agent-ui/control#choose-where-gaia-runs), [Choose a model](/guides/agent-ui/control#choose-a-model) |
 | **Features** | How much of GAIA runs: Automatic, Light, Balanced or Full | [Features](/guides/features) |
 | **Image creation** | The model, size and steps GAIA uses to make pictures | Below |
 | **Permissions** | Every chat in Auto, Workspace or Full access, the answers kept for every chat, and **New chats start in** | [Permissions](/guides/agent-ui/control#permissions) |
@@ -73,21 +73,25 @@ colors the text shades adjust on their own so everything stays readable.
 
 **Settings → Setup** lists everything setup chose, each with a link to where
 you change it, and **Run setup again** goes through it once more. Your
-models, keys and chats stay. See [Setup in detail](/guides/agent-ui/getting-started#setup-in-detail).
+models, keys and chats stay. **Models on this PC** counts the same chat models
+as the **Downloaded** group in **Model provider**, and **Other downloads** names
+the rest of setup's own models that are on this PC. See [Setup in detail](/guides/agent-ui/getting-started#setup-in-detail).
 
 </Accordion>
 
-<Accordion title="Run mode">
+<Accordion title="Model provider">
 
-Choose where GAIA runs. Each mode remembers its own chat model. **Use Local** or **Use Cloud** switches the mode, and **Reset to defaults** puts the mode back on its recommended model. Each card also lists what serves every other capability, with **Change** where you can pick another model. See [Choose where GAIA runs](/guides/agent-ui/control#choose-where-gaia-runs).
+Where chat runs, the models on this PC, cloud providers and keys, and this month's cloud spend. See [Choose a model](/guides/agent-ui/control#choose-a-model).
+
+At the top, one card per mode: **Local** (on this PC), **AMD LLM Gateway** (AMD's network; shown only when this PC reaches it, or while chat runs on it) and **Cloud** (third-party providers). Each mode remembers its own chat model. **Use Local**, **Use AMD LLM Gateway** or **Use Cloud** switches the mode, and **Reset to defaults** puts the mode back on its recommended model. Each card also lists what serves every other capability, with **Change** where you can pick another model. Each card's **Chat** picker sets that mode's chat model; the run-mode chip in the composer switches it too. See [Choose where GAIA runs](/guides/agent-ui/control#choose-where-gaia-runs) and [Switching models](/guides/agent-ui/control#switching-models).
 
 </Accordion>
 
-<Accordion title="Agent & model">
+<Accordion title="Agent">
 
-The model in use, context size, the models on this PC, cloud providers and keys, and this month's cloud spend. See [Choose a model](/guides/agent-ui/control#choose-a-model).
+The agent program, the model in use, its context size and thinking level. Pick the model itself under **Model provider**.
 
-**Agent**, at the top, picks the program that runs GAIA, each shown with its download size: **Fast and light** (the default where this PC has a gaiacpp build), or **Full-featured**, which has every tool and feature. Each row names its program after it in small type, `gaiapy` or `gaiacpp`, as the CLI and these docs call them. **Compare the two** opens their strengths and lists what changes on Fast and light: file changes can't be undone from the chat, document search matches words and not meaning, it can't transcribe audio or turn a document into speech, and the context meter shows how full the conversation is only on a Lemonade Server that counts each request. A gaiacpp that isn't on this PC has a **Download** button on its row; its row can't be picked until then. Download shows a progress bar in the card and switches to gaiacpp when it's in; a failed download says so in the card with **Retry**, and the agent stays as it was. A switch applies from the next message in every chat; GAIA restarts the agent for it. Where this release offers no gaiacpp, its row says **Not installed** and the reason is shown under it. While GAIA is answering in a chat, a switch waits: finish or stop the answer first.
+**Agent**, at the top, picks the program that runs GAIA, each shown with its download size: **Fast and light** (the default where this PC has a gaiacpp build), or **Full-featured**, which has every tool and feature. Each row names its program after it in small type, `gaiapy` or `gaiacpp`, as the CLI and these docs call them. **Compare the two** opens their strengths and lists what changes on Fast and light: file changes can't be undone from the chat, document search matches words and not meaning, it can't transcribe audio, turn a document into speech, make music, read your mail or use pages in the browser pane, and the context meter shows how full the conversation is only on a Lemonade Server that counts each request. A gaiacpp that isn't on this PC has a **Download** button on its row; its row can't be picked until then. Download shows a progress bar in the card and switches to gaiacpp when it's in; a failed download says so in the card with **Retry**, and the agent stays as it was. A switch applies from the next message in every chat; GAIA restarts the agent for it. Where this release offers no gaiacpp, its row says **Not installed** and the reason is shown under it. A custom build of GAIA, run from source, never downloads one: a gaiacpp built from its `cpp/` is used and tagged **Built from this checkout**. While GAIA is answering in a chat, a switch waits: finish or stop the answer first.
 
 A gaiacpp from another GAIA release than this one, such as a copy an older installer left on the PC, is tagged **Out of date**, with both versions under its row and an **Update** button that downloads this release's copy into `~/.gaia/bin`. It still runs and can still be picked; updating never switches the agent in use. A development build of GAIA has no release to compare with, so it flags nothing, and a build named by `GAIA_GAIACPP_PATH` is never flagged.
 
@@ -97,7 +101,7 @@ While gaiacpp is the agent, the message box shows a **Fast and light** chip besi
 
 Setup and each GAIA update download gaiacpp when it is the agent, so it is normally already here. If gaiacpp is the agent (chosen, or the default you never changed) and can't start, because its file is missing or fails its check, the new-chat screen says so and offers two buttons: **Download gaiacpp again**, with the same progress bar, and **Use Full-featured**, which saves gaiapy as your choice. GAIA never switches agents by itself, and a message you had typed stays in the box. In a chat you already have open, the same two buttons appear under the reply that failed, and once either one works GAIA sends that message again, as **Try again** does. Where this release has no gaiacpp to download, the screen gives that reason in place of the download button.
 
-When the Fast and light agent itself fails (it can't start, it crashes, or its connection closes without a final answer), with gaiacpp itself in place, a note under the failed answer says the chat is running on Fast and light and offers **Use Full-featured** and **Open Settings › Agent & model**. A failure the agent didn't cause, such as a model that won't load, a model server that's down or a missing key, keeps its own fix and gets no note. The switch happens only when you press the button, and is refused while another chat is still answering. A failure on Full-featured gets no such note.
+When the Fast and light agent itself fails (it can't start, it crashes, or its connection closes without a final answer), with gaiacpp itself in place, a note under the failed answer says the chat is running on Fast and light and offers **Use Full-featured** and **Open Settings › Agent**. A failure the agent didn't cause, such as a model that won't load, a model server that's down or a missing key, keeps its own fix and gets no note. The switch happens only when you press the button, and is refused while another chat is still answering. A failure on Full-featured gets no such note.
 
 </Accordion>
 
@@ -127,7 +131,7 @@ When the chosen model isn't downloaded yet, the section says so and offers
 **Download now**, showing the progress; if the download fails it shows why and
 offers **Download again**.
 On a chat model too small to be offered image creation (Gemma 4 E4B), the
-section says so and links to **Settings → Agent & model**. A created image shows in the
+section says so and links to **Settings → Model provider**. A created image shows in the
 chat, and the activity line reads "Created an image". The
 [terminal app](/guides/tui) uses the same settings.
 
@@ -282,6 +286,11 @@ window counts as on screen, and so does GAIA open in a browser tab or in
 `gaia-cli`: those keep their models for as long as they run. A scheduled run or
 a phone on mobile access counts as a request, so it restarts the wait.
 
+The models that speak, transcribe, and make pictures or sounds are freed sooner:
+each one unloads after 5 minutes without use, even with the window open. The next
+time you use one, it takes a few seconds longer while it loads. No setting turns
+this off; the settings above are for the chat model and the server.
+
 None of this applies to a Lemonade Server you run yourself and point GAIA at
 with `LEMONADE_BASE_URL`: GAIA never unloads its models or stops it.
 
@@ -318,7 +327,7 @@ its own backend.
 **Experimental backends**, below it, is off by default. Turned on (GAIA asks first),
 the list also offers the backends GAIA hasn't tested, such as ROCm and the CPU, and
 every model picker offers models on Lemonade engines GAIA hasn't tested, such as gufo
-and Loom. Each is tagged **Untested backend**. Turning it off hides them again; a
+and Loom (Qwen4-35B-A3B-Loom is shown either way, tagged **Experimental**), and Qwen4 35B A3B NPU on a PC whose NPU holds it. Each is tagged **Untested backend**. **Reading images** also lists downloaded models Lemonade labels `vision`, tagged **Untested**. Turning it off hides them again; a
 backend or model you already chose keeps working. See
 [Try backends GAIA hasn't tested](/guides/install#try-backends-gaia-hasnt-tested).
 
@@ -329,7 +338,7 @@ gaia config set llamacpp_backend vulkan
 gaia config set experimental_backends true  # then rocm, metal and cpu are accepted too
 ```
 
-**Change model** opens Settings → Agent & model. To use a different server, enter its
+**Change model** opens Settings → Model provider. To use a different server, enter its
 address under **Settings → Advanced → Model server** (see [Use a Lemonade you already run](/guides/install#use-a-lemonade-you-already-run)).
 
 **Settings → Advanced → Model server** switches between GAIA's own Lemonade
@@ -337,8 +346,9 @@ Server and one you already run: enter its address (and its API key, if it needs
 one) and choose **Use this server**. Chats already open move to it with their
 next message. The setup screen offers a Lemonade it finds
 running the first time. When the server you chose isn't answering, setup says
-how to start it and how to switch to GAIA's own instead. GAIA never changes
-your server's setup: connecting a cloud provider uses the one your server already has, and says so if it has none. **Use
+how to start it and how to switch to GAIA's own instead. Connecting a cloud provider
+uses the one your server already has; when it has none, GAIA asks before adding it
+there, and changes nothing else on your server. **Use
 GAIA's own** is refused, with nothing changed, when GAIA's own server isn't
 installed; `gaia init --gaia-lemonade` installs it and switches. See
 [Use a Lemonade you already run](/guides/install#use-a-lemonade-you-already-run).
@@ -444,7 +454,7 @@ Copy the token from [your ngrok dashboard](https://dashboard.ngrok.com/get-start
 
 <Accordion title="No model loaded">
 
-When you send a message and no chat model is on this PC, GAIA shows **Chatting needs a model**. Press **Download and continue**: your message waits and is sent when the download finishes. To pick a different model first, open **Settings → Agent & model**.
+When you send a message and no chat model is on this PC, GAIA shows **Chatting needs a model**. Press **Download and continue**: your message waits and is sent when the download finishes. To pick a different model first, open **Settings → Model provider**.
 
 If you also use a terminal:
 
@@ -476,7 +486,7 @@ Close any other GAIA Agent UI or CLI instances. Only one writer at a time is sup
 
 - The reason shows under the document in the library. A damaged, password-protected or scanned (no text) PDF is marked **Can't be read**: retrying won't help until you re-export the file, remove the password or run OCR on it
 - Ensure the file is a supported format and does not need a password to open (PDFs with only permission restrictions index fine)
-- A document added while GAIA's model server is stopped stays in the library marked **Waiting**, and GAIA indexes it by itself once the server is back. One added while the server was too busy is marked **Failed** with **Retry**
+- A document added while GAIA's model server is stopped stays in the library marked **Waiting**, and GAIA indexes it by itself once the server is back. One added while the server was too busy, or stopped partway through reading it, is marked **Failed** with **Retry**
 - Keep file size under 100MB
 - For PDF image extraction, download the VLM model: `gaia download --agent chat`
 - Two large documents index at a time and the rest wait their turn; small files (under 20 MB) have their own two slots, so they never wait behind big ones. A document that keeps making progress indexes to the end however long it takes. One that makes no progress for 10 minutes stops with an error that says so; to allow longer stalls, set `GAIA_INDEX_TIMEOUT` (seconds without progress) before GAIA starts, e.g. `export GAIA_INDEX_TIMEOUT=1200`

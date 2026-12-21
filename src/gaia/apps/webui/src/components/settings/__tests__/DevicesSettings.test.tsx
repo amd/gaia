@@ -174,7 +174,7 @@ describe('DevicesSettings', () => {
         await waitFor(() => expect(sentKeys()).toContain('DELETE /devices/listener'));
         await waitFor(() => expect(screen.getByRole('switch')).not.toBeChecked());
         expect(screen.getByRole('button', { name: 'Pair a phone or tablet' })).toBeDisabled();
-        expect(screen.getByText('Turn on “Allow paired devices to connect” to pair a device.')).toBeInTheDocument();
+        expect(screen.queryByText(/to pair a device/)).toBeNull();
 
         replies['GET /devices/status'] = { body: STATUS };
         fireEvent.click(screen.getByRole('switch'));

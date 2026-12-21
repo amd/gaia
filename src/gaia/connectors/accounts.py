@@ -60,6 +60,11 @@ from gaia.connectors.store import (
     save_connection,
 )
 from gaia.daemon.lock import try_lock, unlock
+from gaia.utils.file_lock import (
+    READ_RENAME_SECONDS,
+    read_bytes_retrying,
+    replace_retrying,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -153,7 +158,8 @@ def _load_index() -> Dict[str, Any]:
     if not path.exists():
         return {"version": _INDEX_VERSION, "connectors": {}}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        text = read_bytes_retrying(path, wait=READ_RENAME_SECONDS).decode("utf-8")
+        data = json.loads(text)
     except (OSError, json.JSONDecodeError) as e:
         raise ConnectorsError(
             f"The connected-account list at {path} could not be read ({e}). "
@@ -177,7 +183,7 @@ def _save_index(data: Dict[str, Any]) -> None:
             json.dump(data, f, sort_keys=True, indent=2)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, path)
+        replace_retrying(tmp, path)
         if sys.platform != "win32":
             os.chmod(path, 0o600)
     except BaseException:

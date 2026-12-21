@@ -588,6 +588,7 @@ const char* kCatalog = R"({"data":[
     {"id":"Have-GGUF","downloaded":true,"size":2.5},
     {"id":"Missing-GGUF","downloaded":false,"size":6.2},
     {"id":"Two-Part-GGUF","downloaded":false,"size":2.0},
+    {"id":"qwen4-35b-a3b-FLM","downloaded":false,"size":25.0},
     {"id":"amd.Cloud","recipe":"cloud","downloaded":false}]})";
 
 const char* kPullDone = "event: complete\ndata: {\"percent\":100}\n\n";
@@ -638,6 +639,12 @@ TEST_F(ModelCheck, NoTerminalRefusesAndNamesYes) {
     EXPECT_NE(e.find("Missing-GGUF is not downloaded (6.2 GB)"), std::string::npos) << e;
     EXPECT_NE(e.find("--yes"), std::string::npos) << e;
     EXPECT_EQ(mock_.loadRequestCount(), 0) << "nothing may load a missing model";
+}
+
+// Lemonade lists the 25 GB this model loads; the download is 45 GB.
+TEST_F(ModelCheck, AModelThatDownloadsMoreThanItLoadsShowsItsDownload) {
+    const std::string e = check("qwen4-35b-a3b-FLM", false, false);
+    EXPECT_NE(e.find("qwen4-35b-a3b-FLM is not downloaded (45.0 GB)"), std::string::npos) << e;
 }
 
 TEST_F(ModelCheck, TerminalAsksAndANoDownloadsNothing) {

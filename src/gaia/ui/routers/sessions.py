@@ -412,9 +412,11 @@ async def _note_device_grants(
 async def session_events(request: Request):
     """SSE stream for system-level session events (activation etc.).
 
-    Frontend subscribes on mount; events are emitted by activate_session().
-    Event shape: {"type": "set_active_session", "session_id": "<id>"}. The
-    PC also gets the events :func:`emit_pc_event` sends.
+    Frontend subscribes on mount. activate_session() emits
+    {"type": "set_active_session", "session_id": "<id>"}; remove_session()
+    emits {"type": "session_deleted", "session_id": "<id>"} so a window with
+    that chat open leaves it. The PC also gets the events :func:`emit_pc_event`
+    sends.
     """
     from fastapi.responses import StreamingResponse
 
@@ -569,11 +571,13 @@ def _end_sidecar_session(session_id: str, agent_type: str) -> None:
     gone, so a failure is logged, not raised: the sidecar still closes the
     session once it idles out.
     """
+    import requests
+
     from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
 
     from ..sidecar import daemon_client
     from ..sidecar.profiles import end_session_supported, profile_for
-    from ..sidecar.proxy import SidecarTimeoutError
+    from ..sidecar.proxy import END_SESSION_TIMEOUT, SidecarTimeoutError
 
     profile = profile_for(agent_type)
     if profile is None or profile.min_end_session_api_version is None:
@@ -581,9 +585,16 @@ def _end_sidecar_session(session_id: str, agent_type: str) -> None:
     agent = profile.display_name
     try:
         handle = daemon_client.running_handle(profile.agent_id)
-        if handle is None or not end_session_supported(profile, handle.api_version):
+        if handle is None:
             return
-        handle.proxy().end_session(session_id)
+        proxy = handle.proxy(timeout=END_SESSION_TIMEOUT)
+        # gaiacpp's contract version is older than the route, so it lists it apart.
+        if not (
+            end_session_supported(profile, handle.api_version)
+            or proxy.capabilities().get("end_session") is True
+        ):
+            return
+        proxy.end_session(session_id)
     except SidecarHTTPError as e:
         if e.status_code == 404:  # the sidecar never had this chat
             return
@@ -597,7 +608,7 @@ def _end_sidecar_session(session_id: str, agent_type: str) -> None:
             _log_unended(logger.error, session_id, agent, "the agent refused", e)
     except SidecarTimeoutError as e:
         _log_unended(logger.warning, session_id, agent, "it did not answer", e)
-    except SidecarError as e:
+    except (SidecarError, requests.exceptions.RequestException) as e:
         _log_unended(logger.error, session_id, agent, "the call failed", e)
 
 
@@ -641,6 +652,10 @@ async def remove_session(app, db: ChatDatabase, session: dict) -> bool:
         uploads = db.session_upload_hashes(session_id)
         if not db.delete_session(session_id):
             return False
+        # Every window closes the chat if it has it open, instead of waiting on its list poll.
+        await _system_emitter.emit(
+            {"type": "session_deleted", "session_id": session_id}
+        )
         session_locks.pop(session_id, None)
         app.state.document_locks.pop(session_id, None)
         evict_session_agent(session_id)

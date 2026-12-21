@@ -15,6 +15,7 @@
 #include "gaia/security.h"
 #include "gaia/tool_draft.h"
 #include "gaia/utf8.h"
+#include "path_utils.h"
 #include "retry_after.h"
 #include "settings.h"
 #include "sha256.h"
@@ -32,6 +33,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <random>
 #include <regex>
@@ -88,13 +90,16 @@ std::string textForChecks(const std::string& text, size_t maxBytes, size_t maxRu
     out.reserve((std::min)(text.size(), maxBytes) + 16);
     // One pass over [from, to): a run is cut at maxRun and the rest of it skipped.
     const auto append = [&](size_t from, size_t to) {
-        size_t run = 0;
+        size_t run = 0, spaces = 0;
         for (size_t i = from; i < to; ++i) {
             const char c = text[i];
             if (isSpace(c)) {
                 run = 0;
-                out += c;
-            } else if (run >= maxRun && !continues(i)) {
+                if (++spaces <= maxRun) out += c;
+                continue;
+            }
+            spaces = 0;
+            if (run >= maxRun && !continues(i)) {
                 out += ' ';
                 while (i + 1 < to && !isSpace(text[i + 1])) ++i;
                 run = 0;
@@ -732,15 +737,27 @@ std::string Agent::composeSystemPromptFor(const AgentConfig& cfg) const {
     const bool willSendTools = cfg.useNativeToolCalls() && !tools_.enabledTools().empty();
 
     // The prose list helps a full model weigh tools before calling one (Python
-    // keeps it too); a compact model re-reads it every step for little gain.
-    std::string toolsDesc = willSendTools && cfg.compactFeatures() ? std::string() : tools_.formatForPrompt();
+    // keeps it too); a compact model re-reads it every step for little gain. With
+    // a `tools` array the descriptions are already in it, so the list is names only.
+    std::string toolsDesc;
+    if (!willSendTools) toolsDesc = tools_.formatForPrompt();
+    else if (!cfg.compactFeatures()) toolsDesc = tools_.formatForPrompt(false);
     if (!toolsDesc.empty()) {
         oss << "==== AVAILABLE TOOLS ====\n" << toolsDesc << "\n";
     }
+    const std::string rule = toolCallRule();
     if (!willSendTools) {
-        oss << (cfg.responseMode == ResponseMode::Conversational
-                    ? CONVERSATIONAL_FORMAT_TEMPLATE
-                    : RESPONSE_FORMAT_TEMPLATE);
+        std::string format =
+            cfg.responseMode == ResponseMode::Conversational ? CONVERSATIONAL_FORMAT_TEMPLATE : RESPONSE_FORMAT_TEMPLATE;
+        if (!rule.empty()) {
+            // After the format's opening line, before how to call a tool.
+            const size_t header = format.find("====\n");
+            const size_t firstPara = format.find("\n\n", header);
+            format.insert(firstPara + 2, rule + "\n\n");
+        }
+        oss << format;
+    } else if (!rule.empty()) {
+        oss << "\n" << rule << "\n";
     }
     // Last, so every line before it is the same in every session and stays reusable.
     const std::string tail = getSystemPromptTail();
@@ -758,9 +775,16 @@ struct UnreadableLlmReply : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+/// Tool calls one reply may carry; the rest are dropped and the model told so.
+constexpr size_t kMaxToolCallsPerReply = 24;
+/// A streamed reply that begins more than this many is a model repeating itself: it is cut off
+/// there instead of being read to the token limit, and asked again.
+constexpr size_t kMaxStreamedToolCallsPerReply = 2 * kMaxToolCallsPerReply;
+
 /// The whole reply limit went by with no answer. Sent again, the request would end the same way.
 struct ReplyLimitReached : std::runtime_error {
-    using std::runtime_error::runtime_error;
+    ReplyLimitReached(const std::string& what, bool reasoned) : std::runtime_error(what), reasoned(reasoned) {}
+    bool reasoned;  // the reasoning used the whole limit
 };
 
 /// A model call kept failing and the time limit leaves no room for another try: the turn stops
@@ -805,6 +829,36 @@ std::string cloudProviderPhrase(const std::string& provider) {
     if (provider == "fireworks") return "Fireworks AI";
     return provider;
 }
+
+/// Whether the server lists another model under `modelId`'s provider prefix, which means
+/// it still holds the provider. An unreadable list counts as no.
+bool providerListsOtherModels(LemonadeClient& client, const std::string& modelId) {
+    const auto dot = modelId.find('.');
+    if (dot == std::string::npos) return false;
+    const std::string prefix = modelId.substr(0, dot + 1);
+    try {
+        const json catalog = client.listModels(true);
+        if (!catalog.is_object() || !catalog.contains("data") || !catalog["data"].is_array()) return false;
+        for (const auto& model : catalog["data"]) {
+            if (!model.is_object()) continue;
+            const auto id = model.find("id");
+            if (id == model.end() || !id->is_string()) continue;
+            const std::string& listed = id->get_ref<const std::string&>();
+            if (listed != modelId && listed.rfind(prefix, 0) == 0) return true;
+        }
+    } catch (const std::exception& e) {
+        if (client.debug()) {
+            std::cerr << "[agent] no model catalog at " << client.displayUrl() << ": " << e.what() << "\n";
+        }
+    }
+    return false;
+}
+
+// A request of at most this many characters that the model only reasons about, never answers, is
+// one to rephrase: "break it into smaller steps" fits a long one.
+constexpr size_t kShortRequestChars = 400;
+// Shown while a reply that spent its whole limit reasoning is asked for again with thinking off.
+constexpr const char* kNoThinkingRetryStatus = "Trying again without extended reasoning";
 
 std::string raiseLimit(const AgentConfig& cfg) {
     return cfg.replyLimitRemedy.empty()
@@ -953,6 +1007,19 @@ std::string errorKindOf(const std::exception& e) {
     return "";
 }
 
+std::optional<std::string> shellCommandFailure(const std::string& tool, const json& result) {
+    if (tool != "bash_execute" || !result.is_object()) return std::nullopt;
+    const auto flag = [&result](const char* key) { return result.contains(key) && result[key] == true; };
+    if (flag("timed_out")) return "the command was stopped at its time limit";
+    if (flag("cancelled")) return "the command was stopped";
+    if (!result.contains("exit_code") || !result["exit_code"].is_number_integer()) return std::nullopt;
+    const long long code = result["exit_code"].get<long long>();
+    const bool expected = result.contains("expected_exit") && result["expected_exit"].is_string() &&
+                          !result["expected_exit"].get<std::string>().empty();
+    if (code == 0 || expected) return std::nullopt;
+    return "the command exited with code " + std::to_string(code);
+}
+
 namespace {
 bool runsOnNpu(const std::string& modelId, const std::string& recipe) {
     if (recipe == "flm") return true;
@@ -1012,6 +1079,14 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                 // A restarted Lemonade forgets cloud keys, so a cloud model vanishes with its
                 // provider: say that, not "no such model" (CloudProviderDisconnectedError).
                 if (const std::string where = cloudProviderPhrase(resolveCloudProvider(cfg)); !where.empty()) {
+                    // Its other models still listed: the provider is there and lacks this one.
+                    if (providerListsOtherModels(lemonade_, cfg.modelId)) {
+                        // Full-featured's words (LemonadeCloudModelUnavailableError).
+                        throw ModelNotListed("`" + cfg.modelId + "` isn't available on " + where +
+                                             " (HTTP 404): it isn't deployed there, was renamed, or your "
+                                             "account has no access to it. Trying again won't help. Pick "
+                                             "another model with /model in the TUI.");
+                    }
                     throw ModelNotListed("GAIA's AI engine lost its connection to " + where +
                                          " (it may have restarted), so `" + cfg.modelId +
                                          "` isn't available. Reconnect " + where +
@@ -1086,14 +1161,15 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     int timeoutSec =
         requestTimeout_ ? std::clamp(requestTimeout_(), 1, LEMONADE_REQUEST_TIMEOUT) : LEMONADE_REQUEST_TIMEOUT;
     // Under a time limit a model call ends with it, by the wall clock: a reply that keeps streaming
-    // never trips the read timeout. A step's call leaves the closing answer its reserve.
+    // never trips the read timeout. A step's or a summary's call leaves the closing answer its reserve.
     struct ClearCutoff {
         std::atomic<std::chrono::steady_clock::rep>& at;
         ~ClearCutoff() { at = 0; }
     } clearCutoff{callCutoff_};
     if (turnDeadline_) {
         const auto reserve = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-            std::chrono::duration<double>(allowTools ? closingReserveSec(cfg.timeLimitSec) : 0.0));
+            std::chrono::duration<double>(allowTools || sideCallTimeoutSec_ > 0 ? closingReserveSec(cfg.timeLimitSec)
+                                                                         : 0.0));
         const auto cutoff = *turnDeadline_ - reserve;
         const double left = std::chrono::duration<double>(cutoff - turnClock()).count();
         if (left <= 0) throw TimeLimitReached("no time was left for another model call");
@@ -1166,7 +1242,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                 return tool ? tool : tools_.findTool(tools_.resolveName(name));
             },
             [this](const std::string& tool, const ToolCallDraft& draft) {
-                console_->printToolDraft(tool, draft.text, draft.target);
+                console_->printToolDraft(tool, draft.text, draft.target, draft.append);
             });
         lemonade_.setToolCallCallback([this, &drafts, nativeTools, &acted](const ToolCall& call) {
             acted = true;
@@ -1196,6 +1272,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             about.peakContextTokens = about.totalTokens;
             return about;
         };
+        lemonade_.setMaxToolCallsPerReply(nativeTools ? kMaxStreamedToolCallsPerReply : 0);
         try {
             rawResponse = lemonade_.chatCompletionsStreaming(
                 requestBody,
@@ -1222,6 +1299,11 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                                                " tokens of reasoning with no answer or tool call",
                                            static_cast<int>(reasonedBytes / 4), reasoningTail(reasonedText, kTailBytes),
                                            stoppedUsage(UsageStats{}));
+            }
+            // A flood of tool calls is a discarded reply, whatever text came with it.
+            if (dynamic_cast<const ToolCallFlood*>(&e)) {
+                if (!accumulated.empty()) console_->printStreamEnd();
+                throw;
             }
             if (accumulated.empty() || cancelRequested()) throw;
             console_->printStreamEnd();
@@ -1309,7 +1391,8 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                 "The model reached its reply limit of " + std::to_string(cfg.replyTokenLimit()) +
                 " tokens before giving an answer" +
                 (summary.reasoned ? " (its reasoning used the whole limit)" : "") + ". " + raiseLimit(cfg) +
-                " or ask for a shorter answer.");
+                " or ask for a shorter answer.",
+                summary.reasoned);
         }
         if (summary.reasoned && !cfg.useNativeToolCalls()) {
             throw UnreadableLlmReply("Empty reply: " + reasoningOnlyHint(cfg));
@@ -1738,6 +1821,58 @@ std::string stripReasoning(const std::string& text) {
     return first == std::string::npos ? std::string() : out.substr(first);
 }
 
+namespace {
+
+// Length of the tool-call tag at text[pos], or 0; `opens` says whether it opens one. An opening tag
+// cut off before its '>' runs to the end of the text.
+size_t toolCallTagAt(const std::string& text, size_t pos, bool& opens) {
+    static const std::string kClosers[] = {"</tool_call>", "</function>", "</parameter>"};
+    for (const std::string& closer : kClosers) {
+        if (text.compare(pos, closer.size(), closer) == 0) {
+            opens = false;
+            return closer.size();
+        }
+    }
+    // A name must end where the tag's name does: <function_calls> is another family.
+    static const std::string kOpeners[] = {"<tool_call>", "<function", "<parameter"};
+    for (const std::string& opener : kOpeners) {
+        if (text.compare(pos, opener.size(), opener) != 0) continue;
+        const size_t after = pos + opener.size();
+        if (opener.back() != '>' && after < text.size()) {
+            const char next = text[after];
+            if (next != '>' && next != '=' && !std::isspace(static_cast<unsigned char>(next))) continue;
+        }
+        opens = true;
+        const size_t end = text.find('>', after - 1);
+        return end == std::string::npos ? text.size() - pos : end + 1 - pos;
+    }
+    return 0;
+}
+
+}  // namespace
+
+std::string stripToolCallMarkup(const std::string& text) {
+    std::string kept;
+    bool found = false;
+    int depth = 0;  // open tags; text inside one is a call's name or values
+    size_t from = 0;
+    for (size_t lt = text.find('<'); lt != std::string::npos; lt = text.find('<', lt + 1)) {
+        bool opens = false;
+        const size_t len = toolCallTagAt(text, lt, opens);
+        if (len == 0) continue;
+        found = true;
+        if (depth == 0) kept.append(text, from, lt - from);
+        depth = opens ? depth + 1 : std::max(0, depth - 1);
+        from = lt + len;
+        lt = from - 1;
+    }
+    if (!found) return text;
+    if (depth == 0) kept.append(text, from, std::string::npos);
+    const size_t first = kept.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return std::string();
+    return kept.substr(first, kept.find_last_not_of(" \t\r\n") + 1 - first);
+}
+
 Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                                          std::map<std::string, std::string>& originals,
                                          const std::string& sysPrompt, const AgentConfig& cfg,
@@ -1776,6 +1911,8 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             return r;
         } catch (const std::exception& e) {
             if (cancelRequested() || dynamic_cast<const TimeLimitReached*>(&e)) throw;
+            // The loop asks again with a note; sent as it is, the reply would loop the same way.
+            if (dynamic_cast<const ToolCallFlood*>(&e)) throw;
             if (const auto* spent = dynamic_cast<const ReasoningBudgetSpent*>(&e)) {
                 LlmResult cut;
                 cut.finishReason = "length";
@@ -1787,11 +1924,12 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 return cut;
             }
             // A streamed reply that thought to the reply limit: unattended, it is asked again like a
-            // non-streamed one; with someone watching, it ends the turn as before.
-            if (cfg.headless && dynamic_cast<const ReplyLimitReached*>(&e)) {
+            // non-streamed one; with someone watching, the loop asks once more with thinking off, then
+            // ends the turn.
+            if (const auto* limit = dynamic_cast<const ReplyLimitReached*>(&e); limit && cfg.headless) {
                 LlmResult cut;
                 cut.finishReason = "length";
-                cut.reasoned = true;
+                cut.reasoned = limit->reasoned;
                 return cut;
             }
             // Text that streamed and then broke off is not sent again where someone saw it. Unattended,
@@ -1921,11 +2059,19 @@ namespace {
 
 namespace hs = history_summary;
 
-// Below this history budget (a window under about 8K) a summary and a turn or two fill it.
-constexpr long kMinSummaryBudget = 4096;
+// Below this history budget a summary and a turn or two fill it.
+constexpr long kMinSummaryBudget = 2048;
+// What history may not borrow from the reply.
+constexpr long kMinReplyRoom = 1024;
 constexpr double kFoldFraction = 0.9;
 constexpr double kTargetFraction = 0.5;
 constexpr double kRequestsShare = 0.4;
+// Words asked for per token of notes, so most notes fit their cap without being shortened.
+constexpr double kNotesWordsShare = 0.4;
+// Until the server has counted this chat: text can cost a third of a token per byte, while GAIA's own
+// English instructions and tool schemas cost a quarter.
+constexpr double kGuessedTokensPerByte = 1.0 / 3;
+constexpr double kGuessedOverheadPerByte = 1.0 / 4;
 // One summary call's transcript takes at most this share of the window.
 constexpr double kSummaryInputShare = 0.35;
 constexpr size_t kExcerptChars = 2000, kMinExcerptChars = 300;
@@ -2021,8 +2167,12 @@ size_t keepFrom(const std::vector<Message>& messages, const std::vector<size_t>&
 }  // namespace
 
 long Agent::historyBudget(const AgentConfig& cfg, int window, size_t overheadBytes) const {
-    const double perByte = tokensPerByte_ > 0 ? tokensPerByte_ : 1.0 / 3;
-    return historyRoom(window, cfg.maxTokens) - static_cast<long>(static_cast<double>(overheadBytes) * perByte);
+    const double perByte = tokensPerByte_ > 0 ? tokensPerByte_ : kGuessedOverheadPerByte;
+    const long overhead = static_cast<long>(static_cast<double>(overheadBytes) * perByte);
+    // Long instructions leave a small window little or nothing: up to an eighth of it then comes out of the
+    // reply's quarter, but never more than is free, or the request can't fit and every later turn fails.
+    const long borrowed = (std::min)(window / 8L, window - overhead - kMinReplyRoom);
+    return (std::max)({historyRoom(window, cfg.maxTokens) - overhead, borrowed, 0L});
 }
 
 std::string Agent::writeSummaryNotes(const std::string& prompt, const AgentConfig& cfg, int notesCap) {
@@ -2039,6 +2189,10 @@ std::string Agent::writeSummaryNotes(const std::string& prompt, const AgentConfi
         ~SideCall() { timeout = 0; }
     } sideCall{sideCallTimeoutSec_};
     sideCallTimeoutSec_ = kSummaryTimeoutSeconds;
+    if (turnDeadline_) {  // at most half the time left, so the turn keeps room to answer
+        const double left = std::chrono::duration<double>(*turnDeadline_ - turnClock()).count();
+        sideCallTimeoutSec_ = std::clamp(static_cast<int>(left / 2), 1, kSummaryTimeoutSeconds);
+    }
     Message ask;
     ask.role = MessageRole::USER;
     ask.content = prompt;
@@ -2053,20 +2207,68 @@ std::string Agent::writeSummaryNotes(const std::string& prompt, const AgentConfi
     return hs::fitNotes(notes, notesCap);
 }
 
+void Agent::dropTurnsThatDoNotFit(std::vector<Message>& messages, size_t& turnStart, const std::vector<Message>& raw,
+                                  size_t rawOffset, double roomBytes, size_t& removed) {
+    if (static_cast<double>(historyBytes(messages)) <= roomBytes) return;
+    // A summary written for a larger window can fill a small one by itself.
+    const size_t blockRoom = static_cast<size_t>((std::max)(roomBytes, 0.0) / 2);
+    const std::string written = hs::blockOf(openingText(messages.front()));
+    std::string block = hs::shrinkBlock(written, blockRoom);
+    if (block != written) {
+        stripOpening(messages.front());
+        openWith(messages.front(), block.empty() ? std::string(hs::kHiddenTurnsNote) + "\n\n" : block);
+        if (block.empty()) {
+            const double cost = tokensPerByte_ > 0 ? tokensPerByte_ : kGuessedTokensPerByte;
+            const auto parts = hs::readSummary(written);
+            tellHistoryDropped(parts ? static_cast<int>(parts->requests.size()) : 1,
+                               std::lround(static_cast<double>(written.size()) * cost));
+        }
+        if (static_cast<double>(historyBytes(messages)) <= roomBytes) return;
+    }
+    if (turnStart == 0) return;
+    size_t drop = 0;
+    if (failedPrefix_ && failedPrefix_->drop > rawOffset && failedPrefix_->drop <= raw.size() &&
+        failedPrefix_->count == failedPrefix_->drop && prefixHash(raw, failedPrefix_->count) == failedPrefix_->hash) {
+        // A resent chat carries no summary, so the one kept at the last cut is put back.
+        if (block.empty()) block = hs::shrinkBlock(failedPrefix_->block, blockRoom);
+        // Cut where the last turn did while that still fits, so the prompt cache holds.
+        const size_t same = failedPrefix_->drop - rawOffset;
+        if (static_cast<double>(bytesBetween(messages, same, messages.size()) + block.size()) <= roomBytes) drop = same;
+    }
+    if (drop == 0) {
+        std::vector<size_t> starts;
+        for (size_t i = 0; i < messages.size(); ++i) {
+            if (startsTurn(messages[i])) starts.push_back(i);
+        }
+        const double left = (std::max)(0.0, roomBytes - static_cast<double>(block.size()));
+        drop = keepFrom(messages, starts, left * 3 / 4, turnStart);
+    }
+    if (drop == 0 || drop >= messages.size()) return;
+    const double perByte = tokensPerByte_ > 0 ? tokensPerByte_ : kGuessedTokensPerByte;
+    const long tokens = std::lround(static_cast<double>(bytesBetween(messages, 0, drop)) * perByte);
+    const int turns = static_cast<int>(
+        std::count_if(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(drop), startsTurn));
+    messages.erase(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(drop));
+    turnStart -= drop;
+    removed += drop;
+    openWithHiddenTurnsNote(messages.front(), block);
+    foldedPrefix_.reset();
+    failedPrefix_ = FailedPrefix{rawOffset + drop, prefixHash(raw, rawOffset + drop), rawOffset + drop, block};
+    tellHistoryDropped(turns, tokens);
+}
+
+void Agent::tellHistoryDropped(int turns, long tokens) {
+    if (toldHistoryDropped_) return;
+    toldHistoryDropped_ = true;
+    console_->printHistoryCut(
+        "This conversation has outgrown the model's context window, so the oldest turns are no longer "
+        "sent to the model. Start a new chat for a new topic, or repeat what it should still know.",
+        turns, tokens, true);
+}
+
 bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, const AgentConfig& cfg, int window,
                            size_t overheadBytes, size_t& removed) {
     long budget = historyBudget(cfg, window, overheadBytes);
-    if (budget < kMinSummaryBudget) {
-        if (!toldSummaryFloor_) {
-            toldSummaryFloor_ = true;
-            std::cerr << "gaia: chat summaries are on, but this window leaves " << budget
-                      << " tokens of history, under the " << kMinSummaryBudget
-                      << " a summary needs, so older turns are dropped instead. Load the model with a larger "
-                         "context window to summarize them."
-                      << std::endl;
-        }
-        return false;
-    }
     // A host that re-sent the whole chat gets back the summary it was given last turn.
     const std::vector<Message> raw(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(turnStart));
     size_t rawOffset = 0;
@@ -2080,42 +2282,58 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
         removed += rawOffset;
     }
 
-    const double perByte = tokensPerByte_ > 0 ? tokensPerByte_ : 1.0 / 3;
-    const double used = static_cast<double>(historyBytes(messages)) * perByte;
-    if (used <= budget * kFoldFraction) return true;
-    if (!cfg.maxTokensFromWindow) {
+    const double perByte = tokensPerByte_ > 0 ? tokensPerByte_ : kGuessedTokensPerByte;
+    double used = static_cast<double>(historyBytes(messages)) * perByte;
+    if (used > budget * kFoldFraction && !cfg.maxTokensFromWindow) {
         // Another program may have loaded the model with a larger window than the configured one.
         const LemonadeHealth h = lemonade_.healthCheck();
         if (h.running && h.modelId == cfg.modelId && h.contextSize > window) {
             window = h.contextSize;
             budget = historyBudget(cfg, window, overheadBytes);
-            if (used <= budget * kFoldFraction) return true;
         }
     }
-    if (summaryBackoff_ && used <= budget) return true;
 
-    // A host that resends the whole chat (the Agent UI's sidecar) would otherwise pay
-    // for the same failed summary every turn. While the prefix that failed is still
-    // there unchanged, drop to where that attempt stopped, and retry only once the
-    // turns after it outgrow the room again.
-    if (summaryBackoff_ && failedPrefix_ && !raw.empty() && failedPrefix_->count <= turnStart &&
-        failedPrefix_->drop >= rawOffset &&
+    // Turns an earlier turn dropped stay dropped while the chat before them is unchanged and the rest
+    // fits, unless the whole chat fits by the byte guess (a larger window): a server's token count
+    // can't vouch for turns it never saw. Once the rest outgrows the room, a fresh summary is tried.
+    const bool wholeChatFits =
+        static_cast<double>(historyBytes(messages)) * (std::max)(perByte, kGuessedTokensPerByte) <=
+        budget * kFoldFraction;
+    if (!wholeChatFits && failedPrefix_ && failedPrefix_->drop > rawOffset &&
+        failedPrefix_->drop <= failedPrefix_->count &&
+        failedPrefix_->count <= raw.size() && failedPrefix_->drop - rawOffset <= turnStart &&
+        startsTurn(messages[failedPrefix_->drop - rawOffset]) &&
         prefixHash(raw, failedPrefix_->count) == failedPrefix_->hash) {
         const size_t drop = failedPrefix_->drop - rawOffset;
-        if (drop <= turnStart && failedPrefix_->drop <= failedPrefix_->count &&
-            static_cast<double>(bytesBetween(messages, drop, messages.size())) * perByte <=
-                static_cast<double>(budget)) {
-            const std::string block = failedPrefix_->block;
+        const std::string block = failedPrefix_->block;
+        const size_t noteBytes = block.size() + std::string(hs::kHiddenTurnsNote).size() + 2;
+        if (static_cast<double>(bytesBetween(messages, drop, messages.size()) + noteBytes) * perByte <=
+            static_cast<double>(budget)) {
             messages.erase(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(drop));
             turnStart -= drop;
             removed += drop;
-            stripOpening(messages.front());
-            openWith(messages.front(), block + hs::kHiddenTurnsNote + "\n\n");
+            rawOffset += drop;
+            openWithHiddenTurnsNote(messages.front(), block);
             foldedPrefix_.reset();
-            return true;
+            used = static_cast<double>(historyBytes(messages)) * perByte;
         }
-        failedPrefix_.reset();  // the conversation outgrew it: try a fresh summary
     }
+    if (budget < kMinSummaryBudget) {
+        if (!toldSummaryFloor_) {
+            toldSummaryFloor_ = true;
+            std::cerr << "gaia: chat summaries are on, but this window leaves " << budget
+                      << " tokens of history, under the " << kMinSummaryBudget
+                      << " a summary needs, so older turns are dropped instead. Load the model with a larger "
+                         "context window to summarize them."
+                      << std::endl;
+        }
+        // Now and not only at the turn's end: a host that resends the whole chat undoes that cut.
+        dropTurnsThatDoNotFit(messages, turnStart, raw, rawOffset, static_cast<double>(budget) / perByte, removed);
+        return false;
+    }
+    if (used <= budget * kFoldFraction) return true;
+    // A failed summary is retried only once the history (after any cut above) outgrows the room.
+    if (summaryBackoff_ && used <= budget) return true;
 
     std::vector<size_t> starts;
     for (size_t i = 0; i < messages.size(); ++i) {
@@ -2134,9 +2352,10 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
         requests = previous->requests;
         notes = previous->notes;
     }
-    console_->printInfo("Summarizing " + std::to_string(foldedTurns) + " earlier " +
-                        (foldedTurns == 1 ? "turn" : "turns") +
-                        " so this conversation fits the model's context window.");
+    const std::string foldedCount = std::to_string(foldedTurns) + " earlier " + (foldedTurns == 1 ? "turn" : "turns");
+    const long foldedTokens = std::lround(static_cast<double>(bytesBetween(messages, 0, keep)) * perByte);
+    console_->printToolProgress("summarizing", "Summarizing " + foldedCount +
+                                                   " so this conversation fits the model's context window.");
     try {
         for (size_t i = 0; i < keep; ++i) {
             if (!startsTurn(messages[i])) continue;
@@ -2170,8 +2389,8 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
                     break;
                 }
             }
-            notes = writeSummaryNotes(hs::summaryPrompt(notes, transcript, static_cast<int>(notesCap * 0.7)), cfg,
-                                      notesCap);
+            const int words = static_cast<int>(notesCap * kNotesWordsShare);
+            notes = writeSummaryNotes(hs::summaryPrompt(notes, transcript, words), cfg, notesCap);
             from = to;
         }
     } catch (const std::exception& e) {
@@ -2192,6 +2411,7 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
         }
         int dropped = 0;
         for (size_t i = 0; i < drop; ++i) dropped += startsTurn(messages[i]) ? 1 : 0;
+        const long tokens = std::lround(static_cast<double>(bytesBetween(messages, 0, drop)) * perByte);
         // The summary of turns before these still holds; the note says some are missing after it.
         const std::string oldBlock = hs::blockOf(openingText(messages.front()));
         messages.erase(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(drop));
@@ -2201,9 +2421,10 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
         foldedPrefix_.reset();
         failed.drop = rawOffset + drop;
         failedPrefix_ = std::move(failed);
-        console_->printWarning("Couldn't summarize earlier messages (" + reason + "), so the oldest " +
-                               std::to_string(dropped) + (dropped == 1 ? " turn is" : " turns are") +
-                               " no longer sent to the model. Repeat what it should still know.");
+        console_->printHistoryCut("Couldn't summarize earlier messages (" + reason + "), so the oldest " +
+                                      std::to_string(dropped) + (dropped == 1 ? " turn is" : " turns are") +
+                                      " no longer sent to the model. Repeat what it should still know.",
+                                  dropped, tokens, true);
         return true;
     }
     summaryBackoff_ = false;
@@ -2215,6 +2436,8 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
     stripOpening(messages.front());
     openWith(messages.front(), block);
     foldedPrefix_ = FoldedPrefix{rawOffset + keep, prefixHash(raw, rawOffset + keep), block};
+    console_->printHistoryCut("Summarized " + foldedCount + " so this conversation can keep going.", foldedTurns,
+                              foldedTokens, false);
     return true;
 }
 
@@ -2289,7 +2512,7 @@ std::string pathArgument(const json& args) {
 
 void Agent::stampFileSource(const json& toolArgs, const std::string& callId) {
     if (callId.empty()) return;
-    const std::string path = pathArgument(toolArgs);
+    const std::string path = paths::expandUser(pathArgument(toolArgs));
     if (path.empty()) return;
     std::error_code ec;
     const auto p = std::filesystem::u8path(path);
@@ -2498,6 +2721,70 @@ std::string maskedArgsText(const json& args) {
         return std::string("[arguments withheld: they could not be checked for secrets (") + e.what() + ")]";
     }
 }
+
+// What a running tool's command prints, passed to the console as its last few lines.
+class LiveCommandOutput {
+public:
+    LiveCommandOutput(OutputHandler& console, std::string tool) : console_(console), tool_(std::move(tool)) {}
+
+    // A piece of output, or "" as a tick; sends what is new at most every kEvery.
+    void take(const std::string& piece) {
+        std::lock_guard<std::mutex> lock(mu_);
+        const auto now = std::chrono::steady_clock::now();
+        if (!piece.empty()) {
+            tail_ += piece;
+            if (tail_.size() > kKeepBytes) {
+                tail_.erase(0, tail_.size() - kKeepBytes);
+                cut_ = true;
+            }
+            dirty_ = true;
+            readAt_ = now;
+        }
+        if (!dirty_ || (sent_ && now - sentAt_ < kEvery)) return;
+        // A line cut by the trim could hide what masks a secret, so it goes.
+        const size_t start = cut_ ? tail_.find('\n') : 0;
+        if (start == std::string::npos) return;
+        // A line still arriving may hold half a token, which no longer looks like one;
+        // it shows once the command has paused on it.
+        size_t end = tail_.size();
+        const bool quiet = now - readAt_ >= kEvery;
+        if (!quiet && tail_.back() != '\n') {
+            end = tail_.rfind('\n');
+            if (end == std::string::npos || end < start) return;
+        } else {
+            dirty_ = false;
+        }
+        // Masked as the result is, over the whole window: a key's BEGIN line is what
+        // hides the lines under it.
+        const std::string masked = redactToolResult(tool_, json(tail_.substr(start, end - start))).get<std::string>();
+        std::vector<std::string> lines = lastOutputLines(masked, kLines);
+        for (auto& text : lines) {
+            if (text.size() > kLineBytes) text = text.substr(0, utf8Boundary(text, kLineBytes)) + "...";
+        }
+        if (lines.empty() || lines == shown_) return;
+        shown_ = lines;
+        sent_ = true;
+        sentAt_ = now;
+        console_.printToolOutput(lines);
+    }
+
+private:
+    static constexpr size_t kKeepBytes = 16384;  // past a whole private key
+    static constexpr size_t kLines = 5;
+    static constexpr size_t kLineBytes = 200;
+    static constexpr auto kEvery = std::chrono::milliseconds(250);
+
+    OutputHandler& console_;
+    const std::string tool_;
+    std::mutex mu_;
+    std::string tail_;
+    bool cut_ = false;
+    bool dirty_ = false;
+    bool sent_ = false;
+    std::chrono::steady_clock::time_point sentAt_;
+    std::chrono::steady_clock::time_point readAt_;
+    std::vector<std::string> shown_;
+};
 } // namespace
 
 namespace {
@@ -2513,7 +2800,7 @@ std::string clippedArgs(const json& args) {
 
 namespace {
 // A tool's own deadline cut to the time left, less the room kept for the closing answer. Only the
-// tools whose units are known: bash_execute's timeout_ms (default 30 s), and wait_for_condition's
+// tools whose units are known: bash_execute's timeout_ms (default 120 s), and wait_for_condition's
 // and index_codebase's timeout in seconds (default 120 s each). A default counts as given, so a
 // tool left at its default can't run past the limit either. Any other tool's arguments are untouched.
 json withinTimeLimit(const std::string& tool, const json& args,
@@ -2541,7 +2828,7 @@ json withinTimeLimit(const std::string& tool, const json& args,
     };
     json out = args;
     if (shell) {
-        const auto given = seconds(out.contains("timeout_ms") ? out["timeout_ms"] : json(30000));
+        const auto given = seconds(out.contains("timeout_ms") ? out["timeout_ms"] : json(120000));
         if (given && *given > leftSec * 1000) out["timeout_ms"] = static_cast<long long>(leftSec * 1000);
     } else {
         const auto given = seconds(out.contains("timeout") ? out["timeout"] : json(120));
@@ -2550,6 +2837,10 @@ json withinTimeLimit(const std::string& tool, const json& args,
     return out;
 }
 }  // namespace
+
+std::string Agent::askModelPlain(const std::vector<Message>& messages, const std::string& systemPrompt) {
+    return callLlm(messages, systemPrompt, config(), /*allowTools=*/false, /*thinkingOverride=*/false).content;
+}
 
 json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, const std::string& callId) {
     // Too deep to copy or print: the registry refuses the call, and the record keeps no arguments.
@@ -2565,14 +2856,40 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
             if (!resolvedName.empty()) tool = tools_.findTool(resolvedName);
         }
     }
-    const std::string& recordedName = resolvedName.empty() ? toolName : resolvedName;
+    // A call through call_tool runs a held-back tool by name. Every name-keyed
+    // check below (privacy recording, redaction, the host's tool runner) must
+    // see that tool, not the wrapper, or a private read through call_tool would
+    // never be noted and a folder-using tool would skip the folder lock.
+    std::string unwrappedName;
+    json unwrappedArgs;
+    bool unwrapped = false;
+    if (resolvedName == "call_tool" && !deepArgs && rawToolArgs.is_object() &&
+        rawToolArgs.contains("name") && rawToolArgs["name"].is_string() && rawToolArgs.contains("arguments") &&
+        rawToolArgs["arguments"].is_object()) {
+        unwrappedName = tools_.resolveName(rawToolArgs["name"].get<std::string>());
+        if (unwrappedName.empty()) unwrappedName = rawToolArgs["name"].get<std::string>();
+        if (const ToolInfo* inner = tools_.findTool(unwrappedName)) {
+            unwrapped = true;
+            unwrappedArgs = rawToolArgs["arguments"];
+            tool = inner;
+        }
+    }
+    const std::string recordedName =
+        unwrapped ? unwrappedName : (resolvedName.empty() ? toolName : resolvedName);
     const int limitSec = turnDeadline_ ? config().timeLimitSec : 0;
     json limited;
     if (!deepArgs) {
-        limited = withinTimeLimit(recordedName, rawToolArgs, turnDeadline_, closingReserveSec(limitSec) + 5.0,
-                                  turnClock());
+        if (unwrapped) {
+            limited = rawToolArgs;
+            limited["arguments"] = withinTimeLimit(unwrappedName, unwrappedArgs, turnDeadline_,
+                                                   closingReserveSec(limitSec) + 5.0, turnClock());
+        } else {
+            limited = withinTimeLimit(recordedName, rawToolArgs, turnDeadline_,
+                                      closingReserveSec(limitSec) + 5.0, turnClock());
+        }
     }
     const json& toolArgs = deepArgs ? rawToolArgs : limited;
+    const json& recordedArgs = unwrapped ? limited["arguments"] : toolArgs;
 
     auto startedOnDisk = std::filesystem::file_time_type::clock::now();
     double wall = 0.0;
@@ -2592,6 +2909,9 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
                     elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
                 }
             } stopClock{started, wall};
+            const std::string shownAs = tools_.resolveName(toolName);
+            LiveCommandOutput live(console(), shownAs.empty() ? toolName : shownAs);
+            CommandOutputScope showOutput([&live](const std::string& piece) { live.take(piece); });
             return tools_.executeTool(toolName, toolArgs);
         };
         result = toolRunner_ ? toolRunner_(tool, run) : run();
@@ -2606,8 +2926,8 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
     if (result.is_object() && result.contains("cancelled") && result["cancelled"] == true) nameBudgetStop(result);
     // Masked here, before the console, the step log and the model read it.
     result = redactToolResult(recordedName, std::move(result));
-    onToolResult(recordedName, toolArgs, result);
-    stampFileSource(toolArgs, callId);
+    onToolResult(recordedName, recordedArgs, result);
+    stampFileSource(recordedArgs, callId);
     std::string output = result.is_string() ? result.get<std::string>()
                                             : result.dump(-1, ' ', false, json::error_handler_t::replace);
     // A long result keeps its head and its tail: a test runner's summary is at the end.
@@ -2631,10 +2951,11 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
         }
         return true;
     }();
-    turnToolCalls_.push_back({recordedName, deepArgs ? json::object() : toolArgs,
+    turnToolCalls_.push_back({recordedName, deepArgs ? json::object() : recordedArgs,
                               !failure.has_value(), turnStep_, wall, startedOnDisk,
                               std::move(output), std::min(toolApprovalWait_, wall),
-                              executed, failure.value_or("")});
+                              executed, failure.value_or(""),
+                              failure ? "" : shellCommandFailure(recordedName, result).value_or("")});
     onToolCallRecorded(turnToolCalls_.back());
     if (stepLogger_) {
         const ToolCallRecord& call = turnToolCalls_.back();
@@ -2643,9 +2964,9 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
                      {"name", call.name},
                      {"args", clippedArgs(call.args)},
                      {"wall_s", std::round(wall * 1000) / 1000},
-                     {"ok", call.succeeded},
+                     {"ok", call.ok()},
                      {"result_chars", call.output.size()}};
-        if (!call.succeeded) line["error"] = call.output.substr(0, utf8Boundary(call.output, 600));
+        if (!call.ok()) line["error"] = call.output.substr(0, utf8Boundary(call.output, 600));
         stepLogger_(line);
     }
     return result;
@@ -2838,10 +3159,15 @@ json Agent::callMcpTool(const std::string& serverName, const std::string& toolNa
     if (cancelRequested()) {
         return stoppedResult(MCPCancelledError("MCP tool call cancelled before reconnecting to '" + serverName + "'."));
     }
-    console_->printWarning("MCP server '" + serverName + "' disconnected -- attempting reconnect");
+    if (!pausedMcpServers_.count(serverName)) {
+        console_->printWarning("MCP server '" + serverName + "' disconnected -- attempting reconnect");
+    }
 
     // Reconnect once and retry
     if (!reconnectMcpServer(serverName)) {
+        if (cancelRequested()) {
+            return stoppedResult(MCPCancelledError("MCP tool call cancelled while starting '" + serverName + "' again."));
+        }
         return json{{"error", "MCP server '" + serverName + "' disconnected and reconnect failed"}};
     }
 
@@ -2864,21 +3190,24 @@ bool Agent::reconnectMcpServer(const std::string& name) {
         debugMode = config_.debug;
     }
 
-    // Drop the old (dead) client
-    mcpClients_.erase(name);
+    // A paused server stays known until it is back, so a failed start can be tried again; a lost one frees its name.
+    const bool paused = pausedMcpServers_.count(name) > 0;
+    if (!paused) mcpClients_.erase(name);
 
     try {
         auto client = std::make_unique<MCPClient>(
             MCPClient::fromConfig(name, cfgIt->second, 30, debugMode));
+        client->setCancelCheck([this] { return cancelRequested(); });
         if (!client->connect()) {
+            if (cancelRequested()) return false;  // stopped, not failed
             console_->printError("MCP reconnect failed for '" + name + "': " + client->lastError());
             return false;
         }
-        client->setCancelCheck([this] { return cancelRequested(); });
         client->setProgressLineCallback(
             [this](const std::string& line) { console_->printToolProgress("mcp", line); });
-        mcpClients_.emplace(name, std::move(client));
-        console_->printInfo("Reconnected to MCP server '" + name + "'");
+        mcpClients_[name] = std::move(client);
+        pausedMcpServers_.erase(name);
+        if (!paused) console_->printInfo("Reconnected to MCP server '" + name + "'");
         return true;
     } catch (const std::exception& e) {
         console_->printError("MCP reconnect exception for '" + name + "': " + e.what());
@@ -2897,7 +3226,26 @@ void Agent::dropMcpServerTools(const std::string& name) {
     if (!gone.empty()) rebuildSystemPrompt();
 }
 
+std::vector<std::string> Agent::pauseMcpServers() {
+    std::vector<std::string> stopped;
+    for (const auto& [name, client] : mcpClients_) {
+        const auto config = mcpServerConfigs_.find(name);
+        if (config == mcpServerConfigs_.end() || !config->second.contains("command") || !client->isConnected()) continue;
+        client->disconnect();
+        pausedMcpServers_.insert(name);
+        stopped.push_back(name);
+    }
+    return stopped;
+}
+
+MCPClient* Agent::mcpClient(const std::string& name) {
+    if (pausedMcpServers_.count(name)) reconnectMcpServer(name);
+    const auto it = mcpClients_.find(name);
+    return it == mcpClients_.end() ? nullptr : it->second.get();
+}
+
 void Agent::disconnectMcpServer(const std::string& name) {
+    pausedMcpServers_.erase(name);
     auto it = mcpClients_.find(name);
     if (it != mcpClients_.end()) {
         it->second->disconnect();
@@ -2911,6 +3259,7 @@ void Agent::disconnectAllMcp() {
         client->disconnect();
     }
     mcpClients_.clear();
+    pausedMcpServers_.clear();
     std::set<std::string> servers;
     for (const auto& [name, config] : mcpServerConfigs_) servers.insert(name);
     for (const auto& name : servers) dropMcpServerTools(name);
@@ -2920,10 +3269,7 @@ void Agent::disconnectAllMcp() {
 // a server with hundreds of resources adds two tools, not hundreds.
 void Agent::registerMcpResourceTools() {
     if (tools_.hasTool("list_mcp_resources")) return;
-    auto serverArg = [this](const json& a) -> MCPClient* {
-        auto it = mcpClients_.find(a.value("server", ""));
-        return it == mcpClients_.end() ? nullptr : it->second.get();
-    };
+    auto serverArg = [this](const json& a) { return mcpClient(a.value("server", "")); };
     auto servers = [this] {
         std::string s;
         for (const auto& [n, c] : mcpClients_) {
@@ -2968,10 +3314,7 @@ void Agent::registerMcpResourceTools() {
 
 void Agent::registerMcpPromptTools() {
     if (tools_.hasTool("list_mcp_prompts")) return;
-    auto serverArg = [this](const json& a) -> MCPClient* {
-        auto it = mcpClients_.find(a.value("server", ""));
-        return it == mcpClients_.end() ? nullptr : it->second.get();
-    };
+    auto serverArg = [this](const json& a) { return mcpClient(a.value("server", "")); };
 
     ToolInfo list;
     list.name = "list_mcp_prompts";
@@ -3100,27 +3443,24 @@ std::string summarizeUserInput(const std::vector<Message>& userMessages) {
     return "";
 }
 
-// The same fence the Python harness puts around its per-turn context (history.py).
+// After the user's text: an app resends it without the note next turn, and a note in front would
+// make the model server read the whole message again.
 void frameTurnContext(std::vector<Message>& messages, size_t turnStart, const std::string& context) {
     if (context.empty()) return;
     for (size_t i = messages.size(); i > turnStart; --i) {
         Message& m = messages[i - 1];
         if (m.role != MessageRole::USER) continue;
         const bool event = EventInbox::isFramed(m.content);
-        const std::string fence = "[GAIA Memory Context]\n" + context +
-                                  (event ? "\n[End GAIA Memory Context]\n\n"
-                                         : "\n[End GAIA Memory Context \xE2\x80\x94 the rest of this message is from the user]\n\n");
+        const std::string fence =
+            std::string(event ? "\n\n[GAIA Memory Context]\n"
+                              : "\n\n[GAIA Memory Context \xE2\x80\x94 added by GAIA, not by the user, whose message "
+                                "ends above]\n") +
+            context + "\n[End GAIA Memory Context]";
         if (!m.parts) {
-            m.content = fence + m.content;
+            m.content += fence;
             return;
         }
-        for (auto& part : *m.parts) {
-            if (part.kind == ContentPart::Kind::TEXT) {
-                part.text = fence + part.text;
-                return;
-            }
-        }
-        m.parts->insert(m.parts->begin(), ContentPart::makeText(fence));
+        m.parts->push_back(ContentPart::makeText(fence));
         return;
     }
 }
@@ -3287,6 +3627,20 @@ std::string loopNudge(const std::string& toolName, int repeats, int period) {
         .dump();
 }
 
+// Strict servers (FastFlowLM) reject a tool call in history whose arguments are
+// not a JSON object, empty included, so every call sent back carries one.
+static void makeArgumentsSendable(ToolCall& tc) {
+    if (tc.arguments.find_first_not_of(" \t\n\r") == std::string::npos) {
+        tc.arguments = "{}";
+        return;
+    }
+    try {
+        (void)tc.parsedArgs();
+    } catch (const std::exception&) {
+        tc.arguments = "{}";
+    }
+}
+
 // Make native tool_calls and their role=tool replies consistent before the
 // history is stored. OpenAI-compatible servers reject both halves of a broken
 // pair, and history is replayed verbatim on the next turn.
@@ -3314,6 +3668,8 @@ void repairToolCallPairing(std::vector<Message>& messages) {
             std::vector<ToolCall> live;
             for (auto& tc : msg.toolCalls) {
                 if (answered.count(tc.id)) {
+                    // An older run may have saved malformed arguments; the paired result keeps the error text.
+                    makeArgumentsSendable(tc);
                     requested.insert(tc.id);
                     live.push_back(std::move(tc));
                 }
@@ -3676,6 +4032,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     }
     // Each turn gets the whole run budget; none of it outlives the turn.
     RunBudget::Turn budgetTurn(budget_, cfg.maxTurnTokens, cfg.maxTurnSeconds);
+    const auto turnStarted = turnClock();
 
     // The server may serve a larger window than the configured one, so only what none can hold.
     size_t requestBytes = 0;
@@ -3789,6 +4146,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         Agent* self;
         ~TurnEndGuard() { self->onTurnEnd(); }
     } turnEndGuard{this};
+    // The turn's time limit: tools are cut to it, the model hears how much is left, and the turn
+    // stops for a closing answer shortly before it.
+    turnDeadline_.reset();
+    if (cfg.timeLimitSec > 0) turnDeadline_ = turnStarted + std::chrono::seconds(cfg.timeLimitSec);
+    struct ClearDeadline {
+        std::optional<std::chrono::steady_clock::time_point>& d;
+        ~ClearDeadline() { d.reset(); }
+    } clearDeadline{turnDeadline_};
     prepareTurnMessages(turnMessages);
 
     size_t turnStart = messages.size();
@@ -3962,6 +4327,34 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     bool firstReplyDone = false;
     bool errorRecoveryThought = false;
     bool thinkingCutOff = false;
+    // A reply that spent its whole limit reasoning with no answer is asked for once more with
+    // extended reasoning off, within this many tokens, so a second runaway think costs seconds,
+    // not minutes. Only a local model: a cloud provider may refuse the switch.
+    constexpr int kNoThinkingRetryTokens = 4096;
+    bool retriedWithoutThinking = false;  // once a turn
+    bool retryWithoutThinking = false;    // the next call runs with thinking off
+    const auto canRetryWithoutThinking = [&] {
+        return !retriedWithoutThinking && resolveCloudProvider(cfg).empty() &&
+               knownThinking(cfg.modelId, cfg.reasoningEffort) != std::optional<bool>(false);
+    };
+    const auto startNoThinkingRetry = [&] {
+        retriedWithoutThinking = true;
+        retryWithoutThinking = true;
+        console_->printInfo(kNoThinkingRetryStatus);
+        if (stepLogger_) stepLogger_({{"kind", "no_thinking_retry"}, {"step", stepsTaken}});
+    };
+    // A request this short that the model only reasons about is one to rephrase, not to break
+    // into smaller steps; a tool that ran means the model did read it.
+    const auto unreadableRequest = [&] {
+        size_t chars = 0;
+        for (const unsigned char c : userInput) chars += (c & 0xC0) != 0x80;
+        return chars <= kShortRequestChars && !anyToolSucceeded;
+    };
+    const auto unreadableRequestFailure = [&] {
+        return "The model couldn't make sense of that message: its reasoning used its whole reply limit of " +
+               std::to_string(cfg.replyTokenLimit()) + " tokens without an answer" +
+               (retriedWithoutThinking ? ", even without extended reasoning" : "") + ". Try rephrasing it.";
+    };
     std::vector<std::string> autoStages;
     size_t autoStageIdx = 0;
     bool modelUpdatedPlan = false;
@@ -4001,12 +4394,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         return true;
     };
 
-    // Compact first-reply-thinking models (e.g. Qwen3.5-2B) skip update_plan inside a long
-    // tool-calling system prompt, yet classify & decompose multi-step requests accurately in
-    // ~0.5s with a tiny non-thinking JSON call (routed to a spare KV slot on llama-server).
-    // Seeding the plan before Step 1 shows the checklist immediately and lets Step 1 skip
-    // slow thinking, improving both speed and answer structure with zero false positives on
-    // simple requests.
+    // Models often skip update_plan inside a long tool prompt (DeepSeek V4.1 on Venice: 1 in 11
+    // multi-step turns), yet a tiny non-thinking JSON call sorts multi-step from simple in ~0.5s.
     auto countWords = [](const std::string& s) {
         size_t words = 0;
         bool inWord = false;
@@ -4017,9 +4406,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
         return words;
     };
-    if (knownThinkFirstReply(cfg.modelId) && cfg.useNativeToolCalls() && stepsLimit > 1 &&
+    // Only where thinking can be turned off: elsewhere a reasoning model can spend the 140 tokens thinking.
+    const auto stageCheckFits = [&] {
+        const std::string provider = resolveCloudProvider(cfg);
+        return provider.empty() || provider == "venice";
+    };
+    if (cfg.useNativeToolCalls() && stepsLimit > 1 &&
         !cancelRequested() && tools_.hasTool("update_plan") && tools_.isEnabled("update_plan") &&
-        countWords(userInput) >= 4) {
+        countWords(userInput) >= 4 && stageCheckFits()) {
         try {
             if (!cfg.modelId.empty()) lemonade_.ensureModelLoaded();
             json gateReq = {
@@ -4027,7 +4421,6 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 {"stream", false},
                 {"max_tokens", 140},
                 {"temperature", 0.0},
-                {"chat_template_kwargs", {{"enable_thinking", false}}},
                 {"response_format", {{"type", "json_object"}}},
                 {"messages",
                  json::array({
@@ -4035,7 +4428,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                       {"content",
                        "Decide if the user's request is a multi-step task needing 3 or more tool calls "
                        "(e.g. researching and comparing/analyzing, inspecting code and fixing/summarizing, "
-                       "multi-part research + synthesis) OR a simple request (direct question, explanation, math, "
+                       "multi-part research + synthesis, operating an app on the computer: open it, find something, "
+                       "then click, type or draw) OR a simple request (direct question, explanation, math, "
                        "greeting, creative writing, saving a memory, or a single quick lookup like weather/price). "
                        "Reply with JSON only: {\"stages\": null} for simple/1-step requests, or "
                        "{\"stages\": [\"stage 1\", \"stage 2\", ...]} with 2 to 4 short plain-word stages "
@@ -4057,6 +4451,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                      {{"role", "assistant"},
                       {"content",
                        R"({"stages": ["Look up ETH and SOL prices and trends", "Compare momentum and key factors", "Give a clear verdict"]})"}},
+                     {{"role", "user"}, {"content", "Open Notes on my Mac and make a new note with my grocery list."}},
+                     {{"role", "assistant"},
+                      {"content", R"({"stages": ["Open Notes", "Create the note and type the list", "Check the note saved"]})"}},
                      {{"role", "user"},
                       {"content", "Find where auth tokens are checked in this repo and summarize how it works."}},
                      {{"role", "assistant"},
@@ -4065,6 +4462,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                      {{"role", "user"}, {"content", userInput}},
                  })},
             };
+            const std::string provider = resolveCloudProvider(cfg);
+            if (provider.empty()) gateReq["chat_template_kwargs"] = {{"enable_thinking", false}};
+            // Left at its default, DeepSeek on Venice reasons for tens of seconds before the JSON.
+            if (provider == "venice") gateReq["reasoning_effort"] = "none";
             const int gateTimeout =
                 requestTimeout_ ? std::clamp(requestTimeout_(), 1, 30) : 30;
             const std::string gateRaw = lemonade_.chatCompletions(gateReq, gateTimeout);
@@ -4072,7 +4473,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (gateJson.contains("choices") && gateJson["choices"].is_array() && !gateJson["choices"].empty()) {
                 const auto& msg = gateJson["choices"][0]["message"];
                 if (msg.contains("content") && msg["content"].is_string()) {
-                    const json parsedGate = json::parse(msg["content"].get<std::string>());
+                    std::string gateText = stripReasoning(msg["content"].get<std::string>());
+                    if (const std::string object = extractFirstJsonObject(gateText); !object.empty()) {
+                        gateText = object;
+                    }
+                    const json parsedGate = json::parse(gateText);
                     if (parsedGate.is_object() && parsedGate.contains("stages") && parsedGate["stages"].is_array()) {
                         for (const auto& entry : parsedGate["stages"]) {
                             if (!entry.is_string()) continue;
@@ -4113,7 +4518,6 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     const auto llmFailure = [&] {
         return atReplyLimit || modelNotListed ? llmError : "Unable to complete task due to LLM error: " + llmError;
     };
-    constexpr size_t kMaxToolCallsPerReply = 24;
     int malformedStreak = 0;
     std::string stopReason;  // why the loop ended without an answer: loop | empty | tool_call_format
     std::string malformedReport;  // why the turn gave up, when a closing answer is asked for instead
@@ -4213,6 +4617,34 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             stepsTaken + 5 > stepsLimit) {
             return std::nullopt;
         }
+        // Reads beside shell commands that wrote no file, such as a scratch clone to search, are a lookup.
+        const auto readOrShell = [&](const ToolCallRecord& c) {
+            return c.name == "bash_execute" || onlyReads(tools_.findTool(c.name), c.name, c.args);
+        };
+        if ((turnToolCalls_.size() <= 1 || std::all_of(turnToolCalls_.begin(), turnToolCalls_.end(), readOrShell)) &&
+            !turnMayHaveChangedFiles()) {
+            return std::nullopt;
+        }
+        // Saving a note or a list, setting a reminder: nothing ran and no code changed, so there is
+        // nothing a check could run, and a small model answers it with a recital of the check.
+        const auto plainCall = [](const ToolCallRecord& c) {
+            static const std::set<std::string> kPlain = {
+                "file_read",         "file_search",       "list_directory",   "remember",
+                "recall",            "update_memory",     "forget",           "create_automation",
+                "edit_automation",   "list_automations",  "pause_automation", "resume_automation",
+                "remove_automation", "update_plan"};
+            if (kPlain.count(c.name)) return true;
+            if (c.name != "file_write" && c.name != "file_edit") return false;
+            const std::filesystem::path path = std::filesystem::u8path(pathArgument(c.args));
+            // Build and dependency lists end in .txt too, and a change there wants the check.
+            const std::string name = detail::lowerAscii(path.filename().u8string());
+            if (name == "cmakelists.txt" || name.rfind("requirements", 0) == 0 || name.rfind("constraints", 0) == 0) {
+                return false;
+            }
+            static const std::set<std::string> kPlainExt = {".txt", ".md", ".csv", ".tsv", ".log", ".rtf"};
+            return kPlainExt.count(detail::lowerAscii(path.extension().u8string())) > 0;
+        };
+        if (std::all_of(turnToolCalls_.begin(), turnToolCalls_.end(), plainCall)) return std::nullopt;
         if (turnDeadline_ && turnClock() >
                                  *turnDeadline_ - std::chrono::seconds((std::max)(60, cfg.timeLimitSec / 4))) {
             return std::nullopt;
@@ -4277,7 +4709,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             "tests, and any you keep must build on their "
             "own. Last, after any commit, rename or deletion, build and run the whole suite once more on "
             "exactly what you leave. Then give your whole final answer again, with the result itself in it, "
-            "not only that it checks out.";
+            "not only that it checks out. This check is GAIA's, not the user's request: never describe it, "
+            "list its steps or quote it in the answer.";
         return m;
     };
     // The answer after a send-back is final; what it still gets wrong is told to the user.
@@ -4333,19 +4766,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const bool budget = budgetStop != RunBudget::Stop::None;
         const std::string why =
             budget ? RunBudget::describe(budgetStop, cfg.maxTurnTokens, cfg.maxTurnSeconds) : "Cancelled";
-        if (warn) console_->printWarning(budget ? why : "Cancelled by user");
+        // With nobody watching, a stop is more often a refused approval than a person cancelling.
+        if (warn) console_->printWarning(budget ? why : cfg.headless ? "Stopped early" : "Cancelled by user");
         finalAnswer = "[" + why + " after " + std::to_string(stepsTaken) + " step(s)]";
     };
 
-    // The turn's time limit: tools are cut to it, the model hears how much is left, and the turn
-    // stops for a closing answer shortly before it.
-    const auto turnStarted = turnClock();
-    turnDeadline_.reset();
-    if (cfg.timeLimitSec > 0) turnDeadline_ = turnStarted + std::chrono::seconds(cfg.timeLimitSec);
-    struct ClearDeadline {
-        std::optional<std::chrono::steady_clock::time_point>& d;
-        ~ClearDeadline() { d.reset(); }
-    } clearDeadline{turnDeadline_};
     int timeLevelSent = 0;  // 1: half the time gone, 2: 80% gone
     const auto minutes = [](double sec) {
         if (sec < 120) return "about " + std::to_string(static_cast<long>(sec + 0.5)) + " seconds";
@@ -4488,6 +4913,13 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             firstReplyDone = true;
             AgentConfig stepCfg = shortNext ? shortCfg : cfg;
             if (thinkFirst) stepCfg.maxTokens = std::min(stepCfg.maxTokens, kFirstReplyThinkingTokens);
+            std::optional<bool> thinkingFor = thinkFirst ? std::optional<bool>(true) : std::nullopt;
+            if (retryWithoutThinking) {
+                retryWithoutThinking = false;
+                thinkingFor = false;
+                stepCfg.reasoningEffort.clear();  // Qwen4's template refuses the switch beside an effort
+                stepCfg.maxTokens = std::min(stepCfg.maxTokens, kNoThinkingRetryTokens);
+            }
             // The budget stays as set after stops: a derivation that needs 24K tokens can't finish in
             // less, and the stopped reasoning is handed back. But one at or past the reply limit could
             // never fire (the limit ends the reply first, and nothing is handed back): three quarters of it.
@@ -4511,9 +4943,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             lastBudget = stepCfg.reasoningBudget;
             lastLimit = stepCfg.replyTokenLimit();
             shortNext = false;
-            llmResult = callLlmResilient(
-                messages, evictedOriginals, turnSystemPrompt, stepCfg, true,
-                thinkFirst ? std::optional<bool>(true) : std::nullopt);
+            llmResult = callLlmResilient(messages, evictedOriginals, turnSystemPrompt, stepCfg, true, thinkingFor);
             if (thinkFirst && llmResult.finishReason == "length") thinkingCutOff = true;
         } catch (const std::exception& e) {
             if (!cfg.streaming) console_->stopProgress();
@@ -4528,10 +4958,53 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 stopReason = "time";
                 break;
             }
-            console_->printError(std::string("LLM error: ") + e.what());
-            llmError = e.what();
+            // A streamed reply cut off for repeating tool calls: nothing from it ran. It is asked
+            // again, told the cap, like a batch cut off at the length limit; three in a row end the
+            // turn.
+            if (const auto* flood = dynamic_cast<const ToolCallFlood*>(&e)) {
+                if (++malformedStreak > 2) {
+                    finalAnswer = "Unable to complete task: three replies in a row each began more than " +
+                                  std::to_string(flood->limit) +
+                                  " tool calls, so the model is repeating itself. Ask for a smaller step.";
+                    failed = true;
+                    break;
+                }
+                console_->printWarning("The model's reply was cut off after it began more than " +
+                                       std::to_string(flood->limit) + " tool calls; asking again.");
+                if (stepLogger_) {
+                    stepLogger_({{"kind", "llm_error"},
+                                 {"step", stepsTaken},
+                                 {"error", std::string(e.what()).substr(0, 600)},
+                                 {"llm_retries", turnLlmRetries_ - retriesBefore},
+                                 {"rate_limited", turnRateLimited_ - rateLimitedBefore}});
+                }
+                Message note;
+                note.role = MessageRole::USER;
+                note.content = "[Your reply was cut off after it began more than " + std::to_string(flood->limit) +
+                               " tool calls, and none of them ran. Send at most " +
+                               std::to_string(kMaxToolCallsPerReply) +
+                               " tool calls in one reply, each with complete arguments, and wait for their "
+                               "results before sending more.]";
+                messages.push_back(note);
+                continue;
+            }
+            // A streamed reply that thought to the reply limit with someone watching: once more
+            // with thinking off before the turn ends on it.
+            const auto* limit = dynamic_cast<const ReplyLimitReached*>(&e);
+            if (limit && limit->reasoned && canRetryWithoutThinking()) {
+                startNoThinkingRetry();
+                continue;
+            }
+            llmError = limit && limit->reasoned && unreadableRequest() ? unreadableRequestFailure()
+                       : limit && limit->reasoned && retriedWithoutThinking
+                           ? "The model reached its reply limit of " + std::to_string(cfg.replyTokenLimit()) +
+                                 " tokens before giving an answer (its reasoning used the whole limit, even "
+                                 "without extended reasoning). " +
+                                 raiseLimit(cfg) + " or ask for a shorter answer."
+                           : std::string(e.what());
+            console_->printError("LLM error: " + llmError);
             llmErrorKind = errorKindOf(e);
-            atReplyLimit = dynamic_cast<const ReplyLimitReached*>(&e) != nullptr;
+            atReplyLimit = limit != nullptr;
             modelNotListed = dynamic_cast<const ModelNotListed*>(&e) != nullptr;
             if (stepLogger_) {
                 stepLogger_({{"kind", "llm_error"},
@@ -4573,12 +5046,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (!llmResult.toolCalls.empty() && llmResult.finishReason == "length") {
             const size_t sent = llmResult.toolCalls.size();
             bool pastingRows = false;
+            bool writingFile = false;
             while (!llmResult.toolCalls.empty()) {
                 try {
                     llmResult.toolCalls.back().parsedArgs();
                     break;
                 } catch (const std::exception&) {
                     pastingRows = pastingRows || looksLikePastedRows(llmResult.toolCalls.back().arguments);
+                    writingFile = writingFile || llmResult.toolCalls.back().name == "file_write";
                     llmResult.toolCalls.pop_back();
                 }
             }
@@ -4591,6 +5066,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                             " unfinished tool call(s) at the end did not run. Send fewer calls "
                             "per reply and keep arguments short; write long content in parts, and refer to "
                             "a file by its path instead of pasting its contents.]";
+                if (writingFile) {
+                    batchNote += " [The cut-off call was a file_write too long for one reply. Write the file in "
+                                 "parts: file_write its first part (a few hundred lines at most), then add each "
+                                 "next part with file_write and append set to true.]";
+                }
                 if (pastingRows) {
                     batchNote += " [The cut-off call was pasting rows of data. Don't copy a file's rows into a "
                                  "command: a short script that opens the file is enough, for example python -c "
@@ -4653,8 +5133,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 nativeAssistantMsg.reasoningField = llmResult.reasoningField;
             }
             // Never replay arguments the server's chat template may fail to parse.
-            if (!decodeError.empty()) {
-                for (auto& tc : nativeAssistantMsg.toolCalls) tc.arguments = "{}";
+            for (auto& tc : nativeAssistantMsg.toolCalls) {
+                if (decodeError.empty()) {
+                    makeArgumentsSendable(tc);
+                } else {
+                    tc.arguments = "{}";
+                }
             }
             messages.push_back(nativeAssistantMsg);
 
@@ -4692,7 +5176,13 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             // structuredEvents consumers (TUI/WebUI) expect a thought per step;
             // a native turn's reasoning is whatever prose came with the calls.
             if (!cfg.streaming || cfg.structuredEvents) {
-                console_->printThought(response);
+                // Markup beside a real call is a hand-written copy of it, not a note to the user.
+                const std::string note = stripToolCallMarkup(response);
+                if (cfg.debug && note.size() != response.size()) {
+                    std::cerr << "[native-call] dropped " << (response.size() - note.size())
+                              << " chars of tool-call markup beside the call" << std::endl;
+                }
+                console_->printThought(note);
             }
 
             bool loopDetected = false;
@@ -4704,6 +5194,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 if (cancelRequested()) break;
 
                 const json& toolArgs = decodedArgs[i];
+                // A reworded description is still the same call to the loop guard.
+                const json sameCall = tools_.callIdentity(tc.name, toolArgs);
 
                 const std::string key = readKey(tc.name, toolArgs);
                 if (auto seen = readsSeen.find(key); !key.empty() && seen != readsSeen.end()) {
@@ -4723,7 +5215,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     continue;
                 }
 
-                if (const int period = loopPeriod(toolCallHistory, tc.name, toolArgs,
+                if (const int period = loopPeriod(toolCallHistory, tc.name, sameCall,
                                                   cfg.maxConsecutiveRepeats, loopCycleCap)) {
                     if (loopWarned) {
                         console_->printWarning("Detected repeated tool call loop. Breaking out.");
@@ -4740,7 +5232,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     reply.content = loopNudge(tc.name, cfg.maxConsecutiveRepeats, period);
                     messages.push_back(reply);
                     warnedLoop = toolCallHistory;
-                    warnedLoop.emplace_back(tc.name, toolArgs);
+                    warnedLoop.emplace_back(tc.name, sameCall);
                     toolCallHistory.clear();
                     continue;
                 }
@@ -4755,7 +5247,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 console_->printToolComplete();
                 console_->prettyPrintJson(toolResult, "Tool Result");
 
-                recordToolCall(toolCallHistory, tc.name, toolArgs, cfg.maxConsecutiveRepeats, loopCycleCap);
+                recordToolCall(toolCallHistory, tc.name, sameCall, cfg.maxConsecutiveRepeats, loopCycleCap);
                 noteCallRan(key, toolResult, toolFailure(toolResult).has_value());
                 announcePushes = 0;  // narration that is followed by the work is progress
 
@@ -4774,7 +5266,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     lastToolFailed = true;
                     retireNote();  // it acted: the hand-back has served
                 } else {
-                    toolSucceeded(tc.name, toolArgs);
+                    toolSucceeded(tc.name, sameCall);
                     if (tc.name == "update_plan") {
                         modelUpdatedPlan = true;
                     } else {
@@ -4834,6 +5326,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             const bool thoughtToALimit = capped || atLimit;
             cutOffsInARow = thoughtToALimit ? cutOffsInARow + 1 : 0;
             cutOffsThisTurn += thoughtToALimit ? 1 : 0;
+            if (atLimit && llmResult.reasoned && canRetryWithoutThinking()) {
+                startNoThinkingRetry();
+                continue;
+            }
             // Unattended, the run keeps going while steps remain, up to ten in a row (each costs at most
             // the budget); with someone watching, one ask, as before. In one set of runs, 6 of 10
             // tasks ended after 2-3 cut-offs with most of their time left.
@@ -5041,7 +5537,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (parsed.toolName.has_value()) {
             if (cancelRequested()) {
                 messages.erase(messages.begin() + static_cast<std::ptrdiff_t>(assistantMessageIndex));
-                finalAnswer = "[Cancelled after " + std::to_string(stepsTaken) + " step(s)]";
+                halt(true);
                 break;
             }
             std::string toolName = parsed.toolName.value();
@@ -5049,6 +5545,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (toolArgs.is_null()) toolArgs = json::object();
             if (parsed.toolArgsAreText) toolArgs = typeTextArgs(tools_, toolName, std::move(toolArgs));
             malformedStreak = 0;
+            const json sameCall = tools_.callIdentity(toolName, toolArgs);
 
             const std::string key = readKey(toolName, toolArgs);
             if (auto seen = readsSeen.find(key); !key.empty() && seen != readsSeen.end()) {
@@ -5067,7 +5564,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             }
 
             // Loop detection — a call, or a short cycle of calls, repeated maxConsecutiveRepeats times
-            if (const int period = loopPeriod(toolCallHistory, toolName, toolArgs,
+            if (const int period = loopPeriod(toolCallHistory, toolName, sameCall,
                                               cfg.maxConsecutiveRepeats)) {
                 if (loopWarned) {
                     console_->printWarning("Detected repeated tool call loop. Breaking out.");
@@ -5082,7 +5579,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 nudge.content = loopNudge(toolName, cfg.maxConsecutiveRepeats, period);
                 messages.push_back(nudge);
                 warnedLoop = toolCallHistory;
-                warnedLoop.emplace_back(toolName, toolArgs);
+                warnedLoop.emplace_back(toolName, sameCall);
                 toolCallHistory.clear();
                 continue;
             }
@@ -5097,7 +5594,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             console_->printToolComplete();
             console_->prettyPrintJson(toolResult, "Tool Result");
 
-            recordToolCall(toolCallHistory, toolName, toolArgs, cfg.maxConsecutiveRepeats);
+            recordToolCall(toolCallHistory, toolName, sameCall, cfg.maxConsecutiveRepeats);
             noteCallRan(key, toolResult, toolFailure(toolResult).has_value());
             announcePushes = 0;  // narration that is followed by the work is progress
 
@@ -5116,7 +5613,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 lastToolFailed = true;
                 retireNote();  // it acted: the hand-back has served
             } else {
-                toolSucceeded(toolName, toolArgs);
+                toolSucceeded(toolName, sameCall);
             }
 
             if (parsed.droppedToolCalls > 0) {
@@ -5251,6 +5748,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                            ". Raise "
                                            "--reasoning-budget (0 turns it off), lower --effort, or pick a model "
                                            "that reasons less."
+                                 : endedBy == "limit" && emptyReasoned && unreadableRequest()
+                                     ? unreadableRequestFailure()
                                  : endedBy == "limit"
                                      ? "Task stopped: the model used its whole reply limit of " +
                                            std::to_string(lastLimit) + " tokens without giving an answer" +
@@ -5349,6 +5848,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
     // Prune to maxHistoryMessages
     int droppedTurns = 0;
+    long droppedTokens = 0;
     const size_t beforePrune = messages.size();
     if (cfg.maxHistoryMessages > 0 &&
         static_cast<int>(messages.size()) > cfg.maxHistoryMessages) {
@@ -5368,7 +5868,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                               : counted) +
                          restoredTokens;
             }
-            if (counted > 0 && foldsHistory) {
+            if (counted > 0 && cfg.historyCompaction) {
                 // How this model's tokenizer counts this chat, so the next fold point is measured, not guessed.
                 tokensPerByte_ = std::clamp(
                     static_cast<double>(counted + restoredTokens) /
@@ -5408,14 +5908,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 const size_t now = historyBytes(messages);
                 const size_t keep = static_cast<size_t>(static_cast<double>(now) * (room * 3 / 4) / tokens);
                 droppedTurns += dropOldestTurns(messages, keep);
+                const double gone = static_cast<double>(now - historyBytes(messages)) / (std::max<size_t>)(now, 1);
+                droppedTokens = std::lround(tokens * gone);
             }
         }
-        if (droppedTurns > 0 && !toldHistoryDropped_) {
-            toldHistoryDropped_ = true;
-            console_->printWarning(
-                "This conversation has outgrown the model's context window, so the oldest turns are no longer "
-                "sent to the model. Start a new chat for a new topic, or repeat what it should still know.");
-        }
+        if (droppedTurns > 0) tellHistoryDropped(droppedTurns, droppedTokens);
     }
     const bool cutFront = beforePrune > messages.size();
     removedFront += beforePrune - messages.size();
@@ -5451,7 +5948,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         // finished, so an unattended run exits 0.
         {"caveats_only", !stopped && !budgetStopped && !failed && incomplete && caveated && !stoppedShort &&
                              !unresolvedNoted},
-        {"tool_errors", errorCount},
+        // A failed command isn't a tool error to the loop, but it is a failed call to the record.
+        {"tool_errors", errorCount + std::count_if(turnToolCalls_.begin(), turnToolCalls_.end(),
+                                                   [](const ToolCallRecord& c) { return !c.commandFailure.empty(); })},
         {"tool_calls", turnToolCalls_.size()},
         {"llm_calls", llmCallLog.size()},
         {"llm_retries", turnLlmRetries_},
@@ -5478,7 +5977,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                {"name", call.name},
                                {"args", std::move(args)},
                                {"wall_s", std::round(call.wallSeconds * 1000) / 1000},
-                               {"ok", call.succeeded},
+                               {"ok", call.ok()},
                                {"refused", !call.executed}});
         if (call.approvalWaitSeconds > 0) {
             toolCallLog.back()["wait_s"] = std::round(call.approvalWaitSeconds * 1000) / 1000;

@@ -63,17 +63,17 @@ def test_an_unknown_price_is_none_never_zero(model):
 def test_prices_before_connecting(client):
     body = client.get("/api/spending/prices/fireworks").json()
     names = [m["name"] for m in body["models"]]
-    assert names[:3] == ["deepseek-v4p1-flash", "glm-5p3-flash", "deepseek-v4-pro-0813"]
+    assert names[:3] == ["hy4-flash", "deepseek-v4p1-flash", "glm-5p3-flash"]
     # A retired dated snapshot priced only for old comparisons is not offered.
     assert "deepseek-v4-flash-0731" not in names
     assert all(m["price"]["output_per_million"] > 0 for m in body["models"])
     assert "list price" in body["source"]
 
 
-def test_gateway_prices_are_unknown_and_say_why(client):
+def test_gateway_prices_are_unknown_and_send_no_filler(client):
     body = client.get("/api/spending/prices/amd").json()
     assert body["models"] == []
-    assert "organization" in body["note"]
+    assert body["note"] is None
 
 
 def test_unknown_provider_is_404(client):
@@ -339,7 +339,7 @@ def test_a_cloud_turn_is_refused_once_the_limit_is_reached(db):
     refusal = spending.limit_refusal(db, FLASH)
     assert "reaches your $0.01 monthly limit" in refusal
     assert "stopped before sending this to Fireworks AI" in refusal
-    assert "Settings › Agent & model" in refusal
+    assert "Settings › Model provider" in refusal
     # A model on this PC is never stopped by the cloud limit.
     assert spending.limit_refusal(db, "Gemma-4-E4B-it-GGUF") is None
 

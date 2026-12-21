@@ -85,6 +85,9 @@ SKILLS_SRC = PKG_ROOT / "gaiapy" / "skills"
 HUB_SKILLS_SRC = REPO_ROOT / "hub" / "skills"
 #: Where both land in the binary — the root ``gaiapy.agent._SKILLS_DIR`` reads.
 SKILLS_DEST = "gaiapy/skills"
+#: Started by path as its own process (``gaia.browser.dev_servers.static_spec``),
+#: so it ships as a file beside that module, not only as a collected one.
+STATIC_SERVER = REPO_ROOT / "src" / "gaia" / "browser" / "static_server.py"
 # Linux only: the bundled OpenSSL looks for CA certs where the BUILD distro keeps
 # them, so point it at the host's bundle (see the hook's docstring).
 LINUX_CA_HOOK = HERE / "rthook_linux_ca.py"
@@ -589,7 +592,11 @@ def _resolve_add_data() -> list[tuple[Path, str]]:
             "sets could be declared and the hub metadata would be absent. "
             "Restore hub/agents/gaia/python/gaia-agent.yaml and re-run."
         )
-    add_data: list[tuple[Path, str]] = [(MANIFEST_SRC, "gaiapy"), *NOTICES]
+    add_data: list[tuple[Path, str]] = [
+        (MANIFEST_SRC, "gaiapy"),
+        (STATIC_SERVER, "gaia/browser"),
+        *NOTICES,
+    ]
 
     skill_files = (
         sorted(p for p in SKILLS_SRC.rglob("*") if p.is_file() and p.name != ".gitkeep")
