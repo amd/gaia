@@ -994,7 +994,12 @@ static std::string tableSummary(const std::vector<std::string>& names,
             add(line);
         }
     }
-    return out.size() == headerBytes ? "" : out;
+    if (out.size() == headerBytes) return "";
+    if (std::any_of(groups.begin(), groups.end(), [&](size_t g) { return cols[g].kind == Kind::Month; })) {
+        add("Dates above are grouped by month. For weekly results use the original dates and verify the "
+            "start weekday in code. Pandas periods name the last day: W-SUN starts Monday, W-MON starts Tuesday.");
+    }
+    return out;
 }
 
 json FileIOTools::doFileRead(const json& args) {
@@ -1334,8 +1339,8 @@ json FileIOTools::doFileRead(const json& args) {
                     note += std::string(note.empty() ? "" : " ") +
                             "The summary field was computed from every data row, with header repeats, blank lines "
                             "and totals rows left out and labels matched ignoring case and spacing. Take totals, "
-                            "counts, averages and shares from it. A label or month it doesn't list is not in the file: "
-                            "say it is absent instead of reporting 0 for it.";
+                            "counts, averages and shares from it. Some groupings may be omitted. Check the original "
+                            "rows before calling a label or month absent, and distinguish missing data from zero.";
                 }
                 if (!note.empty()) out["note"] = out.contains("note") ? out["note"].get<std::string>() + " " + note : note;
             }
@@ -2080,7 +2085,17 @@ json FileIOTools::doFileEdit(const json& args) {
                 std::string::npos) {
                 hint = " A whitespace-insensitive match does exist, so the "
                        "indentation, tabs-vs-spaces, or line endings in "
-                       "old_string differ from the file.";
+                       "old_string differ from the file. Use a smaller unique edit instead of replacing the whole file.";
+            }
+            // A second layer of JSON escaping can turn a whole source
+            // file into one line. Diagnose it, but never unescape edits:
+            // literal backslashes may be significant in either argument.
+            if (oldLf.find("\\n") != std::string::npos && oldLf.find('\n') == std::string::npos) {
+                const auto decoded = json::parse("\"" + oldLf + "\"", nullptr, false);
+                if (decoded.is_string() && shown.find(decoded.get_ref<const std::string&>()) != std::string::npos) {
+                    hint = " old_string is double-escaped. Use actual line breaks and quotes in both strings. "
+                           "Retry with just the smallest unique lines that need changing.";
+                }
             }
             json result = json{
                 {"error", "old_string not found in file: " + path +

@@ -267,12 +267,14 @@ TEST_F(FileToolsTest, FileRead_ACsvComesWithItsTotals) {
     EXPECT_NE(summary.find("Amount by Region: North 4994.50 (85.0%), south 880.00 (15.0%)"), std::string::npos)
         << summary;
     EXPECT_NE(summary.find("Amount by Date: 2026-01 4394.50"), std::string::npos) << summary;
+    EXPECT_NE(summary.find("W-SUN starts Monday, W-MON starts Tuesday"), std::string::npos) << summary;
     EXPECT_NE(summary.find("rows by Rep: Lena 1, Marco 1, Priya 2"), std::string::npos) << summary;
     EXPECT_NE(read.value("note", "").find("summary field"), std::string::npos);
 
     // Semicolons, whole numbers, and a cell that is not a number.
     const std::string ledger = writeFile("ledger.csv", "team;units\nA;3\nB;n/a\nA;4\nB;5\nA;1\n");
     const std::string units = tool.callback({{"path", ledger}}).value("summary", "");
+    EXPECT_EQ(units.find("W-SUN"), std::string::npos);
     EXPECT_NE(units.find("units: total 13 over 4 rows"), std::string::npos) << units;
     EXPECT_NE(units.find("1 cells are not numbers"), std::string::npos) << units;
     EXPECT_NE(units.find("units by team: A 8 (61.5%), B 5 (38.5%)"), std::string::npos) << units;
@@ -1481,6 +1483,20 @@ TEST_F(FileToolsHardeningTest, FileEdit_NonMatchingOldStringIsActionable) {
               std::string::npos);
     EXPECT_EQ(result["replacements"], 0);
     EXPECT_EQ(readFile(path), before);
+}
+
+TEST_F(FileToolsHardeningTest, FileEdit_DiagnosesDoubleEscapingWithoutChangingTheFile) {
+    const auto path = writeFile("quoted.py", "if ready:\n    print(\"hi\")\n");
+    const auto before = readFile(path);
+    const auto edit = FileIOTools::fileEdit();
+    const auto result = edit.callback({{"path", path},
+                                       {"old_string", R"edited(if ready:\n    print(\"hi\"))edited"},
+                                       {"new_string", "pass"}});
+    EXPECT_NE(result.at("error").get<std::string>().find("double-escaped"), std::string::npos);
+    EXPECT_EQ(result.at("replacements"), 0);
+    EXPECT_EQ(readFile(path), before);
+    const auto missing = edit.callback({{"path", path}, {"old_string", R"(other\nline)"}, {"new_string", "x"}});
+    EXPECT_EQ(missing.at("error").get<std::string>().find("double-escaped"), std::string::npos);
 }
 
 TEST_F(FileToolsHardeningTest, FileEdit_WhitespaceMismatchIsNamed) {

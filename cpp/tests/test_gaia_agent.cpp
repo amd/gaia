@@ -3853,6 +3853,11 @@ TEST(GaiaAgentTest, AnOfferToReadInsteadOfReadingIsSentBack) {
     EXPECT_TRUE(GaiaAgent::handBackNote("I haven't opened the reports yet. Shall I check them?", listed));
     // A closing line that announces a read is a read that never happens.
     EXPECT_TRUE(GaiaAgent::handBackNote(
+        "I read the tests. I will search the current directory for these files now.", listed));
+    EXPECT_TRUE(GaiaAgent::handBackNote("I'll inspect this repository.", listed));
+    EXPECT_FALSE(GaiaAgent::handBackNote("I checked the current directory and found no logs.", listed));
+    EXPECT_FALSE(GaiaAgent::handBackNote("I will review the proposal.", listed));
+    EXPECT_TRUE(GaiaAgent::handBackNote(
         "I cannot run make_report.py.\n\nTo get the totals another way, I will read the contents of `orders.csv`.\n",
         listed));
     EXPECT_TRUE(GaiaAgent::handBackNote(

@@ -4870,6 +4870,9 @@ std::optional<std::string> GaiaAgent::handBackNote(const std::string& answer, co
 
 std::optional<std::string> GaiaAgent::announcedStepNote(const std::string& answer, const std::vector<CallSeen>& calls) {
     static const std::regex namesFile(R"(\w\.[a-z][a-z0-9]{1,3}\b)", std::regex::icase);
+    static const std::regex namesLocalScope(
+        R"(\b(?:the|this|my|your)\s+(?:current\s+)?(?:working\s+)?(?:directory|folder|repository|workspace)\b)"
+        R"(|\b(?:these|those|the listed)\s+files\b)", std::regex::icase);
     static const std::regex namesWebOrBrowser(
         R"(\b(?:web_fetch|web_search|browser_(?:open|browse|snapshot|click|type|scroll|find)|gaia\s+browser)"
         R"(|(?:these|those|the|each|top)\s+(?:web\s+)?(?:pages?|threads?|posts?|links?|urls?|sites?|articles?|results?))\b)",
@@ -4886,7 +4889,8 @@ std::optional<std::string> GaiaAgent::announcedStepNote(const std::string& answe
         R"(|use|fetch|browse|visit|navigate|pull|gather)\b([^?!\n]{0,120})\s*(?![\s\S]))",
         std::regex::icase);
     if (!calls.empty() && std::regex_search(tail, m, announces) &&
-        (std::regex_search(m[2].str(), namesFile) || std::regex_search(m[2].str(), namesWebOrBrowser))) {
+        (std::regex_search(m[2].str(), namesFile) || std::regex_search(m[2].str(), namesWebOrBrowser) ||
+         std::regex_search(m[2].str(), namesLocalScope))) {
         return "Your answer ends by saying you will " + detail::lowerAscii(m[1].str()) +
                " something, but the turn ends with your answer, so that never happens. Do it now, then give your "
                "whole answer again: keep everything you already told the user and add what you find.";
