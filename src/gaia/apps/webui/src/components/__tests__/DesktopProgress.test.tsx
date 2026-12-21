@@ -113,6 +113,30 @@ it('shows the requested Claude mode without claiming an unnecessary click', () =
     expect(transcriptSummary([{ ...row, success: false }])).not.toBe('Checked Claude · Chats');
 });
 
+it('reveals clipped desktop details on expansion while keeping the heading visible', () => {
+    vi.useFakeTimers();
+    const row = { ...reads[0], latencyMs: 100, windowRegion: 3,
+        detail: JSON.stringify({ operation: 'click', app: 'Clock', query: 'Timer' }) };
+    render(<div className="messages-scroll"><AgentActivity isActive={false} steps={[row]} /></div>);
+    const header = screen.getByText('Clicked in Clock · Timer').closest('button')!;
+    const pane = header.closest('.messages-scroll')!;
+    pane.scrollBy = vi.fn();
+    pane.getBoundingClientRect = () => new DOMRect(0, 0, 400, 300);
+    header.parentElement!.getBoundingClientRect = () => new DOMRect(0, 120, 400, 500);
+    vi.stubGlobal('matchMedia', () => ({ matches: true }));
+    try {
+        fireEvent.click(header);
+        act(() => vi.advanceTimersByTime(32));
+        expect(screen.getByText('Middle left')).toBeTruthy();
+        expect(pane.scrollBy).toHaveBeenCalledWith({ top: 112, behavior: 'instant' });
+        fireEvent.click(header);
+        act(() => vi.advanceTimersByTime(32));
+        expect(pane.scrollBy).toHaveBeenCalledTimes(1);
+    } finally {
+        vi.unstubAllGlobals();
+    }
+});
+
 it('shows the requested Clock section without inventing clicks', () => {
     const row = { ...reads[0], detail: JSON.stringify({ operation: 'click', app: 'Clock', query: 'World clock' }) };
     expect(transcriptSummary([row])).toBe('Checked Clock · World clock');

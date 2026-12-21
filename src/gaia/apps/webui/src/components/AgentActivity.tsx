@@ -1799,7 +1799,23 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
         <div className={`flow-tool ${step.active ? 'active' : ''} ${paused ? 'desktop-paused' : failed ? 'error' : ''} ${notRun ? 'declined' : ''} ${SKILL_USE_TOOLS.has(step.tool ?? '') ? 'skill' : ''}`}>
             <button
                 className="flow-tool-header"
-                onClick={onToggle}
+                onClick={event => {
+                    const header = event.currentTarget;
+                    onToggle();
+                    if (isExpanded || step.tool !== 'pc_app') return;
+                    // Reveal only the clipped portion after React lays out the details.
+                    requestAnimationFrame(() => {
+                        if (header.getAttribute('aria-expanded') !== 'true') return;
+                        const pane = header.closest('.messages-scroll');
+                        if (!pane || !header.parentElement) return;
+                        const bounds = pane.getBoundingClientRect();
+                        const row = header.parentElement.getBoundingClientRect();
+                        const top = Math.min(row.bottom - bounds.bottom + 8, row.top - bounds.top - 8);
+                        if (top > 0) pane.scrollBy({
+                            top, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+                        });
+                    });
+                }}
                 aria-expanded={isExpanded}
                 title={
                     ran ? markStrayDirection(ran)
