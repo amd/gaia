@@ -8533,6 +8533,7 @@ TEST_F(GaiacppSidecar, DesktopLookupPointerInspectionUsesOnlyRelevantSkillSectio
         }
         EXPECT_NE(system.find("## Pointer navigation"), std::string::npos);
         EXPECT_NE(system.find("Never type to test a field"), std::string::npos);
+        EXPECT_NE(system.find("skip the click and still check"), std::string::npos);
         EXPECT_EQ(system.find("## App inventory"), std::string::npos);
         EXPECT_EQ(system.find("LibreOffice Impress"), std::string::npos);
         ASSERT_EQ(req.at("tools").size(), 1u);
