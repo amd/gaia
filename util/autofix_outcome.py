@@ -74,9 +74,9 @@ _SUBTYPE = re.compile(r"^[a-z0-9_]+$")
 def classify_transcript(raw: str) -> tuple[str, str]:
     """How the run stopped, from the final result record's structured fields.
 
-    ``infra`` when the stop was the harness's (an error result, a refusal that
-    billed nothing, or no result record at all); ``agent`` when the turn ended
-    cleanly and whatever happened next was Claude's own stopping point.
+    ``infra`` when the stop was the harness's (an error result or no result
+    record at all); ``agent`` when the turn ended cleanly and whatever happened
+    next was Claude's own stopping point.
     """
     try:
         messages = _messages(raw)

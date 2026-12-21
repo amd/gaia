@@ -1760,7 +1760,9 @@ jobs:
       # never to stdout, where a line could be read as a workflow command.
       - name: Check the auto-fix outcome
         id: outcome
-        if: "!cancelled() && steps.claude.outputs.execution_file != ''"
+        # Gated on the injection check like the package, upload and transcript
+        # steps: a flagged run's stated outcome is never recorded or published.
+        if: "!cancelled() && steps.exfil.outcome == 'success' && steps.claude.outputs.execution_file != ''"
         env:
           OUTCOME_FILE: /tmp/autofix-outcome.md
           HANDOVER_DIR: /tmp/autofix
@@ -1866,20 +1868,28 @@ jobs:
           if [ -z "$EXEC_FILE" ]; then
             exit 0
           fi
-          # A recorded decision (a fix, a proposal, a decline) is not a failure to
-          # report only when the Claude step itself succeeded. With it failed, the
-          # decision is stranded: a committed fix never reaches the publish job,
-          # so the issue still needs the label and the comment.
+          # A recorded proposal or decline (B|C) is not a failure to report only
+          # when the Claude step itself succeeded: the turn ended cleanly with
+          # that decision, so there is nothing stranded. A recorded fix (A) is
+          # excluded: it still has to reach the publish job, and if a later step
+          # fails it must surface here instead of vanishing.
           if [ "$CLAUDE_OUTCOME" = "success" ]; then
             case "$OUTCOME" in
-              A|B|C)
+              B|C)
                 echo "Auto-fix recorded outcome $OUTCOME for issue #$ISSUE_NUMBER; nothing to notify."
                 exit 0 ;;
             esac
           fi
           # An infrastructure stop is not the reporter's business: annotate the
-          # run instead of commenting on the issue, and keep the transcript.
+          # run instead of commenting on the issue, and keep the transcript. A
+          # recorded fix still gets its label, though: it is finished work
+          # stranded behind the stop, and a maintainer has to pick it up.
           if [ "${FAILURE_KIND:-agent}" = "infra" ]; then
+            if [ "$OUTCOME" = "A" ]; then
+              gh label create needs-human --repo "$REPO" --color D93F0B \
+                  --description "An automated fix stalled; a maintainer has to pick it up" --force
+              gh issue edit "$ISSUE_NUMBER" --repo "$REPO" --add-label needs-human
+            fi
             echo "::warning title=Auto-fix infrastructure stop::issue #$ISSUE_NUMBER stopped on infrastructure (${FAILURE_SUBTYPE:-unknown}), not on a decision, so no comment was left. The execution transcript is uploaded with the run."
             exit 0
           fi

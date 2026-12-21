@@ -428,7 +428,7 @@ def test_an_infrastructure_stop_stays_silent_on_the_issue(run_notify):
 
 
 @needs_bash
-@pytest.mark.parametrize("outcome", ["A", "B", "C"])
+@pytest.mark.parametrize("outcome", ["B", "C"])
 def test_a_recorded_decision_is_not_reported_as_a_failure(run_notify, outcome):
     result, calls = run_notify(
         "/tmp/exec.json",
@@ -439,6 +439,32 @@ def test_a_recorded_decision_is_not_reported_as_a_failure(run_notify, outcome):
     assert result.returncode == 0, result.stdout + result.stderr
     assert calls == ""
     assert "Auto-fix failed" not in result.stdout
+
+
+@needs_bash
+def test_a_recorded_fix_still_gets_its_label_on_an_infrastructure_stop(run_notify):
+    # A is finished work stranded behind the stop: no comment, but the label
+    # stays so a maintainer picks the fix up instead of it vanishing.
+    result, calls = run_notify(
+        "/tmp/exec.json",
+        "A",
+        failure_kind="infra",
+        failure_subtype="error_during_execution",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "issue edit 42 --repo amd/gaia --add-label needs-human" in calls
+    assert "issue comment 42" not in calls
+    assert "infrastructure" in result.stdout
+
+
+@needs_bash
+def test_a_recorded_fix_with_a_failed_later_step_still_notifies(run_notify):
+    # The B|C early exit does not cover A: a packaging failure after a committed
+    # fix must still label and comment rather than vanish.
+    result, calls = run_notify("/tmp/exec.json", "A")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "issue edit 42 --repo amd/gaia --add-label needs-human" in calls
+    assert "issue comment 42" in calls
 
 
 @needs_bash
@@ -592,7 +618,7 @@ def result_transcript(subtype, is_error, text="", usage=None):
             result_transcript("error_during_execution", True, "", {"m": {}}),
             ("infra", "error_during_execution"),
         ),
-        # Refused before reaching a model: an error result that billed nothing.
+        # Refused before reaching a model: an error result with a success subtype.
         (result_transcript("success", True, ""), ("infra", "success")),
         # Cut off before the CLI wrote any result record.
         (
