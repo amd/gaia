@@ -75,3 +75,68 @@ it('inserts a local transcript only on a successful recording', async () => {
     expect(stop).toHaveBeenCalled();
     expect(onText).toHaveBeenCalledWith('Open Calculator.');
 });
+
+
+function voiceSetup() {
+    vi.useFakeTimers();
+    const { stop } = setup();
+    const close = vi.fn();
+    let level = 0;
+    vi.stubGlobal('AudioContext', class {
+        close = close;
+        createMediaStreamSource() { return { connect: vi.fn() }; }
+        createAnalyser() { return { getFloatTimeDomainData: (buf: Float32Array) => buf.fill(level) }; }
+    });
+    vi.stubGlobal('OfflineAudioContext', class {
+        async decodeAudioData() { return { getChannelData: () => new Float32Array(16000) }; }
+    });
+    vi.stubGlobal('Blob', class { async arrayBuffer() { return new ArrayBuffer(2); } });
+    vi.mocked(dictate).mockClear().mockResolvedValue('Open Calculator.');
+    const onCommand = vi.fn();
+    const onText = vi.fn();
+    const view = render(<DictationButton onText={onText} onCommand={onCommand} />);
+    const tick = async (ms: number, volume = 0) => {
+        level = volume;
+        await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    };
+    const begin = () => act(async () => { fireEvent.click(screen.getByRole('button', { name: /Voice command/ })); });
+    return { begin, stop, close, onCommand, onText, view, tick };
+}
+
+it('sends one voice command after speech and a pause, then releases the mic', async () => {
+    const { begin, tick, onCommand, onText, stop, close } = voiceSetup();
+    await begin();
+    await tick(2200);
+    await tick(500, 0.15);
+    await tick(1200);
+    expect(onCommand).not.toHaveBeenCalled();
+    await tick(500, 0.1);
+    await tick(1600);
+    await tick(2000);
+    expect(onCommand).toHaveBeenCalledExactlyOnceWith('Open Calculator.');
+    expect(onText).not.toHaveBeenCalled();
+    expect(stop).toHaveBeenCalled();
+    expect(close).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the transcript editable if a draft appears while speaking', async () => {
+    const { begin, tick, onCommand, onText, view } = voiceSetup();
+    await begin();
+    await tick(500, 0.1);
+    view.rerender(<DictationButton onText={onText} />);
+    await tick(1600);
+    expect(onCommand).not.toHaveBeenCalled();
+    expect(onText).toHaveBeenCalledWith('Open Calculator.');
+});
+
+it.each(['cancel', 'quiet', 'leave'])('does not send or transcribe on %s', async (mode) => {
+    const { begin, tick, onCommand, onText, view, stop } = voiceSetup();
+    await begin();
+    if (mode === 'cancel') fireEvent.click(screen.getByRole('button'));
+    if (mode === 'leave') view.unmount();
+    await tick(11000);
+    expect(stop).toHaveBeenCalled();
+    expect(dictate).not.toHaveBeenCalled();
+    expect(onCommand).not.toHaveBeenCalled();
+    expect(onText).not.toHaveBeenCalled();
+});

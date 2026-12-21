@@ -118,6 +118,7 @@ interface ChatViewProps {
 }
 
 interface SendOptions {
+    voice?: boolean;
     /** Re-subscribe to a run already in flight server-side. */
     attach?: boolean;
     /** A message from the queue: already composed, and the composer stays as the user left it. */
@@ -1190,7 +1191,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     if (!event.failed) useChatStore.getState().setGaiaMood(replyMood(cleanToolCallContent(content)));
                     addMessage(assistantMsg);
                     const readAloud = useReadAloudStore.getState();
-                    if (readAloud.settings?.auto && readAloud.settings.available !== false && readsAloudWhenDone(assistantMsg)) {
+                    if ((options?.voice || readAloud.settings?.auto) && readAloud.settings?.available !== false && readsAloudWhenDone(assistantMsg)) {
                         const speech = automaticSpeech(cleanToolCallContent(content), stepsSnapshot, text);
                         void readAloud.read(`${sessionId}:${assistantMsg.id}`, speech);
                     }
@@ -2087,10 +2088,17 @@ export function ChatView({ sessionId }: ChatViewProps) {
                             : messages.length === 0 ? t('composer.placeholder') : t('composer.reply')}
                         leftControls={<>
                             {!busy && !composerBlocked && !answeringId && !retiredAgent &&
-                                <DictationButton key={sessionId} onText={(text) => {
-                                    setInput((current) => current.trim() ? `${current} ${text}` : text);
-                                    inputRef.current?.focus();
-                                }} />}
+                                <DictationButton key={sessionId}
+                                    onCommand={!input && !researchMode && !attach.attachments.length && !queue.length
+                                        ? async (spoken) => {
+                                            if (!await sendMessageRef.current(spoken, { voice: true }) && !isStale()) {
+                                                setInput((draft) => draft ? draft + ' ' + spoken : spoken);
+                                            }
+                                        } : undefined}
+                                    onText={(text) => {
+                                        setInput((current) => current.trim() ? `${current} ${text}` : text);
+                                        inputRef.current?.focus();
+                                    }} />}
                             <PermissionModeChip sessionId={sessionId} disabled={!!retiredAgent} />
                             <ResearchChip sessionId={sessionId} disabled={!!retiredAgent} compact />
                         </>}

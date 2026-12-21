@@ -149,11 +149,11 @@ function desktopTargetFailure(step: AgentStep, t: Translate): string | undefined
     const text = step.result?.trim().replace(/^error: /, '');
     const op = desktopOperation(step.detail);
     if (text === "I couldn't verify an active dialog in this window.") {
-        const app = desktopAppName(step.detail);
+        const app = desktopAppName(step.detail ?? '');
         if (app) return t('activity.desktopDialogUnconfirmed', { app });
     }
     if (text === 'Argument validation failed: Use the requested window and image query once.') {
-        const app = desktopAppName(step.detail);
+        const app = desktopAppName(step.detail ?? '');
         if (app) return t('activity.desktopScreenFailed', { text: app });
     }
     if (op === '_click' && !desktopUnconfirmed(step)) {

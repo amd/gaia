@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 import { useEffect, useRef, useState } from 'react';
-import { Mic, Square, X } from 'lucide-react';
+import { AudioLines, Mic, Square, X } from 'lucide-react';
 import { useT } from '../i18n/useT';
 import { dictate } from '../services/speechApi';
+import { usePickedElementsStore } from '../stores/pickedElementsStore';
 import { useReadAloudStore } from '../stores/readAloudStore';
 
 const dictationSeconds = 60;
@@ -26,16 +27,61 @@ type Capture = {
     timer?: ReturnType<typeof setTimeout>;
     clock?: ReturnType<typeof setInterval>;
     reachedLimit?: boolean;
+    context?: AudioContext;
+    monitor?: ReturnType<typeof setInterval>;
+    send?: boolean;
+    command?: boolean;
 };
 
 function release(job: Capture) {
     clearTimeout(job.timer);
     clearInterval(job.clock);
+    clearInterval(job.monitor);
+    if (job.context) {
+        void job.context.close();
+        job.context = undefined;
+    }
     if (job.recorder?.state === 'recording') job.recorder.stop();
     job.stream?.getTracks().forEach((track) => track.stop());
 }
 
-export function DictationButton({ onText }: { onText: (text: string) => void }) {
+// A command owns the mic for one utterance. A pause before the first
+// word, losing the device or reaching the cap must never submit a command.
+function listenForPause(job: Capture, stream: MediaStream, onQuiet: () => void) {
+    const context = job.context = new AudioContext();
+    const analyser = context.createAnalyser();
+    analyser.fftSize = 2048;
+    context.createMediaStreamSource(stream).connect(analyser);
+    const frame = new Float32Array(analyser.fftSize);
+    let voiced = 0;
+    let quiet = 0;
+    job.monitor = setInterval(() => {
+        if (job.recorder?.state !== 'recording') return;
+        analyser.getFloatTimeDomainData(frame);
+        let power = 0;
+        for (const sample of frame) power += sample * sample;
+        if (power > frame.length * 0.012 ** 2) {
+            voiced++;
+            quiet = 0;
+        } else if (++quiet >= 30 && voiced >= 5) {
+            job.send = true;
+            job.recorder.stop();
+        } else if (quiet >= 200) {
+            onQuiet();
+        }
+    }, 50);
+}
+
+interface DictationProps {
+    onText: (text: string) => void;
+    onCommand?: (text: string) => void;
+}
+
+export function DictationButton({ onText, onCommand }: DictationProps) {
+    const picked = usePickedElementsStore((state) => state.chips.length > 0);
+    const callbacks = useRef({ onText, onCommand });
+    callbacks.current = { onText, onCommand: picked ? undefined : onCommand };
+    const [command, setCommand] = useState(false);
     const t = useT();
     const current = useRef<Capture | null>(null);
     const [status, setStatus] = useState<'idle'|'waiting'|'listening'|'recognizing'>('idle');
@@ -51,10 +97,10 @@ export function DictationButton({ onText }: { onText: (text: string) => void }) 
     }, []);
 
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') return null;
-    const click = async () => {
+    const click = async (voice = false) => {
         const active = current.current;
         if (active) {
-            if (active.recorder?.state === 'recording') {
+            if (!active.command && active.recorder?.state === 'recording') {
                 active.recorder.stop();
             } else {
                 current.current = null;
@@ -64,7 +110,8 @@ export function DictationButton({ onText }: { onText: (text: string) => void }) 
             }
             return;
         }
-        const job: Capture = { controller: new AbortController() };
+        setCommand(voice);
+        const job: Capture = { controller: new AbortController(), command: voice };
         current.current = job;
         setError('');
         setStatus('waiting');
@@ -92,12 +139,21 @@ export function DictationButton({ onText }: { onText: (text: string) => void }) 
                     const audio = await ctx.decodeAudioData(await new Blob(parts).arrayBuffer());
                     const input = audio.getChannelData(0);
                     const text = await dictate(toPcm(input), job.controller.signal);
-                    if (current.current === job) onText(text);
+                    if (current.current !== job) return;
+                    const limited = job.reachedLimit || input.length > sampleLimit;
+                    const commandText = text.trim();
+                    if (voice && !commandText) { finish(t('composer.noVoice')); return; }
+                    if (voice && job.send && !limited && callbacks.current.onCommand) {
+                        callbacks.current.onCommand(commandText);
+                    } else {
+                        callbacks.current.onText(text);
+                    }
                     finish(job.reachedLimit || input.length > sampleLimit ? t('composer.dictationLimit') : '');
                 } catch (e) {
                     finish(e instanceof Error ? e.message : t('composer.micError'));
                 }
             };
+            if (voice) listenForPause(job, job.stream, () => finish(t('composer.noVoice')));
             recorder.start();
             const start = performance.now();
             setRemaining(dictationSeconds);
@@ -115,18 +171,23 @@ export function DictationButton({ onText }: { onText: (text: string) => void }) 
             finish(t('composer.micError'));
         }
     };
-    const Icon = status === 'idle' ? Mic : status === 'listening' ? Square : X;
-    const label = status === 'idle' ? t('composer.dictate') : status === 'listening' ? t('composer.finishVoice') : t('composer.cancelVoice');
+    const Icon = status === 'idle' ? Mic : command ? X : status === 'listening' ? Square : X;
+    const label = status === 'idle' ? t('composer.dictate') : command ? t('composer.cancelVoice') : status === 'listening' ? t('composer.finishVoice') : t('composer.cancelVoice');
     return <>
-        <button type="button" className="composer-icon-btn dictation-control" onClick={click}
+        <button type="button" className="composer-icon-btn dictation-control" onClick={() => void click()}
             title={label} aria-label={label} aria-pressed={status === 'listening'}>
-            <Icon size={status === 'listening' ? 12 : 16} fill={status === 'listening' ? 'currentColor' : 'none'} />
+            <Icon size={status === 'listening' ? 12 : 16} fill={!command && status === 'listening' ? 'currentColor' : 'none'} />
             {status === 'listening' && <span aria-hidden="true" dir="ltr">
                 {Math.floor(remaining / 60)}:{String(remaining % 60).padStart(2, '0')}
             </span>}
         </button>
+        {status === 'idle' && !picked && onCommand && <button type="button"
+            className="composer-icon-btn voice-command" onClick={() => void click(true)}
+            title={t('composer.voiceCommand')} aria-label={t('composer.voiceCommand')}>
+            <AudioLines size={17} />
+        </button>}
         {status !== 'idle' && <span role="status" className="dictation-status">
-            {status === 'listening' ? t('composer.listening') : status === 'waiting' ? t('composer.waitingMic') : t('composer.recognizing')}
+            {status === 'listening' ? t(command ? 'composer.commandListening' : 'composer.listening') : status === 'waiting' ? t('composer.waitingMic') : t('composer.recognizing')}
         </span>}
         {error && <span className="dictation-alert" role="alert">{error}</span>}
     </>;
