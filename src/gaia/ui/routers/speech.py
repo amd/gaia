@@ -240,12 +240,16 @@ def _dictate(pcm: bytes) -> str:
 _prepare_lock = threading.Lock()
 
 
-def _prepare_spoken_reply() -> None:
+def _prepare_spoken_reply(spoken_reply: bool = False) -> None:
     """Overlap local voice startup with the turn, after returning the transcript."""
     if not _prepare_lock.acquire(blocking=False):
         return
     try:
-        if not GaiaConfig.load().read_aloud_auto or speech_output_unproven_reason():
+        # A single voice command requests playback independently of the
+        # persistent "read every reply" preference.
+        if not spoken_reply and not GaiaConfig.load().read_aloud_auto:
+            return
+        if speech_output_unproven_reason():
             return
         from gaia.audio.lemonade_tts import LemonadeTTSClient
 
@@ -261,7 +265,7 @@ def _prepare_spoken_reply() -> None:
 
 @router.post("/api/speech/dictate")
 async def dictate(
-    request: Request, background_tasks: BackgroundTasks
+    request: Request, background_tasks: BackgroundTasks, spoken_reply: bool = False
 ) -> Dict[str, str]:
     """Accept up to one minute of 16 kHz mono signed little-endian PCM."""
     if request.headers.get("content-type") != "audio/pcm":
@@ -276,5 +280,5 @@ async def dictate(
     text = await asyncio.to_thread(_dictate, bytes(pcm))
     if not text:
         raise HTTPException(422, "No speech detected.")
-    background_tasks.add_task(_prepare_spoken_reply)
+    background_tasks.add_task(_prepare_spoken_reply, spoken_reply)
     return {"text": text}

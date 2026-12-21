@@ -79,6 +79,13 @@ describe('every mutating request carries x-gaia-ui', () => {
         expect(uiHeaderOf(fetchMock)).toBe('1');
     });
 
+    it('requests voice preparation for one spoken reply', async () => {
+        fetchMock.mockResolvedValue(jsonResponse({ text: 'hello' }));
+        await dictate(new Int16Array(3200), new AbortController().signal, true);
+        expect(fetchMock.mock.calls[0][0]).toMatch(/\/speech\/dictate\?spoken_reply=true$/);
+        expect(uiHeaderOf(fetchMock)).toBe('1');
+    });
+
     it('reading text aloud', async () => {
         fetchMock.mockResolvedValue(new Response('RIFF', { status: 200 }));
         await speak('hello');

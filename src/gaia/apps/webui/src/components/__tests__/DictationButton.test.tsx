@@ -163,6 +163,7 @@ it('allows an early send only after hearing speech and sends only once', async (
     expect(onCommand).toHaveBeenCalledExactlyOnceWith('Open Calculator.');
     await tick(2000);
     expect(dictate).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(dictate).mock.calls[0][2]).toBe(true);
 });
 
 it.each(['mute', 'ended'])('never interprets microphone %s as end of speech', async event => {
@@ -187,6 +188,7 @@ it('keeps the transcript editable if a draft appears while speaking', async () =
     await tick(1600);
     expect(onCommand).not.toHaveBeenCalled();
     expect(onText).toHaveBeenCalledWith('Open Calculator.');
+    expect(vi.mocked(dictate).mock.calls[0][2]).toBe(false);
 });
 
 it.each(['cancel', 'quiet', 'leave'])('does not send or transcribe on %s', async (mode) => {

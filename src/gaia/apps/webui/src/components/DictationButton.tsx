@@ -153,12 +153,13 @@ export function DictationButton({ onText, onCommand }: DictationProps) {
                     const ctx = new OfflineAudioContext(1, 1, sampleRate);
                     const audio = await ctx.decodeAudioData(await new Blob(parts).arrayBuffer());
                     const input = audio.getChannelData(0);
-                    const text = await dictate(toPcm(input), job.controller.signal);
-                    if (current.current !== job) return;
                     const limited = job.reachedLimit || input.length > sampleLimit;
+                    const spokenReply = Boolean(voice && job.send && !limited && callbacks.current.onCommand);
+                    const text = await dictate(toPcm(input), job.controller.signal, spokenReply);
+                    if (current.current !== job) return;
                     const commandText = text.trim();
                     if (voice && !commandText) { finish(t('composer.noVoice')); return; }
-                    if (voice && job.send && !limited && callbacks.current.onCommand) {
+                    if (spokenReply && callbacks.current.onCommand) {
                         const suggestion = ambiguousApp(commandText);
                         if (suggestion) setReview(suggestion);
                         else callbacks.current.onCommand(commandText);

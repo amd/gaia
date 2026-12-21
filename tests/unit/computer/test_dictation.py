@@ -95,6 +95,27 @@ def test_dictation_prepares_only_enabled_replies(monkeypatch, post, caplog):
     assert voice.prepare_installed_voice.call_count == 2
 
 
+def test_single_spoken_reply_does_not_require_auto_read(monkeypatch):
+    app = FastAPI()
+    app.include_router(speech.router)
+    monkeypatch.setattr(speech, "_dictate", lambda pcm: "Show the timer")
+    monkeypatch.setattr(speech, "speech_output_unproven_reason", lambda: None)
+    settings = SimpleNamespace(read_aloud_auto=False)
+    monkeypatch.setattr(speech.GaiaConfig, "load", lambda: settings)
+    voice = Mock()
+    monkeypatch.setattr(lemonade_tts, "LemonadeTTSClient", lambda **kwargs: voice)
+    with TestClient(app) as client:
+        for query in ("?spoken_reply=true", "", "?spoken_reply=false"):
+            reply = client.post(
+                "/api/speech/dictate" + query,
+                content=bytes(6400),
+                headers={"Content-Type": "audio/pcm"},
+            )
+            assert reply.json() == {"text": "Show the timer"}
+            voice.prepare_installed_voice.assert_called_once_with()
+            assert settings.read_aloud_auto is False
+
+
 def test_voice_preparation_uses_only_installed_local_kokoro(monkeypatch):
     monkeypatch.setattr(lemonade_tts, "refuse_unless_speech_offered", lambda: None)
     client = lemonade_tts.LemonadeTTSClient(
