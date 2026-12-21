@@ -141,7 +141,22 @@ it.each(['accept', 'edit', 'escape', 'draft'])('reviews an ambiguous spoken app 
     }
 });
 
-it.each(['Switch Claude to Code.', 'Open Notepad. Type switch claw to code.', 'Switch Claw to settings.'])(
+it.each([
+    ['In Cloud, open chats. Then open home in Slack and check for threads. Use the mouse.', 'Cloud'],
+    ['Please switch cloud to Code.', 'cloud'],
+    ['Open Chats in Claw.', 'Claw'],
+])('offers a correction only for the spoken app name in %s', async (text, heard) => {
+    const { begin, tick, onCommand } = voiceSetup();
+    vi.mocked(dictate).mockResolvedValue(text);
+    await begin();
+    await tick(400, 0.1);
+    await tick(1600);
+    expect(onCommand).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('Use Claude'));
+    expect(onCommand).toHaveBeenCalledExactlyOnceWith(text.replace(heard, 'Claude'));
+});
+
+it.each(['Open cloud storage.', 'In Cloud, open files.', 'Switch Claude to Code.', 'Open Notepad. Type switch claw to code.', 'Switch Claw to settings.'])(
     'leaves other commands unchanged (%s)', async text => {
         const { begin, tick, onCommand } = voiceSetup();
         vi.mocked(dictate).mockResolvedValue(text);
