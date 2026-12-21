@@ -120,7 +120,11 @@ function desktopTargetFailure(step: AgentStep, t: Translate): string | undefined
     const text = step.result?.trim().replace(/^error: /, '');
     const op = desktopOperation(step.detail);
     if (op === '_click' && !desktopUnconfirmed(step)) {
-        if (text?.startsWith('Did not click: another window is in front of the control or has taken the focus.'))
+        if (text === 'No unique enabled tab.' || text === 'Exact screenshot label not found.')
+            return t('activity.desktopTargetMissing');
+        if (text === 'GAIA covers the target. Did not click.'
+            || text?.startsWith('Something covers that control, so a click would land elsewhere.')
+            || text?.startsWith('Did not click: another window is in front of the control or has taken the focus.'))
             return t('activity.desktopClickCovered');
         if (text?.endsWith('The visual label changed or moved. Find it again.'))
             return t('activity.desktopClickMoved');
@@ -329,8 +333,6 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
     const section = desktopSection(last.detail);
     if (section)
         return { label: last.active ? t('activity.desktopRead', { app: section.app }) + ' · ' + section.label : toolRowText(last, t), urgent };
-    if (slackTab(last.detail))
-        return { label: last.active ? t('activity.desktopClickingIn', { app: 'Slack' }) : toolRowText(last, t), urgent };
     if (op === '_click') {
         const app = desktopAppName(last.detail ?? '');
         const query = desktopArgs(last.detail).query;
@@ -604,14 +606,9 @@ function desktopSection(detail?: string): { app: string; label: string } | undef
     if (args.operation !== 'click' || args.control || typeof args.query !== 'string') return;
     const app = knownApp(args.app);
     if ((app === 'Clock' && /^(Navigation menu|World clock|Timer|Alarm|Stopwatch)$/.test(args.query))
-        || (app === 'Claude' && /^(Chats|Code)$/.test(args.query)))
+        || (app === 'Claude' && /^(Chats|Code)$/.test(args.query))
+        || (app === 'Slack' && /^(Home|Files|Activity|DMs)$/i.test(args.query)))
         return { app, label: args.query };
-}
-
-function slackTab(detail?: string): boolean {
-    const args = desktopArgs(detail);
-    return args.operation === 'click' && knownApp(args.app) === 'Slack' && !args.control
-        && typeof args.query === 'string' && /^(home|files|activity|dms)$/i.test(args.query);
 }
 
 /** The one plain line a tool row shows by default, and the live line while it runs. */
@@ -628,8 +625,6 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
             const section = desktopSection(step.detail);
             if (section && step.windowRegion == null && step.desktopObservation !== 'unconfirmed')
                 return t('activity.desktopChecked', { app: section.app }) + ' · ' + section.label;
-            if (slackTab(step.detail) && step.desktopObservation !== 'unconfirmed')
-                return t('activity.desktopChecked', { app: 'Slack' });
             const argsForImage = desktopArgs(step.detail);
             const imageApp = knownApp(argsForImage.app);
             if (imageApp && argsForImage.operation === 'controls' &&
@@ -1136,7 +1131,7 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
     if (rows.length === 1 && rows[0].tool === 'pc_app' && desktopOperation(rows[0].detail) === '_click'
         && desktopAppName(rows[0].detail ?? '') && typeof desktopArgs(rows[0].detail).query === 'string')
         return toolRowText(rows[0], t);
-    if (rows.length === 1 && rows[0].tool === 'pc_app' && (slackTab(rows[0].detail) || desktopSection(rows[0].detail)))
+    if (rows.length === 1 && rows[0].tool === 'pc_app' && desktopSection(rows[0].detail))
         return toolRowText(rows[0], t);
     const desktopAction = desktopActionSummary(rows, t);
     if (desktopAction) return desktopAction;

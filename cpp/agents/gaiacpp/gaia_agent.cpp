@@ -3902,6 +3902,13 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         if (error == "Tab selection was not verified.")
             return "I couldn't confirm the mode in Claude. I didn't repeat the click.";
     }
+    if (!navigationLabel(turnRequest()).empty() || !screenshotClickLabel(turnRequest()).empty()) {
+        if (error == "GAIA covers the target. Did not click.")
+            return "GAIA is covering the target. I didn't click.";
+        if (error == "Something covers that control, so a click would land elsewhere. Close what is on top of it first." ||
+            (error.is_string() && error.get_ref<const std::string&>().find("Did not click: another window is in front") == 0))
+            return "Another window covered the target or took focus. I didn't click.";
+    }
     if (error == "No unique enabled tab.")
         return "I couldn't identify a single matching tab in Slack. I didn't click.";
     if (error == "Tab selection was not verified.")

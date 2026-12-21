@@ -70,6 +70,9 @@ def ident(name="OK", ctype=c.BUTTON, patterns=(c.INVOKE,), **kw):
 class FakeWin:
     """Just enough of the Win32 wrapper for the provider's bookkeeping."""
 
+    def reveal_behind_gaia(self, hwnd, point, check):
+        check()
+
     def __init__(self, pid=5, cls="Win", image="C:/x/app.exe"):
         self.pids = {10: pid}
         self.classes = {10: cls}
@@ -111,6 +114,30 @@ def _provider_with(identity, hwnd=10, pid=5, cls="Win"):
 
 
 # -- addresses and generations --------------------------------------
+
+
+@pytest.mark.parametrize(
+    "cover,front,changed,raises",
+    [
+        ("gaia-ui.exe", 10, False, True),
+        ("other.exe", 10, False, False),
+        ("gaia-ui.exe", 7, False, False),
+        ("gaia-ui.exe", 10, True, False),
+    ],
+)
+def test_only_raise_active_app_under_gaia(cover, front, changed, raises):
+    from unittest.mock import Mock
+
+    win = Mock()
+    win.root.side_effect = lambda h: h
+    win.foreground.return_value = front
+    win.image.return_value = cover
+    win.user32.WindowFromPoint.side_effect = [20, 21 if changed else 20]
+    c._Win32.reveal_behind_gaia(win, 10, (5, 7), Mock())
+    if raises:
+        win.user32.SetWindowPos.assert_called_once_with(10, 0, 0, 0, 0, 0, 0x0213)
+    else:
+        win.user32.SetWindowPos.assert_not_called()
 
 
 def test_parse_control_address():

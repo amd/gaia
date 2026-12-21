@@ -1272,6 +1272,7 @@ export const enMessages = {
     'activity.desktopScreen': 'Reading the screen',
     'activity.desktopClickCovered': 'Target covered or out of focus · No click',
     'activity.desktopClickMoved': 'Target changed or moved · No click',
+    'activity.desktopTargetMissing': 'No clear match · No click',
     'activity.desktopClickUnconfirmed': 'Click not verified',
     'activity.menuUnclear': 'Couldn’t identify the menu',
     'activity.paneUnclear': 'Couldn’t identify one scroll area',

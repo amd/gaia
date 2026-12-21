@@ -1235,6 +1235,7 @@ const messages: Messages = {
     'activity.desktopScreen': 'Leyendo la pantalla',
     'activity.desktopClickCovered': 'Objetivo cubierto o sin foco · Sin clic',
     'activity.desktopClickMoved': 'El objetivo cambió o se movió · Sin clic',
+    'activity.desktopTargetMissing': 'Sin coincidencia clara · Sin clic',
     'activity.desktopClickUnconfirmed': 'Clic sin verificar',
     'activity.menuUnclear': 'No se pudo identificar el menú',
     'activity.paneUnclear': 'No se pudo identificar el área de desplazamiento',

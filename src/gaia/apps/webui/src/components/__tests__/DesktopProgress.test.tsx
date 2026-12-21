@@ -76,6 +76,9 @@ it('distinguishes a stopped pointer from an unverified click', () => {
     const moved = { ...row, result: 'error: The visual label changed or moved. Find it again.' };
     const covered = { ...row, result: 'error: Did not click: another window is in front of the control or has taken the focus.' };
     expect(transcriptSummary([moved])).toBe('Target changed or moved · No click');
+    expect(transcriptSummary([{ ...row, result: 'error: No unique enabled tab.' }])).toBe('No clear match · No click');
+    expect(transcriptSummary([{ ...row, result: 'error: Something covers that control, so a click would land elsewhere.' }]))
+        .toBe('Target covered or out of focus · No click');
     expect(desktopProgress([covered], false)?.label).toBe('Target covered or out of focus · No click');
     expect(transcriptSummary([{ ...moved, desktopObservation: 'unconfirmed' }])).toBe('Click not verified');
 });
@@ -97,10 +100,11 @@ it('shows the requested Clock section without inventing clicks', () => {
 
 it('describes a Slack tab check without assuming it needed a click', () => {
     const row = { ...reads[0], detail: JSON.stringify({ operation: 'click', app: 'Slack', query: 'Files' }) };
-    expect(transcriptSummary([row])).toBe('Checked Slack');
-    expect(desktopProgress([row], false)?.label).toBe('Checked Slack');
-    expect(transcriptSummary([{ ...row, success: false }])).not.toBe('Checked Slack');
-    expect(transcriptSummary([{ ...row, refused: true }])).not.toBe('Checked Slack');
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Reading Slack · Files');
+    expect(transcriptSummary([row])).toBe('Checked Slack · Files');
+    expect(desktopProgress([row], false)?.label).toBe('Checked Slack · Files');
+    expect(transcriptSummary([{ ...row, success: false }])).not.toBe('Checked Slack · Files');
+    expect(transcriptSummary([{ ...row, refused: true }])).not.toBe('Checked Slack · Files');
 });
 
 it('identifies a desktop layout read without listing windows in progress', () => {

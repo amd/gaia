@@ -1270,6 +1270,7 @@ const messages: Messages = {
     'activity.desktopScreen': 'قراءة الشاشة',
     'activity.desktopClickCovered': 'الهدف محجوب أو خارج التركيز · لم يتم النقر',
     'activity.desktopClickMoved': 'تغيّر الهدف أو تحرّك · لم يتم النقر',
+    'activity.desktopTargetMissing': 'لا توجد مطابقة واضحة · لم يتم النقر',
     'activity.desktopClickUnconfirmed': 'تعذّر التحقق من النقرة',
     'activity.menuUnclear': 'تعذّر تحديد القائمة',
     'activity.paneUnclear': 'تعذّر تحديد منطقة التمرير',

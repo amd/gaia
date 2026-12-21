@@ -1028,6 +1028,7 @@ class _Win32:
             (u, "WindowFromPoint", H, [wintypes.POINT]),
             (u, "SetForegroundWindow", B, [H]),
             (u, "BringWindowToTop", B, [H]),
+            (u, "SetWindowPos", B, [H, H, INT, INT, INT, INT, wintypes.UINT]),
             (u, "AttachThreadInput", B, [D, D, B]),
             (u, "GetWindowRect", B, [H, ctypes.POINTER(wintypes.RECT)]),
             (u, "GetCursorPos", B, [ctypes.POINTER(wintypes.POINT)]),
@@ -1202,6 +1203,26 @@ class _Win32:
             )
             == 2
         )
+
+    def reveal_behind_gaia(self, hwnd, point, check):
+        # Restoring the Agent UI dock can put it above the foreground app
+        # without activating it. Only correct GAIA overlap before aiming.
+        under = self.root(self.user32.WindowFromPoint(self.wt.POINT(*point)))
+        if not under or under == hwnd or self.foreground() != hwnd:
+            return
+        image = self.image(self.pid(under))
+        if not image or app_key(image) != "gaia-ui":
+            return
+        check()
+        if (
+            self.foreground() != hwnd
+            or self.root(self.user32.WindowFromPoint(self.wt.POINT(*point))) != under
+        ):
+            return
+        # HWND_TOP, SWP_NOSIZE | NOMOVE | NOACTIVATE | NOOWNERZORDER.
+        # The normal UIA and native hit tests still run before input.
+        if not self.user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0213):
+            raise ComputerError("GAIA covers the target. Did not click.")
 
     def bring_to_front(self, hwnd: int) -> bool:
         if self.foreground() == hwnd:
@@ -4163,6 +4184,8 @@ class ControlProvider(Provider):
                 "forward. Ask the user to click the window once, then try again."
             )
 
+        if guard:
+            win.reveal_behind_gaia(hwnd, ident.centre(), guard[1])
         if ident.visual:
             return self._visual_click(hwnd, gen, n, ident, expected, guard)
         step = ident.date_step
