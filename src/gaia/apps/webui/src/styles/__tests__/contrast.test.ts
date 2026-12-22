@@ -398,8 +398,8 @@ describe('keyboard focus stays visible', () => {
      * so is named here with where it went.
      */
     const RING_ELSEWHERE: Record<string, { ring: string; why: string }> = {
-        '.composer-input': { ring: '.composer:focus-within', why: 'rings the whole composer' },
-        '.composer-input:focus-visible': { ring: '.composer:focus-within', why: 'rings the whole composer' },
+        '.composer-input': { ring: '.composer:focus-within::before', why: 'rings the whole composer' },
+        '.composer-input:focus-visible': { ring: '.composer:focus-within::before', why: 'rings the whole composer' },
         '.sb-search input': { ring: '.sb-search:focus-within', why: 'rings the search box' },
         '.sb-search input:focus-visible': { ring: '.sb-search:focus-within', why: 'rings the search box' },
         '.msg-edit-input:focus-visible': { ring: '.msg-user .msg-inner:has(.msg-edit-input:focus-visible)', why: 'rings the message being edited' },

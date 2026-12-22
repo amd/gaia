@@ -3,7 +3,7 @@
 
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useCallback, useState, useMemo, type CSSProperties } from 'react';
 import { flushSync } from 'react-dom';
-import { Activity, Edit3, Download, Upload, ArrowDown, FolderSearch, Clock } from 'lucide-react';
+import { Activity, Edit3, Download, EyeOff, Folder, Upload, ArrowDown, FolderSearch, Clock } from 'lucide-react';
 import { TurnAnnouncer } from './TurnAnnouncer';
 import { MessageBubble, cleanToolCallContent } from './MessageBubble';
 import { toolRowText } from './AgentActivity';
@@ -43,7 +43,7 @@ import { Composer } from './Composer';
 import { RunModeChip } from './RunModeChip';
 import { SessionFolderChip } from './FolderChip';
 import { PermissionModeChip } from './PermissionModeChip';
-import { readSkillsForResearch, researchNeedsSkills, ResearchChip, useResearchMode, withResearch } from './ResearchChip';
+import { readSkillsForResearch, researchNeedsSkills, ResearchChip, useResearchItem, useResearchMode, withResearch } from './ResearchChip';
 import { hasGaiaBrowserCommand } from '../utils/builtinCommands';
 import { browserPaneApi, useBrowserPaneStore } from '../stores/browserPaneStore';
 import { HistoryNotice } from './ChatNotices';
@@ -58,6 +58,10 @@ import { SessionPanel, SessionPanelToggle } from './session-panel/SessionPanel';
 import { MoreMenu } from './MoreMenu';
 import { useHeaderFit } from '../hooks/useHeaderFit';
 import { PrivateChatButton } from './PrivateChatButton';
+import { PrivateChip } from './PrivateChip';
+import { useChatInternetItem } from './InternetChip';
+import type { AddItem } from './AddMenu';
+import { flyIntoChat } from '../utils/sendFlight';
 import { SessionDocsBar } from './SessionDocsBar';
 import { ResourceMonitor, lastAnswerPlace } from './ResourceMonitor';
 import { OfflineNotice } from './session-panel/OfflineNotice';
@@ -251,6 +255,10 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const toolOccurredRef = useRef(false);
     const sendMessageRef = useRef<(text?: string, options?: SendOptions) => Promise<boolean>>(async () => false);
     const checkingModelRef = useRef(false);
+    /** A send is waiting on a check; the message is still in the box. */
+    const [preparing, setPreparing] = useState(false);
+    /** Where the text just sent was, until its message is drawn and flies from there. */
+    const sentFromRef = useRef<DOMRect | null>(null);
     const readingSkillsRef = useRef(false);
     // Messages typed while a reply runs, kept per chat in the store, and whether the user stopped that reply.
     const queue = useChatStore((s) => s.messageQueues[sessionId] ?? NO_QUEUE);
@@ -432,6 +440,24 @@ export function ChatView({ sessionId }: ChatViewProps) {
         scrollTimerRef.current = setTimeout(doScroll, THROTTLE_MS);
     }, [messages, streamingContent, agentSteps, isStreaming, allRows]);
 
+    // A new chat's first message left the box on the start screen, which sits where this one does.
+    useLayoutEffect(() => {
+        if (openingShown) sentFromRef.current = inputRef.current?.getBoundingClientRect() ?? null;
+        // Only as the chat opens.
+    }, []);
+    // A message just sent travels from the box to its place in the chat. After the scroll above, so its place is final.
+    const endFlightRef = useRef<() => void>(() => {});
+    useLayoutEffect(() => {
+        const from = sentFromRef.current;
+        const row = from && [...(messagesScrollRef.current?.querySelectorAll('[data-role="user"]') ?? [])].pop();
+        if (!from || !row) return;
+        sentFromRef.current = null;
+        messagesEndRef.current?.scrollIntoView?.({ behavior: 'instant' });
+        endFlightRef.current();
+        endFlightRef.current = flyIntoChat(from, row);
+    }, [rows]);
+    useEffect(() => () => endFlightRef.current(), []);
+
     // Focus input
     useEffect(() => { inputRef.current?.focus(); }, [sessionId]);
 
@@ -611,6 +637,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         let leftDuringRead = false;
         if (fromComposer && researchNeedsSkills(text, sessionId)) {
             readingSkillsRef.current = true;
+            setPreparing(true);
             setActionError(null);
             try {
                 await readSkillsForResearch(text, sessionId);
@@ -619,6 +646,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 return false;
             } finally {
                 readingSkillsRef.current = false;
+                setPreparing(false);
             }
             // Edited during the wait: the box now holds the message the user means, so it stays unsent.
             if (inputNowRef.current !== input) return false;
@@ -680,10 +708,12 @@ export function ChatView({ sessionId }: ChatViewProps) {
         if (!reattach && !fromQueue && !(modelKnownReady('chat') && (!hasImage || modelKnownReady('vision')))) {
             if (checkingModelRef.current) return false;
             checkingModelRef.current = true;
+            setPreparing(fromComposer);
             try {
                 if (!(await ensureModel('chat')) || (hasImage && !(await ensureModel('vision')))) return false;
             } finally {
                 checkingModelRef.current = false;
+                setPreparing(false);
             }
             // The user opened another chat during the check: this chat's queue sends it, out of that chat's view.
             if (isStale()) return queueForLeftChat();
@@ -694,6 +724,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         let optimisticUser: Message | null = null;
         const page_elements = reattach || fromQueue ? undefined : attach.takeElements();
         if (!reattach) {
+            if (fromComposer) sentFromRef.current = inputRef.current?.getBoundingClientRect() ?? null;
             messageText = takeDraft();
 
             log.chat.info(`Sending message to session=${sessionId}`, { length: messageText.length, preview: messageText.slice(0, 80) });
@@ -1636,6 +1667,17 @@ export function ChatView({ sessionId }: ChatViewProps) {
             });
     }, [queue, isStreaming, sessionId, setQueue]);
 
+    // A waiting message goes back in the box, ahead of anything typed there since.
+    const handleEditQueued = useCallback((id: number) => {
+        const item = (useChatStore.getState().messageQueues[sessionId] ?? NO_QUEUE)
+            .find((m) => m.id === id && (m.state === 'queued' || m.state === 'failed'));
+        if (!item) return;
+        setQueue((q) => messageQueue.remove(q, id));
+        setInput((current) => (current.trim() ? `${item.text}\n\n${current}` : item.text));
+        inputRef.current?.focus();
+    }, [sessionId, setQueue, setInput]);
+    const lastQueued = queue.filter((m) => m.state === 'queued').pop();
+
     // Attachments can't ride on an answer, so a message with files still queues.
     const answerFromComposer = useCallback(async () => {
         const question = answeringId ? useChatStore.getState().liveQuestions[answeringId] : undefined;
@@ -1761,6 +1803,43 @@ export function ChatView({ sessionId }: ChatViewProps) {
             setActionError(t('chat.privateFailed', { error: requestErrorParam(err) }));
         }
     }, [sessionId, updateSessionInList, t]);
+
+    const openFolders = useCallback(() => revealPanelSection('environment'), [revealPanelSection]);
+    const researchItem = useResearchItem(sessionId);
+    const internetItem = useChatInternetItem(sessionId, (err) => setActionError(t('composer.internetFailed', { error: requestErrorParam(err) })));
+    const privateItem: AddItem = {
+        key: 'private', Icon: EyeOff, label: t('composer.privateChat'), note: t('composer.privateChatOpenNote'),
+        pressed: !!session?.private, onPick: () => void handleTogglePrivate(),
+    };
+    const foldersItem: AddItem = {
+        key: 'folder', Icon: Folder, label: t('composer.folders'), note: t('composer.foldersNote'), leaves: true, onPick: openFolders,
+    };
+    // Kept between keystrokes: none of these depend on the text, and typing re-renders this component.
+    const isPrivate = !!session?.private;
+    const chips = useMemo(() => (
+        <>
+            <SessionFolderChip sessionId={sessionId} onOpen={openFolders} />
+            <ResearchChip sessionId={sessionId} disabled={!!retiredAgent} />
+            <PrivateChip on={isPrivate} onOff={() => void handleTogglePrivate()} />
+        </>
+    ), [sessionId, openFolders, retiredAgent, isPrivate, handleTogglePrivate]);
+    const status = useMemo(() => (
+        <>
+            <PermissionModeChip sessionId={sessionId} disabled={!!retiredAgent} />
+            <RunModeChip />
+            <AgentChip />
+            <div className="composer-meters">
+                <ContextMeter
+                    usage={contextUsage}
+                    sessionId={sessionId}
+                    busy={busy}
+                    onUsage={showContextUsage}
+                    onDetails={() => revealPanelSection('context')}
+                />
+                <SpendMeter sessionId={sessionId} busy={busy} />
+            </div>
+        </>
+    ), [sessionId, retiredAgent, contextUsage, busy, showContextUsage, revealPanelSection]);
 
     // Drag & drop: see addDroppedFiles.
     const handleDrop = useCallback(async (e: React.DragEvent) => {
@@ -2070,6 +2149,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     <QueuedMessages
                         items={queue}
                         onRemove={(id) => setQueue((q) => messageQueue.remove(q, id))}
+                        onEdit={retiredAgent || queueReturningToDraft ? undefined : handleEditQueued}
                         onRetry={(id) => setQueue((q) => messageQueue.promote(q, id, 'failed', 'queued'))}
                         onSteer={isStreaming && !queueReturningToDraft && !stopping && !followupsUnavailable ? handleSteer : undefined}
                         replying={isStreaming}
@@ -2087,7 +2167,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         disabledReason={composerBlocked}
                         attachments={attach}
                         inputRef={inputRef}
-                        onEditLast={!busy && !retiredAgent ? handleEditLast : undefined}
+                        preparing={preparing}
+                        onEditLast={retiredAgent || queueReturningToDraft ? undefined : lastQueued ? () => handleEditQueued(lastQueued.id) : !busy ? handleEditLast : undefined}
                         placeholder={answeringId
                             ? t('composer.answerQuestion')
                             : isStreaming
@@ -2095,22 +2176,10 @@ export function ChatView({ sessionId }: ChatViewProps) {
                             : researchMode
                             ? t('composer.researchPlaceholder')
                             : messages.length === 0 ? t('composer.placeholder') : t('composer.reply')}
-                        leftControls={<><PermissionModeChip sessionId={sessionId} disabled={!!retiredAgent} /><ResearchChip sessionId={sessionId} disabled={!!retiredAgent} compact /></>}
-                        rightControls={(
-                            <>
-                                <ContextMeter
-                                    usage={contextUsage}
-                                    sessionId={sessionId}
-                                    busy={busy}
-                                    onUsage={showContextUsage}
-                                    onDetails={() => revealPanelSection('context')}
-                                />
-                                <SpendMeter sessionId={sessionId} busy={busy} />
-                                <SessionFolderChip sessionId={sessionId} onOpen={() => revealPanelSection('environment')} />
-                                <AgentChip />
-                                <RunModeChip />
-                            </>
-                        )}
+                        addItems={[foldersItem]}
+                        addSwitches={retiredAgent ? undefined : [researchItem, internetItem, privateItem].filter((item) => item !== null)}
+                        chips={chips}
+                        status={status}
                     />
                 </div>
             </div>
