@@ -1488,7 +1488,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Settings and troubleshooting",
-        'Open Settings from the gear at the bottom of the sidebar, or with `Ctrl+,` (`⌘,` on macOS). To find a setting by name, type in **Search settings** above the tabs: it also knows other names ("dark mode" finds Appearance) and forgives a typo. If something goes wrong, start with the logs: **Settings → Advanced → Logs → View logs**.\n\nTo use GAIA from your phone, see the Phone App guide.',
+        'Open Settings from the gear at the bottom of the sidebar, or with `Ctrl+,` (`⌘,` on macOS). To find a setting by name, type in **Search settings** above the tabs: it also knows other names ("dark mode" finds Appearance) and forgives a typo. If something goes wrong, start with the logs: **Settings → Advanced → Logs → View logs**.\n\nOn a phone or in a narrow window, Settings opens on the list of tabs, with the search on top. Pick one to see it on its own, and **Back to Settings** returns to the list. A button that opens one tab, such as **Connectors** in the sidebar, goes straight to it.\n\nTo use GAIA from your phone, see the Phone App guide.',
     ),
     (
         "agent_ui",
