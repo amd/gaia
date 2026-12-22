@@ -544,3 +544,21 @@ def test_a_credential_stops_the_upload(upload, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "halo-1")
     with pytest.raises(ci.CIError, match="credential"):
         ci.check_files(upload)
+
+
+def _hang(cmd, **kwargs):
+    # Without a timeout the real command would block forever.
+    raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+
+def test_a_gh_command_that_hangs_is_a_named_error(monkeypatch):
+    monkeypatch.setattr(ci.subprocess, "run", _hang)
+    with pytest.raises(ci.CIError, match="`gh api x` did not finish within 300 s"):
+        ci._gh("api", "x")
+
+
+def test_a_run_that_cannot_be_stopped_is_a_named_error(monkeypatch):
+    monkeypatch.setattr(ci, "os", types.SimpleNamespace(name="nt"))
+    monkeypatch.setattr(ci.subprocess, "run", _hang)
+    with pytest.raises(ci.CIError, match="process 7 within 60 s"):
+        ci._kill_tree(types.SimpleNamespace(pid=7))

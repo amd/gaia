@@ -191,11 +191,18 @@ def check_inputs(model: str, tasks: str, repetitions: str) -> int:
 
 def _kill_tree(proc: subprocess.Popen) -> None:
     if os.name == "nt":
-        subprocess.run(
-            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-            check=False,
-            capture_output=True,
-        )
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                check=False,
+                capture_output=True,
+                timeout=60,
+            )
+        except subprocess.TimeoutExpired as e:
+            raise CIError(
+                f"taskkill did not stop process {proc.pid} within 60 s, so it may still be running. "
+                "Restart the runner before the next run."
+            ) from e
     else:
         proc.kill()
     proc.wait()
@@ -480,9 +487,20 @@ def comparable(run: list[dict[str, Any]], current: dict[str, Any]) -> bool:
 
 
 def _gh(*args: str) -> str:
-    done = subprocess.run(
-        ["gh", *args], capture_output=True, text=True, encoding="utf-8", check=False
-    )
+    try:
+        done = subprocess.run(
+            ["gh", *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+            timeout=300,
+        )
+    except subprocess.TimeoutExpired as e:
+        raise CIError(
+            f"`gh {' '.join(args[:3])}` did not finish within 300 s. "
+            "Check GitHub's status, then re-run the job."
+        ) from e
     if done.returncode != 0:
         raise CIError(
             f"`gh {' '.join(args[:3])}` failed (exit {done.returncode}): {done.stderr.strip()}. "
