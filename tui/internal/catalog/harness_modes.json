@@ -22,7 +22,7 @@
     }
   },
   "model_limits": {
-    "comment": "Parts a chat model on each feature tier (feature_tier in MODELS, src/gaia/agents/base/model_features.py) does not get, whatever the mode. all: the part never runs on that model. pictures: the part runs, but without creating pictures. Settings shows each as not offered on the model.",
+    "comment": "Parts a chat model on each feature tier (feature_tier in MODELS, src/gaia/agents/base/model_features.py) does not get, whatever the mode. all: the part never runs on that model. pictures: the part runs, but without creating pictures. Settings shows each as not offered on the model. gaiacpp still offers helpers to a compact model when GAIA_MAX_HELPERS or --max-helpers asks for a number.",
     "compact": {"helpers": "all", "media": "pictures"}
   },
   "parts": [

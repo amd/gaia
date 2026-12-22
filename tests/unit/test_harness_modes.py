@@ -141,7 +141,8 @@ def test_light_is_barebones_but_keeps_the_core():
         ("Gemma-4-E4B-it-GGUF", "gaiacpp", {"helpers": "all"}),
         ("Qwen4-35B-A3B-GGUF", "gaiacpp", {}),
         ("Qwen4-35B-A3B-GGUF", "gaiapy", {}),
-        (None, "gaiacpp", {}),
+        # No saved model: agents run Gemma 4 E4B, a compact model.
+        (None, "gaiacpp", {"helpers": "all"}),
     ],
 )
 def test_a_small_model_names_the_parts_it_never_gets(

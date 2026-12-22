@@ -68,6 +68,10 @@ def _view(setup: hm.HarnessSetup, notice: bool = False) -> Dict[str, Any]:
     cfg = GaiaConfig.load()
     ram = hm.installed_ram_gb()
     model = cfg.default_model
+    # With nothing saved, agents still run a model: name it and its limits.
+    from gaia.llm.lemonade_client import resolve_default_chat_model
+
+    running = model or resolve_default_chat_model()
     cloud = hm.runs_in_the_cloud(cfg.run_mode, cfg.last_model or model)
     recommended, recommended_reason = hm.auto_mode(ram, model, cloud)
     return {
@@ -79,7 +83,7 @@ def _view(setup: hm.HarnessSetup, notice: bool = False) -> Dict[str, Any]:
         # Told once: GAIA now runs less than the Full an earlier launch ran.
         "notice": notice,
         "ram_gb": round(ram, 1) if ram is not None else None,
-        "chat_model": _display_name(model),
+        "chat_model": _display_name(running),
         "image_reading_available": bool(
             hm.text_twin(model) or hm.vision_original(model)
         ),
@@ -90,7 +94,7 @@ def _view(setup: hm.HarnessSetup, notice: bool = False) -> Dict[str, Any]:
         "modes": {m: hm.mode_parts(m) for m in hm.MODES},
         "applies_to": {p: list(h) for p, h in hm.APPLIES_TO.items()},
         # Parts the chat model doesn't get whatever the mode: shown, not hidden.
-        "not_offered": hm.not_offered(model, harness),
+        "not_offered": hm.not_offered(running, harness),
         "harness": harness,
         "saved_mb": setup.saved_mb(harness, model),
         "mode_saved_mb": {
