@@ -676,6 +676,13 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "What you can do \342\200\272 Ask and get answers \342\200\272 See what every chat is doing",
+     "Leave a chat and its row in the list keeps you posted: GAIA's eyes act out the step it is on, beside what that is and how long it has run. A chat that needs you moves to the top and says what it asks.\n"
+         "\n"
+         "**Good for:** running a few jobs at once without opening each one. \302\267 Several chats at once",
+     "",
+     ""},
+    {"agent_ui",
      "What you can do \342\200\272 Ask and get answers \342\200\272 Keep typing while it works",
      "Thought of something else\? Send it. Messages queue up and go out in order, or join the reply already running.\n"
          "\n"

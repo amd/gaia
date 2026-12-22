@@ -54,6 +54,14 @@ describe('a turn that ended', () => {
         expect(useChatStore.getState().runningSessionIds).toEqual([]);
     });
 
+    it('waits only so long for an outcome', async () => {
+        mockedApi.getSession.mockReturnValue(new Promise(() => {}));
+        const done = refreshActiveRuns();
+        await advance(2_000);
+        await done;
+        expect(useChatStore.getState().runningSessionIds).toEqual([]);
+    });
+
     it('asks nothing more while it runs, nor for the open chat', async () => {
         mockedApi.getActiveRuns.mockResolvedValue(BUSY);
         await refreshActiveRuns();

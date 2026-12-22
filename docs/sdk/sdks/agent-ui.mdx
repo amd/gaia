@@ -1432,13 +1432,36 @@ Deleting a chat deletes its copies.
     {
       "session_ids": ["a", "b"],
       "queued": ["b"],
-      "awaiting_user": {"a": "permission"}
+      "awaiting_user": {"a": "permission"},
+      "activity": {
+        "a": {
+          "elapsed_ms": 64000,
+          "step": {"kind": "tool", "tool": "write_file", "narration": "Writing file: tides.svg"},
+          "ask": {"tool": "write_file", "narration": "Writing file: tides.svg"}
+        },
+        "b": {"elapsed_ms": 4000}
+      }
     }
     ```
 
     `queued` lists chats waiting for the model, next to run first.
     `awaiting_user` maps a chat paused on the user to `permission` or
-    `question`.
+    `question`. `activity` says what each chat is doing:
+
+    | Field | Meaning |
+    |---|---|
+    | `elapsed_ms` | How long the turn has run, any wait in line included. |
+    | `step` | The step under way; left out while unknown, so show only "Working". |
+    | `step.kind` | `thinking`, `writing`, `tool` or `status`. |
+    | `step.tool`, `step.narration`, `step.detail` | The call, and the call in plain English. |
+    | `step.mcp_server`, `step.mcp_server_label`, `step.mcp_tool` | Set for a connector's tool. |
+    | `step.model_title` | `true` when `narration` is the model's own words. |
+    | `step.status` | The latest progress line; the whole step when `kind` is `status`. |
+    | `ask` | Only while paused: `question`, or the call to approve as `tool` and `narration` (with `model_title`), plus `path_kind` (`file` or `folder`) for a folder-access request. |
+
+    Texts are cut at 200 characters. A chat still titled "New Chat" may be one GAIA
+    left unnamed to keep a private fact out of the list, so a list should show its
+    state and time but not its `step` or `ask` text.
   </Accordion>
 
   <Accordion title="GET /api/chat/attach">

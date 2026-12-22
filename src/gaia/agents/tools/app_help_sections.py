@@ -317,6 +317,11 @@ SECTIONS = (
     ),
     (
         "agent_ui",
+        "What you can do › Ask and get answers › See what every chat is doing",
+        "Leave a chat and its row in the list keeps you posted: GAIA's eyes act out the step it is on, beside what that is and how long it has run. A chat that needs you moves to the top and says what it asks.\n\n**Good for:** running a few jobs at once without opening each one. · Several chats at once",
+    ),
+    (
+        "agent_ui",
         "What you can do › Ask and get answers › Keep typing while it works",
         "Thought of something else? Send it. Messages queue up and go out in order, or join the reply already running.\n\n**Good for:** long tasks, where waiting for each answer breaks your flow. · Type while GAIA works",
     ),

@@ -172,6 +172,20 @@ describe('row status', () => {
         expect(line('Fix the build')).toMatch(/^Has a question·Delete 14 copies\?/);
     });
 
+    it('keeps the step and the question off a chat GAIA left without a title', () => {
+        useChatStore.setState({
+            sessions: [chat('a', 'New Chat'), chat('b', 'New Chat')],
+            runningSessionIds: ['a', 'b'], awaitingBySession: { b: 'question' },
+            activityBySession: {
+                a: { startedAt: Date.now() - 5_000, step: { kind: 'tool', tool: 'read_file', narration: 'Reading file: diagnosis.pdf' } },
+                b: { startedAt: Date.now(), ask: { question: 'Send the diagnosis?' } },
+            },
+        });
+        render(<Sidebar onNewChat={vi.fn()} />);
+        expect(list().querySelectorAll('.status-word')).toHaveLength(2);
+        expect(list().innerHTML).not.toContain('diagnosis');
+    });
+
     it('smiles once when a job it watched ends well, then leaves the check until it is read', () => {
         vi.useFakeTimers();
         vi.setSystemTime(new Date(2026, 8, 29, 12));

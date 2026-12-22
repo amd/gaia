@@ -105,24 +105,24 @@ function Elapsed({ since }: { since: number }) {
     return <><Dot /><span className="sb-row-elapsed"><bdi>{text}</bdi></span></>;
 }
 
-function RunningLine({ id, open }: { id: string; open: boolean }) {
+function RunningLine({ id, open, wordOnly }: { id: string; open: boolean; wordOnly: boolean }) {
     const t = useT();
     const { word, detail } = useRunStep(id, open);
     const since = useChatStore((s) => s.activityBySession[id]?.startedAt);
     return (
         <>
             <StatusWord status="working" word={word} />
-            {detail && <Detail text={detail} />}
+            {detail && !wordOnly && <Detail text={detail} />}
             {since !== undefined && <Elapsed since={since} />}
         </>
     );
 }
 
 /** What a paused chat asks, else how long ago it paused. */
-function AskLine({ id, asks, time }: { id: string; asks: AwaitingUser | null; time: string }) {
+function AskLine({ id, asks, time, wordOnly }: { id: string; asks: AwaitingUser | null; time: string; wordOnly: boolean }) {
     const t = useT();
     const ask = useChatStore((s) => s.activityBySession[id]?.ask);
-    const text = useMemo(() => runAskText(ask ?? undefined, t), [ask, t]);
+    const text = useMemo(() => (wordOnly ? '' : runAskText(ask ?? undefined, t)), [ask, t, wordOnly]);
     return (
         <>
             <StatusWord status="needs" word={t.bare(asks === 'question' ? 'row.status.question' : STATUS_LABEL.waiting)} />
@@ -132,7 +132,7 @@ function AskLine({ id, asks, time }: { id: string; asks: AwaitingUser | null; ti
 }
 
 /** The line under the title: a coloured word, what it is about, and for how long. */
-export function RowStatusLine({ id, open, status, asks, place, time }: {
+export function RowStatusLine({ id, open, status, asks, place, time, wordOnly }: {
     id: string;
     open: boolean;
     status: RowStatus;
@@ -140,13 +140,15 @@ export function RowStatusLine({ id, open, status, asks, place, time }: {
     /** 1-based place in line for the GPU; 0 while unknown. */
     place: number;
     time: string;
+    /** Say no step or question: the chat has no title, which GAIA also does to keep a private fact off the list. */
+    wordOnly: boolean;
 }) {
     const t = useT();
     let line;
     if (status === 'running') {
-        line = <RunningLine id={id} open={open} />;
+        line = <RunningLine id={id} open={open} wordOnly={wordOnly} />;
     } else if (status === 'waiting') {
-        line = <AskLine id={id} asks={asks} time={time} />;
+        line = <AskLine id={id} asks={asks} time={time} wordOnly={wordOnly} />;
     } else if (status === 'queued') {
         const where = placeText(t, place);
         line = (

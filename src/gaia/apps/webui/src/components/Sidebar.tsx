@@ -25,7 +25,7 @@ import { cleanupAbandonedDraft } from '../utils/sessionCleanup';
 import { CHAT_DELETE_UNDO_MS } from '../utils/undo';
 import { APP_NAME, MAX_SESSION_TITLE_CHARS, MOBILE_MAX_PX } from '../utils/constants';
 import { requestErrorParam, requestErrorText } from '../utils/requestErrors';
-import { shownTitle as shownChatTitle } from '../utils/sessionTitle';
+import { isPlaceholderTitle, shownTitle as shownChatTitle } from '../utils/sessionTitle';
 import { CLAIMS_ESCAPE } from '../hooks/useEscapeToClose';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { useToday } from '../hooks/useToday';
@@ -248,7 +248,7 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
                             {time && !says && <span className="sb-row-time" aria-hidden="true">{time}</span>}
                         </span>
                         {snippet && <span className="sb-row-snippet" dir="auto"><Highlight parts={snippet} /></span>}
-                        {says && <RowStatusLine id={session.id} open={active} status={says} asks={asks} place={queuePlace} time={time} />}
+                        {says && <RowStatusLine id={session.id} open={active} status={says} asks={asks} place={queuePlace} time={time} wordOnly={isPlaceholderTitle(session.title)} />}
                         {/* Its own line, so the note never cuts a long title short. */}
                         {waiting && (
                             <span className={`sb-row-queue${failed > 0 ? ' is-failed' : ''}`} title={waiting}>
