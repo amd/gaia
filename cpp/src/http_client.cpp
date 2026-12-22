@@ -98,6 +98,11 @@ int parsePort(const std::string& token, const std::string& url) {
     return static_cast<int>(port);
 }
 
+/// The connection was closed well before the read timeout, so the timeout isn't the cause.
+bool closedEarly(httplib::Error err, int readTimeoutSec, double elapsedSec) {
+    return err == httplib::Error::Read && elapsedSec >= 0 && elapsedSec + 2 < readTimeoutSec;
+}
+
 /// Human-readable failure mode for a transport-level error. `elapsedSec`, when known, is how long
 /// the request had been waiting: a connection dropped long before the read timeout says so,
 /// rather than blaming a timeout that never ran out.
@@ -112,7 +117,7 @@ std::string describeError(httplib::Error err, int connectTimeoutSec, int readTim
         case httplib::Error::Read: {
             const std::string waited =
                 elapsedSec >= 0 ? " after " + std::to_string(static_cast<long>(elapsedSec + 0.5)) + "s" : std::string();
-            if (elapsedSec >= 0 && elapsedSec + 2 < readTimeoutSec) {
+            if (closedEarly(err, readTimeoutSec, elapsedSec)) {
                 return "the connection was closed" + waited + ", before a complete response and well inside the " +
                        std::to_string(readTimeoutSec) + "s read timeout: a proxy or the server dropped it";
             }
@@ -839,7 +844,9 @@ HttpResponse HttpClient::Impl::doPostStreaming(const std::string& path, const st
         throw HttpError("POST " + t.url + " streaming failed: " +
                             describeError(result.error(), connectSec, readSec, elapsed, true) +
                             tail,
-                        t.url, 0, "", isCertificateRejection(result.error()));
+                        t.url, 0, "", isCertificateRejection(result.error()), "",
+                        closedEarly(result.error(), readSec, elapsed) ? TransportFailure::Dropped
+                                                                      : TransportFailure::None);
     }
 
     if (status < 200 || status >= 300) {

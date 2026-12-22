@@ -61,6 +61,7 @@ import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { dropAnswerDrafts } from '../utils/answerDrafts';
 import { describeFailedTurn, failedTurnDetails, serverMessageText } from '../utils/failedTurn';
 import { localizeServerDownReply } from '../utils/serverDownReply';
+import { localizeReplyCut, splitReplyCut } from '../utils/replyCut.core';
 import { splitUploadedImages } from '../utils/messageImages';
 import { ImageThumbs } from './ImageThumbs';
 import {
@@ -344,16 +345,21 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     const showServerLog = useLogsStore((s) => s.show);
     const openSettings = useChatStore((s) => s.openSettings);
     const jumpToSetting = useChatStore((s) => s.jumpToSetting);
+    const replyCut = useMemo(
+        () => (message.role === 'assistant' && !isStreaming ? splitReplyCut(message.content, message.failure) : null),
+        [message.content, message.failure, message.role, isStreaming],
+    );
+    // A partial answer's own words say nothing about the failure; its note does.
     const failedTurn = useMemo(
-        () => (isError && !isStreaming ? describeFailedTurn(message.content) : null),
-        [isError, isStreaming, message.content],
+        () => (isError && !isStreaming ? describeFailedTurn(replyCut?.note ?? message.content) : null),
+        [isError, isStreaming, message.content, replyCut],
     );
     const cutOff = useMemo(
         () => (message.role === 'assistant' && !isStreaming ? splitCutOff(message.content) : null),
         [message.content, message.role, isStreaming],
     );
     // The error that ended a partly written answer, shown apart from the answer.
-    const endedBy = cutOff ? null : echo.endedBy;
+    const endedBy = cutOff ? null : replyCut?.note ?? echo.endedBy;
     // What the user typed is never agent output — render it verbatim.
     // Memoized because the assistant path runs a brace-depth parser.
     const userParts = useMemo(
@@ -363,12 +369,12 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     const cleanedContent = useMemo(
         () => {
             if (userParts) return markStrayDirection(userParts.text);
-            const body = cutOff
-                ? cutOff.body
+            const body = cutOff ?? replyCut
+                ? (cutOff ?? replyCut)!.body
                 : endedBy ? message.content.trimEnd().slice(0, -endedBy.length) : message.content;
             return cleanToolCallContent(body, Boolean(isStreaming));
         },
-        [message.content, userParts, isStreaming, cutOff, endedBy],
+        [message.content, userParts, isStreaming, cutOff, replyCut, endedBy],
     );
     // A reply the model server's outage ended reads in the interface language;
     // unmatched wording stays as the backend sent it.
@@ -684,7 +690,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                         </p>
                     )}
                     {endedBy && (
-                        <p className="msg-cut-off" role="note" dir="auto">{serverMessageText(t, endedBy)}</p>
+                        <p className="msg-cut-off" role="note" dir="auto">{replyCut ? localizeReplyCut(t, endedBy) : serverMessageText(t, endedBy)}</p>
                     )}
                     {onResumeDesktop && !isStreaming && (
                         <button type="button" className="msg-try-again" onClick={onResumeDesktop}>

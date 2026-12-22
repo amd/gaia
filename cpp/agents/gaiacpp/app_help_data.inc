@@ -1071,7 +1071,12 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Type while GAIA works \342\200\272 Stopped answers: Continue and Try again",
      "A stopped answer keeps what it wrote so far. **Continue** asks GAIA to carry on\n"
-         "from there, and **Try again** asks the question afresh.",
+         "from there, and **Try again** asks the question afresh.\n"
+         "\n"
+         "If the model server stops while GAIA is answering, the reply also keeps what it\n"
+         "wrote, with a line under it saying the model server stopped. Send your message\n"
+         "again, or press **Try again**. If the server is still down, press **Start the\n"
+         "model server** first.",
      "",
      ""},
     {"agent_ui",

@@ -279,6 +279,7 @@
 
 .msg-cut-off {
     margin: 8px 0 0;
+    white-space: pre-line;
     color: var(--text-muted);
     font-size: 13px;
 }

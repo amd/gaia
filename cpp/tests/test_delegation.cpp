@@ -361,6 +361,88 @@ TEST(ModelCapacityTest, TheLoadedWindowAndASharedWindowAreRead) {
     EXPECT_FALSE(cap.sharedWindow);
 }
 
+// ---- Conversation slot ----
+
+TEST(ConversationSlot, TheChatIsPinnedToSlotZeroAndHelpersAreNot) {
+    Workdir w;
+    RoutedServer server([](const json& body) {
+        if (isHelper(body)) return RoutedServer::Reply{answer("helper found nothing")};
+        const bool delegated = has(text(body), "helper found nothing");
+        return RoutedServer::Reply{delegated ? answer("all done") : call("delegate_task", tasksFor({"look"}))};
+    });
+    server.setHealth(R"({"status":"ok","all_models_loaded":[{"model_name":"mock-model","recipe":"llamacpp",)"
+                     R"("recipe_options":{"ctx_size":65536,"llamacpp_args":"--parallel 3 --kv-unified"}}]})");
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+    agent.processQuery("Find it", 4);
+    const std::vector<json> bodies = server.bodies();
+    ASSERT_GE(bodies.size(), 3u);
+    int helpers = 0;
+    for (const auto& b : bodies) {
+        if (!isHelper(b)) continue;
+        ++helpers;
+        EXPECT_FALSE(b.contains("id_slot")) << "a helper runs beside the chat, on whichever slot is free";
+    }
+    EXPECT_EQ(helpers, 1);
+    ASSERT_FALSE(isHelper(bodies.front()));
+    EXPECT_EQ(bodies.front().value("id_slot", -1), 0) << "the first turn already holds slot 0";
+    ASSERT_FALSE(isHelper(bodies.back()));
+    EXPECT_EQ(bodies.back().value("id_slot", -1), 0);
+}
+
+TEST(ConversationSlot, ASideQuestionToTheModelLeavesTheChatsSlotAlone) {
+    Workdir w;
+    RoutedServer server([](const json& body) {
+        if (has(text(body), "The user asked GAIA to remember something")) {
+            return RoutedServer::Reply{answer("my dog is called Pixel")};
+        }
+        return RoutedServer::Reply{answer("I have saved that your dog is called Pixel.")};
+    });
+    server.setHealth(R"({"status":"ok","all_models_loaded":[{"model_name":"mock-model","recipe":"llamacpp",)"
+                     R"("recipe_options":{"ctx_size":65536,"llamacpp_args":"--parallel 3"}}]})");
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+    agent.processQuery("Remember that my dog is called Pixel.", 4);
+    int asides = 0, turns = 0;
+    for (const auto& b : server.bodies()) {
+        if (has(text(b), "The user asked GAIA to remember something")) {
+            ++asides;
+            EXPECT_FALSE(b.contains("id_slot")) << "a side question would overwrite the chat's cached prompt";
+        } else {
+            ++turns;
+            EXPECT_EQ(b.value("id_slot", -1), 0);
+        }
+    }
+    EXPECT_GE(asides, 1) << "the claimed save without a remember call asks the model for the fact";
+    EXPECT_GE(turns, 1);
+}
+
+TEST(ConversationSlot, OneSlotOrAnotherRecipeSendsNoSlot) {
+    for (const char* entry : {R"({"model_name":"mock-model","recipe":"llamacpp","recipe_options":{"ctx_size":65536}})",
+                              R"({"model_name":"mock-model","recipe":"llamacpp","recipe_options":)"
+                              R"({"ctx_size":65536,"llamacpp_args":"--parallel 1"}})",
+                              R"({"model_name":"mock-model","recipe":"cloud","recipe_options":{}})",
+                              R"({"model_name":"mock-model","recipe":"flm","recipe_options":{"ctx_size":65536}})"}) {
+        Workdir w;
+        RoutedServer server([](const json&) { return RoutedServer::Reply{answer("hi")}; });
+        server.setHealth(std::string(R"({"status":"ok","all_models_loaded":[)") + entry + "]}");
+        GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+        agent.processQuery("Hello", 2);
+        const std::vector<json> bodies = server.bodies();
+        ASSERT_FALSE(bodies.empty()) << entry;
+        for (const auto& b : bodies) EXPECT_FALSE(b.contains("id_slot")) << entry;
+    }
+}
+
+TEST(ConversationSlot, ABareLlamaServerOrAnotherEndpointSendsNoSlot) {
+    Workdir w;
+    RoutedServer server([](const json&) { return RoutedServer::Reply{answer("hi")}; });
+    server.setProps(R"({"total_slots":4})");
+    GaiaAgent agent(cfgFor(server.llamaUrl()), optionsFor(w));
+    agent.processQuery("Hello", 2);
+    const std::vector<json> bodies = server.bodies();
+    ASSERT_FALSE(bodies.empty());
+    for (const auto& b : bodies) EXPECT_FALSE(b.contains("id_slot")) << "only Lemonade's loaded models are pinned";
+}
+
 TEST(HelperRoom, ASharedWindowIsSplitAmongTheHelpersAndTheAgent) {
     ModelCapacity cap;
     cap.recipe = "llamacpp";

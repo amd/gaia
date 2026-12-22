@@ -275,6 +275,55 @@ TEST_F(FileToolsTest, FileRead_ACsvsRowsThatAreNotDataAreNamed) {
     EXPECT_EQ(tool.callback({{"path", tidy}}).value("note", "").find("Before totalling"), std::string::npos);
 }
 
+TEST_F(FileToolsTest, FileRead_ACsvWithOldMacLineEndsHasItsRows) {
+    ToolInfo tool = FileIOTools::fileRead();
+    writeFile("notes.txt", "unrelated\n");
+    const json cr = tool.callback({{"path", writeFile("inventory.csv", "sku,count,bin\rTX-9,412,desk 17C\rTX-10,58,shelf 4B\r")}});
+    EXPECT_EQ(cr.value("note", "").find("no data rows"), std::string::npos) << cr.dump();
+    EXPECT_NE(cr.value("summary", "").find("all 2 data rows"), std::string::npos) << cr.dump();
+
+    const json mixed = tool.callback(
+        {{"path", writeFile("mixed.csv", "sku,count\r\nTX-9,412\rTX-10,58\nTX-11,7\r\nsku,count\r")}});
+    EXPECT_EQ(mixed.value("note", "").find("no data rows"), std::string::npos) << mixed.dump();
+    EXPECT_NE(mixed.value("summary", "").find("all 3 data rows"), std::string::npos) << mixed.dump();
+    EXPECT_NE(mixed.value("note", "").find("line 5 repeats the header"), std::string::npos) << mixed.dump();
+
+    // A line end inside a quoted cell stays in that cell, and later rows keep their line numbers.
+    const json quoted = tool.callback({{"path", writeFile("quoted.csv",
+        "sku,count,bin\r\"TX-9\rspare\",412,desk\rTX-10,58,shelf\rsku,count,bin\r")}});
+    EXPECT_NE(quoted.value("summary", "").find("all 2 data rows"), std::string::npos) << quoted.dump();
+    EXPECT_NE(quoted.value("note", "").find("line 5 repeats the header"), std::string::npos) << quoted.dump();
+
+    const json headerOnly = tool.callback({{"path", writeFile("empty_cr.csv", "sku,count,bin\r")}});
+    EXPECT_NE(headerOnly.value("note", "").find("no data rows"), std::string::npos) << headerOnly.dump();
+}
+
+TEST_F(FileToolsTest, FileRead_ALoneCrEndsALine) {
+    ToolInfo tool = FileIOTools::fileRead();
+    const std::string cr = writeFile("old_mac.txt", "alpha\rbeta\rgamma\r");
+    const json whole = tool.callback({{"path", cr}});
+    EXPECT_EQ(whole.value("lines", 0), 3) << whole.dump();
+    EXPECT_EQ(whole.value("content", ""), "alpha\rbeta\rgamma\r") << "a full read keeps the file's bytes";
+    EXPECT_EQ(tool.callback({{"path", cr}, {"start_line", 2}, {"end_line", 2}}).value("content", ""), "beta");
+    EXPECT_EQ(tool.callback({{"path", cr}, {"start_line", 2}, {"end_line", 3}}).value("content", ""), "beta\ngamma");
+    EXPECT_EQ(tool.callback({{"path", writeFile("no_end.txt", "alpha\rbeta")}}).value("lines", 0), 2);
+
+    const std::string mixed = writeFile("mixed_ends.txt", "one\r\ntwo\rthree\nfour");
+    EXPECT_EQ(tool.callback({{"path", mixed}}).value("lines", 0), 4);
+    EXPECT_EQ(tool.callback({{"path", mixed}, {"start_line", 2}, {"end_line", 3}}).value("content", ""), "two\nthree");
+
+    // The note's line numbers are ones start_line can read back.
+    const std::string table = writeFile("repeat.csv", "sku,count\r\nTX-9,412\rTX-10,58\nTX-11,7\r\nsku,count\r");
+    EXPECT_NE(tool.callback({{"path", table}}).value("note", "").find("line 5 repeats the header"), std::string::npos);
+    EXPECT_EQ(tool.callback({{"path", table}, {"start_line", 5}, {"end_line", 5}}).value("content", ""), "sku,count");
+
+    std::string rows = "sku,count";
+    for (int i = 0; i < 25; ++i) rows += "\rTX-" + std::to_string(i) + "," + std::to_string(i * 3);
+    const json big = tool.callback({{"path", writeFile("big_cr.csv", rows + "\r")}});
+    EXPECT_EQ(big.value("lines", 0), 26) << big.dump();
+    EXPECT_NE(big.value("note", "").find("read the file by its path in a script"), std::string::npos) << big.dump();
+}
+
 TEST_F(FileToolsTest, FileRead_WithLineRange) {
     std::string path = writeFile("lines.txt", "AAA\nBBB\nCCC\nDDD\nEEE\n");
 

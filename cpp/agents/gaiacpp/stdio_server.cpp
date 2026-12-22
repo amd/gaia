@@ -24,6 +24,7 @@
 #include <gaia/json_utils.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/memory_store.h>
+#include <gaia/secrets.h>
 #include <gaia/shell_audit.h>
 #include <gaia/shell_guard.h>
 #include <gaia/workspace.h>
@@ -288,6 +289,7 @@ std::string lemonadeStatusOf(const HttpError& e) {
             return "unreachable";
         case TransportFailure::Timeout:
             return "unresponsive";
+        case TransportFailure::Dropped:  // only a streamed reply, never a status ping
         case TransportFailure::None:
             break;
     }
@@ -849,6 +851,11 @@ void StdioServer::runQuery(const std::string& query, bool events) {
         cancelled_ = false;
         waiting = waitingOwed_;
         waitingOwed_ = false;
+    }
+    if (turn && turn->contains("reply_cut")) {
+        // The user reads a plain sentence; the transport's words are for whoever debugs it.
+        log() << "[gaiacpp] reply cut off: "
+              << redactCredentials(maskCredentials((*turn)["reply_cut"].value("detail", ""))) << std::endl;
     }
     if (turn) events_->emitRunResult(*turn);
     else write(terminal);
