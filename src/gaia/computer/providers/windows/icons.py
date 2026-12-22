@@ -271,7 +271,34 @@ def describe(image, question, *, screen=False):
 def _read_image(image, prompt, *, box):
     import requests
 
+    from gaia.llm.local_only import CloudDisabledError, assert_model_permitted
+
     url, model, headers = _local_reader()
+
+    def recipes(name):
+        # A loopback server may route to a remote backend. Require an
+        # advertised recipe before sending window content in Local Only.
+        with requests.Session() as client:
+            client.trust_env = False
+            response = client.get(
+                url.removesuffix("/chat/completions") + "/models",
+                headers=headers,
+                allow_redirects=False,
+                timeout=(2, 5),
+            )
+            if response.status_code != 200:
+                raise ComputerError("Cannot verify the image reader catalog.")
+            return [
+                entry.get("recipe")
+                for entry in response.json()["data"]
+                if entry.get("id") == name
+            ]
+
+    try:
+        assert_model_permitted(model, recipes)
+    except CloudDisabledError as exc:
+        raise ComputerError(str(exc)) from exc
+
     output = io.BytesIO()
     frame = image.copy()
     frame.thumbnail((1400, 1400) if box else (1152, 1152))
