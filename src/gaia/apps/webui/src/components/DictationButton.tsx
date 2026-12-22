@@ -225,9 +225,10 @@ export function DictationButton({ onText, onCommand }: DictationProps) {
         const { text, index } = review;
         const before = text.slice(0, index);
         const after = text.slice(review.end);
+        const replacement = 'Claude';
         const resolve = (accept: boolean) => {
             setReview(undefined);
-            if (accept && callbacks.current.onCommand) callbacks.current.onCommand(before + 'Claude' + after);
+            if (accept && callbacks.current.onCommand) callbacks.current.onCommand(before + replacement + after);
             else callbacks.current.onText(text);
         };
         return <div className="dictation-status voice-review" role="group" aria-label={t('composer.checkApp')}
@@ -236,7 +237,7 @@ export function DictationButton({ onText, onCommand }: DictationProps) {
             }}>
             <strong>{t('composer.checkApp')}</strong>
             <div dir="auto">{before}<span className="voice-app-change">
-                <del>{text.slice(index, review.end)}</del> → <strong>Claude</strong>
+                <del>{text.slice(index, review.end)}</del> → <strong>{replacement}</strong>
             </span>{after}</div>
             {onCommand && !picked && <button type="button" onClick={() => resolve(true)}>{t('composer.useClaude')}</button>}
             <button autoFocus type="button" onClick={() => resolve(false)}>{t('composer.editTranscript')}</button>
