@@ -115,7 +115,7 @@ icon: "bug"
   <Accordion title="A cloud model or provider is refused: 'Local only is on'" icon="lock">
     `network_policy` is set to `local_ai_only`, so GAIA refuses every cloud AI model
     and won't hand Lemonade a cloud key. In the Agent UI, check or change it with
-    **Settings → Privacy → Local only**. From the terminal, check it with `gaia config get
+    **Settings → Safety and privacy → Privacy → Local only**. From the terminal, check it with `gaia config get
     network_policy`, and allow cloud models again with `gaia config set
     network_policy cloud_allowed`. If you never set it, look at `~/.gaia/policy.json`:
     a file GAIA can't read counts as Local only. See [Local only](/reference/cli#local-only).
@@ -145,7 +145,7 @@ icon: "bug"
     asks before letting GAIA read it. Look for the system dialog (it can open behind
     other windows) and click **Always Allow**. The model list updates once you
     answer. If you click **Deny**, GAIA can't use the saved key; paste it again under
-    **Settings → Model provider**.
+    **Settings → Models → Model provider**.
 
     You only need to answer this once for each saved key. On a Mac, the GAIA daemon
     reads the keychain for the agent, so updating the agent doesn't ask again. The
@@ -160,7 +160,7 @@ icon: "bug"
     "Unlock keyring" or "Choose password for new keyring"), so GAIA can't read a
     saved key. GAIA waits five minutes before asking again, so the prompt doesn't
     keep coming back. To use a saved key sooner, choose **Try again** in the
-    model list or under **Settings → Model provider**, then unlock or create the keyring
+    model list or under **Settings → Models → Model provider**, then unlock or create the keyring
     in the prompt that opens. Connecting or testing a connector asks again too.
     Until then a connector reads as unavailable and the new-chat inbox card stays
     hidden.
@@ -1141,7 +1141,7 @@ error. To run the chat model in the cloud instead, see
     only a Lemonade on this PC; a remote server is named but not contacted.
 
     To share one, select **Save a troubleshooting report** under the failed
-    answer, or in **Settings → Privacy**. The bundle holds these reports,
+    answer, or in **Settings → Safety and privacy → Privacy**. The bundle holds these reports,
     GAIA's logs and this PC's details. Look it over, then attach it to your
     GitHub issue along with the report name from the answer.
   </Accordion>

@@ -70,6 +70,24 @@
     font-weight: 500;
 }
 
+.settings-nav-group {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 40px;
+    font-size: 14px;
+}
+
+.settings-nav-icon {
+    flex: none;
+}
+
+.settings-nav-label {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
 /* flex: none, over .settings-input, or the column would stretch the field. */
 .settings-nav .settings-nav-search {
     flex: none;
@@ -193,8 +211,9 @@
     font-weight: 500;
 }
 
-/* The tab title stays in view, and rows scroll under it rather than under the close button. */
-.settings-scroll > .settings-pane > .settings-pane-title {
+/* The page title stays in view, and rows scroll under it rather than under the close button. */
+.settings-page-title,
+.settings-page.is-own > [data-pane] > .settings-pane > .settings-pane-title {
     position: sticky;
     top: -24px;
     z-index: 1;
@@ -203,11 +222,88 @@
     background: var(--bg-primary);
 }
 
-/* Below "Back to Setup" the title must not reach up over the button. */
-.settings-scroll > .settings-back + .settings-pane > .settings-pane-title {
-    top: 0;
-    margin-top: 0;
-    padding-top: 0;
+.settings-page-title {
+    color: var(--text-primary);
+    font-size: 20px;
+    font-weight: 500;
+}
+
+/* A group's page: its sections one under the other, each under its own name. */
+.settings-page:not(.is-own) {
+    display: flex;
+    flex-direction: column;
+    gap: 28px;
+}
+
+.settings-page:not(.is-own) > .settings-page-title + * {
+    margin-block-start: -14px;
+}
+
+.settings-page:not(.is-own) > [data-pane] > .settings-pane > .settings-pane-title {
+    font-size: 15px;
+}
+
+/* The section the page is named after needs no second heading, nor one its first card repeats. */
+.settings-page:is([data-group='general'], [data-group='models'], [data-group='memory'], [data-group='notifications'], [data-group='advanced'])
+    > .settings-page-title + [data-pane] > .settings-pane > .settings-pane-title {
+    display: none;
+}
+
+/* ── The rows of a group ── */
+.settings-links {
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+    max-width: 640px;
+}
+
+.settings-links-title {
+    padding-block-end: 4px;
+    color: var(--text-primary);
+    font-size: 15px;
+    font-weight: 500;
+}
+
+.settings-link-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    position: relative;
+    gap: 16px;
+    width: calc(100% + 16px);
+    min-height: 52px;
+    margin-inline: -8px;
+    padding: 8px;
+    border-radius: 6px;
+    color: var(--text-primary);
+    font-size: 14px;
+    text-align: start;
+}
+
+/* Drawn apart from the row, so the line keeps to the text's width and the hover fill goes past it. */
+.settings-link-row + .settings-link-row::before {
+    content: '';
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline: 8px;
+    border-block-start: 1px solid var(--border-light);
+}
+
+.settings-link-row:hover {
+    background: var(--bg-hover);
+}
+
+.settings-link-hint {
+    display: block;
+}
+
+.settings-link-chevron {
+    flex: none;
+    color: var(--text-muted);
+}
+
+[dir='rtl'] .settings-link-chevron {
+    transform: scaleX(-1);
 }
 
 .settings-pane-lede {
@@ -1021,7 +1117,8 @@
         padding: 10px 16px 28px;
     }
 
-    .settings-scroll > .settings-pane > .settings-pane-title {
+    .settings-page-title,
+    .settings-page.is-own > [data-pane] > .settings-pane > .settings-pane-title {
         top: -10px;
         margin: -10px -16px 0;
         padding: 10px 16px;

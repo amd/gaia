@@ -49,7 +49,7 @@ another, and no other harness runs in its place.
 
 | Where | How |
 |---|---|
-| Agent UI | Settings › Agent, or the Customize screen of first-run setup. See [Settings](/guides/agent-ui/settings) |
+| Agent UI | Settings › Models › Agent, or the Customize screen of first-run setup. See [Settings](/guides/agent-ui/settings) |
 | Terminal UI | `/agent gaiapy` or `/agent gaiacpp`. See [Which agent program answers](/guides/tui#which-agent-program-answers) |
 | Command line | `gaia config set flagship_agent gaiacpp` |
 
@@ -89,7 +89,7 @@ starts GAIA's background service and model server only for a run that uses them.
 Nor does `--harness gaiapy` ever run `gaiacpp`:
 where the Python harness isn't in the same install as `gaia`, as in the
 desktop app, the run goes through GAIA's background service, and it is refused
-unless `flagship_agent` is `gaiapy` (Settings › Agent, or
+unless `flagship_agent` is `gaiapy` (Settings › Models › Agent, or
 `gaia config set flagship_agent gaiapy`). The flags are listed in the
 [CLI reference](/reference/cli#one-shot-headless-run-gaia-p). No `gaiacpp` or
 `gaiacode` command is installed in front of the programs of those names, so
