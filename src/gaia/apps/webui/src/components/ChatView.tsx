@@ -1880,22 +1880,20 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     <DocumentPaneToggle messages={messages} />
                     <TerminalToggle />
                     <SessionPanelToggle messages={messages} busy={isStreaming} />
-                    {fit === 'menu' && (
-                        <MoreMenu label={t('chat.more')}>
-                            {(close) => (
-                                <>
-                                    <button type="button" className="popover-item" onClick={() => { close(); setShowFileBrowser(true); }}>
-                                        <FolderSearch aria-hidden="true" />
-                                        <span>{t('chat.browseFiles')}</span>
-                                    </button>
-                                    <button type="button" className="popover-item" onClick={() => { close(); void exportChat(); }}>
-                                        <Download aria-hidden="true" />
-                                        <span>{t('chat.exportTitle')}</span>
-                                    </button>
-                                </>
-                            )}
-                        </MoreMenu>
-                    )}
+                    <MoreMenu label={t('chat.more')} shown={fit === 'menu'}>
+                        {(close) => (
+                            <>
+                                <button type="button" className="popover-item" onClick={() => { close(); setShowFileBrowser(true); }}>
+                                    <FolderSearch aria-hidden="true" />
+                                    <span>{t('chat.browseFiles')}</span>
+                                </button>
+                                <button type="button" className="popover-item" onClick={() => { close(); void exportChat(); }}>
+                                    <Download aria-hidden="true" />
+                                    <span>{t('chat.exportTitle')}</span>
+                                </button>
+                            </>
+                        )}
+                    </MoreMenu>
                 </div>
             </header>
 

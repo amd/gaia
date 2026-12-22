@@ -100,6 +100,6 @@ html[dir='rtl'] .popover-item-title.is-model {
     color: var(--danger);
 }
 
-.more-menu { position: relative; display: inline-flex; }
+.more-menu:not([hidden]) { position: relative; display: inline-flex; }
 .more-menu .popover-item { align-items: center; }
 .more-menu .popover-item > svg { flex-shrink: 0; width: 15px; height: 15px; color: var(--text-muted); }

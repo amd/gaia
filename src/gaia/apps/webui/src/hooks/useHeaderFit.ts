@@ -9,8 +9,15 @@ export type HeaderFit = 'full' | 'icons' | 'menu';
 
 const NEXT: Record<HeaderFit, HeaderFit | null> = { full: 'icons', icons: 'menu', menu: null };
 
+function spills(row: Element | null, box: Element): boolean {
+    if (!row) return false;
+    const inner = row.getBoundingClientRect();
+    const outer = box.getBoundingClientRect();
+    return inner.left < outer.left - 1 || inner.right > outer.right + 1;
+}
+
 /**
- * The fullest header that doesn't cut the title short. *content* is everything
+ * The fullest header that doesn't cut the title short or push a button out of the window. *content* is everything
  * else that changes its width, so a new title or language measures again.
  */
 export function useHeaderFit(content: string) {
@@ -27,9 +34,12 @@ export function useHeaderFit(content: string) {
         const el = header.current;
         const title = el?.querySelector('.task-title > span');
         const next = NEXT[fit];
-        // On a phone the title has a row of its own, so moving a button would win it nothing.
-        if (!el || !title || !next || getComputedStyle(el).flexWrap === 'wrap') return;
-        if (title.scrollWidth > title.clientWidth + 1) setFit(next);
+        if (!el || !title || !next) return;
+        // On a phone the title has a row of its own, so there only the buttons' own room counts.
+        const tight = getComputedStyle(el).flexWrap === 'wrap'
+            ? spills(el.querySelector('.task-header-right'), el)
+            : title.scrollWidth > title.clientWidth + 1;
+        if (tight) setFit(next);
     }, [fit, content, resized]);
     useLayoutEffect(() => {
         const el = header.current;
@@ -45,8 +55,8 @@ export function useHeaderFit(content: string) {
             });
         });
         observer.observe(el);
-        const title = el.querySelector('.task-title');
-        if (title) observer.observe(title);
+        // A button can join the row late, once the chat's messages arrive.
+        for (const part of Array.from(el.querySelectorAll('.task-title, .task-header-right'))) observer.observe(part);
         return () => observer.disconnect();
     }, []);
     return { header, fit };

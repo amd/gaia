@@ -5,13 +5,16 @@ import { useCallback, useRef, useState, type ReactNode } from 'react';
 import { MoreHorizontal } from 'lucide-react';
 import { Popover } from './Popover';
 
-/** The "…" button for actions a narrow row has no room for; its menu names each in full. */
-export function MoreMenu({ label, children }: { label: string; children: (close: () => void) => ReactNode }) {
+/**
+ * The "…" button for actions a narrow row has no room for; its menu names each in full.
+ * Hidden rather than unmounted when not *shown*, so measuring the row again can't drop its focus.
+ */
+export function MoreMenu({ label, shown, children }: { label: string; shown: boolean; children: (close: () => void) => ReactNode }) {
     const anchor = useRef<HTMLButtonElement>(null);
     const [open, setOpen] = useState(false);
     const dismiss = useCallback(() => setOpen(false), []);
     return (
-        <span className="more-menu">
+        <span className="more-menu" hidden={!shown}>
             <button
                 ref={anchor}
                 type="button"
@@ -23,7 +26,7 @@ export function MoreMenu({ label, children }: { label: string; children: (close:
             >
                 <MoreHorizontal size={15} aria-hidden="true" />
             </button>
-            <Popover open={open} onClose={dismiss} anchor={anchor} label={label} placement="below" align="end">
+            <Popover open={open && shown} onClose={dismiss} anchor={anchor} label={label} placement="below" align="end">
                 {children(() => { dismiss(); anchor.current?.focus(); })}
             </Popover>
         </span>

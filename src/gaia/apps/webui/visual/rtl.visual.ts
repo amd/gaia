@@ -12027,6 +12027,30 @@ for (const [locale, more, browse, save, usage] of [
     });
 }
 
+for (const locale of ['en', 'de', 'ar'] as const) {
+    for (const isPrivate of [false, true]) {
+        test(`on a phone the header's buttons stay in the window with a document open (${locale}, ${isPrivate ? 'private' : 'not private'})`, async ({ page }) => {
+            await page.setViewportSize({ width: 360, height: 780 });
+            await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+                await withDocument(p);
+                await p.route('**/api/sessions?*', async (route) => {
+                    const body = await (await route.fetch().catch(() => null))?.json().catch(() => null) ?? { sessions: SESSIONS, total: SESSIONS.length };
+                    await route.fulfill({ json: { ...body, sessions: SESSIONS.map((s) => ({ ...s, private: isPrivate })) } });
+                });
+            });
+            const header = page.locator('.task-header');
+            await expect(header.locator('.task-header-private')).toHaveCount(1);
+            if (isPrivate) await expect(header.locator('.task-header-private[data-private="true"]')).toBeVisible();
+            await nextFrames(page);
+            const outside = await header.locator('.task-header-right button').evaluateAll((els) => els.filter((el) => {
+                const r = el.getBoundingClientRect();
+                return r.left < 0 || r.right > innerWidth;
+            }).map((el) => el.getAttribute('aria-label')));
+            expect(outside).toEqual([]);
+        });
+    }
+}
+
 for (const locale of ['en', 'ar'] as const) {
     test(`document tabs show no scrollbar, fade where more tabs wait, and move with the wheel (${locale})`, async ({ page }) => {
         await withPaneUnderControls(page, locale, 1400);
