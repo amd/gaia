@@ -81,6 +81,10 @@ whenever a person finds a bug the pass missed.
 
 ## Agent and files
 
+- **Ask for the same thing many times over, and count.** One file works; eight in one
+  folder once raised 17 permission questions and a ragged wall of eight cards. Try 8
+  and 30 files (create, read, rename, delete), two folders, and some that already
+  exist. One job asks once. Record `permission_cards` and `cards_on_screen`.
 - A CSV with CR-only line endings, or blank lines above its header, is read. The agent once
   said a full file had "no data rows".
 - Files in GAIA's own folders are found.
@@ -92,6 +96,10 @@ whenever a person finds a bug the pass missed.
 
 ## Visual and language
 
+- **Look for clutter, not only for bugs.** On each screen count what repeats, what is
+  always shown but rarely used, and what competes with the answer. Three or more alike
+  belong in one group that opens on click, with a short movement that shows where the
+  items came from. Fix it or file it in the same pass.
 - Seven open documents in the side pane can still be told apart by name.
 - The composer focus border is thin. A thick border was "fixed" once without anyone
   looking at the rebuilt app.

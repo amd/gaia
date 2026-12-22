@@ -63,6 +63,18 @@ image and read it. Cover the states, not just the happy one:
 - light and dark
 - phone width (390 px)
 
+### Clutter and motion
+
+A screen with no bugs can still be tiring. For every screen you open, ask:
+
+- **What repeats?** Three or more alike (files, steps, prompts) become one group with a
+  count, which opens on click. Try the screen with 8 and 30 items, not one.
+- **What is always shown but rarely used?** Move it behind the thing it belongs to.
+  Never hide safety, cost or whether a message goes to the cloud.
+- **Can two rows be told apart?** Same-named chats or files need something that differs.
+- **Does movement explain something?** Items fan out from the group they came from, in
+  under about 300 ms, and not at all with reduced motion. Movement for show is clutter.
+
 ## 3. Other languages, when the change calls for it
 
 The UI ships English, German, Spanish (Latin America), Brazilian Portuguese and Arabic
