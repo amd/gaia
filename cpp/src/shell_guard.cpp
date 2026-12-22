@@ -2958,7 +2958,11 @@ ShellJudgement judgeShellCommand(const std::string& command, const std::string& 
         (void)value;
     }
     Judge judge(ws, env, out);
+#ifdef _WIN32
+    judge.script(rewriteCmdNullRedirects(command), st, 0);  // as ShellSession hands it to bash
+#else
     judge.script(command, st, 0);
+#endif
     // A link that appears part-way through a line can't be followed by a check made before the line runs.
     if (out.compound && (judge.unpacks_ || judge.movesLinks_) && out.opaque.empty()) {
         out.opaque = judge.unpacks_ ? "it unpacks an archive, and the archive may hold links: run the unpack as its own command"
