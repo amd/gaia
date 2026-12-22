@@ -317,6 +317,7 @@ add_library(gaia_core
     src/gh_policy.cpp
     src/internet_refusal.cpp
     src/sse_parser.cpp
+    src/null_redirects.cpp
     src/process.cpp
     src/child_env.cpp
     src/file_tools.cpp
@@ -769,6 +770,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_native_tool_calls.cpp
         tests/test_decision.cpp
         tests/test_security.cpp
+        tests/test_null_redirect_checks.cpp
         tests/test_gh_policy.cpp
         tests/test_sse_parser.cpp
         tests/test_process.cpp
