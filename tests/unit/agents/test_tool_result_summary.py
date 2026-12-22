@@ -66,6 +66,7 @@ def summaries_on(monkeypatch):
 def make_agent(chat=None, window=WINDOW):
     agent = _TestAgent(silent_mode=True, skip_lemonade=True)
     agent._context_window_tokens = lambda: window
+    agent._summary_window_tokens = lambda: window
     agent.fake_chat = chat or FakeChat()
     agent._make_extraction_chat = lambda: agent.fake_chat
     return agent
@@ -142,7 +143,23 @@ class TestThresholds:
     def test_floors_hold_for_a_tiny_window(self):
         tiny = trs.Thresholds.for_window(4096)
         assert tiny.summarize_tokens == trs.SUMMARIZE_FLOOR_TOKENS
-        assert tiny.spill_tokens == trs.SPILL_FLOOR_TOKENS > tiny.summarize_tokens
+        # No summary call fits a 4K window, so everything over the floor is saved.
+        assert tiny.spill_tokens == tiny.summarize_tokens
+
+    @pytest.mark.parametrize("window", [4096, 8192, 16384, 32768, 262144])
+    def test_a_summary_request_always_fits_the_window(self, window):
+        t = trs.Thresholds.for_window(window)
+        assert t.spill_tokens >= t.summarize_tokens
+        if t.spill_tokens > t.summarize_tokens:
+            assert t.spill_tokens + trs.SUMMARY_REQUEST_OVERHEAD_TOKENS <= window
+
+    def test_small_windows_save_what_a_summary_call_cannot_read(self):
+        assert trs.SUMMARY_REQUEST_OVERHEAD_TOKENS == 3072
+        assert trs.Thresholds.for_window(8192).spill_tokens == 8192 - 3072
+        assert trs.Thresholds.for_window(16384).spill_tokens == 16384 - 3072
+        text = log_text(14000)
+        assert trs.Thresholds.for_window(16384).tier(text) == "spill"
+        assert trs.Thresholds.for_window(32768).tier(text) == "summarize"
 
     def test_a_bad_window_fails_loudly(self):
         for bad in (0, -1, None, 1.5):
@@ -153,6 +170,18 @@ class TestThresholds:
         text = log_text(10000)
         assert trs.Thresholds.for_window(32768).tier(text) == "summarize"
         assert trs.Thresholds.for_window(131072).tier(text) == "verbatim"
+
+    def test_sized_from_the_loaded_window_not_the_device_profile(self, monkeypatch):
+        """A GPU model loaded at 32K must not get the 64K profile's thresholds."""
+        from gaia.agents.base import history
+
+        agent = make_agent()
+        agent._context_window_tokens = lambda: 65536
+        del agent._summary_window_tokens
+        monkeypatch.setattr(history, "context_window", lambda _agent: 32768)
+        text = log_text(10000)
+        assert trs.Thresholds.for_window(65536).tier(text) == "verbatim"
+        assert handle(agent, "run_shell_command", text)["summarized"] is True
 
     def test_env_switch(self, monkeypatch):
         monkeypatch.setenv(trs.SUMMARIES_ENV_VAR, "off")

@@ -53,6 +53,9 @@ SPILL_FLOOR_TOKENS = 16384
 
 #: Reply budget of the summary call.
 SUMMARY_MAX_TOKENS = 512
+#: What a summary request needs beside the result: instructions, framing, the
+#: reply and reasoning headroom. Matches gaiacpp's ``kSummaryRequestOverheadTokens``.
+SUMMARY_REQUEST_OVERHEAD_TOKENS = 512 + SUMMARY_MAX_TOKENS + 2048
 SUMMARY_MAX_CHARS = 3000
 #: Characters of a saved result shown in its notice.
 SPILL_PREVIEW_CHARS = 2000
@@ -134,7 +137,9 @@ class Thresholds:
             SUMMARIZE_FLOOR_TOKENS, int(window_tokens * SUMMARIZE_WINDOW_FRACTION)
         )
         spill = max(SPILL_FLOOR_TOKENS, int(window_tokens * SPILL_WINDOW_FRACTION))
-        return cls(summarize, max(spill, summarize + 1))
+        # One summary call has to fit the loaded window, or it overflows every time.
+        readable = window_tokens - SUMMARY_REQUEST_OVERHEAD_TOKENS
+        return cls(summarize, max(summarize, min(spill, readable)))
 
     def tier(self, text: str) -> str:
         """``"verbatim"``, ``"summarize"`` or ``"spill"`` for a result of *text*."""
