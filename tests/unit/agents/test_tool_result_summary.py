@@ -66,6 +66,7 @@ def summaries_on(monkeypatch):
 def make_agent(chat=None, window=WINDOW):
     agent = _TestAgent(silent_mode=True, skip_lemonade=True)
     agent._context_window_tokens = lambda: window
+    agent._summary_window_tokens = lambda: window
     agent.fake_chat = chat or FakeChat()
     agent._make_extraction_chat = lambda: agent.fake_chat
     return agent
@@ -153,6 +154,18 @@ class TestThresholds:
         text = log_text(10000)
         assert trs.Thresholds.for_window(32768).tier(text) == "summarize"
         assert trs.Thresholds.for_window(131072).tier(text) == "verbatim"
+
+    def test_sized_from_the_loaded_window_not_the_device_profile(self, monkeypatch):
+        """A GPU model loaded at 32K must not get the 64K profile's thresholds."""
+        from gaia.agents.base import history
+
+        agent = make_agent()
+        agent._context_window_tokens = lambda: 65536
+        del agent._summary_window_tokens
+        monkeypatch.setattr(history, "context_window", lambda _agent: 32768)
+        text = log_text(10000)
+        assert trs.Thresholds.for_window(65536).tier(text) == "verbatim"
+        assert handle(agent, "run_shell_command", text)["summarized"] is True
 
     def test_env_switch(self, monkeypatch):
         monkeypatch.setenv(trs.SUMMARIES_ENV_VAR, "off")
