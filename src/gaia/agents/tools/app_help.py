@@ -68,6 +68,26 @@ SETTINGS_TABS: Dict[str, str] = {
     "about": "About",
 }
 
+#: The Settings menu: each group's label and the tabs in it, the one it opens on first
+#: (``settingsGroups.ts``).
+SETTINGS_GROUPS: Dict[str, Tuple[str, ...]] = {
+    "General": ("general", "about"),
+    "Models": ("agent", "model", "images", "voice", "setup"),
+    "Abilities": ("features", "skills", "automations", "browser"),
+    "Connections": ("connectors", "messaging", "devices"),
+    "Memory": ("memory",),
+    "Notifications": ("notifications",),
+    "Safety and privacy": ("permissions", "privacy"),
+    "Advanced": ("advanced", "developer"),
+}
+
+
+def _path_to(section: str) -> str:
+    """How to reach a tab from the menu, as "Settings › Group › Tab"."""
+    group = next(name for name, tabs in SETTINGS_GROUPS.items() if section in tabs)
+    label = SETTINGS_TABS[section]
+    return f"Settings › {label}" if label == group else f"Settings › {group} › {label}"
+
 
 @dataclass(frozen=True)
 class Place:
@@ -92,15 +112,11 @@ class Control:
 
 
 def _tab(section: str, *keywords: str) -> Place:
-    return Place(
-        f"Settings › {SETTINGS_TABS[section]}", keywords, f"settings.section.{section}"
-    )
+    return Place(_path_to(section), keywords, f"settings.section.{section}")
 
 
 def _within(section: str, setting: str, label_key: str, *keywords: str) -> Place:
-    return Place(
-        f"Settings › {SETTINGS_TABS[section]} › {setting}", keywords, label_key
-    )
+    return Place(f"{_path_to(section)} › {setting}", keywords, label_key)
 
 
 #: Every place a card may open. The first match wins a tie, so a place for one
@@ -305,6 +321,7 @@ _STOP = frozenset(
 )
 _SETTINGS_MENTION = re.compile(
     r"Settings\*{0,2}\s*(?:→|›|>)\s*\*{0,2}([A-Z][A-Za-z& ]+)"
+    r"(?:\s*(?:→|›|>)\s*([A-Z][A-Za-z& ]+))?"
 )
 
 
@@ -434,16 +451,24 @@ def tab_of(place: str) -> str:
 
 
 def _tabs_named(text: str) -> Tuple[str, ...]:
-    """Settings tabs *text* names as "Settings › Tab", in order."""
+    """Settings tabs *text* names as "Settings › Group › Tab" or "Settings › Tab", in order."""
     # Longest first, so a label that starts another is never read as it.
     labels = sorted(SETTINGS_TABS.items(), key=lambda pair: -len(pair[1]))
     found = []
-    for mention in _SETTINGS_MENTION.findall(text):
-        for tab, label in labels:
-            # A tab with no place yet has no button to offer.
-            if mention.startswith(label) and f"settings.{tab}" in PLACES:
-                found.append(f"settings.{tab}")
-                break
+    for first, second in _SETTINGS_MENTION.findall(text):
+        group = SETTINGS_GROUPS.get(first.strip(), ())
+        # A group alone, or with a setting rather than a tab after it, is its first tab.
+        tab = (
+            next(
+                (t for t, label in labels if t in group and second.startswith(label)),
+                "",
+            )
+            or next((t for t, label in labels if first.startswith(label)), "")
+            or next(iter(group), "")
+        )
+        # A tab with no place yet has no button to offer.
+        if f"settings.{tab}" in PLACES:
+            found.append(f"settings.{tab}")
     return tuple(dict.fromkeys(found))
 
 

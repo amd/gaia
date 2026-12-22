@@ -33,7 +33,7 @@ The gateway and Cloud move chat, and reading images when the selected hosted mod
 
 - **Each mode remembers its own chat model**, the gateway and Cloud included: going from one to the other and back reopens each on its model. Open a mode in the menu (the arrow beside it) to pick from its models; picking one under another mode switches to that mode too.
 - **Type in the menu's search box** to filter every mode by model or provider name. Matching modes open on their own, and the search also finds Fireworks models the short list hides.
-- **New cloud models show up on Refresh.** Click the refresh icon beside a connected cloud provider in the menu, or **Refresh** under **Settings → Agent & model**, to pull newly released models without restarting GAIA.
+- **New cloud models show up on Refresh.** Click the refresh icon beside a connected cloud provider in the menu, or **Refresh** under **Settings → Models → Model provider**, to pull newly released models without restarting GAIA.
 - **A key that found no models gets a retry.** If a provider's model list doesn't arrive, the menu says the key may be wrong or the provider didn't answer, since GAIA can't tell which. Click the refresh icon beside the provider to ask again; if it still finds nothing, check the key under **Check your key**.
 - **A switch that can't work is refused, and you stay where you were.** Cloud needs a working key, the gateway needs connecting, and Local needs its model downloaded. The menu says which, and what to do.
 - **GAIA never changes mode on its own.** If a cloud reply fails, it says so; it doesn't answer from a local model instead.
@@ -43,9 +43,9 @@ The gateway and Cloud move chat, and reading images when the selected hosted mod
 
 <Accordion title="Run mode settings and the terminal UI">
 
-The top of **Settings → Model provider** (the sliders button beside the chip, or **Customize…** in the menu) shows the modes side by side: the chat model each uses, what serves every other capability, and **Reset to defaults**. Reset puts Local back on the model setup chose for this PC, the gateway back on its first recommended model, and Cloud back on GAIA's first recommended Fireworks model.
+The top of **Settings → Models → Model provider** (the sliders button beside the chip, or **Customize…** in the menu) shows the modes side by side: the chat model each uses, what serves every other capability, and **Reset to defaults**. Reset puts Local back on the model setup chose for this PC, the gateway back on its first recommended model, and Cloud back on GAIA's first recommended Fireworks model.
 
-The mode follows the model. If you pick a gateway or cloud model under **Settings → Model provider** or in the terminal UI, the chip names it the next time you look. The terminal UI has two modes, `/mode local` and `/mode cloud`, and counts the gateway as cloud; see [the TUI guide](/guides/tui). [Local only](#privacy) blocks the gateway and Cloud entirely.
+The mode follows the model. If you pick a gateway or cloud model under **Settings → Models → Model provider** or in the terminal UI, the chip names it the next time you look. The terminal UI has two modes, `/mode local` and `/mode cloud`, and counts the gateway as cloud; see [the TUI guide](/guides/tui). [Local only](#privacy) blocks the gateway and Cloud entirely.
 
 </Accordion>
 
@@ -53,7 +53,7 @@ The mode follows the model. If you pick a gateway or cloud model under **Setting
 
 ## Choose a model
 
-Open **Settings → Model provider** to pick the model and provider. Local models run on your graphics chip (GPU) or, on a Ryzen AI PC, on the AI chip (NPU); GAIA picks the right one for each model.
+Open **Settings → Models → Model provider** to pick the model and provider. Local models run on your graphics chip (GPU) or, on a Ryzen AI PC, on the AI chip (NPU); GAIA picks the right one for each model.
 
 | Provider | What it needs | Where your chat goes |
 |---|---|---|
@@ -81,16 +81,16 @@ The smaller models GAIA picks for most PCs (Gemma 4 E4B, on the graphics chip or
 
 Qwen3.5 2B is the smallest: it mixes up tools more often than the others, so check its answers about your documents.
 
-Some features also depend on the agent program. The **Fast and light** agent (gaiacpp) doesn't transcribe recordings, save speech to a file, make music, read your mail or use pages in the browser pane on any model, and it can't find and install skills from the skill library for you (add them yourself in **Settings → Skills**); see [Agent](/guides/agent-ui/settings).
+Some features also depend on the agent program. The **Fast and light** agent (gaiacpp) doesn't transcribe recordings, save speech to a file, make music, read your mail or use pages in the browser pane on any model, and it can't find and install skills from the skill library for you (add them yourself in **Settings → Abilities → Skills**); see [Agent](/guides/agent-ui/settings).
 
 ### The model in use
 
-**Settings → Agent** shows the model in use: what it runs on, and **Context size**. Pick another model in the composer's menu or under **Settings → Model provider**.
+**Settings → Models → Agent** shows the model in use: what it runs on, and **Context size**. Pick another model in the composer's menu or under **Settings → Models → Model provider**.
 
 <Accordion title="The model in use, in full">
 
-**Settings → Agent** has the **Model in use** card: the model, what it runs
-on, and **Context size**. Under **Settings → Model provider**, a provider's
+**Settings → Models → Agent** has the **Model in use** card: the model, what it runs
+on, and **Context size**. Under **Settings → Models → Model provider**, a provider's
 models sit in groups you can open and close: **Downloaded**, **Available to
 download** and **Not available on this PC**, with the reason. A search opens
 every group it matches. Models GAIA has verified come first, in the order
@@ -127,7 +127,7 @@ terminal UI too. Only levels GAIA has tested on that model are listed.
 
 ### Switching models
 
-Pick another model from the run-mode chip or **Settings → Model provider**. On most PCs a local model starts loading right away, and you can type while it loads.
+Pick another model from the run-mode chip or **Settings → Models → Model provider**. On most PCs a local model starts loading right away, and you can type while it loads.
 
 <Accordion title="Switching models and providers, loading and the model pill">
 
@@ -153,7 +153,7 @@ reloads its model and never starts that server for you.
 
 ### Cloud providers and keys
 
-Add a provider's key in **Settings → Model provider** and its models join the list. Keys are masked and kept in your PC's credential store. [Choose an AI provider](/guides/ai-providers) explains the providers.
+Add a provider's key in **Settings → Models → Model provider** and its models join the list. Keys are masked and kept in your PC's credential store. [Choose an AI provider](/guides/ai-providers) explains the providers.
 
 <AccordionGroup>
 
@@ -163,7 +163,7 @@ Add a provider's key in **Settings → Model provider** and its models join the 
 
 - With [Local only](/reference/cli#local-only) on, connecting Fireworks AI or the gateway
   and selecting a cloud model are refused, with the providers shown as blocked. Turn it
-  on or off in **Settings → Privacy → Local only**; the CLI equivalent is
+  on or off in **Settings → Safety and privacy → Privacy → Local only**; the CLI equivalent is
   `gaia config set network_policy local_ai_only` (or `cloud_allowed`). A saved cloud
   model isn't restored.
 - Keys are masked, go only to GAIA's local model server and your OS credential
@@ -177,20 +177,20 @@ Add a provider's key in **Settings → Model provider** and its models join the 
   the list fills in on its own.
 - If you close the OS key store's unlock or "new keyring" prompt without
   unlocking it, GAIA doesn't ask again for five minutes. The model list and
-  **Settings → Model provider** say the key store is locked and offer **Try again**,
+  **Settings → Models → Model provider** say the key store is locked and offer **Try again**,
   which asks the OS once more.
   Connecting a provider, picking a cloud model, or connecting or testing a
   connector also asks again.
 - The AMD LLM Gateway is offered only where this PC reaches it. Off AMD's
   network or VPN it is left out of first-run setup, the mode menu, the model
-  menus and **Settings → Model provider**, even if you connected it before.
+  menus and **Settings → Models → Model provider**, even if you connected it before.
   Connect to AMD's network or VPN and open the menu or Settings again to see it.
   While chat already runs on the gateway it stays listed, and its page reads
   "No network available — can't reach llm-api.amd.com (needs AMD's network or
   VPN)" with **Check again**. When Lemonade runs on another machine, or a proxy
   carries this PC's traffic, GAIA cannot check the network, so a gateway you
   already connected stays listed.
-- In **Settings → Model provider**, a provider's recommended models appear first. Choose
+- In **Settings → Models → Model provider**, a provider's recommended models appear first. Choose
   **Show all models** to reveal the rest; searching also finds unranked models.
   Each recommendation includes the benchmark result behind the pick.
 - The model you choose is remembered across restarts (shared with the TUI). If
@@ -202,7 +202,7 @@ Add a provider's key in **Settings → Model provider** and its models join the 
 <Accordion title="No local model server yet">
 
 If you chose a cloud provider during setup and this PC has no model server yet,
-the banner, **Settings → Model provider** and **Settings → Advanced** offer **Set up local
+the banner, **Settings → Models → Model provider** and **Settings → Advanced** offer **Set up local
 models**. It reopens setup on **On this PC**, and **Back to GAIA** leaves it with
 nothing changed. Finishing it switches GAIA to the model it installed.
 
@@ -242,19 +242,19 @@ window, so it takes nothing from that history. Claude uses its provider budget.
 
 ## Cloud cost and limits
 
-Cloud models show their price before you pick them, and **Settings → Model provider** shows this month's cost. Set a **Monthly limit ($)** there: once it is reached, the app stops sending chats to the cloud and tells you how to go on.
+Cloud models show their price before you pick them, and **Settings → Models → Model provider** shows this month's cost. Set a **Monthly limit ($)** there: once it is reached, the app stops sending chats to the cloud and tells you how to go on.
 
 <AccordionGroup>
 
 <Accordion title="Prices, the monthly total and the limit">
 
-Before you pick a cloud model, setup and **Settings → Model provider** show what it
+Before you pick a cloud model, setup and **Settings → Models → Model provider** show what it
 costs per million tokens at the provider's list price; a model with no
 published price shows none (the gateway's prices are set by whoever runs it). In setup the listed models are a
 choice: the provider's top pick is marked **Default** and picked, and the
 model you pick is the one chat uses. Once the key works, setup says so and
 names that model. The AMD LLM Gateway is listed only on a network that can
-reach it, unless you picked it before. **Settings → Model provider** also shows what
+reach it, unless you picked it before. **Settings → Models → Model provider** also shows what
 this month's cloud chats (background goal runs included) have cost and lets
 you set a monthly limit; once it is reached, goals wait instead of running. GAIA warns
 when you're close, and once you reach it, it stops before sending a chat to the
@@ -488,7 +488,7 @@ Trusting a project folder asks once per folder: GAIA saves the answer, and
 
 </Accordion>
 
-<Accordion title="Ask before acting, Full access and Settings → Permissions">
+<Accordion title="Ask before acting, Full access and Settings → Safety and privacy → Permissions">
 
 Pick **Full access** from the shield to stop these questions in a chat
 (you confirm once). It opens the shell too: `run_shell_command` runs any
@@ -556,7 +556,7 @@ first; Workspace covers the folders listed in the session panel and follows
 you as you add or remove them.
 
 Workspace needs the **Full-featured** agent. With **Fast and light** in use it
-isn't listed; switch agents in **Settings → Agent** to use it.
+isn't listed; switch agents in **Settings → Models → Agent** to use it.
 
 Workspace and Auto stop different questions. Auto asks the chat's model about
 each action, wherever it reaches, and stops before risky ones. Workspace asks
@@ -605,19 +605,19 @@ agent contract 2.35. The chat's folders travel with each message, so the
 first command of a reply is already covered, and a folder you add while a
 reply is running reaches it from its next tool. An older agent, and the native
 (C++) agent, don't have Workspace yet: the shield refuses it and says how to
-get it (update GAIA, or switch to the Python agent in **Settings → Agent**).
+get it (update GAIA, or switch to the Python agent in **Settings → Models → Agent**).
 
 </Accordion>
 
 ### Settings and saved choices
 
-**Settings → Permissions** lists every chat in Auto, Workspace or Full access, the answers kept for every chat, and **New chats start in**: Ask, Auto or Full access.
+**Settings → Safety and privacy → Permissions** lists every chat in Auto, Workspace or Full access, the answers kept for every chat, and **New chats start in**: Ask, Auto or Full access.
 
 <AccordionGroup>
 
-<Accordion title="Settings → Permissions in full">
+<Accordion title="Settings → Safety and privacy → Permissions in full">
 
-**Settings → Permissions** lists every chat in Auto, Workspace or Full access
+**Settings → Safety and privacy → Permissions** lists every chat in Auto, Workspace or Full access
 or with "always allow" answers, and lets you turn them off or revoke them; those end
 when GAIA restarts. Its **Allowed in every chat** list holds the answers kept
 for every chat, with **Remove** and **Remove all**. A removal applies to the
@@ -698,16 +698,16 @@ policy version, and receipt ID remain attached to the assistant message.
 
 ## Privacy
 
-Turn on **Settings → Privacy → Local only** and no chat can leave this PC. Your chats, documents and memory are stored on this PC.
+Turn on **Settings → Safety and privacy → Privacy → Local only** and no chat can leave this PC. Your chats, documents and memory are stored on this PC.
 
 <Accordion title="Privacy settings in detail">
 
-- **Local only.** **Settings → Privacy → Local only** refuses every cloud provider, so no chat can leave this PC. See [Cloud providers and keys](#cloud-providers-and-keys).
-- **Where your data is kept.** **Settings → Privacy** shows the folder, with **Open folder**. Chats, documents, memory and settings live under `~/.gaia` on this PC; see [Where things live](/guides/install#where-things-live).
+- **Local only.** **Settings → Safety and privacy → Privacy → Local only** refuses every cloud provider, so no chat can leave this PC. See [Cloud providers and keys](#cloud-providers-and-keys).
+- **Where your data is kept.** **Settings → Safety and privacy → Privacy** shows the folder, with **Open folder**. Chats, documents, memory and settings live under `~/.gaia` on this PC; see [Where things live](/guides/install#where-things-live).
 - **Private chats** aren't saved to memory; see [Private chat](/guides/agent-ui/chat#private-chat).
-- **Deleting chats.** **Settings → Privacy → Delete all chats** removes every chat; see [Delete a chat](/guides/agent-ui/documents#delete-a-chat) for what goes with them.
-- **Deleting old chats.** **Settings → Privacy → Delete chats older than** deletes chats with no activity in that many days (1–3650), now and every six hours after. It is off by default, so chats are kept until you delete them. Pinned chats and a chat with a turn running are kept; memory and undo copies go with each chat, as with **Delete**, and the TUI's sessions and the messaging adapters' transcripts follow the same setting. Deleted text is overwritten on disk. The CLI equivalent is `gaia config set chat_retention_days 30` (`0` keeps everything).
-- **Undo history.** **Settings → Privacy → Undo history** sets how long the copies behind [Undo](/guides/agent-ui/documents#undo-a-turn) are kept.
+- **Deleting chats.** **Settings → Safety and privacy → Privacy → Delete all chats** removes every chat; see [Delete a chat](/guides/agent-ui/documents#delete-a-chat) for what goes with them.
+- **Deleting old chats.** **Settings → Safety and privacy → Privacy → Delete chats older than** deletes chats with no activity in that many days (1–3650), now and every six hours after. It is off by default, so chats are kept until you delete them. Pinned chats and a chat with a turn running are kept; memory and undo copies go with each chat, as with **Delete**, and the TUI's sessions and the messaging adapters' transcripts follow the same setting. Deleted text is overwritten on disk. The CLI equivalent is `gaia config set chat_retention_days 30` (`0` keeps everything).
+- **Undo history.** **Settings → Safety and privacy → Privacy → Undo history** sets how long the copies behind [Undo](/guides/agent-ui/documents#undo-a-turn) are kept.
 - **Logs you share.** Secrets are removed from saved logs, but a log can quote your chats; see [Logs](/guides/agent-ui/settings#logs).
 
 </Accordion>

@@ -301,7 +301,7 @@ describe('the pieces on this PC failing', () => {
         // The failed row and its Retry stay; the way past it sits with them, on the Download step.
         expect(await screen.findByRole('button', { name: 'Retry Graphics support' })).toBeInTheDocument();
         expect(screen.getByText(/Optional\. Memory and document search need it/)).toBeInTheDocument();
-        expect(screen.getByText(/add it later in Settings › Model provider/)).toBeInTheDocument();
+        expect(screen.getByText(/add it later in Settings › Models › Model provider/)).toBeInTheDocument();
 
         const ready: SetupRunStatus = { state: 'ready', skip_chat_model: true, steps: steps('done', 'done'), models: [], components: { server: 'done', backend: 'failed' } };
         mockedApi.startSetup.mockResolvedValue(ready);
@@ -312,7 +312,7 @@ describe('the pieces on this PC failing', () => {
         await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledTimes(2));
         expect(mockedApi.startSetup.mock.calls[1][0]).toBe(true);
         await screen.findByRole('button', { name: 'Start chatting' });
-        expect(screen.getByText('Memory and document search are off. Turn them on in Settings › Model provider.')).toBeInTheDocument();
+        expect(screen.getByText('Memory and document search are off. Turn them on in Settings › Models › Model provider.')).toBeInTheDocument();
         // One line says where to add it; the extras' line would send the user to another pane.
         expect(screen.queryByText(/Not downloaded:/)).toBeNull();
     });
@@ -422,7 +422,7 @@ describe('a cloud setup without memory and document search', () => {
         expect(mockedApi.skipSetupModel.mock.invocationCallOrder[0]).toBeLessThan(mockedApi.startSetup.mock.invocationCallOrder[0]);
         expect(mockedApi.startSetup.mock.calls[0][0]).toBe(true);
         await screen.findByRole('button', { name: 'Start chatting' });
-        expect(screen.getByText('Memory and document search are off. Turn them on in Settings › Model provider.')).toBeInTheDocument();
+        expect(screen.getByText('Memory and document search are off. Turn them on in Settings › Models › Model provider.')).toBeInTheDocument();
         expect(screen.queryByText('Graphics support')).toBeNull();
     });
 
