@@ -228,7 +228,8 @@
     gap: 12px;
     padding: 14px;
     background: var(--bg-card);
-    border: 1px solid var(--border-light);
+    /* The fill is the edge; the clear border keeps room for a chosen card's outline. */
+    border: 1px solid transparent;
     border-radius: var(--radius-lg);
 }
 
@@ -608,7 +609,12 @@
     align-items: flex-start;
     gap: 8px;
     background: var(--bg-card);
-    border-color: var(--accent-light);
+}
+
+/* On this page the lists name a fit for most models, so only what needs a look keeps a colour. */
+.settings-pane :is(.model-badge, .mc-chip):is(.is-fit, .is-device, .is-npu, .is-verified) {
+    background: var(--bg-hover);
+    color: var(--text-secondary);
 }
 
 .model-in-use-label {
@@ -635,9 +641,7 @@
 
 /* A disclosure: the row is the button, and the chevron turns the same way in either direction. */
 .settings-disclosure {
-    border: 1px solid var(--border-light);
-    border-radius: var(--radius-md);
-    background: var(--bg-primary);
+    border-block-start: 1px solid var(--border-light);
 }
 
 .settings-disclosure > summary {
