@@ -1476,6 +1476,7 @@ void GaiaAgent::setPathAccessPrompt(std::function<bool(const std::string& path)>
         };
     }
     askPathAccess_ = std::move(ask);
+    rebuildSystemPrompt();  // the Environment section says whether the user can be asked
     if (workspace_ && askPathAccess_) {
         workspace_->setRemedy("That location can't be opened from this chat: if the user needs it, tell them so.");
     }
@@ -2555,8 +2556,15 @@ std::string GaiaAgent::systemContext() const {
             std::lock_guard<std::mutex> lock(turnListingMu_);
             for (const auto& opened : openedFolders_) out << " " << opened << " (the user allowed it in this chat)";
         }
-        out << ". Tools refuse other locations, so don't search the whole disk or the home "
-               "folder. If a file the user needs isn't in these folders, say so.\n";
+        // With someone to ask, a call outside these folders asks the user instead of failing.
+        if (askPathAccess_ && !options_.unattended) {
+            out << ". Don't search the whole disk or the home folder. When the user names a file or folder "
+                   "outside these, call the tool on that path: the app asks the user to allow it. Say it is out "
+                   "of reach only if the user declines.\n";
+        } else {
+            out << ". Tools refuse other locations, so don't search the whole disk or the home "
+                   "folder. If a file the user needs isn't in these folders, say so.\n";
+        }
         if (!scratchDir_.empty()) {
             out << "- Private scratch folder for temporary files: " << scratchDir_
                 << " (put temporary files here; the shared system temp folder stays closed to file tools).\n";

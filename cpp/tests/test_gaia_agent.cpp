@@ -257,6 +257,35 @@ TEST(GaiaAgentTest, ThePromptAsksForRequestedFilesToBeCheckedBeforeAnswering) {
         << prompt;
 }
 
+// With someone to ask, a file outside the folders is asked for, not refused up front (#11228).
+TEST(GaiaAgentTest, ThePromptSaysToAskForAFileOutsideTheFoldersOnlyWhenSomeoneCanAnswer) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const std::string askRule = "call the tool on that path: the app asks the user to allow it";
+    const std::string refuseRule = "If a file the user needs isn't in these folders, say so.";
+
+    GaiaAgent alone(cfgFor(mock), optionsFor(w));
+    std::string prompt = alone.systemPrompt();
+    EXPECT_NE(prompt.find(refuseRule), std::string::npos) << prompt;
+    EXPECT_EQ(prompt.find(askRule), std::string::npos);
+
+    GaiaAgent asked(cfgFor(mock), optionsFor(w));
+    (void)asked.systemPrompt();  // cached before the host sets its prompt, as in the apps
+    asked.setPathAccessPrompt([](const std::string&) { return false; });
+    prompt = asked.systemPrompt();
+    EXPECT_NE(prompt.find(askRule), std::string::npos) << prompt;
+    EXPECT_NE(prompt.find("Say it is out of reach only if the user declines."), std::string::npos);
+    EXPECT_EQ(prompt.find(refuseRule), std::string::npos);
+
+    GaiaAgent::Options headless = optionsFor(w);
+    headless.unattended = true;
+    GaiaAgent unattended(cfgFor(mock), headless);
+    unattended.setPathAccessPrompt([](const std::string&) { return false; });
+    prompt = unattended.systemPrompt();
+    EXPECT_NE(prompt.find(refuseRule), std::string::npos) << prompt;
+    EXPECT_EQ(prompt.find(askRule), std::string::npos);
+}
+
 // "Open that file" after a listing of several is asked about, not guessed (#10803).
 TEST(GaiaAgentTest, ThePromptAsksWhichFileAVagueReferenceMeans) {
     Workdir w;
