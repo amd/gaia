@@ -112,6 +112,7 @@ const SETTINGS: SearchEntry[] = [
     { label: 'readAloud.settings.auto', section: 'voice', words: 'settings.search.words.voice' },
 
     { label: 'settings.privacy.localOnlyTitle', section: 'privacy', target: pick('local-only'), also: ['settings.privacy.localOnlyHint'], words: 'settings.search.words.localOnly' },
+    { label: 'usageCounts.title', section: 'privacy', target: pick('usage-counts'), also: ['usageCounts.hint', 'usageCounts.neverTitle'], words: 'settings.search.words.usageCounts' },
     { label: 'settings.privacy.whereTitle', section: 'privacy', target: '#privacy-where-title', words: 'settings.search.words.data' },
     { label: 'settings.privacy.reportTitle', section: 'privacy', target: '#privacy-report-title', also: ['settings.privacy.reportNote'], words: 'settings.search.words.report' },
     { label: 'settings.privacy.undo', section: 'privacy', target: pick('undo-history'), also: ['settings.undo.days', 'settings.undo.mb'], words: 'settings.search.words.undo' },

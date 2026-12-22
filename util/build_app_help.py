@@ -59,6 +59,7 @@ GUIDES: Tuple[Tuple[str, str], ...] = (
     ("docs/guides/agent-ui/extend.mdx", "agent_ui"),
     ("docs/guides/agent-ui/desktop.mdx", "agent_ui"),
     ("docs/guides/agent-ui/settings.mdx", "agent_ui"),
+    ("docs/guides/privacy.mdx", "agent_ui"),
     ("docs/guides/tui.mdx", "tui"),
 )
 

@@ -11,6 +11,7 @@ import type { Session } from '../../../types';
 vi.mock('../../../services/api');
 vi.mock('../UndoHistorySettings', () => ({ UndoHistorySettings: () => null }));
 vi.mock('../ChatRetentionSettings', () => ({ ChatRetentionSettings: () => null }));
+vi.mock('../UsageCountsSettings', () => ({ UsageCountsSettings: () => null }));
 
 const mockedApi = vi.mocked(api);
 

@@ -12,7 +12,7 @@
 
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
-import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, answersLike, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
+import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, USAGE_COUNTS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, answersLike, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
 import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, WRAPPED_DOCUMENT_TEXT, declineDraft, holdOnDraft, withDocument } from './document-scenes';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, agentRow, expectSnugTags, scene, withSetup } from './setup-scenes';
 import { stripIsolates, translateBare } from '../src/i18n/registry';
@@ -5718,7 +5718,7 @@ for (const locale of ['ar', 'en']) {
         await page.getByRole('button', { name: /Settings/ }).first().click();
         const dialog = page.getByRole('dialog');
         await dialog.locator('[data-section="privacy"]').click();
-        const toggle = page.getByRole('switch');
+        const toggle = page.locator('[data-settings-target="local-only"]');
         await expect(toggle).not.toBeChecked();
         // Drawn as a slider like every other Settings switch, not the bare word "Off" (#7404).
         const track = page.locator('.toggle-switch', { has: toggle }).locator('.toggle-track');
@@ -9126,6 +9126,89 @@ for (const locale of ['ar', 'en']) {
             expect(await looseNumbers(page, '.whats-new')).toEqual([]);
             await dialog.getByRole('button').click();
             await expect(dialog).toHaveCount(0);
+        });
+    }
+}
+
+/** Nobody has been asked about usage counts yet; Yes turns them on. */
+async function withUsageQuestion(page: Page): Promise<void> {
+    await page.route('**/api/settings/usage-counts', (route) => route.fulfill({ json: {
+        ...USAGE_COUNTS, enabled: route.request().method() === 'PUT' ? true : null,
+    } }));
+    await page.route('**/api/settings/usage-counts/asked', (route) => route.fulfill({ json: { asked: true } }));
+}
+
+for (const locale of ['ar', 'de', 'en']) {
+    for (const width of [0, 390]) {
+        const at = width ? '-phone' : '';
+        test(`the usage counts question shows what it sends (${locale}${width ? ', phone width' : ''})`, async ({ page }) => {
+            if (width) await page.setViewportSize({ width, height: 844 });
+            await open(page, '', locale, withUsageQuestion);
+            const card = page.locator('.usage-counts-card');
+            // It waits a few seconds after the app opens.
+            await expect(card).toBeVisible({ timeout: 20_000 });
+            if (width) await page.addStyleTag({ content: '.sb:not(.is-open) { display: none; }' });
+            await shot(page, `usage-counts-ask-${locale}${at}`);
+            expect(await audit(page)).toEqual([]);
+            // Neither answer is the suggested one.
+            const [yes, no] = await card.locator('.usage-counts-card-actions button').evaluateAll((buttons) => buttons.map((b) => {
+                const { backgroundColor, color, borderColor, fontWeight } = getComputedStyle(b);
+                return { backgroundColor, color, borderColor, fontWeight };
+            }));
+            expect(yes).toEqual(no);
+            expect(yes.backgroundColor, 'the answers must read as buttons').not.toBe(await card.evaluate((el) => getComputedStyle(el).backgroundColor));
+            const close = await card.locator('.app-notice-close').boundingBox();
+            expect(close!.y - (await card.boundingBox())!.y, 'the close button belongs in the top corner').toBeLessThan(24);
+            await card.locator('summary').click();
+            await expect(card.locator('.usage-counts-payload')).toHaveText(JSON.stringify(USAGE_COUNTS.example));
+            await shot(page, `usage-counts-ask-${locale}${at}-details`);
+            // The page behind must not draw over what is sent.
+            const covered = await card.locator('.usage-counts-card-details').evaluate((el) => {
+                const { left, top, width, height } = el.getBoundingClientRect();
+                return [0.1, 0.3, 0.5, 0.7, 0.9].flatMap((x) => [0.1, 0.5, 0.95].map((y) => document.elementFromPoint(left + x * width, top + y * height)))
+                    .filter((hit) => !el.contains(hit)).map((hit) => hit?.className ?? 'off screen');
+            });
+            expect(covered).toEqual([]);
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.usage-counts-card')).toEqual([]);
+            await card.locator('.usage-counts-card-actions button').nth(1).click();
+            await expect(card).toHaveCount(0);
+        });
+    }
+}
+
+test('the usage counts question in dark', async ({ page }) => {
+    await open(page, '', 'en', withUsageQuestion, 'dark');
+    const card = page.locator('.usage-counts-card');
+    await expect(card).toBeVisible({ timeout: 20_000 });
+    await card.locator('summary').click();
+    await shot(page, 'usage-counts-ask-en-dark-details');
+    expect(await audit(page)).toEqual([]);
+});
+
+const USAGE_STATES = {
+    off: {},
+    sent: { enabled: true, last_sent: '2026-12-21', last_payload: { ...USAGE_COUNTS.example, first: ['day'], age: 'month' } },
+    blocked: { enabled: true, blocked_by: { kind: 'env', name: 'DO_NOT_TRACK' } },
+};
+
+for (const locale of ['ar', 'en']) {
+    for (const [state, over] of Object.entries(USAGE_STATES)) {
+        test(`usage counts in Settings › Privacy, ${state} (${locale})`, async ({ page }) => {
+            await open(page, '', locale, async (p) => {
+                await withSettingsPanes(p);
+                await p.route('**/api/settings/usage-counts', (route) => route.fulfill({ json: { ...USAGE_COUNTS, ...over } }));
+            });
+            const sidebar = page.getByRole('button', { name: /Open sidebar/ });
+            if (await sidebar.isVisible()) await sidebar.click();
+            await page.getByRole('button', { name: /Settings/ }).first().click();
+            await page.getByRole('dialog').locator('[data-section="privacy"]').click();
+            const card = page.locator('.settings-card', { has: page.locator('[data-settings-target="usage-counts"]') });
+            await expect(card.locator('.usage-counts-payload')).toBeVisible();
+            await card.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+            await shot(page, `usage-counts-settings-${state}-${locale}`);
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.settings-card:has([data-settings-target="usage-counts"])')).toEqual([]);
         });
     }
 }

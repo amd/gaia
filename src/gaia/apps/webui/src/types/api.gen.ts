@@ -405,6 +405,7 @@ export interface ApiSchemas {
   UntrackedWork: UntrackedWork;
   UpdateScheduleRequest: UpdateScheduleRequest;
   UpdateSessionRequest: UpdateSessionRequest;
+  UsageCountsSetting: UsageCountsSetting;
   UsageDay: UsageDay;
   UsageModel: UsageModel;
   UsageReport: UsageReport;
@@ -4796,6 +4797,9 @@ export interface UpdateSessionRequest {
   system_prompt?: string | null;
   title?: string | null;
   title_is_custom?: boolean | null;
+}
+export interface UsageCountsSetting {
+  enabled: boolean;
 }
 export interface UsageDay {
   cloud: UsageTokens;

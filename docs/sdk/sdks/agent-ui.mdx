@@ -1210,6 +1210,26 @@ Deleting a chat deletes its copies.
     range; **500** when the setting was saved but something could not be deleted.
   </Accordion>
 
+  <Accordion title="GET /api/settings/usage-counts">
+    Whether this install may be counted, and everything it sends:
+    `{"enabled": null, "blocked_by": null, "example": {...}, "last_payload": null,
+    "last_sent": null, "error": null}`. `enabled` is `null` until the user has been
+    asked, and only `true` sends anything. `blocked_by` names what stops counting
+    whatever the setting says, such as `{"kind": "env", "name": "DO_NOT_TRACK"}`.
+    Stored as `usage_counts` in `~/.gaia/config.json`. See
+    [Usage counts](/guides/privacy#usage-counts).
+  </Accordion>
+
+  <Accordion title="PUT /api/settings/usage-counts">
+    Set `enabled` to `true` or `false` and return the same view. `false` deletes
+    this PC's record of earlier counts. This PC only: a paired phone can't change it.
+  </Accordion>
+
+  <Accordion title="POST /api/settings/usage-counts/asked">
+    Save the one-time question as a no before it is shown: `{"asked": true}`.
+    **409** when it was already asked or answered. This PC only.
+  </Accordion>
+
   <Accordion title="GET /api/settings/undo">
     The retention limits and current use:
     `{"retention_days": 7, "max_mb": 500, "used_bytes": 18233, "turns": 3, "path": "..."}`.

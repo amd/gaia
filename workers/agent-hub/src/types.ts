@@ -47,6 +47,14 @@ export interface Env {
   MAX_ARTIFACT_BYTES?: string;
   /** Max size of an artifact published by reference (straight to R2), in bytes. */
   MAX_REFERENCED_ARTIFACT_BYTES?: string;
+  /**
+   * Usage-count totals (`POST /usage`), in a database of their own: this public
+   * Worker must never be able to write to the admin dashboard's. Absent until
+   * the maintainer creates it; the route then answers 503.
+   */
+  USAGE_DB?: D1Database;
+  /** Per-address limit on `POST /usage`; Cloudflare keeps the counter, not us. */
+  USAGE_LIMITER?: RateLimit;
 }
 
 /** A publisher resolved from a bearer token. */

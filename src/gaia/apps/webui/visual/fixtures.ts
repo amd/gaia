@@ -143,6 +143,16 @@ export const RESOURCES = {
 };
 
 /** Thirty days of answers for the Usage panel: mostly on this PC, a few in the cloud. */
+/** Settings › Privacy: this install is not counted, by the user's choice. */
+export const USAGE_COUNTS = {
+    enabled: false,
+    blocked_by: null,
+    example: { v: 1, app: 'desktop', version: '0.28.2', os: 'windows', first: ['day', 'week', 'month'], age: 'new' },
+    last_payload: null,
+    last_sent: null,
+    error: null,
+};
+
 export const USAGE_REPORT = (() => {
     const day = (i: number) => new Date(NOW.getTime() - (29 - i) * 86_400_000).toISOString().slice(0, 10);
     const local = noisy(14, 10, 21).slice(0, 30).map((n) => Math.round(n));
@@ -459,6 +469,8 @@ const ROUTES: Record<string, unknown> = {
     // Nobody has chosen, as on a fresh install.
     'GET /harness': harness('full', {}, { auto: true, auto_reason: 'ram' }),
     // No update since the last start, so no What's new list.
+    // Already answered, so no screen shows the usage counts question unless its test asks.
+    'GET /settings/usage-counts': USAGE_COUNTS,
     'GET /whats-new': { due: false, version: '0.28.0', releases: null, earlier: 0, releases_url: 'https://amd-gaia.ai/docs/releases' },
     'GET /memory/embedder': {
         device: 'gpu', chosen: false, default_device: 'gpu',

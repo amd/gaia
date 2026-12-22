@@ -502,6 +502,8 @@ class GaiaConfig:
     feature_tier: Optional[str] = None
     flagship_agent: Optional[str] = None
     device_pairing: bool = False
+    #: Whether this install is counted (gaia.usage_counts). ``None``: never asked.
+    usage_counts: Optional[bool] = None
     hybrid_cheap_model: Optional[str] = None
     hybrid_strong_model: Optional[str] = None
     hybrid_classifier_model: Optional[str] = None
@@ -584,9 +586,12 @@ class GaiaConfig:
             return cls._check_hybrid_policy(value, "gaia config")
         if key == "embedding_device":
             return cls._check_embedding_device(value, "gaia config", offering=True)
+        if key == "usage_counts" and value is None:
+            return None
         if cls._is_int_field(key):
             return cls._whole_number(key, value)
-        if not cls._is_bool_field(key) or isinstance(value, bool):
+        is_switch = cls._is_bool_field(key) or key == "usage_counts"
+        if not is_switch or isinstance(value, bool):
             return value
         word = str(value).strip().lower()
         if word not in cls._BOOL_WORDS:
@@ -1000,6 +1005,13 @@ class GaiaConfig:
                         "Fix it by hand, or delete the key to go back to the "
                         "default."
                     )
+        counted = data.get("usage_counts")
+        if counted is not None and not isinstance(counted, bool):
+            raise GaiaConfigError(
+                f"GAIA config at {config_file}: 'usage_counts' must be true or "
+                f"false (unquoted), but it is {counted!r}. Fix it by hand, or "
+                "delete the key; nothing is counted until it is true."
+            )
         mode = data.get("lemonade_mode")
         if mode is not None and mode not in ("gaia", "external"):
             raise GaiaConfigError(

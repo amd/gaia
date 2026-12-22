@@ -412,6 +412,11 @@ SECTIONS = (
     ),
     (
         "agent_ui",
+        "What you can do › Stay in control › Usage counts you choose",
+        "GAIA asks once whether it may count your install, and sends nothing unless you say yes. **Settings → Privacy** shows every part of the message and lets you change your mind.\n\n**Good for:** helping GAIA without giving up privacy. · Usage counts",
+    ),
+    (
+        "agent_ui",
         "What you can do › Connect and extend › Connectors",
         "Give GAIA your mail, calendar, files, GitHub or web search. It still asks before it acts for you. Mail and calendar need the large local model or a cloud model.\n\n**Good for:** asking about your inbox without opening it. · Connectors",
     ),
@@ -1173,7 +1178,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Privacy › Privacy settings in detail",
-        "- **Local only.** **Settings → Privacy → Local only** refuses every cloud provider, so no chat can leave this PC. See Cloud providers and keys.\n- **Where your data is kept.** **Settings → Privacy** shows the folder, with **Open folder**. Chats, documents, memory and settings live under `~/.gaia` on this PC; see Where things live.\n- **Private chats** aren't saved to memory; see Private chat.\n- **Deleting chats.** **Settings → Privacy → Delete all chats** removes every chat; see Delete a chat for what goes with them.\n- **Deleting old chats.** **Settings → Privacy → Delete chats older than** deletes chats with no activity in that many days (1–3650), now and every six hours after. It is off by default, so chats are kept until you delete them. Pinned chats and a chat with a turn running are kept; memory and undo copies go with each chat, as with **Delete**, and the TUI's sessions and the messaging adapters' transcripts follow the same setting. Deleted text is overwritten on disk. The CLI equivalent is `gaia config set chat_retention_days 30` (`0` keeps everything).\n- **Undo history.** **Settings → Privacy → Undo history** sets how long the copies behind Undo are kept.\n- **Logs you share.** Secrets are removed from saved logs, but a log can quote your chats; see Logs.",
+        "- **Local only.** **Settings → Privacy → Local only** refuses every cloud provider, so no chat can leave this PC. See Cloud providers and keys.\n- **Where your data is kept.** **Settings → Privacy** shows the folder, with **Open folder**. Chats, documents, memory and settings live under `~/.gaia` on this PC; see Where things live.\n- **Private chats** aren't saved to memory; see Private chat.\n- **Deleting chats.** **Settings → Privacy → Delete all chats** removes every chat; see Delete a chat for what goes with them.\n- **Deleting old chats.** **Settings → Privacy → Delete chats older than** deletes chats with no activity in that many days (1–3650), now and every six hours after. It is off by default, so chats are kept until you delete them. Pinned chats and a chat with a turn running are kept; memory and undo copies go with each chat, as with **Delete**, and the TUI's sessions and the messaging adapters' transcripts follow the same setting. Deleted text is overwritten on disk. The CLI equivalent is `gaia config set chat_retention_days 30` (`0` keeps everything).\n- **Undo history.** **Settings → Privacy → Undo history** sets how long the copies behind Undo are kept.\n- **Count this install.** Off unless you say yes. GAIA asks once, after setup; closing the question means no. **Settings → Privacy → Count this install** changes your answer, lists everything a count holds, and shows the last message exactly as sent. No ID and nothing from your chats or files; see Usage counts.\n- **Logs you share.** Secrets are removed from saved logs, but a log can quote your chats; see Logs.",
     ),
     (
         "agent_ui",
@@ -1503,7 +1508,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Settings and troubleshooting › Settings",
-        "| **Privacy** | Local only, where your data is kept, the troubleshooting report, undo history, **Delete all chats** and **Delete chats older than** | Privacy |\n| **Advanced** | Model server status, logs, the model server and llama.cpp backend, custom model ID | The model server, Logs |\n| **Developer** | **Developer mode**, who fixes things, tools for small models, dynamic tools, MCP servers | Improve GAIA while using it |\n| **About** | The version with **Copy version**; links to what's new, the documentation, the issue tracker and the license | Below |",
+        "| **Privacy** | Local only, **Count this install**, where your data is kept, the troubleshooting report, undo history, **Delete all chats** and **Delete chats older than** | Privacy |\n| **Advanced** | Model server status, logs, the model server and llama.cpp backend, custom model ID | The model server, Logs |\n| **Developer** | **Developer mode**, who fixes things, tools for small models, dynamic tools, MCP servers | Improve GAIA while using it |\n| **About** | The version with **Copy version**; links to what's new, the documentation, the issue tracker and the license | Below |",
     ),
     (
         "agent_ui",
@@ -1598,7 +1603,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Settings and troubleshooting › Settings › Privacy",
-        "local only, where your data is kept, the **Troubleshooting report** (what GAIA saw when a model failed, saved on this PC and never sent anywhere until you attach it), **Undo history**, **Delete all chats** and **Delete chats older than** a number of days. See Privacy.",
+        "local only, **Count this install** (whether GAIA may count this PC as in use, off unless you say yes, with everything it sends), where your data is kept, the **Troubleshooting report** (what GAIA saw when a model failed, saved on this PC and never sent anywhere until you attach it), **Undo history**, **Delete all chats** and **Delete chats older than** a number of days. See Privacy.",
     ),
     (
         "agent_ui",
@@ -1759,6 +1764,46 @@ SECTIONS = (
         "agent_ui",
         "Settings and troubleshooting › Troubleshooting",
         "More fixes are in the troubleshooting reference.",
+    ),
+    (
+        "agent_ui",
+        "Privacy",
+        "GAIA runs on your PC, and your chats, documents and memory are stored there. There is no crash reporting and no per-action tracking, and usage counts are **off unless you say yes**.",
+    ),
+    (
+        "agent_ui",
+        "Privacy › Usage counts",
+        "GAIA's developers can't tell how many people use it. The desktop app asks once, after setup, whether it may count your install. If you say yes, it sends one short message on days you use it, at most once a day.\n\n**Turn it on or off** any time in **Settings → Privacy → Count this install**. Closing the question without answering means no, and GAIA doesn't ask again.",
+    ),
+    (
+        "agent_ui",
+        "Privacy › Usage counts › What is sent",
+        'This is the whole message:\n\n```json\n{"v": 1, "app": "desktop", "version": "0.28.2", "os": "windows", "first": ["day", "week", "month"], "age": "new"}\n```\n\n| Key | What it says |\n|-----|--------------|\n| `v` | The format of this message |\n| `app` | The GAIA app you use |\n| `version` | Its version |\n| `os` | `windows`, `linux` or `macos` |\n| `first` | Whether this is your install\'s first count today, this week or this month |\n| `age` | When this install was first counted: `new` (the last 7 days), `month` (the last 35 days) or `older` |\n\nSettings shows the last message exactly as it was sent.',
+    ),
+    (
+        "agent_ui",
+        "Privacy › Usage counts › What is never sent",
+        "- An ID, your name or an account. Nothing in the message tells your install apart from another one like it.\n- Chats, files or memory.\n- The models or providers you use.\n- Your hardware or location.\n\nNo analytics company is involved. The message goes to GAIA's own server, `hub.amd-gaia.ai`, which adds one to its totals and keeps only those. Like any website, the server sees your internet address when the message arrives. It uses the address to stop floods of messages and doesn't store it. The server runs on Cloudflare, which handles the connection.",
+    ),
+    (
+        "agent_ui",
+        "Privacy › Usage counts › How it counts without an ID",
+        "Your PC remembers when it was last counted, in `usage-counts.json` in GAIA's data folder (`~/.gaia`). That is how it knows whether a count is the first of the week. Turning the setting off deletes the file.",
+    ),
+    (
+        "agent_ui",
+        "Privacy › Usage counts › Keep it off everywhere",
+        "These stop every count, whatever the setting says. Settings tells you when one of them is in effect.\n\n| Where | How |\n|-------|-----|\n| One PC or a whole fleet | Set the environment variable `DO_NOT_TRACK=1` or `GAIA_NO_USAGE_COUNTS=1` |\n| The command line | `gaia config set usage_counts false` |\n| Automated builds | Nothing to do: GAIA never counts where `CI` or `GITHUB_ACTIONS` is set |\n| Running GAIA from source | Nothing to do: development builds are never counted |",
+    ),
+    (
+        "agent_ui",
+        "Privacy › What else goes online",
+        "Usage counts are separate from the traffic GAIA needs to work:\n\n- **Downloads and updates.** Setup downloads the models you pick, Lemonade Server and the GAIA agent, and GAIA checks for new versions of itself.\n- **Cloud models,** only if you pick one. The conversation goes to that provider. **Settings → Privacy → Local only** refuses them all; see Privacy settings.\n- **Web tools and connectors,** when you use them. A web search or page fetch goes to the site it reaches, with any model.\n\nLocal only is about where your chats run. It doesn't change the usage count setting.",
+    ),
+    (
+        "agent_ui",
+        "Privacy › Problem reports",
+        "When a model call fails, GAIA saves a report on your PC. It stays there unless you share it; see problem reports.",
     ),
     (
         "tui",

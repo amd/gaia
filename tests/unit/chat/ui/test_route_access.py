@@ -75,6 +75,7 @@ PC_ONLY = {
     "POST /api/messaging/discord/stop",
     "POST /api/schedules",
     "POST /api/schedules/{name:path}/run",
+    "POST /api/settings/usage-counts/asked",
     "POST /api/setup/models-folder",
     "POST /api/setup/npu/memlock-fix",
     "POST /api/spending/allow-month",
@@ -82,6 +83,7 @@ PC_ONLY = {
     "PUT /api/chat/permissions",
     "PUT /api/harness",
     "PUT /api/sessions/{session_id}/artifacts/content",
+    "PUT /api/settings/usage-counts",
 }
 
 NOT_ON_LISTENER = {
@@ -96,6 +98,7 @@ NOT_ON_LISTENER = {
     "GET /api/memory/stream-discovery",
     "GET /api/memory/stream-inference",
     "GET /api/providers",
+    "GET /api/settings/usage-counts",
     "GET /api/setup/report/{name}",
     "GET /api/tunnel/status",
     "POST /api/connectors/eval-mailbox",
