@@ -20,7 +20,7 @@ export async function createSchedule(name: string, interval: string, prompt: str
 }
 
 /** Change when a schedule runs and what it asks; its chat and run history stay. */
-export async function editSchedule(name: string, interval: string, prompt: string, allowDesktop = false): Promise<Schedule> {
+export async function editSchedule(name: string, interval: string, prompt: string, allowDesktop?: boolean): Promise<Schedule> {
     return apiFetch('PATCH', `/schedules/${encodeURIComponent(name)}`, { interval, prompt, allow_desktop: allowDesktop, timezone: browserTimeZone() });
 }
 
