@@ -4672,6 +4672,17 @@
         "title": "Free Up Gb",
         "type": "number"
       },
+      "model": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Model"
+      },
       "need_gb": {
         "title": "Need Gb",
         "type": "number"
