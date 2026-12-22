@@ -637,4 +637,5 @@ jobs:
             --max-turns 100
             --model ${{ env.AUDIT_MODEL }}
             --allowedTools Read,Grep,Glob,Bash
+            --disallowedTools Agent,Task
             --permission-mode default
