@@ -5196,6 +5196,49 @@ for (const locale of ['en', 'ar']) {
     }
 }
 
+/** Buttons and fields matching *selector* that are on screen and under 44 px tall or wide. */
+const smallTargets = (page: Page, selector: string): Promise<string[]> =>
+    page.locator(selector).evaluateAll((els) => els
+        .map((el) => ({ box: el.getBoundingClientRect(), name: el.getAttribute('aria-label') ?? el.textContent ?? '' }))
+        .filter(({ box }) => box.width > 0 && (box.width < 43.5 || box.height < 43.5))
+        .map(({ box, name }) => `${name.trim()} ${Math.round(box.width)}x${Math.round(box.height)}`));
+
+for (const locale of ['en', 'de', 'ar']) {
+    for (const theme of ['light', 'dark'] as const) {
+        test(`the Settings menu never sits above a section at phone width (${locale}, ${theme})`, async ({ page }) => {
+            await page.setViewportSize({ width: 390, height: 844 });
+            await open(page, '', locale, withSettingsPanes, theme);
+            await expect(page.locator('.sidebar-toggle')).toBeVisible();
+            await page.keyboard.press('Control+,');
+            const dialog = page.getByRole('dialog');
+            await expect(dialog.locator('[data-section="general"]')).toBeVisible();
+            await shot(page, `settings-phone-${locale}-${theme}-list`);
+            // The closed sidebar drawer waits off screen at this width; judge the settings window.
+            const problems = async () => (await audit(page)).filter((p) => /settings|scrolls sideways/.test(p));
+            expect(await problems()).toEqual([]);
+
+            for (const section of ['general', 'privacy', 'about']) {
+                const item = dialog.locator(`[data-section="${section}"]`);
+                // Back leaves the list where it was, so the row is on screen again.
+                if (!(await item.isVisible())) await dialog.locator('.settings-back').click();
+                await item.click();
+                await expect(dialog.locator('.settings-pane-title')).toBeVisible();
+                await shot(page, `settings-phone-${locale}-${theme}-${section}`);
+                const top = await dialog.locator('.settings-scroll').evaluate((el) => el.getBoundingClientRect().top);
+                expect(top, 'the menu takes the screen from the section').toBeLessThanOrEqual(64);
+                expect(await smallTargets(page, '.settings-back, .settings-close')).toEqual([]);
+                expect(await problems()).toEqual([]);
+            }
+            await dialog.locator('.settings-back').click();
+            await expect(dialog.locator('[data-section="about"]')).toBeFocused();
+            await expect(dialog.locator('[data-section="about"]')).toBeInViewport();
+            expect(await smallTargets(page, '.settings-nav :is(button, input), .settings-close')).toEqual([]);
+            // The way out stays put however far the list has scrolled.
+            await expect(dialog.locator('.settings-close')).toBeInViewport({ ratio: 1 });
+        });
+    }
+}
+
 const lastColor = (page: Page): Promise<string> =>
     page.evaluate(() => (window as unknown as { __colors: { color: string }[] }).__colors.at(-1)?.color ?? '');
 
@@ -7116,6 +7159,7 @@ for (const locale of ['ar', 'en']) {
         await open(page, '', locale, async (p) => { await withSettingsPanes(p); await withDesktopBridges(p, update); });
         await page.getByRole('button', { name: /Open sidebar/ }).click();
         await page.getByRole('button', { name: /Settings/ }).first().click();
+        await page.getByRole('dialog').locator('[data-section="general"]').click();
         const updates = page.locator('.settings-disclosure', { hasText: /Updates/ });
         await expect(updates).toBeVisible();
         await page.locator('#updates-mode').scrollIntoViewIfNeeded();

@@ -353,6 +353,8 @@ interface ChatState {
     fileBrowserFromLibrary: boolean;
     /** Open settings section, or null when settings is closed. */
     settingsSection: SettingsSection | null;
+    /** Settings was opened without naming a section; a phone shows the section list first. */
+    settingsList: boolean;
     /** Setup was asked to run again from Settings. */
     setupAgain: boolean;
     runSetupAgain: (on: boolean) => void;
@@ -415,6 +417,8 @@ interface ChatState {
     /** Open Settings › Connectors with *connectorId*'s tile open. */
     openConnectorSettings: (connectorId: string) => void;
     jumpToSetting: (jump: SettingsJump, provider?: ProviderId) => void;
+    /** Phone: go back from the open section to the list. */
+    showSettingsList: () => void;
     closeSettings: () => void;
     setShowMemoryDashboard: (show: boolean) => void;
     setShowUsageDashboard: (show: boolean) => void;
@@ -807,6 +811,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     showFileBrowser: false,
     fileBrowserFromLibrary: false,
     settingsSection: null,
+    settingsList: false,
     setupAgain: false,
     runSetupAgain: (on) => set({ setupAgain: on }),
     settingsProvider: null,
@@ -878,19 +883,23 @@ export const useChatStore = create<ChatState>((set, get) => ({
     leaveFileBrowser: () => set({ showFileBrowser: false, fileBrowserFromLibrary: false }),
     openSettings: (section, provider) => set((s) => ({
         settingsSection: section ?? s.lastSettingsSection,
+        settingsList: section === undefined,
         settingsProvider: provider ?? null,
         settingsConnector: null,
         settingsJump: null,
     })),
     openConnectorSettings: (connectorId) => set({
         settingsSection: 'connectors',
+        settingsList: false,
         settingsProvider: null,
         settingsConnector: connectorId,
         settingsJump: null,
     }),
-    jumpToSetting: (jump, provider) => set({ settingsSection: jump.section, settingsProvider: provider ?? null, settingsConnector: null, settingsJump: jump }),
+    jumpToSetting: (jump, provider) => set({ settingsSection: jump.section, settingsList: false, settingsProvider: provider ?? null, settingsConnector: null, settingsJump: jump }),
+    showSettingsList: () => set({ settingsList: true, settingsJump: null }),
     closeSettings: () => set((s) => ({
         settingsSection: null,
+        settingsList: false,
         settingsProvider: null,
         settingsConnector: null,
         settingsJump: null,

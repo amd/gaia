@@ -1625,6 +1625,7 @@ export interface DiscoveryCommitItem {
 export interface DiskShort {
   free_gb: number;
   free_up_gb: number;
+  model?: string | null;
   need_gb: number;
   path: string;
 }

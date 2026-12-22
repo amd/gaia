@@ -1432,13 +1432,14 @@ class TestMaybeUpdateSessionTitleHonorsPin:
         assert gen.await_args.kwargs["assistant_msg"] == ""
 
 
-def _resident_title_client(model_id, reply):
-    """A model client with *model_id* loaded on two slots, answering *reply*."""
+def _resident_title_client(model_id, reply, recipe=None, slots=2):
+    """A model client with *model_id* loaded on *slots* slots, answering *reply*."""
     client = MagicMock()
-    client.health_check.return_value = {
-        "all_models_loaded": [{"model_name": model_id, "type": "llm"}]
-    }
-    client.slot_count.return_value = 2
+    loaded = {"model_name": model_id, "type": "llm"}
+    if recipe:
+        loaded["recipe"] = recipe
+    client.health_check.return_value = {"all_models_loaded": [loaded]}
+    client.slot_count.return_value = slots
     client.chat_completions.return_value = {
         "choices": [{"message": {"content": reply}}]
     }
@@ -1507,10 +1508,10 @@ class TestTitleAfterAKeyChange:
 class TestSessionTitleRequest:
     """The 24-token title request must not be spent on a thinking model's reasoning."""
 
-    def _sent_kwargs(self, model_id):
+    def _sent_kwargs(self, model_id, **loaded):
         from gaia.ui import _chat_helpers as ch
 
-        client = _resident_title_client(model_id, "Trip plan")
+        client = _resident_title_client(model_id, "Trip plan", **loaded)
         with patch("gaia.llm.lemonade_client.LemonadeClient", return_value=client):
             title = asyncio.run(
                 ch._generate_session_title(
@@ -1829,8 +1830,18 @@ class TestSessionTitleRequest:
         assert sent["max_tokens"] == 24
 
     def test_a_model_off_llama_cpp_gets_no_template_switch(self):
-        sent = self._sent_kwargs("gemma4-it-e2b-FLM")
+        sent = self._sent_kwargs("gemma4-it-e2b-FLM", recipe="flm")
         assert "chat_template_kwargs" not in sent
+
+    def test_a_loom_model_gaia_does_not_know_titles_with_thinking_off(self):
+        """Qwen4 under a Loom name GAIA doesn't list thought through all 24
+        tokens and named no chat, so every message tried again (#11257)."""
+        sent = self._sent_kwargs(
+            "Qwen4-35B-A3B-UD-Q4_K_XL-Loom", recipe="loom", slots=1
+        )
+        assert sent["chat_template_kwargs"] == {"enable_thinking": False}
+        # One slot: no side slot to pin to.
+        assert "id_slot" not in sent
 
     def test_a_model_that_always_reasons_gets_room_for_it(self):
         """gpt-oss cannot stop reasoning: at 24 tokens, ~6 went to reasoning

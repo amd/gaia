@@ -1426,11 +1426,11 @@ describe('Chat App Integration', () => {
       expect(dialogCss).toContain('.settings-body {');
     });
 
-    it('should go full-screen with a horizontal nav on mobile', () => {
+    it('should go full-screen on mobile, with the section list filling it', () => {
       const mobile = dialogCss.slice(dialogCss.indexOf('@media (max-width: 768px)'));
       expect(dialogCss).toContain('@media (max-width: 768px)');
       expect(mobile).toMatch(/\.settings-dialog\s*\{[^}]*flex-direction:\s*column/);
-      expect(mobile).toMatch(/\.settings-nav\s*\{[^}]*flex-direction:\s*row/);
+      expect(mobile).toMatch(/\.settings-nav\s*\{[^}]*flex:\s*1;[^}]*width:\s*100%/);
     });
 
     it('should have danger zone styles', () => {

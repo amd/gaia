@@ -832,7 +832,7 @@ export interface PreflightReport {
     blockers: string[];
     warnings: string[];
     /** The drive setup is short of space on, and by how much; null when none is. */
-    disk_short?: { need_gb: number; free_gb: number; free_up_gb: number; path: string } | null;
+    disk_short?: { need_gb: number; free_gb: number; free_up_gb: number; path: string; /** The chat model it's for; null for GAIA itself. */ model?: string | null } | null;
 }
 
 // ── MCP Server Types ──────────────────────────────────────────────────────
