@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -105,6 +106,159 @@ TEST_F(FileToolsTest, FileRead_OneRepeatedCharacterIsDescribedNotReturned) {
     for (int i = 0; i < 600; ++i) rows += "0,0\n";
     json ranged = tool.callback({{"path", writeFile("zeros.csv", rows)}, {"start_line", 1}, {"end_line", 5}});
     EXPECT_EQ(ranged.value("note", "").find("no real content"), std::string::npos);
+}
+
+// ---------------------------------------------------------------------------
+// file_read on documents: the text, never the file's own bytes
+// ---------------------------------------------------------------------------
+
+namespace {
+
+const fs::path kDocumentFixtures = fs::path(GAIA_TEST_FIXTURES_DIR) / "documents";
+
+std::string bytesOf(const fs::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+/// A PATH with no pdftotext on it, as on a PC where poppler was never installed.
+struct NoProgramsOnPath {
+    std::string saved = std::getenv("PATH") ? std::getenv("PATH") : "";
+    explicit NoProgramsOnPath(const fs::path& empty) { testsupport::setEnv("PATH", empty.string()); }
+    ~NoProgramsOnPath() { testsupport::setEnv("PATH", saved); }
+};
+
+void expectOffsiteNotes(const json& result) {
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    const std::string content = result["content"].get<std::string>();
+    for (const char* shown : {"--- Page 1 ---", "Halden Robotics - Offsite Planning Notes", "Budget approved: 18,400 USD",
+                              "--- Page 2 ---", "2. Ken sends the catering order for 42 people."}) {
+        EXPECT_NE(content.find(shown), std::string::npos) << shown << " is missing from: " << content;
+    }
+    EXPECT_LT(content.find("--- Page 1 ---"), content.find("Budget approved"));
+    EXPECT_LT(content.find("--- Page 2 ---"), content.find("catering order"));
+    for (const char* source : {"%PDF", "endobj", "/Type /Page", "stream"}) {
+        EXPECT_EQ(content.find(source), std::string::npos) << "PDF source reached the model: " << source;
+    }
+    EXPECT_EQ(result.value("truncated", true), false);
+    EXPECT_NE(result.value("note", "").find("PDF (2 pages"), std::string::npos) << result.dump();
+}
+
+}  // namespace
+
+TEST_F(FileToolsTest, FileRead_APdfComesBackAsItsTextNotItsSource) {
+    const fs::path pdf = kDocumentFixtures / "offsite_notes.pdf";
+    ASSERT_TRUE(fs::exists(pdf)) << pdf;
+    // The trap: this PDF's source is nearly all ASCII, so it passes for a text file.
+    ASSERT_NE(textKind(bytesOf(pdf).substr(0, 8192)), TextKind::Binary);
+
+    ToolInfo tool = FileIOTools::fileRead();
+    expectOffsiteNotes(tool.callback({{"path", pdf.string()}}));
+
+    // Known by its header, whatever the file is called.
+    const fs::path renamed = tempDir_ / "download.dat";
+    fs::copy_file(pdf, renamed);
+    expectOffsiteNotes(tool.callback({{"path", renamed.string()}}));
+
+    const json second = tool.callback({{"path", pdf.string()}, {"start_line", 9}});
+    ASSERT_FALSE(second.contains("error")) << second.dump();
+    EXPECT_EQ(second["content"].get<std::string>().find("Budget approved"), std::string::npos) << second.dump();
+    EXPECT_NE(second["content"].get<std::string>().find("Action items"), std::string::npos) << second.dump();
+}
+
+TEST_F(FileToolsTest, FileRead_APdfIsReadOnAPcWithNoPdfProgram) {
+    const fs::path empty = tempDir_ / "empty-path";
+    fs::create_directories(empty);
+    NoProgramsOnPath path(empty);
+    expectOffsiteNotes(FileIOTools::fileRead().callback({{"path", (kDocumentFixtures / "offsite_notes.pdf").string()}}));
+}
+
+TEST_F(FileToolsTest, FileRead_APdfThatCannotBeReadIsAnErrorNotItsBytes) {
+    const std::string broken = writeFile("broken.pdf", "%PDF-1.3\n1 0 obj\n<< /Type /Nothing >>\nendobj\nno pages here\n");
+    const json result = FileIOTools::fileRead().callback({{"path", broken}});
+    ASSERT_TRUE(result.contains("error")) << result.dump();
+    EXPECT_NE(result["error"].get<std::string>().find("PDF"), std::string::npos) << result.dump();
+    EXPECT_FALSE(result.contains("content")) << result.dump();
+    EXPECT_EQ(result.dump().find("endobj"), std::string::npos) << result.dump();
+}
+
+TEST_F(FileToolsTest, FileRead_AWorkbookComesBackSheetBySheet) {
+    const fs::path xlsx = kDocumentFixtures / "regional_sales.xlsx";
+    ASSERT_TRUE(fs::exists(xlsx)) << xlsx;
+    ToolInfo tool = FileIOTools::fileRead();
+    const fs::path macros = tempDir_ / "regional_sales.xlsm";
+    fs::copy_file(xlsx, macros);
+    for (const fs::path& book : {xlsx, macros}) {
+        const json result = tool.callback({{"path", book.string()}});
+        ASSERT_FALSE(result.contains("error")) << result.dump();
+        EXPECT_EQ(result["sheets"], json::array({"Summary", "Returns", "Notes"})) << result.dump();
+        const std::string content = result["content"].get<std::string>();
+        for (const char* shown : {"Sheet: Summary", "Halden Robotics FY2026 Sales", "Columns: Region, Units, Revenue",
+                                  "Region: North | Units: 120 | Revenue: 48250.5", "Region: West | Units: 143 | Revenue: 61975.25",
+                                  "Sheet: Returns", "Region: West | Returned: 7 | Reason: Wrong model", "Sheet: Notes",
+                                  "Owner: Priya | Note: Re-check South revenue before the board meeting"}) {
+            EXPECT_NE(content.find(shown), std::string::npos) << shown << " is missing from: " << content;
+        }
+        // The title row above the header is a title, not the column names.
+        EXPECT_LT(content.find("Halden Robotics FY2026 Sales"), content.find("Columns: Region"));
+        EXPECT_LT(content.find("Sheet: Summary"), content.find("Sheet: Returns"));
+        EXPECT_LT(content.find("Sheet: Returns"), content.find("Sheet: Notes"));
+        EXPECT_EQ(content.find("PK"), std::string::npos) << content;
+        const std::string note = result.value("note", "");
+        EXPECT_NE(note.find("3 sheets (Summary, Returns, Notes)"), std::string::npos) << note;
+        EXPECT_NE(note.find("sheet_name=None"), std::string::npos) << note;
+    }
+}
+
+TEST_F(FileToolsTest, FileRead_ALongWorkbookIsCutAt32KbAndReadOnByLine) {
+    const fs::path xlsx = kDocumentFixtures / "long_ledger.xlsx";
+    ASSERT_TRUE(fs::exists(xlsx)) << xlsx;
+    ToolInfo tool = FileIOTools::fileRead();
+    const json first = tool.callback({{"path", xlsx.string()}});
+    ASSERT_FALSE(first.contains("error")) << first.dump().substr(0, 400);
+    EXPECT_EQ(first.value("truncated", false), true);
+    const std::string content = first["content"].get<std::string>();
+    EXPECT_LE(content.size(), 32u * 1024u + 40u);
+    EXPECT_NE(content.find("... [output truncated at 32 KB]"), std::string::npos);
+    EXPECT_NE(content.find("Entry: E-0001 | Account: Account 1 | Amount: 3.5"), std::string::npos) << content.substr(0, 300);
+    EXPECT_EQ(content.find("Grand total"), std::string::npos);
+    // A sheet past the cut is still named, and the note says where to read on.
+    EXPECT_EQ(first["sheets"], json::array({"Ledger", "Totals"}));
+    const int total = first["lines"].get<int>();
+    EXPECT_EQ(total, 1506);  // Ledger: heading, columns, 1500 rows; a blank line; Totals: heading, columns, 1 row
+    const int shown = static_cast<int>(std::count(content.begin(), content.end(), '\n'));
+    const std::string note = first.value("note", "");
+    EXPECT_NE(note.find("Lines 1 to " + std::to_string(shown) + " of 1506"), std::string::npos) << note;
+    EXPECT_NE(note.find("start_line=" + std::to_string(shown + 1)), std::string::npos) << note;
+
+    const json next = tool.callback({{"path", xlsx.string()}, {"start_line", shown + 1}});
+    ASSERT_FALSE(next.contains("error")) << next.dump().substr(0, 400);
+    char entry[32];
+    std::snprintf(entry, sizeof(entry), "Entry: E-%04d", shown - 1);  // line 3 is E-0001
+    EXPECT_EQ(next["content"].get<std::string>().rfind(entry, 0), 0u) << next["content"].get<std::string>().substr(0, 200);
+
+    const json tail = tool.callback({{"path", xlsx.string()}, {"start_line", total - 2}});
+    EXPECT_EQ(tail.value("truncated", true), false);
+    EXPECT_EQ(tail["content"].get<std::string>(), "Sheet: Totals\nColumns: Label, Value\nLabel: Grand total | Value: 3939375");
+}
+
+TEST_F(FileToolsTest, FileRead_AWordFileComesBackAsItsParagraphs) {
+    const fs::path docx = fs::path(GAIA_REPO_FIXTURES_DIR) / "gaia" / "tiers_documents" / "orion_onboarding.docx";
+    ASSERT_TRUE(fs::exists(docx)) << docx;
+    const json result = FileIOTools::fileRead().callback({{"path", docx.string()}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_NE(result["content"].get<std::string>().find("Orion"), std::string::npos) << result.dump().substr(0, 600);
+    EXPECT_NE(result.value("note", "").find("Word document"), std::string::npos) << result.dump().substr(0, 600);
+}
+
+TEST_F(FileToolsTest, FileRead_AWorkbookThatCannotBeOpenedSaysWhy) {
+    // A password-protected or legacy workbook is an OLE2 file under an .xlsx name.
+    const std::string ole2("\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1", 8);
+    const json locked = FileIOTools::fileRead().callback({{"path", writeFile("locked.xlsx", ole2 + std::string(600, '\0'))}});
+    EXPECT_NE(locked.value("error", "").find("password-protected"), std::string::npos) << locked.dump();
+    const json text = FileIOTools::fileRead().callback({{"path", writeFile("notes.xlsx", "just some text\n")}});
+    EXPECT_NE(text.value("error", "").find("not a valid .xlsx"), std::string::npos) << text.dump();
+    EXPECT_FALSE(text.contains("content")) << text.dump();
 }
 
 TEST_F(FileToolsTest, FileRead_AMissingFileNamesTheNearMatchBesideIt) {

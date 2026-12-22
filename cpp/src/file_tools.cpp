@@ -28,6 +28,7 @@
 #include <string>
 #include <vector>
 
+#include "gaia/document_index.h"
 #include "gaia/ignore.h"
 #include "gaia/process.h"
 #include "gaia/secrets.h"
@@ -652,7 +653,9 @@ ToolInfo FileIOTools::fileRead() {
     ToolInfo info;
     info.name = "file_read";
     info.description =
-        "Read the contents of a file. Optionally specify a line range with "
+        "Read the contents of a file. A PDF, Word (.docx), Excel (.xlsx) or "
+        "PowerPoint (.pptx) file comes back as its text: every page, sheet or slide. "
+        "Optionally specify a line range with "
         "start_line and end_line (1-based, inclusive). The returned "
         "content_hash anchors later edits: file_write and file_edit refuse to "
         "touch the file if it changed after this read.";
@@ -957,6 +960,96 @@ static std::string tableSummary(const std::vector<std::string>& names,
     return out.size() == headerBytes ? "" : out;
 }
 
+namespace {
+
+/// The reader for a file whose bytes are not its text: ".pdf", ".docx", ".xlsx" or ".pptx", else "".
+std::string documentReader(const std::string& path, const std::string& head) {
+    if (head.rfind("%PDF-", 0) == 0) return ".pdf";
+    const std::string ext = gaia::detail::lowerAscii(fs::u8path(path).extension().u8string());
+    if (ext == ".xlsm") return ".xlsx";  // the same workbook parts, plus macros that are not read
+    return ext == ".docx" || ext == ".xlsx" || ext == ".pptx" ? ext : "";
+}
+
+/// A document's extracted text as a file_read result: pages, sheets or slides under their own
+/// headings, cut to the same 32 KB and line range as a text file.
+json readDocument(const std::string& path, const std::string& reader, int startLine, int endLine,
+                  const std::string& contentHash) {
+    constexpr size_t kMaxReadBytes = 32 * 1024;
+    std::vector<std::pair<int, std::string>> parts;
+    try {
+        parts = DocumentIndex::extractPages(path, reader);
+    } catch (const std::runtime_error& e) {
+        return json{{"error", e.what()}, {"path", path}};
+    }
+
+    std::string text;
+    json sheets = json::array();
+    for (const auto& [number, body] : parts) {
+        const size_t end = body.find_last_not_of(" \t\r\n");
+        if (end == std::string::npos) continue;
+        if (!text.empty()) text += "\n\n";
+        if (reader == ".pdf") text += "--- Page " + std::to_string(number) + " ---\n";
+        if (reader == ".xlsx" && body.rfind("Sheet: ", 0) == 0) sheets.push_back(body.substr(7, body.find('\n') - 7));
+        text.append(body, 0, end + 1);
+    }
+
+    std::string content;
+    bool truncated = false;
+    int totalLines = 0, firstShown = 0, lastShown = 0;
+    std::istringstream lines(text);
+    for (std::string line; std::getline(lines, line);) {
+        ++totalLines;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if ((startLine > 0 && totalLines < startLine) || (endLine > 0 && totalLines > endLine) || truncated) continue;
+        if (content.size() + line.size() > kMaxReadBytes) {
+            truncated = true;
+            if (firstShown) continue;
+            // One line past the limit (a long paragraph): show its start, cut between characters.
+            size_t cut = kMaxReadBytes;
+            while (cut > 0 && (static_cast<unsigned char>(line[cut]) & 0xC0) == 0x80) --cut;
+            line.resize(cut);
+        }
+        if (firstShown) content.push_back('\n');
+        else firstShown = totalLines;
+        lastShown = totalLines;
+        content += line;
+    }
+    if (truncated) content += "\n... [output truncated at 32 KB]";
+
+    const std::string kind = reader == ".pdf" ? "a PDF" : reader == ".docx" ? "a Word document"
+                             : reader == ".xlsx" ? "an Excel workbook" : "a PowerPoint presentation";
+    const auto counted = [](size_t n, const char* what) { return std::to_string(n) + " " + what + (n == 1 ? "" : "s"); };
+    std::string note = "This is the text read out of " + kind;
+    if (reader == ".pdf") note += " (" + counted(parts.size(), "page") + " with text)";
+    if (reader == ".pptx") note += " (" + counted(parts.size(), "slide") + ")";
+    if (reader == ".xlsx") {
+        note += " with " + counted(sheets.size(), "sheet") + " (";
+        for (size_t i = 0; i < sheets.size(); ++i) note += (i ? ", " : "") + sheets[i].get<std::string>();
+        note += "), each under its \"Sheet:\" line";
+    }
+    note += "; answer from it. start_line and end_line count lines of this text, and file_edit cannot change the file.";
+    if (truncated) {
+        note += " Lines " + std::to_string(firstShown) + " to " + std::to_string(lastShown) + " of " +
+                std::to_string(totalLines) + " are shown: read on with start_line=" + std::to_string(lastShown + 1) + ".";
+    }
+    if (reader == ".xlsx") {
+        note += " To total or compare many rows, read the file by its path in a script and name the sheet "
+                "(pandas.read_excel(path, sheet_name=None) returns every sheet; the default is only the first).";
+    }
+    json out{
+        {"content", content},
+        {"lines", totalLines},
+        {"path", path},
+        {"truncated", truncated},
+        {"content_hash", contentHash},
+        {"note", note},
+    };
+    if (reader == ".xlsx") out["sheets"] = sheets;
+    return out;
+}
+
+}  // namespace
+
 json FileIOTools::doFileRead(const json& args) {
     static constexpr size_t kMaxReadBytes = 32 * 1024;
     static constexpr size_t kChunkBytes = 64 * 1024;
@@ -1087,6 +1180,10 @@ json FileIOTools::doFileRead(const json& args) {
 
         const std::string hash = sha.hex();
         FileStateTracker::instance().recordHash(path, hash, totalBytes);
+
+        // A document's bytes are not its text, even where they pass for text (an ASCII PDF).
+        const std::string reader = documentReader(path, head);
+        if (!reader.empty()) return readDocument(path, reader, startLine, endLine, shortHash(hash));
 
         // Binary bytes shown as text are noise a small model can loop on.
         const TextKind kind = textKind(head);

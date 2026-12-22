@@ -72,7 +72,9 @@ public:
                            ChunkingConfig chunking = {});
 
     /// Split a file into page-tagged text. Throws with the reason a file can't be read.
-    static std::vector<std::pair<int, std::string>> extractPages(const std::string& path);
+    /// `asExtension` (".pdf", ".xlsx") names the format when the file's own name does not.
+    static std::vector<std::pair<int, std::string>> extractPages(const std::string& path,
+                                                                 const std::string& asExtension = "");
 
     /// A PDF page's text with each run of unreadable glyphs (U+FFFD, e.g. a
     /// table's dot leaders) and stray control characters made one space.
