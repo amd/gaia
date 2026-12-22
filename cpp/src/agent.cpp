@@ -2569,7 +2569,8 @@ std::string Agent::toolResultForModel(const std::string& tool, const json& toolA
     // A result that fits its limit is shown whole, as before.
     if (static_cast<int>(full.size()) <= maxChars) return full;
     // Sized from the window the model is loaded with, so the summary call fits it.
-    const int window = turnWindow(cfg, runsOnHostedProvider(cfg));
+    const bool hosted = runsOnHostedProvider(cfg);
+    const int window = turnWindow(cfg, hosted);
     trs::Tier tier = trs::Tier::Verbatim;
     if (window > 0) {
         // Measured on this chat, but never below the guess: one result can be denser than the chat.
@@ -2578,6 +2579,8 @@ std::string Agent::toolResultForModel(const std::string& tool, const json& toolA
     } else if (estimateTokens(full) > trs::kSummarizeFloorTokens) {
         tier = trs::Tier::Summarize;
     }
+    // A local model takes minutes to read a result this size; a file search costs no model time.
+    if (tier == trs::Tier::Summarize && !hosted) tier = trs::Tier::Spill;
     if (tier == trs::Tier::Verbatim) return clippedOutput(full, maxChars, storeToolOutput(full));
 
     const int id = storeToolOutput(full);

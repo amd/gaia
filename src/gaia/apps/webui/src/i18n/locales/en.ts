@@ -3281,6 +3281,7 @@ export const enMessages = {
     'setup.models.warn.tooBigNoNumbers': "May not run on this PC: it may need more memory than this PC has for models.",
     'setup.models.warn.tight': 'Leaves your other apps little memory, so your PC may slow down while it runs.',
     'setup.blocked': "This PC can't run GAIA's models as it is. Details say why; a cloud model still works.",
+    'setup.blockedDisk': 'Not enough free disk space. Setup needs {need} on {drive}, and only {free} is free. Free up {freeUp} there, then check again. A cloud model still works.',
     'setup.download.working': 'Setting things up…',
     'setup.download.now': 'Now: {name}',
     'setup.download.partsReady': '{done} of {total} parts ready',

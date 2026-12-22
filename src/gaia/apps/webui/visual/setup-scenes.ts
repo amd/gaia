@@ -316,6 +316,11 @@ const SERVER_FAILED = {
 };
 
 const HARDWARE = { compatible: true, blockers: [], warnings: [], ram_gb: 128, gpu_name: 'AMD Radeon 8060S', npu_detected: true, disk_free_gb: 25, lemonade_running: true };
+const HARDWARE_DISK_SHORT = {
+    ...HARDWARE, compatible: false, disk_free_gb: 2.1,
+    blockers: [`Not enough disk space: downloading ${GEMMA_ID} needs about 8.0 GB, but only 2.1 GB is free on ${PLAN.disk.path}.`],
+    disk_short: { need_gb: 8, free_gb: 2.1, free_up_gb: 5.9, path: PLAN.disk.path },
+};
 /** No model server answered, so the GPU, NPU and model memory are unknown (#9584). */
 const HARDWARE_TWO_GPUS = { ...HARDWARE, gpu_name: DGPU_NAME, gpu_names: [DGPU_NAME, 'AMD Radeon 8060S'] };
 const HARDWARE_NO_SERVER = { ...HARDWARE, gpu_name: null, npu_detected: null, lemonade_running: false };
@@ -608,6 +613,17 @@ export const SETUP_SCENES: SetupScene[] = [
         reach: async (page) => {
             await toPlan(page);
             await expect(page.locator('.setup-stage .setup-error')).toBeVisible();
+        },
+    },
+    {
+        // Too little disk for the chat model: setup can't start until space is freed.
+        name: 'plan-disk-blocked',
+        answers: { plan: PLAN_SHORT, hardware: HARDWARE_DISK_SHORT },
+        reach: async (page) => {
+            await toPlan(page);
+            // One disk message, not the plan's own beside it.
+            await expect(page.locator('.setup-stage .setup-error')).toHaveCount(1);
+            await page.locator('.setup-stage .setup-error .dl-details').scrollIntoViewIfNeeded();
         },
     },
     {
