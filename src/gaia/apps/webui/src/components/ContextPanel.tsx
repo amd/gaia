@@ -174,9 +174,12 @@ function Cost({ cost }: { cost: TurnPerformance['cost'] }) {
     return <span className="cp-unknown">{t('ctx.unknown')}</span>;
 }
 
-/** Whether every measured turn ran on this PC, so the chat has no amount of money to show. */
+const isLocal = (x: TurnPerformance): boolean => x.cost.kind === 'local';
+
+/** Whether the chat ran on this PC, so it has no amount of money to show; a failed turn with no reply costs nothing. */
 function allLocal({ turns, totals }: ChatPerformance): boolean {
-    return totals.usd === 0 && totals.unpriced_turns === 0 && turns.every((x) => x.cost.kind === 'local');
+    return totals.usd === 0 && totals.unpriced_turns === 0
+        && turns.some(isLocal) && turns.every((x) => isLocal(x) || x.cost.kind === 'no_reply');
 }
 
 function ChatTotals({ perf }: { perf: ChatPerformance }) {
@@ -204,7 +207,7 @@ function ChatTotals({ perf }: { perf: ChatPerformance }) {
                     ? unknown
                     : totals.unpriced_turns > 0
                     ? <span title={t('ctx.unpricedTitle', { n: totals.unpriced_turns })}>{t('ctx.unpriced', { usd: totals.usd.toFixed(2), n: totals.unpriced_turns })}</span>
-                    : totals.usd === 0 ? '$0' : t('ctx.about', { usd: totals.usd.toFixed(2) })}
+                    : totals.usd === 0 ? t('ctx.costZero') : t('ctx.about', { usd: totals.usd.toFixed(2) })}
             </Row>
         </dl>
     );

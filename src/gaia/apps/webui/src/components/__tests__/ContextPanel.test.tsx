@@ -244,6 +244,31 @@ describe('ContextPanel', () => {
         expect(screen.getByText('Cost').nextSibling).toHaveTextContent('about $0.04');
     });
 
+    it('shows no amount of money for a chat on this PC with a turn that got no reply', async () => {
+        mockedApi.getChatPerformance.mockResolvedValue(perf([
+            { ...TURN, message_id: 1, cost: { kind: 'no_reply', usd: null } }, TURN,
+        ]));
+        render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
+        await screen.findByText('In the model');
+        fireEvent.click(screen.getByRole('button', { name: 'This chat' }));
+        expect(screen.getByText('Where it ran').nextSibling).toHaveTextContent('On this PC');
+        expect(panel()).not.toHaveTextContent('$');
+        expect(screen.queryByText('Cost')).toBeNull();
+    });
+
+    it('does not call a cloud chat whose turns all got no reply local', async () => {
+        mockedApi.getChatPerformance.mockResolvedValue(perf([
+            { ...TURN, message_id: 1, cost: { kind: 'no_reply', usd: null } },
+            { ...TURN, cost: { kind: 'no_reply', usd: null } },
+        ]));
+        render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
+        await screen.findByText('In the model');
+        fireEvent.click(screen.getByRole('button', { name: 'This chat' }));
+        expect(screen.getByText('Cost').nextSibling).toHaveTextContent('$0');
+        expect(screen.queryByText('Where it ran')).toBeNull();
+        expect(panel()).not.toHaveTextContent('On this PC');
+    });
+
     it('shows an overflowed chat cost and tool-call count as unknown, without crashing', async () => {
         const overflowed = perf();
         overflowed.totals = { ...overflowed.totals, usd: null, tool_calls: null, unpriced_turns: 1 };

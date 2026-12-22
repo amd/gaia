@@ -2364,6 +2364,7 @@ export const enMessages = {
     'ctx.costUnreported': 'Not reported',
     'ctx.listPriceTitle': '${usd} at list price',
     'ctx.about': 'about ${usd}',
+    'ctx.costZero': '$0',
     'ctx.turns': 'Turns measured',
     'ctx.totalTime': 'Total time',
     'ctx.unpricedTitle': '{n} turn(s) with no cost estimate: the model has no known price, or its usage wasn’t reported',
