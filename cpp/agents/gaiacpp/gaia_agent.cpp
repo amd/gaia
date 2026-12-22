@@ -8276,7 +8276,7 @@ bool GaiaAgent::mayChangeFiles(const std::vector<CallSeen>& calls) {
             continue;
         }
         if (!readShellRun(c.output).ran) continue;
-        const std::string command = bashCommandAsRun(c.args.is_object() ? strArg(c.args, "command") : std::string());
+        const std::string command = c.args.is_object() ? strArg(c.args, "command") : std::string();
         if (shellChangesCode(command) || std::regex_search(command, writes) || std::regex_search(command, runs) ||
             std::regex_search(command, redirect)) {
             return true;

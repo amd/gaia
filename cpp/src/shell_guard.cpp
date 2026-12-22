@@ -45,7 +45,6 @@ struct Part {
     enum Kind { Lit, Var, Sub, Unknown } kind = Lit;
     std::string text;     // literal text, variable name, or substitution body
     bool quoted = false;  // inside quotes: no splitting, no wildcard
-    size_t at = std::string::npos;  // where a substitution's body starts, when it is spelled there as in `text`
 };
 
 struct Word {
@@ -77,7 +76,6 @@ struct Token {
     std::string heredoc;   // body, for << and <<-
     bool hasBody = false;
     bool bodyExpands = false;  // an unquoted delimiter: the shell expands $ and ` in the body
-    size_t begin = 0, end = 0;  // where it sits in the line
 };
 
 bool isNameStart(char c) { return std::isalpha(static_cast<unsigned char>(c)) || c == '_'; }
@@ -102,7 +100,6 @@ public:
         const size_t n = s_.size();
         while (i < n) {
             const char c = s_[i];
-            const size_t begin = i, had = out.size();
             if (c == ' ' || c == '\t' || c == '\r') {
                 ++i;
             } else if (c == '\\' && i + 1 < n && s_[i + 1] == '\n') {
@@ -173,10 +170,6 @@ public:
                 if (!word(i, t.word)) return false;
                 out.push_back(std::move(t));
             }
-            if (out.size() > had) {
-                out.back().begin = begin;
-                out.back().end = i;
-            }
         }
         return true;
     }
@@ -207,15 +200,13 @@ private:
 
     bool backtick(size_t& i, Word& w, bool quoted) {
         std::string body;
-        const size_t from = i + 1;
         for (++i; i < s_.size() && s_[i] != '`'; ++i) {
             if (s_[i] == '\\' && i + 1 < s_.size()) ++i;
             body += s_[i];
         }
         if (i >= s_.size()) return false;
-        const bool verbatim = body.size() == i - from;
         ++i;
-        w.parts.push_back({Part::Sub, body, quoted, verbatim ? from : std::string::npos});
+        w.parts.push_back({Part::Sub, body, quoted});
         return true;
     }
 
@@ -281,7 +272,7 @@ private:
         if (next == '(') {
             const size_t end = closing(i + 2, '(', ')');
             if (end == std::string::npos) return false;
-            w.parts.push_back({Part::Sub, s_.substr(i + 2, end - i - 2), quoted, i + 2});
+            w.parts.push_back({Part::Sub, s_.substr(i + 2, end - i - 2), quoted});
             i = end + 1;
             return true;
         }
@@ -331,7 +322,7 @@ private:
                 // Process substitution: the command runs, and the word is a pipe's name.
                 const size_t end = closing(i + 2, '(', ')');
                 if (end == std::string::npos) return false;
-                w.parts.push_back({Part::Sub, s_.substr(i + 2, end - i - 2), true, i + 2});
+                w.parts.push_back({Part::Sub, s_.substr(i + 2, end - i - 2), true});
                 w.parts.back().kind = Part::Sub;
                 w.lit("/dev/fd/63", true);
                 processSubstitution = true;
@@ -2935,55 +2926,6 @@ public:
     std::string unpackAt_, linkAt_;
 };
 
-// cmd.exe's null device, as written with no quotes.
-bool isNulWord(const std::string& written) {
-    std::string name = detail::lowerAscii(written);
-    if (!name.empty() && name.back() == ':') name.pop_back();
-    return name == "nul" || name == "\\\\.\\nul" || name == "//./nul";
-}
-
-// The last token of the test (`[[ a > b ]]`) or arithmetic (`((a > b))`) starting at `t`, where > compares; else `t`.
-size_t comparisonEnd(const std::vector<Token>& tokens, size_t t) {
-    const auto is = [&](size_t k, const char* op) { return tokens[k].kind == Token::Op && tokens[k].text == op; };
-    if (tokens[t].word.bare() == "[[") {
-        for (size_t k = t + 1; k < tokens.size() && !is(k, ";"); ++k) {
-            if (tokens[k].word.bare() == "]]") return k;
-        }
-        return t;
-    }
-    if (!is(t, "(") || t + 1 >= tokens.size() || !is(t + 1, "(") || tokens[t].end != tokens[t + 1].begin) return t;
-    int depth = 0;
-    for (size_t k = t; k < tokens.size(); ++k) {
-        if (is(k, "(")) ++depth;
-        if (is(k, ")") && --depth == 0) return is(k - 1, ")") && tokens[k - 1].end == tokens[k].begin ? k : t;
-    }
-    return t;
-}
-
-// Where `text`, which starts at `offset` of the line, redirects to nul: {start, length}.
-void findNulTargets(const std::string& text, size_t offset, int depth, std::vector<std::pair<size_t, size_t>>& found) {
-    std::vector<Token> tokens;
-    if (depth > kMaxDepth || !Lexer(text).run(tokens)) return;
-    static const std::set<std::string> toFile = {">", ">>", ">|", ">&", "&>", "&>>", "<", "<>"};
-    size_t compared = 0;  // tokens before this one sit in a comparison
-    for (size_t t = 0; t < tokens.size(); ++t) {
-        if (t >= compared) {
-            const size_t end = comparisonEnd(tokens, t);
-            if (end != t) compared = end + 1;
-        }
-        const Token& token = tokens[t];
-        if (token.kind != Token::WordT) continue;
-        for (const Part& part : token.word.parts) {
-            if (part.kind == Part::Sub && part.at != std::string::npos) {
-                findNulTargets(part.text, offset + part.at, depth + 1, found);
-            }
-        }
-        if (t == 0 || t < compared || tokens[t - 1].kind != Token::Redir || !toFile.count(tokens[t - 1].text)) continue;
-        const size_t length = token.end - token.begin;
-        if (isNulWord(text.substr(token.begin, length))) found.emplace_back(offset + token.begin, length);
-    }
-}
-
 }  // namespace
 
 ShellJudgement judgeShellCommand(const std::string& command, const std::string& cwd,
@@ -3016,7 +2958,11 @@ ShellJudgement judgeShellCommand(const std::string& command, const std::string& 
         (void)value;
     }
     Judge judge(ws, env, out);
-    judge.script(bashCommandAsRun(command), st, 0);
+#ifdef _WIN32
+    judge.script(rewriteCmdNullRedirects(command), st, 0);  // as ShellSession hands it to bash
+#else
+    judge.script(command, st, 0);
+#endif
     // A link that appears part-way through a line can't be followed by a check made before the line runs.
     if (out.compound && (judge.unpacks_ || judge.movesLinks_) && out.opaque.empty()) {
         out.opaque = judge.unpacks_ ? "it unpacks an archive, and the archive may hold links: run the unpack as its own command"
@@ -3024,24 +2970,6 @@ ShellJudgement judgeShellCommand(const std::string& command, const std::string& 
         out.opaqueAt = judge.unpacks_ ? judge.unpackAt_ : judge.linkAt_;
     }
     return out;
-}
-
-std::string nulRedirectsToDevNull(const std::string& command) {
-    if (detail::lowerAscii(command).find("nul") == std::string::npos) return command;
-    std::vector<std::pair<size_t, size_t>> found;
-    findNulTargets(command, 0, 0, found);
-    std::sort(found.rbegin(), found.rend());
-    std::string out = command;
-    for (const auto& [at, length] : found) out.replace(at, length, "/dev/null");
-    return out;
-}
-
-std::string bashCommandAsRun(const std::string& command) {
-#ifdef _WIN32
-    return nulRedirectsToDevNull(command);
-#else
-    return command;
-#endif
 }
 
 }  // namespace gaia
