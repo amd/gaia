@@ -1409,7 +1409,8 @@ constexpr SectionEntry kSections[] = {
          "in the model against time in GAIA (tools, waiting on you, GAIA's own work),\n"
          "tool calls, model loads and model memory. A turn on a cloud model also shows its\n"
          "cost; one on this PC says **On this PC**, with no amount of money. Hover a number\n"
-         "for the exact value. Anything that was not measured says \"unknown\". The panel reads nothing\n"
+         "for the exact value. Anything that was not measured says \"unknown\", such as the\n"
+         "writing speed of a one-word answer; hover it for the reason. The panel reads nothing\n"
          "until you open it.",
      "",
      ""},
@@ -2375,7 +2376,9 @@ constexpr SectionEntry kSections[] = {
          "  model and how much was tools. While a model on this PC writes, **Speed**\n"
          "  shows how fast it is writing right now, with a dot beside its name; once the\n"
          "  answer ends, the answer's measured speed takes its place. A cloud model\n"
-         "  shows its speed only once the answer ends.",
+         "  shows its speed only once the answer ends. An answer too short to time, such\n"
+         "  as one word, has no speed of its own: the tile keeps the last speed it\n"
+         "  measured for that model, or shows a dash.",
      "",
      ""},
     {"agent_ui",
@@ -2448,7 +2451,7 @@ constexpr SectionEntry kSections[] = {
          "  for your approval isn't counted.\n"
          "- **Writing speed by day** for each model on this PC. Each day's figure is the\n"
          "  median over answers with prompts of a similar size, since writing slows as a\n"
-         "  chat grows. A day more than 15% slower than the two weeks before it is\n"
+         "  chat grows, and answers too short to time are left out. A day more than 15% slower than the two weeks before it is\n"
          "  marked **Slower**, which can point to a busy or hot PC.\n"
          "- A table of each model: where it runs, its answers, tokens, speed, wait for\n"
          "  the first word, and its cost or saving.",
