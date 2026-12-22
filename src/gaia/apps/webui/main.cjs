@@ -327,7 +327,12 @@ let devServers = null;
 
 /** Where the agent finds the pane's bridge; the backend is told through PANE_DISCOVERY_ENV. */
 function paneDiscoveryFile() {
-  return paneDiscoveryPath({ devQa: Boolean(devQa), userDataDir: app.getPath("userData"), gaiaDir: _GAIA_DIR });
+  return paneDiscoveryPath({
+    devQa: Boolean(devQa),
+    customUserData: app.commandLine.hasSwitch("user-data-dir"),
+    userDataDir: app.getPath("userData"),
+    gaiaDir: _GAIA_DIR,
+  });
 }
 /** @type {ReturnType<typeof startTerminalService>} */
 let terminalManager = null;
