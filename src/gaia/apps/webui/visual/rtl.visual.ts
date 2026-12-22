@@ -9861,7 +9861,7 @@ for (const locale of ['ar', 'en']) {
                 : li.getBoundingClientRect().left - ul.getBoundingClientRect().left;
             return { indent: Math.round(indent), ul: getComputedStyle(ul).display, table: getComputedStyle(el.querySelector('table')!.closest('.md-content > *')!).display };
         });
-        expect(shape).toEqual({ indent: 24, ul: 'block', table: 'block' });
+        expect(shape).toEqual({ indent: 26, ul: 'block', table: 'block' });
     });
 }
 

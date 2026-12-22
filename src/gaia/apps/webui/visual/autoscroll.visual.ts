@@ -88,7 +88,7 @@ async function streamingChat(page: Page, locale = 'en'): Promise<void> {
     await box.press('Enter');
     await expect.poll(() => list(page).evaluate((el) => el.scrollHeight - el.clientHeight), { timeout: 15_000 })
         .toBeGreaterThan(900);
-    await expect.poll(() => distFromBottom(page), { timeout: 5_000 }).toBeLessThan(40);
+    await expect.poll(() => distFromBottom(page), { timeout: 5_000, intervals: [20] }).toBeLessThan(40);
 }
 
 async function wheelOverList(page: Page, deltaY: number): Promise<void> {
@@ -120,6 +120,8 @@ test('a card above toggling mid-stream does not stop following', async ({ page }
         await expect.poll(() => distFromBottom(page), {
             message: 'the reply stopped following after a card above changed size',
             timeout: 3_000,
+            // The list catches up every 100ms; the default waits can land between catch-ups each time.
+            intervals: [20],
         }).toBeLessThan(40);
     }
 });
