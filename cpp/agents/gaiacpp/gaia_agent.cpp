@@ -2466,7 +2466,7 @@ void GaiaAgent::onTurnStart() {
     // The list only grows within a chat: the tools lead the prompt, so a change re-reads the whole chat.
     if (nativeToolSelection()) {
         if (past.empty()) selectedTools_.clear();
-        const auto wanted = selectTurnTools(tools(), turnRequest());
+        const auto wanted = selectTurnTools(tools(), turnRequest(), !selectedTools_.empty());
         selectedTools_.insert(wanted.begin(), wanted.end());
     }
     const fs::path here = fs::u8path(workingFolder());

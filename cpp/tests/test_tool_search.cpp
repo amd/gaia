@@ -143,6 +143,21 @@ TEST(SearchToolsTest, ProjectionRanksRelevantToolsAndRespectsDisabledTools) {
     EXPECT_EQ(r.buildOpenAiToolSchemas().size(), 17u);
 }
 
+TEST(SearchToolsTest, FollowUpsRequireStrongMatchesOrNamedTools) {
+    auto r = sampleRegistry();
+    r.registerTool(tool("zebra_inventory", "Count animals at the zoo"));
+    const std::string recall = "How many invoices did you count for Spain?";
+    EXPECT_TRUE(selectTurnTools(r, recall).count("zebra_inventory"));
+    EXPECT_FALSE(selectTurnTools(r, recall, true).count("zebra_inventory"));
+    EXPECT_FALSE(selectTurnTools(r, "Count animals", true).count("zebra_inventory"));
+    EXPECT_TRUE(selectTurnTools(r, "Check zebra inventory", true).count("zebra_inventory"));
+    EXPECT_TRUE(selectTurnTools(r, "Count animals in inventory", true).count("zebra_inventory"));
+    r.registerTool(tool("archive", "Pack files"));
+    EXPECT_TRUE(selectTurnTools(r, "Archive this", true).count("archive"));
+    const auto hits = searchTools(r, {}, "count");
+    EXPECT_NE(hits.at("tools").dump().find("zebra_inventory"), std::string::npos);
+}
+
 TEST(SearchToolsTest, NativeSearchAddsSchemaOnNextStep) {
     testsupport::EnvGuard mode(settingName(Setting::DynamicTools));
     mode.set("yes");
