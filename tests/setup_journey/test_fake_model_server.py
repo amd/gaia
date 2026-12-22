@@ -728,6 +728,7 @@ class TestPromptCache:
     """FAKE_LEMONADE_PROMPT_CACHE: what each chat request had to read again."""
 
     LONG = "Rules. " * 400
+    LOOM = "Qwen4-35B-A3B-Loom"
 
     def _reread(self, tmp_path, model, conversations, load=""):
         """Send each conversation in turn; how much of its prompt each one re-read."""
@@ -745,54 +746,42 @@ class TestPromptCache:
             for messages in conversations:
                 _post(url, "/chat/completions", {"model": model, "messages": messages})
         lines = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
-        return [x for x in lines if "reread_tokens" in x]
+        return [x["reread_tokens"] for x in lines if "reread_tokens" in x]
 
     def _chat(self, *said):
         roles = ["system", *["user", "assistant"] * 5]
         return [{"role": r, "content": c} for r, c in zip(roles, said)]
 
-    def test_llamacpp_keeps_a_chat_beside_a_side_request(self, tmp_path):
+    @pytest.mark.parametrize("slots, kept", [(3, True), (1, False)])
+    def test_slots_come_from_the_load(self, tmp_path, slots, kept):
         first = self._chat(self.LONG, "one")
         side = self._chat("Name this chat.", "one")
         second = self._chat(self.LONG, "one", "Not the reply it gave.", "two")
-        load = "--parallel 3 --kv-unified"
+        load = f"--parallel {slots} --cache-ram 0"
         read = self._reread(tmp_path, GEMMA, [first, side, second], load)
-        assert read[0]["reread_tokens"] == read[0]["prompt_tokens"] > 600
-        assert read[1]["slot"] != read[0]["slot"] == read[2]["slot"]
-        assert read[2]["reread_tokens"] < 40
+        assert read[0] > 600
+        assert (read[2] < 40) == kept
 
-    @pytest.mark.parametrize(
-        "model, load",
-        [
-            (GEMMA, "--parallel 1 --cache-ram 0"),
-            ("Qwen4-35B-A3B-Loom", ""),
-            ("gemma4-it-e4b-FLM", ""),
-        ],
-    )
-    def test_one_slot_loses_the_chat_to_a_side_request(self, tmp_path, model, load):
+    @pytest.mark.parametrize("sent_back", [True, False])
+    def test_loom_needs_its_reasoning_back(self, tmp_path, sent_back):
+        reasoning = {"reasoning_content": "The user counts."}
         first = self._chat(self.LONG, "one")
-        side = self._chat("Name this chat.", "one")
-        read = self._reread(tmp_path, model, [first, side, first], load)
-        assert {r["slot"] for r in read} == {0}
-        assert read[2]["reread_tokens"] > read[2]["prompt_tokens"] - 20
-
-    def test_loom_needs_its_reasoning_back(self, tmp_path):
-        model = "Qwen4-35B-A3B-Loom"
+        reply = {"role": "assistant", "content": "Fine."}
+        said = {**reply, **reasoning} if sent_back else reply
+        script = tmp_path / "script.json"
+        rule = {"when": "o", "then": "Fine.", "reasoning": "The user counts."}
+        script.write_text(json.dumps([rule]), encoding="utf-8")
         with _server(
-            tmp_path, "--catalog", "--model", model, FAKE_LEMONADE_PROMPT_CACHE="1"
+            tmp_path,
+            "--catalog",
+            "--model",
+            self.LOOM,
+            "--script",
+            str(script),
+            FAKE_LEMONADE_PROMPT_CACHE="1",
         ) as url:
-            first = self._chat(self.LONG, "one")
-            ask = {"model": model, "messages": first}
-            _, reply = _post(url, "/chat/completions", ask)
-            said = json.loads(reply)["choices"][0]["message"]
-            more = {"role": "user", "content": "two"}
-            ask["messages"] = [*first, said, more]
-            _, kept = _post(url, "/chat/completions", ask)
-            without = {k: v for k, v in said.items() if k != "reasoning_content"}
-            ask["messages"] = [*first, without, more]
-            _, lost = _post(url, "/chat/completions", ask)
-        cached = [
-            json.loads(x)["usage"]["prompt_tokens_details"]["cached_tokens"]
-            for x in (kept, lost)
-        ]
-        assert cached[0] > 600 and cached[1] == 0
+            for messages in (first, [*first, said, {"role": "user", "content": "two"}]):
+                ask = {"model": self.LOOM, "messages": messages}
+                _, got = _post(url, "/chat/completions", ask)
+        cached = json.loads(got)["usage"]["prompt_tokens_details"]["cached_tokens"]
+        assert cached > 400 if sent_back else cached == 0

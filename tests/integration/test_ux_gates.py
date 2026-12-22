@@ -50,16 +50,19 @@ pytestmark = pytest.mark.integration
 
 FULL_MODEL = "Qwen4-35B-A3B-GGUF"
 SMALL_MODEL = "Gemma-4-E4B-it-GGUF"
-#: Engine -> the model GAIA offers on it. Loom and FastFlowLM hold one conversation.
-#: So does llama.cpp at Light and Balanced, which is every PC with up to 32 GB; at
-#: Full, GAIA loads it with three slots. The server takes the number from that load.
+#: Engine -> the model GAIA offers on it. At Light and Balanced, which is every PC
+#: with up to 32 GB, GAIA loads llama.cpp with one slot; at Full, with three. The
+#: server takes the number from that load. Loom and FastFlowLM keep several prompts
+#: but continue only from a whole one.
 ENGINES = {
     "llamacpp": FULL_MODEL,
     "loom": "Qwen4-35B-A3B-Loom",
     "flm": "gemma4-it-e4b-FLM",
 }
-#: Every size on the engine most people run, and the largest on the one-slot ones.
+#: Every size on the engine most people run, and the largest on the others.
 CHATS = [("llamacpp", size) for size in MODES] + [("loom", "full"), ("flm", "full")]
+#: What Loom thinks before it answers; its next prompt has to carry it.
+LOOM_REASONING = "The user wants a short reply, so I will give one."
 FOLLOW_UPS = (2, 3, 4)
 REPLY = " ".join(f"word{i}" for i in range(20))
 WORD_SECONDS = 0.02
@@ -170,7 +173,10 @@ def _new_world(root: Path, engine: str, size: str) -> World:
     world.mark_agent_installed()
     # On Loom the title comes back empty, as it did in #11257.
     title = "" if engine == "loom" else "One Word Replies"
-    world.play([{"when": _TITLE_PROMPT, "then": title}, *_script(world)])
+    rules = [{"when": _TITLE_PROMPT, "then": title}, *_script(world)]
+    if engine == "loom":
+        rules = [{**rule, "reasoning": LOOM_REASONING} for rule in rules]
+    world.play(rules)
     world.start_model_server(
         models=[model, SMALL_MODEL],
         FAKE_LEMONADE_PROMPT_CACHE="1",

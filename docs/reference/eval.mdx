@@ -346,9 +346,10 @@ Two checks run on pull requests. Neither needs a GPU.
 | The Agent UI | Typing and a streaming answer in a 160-message chat against a short one, a key press, and opening a long chat | `cd src/gaia/apps/webui && npm run perf:gate` |
 
 The first check runs the real app backend and gaiacpp against a fake model server that
-remembers prompts as the real engines do: one conversation on Loom, on the NPU, and on
-llama.cpp at Light and Balanced; three on llama.cpp at Full. So a request that would push
-the chat out of a real model's memory shows up as thousands of tokens read again.
+remembers prompts as the real engines do. llama.cpp has one slot at Light and Balanced
+and three at Full; Loom and the NPU keep several prompts but continue only from a whole
+one. So a request or a changed history that would make a real model start over shows up as
+thousands of tokens read again.
 
 - **When one fails,** the message names the metric, the value, the limit, what a person
   would feel, and the command to run it again. Raise a limit only with a reason in the PR.
