@@ -1086,6 +1086,23 @@ def _job_model(job: str) -> Optional[str]:
     )
 
 
+def _is_downloaded(model_id: str) -> bool:
+    """Whether the Lemonade setup uses lists *model_id* as downloaded."""
+    from gaia.llm.lemonade_client import LemonadeClientError
+
+    client = _client(_lemonade()["url"])
+    if client is None:
+        return False
+    try:
+        listed = client.list_models(show_all=True).get("data", [])
+    except LemonadeClientError as e:
+        raise SetupPlanError(f"Lemonade could not list its models: {e}") from e
+    return any(
+        e.get("downloaded") and model_choice.ids_match(e.get("id"), model_id)
+        for e in listed
+    )
+
+
 def model_need(job: str) -> Dict[str, Any]:
     """Whether *job* needs a model that isn't here, and which: the prompt's facts.
 
@@ -1108,15 +1125,24 @@ def model_need(job: str) -> Dict[str, Any]:
             "disk_free_gb": None,
             "off": "npu",
         }
+    nothing_needed = {
+        "job": job,
+        "needed": False,
+        "model": None,
+        "disk_free_gb": None,
+    }
+    # Every send asks this, so the full plan waits until a model is missing.
+    if model_id is None or _is_downloaded(model_id):
+        return nothing_needed
     plan = build_plan()
-    if model_id is None or not plan["lemonade"]["reachable"]:
-        return {"job": job, "needed": False, "model": None, "disk_free_gb": None}
+    if not plan["lemonade"]["reachable"]:
+        return nothing_needed
     entry = next(
         (e for e in plan["catalog"] if model_choice.ids_match(e["id"], model_id)),
         None,
     )
     if entry is None or entry["downloaded"]:
-        return {"job": job, "needed": False, "model": None, "disk_free_gb": None}
+        return nothing_needed
     return {
         "job": job,
         "needed": True,

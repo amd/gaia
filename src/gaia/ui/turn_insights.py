@@ -757,7 +757,7 @@ def model_now(model_id: Optional[str]) -> Dict[str, Any]:
     client = LemonadeClient(verbose=False)
     try:
         health = client.health_check(timeout=5)
-        system_info = client.get_system_info(timeout=5)
+        system_info = client.get_hardware_info(first_wait=5)
     except LemonadeClientError as exc:
         out["error"] = f"The model server did not answer at {client.base_url}: {exc}"
         return out

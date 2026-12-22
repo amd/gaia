@@ -136,6 +136,7 @@ def test_a_cloud_chat_with_no_vision_model_is_offered_the_download(
     chat_model, monkeypatch
 ):
     chat_model(NPU, last_model=CLOUD)
+    monkeypatch.setattr(setup_plan, "_is_downloaded", lambda _model: False)
     monkeypatch.setattr(
         setup_plan,
         "build_plan",
@@ -269,6 +270,7 @@ def test_only_the_tested_npu_build_reads_images(lookalike, chat_model):
 
 def test_setup_offers_no_download_for_npu_gemma(chat_model, monkeypatch):
     chat_model(NPU_GEMMA)
+    monkeypatch.setattr(setup_plan, "_is_downloaded", lambda _model: False)
     monkeypatch.setattr(
         setup_plan,
         "build_plan",
