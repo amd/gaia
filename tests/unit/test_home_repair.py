@@ -468,7 +468,8 @@ def test_the_desktop_app_reads_the_same_exit_code_and_marker():
     assert f'const DAMAGED_MARKER = "{hr.DAMAGED_MARKER}";' in service
 
 
-def test_an_agent_names_damaged_memory_and_the_repair_command(memory):
+def test_an_agent_names_damaged_memory_and_the_repair_command(memory, monkeypatch):
+    monkeypatch.delenv("GAIA_MEMORY_DISABLED", raising=False)
     from gaia.agents.base.memory import MemoryMixin
 
     memory.write_bytes(memory.read_bytes()[:4096] + os.urandom(200_000))
