@@ -333,7 +333,7 @@ def auto_parts_off(model: Optional[str], cloud: bool = False) -> Tuple[str, ...]
 
 def runs_in_the_cloud(run_mode: Optional[str], chat_model: Optional[str]) -> bool:
     """Whether chat runs on a cloud model: the saved run mode, or the model's id."""
-    if run_mode == "cloud":
+    if run_mode == "cloud" or (chat_model or "").startswith("claude-"):
         return True
     from gaia.llm.lemonade_client import cloud_model_provider
 

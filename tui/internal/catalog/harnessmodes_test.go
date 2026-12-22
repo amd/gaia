@@ -235,8 +235,6 @@ func TestCompactContextMatchesPython(t *testing.T) {
 	}
 }
 
-func gb(v float64) *float64 { return &v }
-
 // noCloud and fireworksIsCloud stand in for lemonade's cloud-id rule, which this package cannot import.
 func noCloud(string) bool { return false }
 
@@ -301,6 +299,7 @@ func TestHarnessSetupFromConfigReadsWhereChatRuns(t *testing.T) {
 		{`{"run_mode":"cloud","default_model":"Gemma-4-E4B-it-GGUF"}`, true, "full", "cloud"},
 		{`{"last_model":"fireworks.glm-5","default_model":"Gemma-4-E4B-it-GGUF"}`, true, "full", "cloud"},
 		{`{"default_model":"fireworks.glm-5"}`, true, "full", "cloud"},
+		{`{"last_model":"claude-opus-5-6"}`, true, "full", "cloud"},
 		{`{"last_model":"Gemma-4-E4B-it-GGUF","default_model":"fireworks.glm-5"}`, false, "light", "ram"},
 		{`{"run_mode":7,"last_model":7}`, false, "light", "ram"},
 	} {

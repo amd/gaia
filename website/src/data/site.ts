@@ -113,8 +113,8 @@ export interface Bullet {
 // What the agent does in both apps, each with the limit that applies to it:
 // Light mode (16 GB of RAM or less, local model) keeps chat, files, code, the
 // shell and the web but not document search; automations deliver through
-// Discord; mail, calendar and spreadsheets are withheld on the compact model
-// tier (Gemma E4B, the small Qwen3.5 models).
+// Discord; mail, calendar and spreadsheets start switched off with a small
+// model (Gemma E4B, the small Qwen3.5 models).
 export const CAPABILITIES: Bullet[] = [
   {
     title: 'Answers from your documents',

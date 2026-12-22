@@ -501,6 +501,7 @@ def test_a_cloud_chat_model_gets_everything_on_any_pc(ram, model):
 def test_cloud_is_the_saved_run_mode_or_a_cloud_model_id():
     assert hm.runs_in_the_cloud("cloud", "Qwen3.5-2B-GGUF")
     assert hm.runs_in_the_cloud("local", "fireworks.deepseek-v4p1-flash")
+    assert hm.runs_in_the_cloud("local", "claude-opus-5-6")
     assert not hm.runs_in_the_cloud("local", "Qwen3.5-2B-GGUF")
     assert not hm.runs_in_the_cloud(None, "user.Qwen3.5-2B-Text-GGUF")
     assert not hm.runs_in_the_cloud(None, None)

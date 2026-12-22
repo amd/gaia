@@ -175,3 +175,11 @@ def test_a_mac_tells_the_model_speech_is_off_and_not_to_improvise_it(monkeypatch
 def test_this_machine_is_judged_by_its_real_platform():
     proven = sys.platform in gaia.config.GaiaConfig.TESTED_SPEECH_OUTPUT_PLATFORMS
     assert (gaia.config.speech_output_unproven_reason() is None) == proven
+
+
+def test_a_claude_chat_gets_every_part_on_a_small_pc(monkeypatch, tmp_path):
+    monkeypatch.setenv("GAIA_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("GAIA_HARNESS_RAM_GB", "16")
+    features = features_for_model("claude-opus-5-6")
+    assert not withheld_tools(features)
+    assert not withheld_features_prompt(features)

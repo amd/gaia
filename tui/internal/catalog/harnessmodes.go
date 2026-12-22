@@ -626,7 +626,7 @@ func HarnessSetupFromConfig(raw []byte, isCloud func(model string) bool) (Harnes
 		last = DefaultChatModel
 	}
 	host.ChatModel = last
-	host.Cloud = runMode == cloudRunMode || isCloud(last)
+	host.Cloud = runMode == cloudRunMode || isCloud(last) || strings.HasPrefix(last, "claude-")
 	ram, err := InstalledRAMGB()
 	// A chosen mode needs no RAM figure: it only feeds the recommendation.
 	if err != nil && mode == "" {
