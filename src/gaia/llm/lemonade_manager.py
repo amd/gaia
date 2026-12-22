@@ -331,6 +331,8 @@ class LemonadeManager:
     # Server confirmed up for a cloud-model caller. Kept apart from
     # ``_initialized`` so a later local-model caller still gets the idle preload.
     _ready_for_cloud = False
+    # What the last ensure_ready said about a server that is up but busy.
+    _busy_notice: Optional[str] = None
     # Models whose skipped tool-calling probe was already reported.
     _probe_skip_reported: set = set()
     _log = get_logger(__name__)
@@ -594,9 +596,15 @@ class LemonadeManager:
             "the first request waits until it is free. If it never answers, "
             "check the Lemonade server log."
         )
+        cls._busy_notice = message
         cls._log.warning(message)
         if not quiet:
             print(f"⏳ {message}", file=sys.stderr, flush=True)
+
+    @classmethod
+    def busy_notice(cls) -> Optional[str]:
+        """The busy message from the last ``ensure_ready``, or None if it wasn't busy."""
+        return cls._busy_notice
 
     @classmethod
     def _wait_for_preload(cls, preload_done: threading.Event) -> None:
@@ -787,6 +795,7 @@ class LemonadeManager:
         """
         # Callers thread config values through verbatim — an unset (None)
         # floor means the default, never a TypeError at the ctx comparison.
+        cls._busy_notice = None
         requested_ctx = min_context_size
         chat_model = model or resolve_default_chat_model()
         is_cloud = cloud_model_provider(chat_model) is not None
@@ -1946,6 +1955,7 @@ class LemonadeManager:
         with cls._lock:
             cls._initialized = False
             cls._ready_for_cloud = False
+            cls._busy_notice = None
             cls._base_url = None
             cls._follows_gaia_lemonade = False
             cls._context_size = 0

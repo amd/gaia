@@ -480,8 +480,15 @@ def run_print(args, harness: str) -> int:
         # gaiacpp only reaches the model server; gaia -p starts GAIA's own.
         vision: List[str] = []
         if not getattr(args, "print_other_server", False):
+            from gaia.llm.lemonade_manager import LemonadeManager
+
             reached = _start_server(args.print_model, args.base_url, preload=False)
-            vision = vision_reader_switch(args, reached or args.base_url)
+            busy = LemonadeManager.busy_notice()
+            if busy:
+                # Picking an image reader would wait out two more timeouts.
+                print(f"⏳ gaia: {busy}", file=sys.stderr, flush=True)
+            else:
+                vision = vision_reader_switch(args, reached or args.base_url)
         return run_program(print_argv(binary, args, vision))
     except KeyboardInterrupt:
         return _emit_failure(output_format, "interrupted", code=130, kind="cancelled")

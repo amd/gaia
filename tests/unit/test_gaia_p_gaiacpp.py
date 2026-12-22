@@ -1047,3 +1047,34 @@ def test_another_model_server_gets_no_reader_from_gaias_server(
     assert _main(monkeypatch, argv) == 0
     assert "--vision-model" not in started[0]
     assert reader.asked == []
+
+
+def _busy_server(monkeypatch, server):
+    from gaia.llm.lemonade_manager import LemonadeManager
+
+    def reached(*_args, **_kwargs):
+        LemonadeManager._busy_notice = "Lemonade Server at http://x is busy."
+        return "http://127.0.0.1:1/api/v1"
+
+    server.side_effect = reached
+    monkeypatch.setattr(LemonadeManager, "_busy_notice", None)
+
+
+def test_a_busy_model_server_skips_picking_a_reader_and_says_so(
+    monkeypatch, capsys, gaiacpp, started, reader, server
+):
+    """#11230: each reader check would wait out its own timeout on a busy server."""
+    _busy_server(monkeypatch, server)
+    reader.pick = (_GEMMA, None)
+    assert _main(monkeypatch, ["-p", "hi", "--model", _CLOUD]) == 0
+    assert started == [[str(gaiacpp), "-p", "--model", _CLOUD, "--", "hi"]]
+    assert reader.asked == []
+    assert "is busy" in capsys.readouterr().err
+
+
+def test_a_busy_model_server_keeps_stdout_for_the_answer(
+    monkeypatch, capsys, gaiacpp, started, server
+):
+    _busy_server(monkeypatch, server)
+    assert _main(monkeypatch, ["-p", "hi"]) == 0
+    assert capsys.readouterr().out == ""
