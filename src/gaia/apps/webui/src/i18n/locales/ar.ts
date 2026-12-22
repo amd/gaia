@@ -2362,6 +2362,7 @@ const messages: Messages = {
     'ctx.costUnreported': 'لم يُبلَّغ عنها',
     'ctx.listPriceTitle': '${usd} بسعر القائمة',
     'ctx.about': 'نحو ${usd}',
+    'ctx.costZero': '$0',
     'ctx.turns': 'الأدوار المقيسة',
     'ctx.totalTime': 'الوقت الإجمالي',
     'ctx.unpricedTitle': 'أدوار بلا تقدير للتكلفة: {n}، لأن النموذج بلا سعر معروف أو لم يُبلَّغ عن استخدامه',

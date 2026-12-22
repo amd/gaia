@@ -2320,6 +2320,7 @@ const messages: Messages = {
     'ctx.costUnreported': 'Não informado',
     'ctx.listPriceTitle': '${usd} pelo preço de tabela',
     'ctx.about': 'cerca de ${usd}',
+    'ctx.costZero': '$0',
     'ctx.turns': 'Etapas medidas',
     'ctx.totalTime': 'Tempo total',
     'ctx.unpricedTitle': '{n} etapa(s) sem estimativa de custo: o modelo não tem preço conhecido ou o uso não foi informado',

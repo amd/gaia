@@ -2126,6 +2126,7 @@ const messages: Messages = {
     'ctx.costUnreported': 'Nicht gemeldet',
     'ctx.listPriceTitle': '${usd} zum Listenpreis',
     'ctx.about': 'etwa ${usd}',
+    'ctx.costZero': '$0',
     'ctx.turns': 'Gemessene Antworten',
     'ctx.totalTime': 'Gesamtzeit',
     'ctx.unpricedTitle': '{n} Antwort(en) ohne Kostenschätzung: Für das Modell ist kein Preis bekannt, oder seine Nutzung wurde nicht gemeldet',
