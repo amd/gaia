@@ -5785,6 +5785,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
     full_response = ""
     turn_failed = False
     turn_cancelled = False
+    # The turn's closing event, set once its reply is stored.
+    saved_event: Optional[dict] = None
     from gaia.agents.base.agent import TurnCancel
 
     # Cooperative cancel signal for the producer's agent loop. Set when the
@@ -7183,6 +7185,23 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 failure=failure_kind,
                 retryable=turn_retryable,
             )
+            saved_event = _done_event(
+                msg_id,
+                full_response,
+                turn_cancelled,
+                stats=inference_stats,
+                turn_summary=turn_summary,
+                failed=turn_failed,
+                failure=failure_kind,
+                retryable=turn_retryable,
+                documents_added=documents_added,
+                library_notices=library_notices,
+                agent_program=(
+                    _failed_turn_program(agent_type, failure_kind)
+                    if turn_failed
+                    else None
+                ),
+            )
             link_warning = (
                 turn_box["recording"].link_message(msg_id)
                 if "recording" in turn_box
@@ -7208,25 +7227,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 ),
                 request.session_id,
             )
-            done_event = _done_event(
-                msg_id,
-                full_response,
-                turn_cancelled,
-                stats=inference_stats,
-                turn_summary=turn_summary,
-                failed=turn_failed,
-                failure=failure_kind,
-                retryable=turn_retryable,
-                documents_added=documents_added,
-                library_notices=library_notices,
-                agent_program=(
-                    _failed_turn_program(agent_type, failure_kind)
-                    if turn_failed
-                    else None
-                ),
-            )
-            done_data = json.dumps(done_event)
-            yield f"data: {done_data}\n\n"
+            yield _sse(saved_event)
         else:
             # Log details to help diagnose: cold start, empty LLM response, filtered artifacts
             logger.warning(
@@ -7269,6 +7270,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 msg_id = db.add_message(
                     request.session_id, "assistant", content, ends_turn=True
                 )
+                saved_event = {"type": "error", "content": content}
                 link_warning = (
                     turn_box["recording"].link_message(msg_id)
                     if "recording" in turn_box
@@ -7276,7 +7278,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 )
                 if link_warning:
                     yield _undo_link_warning_event(link_warning)
-                yield f"data: {json.dumps({'type': 'error', 'content': content})}\n\n"
+                yield _sse(saved_event)
             else:
                 failed = sse_type == "failed"
                 if failed:
@@ -7333,7 +7335,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     failure=refusal_failure if failed else None,
                     retryable=turn_retryable,
                 )
-                done_event = _done_event(
+                saved_event = _done_event(
                     msg_id,
                     content,
                     turn_cancelled,
@@ -7357,12 +7359,16 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 )
                 if link_warning:
                     yield _undo_link_warning_event(link_warning)
-                yield f"data: {json.dumps(done_event)}\n\n"
+                yield _sse(saved_event)
 
     except Exception as e:
         logger.error("Chat streaming error: %s", e, exc_info=True)
         await _cleanup_stream()
         if is_disk_full(e):
+            if saved_event is not None:
+                # Only the bookkeeping after it (such as a cloud turn's cost) is lost.
+                yield _sse(saved_event)
+                return
             # Any answer stays on screen, marked unsaved; nothing can be stored now.
             drive = full_drive(e)
             yield _sse(

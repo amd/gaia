@@ -32,7 +32,7 @@ _FULL_ERRNOS = frozenset(
 _FULL_WINERRORS = frozenset({39, 112})
 
 _DISK_FULL_RE = re.compile(
-    r"no space|disk (?:is )?full|not enough (?:disk|space)|insufficient disk|enospc"
+    r"no space left|no (?:free|disk) space|disk (?:is )?full|not enough (?:disk|space)|insufficient disk|enospc"
     r"|winerror 112\b",
     re.IGNORECASE,
 )

@@ -117,6 +117,33 @@ def test_other_errors_are_not_a_full_disk(error):
     assert not is_disk_full(error)
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The file name must contain no spaces",
+        "There must be no space before the colon",
+        "",
+        None,
+    ],
+)
+def test_text_about_spaces_is_not_a_full_disk(text):
+    assert not says_disk_full(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[Errno 28] No space left on device",
+        "database or disk is full",
+        "[WinError 112] There is not enough space on the disk",
+        "no free space on C:",
+        "download failed: ENOSPC",
+    ],
+)
+def test_text_that_reports_a_full_disk_is_recognised(text):
+    assert says_disk_full(text)
+
+
 def test_the_drive_is_the_one_the_error_names(tmp_path):
     drive = full_drive(_no_space(str(tmp_path / "x.log")))
     assert drive and str(tmp_path).startswith(drive)
@@ -277,6 +304,39 @@ def test_an_answer_that_cannot_be_saved_is_kept_and_marked(runtime):
     assert done[0]["not_saved"] == unsaved_answer_message(full_drive())
     assert "message_id" not in done[0]
     assert not done[0].get("failed")
+
+
+def test_a_stored_cloud_answer_is_not_called_unsaved(runtime):
+    """The cost is written after the reply; losing it loses no answer."""
+    with (
+        patch("gaia.ui.spending.cloud_provider", return_value="fireworks"),
+        patch.object(
+            ChatDatabase, "add_cloud_spend", side_effect=_sqlite_full()
+        ) as spend,
+    ):
+        session_id, events = _turn(
+            runtime,
+            lambda: {"result": "Fly on Friday."},
+            [
+                {
+                    "type": "answer",
+                    "content": "Fly on Friday.",
+                    "tokens": 5,
+                    "input_tokens": 9,
+                    "output_tokens": 5,
+                }
+            ],
+        )
+    spend.assert_called_once()
+    stored = runtime.get_messages(session_id)[-1]
+    assert stored["content"] == "Fly on Friday."
+    done = [e for e in events if e["type"] == "done"]
+    assert len(done) == 1
+    assert done[0]["message_id"] == stored["id"]
+    assert done[0]["content"] == "Fly on Friday."
+    assert "not_saved" not in done[0]
+    assert not done[0].get("failed")
+    assert not [e for e in events if e["type"] == "error"]
 
 
 def test_a_turn_a_full_disk_ended_names_it_and_not_the_model(runtime):
