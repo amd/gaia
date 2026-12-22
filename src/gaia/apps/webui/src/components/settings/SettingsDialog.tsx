@@ -44,7 +44,7 @@ const ICONS: Record<SettingsGroupId, { Icon: LucideIcon; hue?: string }> = {
     general: { Icon: SlidersHorizontal, hue: 'coral' },
     models: { Icon: Cpu, hue: 'teal' },
     abilities: { Icon: Sparkles, hue: 'rose' },
-    connections: { Icon: Plug, hue: 'moss' },
+    connectors: { Icon: Plug, hue: 'moss' },
     memory: { Icon: Brain, hue: 'violet' },
     notifications: { Icon: Bell, hue: 'sky' },
     safety: { Icon: ShieldCheck, hue: 'moss' },

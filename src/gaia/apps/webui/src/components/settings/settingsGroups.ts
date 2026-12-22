@@ -8,7 +8,7 @@ import type { SettingsSection } from '../../stores/chatStore';
 import type { ProviderId } from '../../types';
 
 export type SettingsGroupId =
-    | 'general' | 'models' | 'abilities' | 'connections' | 'memory' | 'notifications' | 'safety' | 'advanced';
+    | 'general' | 'models' | 'abilities' | 'connectors' | 'memory' | 'notifications' | 'safety' | 'advanced';
 
 /** What a row needs before its setting exists on this PC. */
 export type RowNeed = 'devices' | 'gpuMemory' | 'fullAgent';
@@ -102,8 +102,8 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
         ],
     },
     {
-        id: 'connections',
-        label: 'settings.group.connections',
+        id: 'connectors',
+        label: 'settings.section.connectors',
         shown: ['connectors'],
         linksFirst: true,
         links: [
@@ -126,7 +126,7 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
 const OWN_PAGE: Partial<Record<SettingsSection, SettingsGroupId>> = {
     model: 'models', images: 'models', voice: 'models', setup: 'models',
     skills: 'abilities', automations: 'abilities', browser: 'abilities',
-    messaging: 'connections', devices: 'connections',
+    messaging: 'connectors', devices: 'connectors',
 };
 
 export const sectionLabel = (section: SettingsSection) => `settings.section.${section}` as MessageKey;

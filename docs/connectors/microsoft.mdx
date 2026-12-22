@@ -178,7 +178,7 @@ redirect entirely — useful for headless machines, or when a public **client
 ID** is already available (e.g. an org-published GAIA app registration).
 
 **In the Agent UI:** with a client ID configured (env or the OAuth-client
-form), each Microsoft tile in Settings → Connections → Connectors shows a **Sign in with a
+form), each Microsoft tile in Settings → Connectors shows a **Sign in with a
 code** button next to **Connect**. Click it, then enter the displayed code at
 the Microsoft URL — the tile flips to **Connected** automatically when you
 finish. No browser redirect, no app registration.
@@ -261,7 +261,7 @@ restart the flow with the full default scope set.
 
 Each Microsoft connector can hold several accounts, for example two
 Outlook.com addresses under `microsoft`. In the Agent UI, open Settings →
-Connections → Connectors → Microsoft and choose **Add another Microsoft account**; with two
+Connectors → Microsoft and choose **Add another Microsoft account**; with two
 or more, each account has its own **Make default**, **Disconnect** and, when
 its sign-in expired, **Reconnect**. From the CLI:
 
@@ -283,7 +283,7 @@ you to. `--add` and `--account` work with `--device` too.
 
 Two places — both work, per connector:
 
-- **From GAIA**: Settings → Connections → Connectors → the connector tile →
+- **From GAIA**: Settings → Connectors → the connector tile →
   **Disconnect**. With one account, removes its refresh token from the keyring;
   the next API call for it errors with `NOT_CONNECTED`. With several, each
   account has its own **Disconnect** and the others keep working. If a

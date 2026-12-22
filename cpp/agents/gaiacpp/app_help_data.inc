@@ -48,9 +48,9 @@ constexpr PlaceEntry kPlaces[] = {
     {"settings.images", "Settings \342\200\272 Models \342\200\272 Image creation", "image creation|image size|picture"},
     {"settings.permissions", "Settings \342\200\272 Safety and privacy \342\200\272 Permissions", "permission"},
     {"settings.skills", "Settings \342\200\272 Abilities \342\200\272 Skills", "skill"},
-    {"settings.connectors", "Settings \342\200\272 Connections \342\200\272 Connectors", "connector|gmail|google|outlook|microsoft|connect account|calendar|github"},
-    {"settings.messaging", "Settings \342\200\272 Connections \342\200\272 Messaging", "discord|messaging"},
-    {"settings.devices", "Settings \342\200\272 Connections \342\200\272 Phones and tablets", "pair a phone|paired device|tablet"},
+    {"settings.connectors", "Settings \342\200\272 Connectors", "connector|gmail|google|outlook|microsoft|connect account|calendar|github"},
+    {"settings.messaging", "Settings \342\200\272 Connectors \342\200\272 Messaging", "discord|messaging"},
+    {"settings.devices", "Settings \342\200\272 Connectors \342\200\272 Phones and tablets", "pair a phone|paired device|tablet"},
     {"settings.automations", "Settings \342\200\272 Abilities \342\200\272 Automations", "automation|reminder|alert"},
     {"settings.memory", "Settings \342\200\272 Memory", ""},
     {"settings.browser", "Settings \342\200\272 Abilities \342\200\272 Browser", "browser logins|browsing history|browser settings"},
@@ -2829,7 +2829,7 @@ constexpr SectionEntry kSections[] = {
      "settings.skills"},
     {"agent_ui",
      "Connect and extend \342\200\272 Connectors",
-     "A connector gives GAIA access to an account or service: Google or Microsoft for mail, calendar and files, GitHub, web search and more. Open **Connectors** in the sidebar (**Settings \342\206\222 Connections \342\206\222 Connectors**) to set one up. GAIA still asks before it acts for you.\n"
+     "A connector gives GAIA access to an account or service: Google or Microsoft for mail, calendar and files, GitHub, web search and more. Open **Connectors** in the sidebar (**Settings \342\206\222 Connectors**) to set one up. GAIA still asks before it acts for you.\n"
          "\n"
          "Mail and calendar tools need a model that offers them. The smaller models GAIA picks for most PCs (Gemma 4 E4B and Qwen3.5) don't, so on those GAIA can't read your mail or calendar until you pick the large model or a cloud model.\n"
          "\n"
@@ -2932,7 +2932,7 @@ constexpr SectionEntry kSections[] = {
      "settings.automations"},
     {"agent_ui",
      "Connect and extend \342\200\272 Discord",
-     "Message GAIA from Discord on your phone, and it answers from this PC. Set it up in **Settings \342\206\222 Connections \342\206\222 Messaging**; see Discord for the steps.",
+     "Message GAIA from Discord on your phone, and it answers from this PC. Set it up in **Settings \342\206\222 Connectors \342\206\222 Messaging**; see Discord for the steps.",
      "",
      "settings.messaging"},
     {"agent_ui",
@@ -3560,7 +3560,7 @@ constexpr SectionEntry kSections[] = {
          "|  | **Skills** | What GAIA can load and where each skill came from | Skills |\n"
          "|  | **Automations** | Reminders, summaries, alerts and triggers | Automations |\n"
          "|  | **Browser** | Logins and history imported from your browser, and **Clear browsing data** | Browser pane |\n"
-         "| **Connections** | **Connectors** | Your accounts and services | Connectors |\n"
+         "| **Connectors** | **Connectors** | Your accounts and services | Connectors |\n"
          "|  | **Messaging** | Discord | Discord |\n"
          "|  | **Phones and tablets** | Phones paired with the GAIA phone app; shown only when phone pairing is on | Phone App |",
      "",
@@ -3725,7 +3725,7 @@ constexpr SectionEntry kSections[] = {
      "settings.voice"},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 Settings \342\200\272 Privacy",
-     "local only, where your data is kept, the **Troubleshooting report** (what GAIA saw when a model failed, saved on this PC and never sent anywhere until you attach it), **Undo history**, **Delete all chats** and **Delete chats older than** a number of days. See Privacy.",
+     "local only, where your data is kept, the **Troubleshooting report** (what GAIA saw when a model failed, saved on this PC and never sent anywhere until you attach it), **Undo history**, **Delete all chats** and **Delete chats older than** a number of days. The two limits, on undo copies and on old chats, change only when you press **Save**, since saving can delete old ones right away. See Privacy.",
      "settings.privacy",
      "settings.privacy"},
     {"agent_ui",
