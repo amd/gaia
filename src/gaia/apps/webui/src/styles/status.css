@@ -38,6 +38,7 @@
 .status-word {
     --status: var(--status-idle);
 }
+.status-ring.is-working,
 .status-word.is-working {
     --status: var(--status-working);
 }
@@ -76,8 +77,22 @@
 .status-ring .ring-track {
     opacity: 0.4;
 }
-.status-ring:is(.is-queued, .is-idle) .ring-track {
+.status-ring:is(.is-working, .is-queued, .is-idle) .ring-track {
     opacity: 0.75;
+}
+
+/* The dots sit still; only the arc's own layer turns, on the compositor. */
+.status-ring.is-working {
+    position: relative;
+}
+.status-ring.is-working .ring-arc {
+    position: absolute;
+    inset: 0;
+    display: inline-flex;
+    animation: spin var(--duration-ring) var(--ease-linear) infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+    .status-ring.is-working .ring-arc { animation: none; }
 }
 
 /* Done long ago, or not started: the shape without the colour. */

@@ -405,6 +405,9 @@ describe('keyboard focus stays visible', () => {
         '.msg-edit-input:focus-visible': { ring: '.msg-user .msg-inner:has(.msg-edit-input:focus-visible)', why: 'rings the message being edited' },
     };
 
+    // Headings, not controls: focus is moved to them so a screen reader reads the new screen, and Tab never stops there.
+    const SPOKEN_HEADINGS = ['.setup-title[tabindex="-1"]:focus, .setup-help-title:focus'];
+
     const flat = (s: string) => s.replace(/\s+/g, ' ').trim();
     const DROPS_OUTLINE = /outline[^:;]*:\s*(?:none|0)\s*(?:;|$)/;
     const OUTLINE = /outline(?:-color|-width|-style)?/;
@@ -426,7 +429,7 @@ describe('keyboard focus stays visible', () => {
             if (!/focus/.test(selector)) continue;
             if (!DROPS_OUTLINE.test(body)) continue;
             if (cues(body)) continue;
-            if (flat(selector) in RING_ELSEWHERE) continue;
+            if (flat(selector) in RING_ELSEWHERE || SPOKEN_HEADINGS.includes(flat(selector))) continue;
             offenders.push(`${path}  ${flat(selector)}`);
         }
         expect(
@@ -462,7 +465,7 @@ describe('keyboard focus stays visible', () => {
     });
 
     it('keeps the moved-ring list honest -- every entry still drops its outline', () => {
-        const stale = Object.keys(RING_ELSEWHERE).filter(
+        const stale = [...Object.keys(RING_ELSEWHERE), ...SPOKEN_HEADINGS].filter(
             (s) =>
                 !RULES.some(
                     (r) =>

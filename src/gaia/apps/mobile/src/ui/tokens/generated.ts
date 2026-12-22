@@ -1234,6 +1234,7 @@ export const motion = {
         Wash: 900,
         Press: 80,
         Spin: 900,
+        Ring: 2400,
         Blink: 1000,
         Pulse: 1600,
         Shimmer: 2400
