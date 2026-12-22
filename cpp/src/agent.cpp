@@ -1138,6 +1138,9 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     }
 
     requestBody["messages"] = msgArray;
+    if (pinsConversationSlot_ && chatCall_ && sideCallTimeoutSec_ == 0) {
+        if (const int slot = lemonade_.conversationSlot(cfg.modelId); slot >= 0) requestBody["id_slot"] = slot;
+    }
 
     // Native OpenAI tool calling — the request keeps exactly its legacy shape
     // when this is off, so non-tool-calling models see a byte-identical body.
@@ -1878,6 +1881,12 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                                          const std::string& sysPrompt, const AgentConfig& cfg,
                                          bool allowTools, std::optional<bool> thinkingOverride) {
     (void)resolveApiKey(cfg);  // throws the actionable message when the key's variable is unset
+    struct ChatCall {
+        bool& on;
+        bool was;
+        explicit ChatCall(bool& flag) : on(flag), was(flag) { on = true; }
+        ~ChatCall() { on = was; }
+    } chatCall{chatCall_};
     int shrinkStage = 0;
     int attempt = 0;
     // The reasoning taken out of the history to see whether it was what the server refused.
