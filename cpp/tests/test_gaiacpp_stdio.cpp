@@ -1874,7 +1874,7 @@ bool isFolderPrompt(const json& e) {
            e.value("action", "") == "allow_path_access";
 }
 
-TEST_F(GaiacppStdio, AWriteOutsideTheFolderAsksForTheFolderAndAllowOpensItForTheSession) {
+TEST_F(GaiacppStdio, AWriteOutsideTheFolderIsOneCardAndAllowCoversThatWriteOnly) {
     OutsideFolder outside(work_);
     const fs::path target = outside.dir / "new.txt";
     mock_.pushResponse(toolCall("file_write", {{"path", target.string()}, {"content", "one"}}));
@@ -1883,31 +1883,54 @@ TEST_F(GaiacppStdio, AWriteOutsideTheFolderAsksForTheFolderAndAllowOpensItForThe
     mock_.pushResponse(answer("Written again."));
     start();
     ask("create it");
-    const json folder = waitFor("needs_confirmation", 1);
-    ASSERT_TRUE(isFolderPrompt(folder)) << folder.dump();
-    EXPECT_NE(folder.value("summary", "").find(target.string()), std::string::npos) << folder.dump();
-    EXPECT_FALSE(folder.contains("always_scope")) << "a folder prompt offers no 'always'";
+    const json write = waitFor("needs_confirmation", 1);
+    ASSERT_EQ(write.value("action", ""), "file_write") << write.dump();
+    const std::string summary = write.value("summary", "");
+    EXPECT_NE(summary.find(target.filename().string()), std::string::npos) << summary;
+    EXPECT_NE(summary.find("outside this chat's folders"), std::string::npos) << summary;
     EXPECT_FALSE(fs::exists(target)) << "nothing is written before the user answers";
-    decide("allow", folder["confirm_id"]);
-    // The write itself still asks, as any write does.
-    const json write = waitFor("needs_confirmation", 2);
-    ASSERT_TRUE(write.is_object());
-    EXPECT_EQ(write.value("action", ""), "file_write") << write.dump();
     decide("allow", write["confirm_id"]);
     ASSERT_TRUE(waitTerminal(1).is_object());
     EXPECT_TRUE(fs::exists(target));
 
-    // The path stays open for the session: only the write asks next time.
+    // The yes was to that write: changing the file is asked about again.
     ask("again");
-    const json again = waitFor("needs_confirmation", 3);
-    ASSERT_TRUE(again.is_object());
-    EXPECT_EQ(again.value("action", ""), "file_write") << again.dump();
+    const json again = waitFor("needs_confirmation", 2);
+    ASSERT_EQ(again.value("action", ""), "file_write") << again.dump();
+    EXPECT_NE(again.value("summary", "").find("already there"), std::string::npos) << again.dump();
     decide("allow", again["confirm_id"]);
     ASSERT_TRUE(waitTerminal(2).is_object());
-    EXPECT_EQ(count("needs_confirmation"), 3u);
+    EXPECT_EQ(count("needs_confirmation"), 2u);
 }
 
-TEST_F(GaiacppStdio, AlwaysAllowingChangesInAnOutsideFolderAsksNothingForItsNextFile) {
+TEST_F(GaiacppStdio, EightNewFilesInOneStepAreOneCardThatShowsThemAll) {
+    OutsideFolder outside(work_);
+    json calls = json::array();
+    for (int i = 1; i <= 8; ++i) {
+        const json args = {{"path", (outside.dir / ("n" + std::to_string(i) + ".md")).string()},
+                           {"content", "body " + std::to_string(i)}};
+        calls.push_back({{"id", "c" + std::to_string(i)}, {"type", "function"},
+                         {"function", {{"name", "file_write"}, {"arguments", args.dump()}}}});
+    }
+    const json message = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", calls}};
+    mock_.pushResponse(json{{"choices", json::array({{{"message", message}, {"finish_reason", "tool_calls"}}})}}.dump());
+    mock_.pushResponse(answer("Written."));
+    start();
+    ask("create them");
+    const json card = waitFor("needs_confirmation", 1);
+    ASSERT_EQ(card.value("action", ""), "write_files") << card.dump();
+    const std::string whole = card.value("full_summary", card.value("summary", ""));
+    for (int i = 1; i <= 8; ++i) {
+        EXPECT_NE(whole.find("n" + std::to_string(i) + ".md"), std::string::npos) << whole;
+        EXPECT_NE(whole.find("body " + std::to_string(i)), std::string::npos) << whole;
+    }
+    decide("allow", card["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_EQ(count("needs_confirmation"), 1u);
+    for (int i = 1; i <= 8; ++i) EXPECT_TRUE(fs::exists(outside.dir / ("n" + std::to_string(i) + ".md")));
+}
+
+TEST_F(GaiacppStdio, AllowingNewFilesInAnOutsideFolderAsksNothingForItsNextFile) {
     OutsideFolder outside(work_);
     const fs::path dir = fs::canonical(outside.dir);
     const fs::path second = dir / "second.txt";
@@ -1917,21 +1940,19 @@ TEST_F(GaiacppStdio, AlwaysAllowingChangesInAnOutsideFolderAsksNothingForItsNext
     mock_.pushResponse(answer("Written too."));
     start();
     ask("create it");
-    const json folder = waitFor("needs_confirmation", 1);
-    ASSERT_TRUE(isFolderPrompt(folder)) << folder.dump();
-    decide("allow", folder["confirm_id"]);
-    const json write = waitFor("needs_confirmation", 2);
-    ASSERT_TRUE(write.is_object());
+    const json write = waitFor("needs_confirmation", 1);
+    ASSERT_EQ(write.value("action", ""), "file_write") << write.dump();
+    EXPECT_EQ(write.value("always_scope", ""), "new files in " + dir.string()) << write.dump();
     decide("always", write["confirm_id"]);
     ASSERT_TRUE(waitTerminal(1).is_object());
 
     ask("and the next");
     ASSERT_TRUE(waitTerminal(2).is_object());
-    EXPECT_EQ(count("needs_confirmation"), 2u);
+    EXPECT_EQ(count("needs_confirmation"), 1u);
     EXPECT_TRUE(fs::exists(second));
 }
 
-TEST_F(GaiacppStdio, DenyingTheFolderPromptRefusesWithoutNamingAFlagTheTerminalUiLacks) {
+TEST_F(GaiacppStdio, DenyingAWriteOutsideRefusesItWithoutNamingAFlagTheTerminalUiLacks) {
     OutsideFolder outside(work_);
     const fs::path target = outside.dir / "new.txt";
     mock_.pushResponse(toolCall("file_write", {{"path", target.string()}, {"content", "one"}}));
@@ -1939,17 +1960,17 @@ TEST_F(GaiacppStdio, DenyingTheFolderPromptRefusesWithoutNamingAFlagTheTerminalU
     mock_.pushResponse(answer("I couldn't."));
     start();
     ask("create it");
-    const json folder = waitFor("needs_confirmation", 1);
-    ASSERT_TRUE(isFolderPrompt(folder)) << folder.dump();
-    decide("deny", folder["confirm_id"]);
+    const json card = waitFor("needs_confirmation", 1);
+    ASSERT_EQ(card.value("action", ""), "file_write") << card.dump();
+    decide("deny", card["confirm_id"]);
     ASSERT_TRUE(waitTerminal(1).is_object());
     EXPECT_EQ(count("needs_confirmation"), 1u) << "a no is not asked again in the same turn";
     size_t refusals = 0;
     for (const auto& e : events()) {
         if (!e.is_object() || e.value("type", "") != "tool_result") continue;
         const std::string text = e.dump();
-        EXPECT_NE(text.find("did not allow"), std::string::npos) << text;
         EXPECT_EQ(text.find("--allow-dir"), std::string::npos) << text;
+        EXPECT_TRUE(text.find("declined") != std::string::npos || text.find("did not allow") != std::string::npos) << text;
         ++refusals;
     }
     EXPECT_EQ(refusals, 2u);
@@ -2031,9 +2052,10 @@ TEST_F(GaiacppStdio, AcceptEditsDoesNotWriteThroughALinkOutOfTheFolder) {
     ask("write it");
     // Accept-edits doesn't cover it: the user is asked about where the write really lands.
     const json prompt = waitFor("needs_confirmation");
-    ASSERT_TRUE(prompt.is_object());
-    EXPECT_EQ(prompt.value("action", ""), "allow_path_access") << prompt.dump();
+    ASSERT_TRUE(prompt.is_object()) << json(events()).dump();
+    EXPECT_EQ(prompt.value("action", ""), "file_write") << prompt.dump();
     EXPECT_NE(prompt.value("summary", "").find((outside / "new.txt").string()), std::string::npos) << prompt.dump();
+    EXPECT_NE(prompt.value("summary", "").find("outside this chat's folders"), std::string::npos) << prompt.dump();
     decide("deny", prompt["confirm_id"]);
     ASSERT_TRUE(waitTerminal(1).is_object());
     EXPECT_EQ(count("needs_confirmation"), 1u);

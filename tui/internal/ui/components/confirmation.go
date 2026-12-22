@@ -146,6 +146,7 @@ var confirmationRiskTiers = map[string]RiskTier{
 	// gaiacpp's names for its gated tools.
 	"bash_execute":      RiskDestructive,
 	"file_write":        RiskWrite,
+	"write_files":       RiskWrite,
 	"file_edit":         RiskWrite,
 	"generate_image":    RiskWrite,
 	"take_screenshot":   RiskWrite,
@@ -214,6 +215,7 @@ var actionTitles = map[string]string{
 	// gaiacpp's names for its gated tools.
 	"bash_execute":      "Run this command?",
 	"file_write":        "Write this file?",
+	"write_files":       "Save these new files?",
 	"file_edit":         "Edit this file?",
 	"take_screenshot":   "Take a screenshot?",
 	"generate_image":    "Create this image?",

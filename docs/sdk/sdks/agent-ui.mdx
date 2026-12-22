@@ -2257,6 +2257,7 @@ one else's:
       "approved": true,
       "always": false,
       "everywhere": false,
+      "changes": false,
       "confirm_id": "6f1c…"
     }
     ```
@@ -2266,7 +2267,9 @@ one else's:
     keeps that grant for every chat instead, across restarts, in
     `~/.gaia/always_allow.json` (`GAIA_ALWAYS_ALLOW_FILE` moves it); it is saved
     before the answer goes out, and dropped again if the prompt was no longer
-    waiting. `confirm_id` echoes the prompt being answered.
+    waiting. `changes: true` (with `always`) gives the prompt's `changes_scope`
+    answer ("changes to files in" a folder) instead of its `always_scope`.
+    `confirm_id` echoes the prompt being answered.
 
     **Response:** `{"status": "ok", "approved": true, "granted": "gh issue list"}`
     — `granted` is the new grant's label, or `null`. A grant kept for every
@@ -2275,18 +2278,24 @@ one else's:
     **Errors:** **404** when the chat has no running turn; **409** when
     `confirm_id` no longer matches the live prompt, or `always` was requested
     for a call with no scope narrow enough to grant, or for a re-run of a
-    declined call, which is allowed once at most; **403** for `everywhere` over
+    declined call, which is allowed once at most, `changes` for a prompt that
+    didn't offer it, or `everywhere` for an answer that lasts one chat only (new
+    files in, or reading files in, a folder outside the chat's); **403** for `everywhere` over
     mobile access or from another computer; **500** when a grant for every chat
     couldn't be saved, in which case the prompt is still waiting.
 
     A turn relayed to the GAIA agent sidecar offers `always_scope` only from
     agent contract 2.26, and never for a call that needs fresh consent each
-    time (folder access, engineering-context sharing, skill capture). Its
+    time (engineering-context sharing, skill capture). Folder access offers only
+    reading the files beside the one asked about. Its
     "always" is granted in the sidecar's session; the chat then re-reads the
     sidecar's grants so they are listed and revocable here. A grant kept for
     every chat is the exception: the sidecar is answered "allow" once, and the
     Agent UI answers its later prompts for the same tool and scope itself,
-    with no card, in every chat.
+    with no card, in every chat. A prompt that carries a risk note is never
+    answered that way, so for "changes to files in" a folder outside the chat's
+    the sidecar gets the grant as well, for this chat; removing the saved grant
+    revokes it there too.
   </Accordion>
 
   <Accordion title="GET /api/chat/permissions">

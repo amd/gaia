@@ -4668,12 +4668,14 @@ export interface ThinkingRequest {
  * ``always`` answers "allow" and grants this exact invocation for the rest of
  * the chat (see ``gaia.agents.base.tool_grants``); with ``everywhere`` the
  * grant is kept for every chat, across restarts, instead
- * (``gaia.ui.saved_grants``). ``confirm_id`` echoes the prompt being
- * answered, so a late click cannot approve a newer prompt.
+ * (``gaia.ui.saved_grants``). ``changes`` picks the wider "changes to files
+ * in the folder" where a prompt also offers it. ``confirm_id`` echoes the
+ * prompt being answered, so a late click cannot approve a newer prompt.
  */
 export interface ToolConfirmRequest {
   always?: boolean;
   approved: boolean;
+  changes?: boolean;
   confirm_id?: string | null;
   everywhere?: boolean;
   session_id: string;

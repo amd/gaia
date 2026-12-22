@@ -146,7 +146,7 @@ Only these event types are written, one JSON object per line:
 | `token` | `delta`: answer text, batched about 30 ms apart, `<think>` blocks removed. Only when the model calls tools natively; otherwise the answer arrives whole in `final` |
 | `tool_call` | `tool`, `args`, and `narration` when there is one |
 | `tool_result` | `tool`, `data` (over 20,000 bytes it becomes `{"truncated": true, "text": …}`), `preview` |
-| `needs_confirmation` | `run_id` (`run-1`, `run-2`, …, counting only queries whose turn started), `action` (the tool; hidden, reordering and control characters written as `[U+XXXX]`, as in `summary`), `summary`, `confirm_id`, `risk` (`read`, `write`, `execute`; absent on a folder prompt), and `always_scope` only when "always" is on offer |
+| `needs_confirmation` | `run_id` (`run-1`, `run-2`, …, counting only queries whose turn started), `action` (the tool; hidden, reordering and control characters written as `[U+XXXX]`, as in `summary`), `summary`, `confirm_id`, `risk` (`read`, `write`, `execute`; absent on a folder prompt), and `always_scope` only when "always" is on offer. Several new files written in one step to a folder outside the allowed ones are one event with `action` `write_files`, whose `summary` lists them all |
 | `final` | `answer`, and `usage` with `steps`, `input_tokens`, `cached_tokens`, `tokens` (output), `tools_used` (not counting `update_plan`), and `cleared_tool_results` / `cleared_tool_tokens` when old tool results were cleared; a zero count is left out |
 | `error` | `detail` |
 
@@ -208,7 +208,7 @@ When the GAIA daemon starts `gaiacpp --host 127.0.0.1 --port <P>` with `GAIA_GAI
 | `GET /v1/gaia/init` | Whether the model server answers and the model is there: 200 when ready, 503 with a `hint` otherwise |
 | `POST /v1/gaia/query` | Runs a turn; the reply is an SSE stream (below) |
 | `POST /v1/gaia/query/{run_id}/cancel` | Stops the run. An id not seen yet is remembered, so a cancel that races the query still lands |
-| `POST /v1/gaia/query/{run_id}/tool_decision` | `decision`, `confirm_id`: answers an approval. 404 no such run, 409 nothing waiting, 422 a bad decision or `allow`/`always` without `confirm_id` |
+| `POST /v1/gaia/query/{run_id}/tool_decision` | `decision` (`allow`, `deny`, `always`, `always_changes`, `timeout`), `confirm_id`: answers an approval. `always_changes` allows the event's `changes_scope`. 404 no such run, 409 nothing waiting, 422 a bad decision or `allow`/`always` without `confirm_id` |
 | `POST /v1/gaia/query/{run_id}/followup` | `text`: a message added to the running turn at its next step |
 | `POST /v1/gaia/query/{run_id}/respond` | Always 404: gaiacpp asks no questions mid-turn |
 | `POST /v1/gaia/sessions/{id}/bypass` | `enabled`: full access for that chat |
@@ -231,7 +231,7 @@ When the GAIA daemon starts `gaiacpp --host 127.0.0.1 --port <P>` with `GAIA_GAI
 | `reasoning` | `delta`, only when the request set `reasoning: true` |
 | `tool_call`, `tool_result` | `tool`, and `args` or `data` |
 | `draft` | `tool`, `text`, `target`: a `file_write` as the model writes it |
-| `needs_confirmation` | `run_id`, `action`, `summary`, `confirm_id`, `args`, `risk`, `tool_label`, `always_scope`, `always_label`, `prompt_context`. Unanswered after 10 minutes (`GAIA_CONFIRM_TIMEOUT_MS` in the daemon's environment changes it), it is refused as nobody's answer, not the user's no |
+| `needs_confirmation` | `run_id`, `action`, `summary`, `confirm_id`, `args`, `risk`, `tool_label`, `always_scope`, `always_label`, `changes_scope`, `prompt_context`. For `write_files`, `args` is `{"folder", "files": [{"path", "content"}]}`; an `allow_path_access` for several files lists them in `args.paths`. `changes_scope` (`changes to files in <folder>`) is a second standing answer, given with the decision `always_changes`. Unanswered after 10 minutes (`GAIA_CONFIRM_TIMEOUT_MS` in the daemon's environment changes it), it is refused as nobody's answer, not the user's no |
 | `followup_taken`, `followup_returned` | `text` / `texts`: whether a follow-up made it into the turn |
 | `final` | `answer`, `usage`, `performance`, `context` (the latest call Lemonade counted) or else `context_error`, and when they apply `failed`, `failure` (`model_server_down` when nothing answered, `reply_cut` when a reply broke off part-way and something still answers there, even with an error: `answer` is then the text already written plus a plain sentence, or only the sentence when a cloud provider dropped the connection before any text), `failure_detail` (the technical reason a reply broke off, for a log or problem report rather than the chat), `time_limit_reached`, `withheld_tools`, `model_messages` (this turn's messages as said, never the summary) |
 | `error` | `detail`, `status` (an HTTP-style code) |

@@ -647,6 +647,12 @@ protected:
     /// subclass can note or flag what the tool brought in. `name` is the resolved tool name.
     virtual void onToolResult(const std::string& /*name*/, const json& /*args*/, json& /*result*/) {}
 
+    /// The calls the model made in this step that come after the one running now, with their arguments.
+    std::vector<std::pair<std::string, json>> stepCallsLeft() const;
+
+    /// Changes with every model step that made calls, so an answer about one step is not used in another.
+    unsigned long long stepSerial() const { return step_.serial; }
+
     /// Model usage this turn outside the agent's own calls (its helpers'), added to the turn's usage.
     virtual UsageStats sideUsage() const { return {}; }
 
@@ -958,6 +964,14 @@ private:
     std::shared_ptr<EventInbox> events_ = std::make_shared<EventInbox>();
     /// Append waiting events to `messages`, and to `taken`: what the running turn must answer.
     void drainEvents(std::vector<Message>& messages, std::vector<AgentEvent>& taken);
+
+    struct StepCalls {
+        const std::vector<ToolCall>* calls = nullptr;  // null outside a step
+        const std::vector<json>* args = nullptr;
+        size_t at = 0;
+        unsigned long long serial = 0;
+    };
+    StepCalls step_;
 
     AgentState executionState_ = AgentState::PLANNING;
     json currentPlan_;
