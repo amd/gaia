@@ -5423,7 +5423,14 @@ std::optional<bool> GaiaAgent::turnThinking(const std::string& model) const {
 
 void GaiaAgent::selectChatTools() {
     const auto wanted = selectTurnTools(tools(), turnRequest(), !chatTools_.empty());
-    chatTools_.insert(wanted.begin(), wanted.end());
+    // The built-in PC server is registered via MCP, but unlike user
+    // connectors its controls are exposed only for a settings request or
+    // after pc_find. Don't retain the whole server across ordinary turns.
+    for (const auto& name : wanted) {
+        if (computerUseOwn_ && name.rfind("mcp_gaia-computer_", 0) == 0 &&
+            name != "mcp_gaia-computer_pc_find") continue;
+        chatTools_.insert(name);
+    }
     selectedTools_ = chatTools_;
 }
 
