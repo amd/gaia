@@ -2368,10 +2368,11 @@ namespace {
 // Lemonade's error events when its connection to a cloud provider drops, before and during a reply.
 const std::string kProviderClosedBeforeReply =
     "data: {\"error\":{\"message\":\"CURL error: Server returned nothing (no headers, no data)\",\"type\":\"streaming_error\"}}\n\n";
-const std::string kProviderClosedMidReply =
-    "data: " + delta({{"content", "Once upon a time"}}).dump() +
-    "\n\ndata: {\"error\":{\"message\":\"backend connection failed during SSE stream before DONE: CURL error: Failure when "
+const std::string kProviderDropEvent =
+    "data: {\"error\":{\"message\":\"backend connection failed during SSE stream before DONE: CURL error: Failure when "
     "receiving data from the peer\",\"type\":\"streaming_error\"}}\n\n";
+const std::string kProviderClosedMidReply =
+    "data: " + delta({{"content", "Once upon a time"}}).dump() + "\n\n" + kProviderDropEvent;
 
 AgentConfig cloudCfg(const bench::MockLlmServer& mock, const std::string& model = "fireworks.some-model") {
     AgentConfig cfg = cfgFor(mock);
@@ -2482,6 +2483,137 @@ TEST(AgentStreaming, AProviderThatDropsAfterAToolRanStillGetsAskedForAClosingAns
             EXPECT_EQ(result.rfind("Fireworks AI closed the connection before it finished. Try again.", 0), 0u) << result;
             EXPECT_TRUE(r.contains("reply_cut")) << r.dump();
         }
+    }
+}
+
+namespace {
+struct WarningsConsole : SilentConsole {
+    std::vector<std::string>* said;
+    std::function<void()> onWarning;
+    explicit WarningsConsole(std::vector<std::string>* s, std::function<void()> f = {}) : said(s), onWarning(std::move(f)) {}
+    void printWarning(const std::string& m) override {
+        said->push_back(m);
+        if (onWarning) onWarning();
+    }
+};
+
+std::string addCallSse() {
+    json fields = json::object();
+    fields["tool_calls"] = json::array({{{"index", 0}, {"id", "c1"}, {"type", "function"},
+                                         {"function", {{"name", "add"}, {"arguments", R"({"a":1,"b":2})"}}}}});
+    return sse({delta(fields, "tool_calls")});
+}
+}  // namespace
+
+TEST(AgentStreaming, AProviderDropBeforeAnyTextIsRetriedAndTheTurnFinishes) {
+    json half = json::object();
+    half["tool_calls"] = json::array({{{"index", 0}, {"id", "c9"}, {"type", "function"},
+                                       {"function", {{"name", "add"}, {"arguments", R"({"a":1,)"}}}}});
+    const std::string before[] = {
+        "",
+        "data: " + delta({{"reasoning_content", "Let me think"}}).dump() + "\n\n",
+        "data: " + delta({{"content", "<think>Let me think"}}).dump() + "\n\n",
+        "data: " + delta(half).dump() + "\n\n"};
+    for (const std::string& arrived : before) {
+        SCOPED_TRACE(arrived);
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        mock.pushSseStream(addCallSse());
+        mock.pushSseStream(arrived + kProviderDropEvent);
+        mock.pushSseStream(sse({delta({{"content", "The sum is 3."}}, "stop")}));
+        AgentConfig cfg = cloudCfg(mock);
+        cfg.llmRetries = 1;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        std::vector<std::string> said;
+        agent.setOutputHandler(std::make_unique<WarningsConsole>(&said));
+        const json r = agent.processQuery("add 1 and 2");
+        EXPECT_EQ(r["status"], "success") << r.dump();
+        EXPECT_EQ(r["result"], "The sum is 3.");
+        EXPECT_EQ(r["llm_retries"], 1);
+        EXPECT_EQ(agent.executed.size(), 1u) << "no tool runs twice";
+        ASSERT_EQ(mock.requestCount(), 3);
+        EXPECT_EQ(json::parse(mock.receivedBodies()[1])["messages"], json::parse(mock.receivedBodies()[2])["messages"]);
+        ASSERT_EQ(said.size(), 1u);
+        EXPECT_EQ(said[0].rfind("Fireworks AI closed the connection before it finished. Retry 1/1 in ", 0), 0u) << said[0];
+    }
+}
+
+TEST(AgentStreaming, AProviderThatKeepsDroppingIsNamedAndTheClosingRequestSaysWhy) {
+    for (const bool toolRan : {false, true}) {
+        SCOPED_TRACE(toolRan);
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        if (toolRan) mock.pushSseStream(addCallSse());
+        for (int i = 0; i < 4; ++i) mock.pushSseStream(kProviderDropEvent);
+        AgentConfig cfg = cloudCfg(mock);
+        cfg.llmRetries = 1;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("add 1 and 2");
+        EXPECT_EQ(r["status"], "error");
+        EXPECT_EQ(r["llm_retries"], 1);
+        EXPECT_EQ(r["result"].get<std::string>().rfind("Fireworks AI closed the connection before it finished. Try again.", 0), 0u)
+            << r["result"];
+        EXPECT_EQ(mock.requestCount(), toolRan ? 4 : 2) << "the closing request is sent once";
+        if (toolRan) {
+            const std::string asked = json::parse(mock.receivedBodies().back())["messages"].back()["content"];
+            EXPECT_EQ(asked.rfind("[Stopped: the connection to the model was lost]", 0), 0u) << asked;
+        }
+    }
+}
+
+TEST(AgentStreaming, AProviderDropAfterVisibleTextIsNotRetriedWhereSomeoneSawIt) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(kProviderClosedMidReply);
+    AgentConfig cfg = cloudCfg(mock);
+    cfg.llmRetries = 2;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const json r = agent.processQuery("Write a long story.");
+    EXPECT_EQ(mock.requestCount(), 1);
+    EXPECT_EQ(r["reply_cut"]["text"], "Once upon a time");
+}
+
+TEST(AgentStreaming, ALocalModelsBrokenStreamIsNotRetried) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(kProviderDropEvent);
+    AgentConfig cfg = cloudCfg(mock, kModel);
+    cfg.llmRetries = 2;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("Write a long story.")["status"], "error");
+    EXPECT_EQ(mock.requestCount(), 1);
+}
+
+// The closing request (here at the step limit) waits to retry too.
+TEST(AgentStreaming, StopEndsTheWaitBeforeADroppedReplyIsRetried) {
+    for (const bool closing : {false, true}) {
+        SCOPED_TRACE(closing);
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        if (closing) mock.pushSseStream(addCallSse());
+        mock.pushSseStream(kProviderDropEvent);
+        AgentConfig cfg = cloudCfg(mock);
+        cfg.llmRetries = 3;
+        if (closing) cfg.maxSteps = 1;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        std::vector<std::string> said;
+        std::chrono::steady_clock::time_point stopped{};
+        agent.setOutputHandler(std::make_unique<WarningsConsole>(&said, [&] {
+            if (said.back().find(" Retry 1/3 in ") == std::string::npos) return;
+            stopped = std::chrono::steady_clock::now();
+            agent.requestCancel();
+        }));
+        const json r = agent.processQuery("add 1 and 2");
+        ASSERT_NE(stopped, std::chrono::steady_clock::time_point{}) << "no retry was announced";
+        EXPECT_LT(std::chrono::steady_clock::now() - stopped, std::chrono::milliseconds(1500)) << "the wait is 2 s or more";
+        EXPECT_EQ(mock.requestCount(), closing ? 2 : 1);
+        EXPECT_EQ(r["result"].get<std::string>().rfind("[Cancelled after ", 0), 0u) << r.dump();
+        EXPECT_FALSE(r.contains("reply_cut")) << r.dump();
     }
 }
 

@@ -538,7 +538,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › Type while GAIA works › Stopped answers: Continue and Try again",
-        'A stopped answer keeps what it wrote so far. **Continue** asks GAIA to carry on\nfrom there, and **Try again** asks the question afresh.\n\nIf the model server stops while GAIA is answering, the reply also keeps what it\nwrote, with a line under it saying the model server stopped. Send your message\nagain, or press **Try again**. If the server is still down, press **Start the\nmodel server** first.\n\nIf a cloud provider drops the connection, the reply says which one, such as\n"Fireworks AI closed the connection before it finished." Your key is fine: press\n**Try again**.',
+        'A stopped answer keeps what it wrote so far. **Continue** asks GAIA to carry on\nfrom there, and **Try again** asks the question afresh.\n\nIf the model server stops while GAIA is answering, the reply also keeps what it\nwrote, with a line under it saying the model server stopped. Send your message\nagain, or press **Try again**. If the server is still down, press **Start the\nmodel server** first.\n\nIf a cloud provider drops the connection before any of the answer has arrived,\nGAIA asks it again a few times. If that doesn\'t help, or part of the answer\nwas already there, the reply says which provider it was, such as "Fireworks AI\nclosed the connection before it finished." Your key is fine: press **Try again**.',
     ),
     (
         "agent_ui",

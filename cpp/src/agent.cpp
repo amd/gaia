@@ -1359,6 +1359,8 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             if (accumulated.empty() || cancelRequested()) throw;
             console_->printStreamEnd();
             const std::string dropped = providerDropCause(e, cfg);
+            // Only thinking had arrived: no answer text would repeat, so it can be sent again.
+            if (!dropped.empty() && stripReasoning(accumulated).empty()) throw;
             throw PartialStreamError(
                 std::string("The model's reply was cut off after part of it was already shown (") + e.what() +
                 "). The request was not sent again, because the text already shown would repeat. "
@@ -2071,12 +2073,12 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                                          cfg.reasoningEffort + "\". " + remedy);
             }
             const auto* partial = dynamic_cast<const PartialStreamError*>(&e);
-            const bool transient = isTransientLlmFailure(e) || (cfg.headless && partial);
-            if (!transient) throw;
-            // Each try at a cloud provider that keeps dropping is billed, so it gets three too.
             const std::string dropped = !partial             ? providerDropCause(e, cfg)
                                         : partial->byProvider ? partial->cause
                                                               : std::string();
+            const bool transient = isTransientLlmFailure(e) || !dropped.empty() || (cfg.headless && partial);
+            if (!transient) throw;
+            // Each try at a cloud provider that keeps dropping is billed, so it gets three too.
             const int allowed = !dropped.empty() || (http && http->status() == 0) ? std::min(cfg.llmRetries, 3)
                                                                                   : cfg.llmRetries;
             if (attempt >= allowed) throw;
@@ -2096,7 +2098,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 const double left =
                     std::chrono::duration<double>(*turnDeadline_ - turnClock()).count() - reserve;
                 if (left < 3.0) {
-                    throw TimeLimitReached(std::string(e.what()) + " (no time left to retry)");
+                    throw TimeLimitReached((dropped.empty() ? std::string(e.what()) : dropped) + " (no time left to retry)");
                 }
                 waitMs = std::min(waitMs, std::max(1000, static_cast<int>(left * 1000 / 4)));
             }
@@ -4705,6 +4707,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // The server has no model by that name.
     bool modelNotListed = false;
     std::string droppedBy;  // providerDropCause of that failure, "" for any other
+    bool connectionLost = false;  // no reply arrived: the connection to the model broke
     // Why a model call failed, for the user: the limit is the model's doing, not an "LLM error".
     const auto llmFailure = [&] {
         if (!droppedBy.empty()) return droppedBy + " " + kReplyTryAgain;
@@ -5241,6 +5244,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (cut && !closing) cutReply(e);
             console_->printError(cut && !closing ? finalAnswer : droppedBy.empty() ? "LLM error: " + llmError : llmFailure());
             if (closing) {
+                connectionLost = relayedConnectionDrop(e);
                 stopReason = "error";
                 break;
             }
@@ -5877,6 +5881,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const char* why = stopReason == "loop"  ? "[Stopped: repeated tool calls]"
                           : stopReason == "time"  ? "[Time limit nearly reached]"
                           : stopReason == "empty" ? "[Stopped: empty replies]"
+                          : connectionLost        ? "[Stopped: the connection to the model was lost]"
                           : stopReason == "error" ? "[Stopped: your last reply could not be used]"
                           : stopReason == "tool_call_format" ? "[Stopped: your tool calls could not be read]"
                                                   : "[Step limit reached]";
@@ -5898,6 +5903,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 // After a reply that used the whole limit, a full-size second try costs minutes more.
                 AgentConfig closingCfg = shortNext ? shortCfg : cfg;
                 if (atReplyLimit) closingCfg.maxTokens = std::min(closingCfg.maxTokens, 4096);
+                if (!droppedBy.empty()) closingCfg.llmRetries = 0;  // the step used up the retries
                 // After thinks that ran on, the wrap-up is short and is not stopped part-way: it is all
                 // that is left of the turn.
                 if (endedBy == "budget" || endedBy == "limit") {
@@ -5938,10 +5944,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     console_->printError(std::string("Closing answer failed: ") + e.what());
                 }
             } catch (const std::exception& e) {
-                const bool cut = replyBrokeOff(e);
-                if (cut) cutReply(e);
-                console_->printError(cut ? finalAnswer
-                                         : "Closing answer failed: " + (droppedBy.empty() ? std::string(e.what()) : droppedBy));
+                if (cancelRequested() && answerBeforeCheck.empty()) {
+                    halt(true);
+                } else {
+                    const bool cut = replyBrokeOff(e);
+                    if (cut) cutReply(e);
+                    console_->printError(cut ? finalAnswer
+                                             : "Closing answer failed: " + (droppedBy.empty() ? std::string(e.what()) : droppedBy));
+                }
             }
         }
         // The check ran out of room: the answer it checked stands, and the turn finished with it.

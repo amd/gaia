@@ -4016,9 +4016,18 @@ TEST_F(GaiacppSidecar, ACloudProviderThatDropsTheConnectionIsNamedAndTheSocketEr
     writeGaiaServer(server.port(), "k");
     server.setModelsList(R"({"data":[{"id":"fireworks.some-model","recipe":"cloud","cloud_provider":"fireworks"}]})");
     server.pushSseStream(broke("CURL error: Server returned nothing (no headers, no data)"));
+    server.pushSseStream("data: " + json{{"choices", json::array({{{"delta", {{"content", "Hello."}}}}})}}.dump() + "\n\ndata: [DONE]\n\n");
+    for (int i = 0; i < 4; ++i) server.pushSseStream(broke("CURL error: Server returned nothing (no headers, no data)"));
     server.pushSseStream(text + broke("backend connection failed during SSE stream before DONE: CURL error: Failure when "
                                       "receiving data from the peer"));
     ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
+
+    Turn once(port_, queryBody("run-drop-0", "Say hello.",
+                               {{"session_id", "run-drop-0"}, {"surface", "agent_ui"}, {"model", "fireworks.some-model"}}));
+    ASSERT_TRUE(once.waitDone(seconds(120))) << once.describe();
+    EXPECT_EQ(once.events().back().value("answer", ""), "Hello.") << once.describe();
+    EXPECT_NE(once.describe().find("Fireworks AI closed the connection before it finished. Retry 1/3 in "), std::string::npos)
+        << once.describe();
 
     const std::pair<const char*, std::string> cases[] = {
         {"run-drop-1", "Fireworks AI closed the connection before it finished. Try again."},
