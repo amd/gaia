@@ -4,11 +4,12 @@
 
 Two tiers, both sized against the model's context window:
 
-* **Large** (over :data:`SUMMARIZE_WINDOW_FRACTION` of the window): the whole
-  result is archived in the agent's
+* **Large** (over :data:`SUMMARIZE_WINDOW_FRACTION` of the window): on a
+  hosted model the whole result is archived in the agent's
   :class:`~gaia.agents.base.artifacts.ArtifactStore`, and the context gets a
   short summary written by the same model plus the handle and an index that
-  ``read_tool_output`` reads exact parts with.
+  ``read_tool_output`` reads exact parts with. A local model reads too slowly
+  for that, so it gets the file below instead.
 * **Very large** (over :data:`SPILL_WINDOW_FRACTION` -- more than one summary
   call can read): the whole result is written to a file in the agent's scratch
   folder, and the context gets its path, size, a head preview and the calls that
