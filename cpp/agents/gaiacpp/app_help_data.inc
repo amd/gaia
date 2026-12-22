@@ -270,13 +270,14 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Getting started \342\200\272 Find your way around \342\200\272 The first chat screen, in detail",
-     "The app opens straight to an empty chat: a greeting and a message box over a\n"
+     "The app opens straight to an empty chat: GAIA's eyes, a greeting and a message box over a\n"
          "quiet field of dots laid out like the NPU's tile array. The dots say what GAIA\n"
          "is doing: they sweep while a model loads, fill from the bottom up while one\n"
-         "downloads, and stir under the pointer and with each keystroke. The message box\n"
+         "downloads, and stir under the pointer and with each keystroke. The eyes greet you\n"
+         "once, then rest, and read along while you type. The message box\n"
          "stays put while you type; send, and it drops to the bottom of the window and the\n"
          "dots clear away so the chat starts on a clean page. With reduced motion turned on in your\n"
-         "system settings, the dots hold still.\n"
+         "system settings, the dots and the eyes hold still.\n"
          "\n"
          "- **\"Loading Qwen4-35B-A3B on your GPU\342\200\246 12s\"** under the message box means\n"
          "  the model is loading and reading GAIA's instructions ahead of your first\n"
@@ -974,7 +975,8 @@ constexpr SectionEntry kSections[] = {
      "Chatting with GAIA \342\200\272 While GAIA works \342\200\272 GAIA's eyes and how they react",
      "- **GAIA's eyes** lead the turn's one live line, and stay there until the turn\n"
          "  ends: two small pixel eyes that look around while GAIA thinks, scan while it\n"
-         "  reads, strain while a tool runs, and look up at you when it needs an answer.\n"
+         "  reads, strain while a tool runs, and turn amber and look up at you when it needs an\n"
+         "  answer.\n"
          "  In the card of steps each step shows its own icon, all in the same blue, and\n"
          "  a thought shows a small pixel brain. The spot never changes size, so the text\n"
          "  beside it never moves. They first react for a couple of\n"
@@ -985,20 +987,21 @@ constexpr SectionEntry kSections[] = {
          "  nothing is sent anywhere. Once the reply is finished, the eyes react to it\n"
          "  the same way, from its words on this PC: concerned at an apology or an\n"
          "  error, happy at a greeting or thanks, curious when GAIA asks you something\n"
-         "  back. They play it in the last step's icon spot before\n"
+         "  back. After a job of a minute or more with nothing else to react to, they give\n"
+         "  you a short thank-you for waiting. They play it in the last step's icon spot before\n"
          "  it settles, or on a line of their own when the reply has no steps. Code in\n"
          "  the reply is ignored, and the model is never asked for a mood.\n"
          "- **The icon GAIA's eyes settle on** stays with the answer, even after you\n"
          "  reopen the chat. It is the brain unless something stands out: a tear after\n"
-         "  an apology, a cloud after an error, a sun after a greeting or thanks, and a\n"
-         "  question mark when GAIA ends by asking you something, so you know it is\n"
-         "  your turn. Hover it, or listen with a\n"
-         "  screen reader, for what it means (\"GAIA is sad\"). It sits on the",
+         "  an apology, a cloud after an error, a sun after a greeting or thanks, and a",
      "",
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 While GAIA works \342\200\272 GAIA's eyes and how they react",
-     "  thought that led to the answer, or on the folded line of the turn; a reply\n"
+     "  question mark when GAIA ends by asking you something, so you know it is\n"
+         "  your turn. Hover it, or listen with a\n"
+         "  screen reader, for what it means (\"GAIA is sad\"). It sits on the\n"
+         "  thought that led to the answer, or on the folded line of the turn; a reply\n"
          "  with no steps gets it on a short line of its own, and only when it is not\n"
          "  the brain. Each state plays a\n"
          "  little differently every time. In Arabic the eyes are mirrored, so they read\n"

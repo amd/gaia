@@ -12763,3 +12763,41 @@ for (const locale of ['en', 'ar'] as const) {
         await expect(page.locator('.sb-delete-toast')).toHaveCount(0);
     });
 }
+
+/** Pairs of GAIA's eyes on screen; there is only ever one. */
+const eyesOnScreen = (page: Page) => page.locator('.gaia-eyes:not([data-offstage])').evaluateAll((els) => els
+    .map((el) => (el as HTMLElement).dataset.eyes!).filter((state) => ['think', 'read', 'tool', 'wait', 'happy', 'love'].includes(state)));
+
+for (const locale of ['en', 'ar']) {
+    for (const width of [1440, 390]) {
+        test(`GAIA's eyes greet on the start screen and read along (${locale}, ${width}px)`, async ({ page }) => {
+            await page.setViewportSize({ width, height: 844 });
+            await open(page, '', locale);
+            expect(await eyesOnScreen(page)).toEqual(['happy']);
+            await shot(page, `start-eyes-${width}-${locale}`);
+            const [eyes, title] = [(await page.locator('.start-eyes .gaia-eyes').boundingBox())!, (await page.locator('.new-chat-greeting').boundingBox())!];
+            expect(Math.abs(eyes.width - 48), 'three times their usual size').toBeLessThan(1);
+            expect(Math.abs(eyes.x + eyes.width / 2 - title.x - title.width / 2), 'off centre').toBeLessThan(2);
+            await page.locator('.composer-input').fill('Plan the trip');
+            expect(await eyesOnScreen(page)).toEqual(['read']);
+        });
+    }
+}
+
+test("GAIA's eyes turn amber while GAIA waits for an answer", async ({ page }) => {
+    await page.addInitScript(streamThenWait, PYTHON_PROMPT);
+    await open(page, `#${ANSWER_SESSION}`, 'en');
+    const box = page.locator('.composer-input');
+    await box.fill('Tidy my downloads');
+    await box.press('Enter');
+    const waiting = page.locator('.gaia-eyes[data-eyes="wait"]');
+    await expect(waiting).toBeVisible();
+    const amber = await page.evaluate(() => {
+        const probe = document.body.appendChild(document.createElement('i'));
+        probe.style.color = 'var(--accent-yellow)';
+        return getComputedStyle(probe).color;
+    });
+    await expect(waiting).toHaveCSS('background-color', amber);
+    expect(await eyesOnScreen(page)).toEqual(['wait']);
+    await shot(page, 'eyes-waiting');
+});

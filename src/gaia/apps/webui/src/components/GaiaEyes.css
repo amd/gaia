@@ -24,6 +24,25 @@
     scale: -1 1;
 }
 
+/* GAIA has stopped for the user's answer: amber, wherever she waits. */
+.gaia-eyes[data-eyes="wait"] {
+    background-color: var(--accent-yellow);
+}
+
+/* The start screen's eyes: the same sheet, each of its pixels drawn three times as large. */
+.start-eyes {
+    display: grid;
+    place-items: center;
+    block-size: 48px;
+    margin-block-end: 6px;
+}
+.start-eyes .gaia-eyes {
+    scale: 3;
+}
+:root[dir="rtl"] .start-eyes .gaia-eyes {
+    scale: -3 3;
+}
+
 /* Another pair of eyes is on screen: this one keeps its spot, unseen. */
 .gaia-eyes[data-offstage] {
     visibility: hidden;

@@ -917,9 +917,9 @@
           },
           {
             "app": "GAIA desktop app",
-            "title": "Chatting with GAIA › While GAIA works › GAIA's eyes and how they react",
+            "title": "What you can do › Ask and get answers › Ask anything",
             "where": [],
-            "text_bytes": 371
+            "text_bytes": 161
           }
         ],
         "app_card": {
@@ -985,7 +985,7 @@
             "app": "GAIA desktop app",
             "title": "Chatting with GAIA › While GAIA works › GAIA's eyes and how they react",
             "where": [],
-            "text_bytes": 373
+            "text_bytes": 554
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."
