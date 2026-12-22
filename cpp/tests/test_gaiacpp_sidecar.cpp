@@ -4006,6 +4006,33 @@ TEST_F(GaiacppSidecar, AReplyCutOffByTheModelServerKeepsWhatItHadWritten) {
     EXPECT_NE(last.value("failure_detail", "").find("the connection was closed"), std::string::npos) << last.dump();
 }
 
+TEST_F(GaiacppSidecar, AReplyCutOffByAServerThatThenAnswersWithAnErrorIsStillTaggedAsCut) {
+    bench::MockLlmServer server;
+    server.enableSseStreaming(true);
+    writeGaiaServer(server.port(), "k");
+    std::string sse;
+    for (int i = 0; i < 60; ++i) {
+        sse += "data: " + json{{"choices", json::array({{{"delta", {{"content", "word "}}}}})}}.dump() + "\n\n";
+    }
+    server.pushPacedSseStream(sse + "data: {\"error\":{\"message\":\"llama-server was reset by the backend watchdog.\"}}\n\n", 50);
+    ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
+
+    Turn t(port_, queryBody("run-cut-503", "Write a story.", {{"session_id", "chat-cut"}, {"surface", "agent_ui"}}));
+    ASSERT_TRUE(t.waitEvent([](const json& e) { return e.value("type", "") == "token"; })) << t.describe();
+    server.setHealthStatus(503);
+    ASSERT_TRUE(t.waitDone(seconds(120))) << t.describe();
+    const json last = t.events().back();
+    ASSERT_EQ(last.value("type", ""), "final") << t.describe();
+    EXPECT_EQ(last.value("failure", ""), "reply_cut") << last.dump();
+    const std::string answer = last.value("answer", "");
+    EXPECT_EQ(answer.rfind("word word", 0), 0u) << answer;
+    const std::string note = "\n\nThe model server stopped before it finished this answer. "
+                             "What was already written is kept above. Send your message again.";
+    ASSERT_GE(answer.size(), note.size());
+    EXPECT_EQ(answer.substr(answer.size() - note.size()), note) << answer;
+    EXPECT_NE(last.value("failure_detail", "").find("HTTP 503"), std::string::npos) << last.dump();
+}
+
 TEST_F(GaiacppSidecar, AModelServerThatDiesMidReplyAndStaysDownKeepsTheTextAndOffersItsStart) {
     auto server = std::make_unique<bench::MockLlmServer>();
     server->enableSseStreaming(true);

@@ -589,7 +589,7 @@ struct UnreadableAttachment : std::runtime_error {
 
 // What the Agent UI reads to offer its own Start button (contract: final.failure).
 constexpr const char* kModelServerDown = "model_server_down";
-// The reply broke off after part of it was shown, and the server answers again: `answer` keeps that part.
+// The reply broke off after part of it was shown, and something answers at the server: `answer` keeps that part.
 constexpr const char* kReplyCut = "reply_cut";
 
 Surface surfaceOf(const std::string& name) { return name == "agent_ui" ? Surface::App : Surface::Terminal; }
@@ -2506,16 +2506,20 @@ private:
                         if (cut.is_object()) {
                             const std::string told = cut.value("told", "");
                             std::string note = r.value("result", "");
-                            if (!down.empty()) {
+                            std::string detail = cut.value("detail", "");
+                            if (nothing) {
                                 const std::string lead = kServerStoppedUnanswered;
                                 const std::string remedy = down.rfind(lead, 0) == 0 ? down.substr(lead.size()) : down;
                                 note = cut.value("note", "") + " " + remedy + note.substr((std::min)(told.size(), note.size()));
                             } else {
+                                // A server that answers with an error may be restarting: its words are for the log,
+                                // and the next message names the fix if it stays that way.
                                 terminal["failure"] = kReplyCut;
+                                if (!down.empty()) detail += " " + down;
                             }
                             const std::string text = cut.value("text", "");
                             terminal["answer"] = text.empty() ? note : text + "\n\n" + note;
-                            terminal["failure_detail"] = redactCredentials(maskCredentials(cut.value("detail", "")));
+                            terminal["failure_detail"] = redactCredentials(maskCredentials(detail));
                         }
                     }
                     if (!s->temporary && !terminal.value("failed", false)) {
