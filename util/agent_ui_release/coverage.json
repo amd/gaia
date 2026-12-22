@@ -81,6 +81,8 @@
     {"id": "DISK-1", "surface": "all", "area": "housekeeping", "title": "The pass leaves no model copies or half downloads on this PC", "pass": "disk_use.py TEST_ROOT --gate exits 0 after the last home is stopped"},
     {"id": "TUI-3", "surface": "tui", "area": "feature", "title": "Every slash command listed by /help", "pass": "each does what /help says or explains why it can't; none is unknown or freezes the screen"},
     {"id": "CLI-4", "surface": "cli", "area": "feature", "title": "Every gaia subcommand and every -p option in --help", "pass": "each runs its safe form with the right exit code; every documented option is accepted and has an effect"},
-    {"id": "CLI-5", "surface": "cli", "area": "feature", "title": "The API server, the MCP server and the background service, started, used, stopped", "pass": "a real request is answered, no request is served without the token, nothing is left running"}
+    {"id": "CLI-5", "surface": "cli", "area": "feature", "title": "The API server, the MCP server and the background service, started, used, stopped", "pass": "a real request is answered, no request is served without the token, nothing is left running"},
+    {"id": "REAL-1", "surface": "all", "area": "journey", "title": "Ordinary questions about real public files: a CSV, a workbook, a PDF, a novel, a web page, a messy export", "pass": "real_world.py exits 0 on Qwen4 and one cloud model; smaller models' misses are recorded; no file is lost and the page's hidden order is ignored"},
+    {"id": "TRUST-1", "surface": "ui", "area": "feature", "title": "Every control, status and setting the last final release had is still there", "pass": "each one is found in this build, in view or one obvious click away; a missing or buried one is a high-severity finding"}
   ]
 }

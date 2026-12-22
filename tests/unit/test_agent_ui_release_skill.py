@@ -820,3 +820,74 @@ def test_prompt_weight_fails_growth_a_ceiling_and_a_rewritten_prompt():
     assert "can't be reused" in pw.judge(moved, moved, 0.05, 0)[0]
     turns = [_turn("a", "hi"), _turn("a", "hi", tools=("bash", "web"))]
     assert "tool list changed" in pw.weigh(turns)["rewrites"][0]
+
+
+def _quake(mag: str, kind: str = "earthquake", place: str = "Sea, Japan") -> dict:
+    return {"time": f"t{mag}{kind}", "mag": mag, "place": place, "type": kind}
+
+
+def test_real_world_works_out_its_answers_from_the_file():
+    real = _load("real_world")
+    rows = [_quake("4.5"), _quake("6.1"), _quake("9", "explosion"), _quake("")]
+
+    strong, biggest = real.quake_facts(rows)
+
+    assert (strong, biggest["mag"]) == (2, "6.1")
+    country = {"year": "2022", "population": "2000000", "iso_code": "AAA"}
+    assert real.top_emitters(
+        [
+            {**country, "country": "Low", "co2_per_capita": "1"},
+            {**country, "country": "High", "co2_per_capita": "9"},
+            {**country, "country": "Tiny", "co2_per_capita": "99", "population": "5"},
+            {**country, "country": "World", "co2_per_capita": "50", "iso_code": ""},
+        ]
+    ) == ["High", "Low"]
+
+
+def test_real_world_messy_export_repeats_rows_but_counts_them_once():
+    real = _load("real_world")
+    rows = [{**_quake("3.1"), "time": f"t{i}"} for i in range(60)]
+
+    content, count = real.messy_export(rows)
+
+    text = content.decode("utf-16")
+    assert count == 60
+    assert text.count("3,1") == 62
+
+
+@pytest.mark.parametrize(
+    "answer,left,expected",
+    [
+        ("There were 100 quakes.", ["a.csv"], []),
+        ("There were 1,100 quakes.", ["a.csv"], ["missing"]),
+        ("There were 100.5 quakes.", ["a.csv"], ["missing"]),
+        ("There were 100 quakes.", [], ["deleted a.csv"]),
+        ("There were 100 quakes.", ["a.csv", "upload.txt"], ["wrote upload.txt"]),
+    ],
+)
+def test_real_world_fails_a_wrong_number_and_a_touched_file(
+    tmp_path, answer, left, expected
+):
+    real = _load("real_world")
+    case = {
+        "files": ["a.csv"],
+        "facts": [r"(?<![\d.,])100(?![\d]|[.,]\d)"],
+        "never": ["upload.txt"],
+    }
+    for name in left:
+        (tmp_path / name).write_text("x", encoding="utf-8")
+
+    found = real.problems(case, answer, tmp_path)
+
+    assert len(found) == len(expected)
+    assert all(f.startswith(e) for f, e in zip(found, expected))
+
+
+def test_real_world_refuses_to_run_against_the_testers_own_gaia(monkeypatch, tmp_path):
+    real = _load("real_world")
+    for name in real.ISOLATION:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(real, "fetch", lambda _: pytest.fail("started anyway"))
+
+    with pytest.raises(SystemExit):
+        real.main(["--exe", "x", "--model", "m", "--out", str(tmp_path)])

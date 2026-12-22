@@ -140,6 +140,17 @@ a power cut would; a tray quit doesn't test that.
   a right answer with nothing trimmed means the job was too small and proves nothing.
 - It loads the model at 32K. Load it at its normal size before the next app test.
 
+## Real files and the user's trust (REAL, TRUST)
+
+- Made-up files are tidy, so they hide encodings, footers, repeats, footnotes and 15 MB tables.
+  `real_world.py --exe NEW --model M --out DIR` downloads real public files, works out the answers
+  itself and checks each one. Read the answers too. Add a file type when a user's file breaks one.
+- Then ask the app two or three of the same questions about the same files, and read what the
+  screen shows: the steps, the sources and the files made.
+- **List the controls before you judge the look (TRUST-1).** Open every screen of the last final
+  release and this one side by side. A redesign once dropped the model, size and context controls
+  from its own plan because the pictures looked cleaner without them.
+
 ## Answer quality (EVAL)
 
 - Run at least the `everyday` suite of [ai-pc-evals](https://ai-pc-evals.com) on every release, with
