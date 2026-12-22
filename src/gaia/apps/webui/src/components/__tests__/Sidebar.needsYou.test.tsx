@@ -131,7 +131,7 @@ describe('row status', () => {
             agentSteps: [{ id: 1, type: 'tool', label: 'Reading notes.md', narration: 'Reading notes.md', tool: 'read_file', active: true, timestamp: 1 }],
         });
         render(<Sidebar onNewChat={vi.fn()} />);
-        expect(row('Fix the build').querySelector('.sb-row-detail')).toHaveTextContent('Reading file');
+        expect(row('Fix the build').querySelector('.sb-row-detail')).toHaveTextContent('Reading notes.md');
         expect(line('Plan the trip')).toBe('Working');
         act(() => useChatStore.setState({ agentSteps: [] }));
         expect(line('Fix the build')).toBe('Working');
