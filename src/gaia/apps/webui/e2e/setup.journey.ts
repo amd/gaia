@@ -209,7 +209,9 @@ test('finishing setup without choosing a GPU size changes nothing', async ({ pag
 test('Settings runs setup again', async ({ page, journey, say, shot, open }) => {
     await openSetUp(journey, open, page, say);
     await page.getByRole('button', { name: say('sidebar.settings') }).first().click();
-    await page.getByRole('dialog', { name: say('sidebar.settings') }).getByRole('button', { name: say('settings.section.setup'), exact: true }).click();
+    const settings = page.getByRole('dialog', { name: say('sidebar.settings') });
+    await settings.getByRole('button', { name: say('settings.group.models'), exact: true }).click();
+    await settings.locator('[data-link="settings.group.setupLink"]').click();
     await page.getByTestId('setup-run-again').click();
     await page.getByRole('button', { name: say('settings.setup.confirmYes') }).click();
     await pastChecks(page, say);
@@ -423,13 +425,13 @@ test('a Lemonade on another port with an admin key: setup connects, asks for tha
     await page.getByRole('button', { name: say('setup.ready.start') }).click();
     const settings = page.getByRole('dialog', { name: say('sidebar.settings') });
     await page.getByRole('button', { name: say('sidebar.settings') }).first().click();
-    await settings.getByRole('button', { name: say('settings.section.agent'), exact: true }).click();
+    await settings.getByRole('button', { name: say('settings.group.models'), exact: true }).click();
     const ctx = settings.locator('#ctx-size');
     await ctx.scrollIntoViewIfNeeded();
     await expect(ctx.locator('option').first()).toContainText('1M');
     await shot('context-1m');
 
-    await settings.getByRole('button', { name: say('settings.section.images'), exact: true }).click();
+    await settings.locator('[data-link="setup.job.vision"]').click();
     const reader = settings.locator('#vision-model');
     await expect(reader).toBeVisible();
     await expect(reader.locator('option').first()).not.toBeEmpty();
