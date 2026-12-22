@@ -1055,7 +1055,11 @@ constexpr SectionEntry kSections[] = {
          "If the model server stops while GAIA is answering, the reply also keeps what it\n"
          "wrote, with a line under it saying the model server stopped. Send your message\n"
          "again, or press **Try again**. If the server is still down, press **Start the\n"
-         "model server** first.",
+         "model server** first.\n"
+         "\n"
+         "If a cloud provider drops the connection, the reply says which one, such as\n"
+         "\"Fireworks AI closed the connection before it finished.\" Your key is fine: press\n"
+         "**Try again**.",
      "",
      ""},
     {"agent_ui",

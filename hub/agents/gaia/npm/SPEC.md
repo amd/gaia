@@ -711,7 +711,9 @@ server, not the provider. Offer to start the server. Older binaries never send
 
 `"reply_cut"` (from `gaiacpp`) means the reply broke off part-way, for example
 because the model server stopped. Its `answer` is the text already written, a
-blank line, then a plain sentence saying what happened, so show all of it. It is
+blank line, then a plain sentence saying what happened, so show all of it. A
+cloud provider that drops the connection is a `reply_cut` too, even before any
+text: `answer` is then only the sentence, which names the provider. It is
 sent even when the server then answers its health check with an error. If
 nothing answers there, `failure` is `"model_server_down"` and `answer` still
 keeps the text. Either way `failure_detail` holds the technical reason,
