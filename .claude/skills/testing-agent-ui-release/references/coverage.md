@@ -25,7 +25,12 @@ This page says how to run each group, and which false passes to avoid.
   a process list. Walk the tree down from the app you started. The agent hangs off the
   daemon, and only appears once a chat has been sent.
 - `cdp.py click` matches part of a label. "Open GAIA" also matches "Open GAIA's data and logs",
-  which opened twelve Explorer windows. For a repeated click, match the whole label.
+  which opened twelve Explorer windows. For a repeated click, match the whole label. A stopped answer shows "Stopped after 2 s",
+  so a loose match for Stop clicks that instead, and the test stops nothing.
+- **Delete the saved "before" snapshot before each run.** When the old version's setup didn't finish,
+  an upgrade check compared against the last RC's snapshot and showed every chat as lost.
+- After Send, wait for the answer to start before you wait for it to end. Before you call a reply
+  empty, read the chat again: the answer may have been saved a few seconds later.
 - **A run that restarts the app breaks the runs queued after it.** Each queued script starts what
   it needs itself, and reads the ports again. Close the last RC's TUI too: it keeps the control
   port, and the new one then never starts.
@@ -58,6 +63,12 @@ a power cut would; a tray quit doesn't test that.
   Paste long text until it compacts, then ask for the planted fact.
 - **Paste a very long message and ask for its last word**, in the TUI and in the Agent UI.
   A message can be cut with no sign on screen; only the model's answer shows it.
+- **Helper agents (`delegate_task`)**: use a dozen prose files with a planted fact in each, so one
+  script can't do the job. Ask once naming helpers and once without, and check the step list: the
+  agent may read every file itself. Helpers need the Full feature mode and a model above the compact
+  tier. They only read, so none of them should ever ask for permission to write.
+- After a chat has been summarized, restart the app, reopen that chat and ask for a fact from before
+  the summary.
 - Answer permission prompts inside their countdown: a timeout is a denial, so the turn
   after it tests something else.
 
