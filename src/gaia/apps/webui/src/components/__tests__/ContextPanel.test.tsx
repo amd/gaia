@@ -169,7 +169,7 @@ describe('ContextPanel', () => {
         expect(screen.getByText('Waiting on you', { exact: false })).toBeInTheDocument();
         expect(screen.getByTitle('22.2 tokens per second')).toHaveTextContent('22 tokens/s');
         expect(screen.getByTitle('17,000 tokens').parentElement).toHaveTextContent('(93%)');
-        expect(screen.getByText('$0 · on this PC')).toBeInTheDocument();
+        expect(screen.getByText('Where it ran').nextSibling).toHaveTextContent('On this PC');
     });
 
     it('does not rate prompt reading from a handful of new tokens, nor round 99.7% up to 100%', async () => {
@@ -209,6 +209,26 @@ describe('ContextPanel', () => {
         await screen.findByText('In the model');
         fireEvent.click(screen.getByRole('button', { name: 'This chat' }));
         expect(screen.getByText('Turns measured').nextSibling).toHaveTextContent('1');
+    });
+
+    it('shows no amount of money for a chat that only ran on this PC', async () => {
+        render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
+        await screen.findByText('In the model');
+        expect(panel()).not.toHaveTextContent('$');
+        fireEvent.click(screen.getByRole('button', { name: 'This chat' }));
+        expect(screen.getByText('Where it ran').nextSibling).toHaveTextContent('On this PC');
+        expect(panel()).not.toHaveTextContent('$');
+        expect(screen.queryByText('Cost')).toBeNull();
+    });
+
+    it('keeps the chat cost once a turn ran on a cloud model, even when the last one was local', async () => {
+        const mixed = perf([{ ...TURN, message_id: 1, cost: { kind: 'estimate', usd: 0.04 } }, TURN]);
+        mixed.totals = { ...mixed.totals, usd: 0.04 };
+        mockedApi.getChatPerformance.mockResolvedValue(mixed);
+        render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
+        expect((await screen.findByText('Where it ran')).nextSibling).toHaveTextContent('On this PC');
+        fireEvent.click(screen.getByRole('button', { name: 'This chat' }));
+        expect(screen.getByText('Cost').nextSibling).toHaveTextContent('about $0.04');
     });
 
     it('shows an overflowed chat cost and tool-call count as unknown, without crashing', async () => {
