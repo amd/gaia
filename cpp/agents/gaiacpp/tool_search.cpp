@@ -170,7 +170,7 @@ json searchTools(const ToolRegistry& registry, const std::map<std::string, std::
 
 /// Run one held-back tool by name, through every check the direct call gets.
 /// Always listed, so finding a tool never has to change the sent list mid-run.
-ToolInfo callToolTool(ToolRegistry& registry) {
+ToolInfo callToolTool(ToolRegistry& registry, const std::set<std::string>* deferred) {
     ToolInfo info;
     info.name = "call_tool";
     info.description =
@@ -180,8 +180,13 @@ ToolInfo callToolTool(ToolRegistry& registry) {
                        {"arguments", ToolParamType::OBJECT, true, "The arguments the tool takes, as an object."}};
     info.policy = ToolPolicy::ALLOW;
     info.usesWorkingFolder = false;
-    info.callback = [&registry](const json& args) -> json {
-        return registry.callHeldBackTool(args.value("name", ""), args.value("arguments", json::object()));
+    info.callback = [&registry, deferred](const json& args) -> json {
+        const auto name = args.value("name", "");
+        const auto arguments = args.value("arguments", json::object());
+        // The projection can hide a normally listed tool. Only exact search
+        // hits get this route. executeTool rechecks enabled state and approval.
+        if (deferred && deferred->count(name)) return registry.executeTool(name, arguments);
+        return registry.callHeldBackTool(name, arguments);
     };
     return info;
 }

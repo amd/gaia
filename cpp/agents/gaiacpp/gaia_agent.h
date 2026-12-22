@@ -657,6 +657,8 @@ private:
     // from temporary verbs unlocked by inspecting a control.
     std::set<std::string> chatTools_;
     std::set<std::string> selectedTools_;
+    std::set<std::string> deferredTools_;  // Search hits absent from this turn's native schemas.
+    bool deferLocalSearchHits(json& result);
     void selectChatTools();
     json nativeToolSchemas() const override;
     const std::set<std::string>* nativeToolSelection() const override {

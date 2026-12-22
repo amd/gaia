@@ -4516,6 +4516,23 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
     };
     std::string lastError;
+    // Show the underlying action in Agent UI and the terminal. Keep the
+    // wrapper and its call ID intact for dispatch and the model transcript.
+    const auto announceTool = [&](const std::string& name, const json& args) {
+        const std::string* shown = &name;
+        const json* input = &args;
+        if (name == "call_tool" && args.is_object() && args.contains("name") &&
+            args["name"].is_string() && args.contains("arguments") && args["arguments"].is_object()) {
+            const auto& inner = args["name"].get_ref<const std::string&>();
+            if (tools_.findTool(inner)) {
+                shown = &inner;
+                input = &args["arguments"];
+            }
+        }
+        console_->printToolUsage(*shown);
+        console_->prettyPrintJson(*input, "Tool Args");
+        console_->startProgress("Executing " + *shown);
+    };
     ToolCallWindow toolCallHistory; // recent (name, args) for loop detection
     int loopCycleCap = kMaxLoopPeriod;  // grows to the largest batch of calls this turn
     UsageStats totalUsage;
@@ -5631,9 +5648,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     continue;
                 }
 
-                console_->printToolUsage(tc.name);
-                console_->prettyPrintJson(toolArgs, "Tool Args");
-                console_->startProgress("Executing " + tc.name);
+                announceTool(tc.name, toolArgs);
 
                 json toolResult = executeTool(tc.name, toolArgs, tc.id);
 
@@ -5984,9 +5999,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 continue;
             }
 
-            console_->printToolUsage(toolName);
-            console_->prettyPrintJson(toolArgs, "Tool Args");
-            console_->startProgress("Executing " + toolName);
+            announceTool(toolName, toolArgs);
 
             json toolResult = executeTool(toolName, toolArgs);
 

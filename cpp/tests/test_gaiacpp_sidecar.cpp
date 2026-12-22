@@ -5466,6 +5466,14 @@ TEST_F(GaiacppSidecar, CallToolOnAFolderUsingToolTakesTheWorkingFolder) {
     ASSERT_TRUE(blocker.waitDone()) << blocker.describe();
     const double waited = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     EXPECT_GT(waited, 5.0) << "call_tool ran a folder-using tool without taking the working folder";
+    const auto events = victim.events();
+    const int call = indexOf(events, "tool_call");
+    const int result = indexOf(events, "tool_result");
+    ASSERT_GE(call, 0);
+    ASSERT_GT(result, call);
+    EXPECT_EQ(events[call]["tool"], "check_cli_setup");
+    EXPECT_EQ(events[call]["args"], json({{"binary", "gh"}}));
+    EXPECT_EQ(events[result]["tool"], "check_cli_setup");
 }
 
 TEST_F(GaiacppSidecar, IndexDocumentsReportsErrorPartialAndOkWithPlainSummary) {
