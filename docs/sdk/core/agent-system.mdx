@@ -531,7 +531,7 @@ per-result character budgets, not measured remaining tokens.
 A chunk index still costs a large share of a small window, so the largest
 results are handled in two further tiers, sized against the window the model is
 actually loaded with rather than the device-profile window the budgets above use
-(tokens estimated as characters / 3.6):
+(tokens estimated as the larger of characters and UTF-8 bytes, divided by 3.6):
 
 | Result size | What the model sees |
 |-------------|---------------------|
@@ -541,9 +541,12 @@ actually loaded with rather than the device-profile window the budgets above use
 
 On a 32K window the two cut-offs are 8K and 16K tokens; on a 256K window, 64K and 128K. A GPU
 model loaded at the 32K floor gets the 32K cut-offs, not the 64K profile's. A summary
-request needs 3,072 tokens beside the result, so on a smaller window anything bigger
-than the window less that is saved instead: on 8K and 16K windows a result is saved
-past 5,120 and 13,312 tokens, and on a 4K window everything past 4,096 is saved. A
+request needs 3,072 tokens beside the result, and dense text such as base64 or CJK
+can cost a token every three bytes, so on a smaller window a result is saved once one
+summary call could no longer read it at that rate: on 8K and 16K windows a result is
+saved past 4,266 and 11,093 tokens, and on a 4K window everything past 4,096 is saved.
+The rate applies to every result, not only dense ones, so on a 16K window English
+results over 11,093 estimated tokens are now saved where they used to be summarized. A
 summarized result carries `summarized: true`, `summary`, a `note` saying it is a
 summary and how to read the exact text, plus `artifact`, `index` and `fetch`.
 The summary call has no tools, thinking off, a 512-token reply, and the result

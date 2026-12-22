@@ -52,8 +52,8 @@ SUMMARIZE_FLOOR_TOKENS = 4096
 SPILL_WINDOW_FRACTION = 0.5
 SPILL_FLOOR_TOKENS = 16384
 
-#: Tokens a byte of text is guessed to cost until the chat is measured: a third,
-#: as gaiacpp guesses, because one result can be denser than the chat around it.
+#: Tokens a byte of text is guessed to cost when no measured rate is known: a
+#: third, as gaiacpp guesses, because one result can be denser than the chat.
 GUESSED_TOKENS_PER_BYTE = 1.0 / 3
 
 #: Reply budget of the summary call.
@@ -156,9 +156,9 @@ class Thresholds:
         )
         spill = max(SPILL_FLOOR_TOKENS, int(window_tokens * SPILL_WINDOW_FRACTION))
         # One summary call has to fit the loaded window, or it overflows every
-        # time. Sizes here are estimates (characters / 3.6), and dense text such
-        # as CJK or base64 costs more real tokens: scale the room by how much
-        # denser it is.
+        # time. Sizes here are estimates (characters or UTF-8 bytes / 3.6), and
+        # dense text such as CJK or base64 costs more real tokens: scale the
+        # room by how much denser it is.
         real_per_estimated = tokens_per_byte * CHARS_PER_TOKEN
         readable = math.floor(
             (window_tokens - SUMMARY_REQUEST_OVERHEAD_TOKENS) / real_per_estimated
