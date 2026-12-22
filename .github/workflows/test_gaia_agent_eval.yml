@@ -113,6 +113,9 @@ on:
       ANTHROPIC_API_KEY:
         description: 'Judge/driver credential — REQUIRED; absent → the preflight fails the run before any eval spend, never a skip. (Declared optional only so `secrets: inherit` call sites need not name it.)'
         required: false
+      HUGGINGFACE_ACCESS_TOKEN:
+        description: 'Model downloads.'
+        required: false
 
 concurrency:
   # PER-INVOCATION SUPERSEDING — NOT a serial slot (see the header).

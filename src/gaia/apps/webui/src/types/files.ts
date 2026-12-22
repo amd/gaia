@@ -109,7 +109,9 @@ export interface IndexJobFile {
  */
 export interface IndexJob extends IndexFolderResponse {
     job_id: string;
-    state: 'running' | 'done' | 'cancelled';
+    state: 'running' | 'done' | 'cancelled' | 'failed';
+    /** Why the job as a whole failed; each file's failure is in `errors`. */
+    error?: string | null;
     folder: string;
     recursive?: boolean;
     files: IndexJobFile[];

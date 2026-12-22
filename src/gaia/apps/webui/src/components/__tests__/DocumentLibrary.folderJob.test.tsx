@@ -115,6 +115,32 @@ describe('adding a folder from the library', () => {
         expect(notice.textContent).toContain('Added 1 file from "reports".');
     });
 
+    it('ends a job that failed as a whole with its reason, not a spinner', async () => {
+        let finish: (j: IndexJob) => void = () => {};
+        mockedApi.indexFolder.mockImplementation((_folder, _recursive, onProgress) => {
+            onProgress?.(RUNNING);
+            return new Promise<IndexJob>((resolve) => { finish = resolve; });
+        });
+        render(<DocumentLibrary />);
+
+        submitPath('C:\\reports');
+        await screen.findByRole('button', { name: 'Stop adding' });
+        await act(async () => {
+            finish(job({
+                state: 'failed', error: 'embedder could not load.',
+                files: [{ file: 'a.txt', state: 'failed', error: 'embedder could not load.' }, { file: 'b.txt', state: 'failed', error: 'embedder could not load.' }],
+            }));
+        });
+
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop adding' })).toBeNull());
+        const alert = await screen.findByRole('alert');
+        expect(alert.textContent).toContain('Failed to index "reports"');
+        expect(stripIsolates(alert.textContent ?? '')).toContain(
+            "Adding the folder failed after 0 of 2 files: embedder could not load. The files it didn't reach are in the library with Retry.",
+        );
+        expect(screen.queryByText(/has no documents GAIA can index/)).toBeNull();
+    });
+
     it('says why the job could not be stopped', async () => {
         mockedApi.indexFolder.mockImplementation((_folder, _recursive, onProgress) => {
             onProgress?.(RUNNING);

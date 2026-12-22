@@ -1380,7 +1380,7 @@ Deleting a chat deletes its copies.
 
     | Event type | Fields | Description |
     |------------|--------|-------------|
-    | `done` | `message_id` (int), `content` (string), `turn_summary` (object, optional), `failed` (bool, optional), `failure` (string, optional) | Signals the end of the stream. `message_id` is the database ID of the saved assistant message. `content` is the full response text. `turn_summary` is the turn's sources and data flow (below); it is also saved with the message and returned by the messages endpoint. `failed` marks a turn a model failure ended, and `content` then says why; the saved message carries it too. `failure` names a cause the app can fix: `model_server_down` when the local model server took no connection (cloud models go through it too). |
+    | `done` | `message_id` (int), `content` (string), `turn_summary` (object, optional), `failed` (bool, optional), `failure` (string, optional) | Signals the end of the stream. `message_id` is the database ID of the saved assistant message. `content` is the full response text. `turn_summary` is the turn's sources and data flow (below); it is also saved with the message and returned by the messages endpoint. `failed` marks a turn a model failure ended, and `content` then says why; the saved message carries it too. `failure` names a cause the app can fix: `model_server_down` when the local model server took no connection (cloud models go through it too), `reply_cut` when the reply broke off part-way (`content` is then the text already written, plus a sentence saying so) or a cloud provider dropped the connection, even before any text. |
 
     **Example stream** showing a typical multi-step interaction:
     ```
@@ -2406,7 +2406,10 @@ one else's:
   <Accordion title="POST /api/documents/index-folder">
     Start adding the supported files in a folder (`recursive`, default `true`,
     also takes subfolders) and answer at once with a job: `job_id`, `state`
-    (`running`, `done` or `cancelled`), `folder`, `total`, and `files`, one
+    (`running`, `done`, `cancelled`, or `failed` when the job broke outside any
+    one file, with the reason in `error`; the files it hadn't reached are
+    `failed` in `files` and in the library with that reason, but not counted in
+    `failed` or `errors`), `folder`, `total`, and `files`, one
     entry per file with its `file` path inside the folder and its `state`
     (`queued`, `extracting` with `pages_done`/`pages_total` for a PDF,
     `embedding` with `chunks_done`/`chunks_total`, `done` with `doc_id` and
@@ -2493,6 +2496,23 @@ The Memory endpoints expose the agent's persistent knowledge system. See the [Me
     |-------|-------------|
     | `agent` | `gaiapy` or `gaiacpp`. |
     | `supports.goals` | `true` for both agents: goals run on `gaiapy`, and on `gaiacpp` through its `set_loop_state` tool. |
+  </Accordion>
+
+  <Accordion title="GET /api/memory/health">
+    `{"damaged": bool, "path": string | null, "reason": string | null}`.
+    `damaged` is true when `memory.db` fails SQLite's `quick_check`, so no retry
+    can load it; `path` names the file and `reason` is SQLite's own message. A
+    locked file is not damaged. Answers only on this PC, never to a paired phone.
+  </Accordion>
+
+  <Accordion title="POST /api/memory/repair">
+    Set a damaged `memory.db` aside and keep the memories it still holds. The
+    agent is stopped first, because it has the file open; the next message
+    starts it again. The damaged file is kept beside the new one as
+    `memory.damaged-<timestamp>.db`. The response is
+    `{"kept_at": "<its path>", "memories": <how many came back>}`. Answers `409`
+    when a reply is running or the file isn't damaged, and `503` when the file
+    is in use or the disk is full. Answers only on this PC.
   </Accordion>
 
   <Accordion title="GET /api/memory/stats">
@@ -3266,7 +3286,12 @@ First-run hardware scan (issues #1726, #1727).
     whether this machine can run the first-run model, with a coarse tier
     recommendation. `recommended_model` is the model chat will load on this
     machine (the `default_model` `gaia init` chose, else Gemma-4-E4B), and
-    `required_disk_gb` is sized for that model's download.
+    `required_disk_gb` is what is still to download: the whole model, or a small
+    amount when it is already on this PC. `disk_free_gb` is the free space where
+    models are downloaded. Too little space there, or for GAIA itself, is a
+    blocker, and `disk_short` (`{need_gb, free_gb, free_up_gb, path}`) names the
+    drive and how much to free. Until the model server can say whether the model is downloaded, a
+    drive too small for the whole model is a warning.
   </Accordion>
 
   <Accordion title="GET /api/onboarding/start">

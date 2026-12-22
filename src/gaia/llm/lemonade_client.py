@@ -55,6 +55,7 @@ from gaia.harness_modes import (
 )
 from gaia.llm import call_ledger, stream_watchdog
 from gaia.llm.degenerate_output import DegenerateOutput, DegenerateOutputGuard
+from gaia.llm.hardware_facts import read_system_info
 from gaia.llm.lazy_openai import OpenAI, loaded_openai_errors, openai
 from gaia.llm.lemonade_launcher import (
     build_start_command,
@@ -1931,13 +1932,19 @@ _CAPACITY_LOCK = threading.Lock()
 
 
 def _system_info(url: str) -> Dict[str, Any]:
-    """Lemonade's ``/system-info`` at *url*, read once per process."""
+    """Lemonade's ``/system-info`` at *url*, read once per process.
+
+    While Lemonade does not answer, the hardware it last reported, which is not
+    cached here so its next answer replaces it.
+    """
     with _CAPACITY_LOCK:
         if url in _SYSTEM_INFO_CACHE:
             return _SYSTEM_INFO_CACHE[url]
-    info = LemonadeClient(base_url=url, verbose=False).get_system_info(timeout=15)
-    with _CAPACITY_LOCK:
-        _SYSTEM_INFO_CACHE[url] = info
+    client = LemonadeClient(base_url=url, verbose=False)
+    info, live = read_system_info(url, client.get_system_info)
+    if live:
+        with _CAPACITY_LOCK:
+            _SYSTEM_INFO_CACHE[url] = info
     return info
 
 
@@ -1957,7 +1964,8 @@ def machine_capacity(base_url: Optional[str] = None):
             return _CAPACITY_CACHE[url]
     capacity = capacity_from_system_info(_system_info(url))
     with _CAPACITY_LOCK:
-        _CAPACITY_CACHE[url] = capacity
+        if url in _SYSTEM_INFO_CACHE:
+            _CAPACITY_CACHE[url] = capacity
     return capacity
 
 
@@ -2668,9 +2676,16 @@ def truncation_budget(device: Optional[str]) -> Tuple[int, int]:
     must not be squeezed into local hardware's budget — see
     ``Agent._truncation_budget``.
     """
+    return budget_for_ctx(truncation_ctx_size(device))
+
+
+def truncation_ctx_size(device: Optional[str]) -> int:
+    """The context window, in tokens, that ``truncation_budget`` sizes for *device*.
+
+    NPU for an unset or unrecognized device, for the reason given there.
+    """
     normalized = (device or "").strip().lower()
-    ctx = NPU_CTX_SIZE if not normalized or normalized == "npu" else GPU_CTX_SIZE
-    return budget_for_ctx(ctx)
+    return NPU_CTX_SIZE if not normalized or normalized == "npu" else GPU_CTX_SIZE
 
 
 def split_backend_spec(spec: str) -> Tuple[str, str]:
@@ -8016,7 +8031,7 @@ class LemonadeClient:
         None when the server does not say; the load then omits the backend.
         """
         try:
-            info = self.get_system_info(timeout=15)
+            info = self.get_hardware_info()
         except LemonadeAuthError:
             raise
         except LemonadeClientError as e:
@@ -8041,7 +8056,7 @@ class LemonadeClient:
         if self.is_users_server() or not _is_local_url(self.base_url):
             return False
         try:
-            info = self.get_system_info(timeout=15)
+            info = self.get_hardware_info()
         except LemonadeAuthError:
             raise
         except LemonadeClientError as e:
@@ -12532,6 +12547,20 @@ class LemonadeClient:
             url += "?verbose=true"
         return self._send_request("get", url, timeout=timeout)
 
+    def get_hardware_info(self, first_wait: Optional[float] = None) -> Dict[str, Any]:
+        """This PC's devices, memory and default llama.cpp backend, within seconds.
+
+        Like :meth:`get_system_info`, but when Lemonade does not answer (it can
+        take a minute with no internet) this returns the hardware it last
+        reported. Use it for anything a chat waits on; use
+        :meth:`get_system_info` for install, disk or cloud state.
+        *first_wait* caps the wait when nothing was reported before.
+        """
+        info, _live = read_system_info(
+            self.base_url, self.get_system_info, first_wait=first_wait
+        )
+        return info
+
     def validate_context_size(
         self,
         required_tokens: int = 32768,
@@ -13147,21 +13176,28 @@ class LemonadeClient:
             # Also keeps ``_execute_with_auto_download._is_model_error`` from
             # substring-matching an auth message into a model-not-found retry.
             if response.status_code == 401:
-                raise LemonadeAuthError(
+                error = LemonadeAuthError(
                     "Lemonade returned 401 Unauthorized. Verify LEMONADE_API_KEY "
                     f"is correct (currently {'set' if self.api_key else 'unset'}). "
                     "See https://lemonade-server.ai/docs/guide/configuration/"
                     "#api-key-and-security"
                 )
+                error.http_status = response.status_code
+                raise error
 
             if response.status_code >= 400:
                 body = http_body_text(response)
                 if _admin_key_required(response.status_code, body):
-                    raise AdminKeyRequiredError(ADMIN_KEY_REQUIRED)
-                raise LemonadeClientError(
-                    f"Request failed with status {response.status_code}: "
-                    f"{_brief_body(body, self.base_url)}"
-                )
+                    error = AdminKeyRequiredError(ADMIN_KEY_REQUIRED)
+                else:
+                    error = LemonadeClientError(
+                        f"Request failed with status {response.status_code}: "
+                        f"{_brief_body(body, self.base_url)}"
+                    )
+                # Kept so a caller can tell a busy server (5xx) from a stopped
+                # one without reading the message.
+                error.http_status = response.status_code
+                raise error
 
             return response.json()
 

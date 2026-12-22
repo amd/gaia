@@ -4600,6 +4600,35 @@
     "title": "DiscoveryCommitItem",
     "type": "object"
   },
+  "DiskShort": {
+    "description": "A drive setup needs more free space on, in decimal GB.",
+    "properties": {
+      "free_gb": {
+        "title": "Free Gb",
+        "type": "number"
+      },
+      "free_up_gb": {
+        "title": "Free Up Gb",
+        "type": "number"
+      },
+      "need_gb": {
+        "title": "Need Gb",
+        "type": "number"
+      },
+      "path": {
+        "title": "Path",
+        "type": "string"
+      }
+    },
+    "required": [
+      "need_gb",
+      "free_gb",
+      "free_up_gb",
+      "path"
+    ],
+    "title": "DiskShort",
+    "type": "object"
+  },
   "DismissDownloadRequest": {
     "properties": {
       "model_name": {
@@ -6863,6 +6892,17 @@
         "title": "Documents",
         "type": "array"
       },
+      "error": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Error"
+      },
       "errors": {
         "items": {
           "type": "string"
@@ -6933,7 +6973,8 @@
         "enum": [
           "running",
           "done",
-          "cancelled"
+          "cancelled",
+          "failed"
         ],
         "title": "State",
         "type": "string"
@@ -9208,6 +9249,43 @@
     "title": "MemoryEntity",
     "type": "object"
   },
+  "MemoryHealthResponse": {
+    "additionalProperties": true,
+    "description": "The damaged memory file, or nulls when it is sound.",
+    "properties": {
+      "damaged": {
+        "title": "Damaged",
+        "type": "boolean"
+      },
+      "path": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Path"
+      },
+      "reason": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Reason"
+      }
+    },
+    "required": [
+      "damaged"
+    ],
+    "title": "MemoryHealthResponse",
+    "type": "object"
+  },
   "MemoryKnowledgeItem": {
     "additionalProperties": true,
     "description": "One knowledge row (the embedding BLOB is never sent).",
@@ -9662,6 +9740,26 @@
       "system_context"
     ],
     "title": "MemoryReinitializeResponse",
+    "type": "object"
+  },
+  "MemoryRepairResponse": {
+    "additionalProperties": true,
+    "description": "Where the damaged file is kept, and how many memories came back.",
+    "properties": {
+      "kept_at": {
+        "title": "Kept At",
+        "type": "string"
+      },
+      "memories": {
+        "title": "Memories",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "kept_at",
+      "memories"
+    ],
+    "title": "MemoryRepairResponse",
     "type": "object"
   },
   "MemorySession": {
@@ -11317,6 +11415,16 @@
           }
         ],
         "title": "Disk Free Gb"
+      },
+      "disk_short": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/DiskShort"
+          },
+          {
+            "type": "null"
+          }
+        ]
       },
       "gpu_name": {
         "anyOf": [

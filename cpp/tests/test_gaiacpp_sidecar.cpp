@@ -3986,6 +3986,112 @@ TEST_F(GaiacppSidecar, AModelServerThatDiesMidTurnIsNamedNotTheTransportsAdvice)
     EXPECT_EQ(answer.find("connect"), std::string::npos) << answer;
 }
 
+// The text the user watched arrive stays, with a plain reason under it; the socket error goes to the log.
+TEST_F(GaiacppSidecar, AReplyCutOffByTheModelServerKeepsWhatItHadWritten) {
+    bench::MockLlmServer server;
+    server.enableSseStreaming(true);
+    writeGaiaServer(server.port(), "k");
+    server.pushDroppedSseStream("data: " + json{{"choices", json::array({{{"delta", {{"content", "Once upon a time"}}}}})}}.dump() +
+                                "\n\n");
+    ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
+
+    Turn t(port_, queryBody("run-cut", "Write a story.", {{"session_id", "chat-cut"}, {"surface", "agent_ui"}}));
+    ASSERT_TRUE(t.waitDone(seconds(120))) << t.describe();
+    const json last = t.events().back();
+    ASSERT_EQ(last.value("type", ""), "final") << t.describe();
+    EXPECT_EQ(last.value("failed", false), true) << last.dump();
+    EXPECT_EQ(last.value("failure", ""), "reply_cut") << last.dump();
+    EXPECT_EQ(last.value("answer", ""), "Once upon a time\n\nThe model server stopped before it finished this answer. "
+                                        "What was already written is kept above. Send your message again.");
+    EXPECT_NE(last.value("failure_detail", "").find("the connection was closed"), std::string::npos) << last.dump();
+}
+
+TEST_F(GaiacppSidecar, ACloudProviderThatDropsTheConnectionIsNamedAndTheSocketErrorIsForTheLog) {
+    const std::string text = "data: " + json{{"choices", json::array({{{"delta", {{"content", "Once upon a time"}}}}})}}.dump() + "\n\n";
+    const auto broke = [](const char* why) {
+        return "data: " + json{{"error", {{"message", why}, {"type", "streaming_error"}}}}.dump() + "\n\n";
+    };
+    bench::MockLlmServer server;
+    server.enableSseStreaming(true);
+    writeGaiaServer(server.port(), "k");
+    server.setModelsList(R"({"data":[{"id":"fireworks.some-model","recipe":"cloud","cloud_provider":"fireworks"}]})");
+    server.pushSseStream(broke("CURL error: Server returned nothing (no headers, no data)"));
+    server.pushSseStream(text + broke("backend connection failed during SSE stream before DONE: CURL error: Failure when "
+                                      "receiving data from the peer"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
+
+    const std::pair<const char*, std::string> cases[] = {
+        {"run-drop-1", "Fireworks AI closed the connection before it finished. Try again."},
+        {"run-drop-2", "Once upon a time\n\nFireworks AI closed the connection before it finished. "
+                       "What was already written is kept above. Try again."}};
+    for (const auto& [run, answer] : cases) {
+        Turn t(port_, queryBody(run, "Write a story.",
+                                {{"session_id", run}, {"surface", "agent_ui"}, {"model", "fireworks.some-model"}}));
+        ASSERT_TRUE(t.waitDone(seconds(120))) << t.describe();
+        const json last = t.events().back();
+        ASSERT_EQ(last.value("type", ""), "final") << t.describe();
+        EXPECT_EQ(last.value("failed", false), true) << last.dump();
+        EXPECT_EQ(last.value("failure", ""), "reply_cut") << last.dump();
+        EXPECT_EQ(last.value("answer", ""), answer);
+        EXPECT_NE(last.value("failure_detail", "").find("CURL error"), std::string::npos) << last.dump();
+    }
+}
+
+TEST_F(GaiacppSidecar, AReplyCutOffByAServerThatThenAnswersWithAnErrorIsStillTaggedAsCut) {
+    bench::MockLlmServer server;
+    server.enableSseStreaming(true);
+    writeGaiaServer(server.port(), "k");
+    std::string sse;
+    for (int i = 0; i < 60; ++i) {
+        sse += "data: " + json{{"choices", json::array({{{"delta", {{"content", "word "}}}}})}}.dump() + "\n\n";
+    }
+    server.pushPacedSseStream(sse + "data: {\"error\":{\"message\":\"llama-server was reset by the backend watchdog.\"}}\n\n", 50);
+    ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
+
+    Turn t(port_, queryBody("run-cut-503", "Write a story.", {{"session_id", "chat-cut"}, {"surface", "agent_ui"}}));
+    ASSERT_TRUE(t.waitEvent([](const json& e) { return e.value("type", "") == "token"; })) << t.describe();
+    server.setHealthStatus(503);
+    ASSERT_TRUE(t.waitDone(seconds(120))) << t.describe();
+    const json last = t.events().back();
+    ASSERT_EQ(last.value("type", ""), "final") << t.describe();
+    EXPECT_EQ(last.value("failure", ""), "reply_cut") << last.dump();
+    const std::string answer = last.value("answer", "");
+    EXPECT_EQ(answer.rfind("word word", 0), 0u) << answer;
+    const std::string note = "\n\nThe model server stopped before it finished this answer. "
+                             "What was already written is kept above. Send your message again.";
+    ASSERT_GE(answer.size(), note.size());
+    EXPECT_EQ(answer.substr(answer.size() - note.size()), note) << answer;
+    EXPECT_NE(last.value("failure_detail", "").find("HTTP 503"), std::string::npos) << last.dump();
+}
+
+TEST_F(GaiacppSidecar, AModelServerThatDiesMidReplyAndStaysDownKeepsTheTextAndOffersItsStart) {
+    auto server = std::make_unique<bench::MockLlmServer>();
+    server->enableSseStreaming(true);
+    writeGaiaServer(server->port(), "k");
+    std::string sse;
+    for (int i = 0; i < 200; ++i) {
+        sse += "data: " + json{{"choices", json::array({{{"delta", {{"content", "word "}}}}})}}.dump() + "\n\n";
+    }
+    server->pushPacedSseStream(sse, 50);
+    ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
+
+    Turn t(port_, queryBody("run-cut-down", "Write a story.", {{"session_id", "chat-cut"}, {"surface", "agent_ui"}}));
+    ASSERT_TRUE(t.waitEvent([](const json& e) { return e.value("type", "") == "token"; })) << t.describe();
+    server.reset();
+    ASSERT_TRUE(t.waitDone(seconds(120))) << t.describe();
+    const json last = t.events().back();
+    ASSERT_EQ(last.value("type", ""), "final") << t.describe();
+    EXPECT_EQ(last.value("failure", ""), "model_server_down") << last.dump();
+    const std::string answer = last.value("answer", "");
+    EXPECT_EQ(answer.rfind("word word", 0), 0u) << answer;
+    EXPECT_NE(answer.find("\n\nThe model server stopped before it finished this answer. What was already written is kept "
+                          "above. Press Start the model server below, then send your message again."),
+              std::string::npos)
+        << answer;
+    EXPECT_EQ(answer.find("wasn't answered"), std::string::npos) << answer;
+    EXPECT_EQ(answer.find("http://"), std::string::npos) << answer;
+}
+
 // 0.0.0.0 reaches this PC's listeners on Linux and macOS without being a loopback
 // name, so it stands in for another machine. Windows refuses to connect to it.
 std::string addressThatIsNotLoopback(int port) { return "http://0.0.0.0:" + std::to_string(port) + "/api/v1"; }
@@ -6507,9 +6613,11 @@ TEST_F(GaiacppSidecar, FeatureTierEnvWithholdsCompactTools) {
 }
 
 TEST_F(GaiacppSidecar, FeatureTierFullOffersFullToolsOnCompactModel) {
+    // Inspect everything enabled by the tier, without per-request filtering.
     mock().pushResponse(answerReply("ok"));
     ASSERT_NO_FATAL_FAILURE(
-        startSidecar({{"GAIA_MODEL_ID", std::string("Gemma-4-E4B-it-GGUF")}}, "", {"--feature-tier", "full"}));
+        startSidecar({{"GAIA_MODEL_ID", std::string("Gemma-4-E4B-it-GGUF")},
+                      {"GAIA_DYNAMIC_TOOLS", "0"}}, "", {"--feature-tier", "full"}));
     Turn t(port_, queryBody("run-tier-full", "hi", {{"session_id", "chat-tier-full"}}));
     ASSERT_TRUE(t.waitDone()) << t.describe();
     ASSERT_GE(mock().requestCount(), 1);
@@ -6526,6 +6634,26 @@ TEST_F(GaiacppSidecar, FeatureTierFullOffersFullToolsOnCompactModel) {
     }
     EXPECT_TRUE(offered.count("env_inspect")) << "full tier must offer env_inspect";
     EXPECT_TRUE(offered.count("index_codebase")) << "full tier must offer index_codebase";
+}
+
+TEST_F(GaiacppSidecar, DynamicFullTierOffersRequestedToolsOnCompactModel) {
+    ASSERT_NO_FATAL_FAILURE(
+        startSidecar({{"GAIA_MODEL_ID", std::string("Gemma-4-E4B-it-GGUF")},
+                      {"GAIA_DYNAMIC_TOOLS", "1"}}, "", {"--feature-tier", "full"}));
+    for (const bool specific : {false, true}) {
+        mock().pushResponse(answerReply("ok"));
+        const std::string id = specific ? "full-index" : "full-greeting";
+        Turn t(port_, queryBody(id, specific ? "Use index_codebase to index this codebase." : "hi",
+                                {{"session_id", id}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_GE(mock().requestCount(), specific ? 2u : 1u);
+        const auto body = json::parse(mock().receivedBodies().back());
+        std::set<std::string> offered;
+        for (const auto& tool : body.at("tools"))
+            offered.insert(tool.at("function").at("name").get<std::string>());
+        EXPECT_TRUE(offered.count("search_tools"));
+        EXPECT_EQ(offered.count("index_codebase"), specific ? 1u : 0u);
+    }
 }
 
 TEST_F(GaiacppSidecar, BrowserWaitForLoginConfirmSummaryNamesUrl) {

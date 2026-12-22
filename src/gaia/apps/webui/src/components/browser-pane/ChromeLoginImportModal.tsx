@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { AlertCircle, AlertTriangle, CheckCircle2, ExternalLink, KeyRound, Loader2, Search, X } from 'lucide-react';
+import { AlertCircle, AlertTriangle, CheckCircle2, KeyRound, Loader2, Search, X } from 'lucide-react';
 import { useDialogFocus } from '../../hooks/useDialogFocus';
 import { useEscapeToClose } from '../../hooks/useEscapeToClose';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
@@ -344,28 +344,9 @@ export function ChromeLoginImportModal({
                                         : t.plural('browserPane.chromeImport.successSummary', phase.result.importedSites.length)}
                             </p>
                             <div className="bp-chrome-import-footer">
-                                <button
-                                    type="button"
-                                    className={phase.result.hasGoogle ? 'btn-secondary' : 'btn-primary'}
-                                    onClick={handleClose}
-                                >
+                                <button type="button" className="btn-primary" onClick={handleClose}>
                                     {t('browserPane.chromeImport.done')}
                                 </button>
-                                {phase.result.hasGoogle && (
-                                    <button
-                                        type="button"
-                                        className="btn-primary"
-                                        onClick={() => {
-                                            handleClose();
-                                            api.openTab('https://mail.google.com').catch((err) =>
-                                                log.ui.error('Browser pane: open Gmail failed', err),
-                                            );
-                                        }}
-                                    >
-                                        <ExternalLink size={14} aria-hidden="true" />
-                                        {t('browserPane.chromeImport.openGmail')}
-                                    </button>
-                                )}
                             </div>
                         </div>
                     )}

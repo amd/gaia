@@ -1045,6 +1045,16 @@ def _launch_agent_ui(
     _ensure_webui_built(log=log)
 
     from gaia.config import UnsafeGaiaHomeError
+    from gaia.home_repair import (
+        exit_damaged,
+        find_damaged_chats,
+        find_damaged_settings,
+    )
+
+    # Before anything opens them: a damaged page may only fail later, in one chat.
+    damaged = find_damaged_settings() or find_damaged_chats(read_rows=False)
+    if damaged:
+        exit_damaged(damaged)
 
     try:
         from gaia.ui.server import (
@@ -1103,6 +1113,10 @@ def _launch_agent_ui(
         raise
     except SystemExit as e:
         log.error(f"Agent UI server exiting with code {e.code}", exc_info=True)
+        # uvicorn exits without the cause when a startup hook fails.
+        damaged = find_damaged_chats()
+        if damaged:
+            exit_damaged(damaged)
         raise
     except UnsafeGaiaHomeError as e:
         # The user's misconfiguration to fix: print the remedy, not a traceback.
@@ -1134,6 +1148,9 @@ def _launch_agent_ui(
         sys.exit(1)
     except Exception as e:
         log.exception(f"Agent UI server failed: {e}")
+        damaged = find_damaged_chats()
+        if damaged:
+            exit_damaged(damaged)
         print(f"Error: {e}")
         sys.exit(1)
 
@@ -1419,10 +1436,17 @@ def build_parser():
     parser.add_argument(
         "--output-format",
         dest="print_output_format",
-        choices=["text", "json"],
+        choices=["text", "json", "stream-json"],
         default=None,
         help="With -p: text (default) prints the answer; json prints one result object "
-        "with steps, tool calls and tokens",
+        "with steps, tool calls and tokens; stream-json prints one JSON line per step, "
+        "then the final record",
+    )
+    parser.add_argument(
+        "--quiet",
+        dest="print_quiet",
+        action="store_true",
+        help="With -p: no step trace on stderr, only the answer or record",
     )
     parser.add_argument(
         "--verbose",
@@ -4041,6 +4065,11 @@ afterwards (or `swebench <run_dir>` does, later).
 
     project_trust_cli.add_subparser(subparsers)
 
+    # gaia repair {chats|settings}: what the desktop app's repair button runs.
+    from gaia import repair_cli
+
+    repair_cli.add_subparser(subparsers)
+
     # Local models added from a Hugging Face link (shared with the Agent UI and TUI).
     from gaia.llm import custom_models_cli
 
@@ -5273,13 +5302,34 @@ def _init_model_choices(args, profile: str):
         if not args.json:
             for warning in setup_plan.extra_model_fit_warnings(args.download_model):
                 print(f"[!] {warning}", file=sys.stderr)
-        if args.use_model:
-            setup_plan.choose_chat_model(args.use_model, args.acknowledge_no_fit)
         if not args.plan:
             return None
+        if args.use_model:
+            refused = _init_use_model(args)
+            if refused is not None:
+                return refused
         plan = setup_plan.build_plan(
             profile, args.skip_chat_model, extra_models=args.download_model
         )
+    except setup_plan.SetupPlanError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(plan))
+    else:
+        _print_init_plan(plan)
+    return 0
+
+
+def _init_use_model(args):
+    """Save `gaia init --use-model`'s chat model. Needs the model server running.
+
+    Returns the exit code to stop with, or None once it is saved.
+    """
+    from gaia.ui import setup_plan
+
+    try:
+        setup_plan.choose_chat_model(args.use_model, args.acknowledge_no_fit)
     except setup_plan.NeedsAcknowledgement as e:
         if args.json:
             print(json.dumps({"needs_acknowledgement": e.detail}))
@@ -5290,14 +5340,18 @@ def _init_model_choices(args, profile: str):
                 file=sys.stderr,
             )
         return INIT_NEEDS_ACK_EXIT
+    except setup_plan.ServerNotRunning:
+        print(
+            "Error: the model server is not running, so GAIA can't check this "
+            f"PC's memory for {args.use_model}. Start it with "
+            "`gaia init --server-only`, then run this again.",
+            file=sys.stderr,
+        )
+        return 2
     except setup_plan.SetupPlanError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 2
-    if args.json:
-        print(json.dumps(plan))
-    else:
-        _print_init_plan(plan)
-    return 0
+    return None
 
 
 def main(argv=None):
@@ -5357,6 +5411,7 @@ def main(argv=None):
     print_only = {
         "--model": args.print_model is not None,
         "--output-format": args.print_output_format is not None,
+        "--quiet": args.print_quiet,
         "--verbose": args.print_verbose,
         "--max-steps": args.print_max_steps is not None,
         "--time-limit": args.print_time_limit is not None,
@@ -5475,6 +5530,7 @@ def main(argv=None):
                 no_web=args.print_no_web,
                 no_skills=args.print_no_skills,
                 yes=args.print_yes,
+                quiet=args.print_quiet,
             )
         )
 
@@ -5541,6 +5597,12 @@ def main(argv=None):
         try:
             _cfg = GaiaConfig.load(getattr(args, "config", None))
         except GaiaConfigError as e:
+            if getattr(args, "ui", False):
+                from gaia.home_repair import exit_damaged, find_damaged_settings
+
+                damaged = find_damaged_settings()
+                if damaged:
+                    exit_damaged(damaged)
             print(f"❌ {e}", file=sys.stderr)
             sys.exit(1)
         # builtin_default=None: leave args.model unset when no config default so
@@ -6693,6 +6755,11 @@ Let me know your answer!
         rc = project_trust_cli.handle(args)
         sys.exit(rc)
 
+    if args.action == "repair":
+        from gaia import repair_cli
+
+        sys.exit(repair_cli.handle(args))
+
     # Handle Diagnostics command
     if args.action == "diagnostics":
         handle_diagnostics_command(args)
@@ -6725,8 +6792,12 @@ Let me know your answer!
                     file=sys.stderr,
                 )
                 sys.exit(2)
+            from gaia.home_repair import exit_damaged, find_damaged_settings
             from gaia.installer.init_command import run_agent_refresh
 
+            damaged = find_damaged_settings()
+            if damaged:
+                exit_damaged(damaged)
             log_manager.configure_agent_console(debug=getattr(args, "verbose", False))
             sys.exit(run_agent_refresh())
 
@@ -6751,7 +6822,8 @@ Let me know your answer!
         ]
         if check_only and not args.check:
             print(
-                f"Error: {', '.join(check_only)} only apply with --check. "
+                f"Error: {', '.join(check_only)} only "
+                f"{'applies' if len(check_only) == 1 else 'apply'} with --check. "
                 "Run `gaia init --check " + " ".join(check_only) + "`.",
                 file=sys.stderr,
             )
@@ -6842,6 +6914,7 @@ Let me know your answer!
             keep_trying=args.keep_trying,
             extra_models=args.download_model,
             server_only=getattr(args, "server_only", False),
+            choose_model=(lambda: _init_use_model(args)) if args.use_model else None,
         )
         sys.exit(exit_code)
 

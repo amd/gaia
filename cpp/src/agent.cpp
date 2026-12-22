@@ -9,11 +9,13 @@
 #include "gaia/ignore.h"
 #include "gaia/json_utils.h"
 #include "gaia/local_only.h"
+#include "gaia/memory_store.h"
 #include "gaia/model_registry.h"
 #include "gaia/process.h"
 #include "gaia/secrets.h"
 #include "gaia/security.h"
 #include "gaia/tool_draft.h"
+#include "gaia/tool_result_summary.h"
 #include "gaia/utf8.h"
 #include "path_utils.h"
 #include "retry_after.h"
@@ -880,8 +882,51 @@ std::string reasoningOnlyHint(const AgentConfig& cfg) {
 /// A stream that failed after part of the reply was shown. Sending the request
 /// again would show that text twice, so it is never retried.
 struct PartialStreamError : std::runtime_error {
-    using std::runtime_error::runtime_error;
+    PartialStreamError(const std::string& what, std::string partial, std::string cause, bool byProvider)
+        : std::runtime_error(what), partial(std::move(partial)), cause(std::move(cause)), byProvider(byProvider) {}
+    std::string partial;  // the text already shown
+    std::string cause;    // what ended the reply, in one plain sentence
+    bool byProvider;      // the cloud provider dropped it, not the model server
 };
+
+// The Agent UI finds these sentences in a saved reply and shows them in the user's language
+// (webui/src/utils/replyCut.core.ts): change both together.
+constexpr const char* kReplyServerStopped = "The model server stopped before it finished this answer.";
+constexpr const char* kReplyConnectionLost = "The connection to the model server was lost before this answer was finished.";
+constexpr const char* kReplyCutOff = "This answer was cut off before it was finished.";
+constexpr const char* kReplyTextKept = "What was already written is kept above.";
+constexpr const char* kReplySendAgain = "Send your message again.";
+constexpr const char* kReplyProviderClosed = " closed the connection before it finished.";  // after the provider's name
+constexpr const char* kReplyTryAgain = "Try again.";
+
+/// Whether a request broke because the far end closed the connection, in libcurl's words as Lemonade relays them.
+bool relayedConnectionDrop(const std::exception& e) {
+    std::string said = e.what();
+    if (const auto* http = dynamic_cast<const HttpError*>(&e)) said += http->body();
+    said = detail::lowerAscii(said);
+    for (const char* phrase : {"curl error: server returned nothing", "curl error: failure when receiving data from the peer",
+                               "curl error: failed sending data to the peer", "curl error: transferred a partial file",
+                               "curl error: stream error in the http/2 framing layer"}) {
+        if (said.find(phrase) != std::string::npos) return true;
+    }
+    return false;
+}
+
+/// Why a reply broke off, for the user. The address and socket error belong in the log.
+std::string replyCutCause(const std::exception& e, const std::string& baseUrl) {
+    const auto* http = dynamic_cast<const HttpError*>(&e);
+    if (!http) {
+        std::string said = detail::trim(e.what());
+        const std::string lower = detail::lowerAscii(said);
+        // Lemonade's words for its engine dying, and for a broken socket.
+        if (lower.find("backend watchdog") != std::string::npos || lower.find("llama-server") != std::string::npos) return kReplyServerStopped;
+        if (lower.find("curl error") != std::string::npos) return kReplyCutOff;
+        if (!said.empty() && std::string(".!?").find(said.back()) == std::string::npos) said += ".";
+        return std::string(kReplyCutOff) + " The model server said: " + said;
+    }
+    if (http->transport() != TransportFailure::Dropped) return kReplyCutOff;
+    return isLoopbackUrl(baseUrl) ? kReplyServerStopped : kReplyConnectionLost;
+}
 
 /// An id for a tool call the server sent without one. The id only has to match
 /// between the call echoed back and its result, and the agent writes both.
@@ -1140,6 +1185,12 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     }
 
     requestBody["messages"] = msgArray;
+    if (pinsConversationSlot_) {
+        // Everything but the chat's own turns goes to the side slot, so its cached prompt survives.
+        const bool ownTurn = chatCall_ && sideCallTimeoutSec_ == 0;
+        const int slot = ownTurn ? lemonade_.conversationSlot(cfg.modelId) : lemonade_.sideSlot(cfg.modelId);
+        if (slot >= 0) requestBody["id_slot"] = slot;
+    }
 
     // Native OpenAI tool calling — the request keeps exactly its legacy shape
     // when this is off, so non-tool-calling models see a byte-identical body.
@@ -1309,10 +1360,12 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             }
             if (accumulated.empty() || cancelRequested()) throw;
             console_->printStreamEnd();
+            const std::string dropped = providerDropCause(e, cfg);
             throw PartialStreamError(
                 std::string("The model's reply was cut off after part of it was already shown (") + e.what() +
                 "). The request was not sent again, because the text already shown would repeat. "
-                "Check the connection to the model server, then send your message again.");
+                "Check the connection to the model server, then send your message again.",
+                accumulated, dropped.empty() ? replyCutCause(e, cfg.baseUrl) : dropped, !dropped.empty());
         }
 
         // The whole stream may arrive before the stop is seen. Past the budget with no answer and no
@@ -1880,6 +1933,12 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                                          const std::string& sysPrompt, const AgentConfig& cfg,
                                          bool allowTools, std::optional<bool> thinkingOverride) {
     (void)resolveApiKey(cfg);  // throws the actionable message when the key's variable is unset
+    struct ChatCall {
+        bool& on;
+        bool was;
+        explicit ChatCall(bool& flag) : on(flag), was(flag) { on = true; }
+        ~ChatCall() { on = was; }
+    } chatCall{chatCall_};
     int shrinkStage = 0;
     int attempt = 0;
     // The reasoning taken out of the history to see whether it was what the server refused.
@@ -2013,10 +2072,16 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 throw std::runtime_error("The model " + cfg.modelId + " does not take reasoning effort \"" +
                                          cfg.reasoningEffort + "\". " + remedy);
             }
-            const int allowed = http && http->status() == 0 ? std::min(cfg.llmRetries, 3) : cfg.llmRetries;
-            const bool transient =
-                isTransientLlmFailure(e) || (cfg.headless && dynamic_cast<const PartialStreamError*>(&e));
-            if (attempt >= allowed || !transient) throw;
+            const auto* partial = dynamic_cast<const PartialStreamError*>(&e);
+            const bool transient = isTransientLlmFailure(e) || (cfg.headless && partial);
+            if (!transient) throw;
+            // Each try at a cloud provider that keeps dropping is billed, so it gets three too.
+            const std::string dropped = !partial             ? providerDropCause(e, cfg)
+                                        : partial->byProvider ? partial->cause
+                                                              : std::string();
+            const int allowed = !dropped.empty() || (http && http->status() == 0) ? std::min(cfg.llmRetries, 3)
+                                                                                  : cfg.llmRetries;
+            if (attempt >= allowed) throw;
             ++attempt;
             ++turnLlmRetries_;
             std::optional<int> retryAfter;
@@ -2037,8 +2102,10 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 }
                 waitMs = std::min(waitMs, std::max(1000, static_cast<int>(left * 1000 / 4)));
             }
-            console_->printWarning(std::string("Model call failed (") + e.what() +
-                                   "); retry " + std::to_string(attempt) + "/" +
+            if (!dropped.empty() && cfg.debug) std::cerr << "[LLM] " << e.what() << std::endl;
+            console_->printWarning((dropped.empty() ? std::string("Model call failed (") + e.what() + "); retry "
+                                                    : dropped + " Retry ") +
+                                   std::to_string(attempt) + "/" +
                                    std::to_string(allowed) + " in " +
                                    std::to_string((waitMs + 999) / 1000) + "s" +
                                    (retryAfter ? " (Retry-After)" : ""));
@@ -2177,11 +2244,12 @@ long Agent::historyBudget(const AgentConfig& cfg, int window, size_t overheadByt
     return (std::max)({historyRoom(window, cfg.maxTokens) - overhead, borrowed, 0L});
 }
 
-std::string Agent::writeSummaryNotes(const std::string& prompt, const AgentConfig& cfg, int notesCap) {
+Agent::LlmResult Agent::callSummarizer(const std::string& system, const std::string& prompt, const AgentConfig& cfg,
+                                        int replyTokens) {
     AgentConfig sc = cfg;
     sc.streaming = false;
     sc.nativeToolCalls = NativeToolCalls::Never;
-    sc.maxTokens = notesCap + kSummaryReplyHeadroom;
+    sc.maxTokens = replyTokens + kSummaryReplyHeadroom;
     sc.maxTokensFromWindow = false;
     sc.temperature = 0.2;
     sc.cardSampling = false;
@@ -2198,11 +2266,16 @@ std::string Agent::writeSummaryNotes(const std::string& prompt, const AgentConfi
     Message ask;
     ask.role = MessageRole::USER;
     ask.content = prompt;
-    const LlmResult r = callLlm({ask}, hs::kSummarySystem, sc, false);
+    LlmResult r = callLlm({ask}, system, sc, false);
     const long long spent = static_cast<long long>((std::max)(r.usage.promptTokens, 0)) +
                             (std::max)(r.usage.completionTokens, 0);
     budget_.addTokens(spent);
     if (paidBy_) paidBy_->addTokens(spent);
+    return r;
+}
+
+std::string Agent::writeSummaryNotes(const std::string& prompt, const AgentConfig& cfg, int notesCap) {
+    const LlmResult r = callSummarizer(hs::kSummarySystem, prompt, cfg, notesCap);
     std::string notes = stripReasoning(r.content);
     while (!notes.empty() && std::isspace(static_cast<unsigned char>(notes.back()))) notes.pop_back();
     if (notes.empty()) throw std::runtime_error("the model returned an empty summary");
@@ -2455,15 +2528,24 @@ size_t jsonEscapedSize(unsigned char c) {
     if (c == '"' || c == '\\' || c == '\b' || c == '\f' || c == '\n' || c == '\r' || c == '\t') return 2;
     return c < 0x20 ? 6 : 1;
 }
+
+std::optional<std::string> toolFailure(const json& r);  // defined with the loop helpers
+
+// Plain strings are re-encoded too, so invalid UTF-8 never reaches a request.
+std::string resultText(const json& toolResult) {
+    std::string full = toolResult.dump(-1, ' ', false, json::error_handler_t::replace);
+    if (toolResult.is_string()) full = json::parse(full).get<std::string>();
+    return full;
+}
 } // namespace
 
 std::string Agent::recordToolOutput(const json& toolResult, int maxChars) {
-    // Plain strings are re-encoded too, so invalid UTF-8 never reaches a request.
-    std::string full = toolResult.dump(-1, ' ', false, json::error_handler_t::replace);
-    if (toolResult.is_string()) full = json::parse(full).get<std::string>();
+    std::string full = resultText(toolResult);
     if (static_cast<int>(full.size()) <= maxChars) return full;
+    return clippedOutput(full, maxChars, storeToolOutput(full));
+}
 
-    const int id = storeToolOutput(full);
+std::string Agent::clippedOutput(const std::string& full, int maxChars, int id) {
     const size_t headEnd = utf8Boundary(full, static_cast<size_t>(maxChars) * 6 / 10);
     const size_t tailStart =
         utf8Boundary(full, full.size() - (static_cast<size_t>(maxChars) - headEnd));
@@ -2473,6 +2555,95 @@ std::string Agent::recordToolOutput(const json& toolResult, int maxChars) {
            " omitted. Call read_tool_output with output_id=" + std::to_string(id) +
            " and offset=" + std::to_string(headEnd) + " to read them]...\n" +
            full.substr(tailStart);
+}
+
+std::string Agent::toolResultForModel(const std::string& tool, const json& toolArgs, const json& toolResult,
+                                      const AgentConfig& cfg) {
+    namespace trs = tool_result_summary;
+    const int maxChars = resultCharLimit(tool, cfg);
+    if (!cfg.toolResultSummaries) return recordToolOutput(toolResult, maxChars);
+    const std::string resolved = tools_.resolveName(tool);
+    const std::string name = resolved.empty() ? tool : resolved;
+    if (trs::keepsExactText(name) || toolFailure(toolResult) || trs::isRefusal(toolResult)) {
+        return recordToolOutput(toolResult, maxChars);
+    }
+    const std::string full = resultText(toolResult);
+    // A result that fits its limit is shown whole, as before.
+    if (static_cast<int>(full.size()) <= maxChars) return full;
+    // Sized from the window the model is loaded with, so the summary call fits it.
+    const bool hosted = runsOnHostedProvider(cfg);
+    const int window = turnWindow(cfg, hosted);
+    trs::Tier tier = trs::Tier::Verbatim;
+    if (window > 0) {
+        // Measured on this chat, but never below the guess: one result can be denser than the chat.
+        const double perByte = (std::max)(tokensPerByte_, kGuessedTokensPerByte);
+        tier = trs::Thresholds::forWindow(window, perByte).tier(full);
+    } else if (estimateTokens(full) > trs::kSummarizeFloorTokens) {
+        tier = trs::Tier::Summarize;
+    }
+    // A local model takes minutes to read a result this size; a file search costs no model time.
+    if (tier == trs::Tier::Summarize && !hosted) tier = trs::Tier::Spill;
+    if (tier == trs::Tier::Verbatim) return clippedOutput(full, maxChars, storeToolOutput(full));
+
+    const int id = storeToolOutput(full);
+    std::string reason;
+    if (window <= 0) {
+        reason = "the model's context window is unknown";
+    } else if (tier == trs::Tier::Spill) {
+        if (toolResultFolder_.empty()) {
+            reason = "this agent has no scratch folder to save it in";
+        } else if (!tools_.isEnabled(trs::kSearchTool)) {
+            reason = std::string("this agent has no ") + trs::kSearchTool + " tool to search it with";
+        } else {
+            try {
+                const json notice = trs::spillToFile(name, toolResult, full, toolResultFolder_,
+                                                     tools_.isEnabled(trs::kPageTool), id);
+                std::cerr << "gaia: saved a " << full.size() << "-char " << name << " result to "
+                          << notice.value("saved_to_file", "") << " instead of the context" << std::endl;
+                return notice.dump(-1, ' ', false, json::error_handler_t::replace);
+            } catch (const std::exception& e) {
+                reason = "writing it to " + toolResultFolder_ + " failed: " + e.what();
+            }
+        }
+    } else {
+        try {
+            const std::string summary = summarizeToolText(name, toolArgs, full, cfg);
+            return trs::summarizedView(name, toolResult, full, summary, id)
+                .dump(-1, ' ', false, json::error_handler_t::replace);
+        } catch (const std::exception& e) {
+            // Stopped: the turn is ending, so the clipped result goes in without a failure notice.
+            if (cancelRequested()) return clippedOutput(full, maxChars, id);
+            reason = "the summary call failed: " + utf8Clip(e.what(), 300);
+        }
+    }
+    const std::string action = tier == trs::Tier::Summarize ? "summarized" : "saved to a file";
+    std::cerr << "gaia: large " << name << " result (" << full.size() << " chars) not " << action << ": " << reason
+              << "; sending it clipped" << std::endl;
+    console_->printWarning("Large " + name + " result (" + std::to_string(full.size()) +
+                           " chars) sent clipped: " + reason);
+    return trs::fallbackNotice(tier, reason) + clippedOutput(full, maxChars, id);
+}
+
+std::string Agent::summarizeToolText(const std::string& tool, const json& toolArgs, const std::string& text,
+                                     const AgentConfig& cfg) {
+    namespace trs = tool_result_summary;
+    std::string args;
+    if (toolArgs.is_object() && !toolArgs.empty()) {
+        args = toolArgs.dump(-1, ' ', false, json::error_handler_t::replace);
+        for (char& c : args) {
+            if (c == '\n' || c == '\r') c = ' ';
+        }
+        if (args.size() > 300) args = utf8Clip(args, 297) + "...";
+    }
+    console_->printToolProgress("summarizing", "Summarizing a large " + tool + " result (" +
+                                                   std::to_string(text.size()) +
+                                                   " chars) so it fits the model's context window.");
+    const LlmResult r =
+        callSummarizer(trs::summarySystemPrompt(), trs::summaryPrompt(tool, args, text), cfg, trs::kSummaryMaxTokens);
+    const std::string summary = trs::cleanSummary(stripReasoning(r.content), r.finishReason);
+    std::cerr << "gaia: summarized a " << text.size() << "-char " << tool << " result into " << summary.size()
+              << " chars" << std::endl;
+    return summary;
 }
 
 int Agent::resultCharLimit(const std::string& tool, const AgentConfig& cfg) const {
@@ -2698,10 +2869,6 @@ void Agent::registerBuiltinTools() {
 // ---- Tool Execution ----
 
 namespace {
-std::optional<std::string> toolFailure(const json& r);  // defined with the loop helpers
-}  // namespace
-
-namespace {
 // Clipped first so a long file body doesn't make masking slow; the traces show less than this anyway.
 json maskedStrings(json v) {
     constexpr size_t kMaskedChars = 4000;
@@ -2790,6 +2957,8 @@ private:
 } // namespace
 
 namespace {
+constexpr const char* kMemoryNotLogged = "[not logged: memory tool]";
+
 // A tool call's arguments for the step log: enough to see what was asked, not a whole file body.
 std::string clippedArgs(const json& args) {
     constexpr size_t kMax = 300;
@@ -2961,14 +3130,17 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
     onToolCallRecorded(turnToolCalls_.back());
     if (stepLogger_) {
         const ToolCallRecord& call = turnToolCalls_.back();
+        const bool memory = MemoryStore::isMemoryCall(call.name, call.args);
         json line = {{"kind", "tool"},
                      {"step", call.step},
                      {"name", call.name},
-                     {"args", clippedArgs(call.args)},
+                     {"args", memory ? kMemoryNotLogged : clippedArgs(call.args)},
                      {"wall_s", std::round(wall * 1000) / 1000},
                      {"ok", call.ok()},
                      {"result_chars", call.output.size()}};
-        if (!call.ok()) line["error"] = call.output.substr(0, utf8Boundary(call.output, 600));
+        if (!call.ok()) {
+            line["error"] = memory ? kMemoryNotLogged : call.output.substr(0, utf8Boundary(call.output, 600));
+        }
         stepLogger_(line);
     }
     return result;
@@ -3869,6 +4041,23 @@ std::optional<Agent::ServerModelInfo> Agent::lookupServerModel(const AgentConfig
     return found;
 }
 
+std::string Agent::providerDropCause(const std::exception& e, const AgentConfig& cfg) {
+    std::string who = cloudServerName(cfg.baseUrl);
+    if (!who.empty()) {
+        // The provider's own address: the connection that broke was the one to it.
+        const auto* http = dynamic_cast<const HttpError*>(&e);
+        if (!http || http->transport() != TransportFailure::Dropped) return "";
+        if (who == "Fireworks") who = cloudProviderPhrase("fireworks");
+    } else {
+        if (!relayedConnectionDrop(e)) return "";
+        const std::string provider = resolveCloudProvider(cfg);
+        if (provider.empty()) return "";  // a local model: Lemonade's own engine dropped it
+        who = provider == "cloud" ? "The cloud provider" : cloudProviderPhrase(provider);
+        if (who.rfind("the ", 0) == 0) who[0] = 'T';
+    }
+    return who + kReplyProviderClosed;
+}
+
 std::string Agent::cachedCloudProvider(const AgentConfig& cfg) const {
     const std::string key = cfg.baseUrl + "\n" + cfg.modelId;
     std::lock_guard<std::mutex> lock(serverModelInfoMutex_);
@@ -4077,6 +4266,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     }
 
     applyContextEvictionEnv(cfg);
+    tool_result_summary::applyToolResultSummariesEnv(cfg);
     {
         std::lock_guard<std::mutex> lock(toolOutputsMutex_);
         turnFirstOutputId_ = nextToolOutputId_;
@@ -4522,9 +4712,35 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     bool atReplyLimit = false;  // that failure was the reply limit, not the server
     // The server has no model by that name.
     bool modelNotListed = false;
+    std::string droppedBy;  // providerDropCause of that failure, "" for any other
     // Why a model call failed, for the user: the limit is the model's doing, not an "LLM error".
     const auto llmFailure = [&] {
+        if (!droppedBy.empty()) return droppedBy + " " + kReplyTryAgain;
         return atReplyLimit || modelNotListed ? llmError : "Unable to complete task due to LLM error: " + llmError;
+    };
+    // A reply that broke off with someone watching: the text they saw stands, and the turn says why it ends there.
+    json replyCut;
+    // One the cloud provider dropped before any text ends the same way, with nothing to keep.
+    const auto cutReply = [&](const std::exception& e) {
+        const auto* partial = dynamic_cast<const PartialStreamError*>(&e);
+        const std::string cause = partial ? partial->cause : droppedBy;
+        std::string shown = partial ? detail::trim(stripReasoning(partial->partial)) : std::string();
+        // A model with no native tool calls writes its calls as text: part of one is not an answer.
+        if (!cfg.useNativeToolCalls() && !shown.empty() && std::string("{`<").find(shown[0]) != std::string::npos) {
+            shown.clear();
+        }
+        llmError = e.what();
+        const std::string note = shown.empty() ? cause : cause + " " + kReplyTextKept;
+        failed = true;
+        finalAnswer = note + " " + (droppedBy.empty() ? kReplySendAgain : kReplyTryAgain);
+        // `text` and `note` let a host that shows one final answer keep the text and give its own remedy.
+        replyCut = {{"text", shown}, {"note", note}, {"told", finalAnswer}, {"detail", llmError}};
+    };
+    // Notes who dropped the connection; true when the reply ends in a plain note where someone is watching.
+    const auto replyBrokeOff = [&](const std::exception& e) {
+        const auto* partial = dynamic_cast<const PartialStreamError*>(&e);
+        droppedBy = !partial ? providerDropCause(e, cfg) : partial->byProvider ? partial->cause : std::string();
+        return !cfg.headless && (partial || !droppedBy.empty());
     };
     int malformedStreak = 0;
     std::string stopReason;  // why the loop ended without an answer: loop | empty | tool_call_format
@@ -5019,7 +5235,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                  "without extended reasoning). " +
                                  raiseLimit(cfg) + " or ask for a shorter answer."
                            : std::string(e.what());
-            console_->printError("LLM error: " + llmError);
+            const bool cut = replyBrokeOff(e);
+            if (!droppedBy.empty() && cfg.debug) std::cerr << "[LLM] " << llmError << std::endl;
             llmErrorKind = errorKindOf(e);
             atReplyLimit = limit != nullptr;
             modelNotListed = dynamic_cast<const ModelNotListed*>(&e) != nullptr;
@@ -5035,13 +5252,16 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             const bool gathered = std::any_of(messages.begin(), messages.end(), [](const Message& m) {
                 return m.role == MessageRole::TOOL;
             });
-            if (gathered && !modelNotListed && !dynamic_cast<const HttpError*>(&e) &&
-                !dynamic_cast<const PartialStreamError*>(&e) &&
-                llmError.find("no longer fits the model's context window") == std::string::npos) {
+            const bool closing = gathered && !modelNotListed && !dynamic_cast<const HttpError*>(&e) &&
+                                 !dynamic_cast<const PartialStreamError*>(&e) &&
+                                 llmError.find("no longer fits the model's context window") == std::string::npos;
+            if (cut && !closing) cutReply(e);
+            console_->printError(cut && !closing ? finalAnswer : droppedBy.empty() ? "LLM error: " + llmError : llmFailure());
+            if (closing) {
                 stopReason = "error";
                 break;
             }
-            finalAnswer = llmFailure();
+            if (!cut) finalAnswer = llmFailure();
             failed = true;
             break;
         }
@@ -5272,7 +5492,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 toolMsg.role = MessageRole::TOOL;
                 toolMsg.name = tc.name;
                 toolMsg.toolCallId = tc.id;
-                toolMsg.content = recordToolOutput(toolResult, resultCharLimit(tc.name, cfg));
+                toolMsg.content = toolResultForModel(tc.name, toolArgs, toolResult, cfg);
                 messages.push_back(toolMsg);
 
                 lastToolFailed = false;
@@ -5619,7 +5839,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             Message toolMsg;
             toolMsg.role = MessageRole::TOOL;
             toolMsg.name = toolName;
-            toolMsg.content = recordToolOutput(toolResult, resultCharLimit(toolName, cfg));
+            toolMsg.content = toolResultForModel(toolName, toolArgs, toolResult, cfg);
             messages.push_back(toolMsg);
 
             lastToolFailed = false;
@@ -5735,7 +5955,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     console_->printError(std::string("Closing answer failed: ") + e.what());
                 }
             } catch (const std::exception& e) {
-                console_->printError(std::string("Closing answer failed: ") + e.what());
+                const bool cut = replyBrokeOff(e);
+                if (cut) cutReply(e);
+                console_->printError(cut ? finalAnswer
+                                         : "Closing answer failed: " + (droppedBy.empty() ? std::string(e.what()) : droppedBy));
             }
         }
         // The check ran out of room: the answer it checked stands, and the turn finished with it.
@@ -5979,11 +6202,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     if (!stopReason.empty()) result["stop_reason"] = stopReason == "cap" ? "step_limit" : stopReason;
     if (failed && atReplyLimit) result["stop_reason"] = "reply_limit";
     if (failed && !llmErrorKind.empty()) result["error_kind"] = llmErrorKind;
+    if (failed && replyCut.is_object()) result["reply_cut"] = replyCut;
     if (budgetStopped) result["stop_reason"] = RunBudget::reason(budgetStop);
     json toolCallLog = json::array();
     for (const auto& call : turnToolCalls_) {
         // Arguments are what make a trace readable; capped so one huge write can't bloat the log.
-        std::string args = maskedArgsText(call.args);
+        std::string args = MemoryStore::isMemoryCall(call.name, call.args) ? kMemoryNotLogged : maskedArgsText(call.args);
         constexpr size_t kMaxLoggedArgs = 2000;
         if (args.size() > kMaxLoggedArgs) {
             // The size of the arguments as sent: masking clipped long strings already.

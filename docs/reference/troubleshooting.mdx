@@ -223,6 +223,23 @@ icon: "bug"
     [Logs](/guides/agent-ui/settings#logs).
   </Accordion>
 
+  <Accordion title="The model server 'has not said what hardware this PC has'" icon="wifi">
+    Before Lemonade says what hardware this PC has, it looks up files online. With the
+    internet down or hanging, that takes up to a minute. GAIA keeps the hardware
+    Lemonade reported last (`~/.gaia/cache/lemonade-hardware.json`) and uses it offline,
+    so you see this only when nothing is kept yet: GAIA has never got an answer from
+    this PC's Lemonade, or the PC's memory or GPUs have changed since.
+
+    - **Python agent and Agent UI:** the request stops with this error. Wait a minute
+      and try again; Lemonade finishes the lookup on its own.
+    - **gaiacpp:** the model still loads, and its log says `Loading without the token
+      tables on the GPU: … has not said what hardware this PC has`. The model runs, with
+      its token tables in system memory instead of on the GPU.
+
+    Connect to the internet once with GAIA running and both remember the hardware for
+    next time.
+  </Accordion>
+
   <Accordion title="gaia init can't install the GAIA agent" icon="store">
     `gaia init` installs the GAIA agent from GAIA's download server (`https://hub.amd-gaia.ai`, or
     `GAIA_HUB_URL`). If the server can't be reached, setup finishes everything else, then
@@ -543,7 +560,7 @@ error. To run the chat model in the cloud instead, see
   </Accordion>
 
   <Accordion title="Model download stuck or failed" icon="cloud-arrow-down">
-    Check your network connection and retry. For large models, ensure sufficient disk space (~25GB for chat profile).
+    When a download gets no data for 15 seconds, GAIA says so and keeps trying; it resumes where it stopped once the connection is back, so you can leave it running. If it failed instead, check your network connection and retry: what has downloaded is kept. For large models, ensure sufficient disk space (~25GB for chat profile).
 
     ```bash
     # Retry with verbose output
@@ -789,6 +806,46 @@ error. To run the chat model in the cloud instead, see
     The count also resets the first time a GAIA window gets focus. Only errors
     GAIA catches are counted: a crash of the app process itself does not
     reach safe mode.
+  </Accordion>
+
+  <Accordion title="GAIA says its chat list or settings file is damaged" icon="file-circle-exclamation">
+    `~/.gaia/chat/gaia_chat.db` or `~/.gaia/config.json` can't be read, often
+    after a power cut or a full disk. GAIA checks both each time the app starts and
+    stops there instead of retrying. Press the button on the screen, or close
+    GAIA and run `gaia repair chats` or `gaia repair settings`.
+
+    A damaged `~/.gaia/memory.db` doesn't stop GAIA from opening, but every
+    message fails with "GAIA's memory file is damaged". Press **Open Memory** under
+    the reply, then **Repair memory**, or run `gaia repair memory`.
+
+    The damaged file is kept under a dated name beside the new one. A chat list
+    gets back every row that can still be read; settings go back to defaults. A
+    database another program has locked, or a full disk, is not damage: close the
+    other program or free some space, then start GAIA again. More in the
+    [desktop app guide](/guides/agent-ui/settings#troubleshooting).
+  </Accordion>
+
+  <Accordion title="GAIA can't write to its folder" icon="folder-closed">
+    GAIA stops at launch with a "GAIA can't start" dialog that names its folder
+    (`.gaia` in your home folder) and the error, often `EPERM` or `EACCES`.
+    GAIA keeps its settings, logs and engine there, so it can't run until your
+    account can change that folder. This usually happens after GAIA, or a tool
+    it ran, was started once as administrator or with `sudo`.
+
+    Give your account back control of the folder, then start GAIA again:
+
+    - **Windows:** in File Explorer, right-click `C:\Users\<you>\.gaia` →
+      **Properties** → **Security** → **Edit**, select your account, tick
+      **Full control**, and choose **OK**. Or, in PowerShell:
+      ```powershell
+      icacls "$env:USERPROFILE\.gaia" /grant "${env:USERNAME}:(OI)(CI)F" /T
+      ```
+      If that reports "Access is denied", run it from a terminal opened with
+      **Run as administrator**.
+    - **macOS and Linux:** in a terminal, run:
+      ```bash
+      sudo chown -R "$USER" ~/.gaia && chmod -R u+rwX ~/.gaia
+      ```
   </Accordion>
 
   <Accordion title="Setup fails the same way every time I try again" icon="clock-rotate-left">

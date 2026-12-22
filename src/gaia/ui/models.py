@@ -1174,7 +1174,10 @@ class IndexFolderJobResponse(IndexFolderResponse):
     """
 
     job_id: str
-    state: Literal["running", "done", "cancelled"]
+    state: Literal["running", "done", "cancelled", "failed"]
+    # Why the job as a whole failed (``state`` is ``failed``); per-file
+    # failures are in ``errors``.
+    error: Optional[str] = None
     folder: str
     recursive: bool = True
     files: List[IndexJobFile] = Field(default_factory=list)

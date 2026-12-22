@@ -99,6 +99,7 @@ export interface ApiSchemas {
   DiscordStatus: DiscordStatus;
   DiscoveryCommit: DiscoveryCommit;
   DiscoveryCommitItem: DiscoveryCommitItem;
+  DiskShort: DiskShort;
   DismissDownloadRequest: DismissDownloadRequest;
   DocumentCancelResponse: DocumentCancelResponse;
   DocumentDeleteResponse: DocumentDeleteResponse;
@@ -208,6 +209,7 @@ export interface ApiSchemas {
   MemoryConversationTurn: MemoryConversationTurn;
   MemoryEmbeddingCoverage: MemoryEmbeddingCoverage;
   MemoryEntity: MemoryEntity;
+  MemoryHealthResponse: MemoryHealthResponse;
   MemoryKnowledgeItem: MemoryKnowledgeItem;
   MemoryKnowledgePage: MemoryKnowledgePage;
   MemoryKnowledgeStats: MemoryKnowledgeStats;
@@ -218,6 +220,7 @@ export interface ApiSchemas {
   MemoryRebuildFtsResponse: MemoryRebuildFtsResponse;
   MemoryReconcileResponse: MemoryReconcileResponse;
   MemoryReinitializeResponse: MemoryReinitializeResponse;
+  MemoryRepairResponse: MemoryRepairResponse;
   MemorySession: MemorySession;
   MemorySettingsBody: MemorySettingsBody;
   MemorySettingsResponse: MemorySettingsResponse;
@@ -1604,6 +1607,15 @@ export interface DiscoveryCommitItem {
   entity?: string | null;
   sensitive?: boolean;
 }
+/**
+ * A drive setup needs more free space on, in decimal GB.
+ */
+export interface DiskShort {
+  free_gb: number;
+  free_up_gb: number;
+  need_gb: number;
+  path: string;
+}
 export interface DismissDownloadRequest {
   model_name: string;
 }
@@ -2144,6 +2156,7 @@ export interface ImageSettingsUpdate {
  */
 export interface IndexFolderJobResponse {
   documents?: DocumentResponse[];
+  error?: string | null;
   errors?: string[];
   failed?: number;
   failures?: FolderFailure[];
@@ -2156,7 +2169,7 @@ export interface IndexFolderJobResponse {
   skipped_files?: SkippedFile[];
   skipped_files_truncated?: boolean;
   skipped_images?: number;
-  state: "running" | "done" | "cancelled";
+  state: "running" | "done" | "cancelled" | "failed";
   total?: number;
 }
 /**
@@ -2635,6 +2648,15 @@ export interface MemoryEntity {
   [k: string]: unknown | undefined;
 }
 /**
+ * The damaged memory file, or nulls when it is sound.
+ */
+export interface MemoryHealthResponse {
+  damaged: boolean;
+  path?: string | null;
+  reason?: string | null;
+  [k: string]: unknown | undefined;
+}
+/**
  * One knowledge row (the embedding BLOB is never sent).
  */
 export interface MemoryKnowledgeItem {
@@ -2758,6 +2780,14 @@ export interface MemorySystemContextRefresh {
   reason?: string | null;
   skipped?: boolean | null;
   stored: number;
+  [k: string]: unknown | undefined;
+}
+/**
+ * Where the damaged file is kept, and how many memories came back.
+ */
+export interface MemoryRepairResponse {
+  kept_at: string;
+  memories: number;
   [k: string]: unknown | undefined;
 }
 /**
@@ -3221,6 +3251,7 @@ export interface PreflightReport {
   compatible?: boolean;
   detected_platform?: string | null;
   disk_free_gb?: number | null;
+  disk_short?: DiskShort | null;
   gpu_name?: string | null;
   gpu_names?: string[];
   gpu_vram_gb?: number | null;

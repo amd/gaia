@@ -1050,7 +1050,16 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Type while GAIA works \342\200\272 Stopped answers: Continue and Try again",
      "A stopped answer keeps what it wrote so far. **Continue** asks GAIA to carry on\n"
-         "from there, and **Try again** asks the question afresh.",
+         "from there, and **Try again** asks the question afresh.\n"
+         "\n"
+         "If the model server stops while GAIA is answering, the reply also keeps what it\n"
+         "wrote, with a line under it saying the model server stopped. Send your message\n"
+         "again, or press **Try again**. If the server is still down, press **Start the\n"
+         "model server** first.\n"
+         "\n"
+         "If a cloud provider drops the connection, the reply says which one, such as\n"
+         "\"Fireworks AI closed the connection before it finished.\" Your key is fine: press\n"
+         "**Try again**.",
      "",
      ""},
     {"agent_ui",
@@ -1494,7 +1503,9 @@ constexpr SectionEntry kSections[] = {
          "dialog doesn't stop anything: reopen it and the list is still there. When the\n"
          "folder is done, a line sums up what was added, skipped and couldn't be read,\n"
          "and a file that failed keeps a row in the library with its reason, to retry\n"
-         "from.",
+         "from. If adding the folder fails as a whole (the embedding model won't load,\n"
+         "say), the dialog stops and says why, and the files it hadn't reached stay in\n"
+         "the library marked failed, each with **Retry**.",
      "",
      ""},
     {"agent_ui",
@@ -1997,6 +2008,7 @@ constexpr SectionEntry kSections[] = {
      "- **Each mode remembers its own chat model**, the gateway and Cloud included: going from one to the other and back reopens each on its model. Open a mode in the menu (the arrow beside it) to pick from its models; picking one under another mode switches to that mode too.\n"
          "- **Type in the menu's search box** to filter every mode by model or provider name. Matching modes open on their own, and the search also finds Fireworks models the short list hides.\n"
          "- **New cloud models show up on Refresh.** Click the refresh icon beside a connected cloud provider in the menu, or **Refresh** under **Settings \342\206\222 Agent & model**, to pull newly released models without restarting GAIA.\n"
+         "- **A key that found no models gets a retry.** If a provider's model list doesn't arrive, the menu says the key may be wrong or the provider didn't answer, since GAIA can't tell which. Click the refresh icon beside the provider to ask again; if it still finds nothing, check the key under **Check your key**.\n"
          "- **A switch that can't work is refused, and you stay where you were.** Cloud needs a working key, the gateway needs connecting, and Local needs its model downloaded. The menu says which, and what to do.\n"
          "- **GAIA never changes mode on its own.** If a cloud reply fails, it says so; it doesn't answer from a local model instead.\n"
          "- While GAIA is answering, a switch waits for your next message, and the chip shows what comes next.",
@@ -3788,6 +3800,24 @@ constexpr SectionEntry kSections[] = {
      "Start with the logs: open **Settings \342\206\222 Advanced \342\206\222 Logs \342\206\222 View logs**, turn on **Warnings and errors only**, and read the last lines. Pick the entry below that matches what you see.",
      "",
      "settings.advanced"},
+    {"agent_ui",
+     "Settings and troubleshooting \342\200\272 Troubleshooting \342\200\272 GAIA says its chat list, settings or memory file is damaged",
+     "A power cut or a full disk can damage a file GAIA needs to start. GAIA then names the file on screen, and changes nothing until you press the button. Restarting or reinstalling GAIA won't fix it, because the file is yours and stays on your PC.\n"
+         "\n"
+         "- **GAIA's chat list is damaged.** Press **Repair the chat list**. GAIA sets the damaged file aside, puts back every chat and message it can still read, and says how many came back. If it can read none, your chat list starts empty. The same file holds your document list and scheduled tasks, so check those too. Messages whose chat was lost come back in a private chat called \"Recovered chat\".\n"
+         "- **GAIA's settings file is damaged.** Press **Start with default settings**. You may need to choose your model and preferences again. Your chats, documents and models aren't affected.\n"
+         "- **GAIA's memory file is damaged.** GAIA still opens, but it can't answer in a chat until the file is repaired. Press **Open Memory** under the failed reply, or open **Memory** yourself, then press **Repair memory**. GAIA keeps the memories it can still read and says how many came back. If a reply is running, wait for it to finish first.\n"
+         "\n"
+         "The damaged file is never deleted. GAIA shows where it is kept: beside the new one, with the date in its name, such as `gaia_chat.damaged-20261221-131500.db`. It still holds your old chats or memories, so delete it yourself once you no longer need it.\n"
+         "\n"
+         "If the repair doesn't finish, the screen says why. Close other GAIA windows and free some disk space, then press the button again.",
+     "",
+     ""},
+    {"agent_ui",
+     "Settings and troubleshooting \342\200\272 Troubleshooting \342\200\272 GAIA says its chat list, settings or memory file is damaged",
+     "If you also use a terminal, close GAIA and run `gaia repair chats`, `gaia repair settings` or `gaia repair memory`.",
+     "",
+     ""},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 Troubleshooting \342\200\272 Lemonade Server not running",
      "You shouldn't have to start the model server yourself: GAIA's background service starts and supervises it. When it isn't answering, **Settings \342\206\222 Advanced** shows **Model server** as **Not answering** and chats wait until it is back. It normally starts on its own, so this often clears in a moment.\n"

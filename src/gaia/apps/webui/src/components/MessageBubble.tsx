@@ -3,7 +3,7 @@
 
 import React, { createContext, useCallback, useContext, useId, useLayoutEffect, useRef, useState, useEffect, useMemo } from 'react';
 import type { Components, Options as MarkdownOptions } from 'react-markdown';
-import { Copy, Check, AlertCircle, AlertTriangle, Trash2, RefreshCw, RotateCw, Play, Pencil, FolderOpen, Square, FileText, ScrollText, Settings, SquareTerminal, Image as ImageIcon } from 'lucide-react';
+import { Copy, Check, AlertCircle, AlertTriangle, Trash2, RefreshCw, RotateCw, Play, Pencil, FolderOpen, Square, FileText, ScrollText, Settings, SquareTerminal, Brain, Image as ImageIcon } from 'lucide-react';
 import { useTerminalStore } from '../stores/terminalStore';
 import { offerCommand } from '../terminal/terminalActions';
 import { runnableCommand } from '../utils/shellCommand';
@@ -61,6 +61,7 @@ import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { dropAnswerDrafts } from '../utils/answerDrafts';
 import { describeFailedTurn, failedTurnDetails, serverMessageText } from '../utils/failedTurn';
 import { localizeServerDownReply } from '../utils/serverDownReply';
+import { localizeReplyCut, splitReplyCut } from '../utils/replyCut.core';
 import { splitUploadedImages } from '../utils/messageImages';
 import { ImageThumbs } from './ImageThumbs';
 import {
@@ -335,9 +336,14 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     const showServerLog = useLogsStore((s) => s.show);
     const openSettings = useChatStore((s) => s.openSettings);
     const jumpToSetting = useChatStore((s) => s.jumpToSetting);
+    const replyCut = useMemo(
+        () => (message.role === 'assistant' && !isStreaming ? splitReplyCut(message.content, message.failure) : null),
+        [message.content, message.failure, message.role, isStreaming],
+    );
+    // A partial answer's own words say nothing about the failure; its note does.
     const failedTurn = useMemo(
-        () => (isError && !isStreaming ? describeFailedTurn(message.content) : null),
-        [isError, isStreaming, message.content],
+        () => (isError && !isStreaming ? describeFailedTurn(replyCut?.note ?? message.content) : null),
+        [isError, isStreaming, message.content, replyCut],
     );
     const stopState = message.role === 'assistant'
         ? message.stopState ?? (message.content.trim() === SERVER_CANCELLED_TEXT ? 'stopped' : undefined)
@@ -347,7 +353,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
         [message.content, message.role, isStreaming],
     );
     // The error that ended a partly written answer, shown apart from the answer.
-    const endedBy = cutOff ? null : echo.endedBy;
+    const endedBy = cutOff ? null : replyCut?.note ?? echo.endedBy;
     // What the user typed is never agent output — render it verbatim.
     // Memoized because the assistant path runs a brace-depth parser.
     const userParts = useMemo(
@@ -357,12 +363,12 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     const cleanedContent = useMemo(
         () => {
             if (userParts) return markStrayDirection(userParts.text);
-            const body = cutOff
-                ? cutOff.body
+            const body = cutOff ?? replyCut
+                ? (cutOff ?? replyCut)!.body
                 : endedBy ? message.content.trimEnd().slice(0, -endedBy.length) : message.content;
             return cleanToolCallContent(body, Boolean(isStreaming));
         },
-        [message.content, userParts, isStreaming, cutOff, endedBy],
+        [message.content, userParts, isStreaming, cutOff, replyCut, endedBy],
     );
     // A reply the model server's outage ended reads in the interface language;
     // unmatched wording stays as the backend sent it.
@@ -670,7 +676,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                         </p>
                     )}
                     {endedBy && (
-                        <p className="msg-cut-off" role="note" dir="auto">{serverMessageText(t, endedBy)}</p>
+                        <p className="msg-cut-off" role="note" dir="auto">{replyCut ? localizeReplyCut(t, endedBy) : serverMessageText(t, endedBy)}</p>
                     )}
                     {onContinue && !isStreaming && (stopState
                         ? cleanedContent.trim() && cleanedContent.trim() !== SERVER_CANCELLED_TEXT
@@ -685,6 +691,12 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                         <button type="button" className="msg-try-again" onClick={onTryAgain}>
                             <RotateCw size={12} aria-hidden="true" />
                             {t('msg.tryAgain')}
+                        </button>
+                    )}
+                    {failedTurn?.kind === 'memoryDamaged' && (
+                        <button type="button" className="msg-try-again" onClick={() => useChatStore.getState().setShowMemoryDashboard(true)}>
+                            <Brain size={12} aria-hidden="true" />
+                            {t('appHelp.open.memory')}
                         </button>
                     )}
                     {failedTurn?.sections.map((section) => (
@@ -708,7 +720,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             <ScrollText size={12} aria-hidden="true" />
                             {t('logs.agentLog')}
                         </button>
-                    ) : (isError || (message.role === 'assistant' && isModelFailure(message.content))) && !isStreaming && (message.turnSummary?.model?.remote ?? place?.remote) === false && (
+                    ) : (isError || (message.role === 'assistant' && isModelFailure(message.content))) && !isStreaming && failedTurn?.kind !== 'memoryDamaged' && (message.turnSummary?.model?.remote ?? place?.remote) === false && (
                         /* A local model failed: what Lemonade and its backend wrote says why. Older turns fall back to the picked model. */
                         <button type="button" className="msg-try-again" onClick={() => showServerLog('model_server')}>
                             <ScrollText size={12} aria-hidden="true" />

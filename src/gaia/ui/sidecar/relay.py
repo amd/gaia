@@ -207,6 +207,7 @@ def _augment_error_detail(detail: str, profile: RelayProfile = GAIA_PROFILE) -> 
     model server that refused the connection (an address and socket error).
     """
     from gaia.llm.providers.lemonade import LemonadeEngineStartError
+    from gaia.llm.surface_hints import MEMORY_REPAIR_HINT, surface_wording
 
     if detail.startswith(LemonadeEngineStartError.headline):
         logger.warning(
@@ -215,6 +216,8 @@ def _augment_error_detail(detail: str, profile: RelayProfile = GAIA_PROFILE) -> 
             detail,
         )
         return ENGINE_START_FAILED_MESSAGE
+    if MEMORY_REPAIR_HINT in detail:
+        return surface_wording(detail, "agent_ui")
     if (
         profile.lemonade_hint
         and not _ALREADY_ADVISED_RE.search(detail)
@@ -369,6 +372,7 @@ def _with_relayed_failure_record(
     content: str,
     failure: Optional[str],
     *,
+    detail: Optional[str] = None,
     model_id: Optional[str] = None,
     agent: Optional[str] = None,
 ) -> str:
@@ -381,7 +385,7 @@ def _with_relayed_failure_record(
 
     if RECORD_ID_RE.search(content) or (failure and RECORD_ID_RE.search(failure)):
         return content
-    reason = content or failure or ""
+    reason = detail or content or failure or ""
     if not reason:
         return content
     note = record_note(
@@ -843,10 +847,21 @@ def _dispatch_one(
             )
             if failure_text is not None:
                 out["failure"] = failure_text
+            # Set when a reply broke off: the answer is what it had written, so
+            # the log and the report take the technical reason, never the text.
+            detail = event.get("failure_detail")
+            detail = detail if isinstance(detail, str) and detail else None
+            if detail:
+                logger.warning(
+                    "%s relay: reply cut off mid-answer: %s", profile.agent_id, detail
+                )
+                # Judged here: the partial answer's own words say nothing about it.
+                out["retryable"] = True
             # A native sidecar writes no GF-* fault record of its own.
             out["content"] = _with_relayed_failure_record(
                 cleaned,
                 failure_text,
+                detail=detail,
                 model_id=model_id,
                 agent=profile.agent_id,
             )

@@ -3,12 +3,16 @@
 """Recover the auto-fix outcome Claude stated in its last reply but didn't save.
 
 Usage: autofix_outcome.py EXEC_FILE OUTCOME_FILE SUMMARY_FILE
+       autofix_outcome.py classify EXEC_FILE
 
 Reads the claude-code-action transcript (EXEC_FILE). When a reply carries an
 ``Outcome: A|B|C|FAILED`` line, writes it and the sentence after it to OUTCOME_FILE.
 Otherwise appends the last reply to SUMMARY_FILE so a maintainer can see why the run
 stopped, and writes nothing: the workflow step then fails. Model text is untrusted,
 so it goes only to files, never to stdout, where a line could act as a workflow command.
+
+The classify form prints ``infra`` or ``agent`` plus the final result subtype,
+from structured fields only, for the workflow step that reports a failed run.
 """
 
 from __future__ import annotations
@@ -64,7 +68,50 @@ def stated_outcome(texts: list[str]) -> str | None:
     return None
 
 
+_SUBTYPE = re.compile(r"^[a-z0-9_]+$")
+
+
+def classify_transcript(raw: str) -> tuple[str, str]:
+    """How the run stopped, from the final result record's structured fields.
+
+    ``infra`` when the stop was the harness's (an error result or no result
+    record at all); ``agent`` when the turn ended cleanly and whatever happened
+    next was Claude's own stopping point.
+    """
+    try:
+        messages = _messages(raw)
+    except ValueError:
+        return ("infra", "no_result")
+    result = None
+    for msg in reversed(messages):
+        if isinstance(msg, dict) and msg.get("type") == "result":
+            result = msg
+            break
+    if result is None:
+        return ("infra", "no_result")
+    subtype = result.get("subtype")
+    if not isinstance(subtype, str) or not _SUBTYPE.match(subtype):
+        subtype = "unknown"
+    # A turn/step ceiling is the agent running out of road, not a quota or
+    # runner fault: it stays the agent's stop, so the issue still gets its label.
+    if result.get("is_error") and subtype != "error_max_turns":
+        return ("infra", subtype)
+    return ("agent", subtype)
+
+
 def main(argv: list[str]) -> int:
+    if len(argv) >= 2 and argv[1] == "classify":
+        if len(argv) != 3:
+            print(__doc__, file=sys.stderr)
+            return 2
+        try:
+            raw = Path(argv[2]).read_text(encoding="utf-8")
+        except OSError as e:
+            print(f"Could not read the transcript {argv[2]}: {e}", file=sys.stderr)
+            return 1
+        kind, subtype = classify_transcript(raw)
+        print(f"{kind} {subtype}")
+        return 0
     if len(argv) != 4:
         print(__doc__, file=sys.stderr)
         return 2
