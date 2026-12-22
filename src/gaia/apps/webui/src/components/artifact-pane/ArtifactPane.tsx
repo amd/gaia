@@ -545,6 +545,12 @@ export function ArtifactPane() {
         return () => { root.style.removeProperty('--browser-pane-inset'); };
     }, [docked, resize.width]);
 
+    const tabsRef = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        if (!open) return;
+        tabsRef.current?.querySelector<HTMLElement>('.dp-tab.active')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    }, [open, docs.active, docs.tabs.length]);
+
     if (!chat) return null;
     if (!open || docs.active === null) return <Announcer chat={chat} />;
     const active = docs.active;
@@ -561,7 +567,7 @@ export function ArtifactPane() {
             >
                 {!overlay && <div className={`dp-resize${resize.dragging ? ' is-dragging' : ''}`} aria-label={t('docPane.resize')} {...resize.separatorProps} />}
                 <header className="dp-header">
-                    <div className="dp-tabs" role="group" aria-label={t('docPane.tabs')}>
+                    <div ref={tabsRef} className="dp-tabs" role="group" aria-label={t('docPane.tabs')}>
                         {docs.tabs.map((path) => {
                             const selected = samePath(path, active);
                             const name = visibleName(documentName(path));

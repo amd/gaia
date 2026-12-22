@@ -102,13 +102,14 @@
     flex: 1;
     min-width: 0;
     overflow-x: auto;
-    scrollbar-width: none;
+    scrollbar-width: thin;
 }
 
+/* Tabs stop shrinking while a name still shows; past that the row scrolls. */
 .dp-tab {
     display: inline-flex;
     align-items: center;
-    min-width: 0;
+    min-width: min(120px, max-content);
     max-width: 260px;
     border-radius: var(--radius-md);
     color: var(--text-secondary);
