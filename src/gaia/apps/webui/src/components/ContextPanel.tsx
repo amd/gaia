@@ -352,7 +352,7 @@ export function ContextDetails({ sessionId, busy, onUsage, live }: ContextDetail
                         </dl>
                         <p className="cp-note">
                             {usage.measured
-                                ? t('ctx.measured', {
+                                ? t(usage.measured.source === 'provider' ? 'ctx.measuredProvider' : 'ctx.measured', {
                                     prompt: exact(usage.measured.prompt_tokens),
                                     written: exact(usage.measured.completion_tokens),
                                 })

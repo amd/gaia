@@ -10523,6 +10523,27 @@ for (const locale of ['en', 'ar'] as const) {
     });
 }
 
+// An online model has no Lemonade count: its provider's own is shown, and named as such.
+for (const [locale, theme] of [['en', 'light'], ['en', 'dark'], ['ar', 'light']] as const) {
+    test(`the context meter shows the load an online provider counted (${locale}, ${theme})`, async ({ page }) => {
+        const counted = {
+            ...MEASURED_CONTEXT, window: 200000, history: 98000, other: 9000, used: 142000, estimated_used: 133000,
+            at_risk: [], at_risk_tokens: 0, history_budget: 0, history_used: 0,
+            measured: { source: 'provider', model: 'fireworks.deepseek-v4p1-flash', prompt_tokens: 141000, completion_tokens: 1000 },
+        };
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) =>
+            p.route(`**/api/chat/context/${ANSWER_SESSION}`, (route) => route.fulfill({ json: counted })), theme);
+        await page.locator('button.context-meter').click();
+        const note = page.locator('.context-meter-note:not(.is-setup)');
+        await expect(note).toContainText(locale === 'ar' ? 'المجموع عدّه المزوّد' : 'Total counted by the online provider');
+        await expect(note).not.toContainText('Lemonade');
+        expect(await audit(page)).toEqual([]);
+        expect(await forcedLeftToRight(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.context-meter-panel')).toEqual([]);
+        await shot(page, `context-meter-provider-${locale}-${theme}`);
+    });
+}
+
 /** Open the answered chat with its context endpoint answering `json`; returns how many times it was asked. */
 async function serveContext(page: Page, locale: string, json: object): Promise<() => number> {
     let served = 0;

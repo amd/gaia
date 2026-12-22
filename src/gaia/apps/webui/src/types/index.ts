@@ -340,9 +340,12 @@ export interface TurnRoute {
     notice?: string;
 }
 
-/** The model server's own count of the chat's latest request (Lemonade's `x_lemonade_context`). */
+/**
+ * The exact count of the chat's latest request: Lemonade's (`x_lemonade_context`), or for an
+ * online model the usage its provider sent back.
+ */
 export interface ContextMeasured {
-    source: 'lemonade';
+    source: 'lemonade' | 'provider';
     model?: string | null;
     prompt_tokens: number;
     /** What the request wrote back, thinking included. */

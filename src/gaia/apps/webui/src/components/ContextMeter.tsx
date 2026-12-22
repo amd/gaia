@@ -119,7 +119,8 @@ export function ContextMeter({ usage, sessionId, busy = false, onUsage, onDetail
                             usage.turns_summarized ? say(pluralKey('ctx.meter.summarized', usage.turns_summarized), { n: usage.turns_summarized }) : '',
                             usage.turns_hidden > 0 ? say(pluralKey('ctx.meter.hidden', usage.turns_hidden), { n: usage.turns_hidden }) : '',
                             '. ',
-                            say(usage.measured ? 'ctx.meter.measured' : usage.tokenizer?.exact ? 'ctx.meter.exact' : 'ctx.meter.estimates'),
+                            say(usage.measured?.source === 'provider' ? 'ctx.meter.measuredProvider'
+                                : usage.measured ? 'ctx.meter.measured' : usage.tokenizer?.exact ? 'ctx.meter.exact' : 'ctx.meter.estimates'),
                             ' ',
                             say('ctx.meter.saved'),
                         ].join(''))}

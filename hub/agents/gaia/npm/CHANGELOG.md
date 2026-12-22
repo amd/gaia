@@ -18,6 +18,9 @@ Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
   turn with `failure: "reply_cut"` and a sentence such as "Fireworks AI closed
   the connection before it finished. Try again." in place of a raw CURL error or
   advice about the local model server.
+- **The context meter works with online models on `gaiacpp`.** It now sends
+  `context_usage` and `final.context` after each call to one, from the provider's
+  own token count, with the new `measured.source: "provider"`.
 
 ## [0.3.14]
 

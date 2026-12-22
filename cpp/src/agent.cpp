@@ -1078,8 +1078,18 @@ bool runsOnNpu(const std::string& modelId, const std::string& recipe) {
 
 void Agent::reportContext(const UsageStats& call, const std::vector<Message>& messages,
                           const std::string& systemPrompt, const AgentConfig& cfg) {
-    if (!contextCallback_ || call.serverPromptTokens <= 0) return;
-    contextCallback_(measuredContextUsage(call, messages, systemPrompt, cfg.contextSize, cfg.maxTokens, cfg.modelId));
+    if (!contextCallback_) return;
+    if (call.serverPromptTokens > 0) {
+        contextCallback_(
+            measuredContextUsage(call, messages, systemPrompt, cfg.contextSize, cfg.maxTokens, cfg.modelId));
+        return;
+    }
+    if (call.promptTokens <= 0) return;
+    // A local server's usage can leave out its cached tokens, and its real window isn't known.
+    const bool hosted = runsOnHostedProvider(cfg) || !resolveCloudProvider(cfg).empty();
+    if (!hosted && cloudServerName(cfg.baseUrl).empty()) return;
+    contextCallback_(measuredContextUsage(call, messages, systemPrompt, turnWindow(cfg, hosted), cfg.maxTokens,
+                                          cfg.modelId, ContextCount::Provider));
 }
 
 Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std::string& sysPrompt,
