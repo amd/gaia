@@ -1160,11 +1160,21 @@ for (const locale of ['en', 'ar']) {
         await shot(page, `sidebar-chat-icons-${locale}`);
         expect(await audit(page)).toEqual([]);
 
+        // Its first frame, not only where it settles: it was once drawn outside the window first.
+        await page.evaluate(() => new MutationObserver((_, seen) => {
+            const el = document.querySelector('.icon-picker');
+            if (!el) return;
+            document.body.dataset.pickerEdge = String(el.getBoundingClientRect().right);
+            seen.disconnect();
+        }).observe(document.body, { childList: true }));
         await page.locator('.sb-row').first().click({ button: 'right' });
         await page.getByRole('menuitem').nth(1).click();
         const picker = page.locator('.icon-picker');
         await expect(picker.getByRole('radio', { checked: true })).toHaveCount(2);
         await expect(picker.locator('.icon-picker-auto')).toBeVisible();
+        const firstEdge = await page.evaluate(() => Number(document.body.dataset.pickerEdge));
+        expect(firstEdge).toBeGreaterThan(0);
+        expect(firstEdge, 'the picker opens outside the window').toBeLessThanOrEqual(page.viewportSize()!.width);
         const box = (await picker.boundingBox())!;
         expect(box.x).toBeGreaterThanOrEqual(0);
         expect(box.x + box.width).toBeLessThanOrEqual(page.viewportSize()!.width);

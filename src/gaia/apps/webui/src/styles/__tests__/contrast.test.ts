@@ -1023,6 +1023,22 @@ describe('the design language forbids these outright', () => {
         expect(offenders, 'use --text-inverse, or --accent-fill-text on --accent-fill').toEqual([]);
     });
 
+    // The English gloss is dimmed to a fixed lightness, which an accent fill can sit too close to.
+    it('gives the gloss on an accent fill the label\'s own colour', () => {
+        const bare = (css: string) => css.replace(/\/\*[\s\S]*?\*\//g, '');
+        const inherits = [...bare(PAINTED[INDEX_PATH]).matchAll(/([^{}]+)\{\s*color: inherit;\s*\}/g)].map((m) => m[1]).join(' ');
+        const offenders: string[] = [];
+        for (const [path, source] of Object.entries(PAINTED)) {
+            for (const [, selector, body] of bare(source).matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+                if (!/background(-color)?:\s*var\(--accent-fill\)/.test(body) || !/(^|[;\s])color:\s*var\(--accent-fill-text\)/.test(body)) continue;
+                for (const one of selector.split(',').map((x) => x.trim())) {
+                    if (!inherits.includes(one.replace('.task-header-right ', ''))) offenders.push(`${path}  ${one}`);
+                }
+            }
+        }
+        expect(offenders, 'add it to the .i18n-gloss list in index.css').toEqual([]);
+    });
+
     // "No glow" is a line in the spec, and a shadow with no offset but a real
     // blur is the only way to write one. `0 0 0 3px` is a ring, not a glow --
     // its third value is the blur, and a ring's blur is zero.
