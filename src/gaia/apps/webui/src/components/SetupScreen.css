@@ -178,7 +178,8 @@ button.setup-rail-step:hover,
 
 /* Right under the step's title there is nothing to divide it from. */
 :is(.setup-title, .setup-lede, .setup-head) + .setup-card,
-.setup-card.is-plain {
+.setup-card:is(.is-plain, .found),
+.mc-job .setup-card {
     padding-block: 0;
     border-block-start: 0;
 }
@@ -637,7 +638,8 @@ button.setup-rail-step:hover,
 
     .setup-rail-step.is-shown > .setup-rail-label {
         overflow: hidden;
-        text-overflow: ellipsis;
+        animation: fade-cut-inline both;
+        animation-timeline: scroll(self inline);
         white-space: nowrap;
     }
 
@@ -650,6 +652,25 @@ button.setup-rail-step:hover,
         max-inline-size: 5.5rem;
         font-size: 12px;
         line-height: 1.2;
+    }
+}
+
+@media (max-width: 360px) {
+    .setup-rail {
+        gap: 4px;
+        padding-inline: 6px;
+    }
+
+    .setup-rail-step,
+    .setup-help-toggle {
+        gap: 4px;
+        min-inline-size: 24px;
+        padding-inline: 2px;
+    }
+
+    .setup-help-toggle > span {
+        max-inline-size: 4rem;
+        font-size: 11px;
     }
 }
 

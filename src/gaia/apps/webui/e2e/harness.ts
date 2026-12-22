@@ -571,7 +571,7 @@ const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** Exactly one of these texts, where `{name}` stands for any model. */
 export const oneOf = (texts: string[]) => new RegExp(`^(${texts.map((text) => literal(text).replace('\\{name\\}', '\\S.*')).join('|')})$`);
 /** Your setup's title names the model it recommends, or the one the user picked. */
-const planTitle = (say: Say) => oneOf([say('setup.plan.title'), say('setup.plan.titleBest'), say('setup.plan.titleYours')]);
+const planTitle = (say: Say) => oneOf([say('setup.plan.title'), say('setup.plan.titleBest', { name: '{name}' }), say('setup.plan.titleYours', { name: '{name}' })]);
 
 /** The checks stop on what they found: check it is there, then Continue to the plan. */
 export async function pastChecks(page: Page, say: Say, timeout = 2 * 60_000): Promise<void> {

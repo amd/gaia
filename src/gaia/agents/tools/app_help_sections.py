@@ -118,7 +118,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Getting started › First-time setup › Download",
-        "GAIA downloads everything it listed, with the size, speed and time left for each part. You can leave it running; **Cancel** keeps what finished.",
+        "GAIA downloads everything it listed, with one bar for the whole download, its speed and the time left. You can close the window and GAIA carries on in the background, unless you turned off **Keep running when the window closes** in Settings; the line under the title says which applies. **Cancel** keeps what finished.",
     ),
     (
         "agent_ui",
@@ -128,12 +128,12 @@ SECTIONS = (
     (
         "agent_ui",
         "Getting started › First-time setup › Ready",
-        "When setup says **GAIA is ready**, press **Start chatting**.",
+        "GAIA says hello and offers a few first jobs that suit the model and agent you chose.\nPick one, or press **Start chatting**.",
     ),
     (
         "agent_ui",
         "Getting started › First-time setup",
-        "Something went wrong? Open **Having trouble?** at the bottom of any setup screen, or see Setup in detail.",
+        "Something went wrong? Open **Logs and report** beside the steps on any setup screen, or see Setup in detail.",
     ),
     (
         "agent_ui",
@@ -233,7 +233,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Getting started › Setup in detail › Download › Progress, dropped connections and optional extras",
-        "**Download** lists everything that comes to this PC, with its size and\nwhere it comes from: the model server, the model runtime, Python packages,\nthe GAIA agent and each model. Models show per-model and overall progress\nwith speed and time left. Before the models start, the line under the list\nnames the part being set up and how far its download is. **Cancel** sits in\nthe bottom bar while setup works, including while GAIA's model server\nstarts on Check this PC. Cancel keeps what finished, and **Retry** or\n**Resume** continues from there. A dropped connection is waited out for up\nto two minutes before a download fails; to fail straight away instead,\nuntick **Keep trying if the connection drops** on Customize. While setup\nruns, a failed model's **Retry** appears once the other downloads finish. Optional\nextras can be added here too: they download once the rest is ready, so\nsetup doesn't wait for them, and the Ready screen names any still coming.\nExtras you add are remembered if you quit setup. If you stop with only\nextras left, **Finish without the extras** checks the rest and finishes.",
+        "**Download** lists everything that comes to this PC, with its size and\nwhere it comes from: the model server, the model runtime, Python packages,\nthe GAIA agent and each model. Models show per-model and overall progress\nwith speed and time left. Before the models start, the line above the list\nnames the part being set up and how far its download is. **Cancel** sits in\nthe bottom bar while setup works, including while GAIA's model server\nstarts on Check this PC. Cancel keeps what finished, and **Retry** or\n**Resume** continues from there. A dropped connection is waited out for up\nto two minutes before a download fails; to fail straight away instead,\nuntick **Keep trying if the connection drops** on Customize. While setup\nruns, a failed model's **Retry** appears once the other downloads finish. Optional\nextras can be added here too: they download once the rest is ready, so\nsetup doesn't wait for them, and the Ready screen names any still coming.\nExtras you add are remembered if you quit setup. If you stop with only\nextras left, **Finish without the extras** checks the rest and finishes.",
     ),
     (
         "agent_ui",
@@ -243,7 +243,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Getting started › Setup in detail › Test › What is tested, and what a failure offers",
-        "**Test** runs what you downloaded, because a download doesn't prove it\nworks: the server answers, the chat model loads and answers, the vision\nmodel names the colour of a test image, the embedding model makes an\nembedding, each extra does its job, and GAIA answers one real message,\non the cloud model when you chose one.\nSetup says it's ready only when the required tests pass. A failed test\nshows the error with **Test again**, **Choose another model** and, for a\nbroken model, an option to download it again. **Choose another model**\ngoes back to **Your setup**, where you can switch to a cloud model or\n**Customize** the local ones. A model that failed for\nany other reason, such as too little free memory or an empty answer,\nkeeps its file: its **Retry** tests it again without downloading it. When\nthe model server stops partway through a test, or can't get the graphics\nmemory it needs, setup says the file is fine and that another program may be\nusing the PC's graphics memory: close it and choose **Test again**, or choose\na smaller model. A\ntest that doesn't finish in time stops with an error instead of hanging. Running `gaia init`\nyourself beforehand also works.",
+        "**Test** runs what you downloaded, because a download doesn't prove it\nworks: the server answers, the chat model loads and answers, the vision\nmodel names the colour of a test image, the embedding model makes an\nembedding, each extra does its job, and GAIA answers one real message,\non the cloud model when you chose one.\nSetup says it's ready only when the required tests pass. When one fails, the\ntitle says what went wrong and that your downloads are kept. A failed test\nshows the error with **Test again**, **Choose another model** and, for a\nbroken model, an option to download it again. **Choose another model**\ngoes back to **Your setup**, where you can switch to a cloud model or\n**Customize** the local ones. A model that failed for\nany other reason, such as too little free memory or an empty answer,\nkeeps its file: its **Retry** tests it again without downloading it. When\nthe model server stops partway through a test, or can't get the graphics\nmemory it needs, setup says the file is fine and that another program may be\nusing the PC's graphics memory: close it and choose **Test again**, or choose\na smaller model. A\ntest that doesn't finish in time stops with an error instead of hanging. Running `gaia init`\nyourself beforehand also works.",
     ),
     (
         "agent_ui",
@@ -253,12 +253,12 @@ SECTIONS = (
     (
         "agent_ui",
         "Getting started › Setup in detail › If setup has trouble",
-        "Open **Having trouble?** at the bottom of any step for its log and **Save a troubleshooting report**.",
+        "Open **Logs and report**, beside the steps on every screen (at the top in a narrow window), for each step's log and **Save a troubleshooting report**.",
     ),
     (
         "agent_ui",
         "Getting started › Setup in detail › If setup has trouble › Logs, the troubleshooting report and a failed first run",
-        "Each step keeps a log. The logs and **Save a troubleshooting report** sit\nunder **Having trouble?** at the bottom of every step, which opens by\nitself when a step fails. A redrawn progress bar shows only its last line.\n**Save a troubleshooting report** saves setup's logs, GAIA's logs and\nthis PC's details in one file. API keys and other secrets are removed from\nthe logs, but a log can quote your chats, so look it over before you share\nit. A copy stays in `~/.gaia`.\n\nIf that first-launch setup fails (for example, too little free memory to\nload the model), the new-chat screen shows GAIA's error and a **Choose a\nmodel** button, so you can switch to a cloud model or a smaller one before\nyour first message. Setup runs again on the next launch.",
+        "Each step keeps a log. The logs and **Save a troubleshooting report** sit\nunder **Logs and report**, beside the steps on every screen. They open by\nthemselves, right under the message, when a step fails. A redrawn progress bar shows only its last line.\n**Save a troubleshooting report** saves setup's logs, GAIA's logs and\nthis PC's details in one file. API keys and other secrets are removed from\nthe logs, but a log can quote your chats, so look it over before you share\nit. A copy stays in `~/.gaia`.\n\nIf that first-launch setup fails (for example, too little free memory to\nload the model), the new-chat screen shows GAIA's error and a **Choose a\nmodel** button, so you can switch to a cloud model or a smaller one before\nyour first message. Setup runs again on the next launch.",
     ),
     (
         "agent_ui",
