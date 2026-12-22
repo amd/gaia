@@ -879,10 +879,11 @@ std::string reasoningOnlyHint(const AgentConfig& cfg) {
 /// A stream that failed after part of the reply was shown. Sending the request
 /// again would show that text twice, so it is never retried.
 struct PartialStreamError : std::runtime_error {
-    PartialStreamError(const std::string& what, std::string partial, std::string cause)
-        : std::runtime_error(what), partial(std::move(partial)), cause(std::move(cause)) {}
+    PartialStreamError(const std::string& what, std::string partial, std::string cause, bool byProvider)
+        : std::runtime_error(what), partial(std::move(partial)), cause(std::move(cause)), byProvider(byProvider) {}
     std::string partial;  // the text already shown
     std::string cause;    // what ended the reply, in one plain sentence
+    bool byProvider;      // the cloud provider dropped it, not the model server
 };
 
 // The Agent UI finds these sentences in a saved reply and shows them in the user's language
@@ -892,6 +893,21 @@ constexpr const char* kReplyConnectionLost = "The connection to the model server
 constexpr const char* kReplyCutOff = "This answer was cut off before it was finished.";
 constexpr const char* kReplyTextKept = "What was already written is kept above.";
 constexpr const char* kReplySendAgain = "Send your message again.";
+constexpr const char* kReplyProviderClosed = " closed the connection before it finished.";  // after the provider's name
+constexpr const char* kReplyTryAgain = "Try again.";
+
+/// Whether a request broke because the far end closed the connection, in libcurl's words as Lemonade relays them.
+bool relayedConnectionDrop(const std::exception& e) {
+    std::string said = e.what();
+    if (const auto* http = dynamic_cast<const HttpError*>(&e)) said += http->body();
+    said = detail::lowerAscii(said);
+    for (const char* phrase : {"curl error: server returned nothing", "curl error: failure when receiving data from the peer",
+                               "curl error: failed sending data to the peer", "curl error: transferred a partial file",
+                               "curl error: stream error in the http/2 framing layer"}) {
+        if (said.find(phrase) != std::string::npos) return true;
+    }
+    return false;
+}
 
 /// Why a reply broke off, for the user. The address and socket error belong in the log.
 std::string replyCutCause(const std::exception& e, const std::string& baseUrl) {
@@ -1338,11 +1354,12 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             }
             if (accumulated.empty() || cancelRequested()) throw;
             console_->printStreamEnd();
+            const std::string dropped = providerDropCause(e, cfg);
             throw PartialStreamError(
                 std::string("The model's reply was cut off after part of it was already shown (") + e.what() +
                 "). The request was not sent again, because the text already shown would repeat. "
                 "Check the connection to the model server, then send your message again.",
-                accumulated, replyCutCause(e, cfg.baseUrl));
+                accumulated, dropped.empty() ? replyCutCause(e, cfg.baseUrl) : dropped, !dropped.empty());
         }
 
         // The whole stream may arrive before the stop is seen. Past the budget with no answer and no
@@ -2049,10 +2066,16 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 throw std::runtime_error("The model " + cfg.modelId + " does not take reasoning effort \"" +
                                          cfg.reasoningEffort + "\". " + remedy);
             }
-            const int allowed = http && http->status() == 0 ? std::min(cfg.llmRetries, 3) : cfg.llmRetries;
-            const bool transient =
-                isTransientLlmFailure(e) || (cfg.headless && dynamic_cast<const PartialStreamError*>(&e));
-            if (attempt >= allowed || !transient) throw;
+            const auto* partial = dynamic_cast<const PartialStreamError*>(&e);
+            const bool transient = isTransientLlmFailure(e) || (cfg.headless && partial);
+            if (!transient) throw;
+            // Each try at a cloud provider that keeps dropping is billed, so it gets three too.
+            const std::string dropped = !partial             ? providerDropCause(e, cfg)
+                                        : partial->byProvider ? partial->cause
+                                                              : std::string();
+            const int allowed = !dropped.empty() || (http && http->status() == 0) ? std::min(cfg.llmRetries, 3)
+                                                                                  : cfg.llmRetries;
+            if (attempt >= allowed) throw;
             ++attempt;
             ++turnLlmRetries_;
             std::optional<int> retryAfter;
@@ -2073,8 +2096,10 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 }
                 waitMs = std::min(waitMs, std::max(1000, static_cast<int>(left * 1000 / 4)));
             }
-            console_->printWarning(std::string("Model call failed (") + e.what() +
-                                   "); retry " + std::to_string(attempt) + "/" +
+            if (!dropped.empty() && cfg.debug) std::cerr << "[LLM] " << e.what() << std::endl;
+            console_->printWarning((dropped.empty() ? std::string("Model call failed (") + e.what() + "); retry "
+                                                    : dropped + " Retry ") +
+                                   std::to_string(attempt) + "/" +
                                    std::to_string(allowed) + " in " +
                                    std::to_string((waitMs + 999) / 1000) + "s" +
                                    (retryAfter ? " (Retry-After)" : ""));
@@ -3910,6 +3935,23 @@ std::optional<Agent::ServerModelInfo> Agent::lookupServerModel(const AgentConfig
     return found;
 }
 
+std::string Agent::providerDropCause(const std::exception& e, const AgentConfig& cfg) {
+    std::string who = cloudServerName(cfg.baseUrl);
+    if (!who.empty()) {
+        // The provider's own address: the connection that broke was the one to it.
+        const auto* http = dynamic_cast<const HttpError*>(&e);
+        if (!http || http->transport() != TransportFailure::Dropped) return "";
+        if (who == "Fireworks") who = cloudProviderPhrase("fireworks");
+    } else {
+        if (!relayedConnectionDrop(e)) return "";
+        const std::string provider = resolveCloudProvider(cfg);
+        if (provider.empty()) return "";  // a local model: Lemonade's own engine dropped it
+        who = provider == "cloud" ? "The cloud provider" : cloudProviderPhrase(provider);
+        if (who.rfind("the ", 0) == 0) who[0] = 'T';
+    }
+    return who + kReplyProviderClosed;
+}
+
 std::string Agent::cachedCloudProvider(const AgentConfig& cfg) const {
     const std::string key = cfg.baseUrl + "\n" + cfg.modelId;
     std::lock_guard<std::mutex> lock(serverModelInfoMutex_);
@@ -4557,24 +4599,35 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     bool atReplyLimit = false;  // that failure was the reply limit, not the server
     // The server has no model by that name.
     bool modelNotListed = false;
+    std::string droppedBy;  // providerDropCause of that failure, "" for any other
     // Why a model call failed, for the user: the limit is the model's doing, not an "LLM error".
     const auto llmFailure = [&] {
+        if (!droppedBy.empty()) return droppedBy + " " + kReplyTryAgain;
         return atReplyLimit || modelNotListed ? llmError : "Unable to complete task due to LLM error: " + llmError;
     };
     // A reply that broke off with someone watching: the text they saw stands, and the turn says why it ends there.
     json replyCut;
-    const auto cutReply = [&](const PartialStreamError& e) {
-        std::string shown = detail::trim(stripReasoning(e.partial));
+    // One the cloud provider dropped before any text ends the same way, with nothing to keep.
+    const auto cutReply = [&](const std::exception& e) {
+        const auto* partial = dynamic_cast<const PartialStreamError*>(&e);
+        const std::string cause = partial ? partial->cause : droppedBy;
+        std::string shown = partial ? detail::trim(stripReasoning(partial->partial)) : std::string();
         // A model with no native tool calls writes its calls as text: part of one is not an answer.
         if (!cfg.useNativeToolCalls() && !shown.empty() && std::string("{`<").find(shown[0]) != std::string::npos) {
             shown.clear();
         }
         llmError = e.what();
-        const std::string note = shown.empty() ? e.cause : e.cause + " " + kReplyTextKept;
+        const std::string note = shown.empty() ? cause : cause + " " + kReplyTextKept;
         failed = true;
-        finalAnswer = note + " " + kReplySendAgain;
+        finalAnswer = note + " " + (droppedBy.empty() ? kReplySendAgain : kReplyTryAgain);
         // `text` and `note` let a host that shows one final answer keep the text and give its own remedy.
         replyCut = {{"text", shown}, {"note", note}, {"told", finalAnswer}, {"detail", llmError}};
+    };
+    // Notes who dropped the connection; true when the reply ends in a plain note where someone is watching.
+    const auto replyBrokeOff = [&](const std::exception& e) {
+        const auto* partial = dynamic_cast<const PartialStreamError*>(&e);
+        droppedBy = !partial ? providerDropCause(e, cfg) : partial->byProvider ? partial->cause : std::string();
+        return !cfg.headless && (partial || !droppedBy.empty());
     };
     int malformedStreak = 0;
     std::string stopReason;  // why the loop ended without an answer: loop | empty | tool_call_format
@@ -5060,9 +5113,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                  "without extended reasoning). " +
                                  raiseLimit(cfg) + " or ask for a shorter answer."
                            : std::string(e.what());
-            const auto* cut = cfg.headless ? nullptr : dynamic_cast<const PartialStreamError*>(&e);
-            if (cut) cutReply(*cut);
-            console_->printError(cut ? finalAnswer : "LLM error: " + llmError);
+            const bool cut = replyBrokeOff(e);
+            if (!droppedBy.empty() && cfg.debug) std::cerr << "[LLM] " << llmError << std::endl;
             llmErrorKind = errorKindOf(e);
             atReplyLimit = limit != nullptr;
             modelNotListed = dynamic_cast<const ModelNotListed*>(&e) != nullptr;
@@ -5078,9 +5130,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             const bool gathered = std::any_of(messages.begin(), messages.end(), [](const Message& m) {
                 return m.role == MessageRole::TOOL;
             });
-            if (gathered && !modelNotListed && !dynamic_cast<const HttpError*>(&e) &&
-                !dynamic_cast<const PartialStreamError*>(&e) &&
-                llmError.find("no longer fits the model's context window") == std::string::npos) {
+            const bool closing = gathered && !modelNotListed && !dynamic_cast<const HttpError*>(&e) &&
+                                 !dynamic_cast<const PartialStreamError*>(&e) &&
+                                 llmError.find("no longer fits the model's context window") == std::string::npos;
+            if (cut && !closing) cutReply(e);
+            console_->printError(cut && !closing ? finalAnswer : droppedBy.empty() ? "LLM error: " + llmError : llmFailure());
+            if (closing) {
                 stopReason = "error";
                 break;
             }
@@ -5778,9 +5833,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     console_->printError(std::string("Closing answer failed: ") + e.what());
                 }
             } catch (const std::exception& e) {
-                const auto* cut = cfg.headless ? nullptr : dynamic_cast<const PartialStreamError*>(&e);
-                if (cut) cutReply(*cut);
-                console_->printError(cut ? finalAnswer : std::string("Closing answer failed: ") + e.what());
+                const bool cut = replyBrokeOff(e);
+                if (cut) cutReply(e);
+                console_->printError(cut ? finalAnswer
+                                         : "Closing answer failed: " + (droppedBy.empty() ? std::string(e.what()) : droppedBy));
             }
         }
         // The check ran out of room: the answer it checked stands, and the turn finished with it.

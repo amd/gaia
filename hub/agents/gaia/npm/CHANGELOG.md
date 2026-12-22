@@ -14,6 +14,10 @@ Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
   `gaiacpp` is answering, `final.answer` is what was already written plus a plain
   sentence, with `failure: "reply_cut"` (or `"model_server_down"` when the server
   is still down). The technical reason is in the new `failure_detail`.
+- **A cloud provider that drops the connection is named.** `gaiacpp` ends the
+  turn with `failure: "reply_cut"` and a sentence such as "Fireworks AI closed
+  the connection before it finished. Try again." in place of a raw CURL error or
+  advice about the local model server.
 
 ## [0.3.14]
 

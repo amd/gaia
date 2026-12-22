@@ -11,6 +11,14 @@ const NETWORK_ERROR_RE = /failed to fetch|networkerror|load failed/i;
 /** The backend's refusal to add a document while Document search is off under Settings › Features. */
 export const DOCUMENTS_OFF = 'features_documents_off';
 
+/** A keyed cloud provider listed no models on refresh: a wrong key or a provider that didn't answer. */
+export const CLOUD_NO_MODELS = 'cloud_no_models';
+
+/** Whether a model refresh failed because the provider listed no models. */
+export function isCloudNoModels(err: unknown): boolean {
+    return err instanceof ApiError && err.reason === CLOUD_NO_MODELS;
+}
+
 /** fetch() could not reach GAIA at all: its process is gone or not listening. */
 export function isNetworkError(err: unknown): boolean {
     return err instanceof TypeError && NETWORK_ERROR_RE.test(err.message);

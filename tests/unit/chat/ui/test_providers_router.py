@@ -3591,7 +3591,71 @@ def test_refresh_provider_errors_when_no_models_discovered(client, lemonade, key
     lemonade.answers[("POST", "cloud/auth")] = (200, {"models_discovered": False})
     resp = client.post("/api/providers/venice/refresh")
     assert resp.status_code == 502
-    assert "Venice" in resp.json()["detail"]
+    detail = resp.json()["detail"]
+    assert detail["status"] == providers.CLOUD_NO_MODELS
+    # Lemonade can't tell a refused key from a provider that didn't answer.
+    assert "the key may be wrong" in detail["message"]
+    assert "Venice didn't answer" in detail["message"]
+
+
+def test_refresh_retries_discovery_after_it_found_nothing(client, lemonade, keys):
+    assert client.post("/api/providers", json=ADD_BODY).status_code == 200
+    lemonade.answers[("POST", "cloud/auth")] = (200, {"models_discovered": False})
+    assert client.post("/api/providers/venice/refresh").status_code == 502
+
+    lemonade.answers[("POST", "cloud/auth")] = (200, {"models_discovered": True})
+    lemonade.models = [
+        {"id": "venice.deepseek-v4-1-flash-1214", "recipe": "cloud", "labels": []},
+    ]
+    lemonade.calls.clear()
+    resp = client.post("/api/providers/venice/refresh")
+    assert resp.status_code == 200, resp.text
+    assert lemonade.paths("POST").count("cloud/auth") == 1
+    assert [m["id"] for m in resp.json()["models"]] == [
+        "venice.deepseek-v4-1-flash-1214"
+    ]
+
+
+def _clear_fireworks_env(monkeypatch):
+    from gaia.llm.providers.fireworks import API_KEY_ENV_VARS
+
+    for name in API_KEY_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_refresh_on_the_users_server_fails_when_it_lists_no_models(
+    client, lemonade, keys, monkeypatch
+):
+    monkeypatch.setattr(providers, "_uses_users_server", lambda: True)
+    lemonade.models = []
+    resp = client.post("/api/providers/fireworks/refresh")
+    assert resp.status_code == 502, resp.text
+    assert resp.json()["detail"]["status"] == providers.CLOUD_NO_MODELS
+
+
+def test_refresh_with_only_lemonades_env_key_fails_when_it_lists_no_models(
+    client, lemonade, keys, monkeypatch
+):
+    _clear_fireworks_env(monkeypatch)
+    lemonade.cloud["fireworks"] = {"name": "fireworks", "env_var_set": True}
+    lemonade.models = []
+    resp = client.post("/api/providers/fireworks/refresh")
+    assert resp.status_code == 502, resp.text
+    assert resp.json()["detail"]["status"] == providers.CLOUD_NO_MODELS
+    assert "cloud/auth" not in lemonade.paths("POST")
+
+
+def test_refresh_with_only_lemonades_env_key_lists_its_models(
+    client, lemonade, keys, monkeypatch
+):
+    _clear_fireworks_env(monkeypatch)
+    lemonade.cloud["fireworks"] = {"name": "fireworks", "env_var_set": True}
+    lemonade.models = [
+        {"id": "fireworks.glm-5p3-flash", "recipe": "cloud", "labels": []}
+    ]
+    resp = client.post("/api/providers/fireworks/refresh")
+    assert resp.status_code == 200, resp.text
+    assert [m["id"] for m in resp.json()["models"]] == ["fireworks.glm-5p3-flash"]
 
 
 def test_refresh_leaves_a_known_models_list_alone(client, lemonade, keys, monkeypatch):
