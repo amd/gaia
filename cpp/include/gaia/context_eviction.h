@@ -19,11 +19,10 @@ namespace gaia {
 
 /// Start evicting once the measured prompt passes this share of the window.
 inline constexpr double kEvictThresholdFraction = 0.5;
-/// Evict only when the batch frees this share: a cache break must pay for itself.
+/// Evict only when the batch frees this share: a cache break must pay for itself. The same
+/// share at every window, as in Python: at 16K a bigger batch plus the keep budget leaves
+/// almost no room for message overhead next to the small-model load and the reply reserve.
 inline constexpr double kEvictMinBatchFraction = 0.15;
-/// At or under this window a batch is a bigger share, so the prompt prefix breaks less often.
-inline constexpr int kEvictSmallWindow = 16384;
-inline constexpr double kEvictSmallWindowMinBatchFraction = 0.30;
 /// Recent steps stay whole only up to this share of the threshold; the latest always does.
 inline constexpr double kEvictKeepBudgetOfThreshold = 0.5;
 
@@ -69,9 +68,6 @@ GAIA_API bool isEvictedStub(const std::string& body);
 class GAIA_API ContextEvictor {
 public:
     ContextEvictor(int keepSteps, long thresholdTokens, long minBatchTokens);
-
-    /// Steps restart each turn.
-    void beginTurn();
 
     /// The indices of the results to evict at the head of `step`, oldest first, or none.
     /// `liveTokens` is the last measured prompt; `window` the loaded window in tokens.

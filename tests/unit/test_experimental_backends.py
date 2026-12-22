@@ -396,12 +396,145 @@ def test_loaded_loom_or_gufo_model_reports_its_recipe_as_backend():
     assert gufo_info["backend"] == "gufo"
 
 
-def test_untested_tool_call_hint_names_backend():
+def test_untested_tool_call_hint_names_backend(config_file):
     from gaia.llm.lemonade_client import _untested_tool_call_hint
 
     assert "gufo backend, which GAIA hasn't tested" in _untested_tool_call_hint("gufo")
+    _save(config_file, experimental_backends=True, llamacpp_backend="rocm")
     assert "rocm backend, which GAIA hasn't tested" in _untested_tool_call_hint(
-        "llamacpp", "rocm"
+        "llamacpp"
     )
-    assert _untested_tool_call_hint("llamacpp", "vulkan") == ""
+    # The saved llama.cpp backend isn't what an NPU, cloud or unknown model runs on.
     assert _untested_tool_call_hint("flm") == ""
+    assert _untested_tool_call_hint("cloud") == ""
+    assert _untested_tool_call_hint(None) == ""
+    _save(config_file, llamacpp_backend="vulkan")
+    assert _untested_tool_call_hint("llamacpp") == ""
+
+
+# ── gaia init keeps the backend the user chose ─────────────────────────────
+
+
+def _init_backend_step(monkeypatch, system_info=SYSINFO):
+    from gaia.installer.init_command import InitCommand
+
+    cmd = InitCommand(profile="gaia", yes=True)
+    monkeypatch.setattr(cmd, "_on_users_server", lambda: False)
+    monkeypatch.setattr(LemonadeClient, "get_system_info", lambda self: system_info)
+    installed, errors = [], []
+    monkeypatch.setattr(
+        cmd, "_install_backend", lambda spec, recipe: installed.append(spec) or True
+    )
+    monkeypatch.setattr(cmd, "_print_error", errors.append)
+    return cmd, installed, errors
+
+
+def test_init_keeps_a_saved_untested_backend_this_pc_runs(monkeypatch, config_file):
+    _save(config_file, llamacpp_backend="rocm")
+    cmd, installed, errors = _init_backend_step(monkeypatch)
+    assert cmd._ensure_llamacpp_backend() is True
+    assert installed == ["llamacpp:rocm"]
+    assert config_mod.GaiaConfig.load().llamacpp_backend == "rocm"
+    assert errors == []
+
+
+def test_init_refuses_a_saved_backend_this_pc_cannot_run(monkeypatch, config_file):
+    _save(config_file, llamacpp_backend="metal")
+    cmd, installed, errors = _init_backend_step(monkeypatch)
+    assert cmd._ensure_llamacpp_backend() is False
+    assert installed == []
+    assert len(errors) == 1
+    assert "'metal'" in errors[0]
+    assert "gaia config set llamacpp_backend auto" in errors[0]
+    assert config_mod.GaiaConfig.load().llamacpp_backend == "metal"
+
+
+@pytest.mark.parametrize(
+    "system_info", [{}, {"recipes": {}}, {"recipes": {"llamacpp": {}}}]
+)
+def test_init_keeps_a_saved_backend_when_lemonade_reports_no_backends(
+    monkeypatch, config_file, system_info
+):
+    _save(config_file, llamacpp_backend="rocm")
+    cmd, installed, errors = _init_backend_step(monkeypatch, system_info)
+    assert cmd._ensure_llamacpp_backend() is True
+    assert installed == ["llamacpp:rocm"]
+    assert errors == []
+
+
+def test_init_with_nothing_saved_chooses_vulkan(monkeypatch, config_file):
+    cmd, installed, _ = _init_backend_step(monkeypatch)
+    assert cmd._ensure_llamacpp_backend() is True
+    assert installed == ["llamacpp:vulkan"]
+    assert config_mod.GaiaConfig.load().llamacpp_backend == "vulkan"
+
+
+# ── an experimental model: offered, tagged, never picked ───────────────────
+
+QWEN4_GGUF = lemonade_client.LARGE_DEFAULT_MODEL_NAME
+QWEN4_LOOM = lemonade_client.LOOM_DEFAULT_MODEL_NAME
+
+
+@pytest.fixture
+def with_qwen4(monkeypatch, lemonade):
+    """The fake Lemonade also lists both Qwen4 builds, downloaded."""
+    extra = [
+        {"id": QWEN4_GGUF, "recipe": "llamacpp", "labels": ["chat", "vision"]},
+        {"id": QWEN4_LOOM, "recipe": "loom", "labels": ["chat", "vision"]},
+    ]
+    for entry in extra:
+        entry.update(downloaded=True, size=38.0)
+    monkeypatch.setitem(globals(), "MODELS", MODELS + extra)
+    return lemonade
+
+
+def test_only_qwen4_on_loom_is_experimental():
+    from gaia.llm.backend_support import model_experimental
+
+    assert model_experimental(QWEN4_LOOM)
+    for model_id in (QWEN4_GGUF, DEFAULT_MODEL_NAME, LOOM, None, ""):
+        assert not model_experimental(model_id), model_id
+
+
+def test_setup_and_settings_tag_qwen4_on_loom_experimental(with_qwen4):
+    setup, settings = _setup_rows(), _settings_rows()
+    for rows in (setup, settings):
+        assert rows[QWEN4_LOOM]["experimental"] is True
+        # GAIA's evals cover it, so it is no untested-engine model.
+        assert rows[QWEN4_LOOM]["backend_untested"] is False
+        assert rows[QWEN4_GGUF]["experimental"] is False
+        assert rows[DEFAULT_MODEL_NAME]["experimental"] is False
+    assert setup[QWEN4_LOOM]["chat_choice"] is True
+    # Listed after every default that isn't experimental.
+    order = list(settings)
+    assert order.index(QWEN4_LOOM) > order.index(QWEN4_GGUF)
+    assert order.index(QWEN4_LOOM) > order.index(DEFAULT_MODEL_NAME)
+
+
+def test_the_model_server_panel_flags_a_loaded_experimental_model():
+    from gaia.llm.model_server_info import describe_loaded_model
+
+    loaded = describe_loaded_model({"model_name": QWEN4_LOOM, "recipe": "loom"}, {})
+    assert loaded["experimental"] is True
+    other = describe_loaded_model({"model_name": LOOM, "recipe": "loom"}, {})
+    assert other["experimental"] is False
+
+
+def test_tui_experimental_tag_matches_the_agent_ui():
+    import re
+    from pathlib import Path
+
+    en = (
+        Path(__file__).resolve().parents[2]
+        / "src/gaia/apps/webui/src/i18n/locales/en.ts"
+    ).read_text(encoding="utf-8")
+    go = (
+        Path(__file__).resolve().parents[2] / "tui/internal/lemonade/backends.go"
+    ).read_text(encoding="utf-8")
+    for key, const in (
+        ("setup.label.experimental", "ExperimentalTag"),
+        ("setup.label.experimentalWarning", "ExperimentalWarning"),
+    ):
+        ui_text = re.search(rf"'{re.escape(key)}': '([^']+)'", en).group(1)
+        go_text = re.search(rf'{const}\s*=\s*"([^"]+)"', go).group(1)
+        assert ui_text == go_text, key

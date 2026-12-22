@@ -31,6 +31,7 @@ import { useUiAuthStore } from './stores/uiAuthStore';
 import { useModelStore } from './stores/modelStore';
 import { restoreFailedText } from './utils/restoreNotice';
 import { useNotificationStore } from './stores/notificationStore';
+import { handleDeviceEvent, useDeviceStore } from './stores/deviceStore';
 import { useScheduleStore } from './stores/scheduleStore';
 import { useGoalHealthStore } from './stores/goalHealthStore';
 import { useTrayBridge } from './hooks/useTrayBridge';
@@ -50,12 +51,15 @@ import { lastSessionTarget, readUrlTarget, rememberLastSession, resolveUrlNavTar
 import { NEW_CHAT_DRAFT_KEY, chatDraftKey, clearSavedDraft, readSavedDraft, writeSavedDraft } from './utils/savedDraft';
 import { getApiBase } from './utils/apiBase';
 import { isDesktopApp, isMacPlatform } from './utils/platform';
+import { NEW_CHAT_TITLE } from './utils/constants';
+import { requestErrorParam } from './utils/requestErrors';
 import { followBackendLifecycle, resyncBackend, useBackendStore } from './stores/backendStore';
 import { cleanupAbandonedDraft, isAbandonedDraft } from './utils/sessionCleanup';
 import { FLAGSHIP_AGENT_ID, FlagshipMissing, hasFlagshipAgent, isFlagshipMissingError } from './utils/newTask';
 import { runWhileVisible } from './utils/visibleInterval';
 import { RETRY_INITIAL_MS, retryUntilOk, type Retrier } from './utils/retry';
 import { shouldShowStartupScreen } from './utils/startupGate';
+import { DamagedFileScreen } from './components/DamagedFileScreen';
 import { StartupFailed, StartupWaiting } from './components/StartupScreen';
 import { getT, useT } from './i18n/useT';
 import { MOBILE_MAX_PX } from './utils/constants';
@@ -420,7 +424,7 @@ function App() {
             slowCount.current = 0;
             slowSince.current = null;
             setBackendSlow(false);
-            setBackendError(`HTTP ${outcome.httpStatus}: ${outcome.message}`);
+            setBackendError(getT()('banner.httpError', { status: outcome.httpStatus, message: outcome.message }));
             useChatStore.getState().setBackendStalled(false);
             setBackendConnected(true);
             return;
@@ -469,10 +473,15 @@ function App() {
 
     useEffect(() => runWhileVisible(statusPoller.start), [statusPoller]);
     // The desktop app restarts a crashed backend on a new port; re-check once it's back.
-    useEffect(() => followBackendLifecycle(() => { void checkSystemStatus(); }), [checkSystemStatus]);
+    useEffect(() => followBackendLifecycle(() => {
+        void checkSystemStatus();
+        void useDeviceStore.getState().refreshIfUnknown();
+    }), [checkSystemStatus]);
 
     // ── Chats ───────────────────────────────────────────────────────────
     const sessionFingerprint = useRef('');
+    /** The ids the server listed last time; a chat created here since is not yet among them. */
+    const listedIds = useRef<Set<string>>(new Set());
     useEffect(() => {
         const load = (initial: boolean) =>
             api.listSessions()
@@ -480,6 +489,12 @@ function App() {
                     const list = data.sessions || [];
                     // Never wipe a populated list on a transient empty reply.
                     if (!initial && list.length === 0 && useChatStore.getState().sessions.length > 0) return;
+                    // The open chat was listed and is now gone: deleted elsewhere, and the event stream missed it.
+                    const openId = useChatStore.getState().currentSessionId;
+                    if (openId && listedIds.current.has(openId) && !list.some((s) => s.id === openId)) {
+                        useChatStore.getState().closeDeletedSession(openId);
+                    }
+                    listedIds.current = new Set(list.map((s) => s.id));
                     // Includes the model and inference location, so a model change reaches the indicators.
                     const fp = list
                         .map((s) => `${s.id}|${s.updated_at}|${s.title}|${s.inference_remote}|${s.inference_provider}|${s.inference_description}|${s.effective_model}|${s.unread}|${s.pinned}|${s.last_run_status}|${s.kind}`)
@@ -566,6 +581,13 @@ function App() {
         };
     }, [setCurrentSession, setMessages]);
 
+    // Whether paired devices exist for this window: their section and indicator show only on the PC with pairing on.
+    useEffect(() => { void useDeviceStore.getState().refresh(); }, []);
+    // The first read can run before the backend answers; ask again once setup finds it.
+    useEffect(() => {
+        if (setup.state === 'ready') void useDeviceStore.getState().refreshIfUnknown();
+    }, [setup.state]);
+
     // Another client (MCP bridge) can ask this window to show a chat.
     useEffect(() => {
         let es: EventSource | null = null;
@@ -582,6 +604,11 @@ function App() {
                     data = JSON.parse(ev.data);
                 } catch (err) {
                     log.api.warn('Malformed session event', err);
+                    return;
+                }
+                if (handleDeviceEvent(data)) return;
+                if (data.type === 'session_deleted' && data.session_id) {
+                    useChatStore.getState().closeDeletedSession(data.session_id);
                     return;
                 }
                 if (data.type === 'set_active_session' && data.session_id
@@ -628,7 +655,7 @@ function App() {
         let session;
         try {
             session = await api.createSession({
-                title: 'New chat',
+                title: NEW_CHAT_TITLE,
                 agent_type: FLAGSHIP_AGENT_ID,
                 document_ids: store.draftDocumentIds,
                 private: store.draftPrivate,
@@ -660,11 +687,11 @@ function App() {
         // Always sent, so the chat runs in exactly the mode its chip showed.
         // Set before the chat opens, so a refused message can wait in its box.
         let modeError: unknown = null;
-        let unset = 'permission mode';
+        let internetUnset = false;
         try {
             await api.setPermissionMode(session.id, store.draftPermissionMode);
             // Off before the first turn, so not even that one goes online.
-            unset = 'internet setting';
+            internetUnset = true;
             if (offline) await api.setInternet(session.id, false);
         } catch (err) {
             modeError = err;
@@ -679,10 +706,10 @@ function App() {
         setMessages([]);
         setDraftText('');
         if (modeError) {
-            setCreateError(
-                `The chat was created, but its ${unset} could not be set, so your message was not sent${
-                    session.private ? '' : " — it is in the chat's box"}: ${modeError instanceof Error ? modeError.message : modeError}`,
-            );
+            const key = internetUnset
+                ? (session.private ? 'newChat.internetFailed' : 'newChat.internetFailedKept')
+                : (session.private ? 'newChat.modeFailed' : 'newChat.modeFailedKept');
+            setCreateError(getT()(key, { error: requestErrorParam(modeError) }));
             return false;
         }
         store.resetDraftPermissionMode();
@@ -893,7 +920,7 @@ function App() {
         } catch (err) {
             log.system.error('Could not start mobile access', err);
             setTunnelSetup(null);
-            setTunnelError(err instanceof Error ? err.message : 'Could not start mobile access');
+            setTunnelError(err instanceof Error ? err.message : getT()('mobile.startFailed'));
         } finally {
             announceMobileAccess(active);
         }
@@ -908,7 +935,7 @@ function App() {
             setShowMobileAccess(false);
         } catch (err) {
             log.system.error('Could not stop mobile access', err);
-            setTunnelError(err instanceof Error ? err.message : 'Could not stop mobile access');
+            setTunnelError(err instanceof Error ? err.message : getT()('mobile.stopFailed'));
         } finally {
             announceMobileAccess(active);
         }
@@ -918,6 +945,7 @@ function App() {
     useMobileAccessRequests((on) => { void (on ? openMobileAccess() : stopMobileAccess()); });
     useEffect(() => { announceMobileAccess(tunnelActive); }, [tunnelActive]);
 
+    const damagedFile = useBackendStore((s) => s.lifecycle?.damagedFile ?? null);
     const isMobile = useMediaQuery(`(max-width: ${MOBILE_MAX_PX}px)`);
 
     // A transient status loss must not replace a UI that was already shown.
@@ -927,6 +955,15 @@ function App() {
         mainUiShownRef.current,
     );
     if (!showStartup && setup.state !== 'needed' && setup.state !== 'backendDown') mainUiShownRef.current = true;
+
+    // Nothing answers until it is repaired, whatever else was on screen.
+    if (damagedFile) {
+        return (
+            <div className="app">
+                <DamagedFileScreen file={damagedFile} onOpen={() => void useBackendStore.getState().openAfterRepair()} />
+            </div>
+        );
+    }
 
     // Nothing works without the API token; the status poll clears this once the browser signs in.
     if (signInRequired) {

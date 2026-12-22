@@ -109,6 +109,22 @@ describe('an open chat whose agent could not start', () => {
         expect(sends).toEqual([]);
     });
 
+    it('still offers the recovery card for an agent failure whose model fix is fixable', async () => {
+        // A memory failure the backend now leaves retryable unknown: the card
+        // gates on canTryAgain, so a saved not-retryable flag would hide it.
+        server = [{
+            ...agentDown, failure: 'agent_failed',
+            content: "The model couldn't load: out of memory. Close apps that use a lot of memory, then try again.",
+            agentSteps: undefined,
+        }];
+        useChatStore.setState({ messages: [...server] });
+        render(<ChatView sessionId={SESSION.id} />);
+
+        expect(await screen.findByRole('button', { name: 'Download Fast and light again' })).toBeInTheDocument();
+        const turn = document.querySelector('[data-message-id="42"]')!;
+        expect(turn.querySelector('.agent-recovery')).not.toBeNull();
+    });
+
     it('shows the card instead of the generic failure, its Try again and its model server log', async () => {
         render(<ChatView sessionId={SESSION.id} />);
 

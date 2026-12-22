@@ -6,7 +6,7 @@ import { ChevronDown } from 'lucide-react';
 import * as api from '../../services/api';
 import { useChatStore } from '../../stores/chatStore';
 import { useT } from '../../i18n/useT';
-import type { PermissionMode, SessionPermissions } from '../../types';
+import type { DefaultPermissionMode, PermissionMode, SessionPermissions } from '../../types';
 import type { SavedGrant } from '../../services/chatTurnApi';
 import { announcePermissionMode } from '../../utils/permissionModeEvents';
 import { RadioGroup } from '../RadioGroup';
@@ -15,7 +15,14 @@ import { visibleStrict } from '../CalendarApproval';
 import type { MessageKey } from '../../i18n/registry';
 
 /** The mode new chats start in, each with what it means for them. */
-const DEFAULT_MODES: Array<{ mode: PermissionMode; label: MessageKey; hint: MessageKey }> = [
+/** The button that takes a chat back to Ask, named for the mode it leaves. */
+const TURN_OFF: Partial<Record<PermissionMode, MessageKey>> = {
+    auto: 'settings.permissions.turnOffAuto',
+    workspace: 'settings.permissions.turnOffWorkspace',
+    full_access: 'settings.permissions.turnOff',
+};
+
+const DEFAULT_MODES: Array<{ mode: DefaultPermissionMode; label: MessageKey; hint: MessageKey }> = [
     { mode: 'ask', label: 'env.ask', hint: 'settings.permissions.off' },
     { mode: 'auto', label: 'env.auto', hint: 'settings.permissions.autoOn' },
     { mode: 'full_access', label: 'perm.full', hint: 'settings.permissions.on' },
@@ -27,7 +34,7 @@ export function PermissionsSettings() {
     const sessions = useChatStore((s) => s.sessions);
     const [rows, setRows] = useState<SessionPermissions[] | null>(null);
     const [saved, setSaved] = useState<SavedGrant[] | null>(null);
-    const [defaultMode, setDefaultMode] = useState<PermissionMode | null>(null);
+    const [defaultMode, setDefaultMode] = useState<DefaultPermissionMode | null>(null);
     const [confirming, setConfirming] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
@@ -56,13 +63,13 @@ export function PermissionsSettings() {
         }
     }, [load]);
 
-    const saveDefault = useCallback(async (mode: PermissionMode) => {
+    const saveDefault = useCallback(async (mode: DefaultPermissionMode) => {
         setConfirming(false);
         await act(() => api.setDefaultPermissionMode(mode));
     }, [act]);
 
     // Full access only turns on from "Turn on", so a stray click can't choose it.
-    const choose = (mode: PermissionMode) => {
+    const choose = (mode: DefaultPermissionMode) => {
         if (mode === defaultMode) return;
         if (mode === 'full_access') setConfirming(true);
         else void saveDefault(mode);
@@ -165,7 +172,7 @@ export function PermissionsSettings() {
                                         announcePermissionMode(r.session_id, saved);
                                     })}
                                 >
-                                    {t(r.mode === 'auto' ? 'settings.permissions.turnOffAuto' : 'settings.permissions.turnOff')}
+                                    {t(TURN_OFF[r.mode] ?? 'settings.permissions.turnOff')}
                                 </button>
                             )}
                         </div>

@@ -117,7 +117,6 @@ public:
     std::vector<TuiEntry> entries() const;
     UsageStats usage() const;
     std::string modelId() const;
-    std::string progressMessage() const;
     bool streaming() const;
     /// Monotonic counter bumped on every mutation.
     unsigned long long revision() const;

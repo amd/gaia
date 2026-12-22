@@ -6,6 +6,9 @@
 
 #include <sstream>
 
+#include "support/env.h"
+#include "support/std_stream_capture.h"
+
 using namespace gaia;
 
 // ---------------------------------------------------------------------------
@@ -297,6 +300,28 @@ TEST(CleanConsoleTest, PrettyPrintJsonToolResultOutput) {
         << "Expected bottom border of preview box; got: " << out;
 }
 
+TEST(CleanConsoleTest, PrettyPrintJsonShowsAnMcpResultsPlainTextContent) {
+    CleanConsole console;
+    {
+        CoutCapture cap;
+        console.prettyPrintJson(json{{"content", "Sunny in Austin"}}, "Tool Result");
+        const std::string out = cap.str();
+        EXPECT_NE(out.find("Output:"), std::string::npos) << out;
+        EXPECT_NE(out.find("Sunny in Austin"), std::string::npos) << out;
+    }
+    {
+        CoutCapture cap;
+        console.prettyPrintJson(json{{"content", ""}}, "Tool Result");
+        EXPECT_NE(cap.str().find("(no output)"), std::string::npos) << cap.str();
+    }
+    {
+        CoutCapture cap;
+        console.prettyPrintJson(json{{"content", json::array({{{"type", "text"}, {"text", "raw block"}}})}},
+                                "Tool Result");
+        EXPECT_NE(cap.str().find("raw block"), std::string::npos) << "a raw content[] still shows: " << cap.str();
+    }
+}
+
 // ---- 14. prettyPrintJson Tool Result with error ----
 
 TEST(CleanConsoleTest, PrettyPrintJsonToolResultError) {
@@ -521,13 +546,20 @@ TEST(CleanConsoleTest, PrintWrappedWordWrap) {
 // ---- 25. printStyledWord bold ----
 
 TEST(CleanConsoleTest, PrintStyledWordBold) {
+#ifdef _WIN32
+    GTEST_SKIP() << "styles show only on a terminal, and this test opens a POSIX one";
+#else
+    testsupport::EnvGuard noColor("NO_COLOR");
+    noColor.clear();
     CleanConsole console;
-    CoutCapture cap;
+    std::string out;
+    {
+        testsupport::StdStreamCapture term(STDOUT_FILENO, testsupport::StdStreamCapture::Kind::Terminal);
+        // Pass text with **bold** markers through printThought (which calls printWrapped -> printStyledWord)
+        console.printThought("This is **important** information");
+        out = term.take();
+    }
 
-    // Pass text with **bold** markers through printThought (which calls printWrapped -> printStyledWord)
-    console.printThought("This is **important** information");
-
-    std::string out = cap.str();
     // The BOLD ANSI code should appear
     EXPECT_TRUE(out.find("\033[1m") != std::string::npos)
         << "Expected ANSI bold code; got: " << out;
@@ -541,6 +573,7 @@ TEST(CleanConsoleTest, PrintStyledWordBold) {
     // (they are consumed by printStyledWord and replaced with ANSI codes)
     // Note: we check that "**important**" as a literal substring is absent,
     // but "important" surrounded by ANSI codes is present.
+#endif
 }
 
 // ---- 26. printOutputPreview truncation ----
@@ -782,3 +815,139 @@ TEST(CleanConsoleTest, PrintStreamEndNewline) {
 
     EXPECT_EQ(cap.str(), "\n");
 }
+
+// ---- Colour only where a terminal reads it ----
+
+namespace {
+
+bool hasEscape(const std::string& s) { return s.find('\x1b') != std::string::npos; }
+
+// One step of a turn, through every kind of line the trace colours.
+void printATurn(OutputHandler& console) {
+    console.printStepHeader(1, 5);
+    console.printToolUsage("file_read");
+    console.printThought("Reading **the** note");
+    console.prettyPrintJson({{"error", "no such file"}}, "Tool Result");
+    console.printFinalAnswer("done");
+}
+
+}  // namespace
+
+TEST(CleanConsoleColour, NoColourIntoAStringStream) {
+    testsupport::EnvGuard noColor("NO_COLOR");
+    noColor.clear();
+    CleanConsole console;
+    CoutCapture cap;
+    printATurn(console);
+    const std::string out = cap.str();
+    EXPECT_FALSE(hasEscape(out)) << out;
+    EXPECT_NE(out.find("[1/5] file_read"), std::string::npos) << out;
+}
+
+#ifndef _WIN32
+
+using testsupport::StdStreamCapture;
+
+TEST(CleanConsoleColour, ColourOnATerminalAndNoneThroughAPipe) {
+    testsupport::EnvGuard noColor("NO_COLOR");
+    noColor.clear();
+    CleanConsole console;
+    std::string onTerminal, throughPipe;
+    {
+        StdStreamCapture out(STDOUT_FILENO, StdStreamCapture::Kind::Terminal);
+        printATurn(console);
+        onTerminal = out.take();
+    }
+    {
+        StdStreamCapture out(STDOUT_FILENO, StdStreamCapture::Kind::Pipe);
+        printATurn(console);
+        throughPipe = out.take();
+    }
+    EXPECT_NE(onTerminal.find("\033[93m\033[1m  [1/5] file_read\033[0m"), std::string::npos) << onTerminal;
+    EXPECT_FALSE(hasEscape(throughPipe)) << throughPipe;
+    EXPECT_NE(throughPipe.find("  [1/5] file_read\n"), std::string::npos) << throughPipe;
+}
+
+TEST(CleanConsoleColour, NoColorTurnsColourOffOnATerminal) {
+    testsupport::EnvGuard noColor("NO_COLOR");
+    CleanConsole clean;
+    TerminalConsole plain;
+    std::string withNoColor, withEmptyNoColor;
+    {
+        StdStreamCapture out(STDOUT_FILENO, StdStreamCapture::Kind::Terminal);
+        noColor.set("1");
+        printATurn(clean);
+        printATurn(plain);
+        withNoColor = out.take();
+        noColor.set("");  // set but empty counts as unset (no-color.org)
+        printATurn(clean);
+        printATurn(plain);
+        withEmptyNoColor = out.take();
+    }
+    EXPECT_FALSE(hasEscape(withNoColor)) << withNoColor;
+    EXPECT_NE(withNoColor.find("file_read"), std::string::npos) << withNoColor;
+    EXPECT_TRUE(hasEscape(withEmptyNoColor)) << withEmptyNoColor;
+}
+
+// gaiacpp -p points std::cout at stderr for the run; the trace's colour follows stderr.
+TEST(CleanConsoleColour, StdoutSentToStderrFollowsStderr) {
+    testsupport::EnvGuard noColor("NO_COLOR");
+    noColor.clear();
+    struct CoutToCerr {
+        std::streambuf* saved = std::cout.rdbuf(std::cerr.rdbuf());
+        ~CoutToCerr() { std::cout.rdbuf(saved); }
+    };
+    CleanConsole console;
+    std::string stderrPiped, stderrTerminal;
+    {
+        StdStreamCapture out(STDOUT_FILENO, StdStreamCapture::Kind::Terminal);
+        StdStreamCapture err(STDERR_FILENO, StdStreamCapture::Kind::Pipe);
+        {
+            CoutToCerr redirect;
+            printATurn(console);
+        }
+        stderrPiped = err.take();
+    }
+    {
+        StdStreamCapture out(STDOUT_FILENO, StdStreamCapture::Kind::Pipe);
+        StdStreamCapture err(STDERR_FILENO, StdStreamCapture::Kind::Terminal);
+        {
+            CoutToCerr redirect;
+            printATurn(console);
+        }
+        stderrTerminal = err.take();
+    }
+    EXPECT_FALSE(hasEscape(stderrPiped)) << stderrPiped;
+    EXPECT_NE(stderrPiped.find("[1/5] file_read"), std::string::npos) << stderrPiped;
+    EXPECT_TRUE(hasEscape(stderrTerminal)) << stderrTerminal;
+}
+
+// gaiacpp -p with --output-format json, or its stdout read by a program: no colour even on a terminal.
+TEST(CleanConsoleColour, ColourOffHoldsOnATerminalUntilTurnedBackOn) {
+    testsupport::EnvGuard noColor("NO_COLOR");
+    noColor.clear();
+    struct ColourBackOn {
+        ~ColourBackOn() { ansi::setColourOff(false); }
+    } restore;
+    CleanConsole clean;
+    TerminalConsole plain;
+    std::string off, on;
+    {
+        StdStreamCapture out(STDOUT_FILENO, StdStreamCapture::Kind::Terminal);
+        StdStreamCapture err(STDERR_FILENO, StdStreamCapture::Kind::Terminal);
+        ansi::setColourOff(true);
+        printATurn(clean);
+        printATurn(plain);
+        std::cerr << ansi::Style{"\033[91m"} << "to stderr" << std::endl;
+        off = out.take() + err.take();
+        ansi::setColourOff(false);
+        printATurn(clean);
+        on = out.take();
+    }
+    EXPECT_FALSE(hasEscape(off)) << off;
+    EXPECT_NE(off.find("[1/5] file_read"), std::string::npos) << off;
+    EXPECT_NE(off.find("to stderr"), std::string::npos) << off;
+    EXPECT_TRUE(hasEscape(on)) << on;
+}
+
+#endif  // !_WIN32

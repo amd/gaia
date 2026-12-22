@@ -15,20 +15,9 @@ Verifies that:
 
 from unittest.mock import patch
 
-import pytest
-
 from gaia import DatabaseAgent
 from gaia.agents.base.agent import Agent
 from gaia.agents.base.tools import _TOOL_REGISTRY, tool
-
-
-@pytest.fixture(autouse=True)
-def _clean_registry():
-    """Save and restore the global _TOOL_REGISTRY around each test."""
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
 
 
 class _FakeAgent:

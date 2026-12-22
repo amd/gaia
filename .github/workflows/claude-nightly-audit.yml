@@ -347,7 +347,7 @@ jobs:
       - name: Run Claude (${{ matrix.dimension }} lens)
         id: claude
         continue-on-error: true
-        uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c  # v1.0.290
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f  # v1.0.296
         with:
           # Prefer subscription OAuth, fall back to API key — see claude.yml "Authentication".
           anthropic_api_key: ${{ needs.preflight.outputs.claude_account == 'none' && secrets.ANTHROPIC_API_KEY || '' }}
@@ -549,10 +549,7 @@ jobs:
             ## Budget
             You have --max-turns 150 and share one rate-limited subscription pool with the
             sibling lenses (run back-to-back), the nightly security audit, and the
-            interactive PR-review jobs. Delegate to a subagent only for a genuinely wide,
-            parallelizable investigation — not for work you can finish in a handful of tool
-            calls, and never to verify or double-check your own findings. Prefer one
-            subagent over several. Spend turns reading code, not coordinating.
+            interactive PR-review jobs. Spend turns reading code.
 
             The file is written as you go (see Output), so the turn ceiling can cut the
             sweep short without losing what you already confirmed. Still, prefer finishing
@@ -566,6 +563,7 @@ jobs:
             --max-turns 150
             --model ${{ env.AUDIT_MODEL }}
             --allowedTools Read,Grep,Glob,Bash
+            --disallowedTools Agent,Task
 
       # A lens that stops early leaves no reason in the log beyond "is_error:true", and
       # the synthesis error cannot tell a spent subscription from a bad credential from
@@ -731,7 +729,7 @@ jobs:
       - name: Synthesize and file one issue per defect
         id: claude
         continue-on-error: true
-        uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c  # v1.0.290
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f  # v1.0.296
         with:
           anthropic_api_key: ${{ needs.preflight.outputs.claude_account == 'none' && secrets.ANTHROPIC_API_KEY || '' }}
           claude_code_oauth_token: ${{ needs.preflight.outputs.claude_account == 'secondary' && secrets.CLAUDE_CODE_OAUTH_TOKEN_SECONDARY || secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -872,6 +870,7 @@ jobs:
             --max-turns 100
             --model ${{ env.AUDIT_MODEL }}
             --allowedTools Read,Grep,Glob,Bash
+            --disallowedTools Agent,Task
 
       - name: Prove the dry run filed nothing
         if: always() && github.event.inputs.dry_run == 'true'

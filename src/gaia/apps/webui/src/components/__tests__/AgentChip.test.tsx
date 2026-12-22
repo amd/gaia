@@ -92,7 +92,7 @@ describe('AgentChip', () => {
         render(<AgentChip />);
         await userEvent.click(await screen.findByRole('button', { name: 'Fast and light' }));
         await userEvent.click(screen.getByRole('button', { name: 'Agent settings…' }));
-        expect(useChatStore.getState().settingsSection).toBe('model');
+        expect(useChatStore.getState().settingsSection).toBe('agent');
     });
 
     it('shows nothing for the default Full-featured agent', async () => {

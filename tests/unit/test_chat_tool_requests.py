@@ -414,12 +414,26 @@ def test_a_skill_named_after_a_career_site_still_installs():
 @pytest.mark.parametrize("prefix", ["", "install ", "fix "])
 @pytest.mark.parametrize("unit", ["skill hub ", "the skill ", "this skill should "])
 def test_a_megabyte_of_skill_words_is_classified_quickly(prefix, unit):
+    import re
     import time
 
+    def fastest(work, runs):
+        best = float("inf")
+        for _ in range(runs):
+            start = time.perf_counter()
+            work()
+            best = min(best, time.perf_counter() - start)
+        return best
+
     message = prefix + unit * 100000
-    start = time.perf_counter()
-    requested_tools(message, SKILL_REGISTRY)
-    assert time.perf_counter() - start < 1.0
+    # One word scan of the same text, timed on this runner, sets the budget,
+    # so a slow shared runner doesn't read as a slow classifier.
+    words = re.compile(r"\b\w+\b", re.IGNORECASE)
+    scan = fastest(lambda: words.findall(message), 3)
+    elapsed = fastest(lambda: requested_tools(message, SKILL_REGISTRY), 2)
+    # A linear classifier costs about 10 scans; a regex that backtracks over the
+    # whole paste costs over a hundred.
+    assert elapsed < 40 * scan, f"{elapsed:.2f}s is {elapsed / scan:.0f} word scans"
 
 
 def test_a_huge_paste_is_classified_quickly():

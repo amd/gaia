@@ -494,7 +494,7 @@ def test_setup_does_not_call_the_npu_model_a_fit(not_set_up):
     assert "locked-memory limit" in fit["fit_reason"]
     # Picking it is refused like any NPU model that can't run, not offered as a memory risk.
     assert fit["fit_code"] == "npu"
-    assert npu_chat_models_that_fit(capacity) == []
+    assert npu_chat_models_that_fit(capacity, experimental=False) == []
 
 
 def test_a_set_up_linux_npu_is_offered(linux, monkeypatch):
@@ -508,7 +508,10 @@ def test_a_set_up_linux_npu_is_offered(linux, monkeypatch):
 
     capacity = capacity_from_system_info(linux_system_info())
     assert memory_fit(NPU_DEFAULT_MODEL_NAME, 9.1, capacity)["fits"] is True
-    assert npu_chat_models_that_fit(capacity) == [NPU_DEFAULT_MODEL_NAME]
+    assert (
+        npu_chat_models_that_fit(capacity, experimental=False)[0]
+        == NPU_DEFAULT_MODEL_NAME
+    )
 
 
 def test_recipe_reason_says_what_is_missing(not_set_up):
@@ -759,6 +762,54 @@ class TestMemlockFix:
         assert e.value.code == "not_linux"
 
 
+def _full_plan(**over):
+    """A complete plan, as ``build_plan`` returns it; *over* sets what a test checks."""
+    plan = {
+        "profile": "gaia",
+        "lemonade": {"mode": "gaia", "url": None, "reachable": False},
+        "chat_model": {
+            "id": "Gemma-4-E4B-it-GGUF",
+            "user_set": False,
+            "size_gb": None,
+            "downloaded": None,
+        },
+        "recommended_model": None,
+        "decided_after_server": True,
+        "memory_gb": None,
+        "memory_source": None,
+        "capacity_gb": None,
+        "disk": {"path": None, "free_gb": None, "source": None},
+        "download_gb": None,
+        "disk_warning": None,
+        "skipped_models": [],
+        "options": [],
+        "models": [],
+        "catalog": [],
+        "components": [],
+        "backends": [],
+        "npu": {"present": False, "ready": False, "problems": []},
+        "system": {
+            "gaia_build": {
+                "version": "0.0.0",
+                "kind": "source",
+                "rc": None,
+                "commit": None,
+            },
+            "gaia_version": "0.0.0",
+            "gaia_home": "/home/gaia",
+            "agent_version": None,
+            "lemonade_version": None,
+            "os": None,
+            "processor": None,
+            "physical_memory": None,
+            "devices": [],
+        },
+        "vision_model": None,
+    }
+    plan.update(over)
+    return plan
+
+
 class TestSetupEndpoints:
     @pytest.fixture
     def client(self, monkeypatch):
@@ -767,7 +818,11 @@ class TestSetupEndpoints:
 
         from gaia.ui.routers import setup as setup_router
 
-        monkeypatch.setattr(setup_router, "build_plan", lambda **_: {"npu": "plan"})
+        monkeypatch.setattr(
+            setup_router,
+            "build_plan",
+            lambda **_: _full_plan(recommended_model="npu-plan"),
+        )
         app = FastAPI()
         app.include_router(setup_router.router)
         self.app = app
@@ -779,7 +834,7 @@ class TestSetupEndpoints:
         applied = MagicMock()
         monkeypatch.setattr(npu_linux, "apply_memlock_fix", applied)
         r = client.post("/api/setup/npu/memlock-fix", headers=self.UI)
-        assert r.status_code == 200 and r.json() == {"npu": "plan"}
+        assert r.status_code == 200 and r.json()["recommended_model"] == "npu-plan"
         applied.assert_called_once()
 
     def test_a_dismissed_prompt_is_a_409_with_its_code(self, client, monkeypatch):
@@ -974,5 +1029,8 @@ def test_a_strix_halo_on_another_pc_is_offered_its_npu_model(monkeypatch, url):
 
     capacity = capacity_from_system_info(linux_system_info())
     assert memory_fit(NPU_DEFAULT_MODEL_NAME, 9.1, capacity)["fits"] is True
-    assert npu_chat_models_that_fit(capacity) == [NPU_DEFAULT_MODEL_NAME]
+    assert (
+        npu_chat_models_that_fit(capacity, experimental=False)[0]
+        == NPU_DEFAULT_MODEL_NAME
+    )
     assert _npu_status(capacity) == {"present": True, "ready": True, "problems": []}

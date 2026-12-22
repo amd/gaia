@@ -124,24 +124,14 @@ describe('ImageSettings', () => {
         expect(await screen.findByLabelText('Model')).toBeTruthy();
     });
 
-    it('keeps the image reader on Fast and light, which reads images with it too', async () => {
+    it('loads image settings and keeps the image reader on Fast and light (gaiacpp)', async () => {
         vi.mocked(getSetupPlan).mockResolvedValueOnce(plan([{ ...QWEN_READS, planned: true, downloaded: true }]));
         useActiveAgentStore.setState({ current: 'gaiacpp' });
         render(<ImageSettings />);
+        expect(await screen.findByLabelText('Model')).toBeTruthy();
         expect(await screen.findByLabelText('Reading images')).toBeInTheDocument();
-        expect(screen.getByRole('status').textContent).toMatch(/image creation settings/);
-    });
-
-    it('tells Fast and light users image creation only applies to Full-featured and links to Agent & model', () => {
-        useActiveAgentStore.setState({ current: 'gaiacpp' });
-        render(<ImageSettings />);
-        const notice = screen.getByRole('status');
-        expect(notice.textContent).toMatch(/Fast and light/i);
-        expect(notice.textContent).toMatch(/Full-featured/i);
-        expect(mockedApi.getImageSettings).not.toHaveBeenCalled();
-        expect(screen.queryByLabelText('Model')).toBeNull();
-        fireEvent.click(screen.getByRole('button', { name: /Agent & model/i }));
-        expect(useChatStore.getState().settingsSection).toBe('model');
+        expect(mockedApi.getImageSettings).toHaveBeenCalledTimes(1);
+        expect(screen.queryByText(/only apply to Full-featured/)).toBeNull();
     });
 
     it('offers to download the chosen model now, and shows its progress', async () => {

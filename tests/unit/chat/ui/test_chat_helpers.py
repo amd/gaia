@@ -33,6 +33,7 @@ from gaia.ui._chat_helpers import (
     _managed_documents_dir,
     _resolve_rag_paths,
     _runs_on_this_pc,
+    _turn_retryable,
     set_agent_registry,
 )
 
@@ -608,6 +609,105 @@ class TestDoneEvent:
         event = _done_event(7, "text", agent_program="gaiacpp", **kwargs)
         assert "agent_program" not in event
 
+    def test_a_failed_turn_can_say_it_cannot_be_retried(self):
+        event = _done_event(7, "text", False, failed=True, retryable=False)
+        assert event["retryable"] is False
+        assert "retryable" not in _done_event(7, "text", False, failed=True)
+        assert "retryable" not in _done_event(
+            7, "text", False, failed=False, retryable=False
+        )
+
+
+CLOUD_404 = (
+    "The model call failed at step 1, so this request is unfinished. "
+    "`fireworks.nope` isn't available on Fireworks AI (HTTP 404): it isn't "
+    "deployed there, was renamed, or your account has no access to it. "
+    "Trying again won't help. Pick another model."
+)
+UNKNOWN_MODEL = (
+    "There is no model called `nope` to download: the model server doesn't "
+    "list it. Check the name for a typo."
+)
+TRANSIENT = (
+    "The model stopped responding at step 1, so this request is unfinished. "
+    "The model service is busy (HTTP 429). "
+    "Send the message again once the service is back."
+)
+
+
+class TestTurnRetryable:
+    """Whether a failed turn's Try again would only repeat the failure (#7981)."""
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            CLOUD_404,
+            UNKNOWN_MODEL,
+            "Model 'nope' was not found.",
+        ],
+    )
+    def test_a_model_that_is_not_there_is_not_retryable(self, text):
+        assert _turn_retryable(None, None, text) is False
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            # Fix the key, then send again.
+            "Cloud authentication or access was denied (HTTP 401): check the "
+            "key configured as LEMONADE_API_KEY in Settings.",
+            # Fix the billing, then send again.
+            "Your cloud provider refused the request: the account may be "
+            "suspended, out of credit, or over its spending limit. Retrying "
+            "won't help, check billing in the provider's console, then send "
+            "the message again.",
+            # Free memory (or pick another model), then send again.
+            "Not enough free memory to load Gemma-4-E4B-it-GGUF with a "
+            "32,768-token window: needs about 7.8 GB and only 6.0 GB is free. "
+            "Close apps that use a lot of memory, then try again.",
+            "The model couldn't load: out of memory. Sending the message "
+            "again will fail the same way until that is fixed.",
+            # Repair the engine, then send again.
+            "Sending the message again won't help until it is repaired.",
+            # Start the server (the notice under the reply offers this), then
+            # send again.
+            "The local model server isn't answering. Start the model server, "
+            "then send the message again.",
+        ],
+    )
+    def test_a_fixable_failure_stays_retryable(self, text):
+        # None means unknown: the UI keeps its Try again for those turns. The
+        # typed errors behind these texts are flagged not to auto-resend, which
+        # is not a verdict on a manual retry after the named fix.
+        assert _turn_retryable(None, None, text) is None
+
+    def test_an_engine_start_failure_stays_retryable(self):
+        from gaia.llm.providers.lemonade import LemonadeEngineStartError
+
+        assert _turn_retryable(None, None, str(LemonadeEngineStartError())) is None
+
+    def test_a_transient_failure_stays_retryable(self):
+        # None means unknown: the UI keeps its Try again for those turns.
+        assert _turn_retryable(None, None, TRANSIENT) is None
+
+    def test_an_upstream_timeout_stays_retryable(self):
+        # Its own advice is to wait and resend, so manual retry is valid even
+        # though no automatic retry is.
+        text = (
+            "The local model didn't respond in time. Usually because the model "
+            "is still warming up. Wait 30s and resend the same query."
+        )
+        assert _turn_retryable(None, None, text) is None
+
+    def test_an_explicit_retryable_from_a_producer_wins(self):
+        assert _turn_retryable({"retryable": False}, None, TRANSIENT) is False
+        assert _turn_retryable(None, {"model_retryable": True}, CLOUD_404) is True
+
+    def test_a_model_server_down_turn_stays_retryable(self):
+        # The notice under the reply starts the server and says to send the
+        # message again, so Try again stays beside it.
+        text = "The local model server isn't answering. Start the model server."
+        assert _turn_retryable(None, None, text) is None
+
 
 class TestFailedTurnProgram:
     """Only a flagship turn on gaiacpp is named, so the UI never blames it for gaiapy's failures."""
@@ -650,6 +750,83 @@ class TestTurnProgramPersistence:
         monkeypatch.setattr(fetch, "saved_flagship", lambda: "gaiacpp")
         assert _turn_program("gaia") == "gaiacpp"
         assert _turn_program("hello-world") is None
+
+    def test_a_terminal_pin_onto_python_outranks_the_saved_gaiacpp(self, monkeypatch):
+        """The UI's ensure attaches to the pinned program, so the turn is gaiapy's."""
+        from gaia.daemon.sidecars import fetch
+        from gaia.ui._chat_helpers import (
+            _failed_turn_program,
+            _relayed_thinking_level,
+            _turn_program,
+        )
+
+        monkeypatch.setattr(fetch, "saved_flagship", lambda: fetch.NATIVE_FLAGSHIP)
+        monkeypatch.setattr(fetch, "pinned_flagship", lambda: fetch.PYTHON_FLAGSHIP)
+        monkeypatch.setattr(
+            "gaia.llm.thinking_choice.saved_thinking_level", lambda _m: "high"
+        )
+        proxy = MagicMock()
+        proxy.capabilities.return_value = {}
+
+        assert _turn_program("gaia") == fetch.PYTHON_FLAGSHIP
+        assert _failed_turn_program("gaia", "boom") is None
+        assert _relayed_thinking_level(proxy, "gaia", "Qwen4-35B-A3B-GGUF") is None
+
+    def test_a_terminal_pin_onto_gaiacpp_outranks_the_saved_python(self, monkeypatch):
+        from gaia.daemon.sidecars import fetch
+        from gaia.ui._chat_helpers import _failed_turn_program, _turn_program
+
+        monkeypatch.setattr(fetch, "saved_flagship", lambda: fetch.PYTHON_FLAGSHIP)
+        monkeypatch.setattr(fetch, "pinned_flagship", lambda: fetch.NATIVE_FLAGSHIP)
+        assert _turn_program("gaia") == fetch.NATIVE_FLAGSHIP
+        assert _failed_turn_program("gaia", "boom") == fetch.NATIVE_FLAGSHIP
+
+    @pytest.mark.parametrize(
+        "saved, pin, relays",
+        [
+            ("gaiapy", "gaiacpp", True),
+            ("gaiacpp", "gaiapy", False),
+            ("gaiapy", None, False),
+            ("gaiacpp", None, True),
+        ],
+    )
+    def test_a_turn_runs_where_it_is_labelled(self, monkeypatch, saved, pin, relays):
+        """Routing and the turn's label read the same pin, so they never disagree."""
+        from gaia.daemon.sidecars import fetch
+        from gaia.ui._chat_helpers import _native_flagship_chosen, _turn_program
+
+        monkeypatch.setattr(fetch, "saved_flagship", lambda: saved)
+        monkeypatch.setattr(fetch, "pinned_flagship", lambda: pin)
+        assert _native_flagship_chosen() is relays
+        assert (_turn_program("gaia") == fetch.NATIVE_FLAGSHIP) is relays
+
+    def test_an_unreadable_pin_relays_so_the_daemon_reports_it(self, monkeypatch):
+        from gaia.daemon.sidecars import fetch
+        from gaia.daemon.sidecars.errors import SidecarError
+        from gaia.ui._chat_helpers import _native_flagship_chosen
+
+        def bad_pin():
+            raise SidecarError("flagship_program.json does not name a program")
+
+        monkeypatch.setattr(fetch, "saved_flagship", lambda: fetch.PYTHON_FLAGSHIP)
+        monkeypatch.setattr(fetch, "pinned_flagship", bad_pin)
+        assert _native_flagship_chosen() is True
+
+    def test_an_unreadable_pin_leaves_the_turn_unlabelled_not_failed(
+        self, monkeypatch, caplog
+    ):
+        from gaia.daemon.sidecars import fetch
+        from gaia.daemon.sidecars.errors import SidecarError
+        from gaia.ui._chat_helpers import _failed_turn_program, _turn_program
+
+        def bad_pin():
+            raise SidecarError("flagship_program.json does not name a program")
+
+        monkeypatch.setattr(fetch, "saved_flagship", lambda: fetch.NATIVE_FLAGSHIP)
+        monkeypatch.setattr(fetch, "pinned_flagship", bad_pin)
+        assert _turn_program("gaia") is None
+        assert _failed_turn_program("gaia", "boom") is None
+        assert "flagship_program.json" in caplog.text
 
     def test_turn_program_ignores_unrunnable_saved_harness_without_raising(
         self, monkeypatch
@@ -819,6 +996,7 @@ class TestSessionAgentKwargsShape:
             "ui_session_id",
             "memory_incognito",
             "surface",
+            "step_list",
         }
 
     def test_memory_off_reaches_the_agent_at_construction(self):
@@ -1254,13 +1432,14 @@ class TestMaybeUpdateSessionTitleHonorsPin:
         assert gen.await_args.kwargs["assistant_msg"] == ""
 
 
-def _resident_title_client(model_id, reply):
-    """A model client with *model_id* loaded on two slots, answering *reply*."""
+def _resident_title_client(model_id, reply, recipe=None, slots=2):
+    """A model client with *model_id* loaded on *slots* slots, answering *reply*."""
     client = MagicMock()
-    client.health_check.return_value = {
-        "all_models_loaded": [{"model_name": model_id, "type": "llm"}]
-    }
-    client.slot_count.return_value = 2
+    loaded = {"model_name": model_id, "type": "llm"}
+    if recipe:
+        loaded["recipe"] = recipe
+    client.health_check.return_value = {"all_models_loaded": [loaded]}
+    client.slot_count.return_value = slots
     client.chat_completions.return_value = {
         "choices": [{"message": {"content": reply}}]
     }
@@ -1329,10 +1508,10 @@ class TestTitleAfterAKeyChange:
 class TestSessionTitleRequest:
     """The 24-token title request must not be spent on a thinking model's reasoning."""
 
-    def _sent_kwargs(self, model_id):
+    def _sent_kwargs(self, model_id, **loaded):
         from gaia.ui import _chat_helpers as ch
 
-        client = _resident_title_client(model_id, "Trip plan")
+        client = _resident_title_client(model_id, "Trip plan", **loaded)
         with patch("gaia.llm.lemonade_client.LemonadeClient", return_value=client):
             title = asyncio.run(
                 ch._generate_session_title(
@@ -1651,8 +1830,18 @@ class TestSessionTitleRequest:
         assert sent["max_tokens"] == 24
 
     def test_a_model_off_llama_cpp_gets_no_template_switch(self):
-        sent = self._sent_kwargs("gemma4-it-e2b-FLM")
+        sent = self._sent_kwargs("gemma4-it-e2b-FLM", recipe="flm")
         assert "chat_template_kwargs" not in sent
+
+    def test_a_loom_model_gaia_does_not_know_titles_with_thinking_off(self):
+        """Qwen4 under a Loom name GAIA doesn't list thought through all 24
+        tokens and named no chat, so every message tried again (#11257)."""
+        sent = self._sent_kwargs(
+            "Qwen4-35B-A3B-UD-Q4_K_XL-Loom", recipe="loom", slots=1
+        )
+        assert sent["chat_template_kwargs"] == {"enable_thinking": False}
+        # One slot: no side slot to pin to.
+        assert "id_slot" not in sent
 
     def test_a_model_that_always_reasons_gets_room_for_it(self):
         """gpt-oss cannot stop reasoning: at 24 tokens, ~6 went to reasoning

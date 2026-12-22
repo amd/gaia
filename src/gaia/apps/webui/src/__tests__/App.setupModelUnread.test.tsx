@@ -62,6 +62,7 @@ beforeEach(() => {
     mocked.getActiveRuns.mockResolvedValue({ session_ids: [], queued: [], awaiting_user: {} });
     mocked.getTunnelStatus.mockResolvedValue({ active: false } as never);
     mocked.requestWarmUp.mockResolvedValue({ state: 'ready' as const });
+    mocked.getWarmUp.mockResolvedValue({ state: 'ready' as const });
 
     useModelStore.setState({ active: null, error: null, restoreNotice: null });
     useChatStore.setState({

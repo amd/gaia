@@ -17,6 +17,7 @@ from gaia.automations import checks, cli, github, runner, store
 from gaia.automations.timing import (
     TimingError,
     in_quiet_hours,
+    parse_days,
     parse_interval,
     parse_when,
 )
@@ -463,23 +464,73 @@ def test_names_are_unique():
     assert code == 2 and "already called" in msg
 
 
-def test_the_cli_parser_reaches_every_action(capsys):
-    from gaia.cli import main as gaia_main  # noqa: F401 - the parser must import
+def _gaia(capsys, *argv):
+    """Run ``gaia automation ...`` as typed; the exit code and what it printed."""
+    from gaia.cli import main as gaia_main
 
-    ns = argparse.Namespace(
-        automation_action="add",
-        name="Stretch",
-        prompt=None,
-        say="Stretch now",
-        every=None,
-        at="15m",
-        check=None,
-        alert=False,
-        quiet=None,
+    with pytest.raises(SystemExit) as exit_info:
+        gaia_main(["automation", *argv])
+    printed = capsys.readouterr()
+    return exit_info.value.code, printed.out + printed.err
+
+
+def test_every_typed_command_reaches_its_automation(capsys):
+    def listed():
+        code, out = _gaia(capsys, "list")
+        assert code == 0
+        return {a["name"]: a for a in json.loads(out)}
+
+    assert listed() == {}
+    assert (
+        _gaia(capsys, "add", "--name", "Stretch", "--say", "Up", "--at", "15m")[0] == 0
     )
-    assert cli.main(ns) == 0
-    assert cli.main(argparse.Namespace(automation_action="list", plain=True)) == 0
-    assert "Stretch" in capsys.readouterr().out
+    code, out = _gaia(
+        capsys, "add", "--name", "Digest", "--prompt", "Sum up my inbox",
+        "--every", "1d", "--at", "8am", "--days", "mon-fri", "--quiet", "22:00-07:00",
+    )  # fmt: skip
+    assert code == 0, out
+    code, out = _gaia(
+        capsys, "add", "--name", "Weather", "--prompt", "Rain?", "--every", "6h",
+        "--alert",
+    )  # fmt: skip
+    assert code == 0, out
+
+    stored = {a.name: a for a in store.load()}
+    assert stored["Stretch"].say == "Up" and not stored["Stretch"].repeats
+    digest = stored["Digest"]
+    assert (digest.kind, digest.every_seconds) == (store.KIND_SUMMARY, 86400)
+    assert (digest.days, digest.quiet) == (parse_days("mon-fri"), "22:00-07:00")
+    assert stored["Weather"].kind == store.KIND_ALERT
+
+    code, out = _gaia(
+        capsys, "edit", "Digest", "--rename", "Inbox", "--every", "2d", "--quiet", "",
+    )  # fmt: skip
+    assert code == 0, out
+    inbox = store.find(store.load(), "Inbox")
+    assert (inbox.every_seconds, inbox.quiet) == (2 * 86400, "")
+    assert inbox.prompt == "Sum up my inbox", "an edit keeps what it does not name"
+
+    assert _gaia(capsys, "pause", "Inbox")[0] == 0
+    assert store.find(store.load(), "Inbox").paused
+    assert _gaia(capsys, "resume", "Inbox")[0] == 0
+    assert not store.find(store.load(), "Inbox").paused
+    assert _gaia(capsys, "run", "Weather")[0] == 0
+    assert store.find(store.load(), "Weather").next_at <= time.time()
+
+    code, out = _gaia(capsys, "list", "--plain")
+    assert code == 0 and "Inbox" in out and not out.lstrip().startswith("[")
+    assert _gaia(capsys, "remove", "Stretch")[0] == 0
+    assert set(listed()) == {"Inbox", "Weather"}
+    assert _gaia(capsys, "remove", "--all")[0] == 0
+    assert listed() == {}
+
+
+def test_removing_nothing_in_particular_removes_nothing(capsys):
+    _add(name="Digest", every="1d", prompt="p")
+    code, out = _gaia(capsys, "remove")
+    assert code == 2 and "--all" in out
+    assert _gaia(capsys)[0] == 2
+    assert [a.name for a in store.load()] == ["Digest"]
 
 
 def test_a_damaged_store_is_set_aside_and_explained(capsys):

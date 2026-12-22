@@ -28,6 +28,7 @@ PYTHON_PRINT_HINT = "`gaiapy -p` or `gaia -p --harness gaiapy`"
 #: The gaiacpp switches ``gaia -p`` hands over as typed, and whether each takes
 #: a value. A switch gaia's own parser defines is gaia's and is not listed.
 GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
+    "--accept-edits": False,
     "--allow-dir": True,
     "--api-key-header": True,
     "--bare": False,
@@ -42,6 +43,7 @@ GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
     "--max-turn-seconds": True,
     "--no-documents": False,
     "--no-final-check": False,
+    "--no-full-model-server": False,
     "--no-learned-skills": False,
     "--no-memory": False,
     "--no-resend-reasoning": False,
@@ -62,7 +64,6 @@ GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
 GAIACPP_SWITCHES_NOT_FOR_PRINT: Dict[str, str] = {
     "--mcp": "another way to run gaiacpp",
     "--stdio": "another way to run gaiacpp",
-    "--accept-edits": "goes with --stdio",
     "--dev": "goes with --stdio",
     "--host": "goes with serve",
     "--port": "goes with serve",
@@ -72,6 +73,7 @@ GAIACPP_SWITCHES_NOT_FOR_PRINT: Dict[str, str] = {
     "--learning": "for the copy GAIA's background service runs",
     "--use-claude": "gaiacpp names it only to refuse it",
     "--claude-model": "gaiacpp names it only to refuse it",
+    "--max-minutes": "for benchmark harnesses; gaia -p takes --time-limit",
 }
 
 
@@ -177,19 +179,6 @@ def passed_switch_names(args) -> List[str]:
     return list(dict.fromkeys(name for name, _ in _passed_switches(args)))
 
 
-def conflicting_print_flags(args) -> Optional[str]:
-    """Why two of the flags given can't both apply, if two can't."""
-    if (
-        args.print_time_limit is not None
-        and "--max-turn-seconds" in passed_switch_names(args)
-    ):
-        return (
-            "--time-limit and --max-turn-seconds set the same limit: gaia -p "
-            "hands --time-limit to gaiacpp as --max-turn-seconds. Pass one."
-        )
-    return None
-
-
 def _settings_file_names_server(path: str) -> bool:
     """Whether settings file *path* picks the run's model server."""
     try:
@@ -273,13 +262,52 @@ def saved_hybrid_setting(args) -> Optional[str]:
     return setting if is_hybrid_model(getattr(config, setting)) else None
 
 
-def print_argv(binary: Path, args) -> List[str]:
+def run_chose_reader(args) -> bool:
+    """Whether the run names its own image reader, or its server or settings
+    file isn't GAIA's, so GAIA picks none."""
+    if args.print_config or getattr(args, "print_other_server", False):
+        return True
+    switches = {"--vision-model", "--no-vision", "--bare"}
+    return bool(switches & set(passed_switch_names(args)))
+
+
+def vision_reader_switch(args, base_url: Optional[str]) -> List[str]:
+    """``--vision-model`` naming the model GAIA reads pictures with, when that
+    isn't the chat model gaiacpp would send them to, or ``--no-vision`` when no
+    model can read them.
+
+    gaiacpp has no model rules of its own, so the pick is Python's
+    (:func:`~gaia.llm.lemonade_client.vision_reader`), as the Agent UI and the
+    daemon send it per turn. With no reader the reason goes to stderr. Nothing
+    is added when the run names its own reader, or its server or settings file
+    isn't GAIA's.
+    """
+    if run_chose_reader(args):
+        return []
+    from gaia.config import GaiaConfig
+    from gaia.llm.lemonade_client import (
+        LemonadeClient,
+        resolve_default_chat_model,
+        vision_reader,
+    )
+
+    chat = args.print_model or os.environ.get("GAIA_MODEL_ID", "").strip() or None
+    reader, why = vision_reader(chat, LemonadeClient(base_url=base_url, verbose=False))
+    if reader is None:
+        print(f"gaia: image reading is off for this run. {why}", file=sys.stderr)
+        return ["--no-vision"]
+    current = chat or GaiaConfig.load().last_model or resolve_default_chat_model()
+    return ["--vision-model", reader] if reader and reader != current else []
+
+
+def print_argv(binary: Path, args, vision: Sequence[str] = ()) -> List[str]:
     """``gaiacpp -p`` with the ``gaia -p`` flags it honors, the prompt last."""
     from gaia.print_mode import READ_STDIN
 
     argv = [str(binary), "-p"]
     if args.print_model:
         argv += ["--model", args.print_model]
+    argv += list(vision)
     if args.base_url:
         argv += ["--base-url", args.base_url]
     if args.print_api_key_env:
@@ -312,12 +340,14 @@ def print_argv(binary: Path, args) -> List[str]:
     if args.print_allowed_tools:
         argv += ["--allowed-tools", ",".join(args.print_allowed_tools)]
     if args.print_time_limit is not None:
-        # gaia -p's limit is for the one turn a -p run is, as gaiacpp's is.
-        argv += ["--max-turn-seconds", str(args.print_time_limit)]
+        # The soft limit the model is told of; --max-turn-seconds is the hard stop.
+        argv += ["--time-limit", str(args.print_time_limit)]
     if args.print_max_turn_tokens is not None:
         argv += ["--max-turn-tokens", str(args.print_max_turn_tokens)]
     if args.print_output_format:
         argv += ["--output-format", args.print_output_format]
+    if args.print_quiet:
+        argv.append("--quiet")
     if args.print_max_steps is not None:
         argv += ["--max-steps", str(args.print_max_steps)]
     if args.print_yes:
@@ -444,6 +474,7 @@ def run_print(args, harness: str) -> int:
         PrintModeError,
         _emit_failure,
         _start_server,
+        failure_kind,
         read_prompt,
     )
 
@@ -454,13 +485,28 @@ def run_print(args, harness: str) -> int:
         require_cli_harness(harness)
         binary = resolve_gaiacpp()
         # gaiacpp only reaches the model server; gaia -p starts GAIA's own.
+        vision: List[str] = []
         if not getattr(args, "print_other_server", False):
-            _start_server(args.print_model, args.base_url, preload=False)
-        return run_program(print_argv(binary, args))
+            from gaia.llm.lemonade_manager import LemonadeManager
+
+            reached = _start_server(args.print_model, args.base_url, preload=False)
+            busy = LemonadeManager.busy_notice()
+            if busy:
+                # Picking an image reader would wait out two more timeouts.
+                if not run_chose_reader(args):
+                    busy += (
+                        " No image reader was chosen for this run, so any image "
+                        "goes to the chat model. Pass --vision-model <id> to "
+                        "choose one."
+                    )
+                print(f"⏳ gaia: {busy}", file=sys.stderr, flush=True)
+            else:
+                vision = vision_reader_switch(args, reached or args.base_url)
+        return run_program(print_argv(binary, args, vision))
     except KeyboardInterrupt:
-        return _emit_failure(output_format, "interrupted", code=130)
+        return _emit_failure(output_format, "interrupted", code=130, kind="cancelled")
     except (HarnessLaunchError, PrintModeError, ValueError) as e:
-        return _emit_failure(output_format, str(e))
+        return _emit_failure(output_format, str(e), kind=failure_kind(e))
 
 
 def run_interactive(args, harness: str) -> int:

@@ -8,11 +8,13 @@
 
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "gaia/export.h"
 
@@ -42,11 +44,24 @@ private:
 
 /// Result of a process execution.
 struct GAIA_API ProcessResult {
-    std::string stdout_output;  ///< Captured stdout
-    std::string stderr_output;  ///< Captured stderr
+    std::string stdout_output;  ///< Captured stdout: its first maxOutputBytes
+    std::string stderr_output;  ///< Captured stderr: its first maxOutputBytes
+    std::string stdoutTail;     ///< The end of the stdout past maxOutputBytes, at most maxTailBytes of it
+    std::string stderrTail;     ///< The end of the stderr past maxOutputBytes, at most maxTailBytes of it
+    std::uint64_t stdoutDropped = 0;  ///< Bytes of stdout past maxOutputBytes, stdoutTail included
+    std::uint64_t stderrDropped = 0;  ///< Bytes of stderr past maxOutputBytes, stderrTail included
     int exitCode = -1;          ///< Process exit code (-1 if not started)
     bool timedOut = false;      ///< True if process was killed due to timeout
     bool cancelled = false;     ///< True if a CommandCancelScope ended it early
+
+    /// True when bytes of either stream were not kept: more came after the cap than the tail holds.
+    bool outputCut() const { return stdoutDropped > stdoutTail.size() || stderrDropped > stderrTail.size(); }
+
+    /// stdout as one text: all of it when it fit the cap, else its start, a line saying how many
+    /// bytes were left out, and its end. Cut between characters when the output is UTF-8.
+    std::string stdoutText() const;
+    /// The same for stderr.
+    std::string stderrText() const;
 };
 
 /// While one is alive, a command this thread runs through ProcessRunner or a
@@ -68,6 +83,50 @@ private:
     std::function<bool()> check_;
     const std::function<bool()>* previous_;
 };
+
+/// While one is alive, every process this thread starts through ProcessRunner or a
+/// ShellSession gets `vars` on top of its environment, whatever the call or an earlier
+/// command set for those names. A ShellSession never keeps them: a command can't export one
+/// away for the next, and a session used later without the scope runs without them. Scopes
+/// nest, the inner one winning a name both set. An empty `vars` changes nothing.
+class GAIA_API ChildEnvScope {
+public:
+    explicit ChildEnvScope(std::map<std::string, std::string> vars);
+    ~ChildEnvScope();
+
+    /// The variables of the scopes alive on this thread; empty with none.
+    static const std::map<std::string, std::string>& current();
+
+    ChildEnvScope(const ChildEnvScope&) = delete;
+    ChildEnvScope& operator=(const ChildEnvScope&) = delete;
+
+private:
+    std::map<std::string, std::string> vars_;
+    const std::map<std::string, std::string>* previous_;
+};
+
+/// While one is alive, a command this thread runs through ProcessRunner or a
+/// ShellSession hands `onOutput` each piece of stdout or stderr as it is read,
+/// and an empty piece about ten times a second while it waits, so a caller can
+/// send on what it holds. On Windows pieces come from reader threads, so
+/// `onOutput` must be safe to call from two threads at once. Scopes nest.
+class GAIA_API CommandOutputScope {
+public:
+    explicit CommandOutputScope(std::function<void(const std::string&)> onOutput);
+    ~CommandOutputScope();
+
+    CommandOutputScope(const CommandOutputScope&) = delete;
+    CommandOutputScope& operator=(const CommandOutputScope&) = delete;
+
+private:
+    std::function<void(const std::string&)> onOutput_;
+    const std::function<void(const std::string&)>* previous_;
+};
+
+/// The last `maxLines` lines of `text` that hold something, as a terminal shows
+/// them: a carriage return starts its line over, and escape sequences and other
+/// control characters are dropped. A last line still being written counts.
+GAIA_API std::vector<std::string> lastOutputLines(const std::string& text, size_t maxLines);
 
 /// Cross-platform process execution utility.
 ///
@@ -98,14 +157,17 @@ public:
     /// @param cwd             Working directory (empty = inherit current)
     /// @param env             Additional environment variables (merged with current). A name that is empty or holds
     ///                        '=', or a NUL byte in a name or value, throws std::invalid_argument.
-    /// @param maxOutputBytes  Maximum bytes to capture per stream (default 64 KB)
+    /// @param maxOutputBytes  Maximum bytes to capture from the start of each stream (default 64 KB)
+    /// @param maxTailBytes    Bytes to also keep from the end of a stream longer than that (default none).
+    ///                        The rest is read and dropped; ProcessResult counts it.
     /// @return ProcessResult with captured output and exit code
     static ProcessResult run(
         const std::string& command,
         int timeoutMs = 30000,
         const std::string& cwd = "",
         const std::map<std::string, std::string>& env = {},
-        size_t maxOutputBytes = 65536
+        size_t maxOutputBytes = 65536,
+        size_t maxTailBytes = 0
     );
 
     /// Convenience: run and return stdout only, throw on non-zero exit.
@@ -199,10 +261,12 @@ public:
     ///
     /// @param command         Shell command to execute
     /// @param timeoutMs       Timeout in milliseconds (0 = no timeout)
-    /// @param maxOutputBytes  Maximum bytes captured per stream
+    /// @param maxOutputBytes  Maximum bytes captured from the start of each stream
+    /// @param maxTailBytes    Bytes also kept from the end of a longer stream
     ProcessResult run(const std::string& command,
                       int timeoutMs = 30000,
-                      size_t maxOutputBytes = 65536);
+                      size_t maxOutputBytes = 65536,
+                      size_t maxTailBytes = 0);
 
     /// Current working directory of the session.
     std::string cwd() const;
@@ -237,6 +301,16 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
+
+/// `command` with each unquoted redirection to cmd.exe's null device (`2>nul`, `>NUL:`, `<\\.\NUL`)
+/// pointed at /dev/null instead. A ShellSession on Windows applies it before a POSIX shell runs a
+/// command, since to bash `nul` is a file name. Quoted text and heredoc bodies are left alone.
+GAIA_API std::string rewriteCmdNullRedirects(const std::string& command);
+
+/// Windows: the home folder a ShellSession gives a POSIX shell when HOME is not set, chosen as
+/// Git Bash chooses it: HOMEDRIVE and HOMEPATH when that folder exists, else USERPROFILE. Forward
+/// slashes. "" when HOME is set or neither folder exists, and always "" off Windows.
+GAIA_API std::string shellHomeFallback();
 
 /// Windows: the full path of a bare program name found in an absolute PATH folder, trying
 /// .com, .exe, .bat and .cmd in each folder unless the name has an extension. Never the working

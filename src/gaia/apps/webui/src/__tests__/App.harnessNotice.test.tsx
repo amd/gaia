@@ -49,6 +49,7 @@ beforeEach(() => {
     mocked.getActiveRuns.mockResolvedValue({ session_ids: [], queued: [], awaiting_user: {} });
     mocked.getTunnelStatus.mockResolvedValue({ active: false } as never);
     mocked.requestWarmUp.mockResolvedValue({ state: 'ready' as const });
+    mocked.getWarmUp.mockResolvedValue({ state: 'ready' as const });
     mocked.getHarness.mockResolvedValue(LIGHT_UNTOLD);
     // First-run setup reads these.
     mocked.getSetupPlan.mockRejectedValue(new Error('no plan'));

@@ -90,6 +90,48 @@ TEST(ThinkTags, APossibleTagStartIsHeldUntilTheNextToken) {
     EXPECT_EQ(parts.outside, "out");
 }
 
+TEST(ThinkTags, ALeadingUnclosedBlockIsAllInside) {
+    const Read read = readAll({"<think>cut off", " mid-thought"});
+    EXPECT_EQ(read.inside, "cut off mid-thought");
+    EXPECT_EQ(read.outside, "");
+    EXPECT_TRUE(read.inThink);
+}
+
+TEST(ThinkTags, LeadingWhitespaceThenATagStartsTheBlock) {
+    const Read read = readAll({" \n", "<think>plan</think>", "Answer."});
+    EXPECT_EQ(read.inside, "plan");
+    EXPECT_EQ(read.outside, " \nAnswer.");
+    EXPECT_FALSE(read.inThink);
+}
+
+TEST(ThinkTags, ATagSplitAcrossTheFirstChunksIsStillATag) {
+    bool inThink = false;
+    std::string held;
+    auto parts = splitThinkTags("<", inThink, held);
+    EXPECT_EQ(parts.outside, "");
+    EXPECT_EQ(held, "<");
+    parts = splitThinkTags("thi", inThink, held);
+    EXPECT_EQ(parts.outside, "");
+    EXPECT_EQ(held, "<thi");
+    parts = splitThinkTags("nk>plan</think>Answer.", inThink, held);
+    EXPECT_EQ(parts.inside, "plan");
+    EXPECT_EQ(parts.outside, "Answer.");
+    EXPECT_FALSE(inThink);
+    EXPECT_EQ(held, "");
+}
+
+TEST(ThinkTags, PiecesKeepTheOrderTheyWereWrittenIn) {
+    bool inThink = true;
+    std::string held;
+    const auto parts = splitThinkTags("end of plan</think>Answer<think>again", inThink, held);
+    using Piece = std::pair<bool, std::string>;
+    EXPECT_EQ(parts.pieces, (std::vector<Piece>{{true, "end of plan"}, {false, "Answer"}, {true, "again"}}));
+    EXPECT_EQ(parts.inside, "end of planagain");
+    EXPECT_EQ(parts.outside, "Answer");
+}
+
+// The live reader still takes a later <think> as reasoning, as the Python agent's stream and the TUI do;
+// stripReasoning, which decides the stored answer, does not.
 TEST(ThinkTags, AnUnclosedTagKeepsTheRestInside) {
     const Read read = readAll({"answer<think>never", " closed"});
     EXPECT_EQ(read.outside, "answer");

@@ -68,14 +68,6 @@ class _Agent(Agent, FileIOToolsMixin):
             return {"status": "success"}
 
 
-@pytest.fixture(autouse=True)
-def _keep_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
 @pytest.fixture
 def layout(tmp_path, monkeypatch):
     # tmp_path is under the system temp dir, which is never askable.

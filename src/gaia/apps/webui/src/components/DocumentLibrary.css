@@ -11,11 +11,8 @@
 
 /* Where added documents go */
 .doc-target {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    margin-bottom: 14px;
-    font-size: 13px;
+    margin-bottom: 16px;
+    font-size: var(--fs-ui);
     color: var(--text-secondary);
 }
 .doc-target-choice {
@@ -35,7 +32,6 @@
     cursor: pointer;
 }
 .doc-target-choice select:focus-visible { border-color: var(--accent); outline: none; }
-.doc-target-hint { font-size: 12px; color: var(--text-muted); }
 .doc-target-notice {
     margin: -6px 0 12px;
     font-size: 12.5px;
@@ -47,27 +43,36 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    padding: 36px;
-    border: 2px dashed var(--border);
+    gap: 12px;
+    padding: 28px;
+    border: 1px dashed var(--border);
     border-radius: var(--radius-lg);
     text-align: center;
     cursor: pointer;
     color: var(--text-secondary);
     transition: all var(--duration) var(--ease);
-    margin-bottom: 18px;
+    margin-bottom: 20px;
 }
+.drop-zone-target {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    border-radius: var(--radius-md);
+}
+.drop-zone-target:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+.drop-zone-browse { display: inline-flex; align-items: center; gap: 6px; }
 .drop-zone:hover, .drop-zone.drag-over {
     border-color: var(--accent);
     background: var(--accent-dim2);
     color: var(--accent);
-    transform: translateY(-1px);
 }
 .drop-zone.uploading {
     border-color: var(--accent);
     cursor: default;
 }
 .drop-zone.is-off { cursor: not-allowed; opacity: 0.55; }
-.drop-zone.is-off:hover { border-color: var(--border); background: none; color: var(--text-secondary); transform: none; }
+.drop-zone.is-off:hover { border-color: var(--border); background: none; color: var(--text-secondary); }
 
 /* Document search is off under Settings › Features. */
 .doc-features-off {
@@ -85,20 +90,21 @@
     border-radius: var(--radius-md);
 }
 .doc-features-off p { margin: 0; }
-.drop-zone p { margin-top: 10px; font-size: 14px; font-weight: 500; font-family: var(--font-sans); }
-.drop-hint { font-size: 12px; color: var(--text-muted); margin-top: 4px; font-family: var(--font-sans); }
+.drop-zone p { margin: 0; font-size: var(--fs-body); font-weight: 600; color: var(--text-primary); font-family: var(--font-sans); }
+.drop-zone:hover p, .drop-zone.drag-over p { color: inherit; }
+.drop-zone.is-off p { color: inherit; }
 
 /* Once there are documents, the drop zone is one line so the list gets the room. */
 .drop-zone-compact {
     flex-direction: row;
     flex-wrap: wrap;
-    gap: 4px 10px;
-    padding: 12px 16px;
-    margin-bottom: 12px;
+    justify-content: space-between;
+    gap: 8px 12px;
+    padding: 12px 12px;
+    padding-inline-start: 16px;
 }
-.drop-zone-compact svg { width: 18px; height: 18px; }
-.drop-zone-compact p,
-.drop-zone-compact .drop-hint { margin-top: 0; }
+.drop-zone-compact .drop-zone-target { flex-direction: row; gap: 10px; min-width: 0; }
+.drop-zone-compact .drop-zone-target svg { width: 18px; height: 18px; flex-shrink: 0; }
 .drop-zone-compact .upload-spinner { width: 16px; height: 16px; border-width: 2px; }
 
 .upload-spinner {
@@ -110,16 +116,35 @@
 }
 /* @keyframes spin defined in global index.css */
 
-/* Path input */
+/* Path input: the secondary way in */
 .path-input-form {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 24px;
+}
+.path-label {
+    font-size: var(--fs-label);
+    font-weight: 500;
+    color: var(--text-secondary);
+}
+.path-input-row {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
-    margin-bottom: 16px;
+    gap: 8px 10px;
 }
-/* The hint sits close above the form it describes. */
-.path-hint { margin: 0 0 6px; }
+.path-subfolders {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--fs-ui);
+    color: var(--text-secondary);
+    white-space: nowrap;
+    cursor: pointer;
+}
+.path-subfolders input { margin: 0; accent-color: var(--accent); cursor: pointer; }
+.path-subfolders:has(input:disabled) { cursor: not-allowed; opacity: 0.55; }
 .path-icon { color: var(--text-muted); flex-shrink: 0; }
 /* Wide enough for the example path, so it reads whole; the buttons wrap first. */
 .path-input {
@@ -139,6 +164,7 @@
 /* Stats */
 .doc-stats {
     display: flex;
+    flex-wrap: wrap;
     gap: 8px;
     align-items: center;
     font-size: 12px;
@@ -155,32 +181,71 @@
     color: var(--text-muted);
 }
 
-/* Document list */
-.doc-list { display: flex; flex-direction: column; gap: 4px; }
+/* Document list: grouped rows told apart by a line */
+.doc-list { display: flex; flex-direction: column; gap: 20px; }
+.doc-group { display: flex; flex-direction: column; }
+.doc-group[hidden] { display: none; }
+.doc-group-title {
+    margin: 0 0 6px;
+    font-size: var(--fs-label);
+    font-weight: 600;
+    color: var(--text-secondary);
+}
 
 .doc-row {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 12px 14px;
-    border: 1px solid var(--border-light);
-    border-radius: var(--radius-md);
-    transition: border-color var(--duration) var(--ease), background var(--duration) var(--ease);
+    flex-direction: column;
+    gap: 3px;
+    position: relative;
+    margin-inline: -10px;
+    padding: 10px;
+    transition: background var(--duration) var(--ease);
 }
-.doc-row:hover { border-color: var(--accent-light); background: var(--tint-subtle); }
+.doc-row::before {
+    content: '';
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline: 10px;
+    border-block-start: 1px solid var(--border-light);
+}
+.doc-row:hover, .doc-row:focus-within { background: var(--bg-hover); }
 
+.doc-row-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
+/* The status line under the name: a badge keeps its own width rather than spanning the row. */
+.doc-row > :not(.doc-row-head) { align-self: flex-start; max-inline-size: calc(100% - 28px); margin-inline-start: 28px; }
+.doc-row-icon { flex-shrink: 0; color: var(--text-muted); }
 .doc-info { flex: 1; min-width: 0; }
 .doc-name {
     display: block;
-    font-weight: 500;
-    font-size: 13px;
+    font-weight: 600;
+    font-size: var(--fs-body);
+    color: var(--text-primary);
     overflow: hidden;
     text-overflow: clip;
     animation: fade-cut-inline both;
     animation-timeline: scroll(self inline);
     white-space: nowrap;
 }
-.doc-meta { font-size: 12px; color: var(--text-muted); }
+.doc-meta {
+    display: block;
+    overflow: hidden;
+    font-size: var(--fs-label);
+    color: var(--text-muted);
+}
+/* One muted line: size · when added · which chats. Every part leads with a dot, and the
+   start edge clips it, so a part that wraps to a new line doesn't start with one. */
+.doc-meta-items {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    margin-inline-start: -16px;
+}
+.doc-meta-items > *::before {
+    content: '·';
+    display: inline-block;
+    inline-size: 16px;
+    text-align: center;
+}
 
 /* A long name loses its middle, not its extension. */
 .doc-name-split { display: flex; }
@@ -197,29 +262,7 @@
 }
 .doc-name-tail { flex-shrink: 0; white-space: pre; }
 
-.doc-path-hint {
-    margin: -10px 0 14px;
-    padding-inline-start: 24px;
-    font-size: 12px;
-    color: var(--text-muted);
-}
-
-/* Indexed timestamp */
-.doc-timestamp {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    margin-inline-start: 6px;
-    padding-inline-start: 6px;
-    border-inline-start: 1px solid var(--border-light);
-    color: var(--text-muted);
-    font-size: 11px;
-    cursor: default;
-}
-.doc-timestamp svg {
-    opacity: 0.6;
-    flex-shrink: 0;
-}
+.doc-timestamp { cursor: default; }
 
 /* Status badges */
 .doc-status-badge {
@@ -241,14 +284,8 @@
     align-items: center;
     gap: 2px;
     flex-shrink: 0;
-    /* Muted at rest so a row still shows it has actions, for keyboard and touch too. */
-    opacity: 0.6;
-    transition: opacity var(--duration-fast) var(--ease);
-}
-.doc-row:hover .doc-row-actions,
-.doc-row-actions:focus-within { opacity: 1; }
-@media (hover: none) {
-    .doc-row-actions { opacity: 1; }
+    /* Keep the name line as tall as the name, not the 28px buttons. */
+    margin-block: -6px;
 }
 
 .doc-open-folder { color: var(--text-muted); }
@@ -257,35 +294,12 @@
 .doc-delete { color: var(--text-muted); }
 .doc-delete:hover { color: var(--danger); }
 
-.doc-attach {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    height: 28px;
-    padding: 0 8px;
-    border-radius: var(--radius-md);
-    font-size: 12px;
-    color: var(--text-secondary);
-    white-space: nowrap;
-}
-.doc-attach:hover:not(:disabled) { background: var(--bg-hover); color: var(--accent); }
+.doc-attach { color: var(--text-muted); }
+.doc-attach:hover:not(:disabled) { color: var(--accent); }
 .doc-attach:disabled { cursor: not-allowed; opacity: 0.55; }
 
 .doc-row[hidden] { display: none; }
 
-/* Which chats a document is in */
-.doc-usage {
-    display: inline-block;
-    margin-inline-start: 8px;
-    padding: 0 6px;
-    border-radius: var(--radius-sm);
-    background: var(--bg-tertiary);
-    color: var(--text-secondary);
-    font-size: 11px;
-    line-height: 18px;
-    white-space: nowrap;
-}
-.doc-usage.is-here { background: var(--accent-dim2); color: var(--accent); }
 
 .doc-filter {
     position: relative;
@@ -418,3 +432,41 @@
     flex: 1 1 220px;
     max-inline-size: 320px;
 }
+
+/* A folder being added: one line per file with its state (FolderIndexProgress) */
+.doc-folder-job {
+    margin: 8px 0;
+    padding: 8px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--text-secondary);
+    background: var(--bg-secondary);
+}
+.doc-folder-job-head { display: flex; align-items: center; gap: 8px; }
+.doc-folder-job-title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.doc-folder-job-cancel { flex-shrink: 0; }
+.doc-folder-job-files {
+    list-style: none;
+    margin: 6px 0 0;
+    padding: 0;
+    max-block-size: 180px;
+    overflow-y: auto;
+}
+.doc-folder-job-file {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 10px;
+    padding: 3px 0;
+    border-block-start: 1px solid var(--border-light);
+}
+.doc-folder-job-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* A name in the other script still sits on the UI's own edge, as .doc-name does. */
+:root:not([dir="rtl"]) .doc-folder-job-name { text-align: left; }
+:root[dir="rtl"] .doc-folder-job-name { text-align: right; }
+.doc-folder-job-state { flex-shrink: 0; color: var(--text-muted); }
+.doc-folder-job-file.is-done .doc-folder-job-state { color: var(--text-secondary); }
+.doc-folder-job-file.is-failed .doc-folder-job-state { color: var(--danger); }
+.doc-folder-job-file.is-queued, .doc-folder-job-file.is-cancelled { opacity: 0.7; }
+.doc-folder-job-file.is-failed .doc-folder-job-reason { flex-basis: 100%; color: var(--danger); }

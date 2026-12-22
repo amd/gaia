@@ -31,6 +31,8 @@ if (!process.env.DEBUG) {
   const realHomedir = os.homedir;
   const testHome = fs.mkdtempSync(path.join(os.tmpdir(), 'gaia-electron-home-'));
   os.homedir = () => testHome;
+  // The services follow these as GAIA's Python side does; a test sets its own.
+  for (const name of ['GAIA_HOME', 'GAIA_CONFIG_DIR', 'GAIA_DAEMON_HOME']) delete process.env[name];
   afterAll(() => {
     os.homedir = realHomedir;
     fs.rmSync(testHome, { recursive: true, force: true });

@@ -108,12 +108,12 @@ async function driveSend() {
     expect(capturedCallbacks).not.toBeNull();
 }
 
-/** A running tool is named once, on its own row, with no live line repeating it. */
+/** A running tool is named once, on the turn's live line, with no second live line repeating it. */
 async function runningRow(text: string) {
-    await waitFor(() => expect(document.querySelector('.flow-tool.active .flow-tool-label')?.textContent).toBe(text));
-    // The row is the one readout, and GAIA's eyes sit in its icon slot.
+    await waitFor(() => expect(document.querySelector('.flow-live-title')?.textContent).toBe(text));
+    // The line is the one readout, and GAIA's eyes sit in its icon slot.
     expect(document.querySelector('.thinking-indicator')).toBeNull();
-    expect(document.querySelector('.flow-tool.active .step-glyph .gaia-eyes')).not.toBeNull();
+    expect(document.querySelector('.flow-live-row .step-glyph .gaia-eyes')).not.toBeNull();
 }
 
 /** The live line at the end of the timeline, saying what the model is doing between steps. */
@@ -122,9 +122,9 @@ async function liveLine(text: string) {
 }
 
 describe('ChatView live status', () => {
-    it('says Thinking... until a phase event arrives, then shows the latest phase', async () => {
+    it('says Thinking until a phase event arrives, then shows the latest phase', async () => {
         await driveSend();
-        await liveLine('Thinking...');
+        await liveLine('Thinking');
 
         act(() => {
             capturedCallbacks!.onAgentEvent({
@@ -135,11 +135,11 @@ describe('ChatView live status', () => {
 
         act(() => {
             capturedCallbacks!.onAgentEvent({
-                type: 'status', status: 'working', phase: 'reasoning', message: 'Reasoning — 38 words so far', words: 38,
+                type: 'status', status: 'working', phase: 'reasoning', message: 'Thinking it through — 38 words so far', words: 38,
             } as unknown as StreamEvent);
         });
-        await liveLine('Reasoning — 38 words so far');
-        expect(useChatStore.getState().liveStatus).toBe('Reasoning — 38 words so far');
+        await liveLine('Thinking it through — 38 words so far');
+        expect(useChatStore.getState().liveStatus).toBe('Thinking it through — 38 words so far');
     });
 
     it('words the tool-list re-read itself, so it reaches the user in their language', async () => {
@@ -185,7 +185,7 @@ describe('one progress readout per turn', () => {
             } as unknown as StreamEvent);
         });
 
-        await liveLine('Thinking...');
+        await liveLine('Thinking');
         expect(useChatStore.getState().agentSteps).toEqual([]);
         expect(screen.queryByText(/Model is processing/)).toBeNull();
         expect(document.querySelector('.agent-timeline')).toBeNull();
@@ -223,7 +223,7 @@ describe('one progress readout per turn', () => {
             capturedCallbacks!.onAgentEvent({ type: 'tool_end', success: true } as unknown as StreamEvent);
         });
 
-        await liveLine('Thinking...');
+        await liveLine('Thinking');
     });
 
     it('takes a narration that arrives with the arguments', async () => {

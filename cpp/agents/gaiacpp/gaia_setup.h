@@ -10,7 +10,9 @@
 #include <filesystem>
 #include <iosfwd>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "gaia/lemonade_client.h"
@@ -45,6 +47,7 @@ struct ServerOrigin {
     std::string label;  // e.g. "--base-url", "Settings file /x/config.json"
     std::string keyVar;  // the variable whose key requests carry, "" when none; never the key
     bool gaiaKey = false;  // requests carry GAIA's own server's key
+    bool envUrlOverridden = false;  // GAIA_LEMONADE_EMBEDDED=1 set LEMONADE_BASE_URL aside
 };
 
 /// GAIA's server for this user, and the key its running instance requires.
@@ -86,6 +89,19 @@ GaiaServer runningGaiaServer();
 /// Lemonade's standard port. Throws when GAIA's config.json can't be read.
 GaiaServer resolveGaiaServer();
 
+/// `s` itself unless it is GaiaStopped. Then GAIA's running daemon (found in
+/// GAIA_DAEMON_HOME, else <GAIA_HOME>/host) is asked to start the server, as
+/// the TUI and gaiapy ask it, and the server it started is returned
+/// (GaiaRunning). With no daemon running, `s` is returned unchanged; a running
+/// daemon that can't start it throws, saying why and where its log is.
+/// Only for a run or a message that needs the model now: a probe never starts it.
+GaiaServer startStoppedGaiaServer(GaiaServer s);
+
+/// A running GAIA daemon couldn't start GAIA's stopped server.
+struct GaiaServerStartFailed : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
 /// True when `url` is on the user's own server: lemonade_mode "external" picks the server
 /// (no LEMONADE_BASE_URL overrides it) and `url` (a bare origin gains /api/v1) has its scheme,
 /// host, port and path, as
@@ -115,7 +131,7 @@ std::string resolveGaiaModel(ModelOrder order = ModelOrder::LastPickFirst);
 
 /// Fireworks' model when --provider fireworks names none: the first of GAIA's
 /// recommended cloud models (gaia.llm.recommended_models, tui/internal/lemonade/cloud.go).
-inline constexpr const char* kFireworksDefaultModel = "accounts/fireworks/models/deepseek-v4p1-flash";
+inline constexpr const char* kFireworksDefaultModel = "accounts/fireworks/models/hy4-flash";
 
 /// Fireworks' own id for a model GAIA names through Lemonade ("fireworks.x" or
 /// "fireworks.accounts/fireworks/models/x"); an "accounts/fireworks/..." id as
@@ -147,6 +163,10 @@ void dropForeignLemonadeKey(const GaiaServer& server);
 std::string keyForNamedServer(const GaiaServer& own, const std::string& url, const std::string& lemonadeKey,
                               ServerOrigin& origin);
 
+/// How serverDownReason() opens in the app; the remedy follows. A reply that was
+/// partly written keeps the remedy and drops this.
+constexpr const char* kServerStoppedUnanswered = "GAIA's model server stopped, so this message wasn't answered. ";
+
 /// "" when the model server answers its health check. Else why not, by what
 /// chose it: how to start it when nothing answers, or the key or address to
 /// fix when something answers with an error. Endpoints that are not Lemonade
@@ -157,9 +177,9 @@ std::string serverDownReason(LemonadeClient& client, const ServerOrigin& origin,
 /// Which key `cfg` sends, recorded in `origin` for an error that has to name it.
 void noteKeySource(ServerOrigin& origin, const AgentConfig& cfg, bool gaiaKey);
 
-/// The terminal a download question is asked at.
+/// The terminal a download question is asked at, and its progress drawn on.
 struct DownloadPrompt {
-    bool interactive = false;  // stdin and stderr are both a terminal
+    bool interactive = false;  // stdin and stderr are both a terminal: a redrawn bar, else a line per 10%
     std::istream* in = nullptr;
     std::ostream* err = nullptr;
 };
@@ -167,14 +187,27 @@ struct DownloadPrompt {
 /// The process's own terminal.
 DownloadPrompt terminalPrompt();
 
+/// A check before the run failed; `kind` is the `-p` record's `error_kind` for it.
+struct SetupError : std::runtime_error {
+    SetupError(std::string kind, const std::string& what) : std::runtime_error(what), kind(std::move(kind)) {}
+    std::string kind;
+};
+
 /// Before a run: the server answers as Lemonade does, and `model` is on disk.
 /// A server that replies with an error or something else is reported as that
 /// (its status, the key or address to fix), never as a server that is down. A
 /// model that is not downloaded is downloaded only after a yes (`yes`, or the
 /// question answered y); otherwise this throws and nothing is downloaded.
 /// Endpoints that are not Lemonade, and cloud models, are left to the server.
+/// Throws SetupError: "model_unreachable", "auth", "limit" (HTTP 429) or "model_missing".
 void checkServerAndModel(LemonadeClient& client, const std::string& model, const ServerOrigin& origin,
                          bool yes, const DownloadPrompt& prompt);
+
+/// `gaiacpp models pull`: the same question a run asks, with the size the catalog
+/// gives, then the download with its progress. A model already on disk is not asked
+/// about. Throws when nobody agreed, and nothing is downloaded.
+void pullModelAsked(LemonadeClient& client, const std::string& model, const std::string& checkpoint,
+                    const std::string& recipe, bool yes, const DownloadPrompt& prompt);
 
 /// Minimum Lemonade Server version required by GAIA (pinned from src/gaia/version.py).
 const char* minLemonadeVersion();
@@ -186,10 +219,6 @@ std::optional<std::vector<int>> parseLemonadeVersion(const std::string& version)
 /// True when `found` >= `minimum`, false when older, std::nullopt when either
 /// version is missing or unparseable (indeterminate, never a fake pass).
 std::optional<bool> lemonadeVersionMeetsMin(const std::string& found, const std::string& minimum);
-
-/// Compare two Lemonade model IDs tolerating case and a leading "user." prefix
-/// (mirrors Python's _model_ids_match).
-bool modelIdsMatch(const std::string& a, const std::string& b);
 
 /// Read-only readiness probe result backing GET /v1/gaia/init.
 struct InitProbeResult {

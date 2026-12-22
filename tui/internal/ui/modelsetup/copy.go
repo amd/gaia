@@ -83,7 +83,7 @@ const (
 	labelUntested = "Untested"
 	// labelUntestedBackend is setup.label.untestedBackend: a model on a Lemonade
 	// engine GAIA hasn't tested, beside its own Verified or Untested label.
-	labelUntestedBackend = "Untested backend"
+	labelUntestedBackend = lemonade.UntestedBackendTag
 	jobChatTitle         = "Chat"
 	jobVisionTitle       = "Reading images"
 	jobDocsTitle         = "Documents and memory"
@@ -131,6 +131,13 @@ const (
 	// move to the GPU: steps for 0 GB would starve it.
 	gpuNothingToGive = "This PC can't give the GPU more memory and still keep enough for the system."
 	gpuRestartHow    = "GAIA never restarts it for you; save your work first."
+)
+
+// The Agent UI's setup.label.experimental, a mark in place of Verified on a model
+// that may crash, and setup.label.experimentalWarning, under it once chosen.
+const (
+	labelExperimental  = lemonade.ExperimentalTag
+	experimentalPicked = lemonade.ExperimentalWarning
 )
 
 // visionBuiltIn says the chat model reads images itself.

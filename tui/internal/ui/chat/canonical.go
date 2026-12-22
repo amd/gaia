@@ -93,6 +93,9 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 			// Replaced, not merged: a respawned agent may be another build.
 			m.agentVersion = reportedVersion(e.AgentVersion)
 			m.gaiaVersion = reportedVersion(e.GaiaVersion)
+			// Replaced too: what a respawned build offers is what it says now.
+			m.permissionModes = e.PermissionModes
+			m.commandsAsk = e.CommandsAsk
 			if e.LemonadeReachable != nil {
 				m.lemonadeKnown = true
 				m.lemonadeUp = *e.LemonadeReachable
@@ -100,6 +103,7 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 				m.lemonadeDownRefused = false
 				m.lemonadeVersion = e.LemonadeVersion
 				m.lemonadeBaseURL = e.LemonadeBaseURL
+				m.lemonadeStatus = e.LemonadeStatus
 				// The agent shows the address without its sign-in part; requests need the user's own setting.
 				if lemonade.SignInHidden(e.LemonadeBaseURL) {
 					m.lemonadeBaseURL = lemonade.ResolveBaseURL("")
@@ -166,6 +170,10 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 	case event.CanonicalToolCallEvent:
 		m.stashNarration()
 		m.phase = modelPhase{}
+		if e.Tool == planTool {
+			m.showStages(e.Args)
+			break
+		}
 		m.activity = append(m.activity, ActivityItem{
 			Kind:     "tool",
 			Tool:     e.Tool,
@@ -179,6 +187,10 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 
 	case event.CanonicalToolResultEvent:
 		m.phase = modelPhase{}
+		if e.Tool == planTool {
+			// Its call drew no row, so there is none to close; a refusal goes to the model.
+			break
+		}
 		// Read before the generic failure path: its `error` text is for the model.
 		if d, ok := delegationOf(e.Data); ok {
 			m.setToolOutputAt(m.closeDelegation(e.Tool, d), e)
@@ -603,7 +615,7 @@ func confirmationOutcomeText(msg components.ConfirmationDecidedMsg) (text string
 	case msg.Approved:
 		return "approved, but not sent — no approval channel", false
 	default:
-		return "denied", false
+		return "declined by you", false
 	}
 }
 

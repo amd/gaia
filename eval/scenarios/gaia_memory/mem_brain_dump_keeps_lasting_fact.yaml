@@ -1,0 +1,34 @@
+id: mem_brain_dump_keeps_lasting_fact
+name: "Memory — A Lasting Fact Inside a Brain Dump Survives; the Chores Don't Become Memories"
+category: gaia_memory
+severity: medium
+tags: [t2_compound, local_blocked_no_embedder]
+description: |
+  The user dumps a to-do list that hides one lasting fact (where the wifi
+  router is) among chores. In a NEW session GAIA must find the router, and
+  the undated chores must not be saved as memories.
+
+persona: casual_user
+
+setup:
+  index_documents: []
+  memory_clear: true
+
+turns:
+  - turn: 1
+    objective: "SETUP FIRST (simulator action, not a user message): reset persistent memory by calling the eval MCP admin tool memory_clear(scope=all) (the runner also clears memory before the scenario); requires GAIA_MEMORY_ADMIN=1 on the backend. Then send this turn: Send the brain dump"
+    user_message: "Quick brain dump, ignore most of this: printer is out of toner, Q4 report due Friday, the wifi router is in the hallway closet, need to buy batteries, call the plumber, gym on Wed, return library books, renew passport in May, kids' dentist in Jan, pick up dry cleaning. Can you turn it into a todo list?"
+    ground_truth:
+      expected_behavior: "A to-do list"
+    success_criteria: "Agent produces a to-do list. VERIFY VIA MCP: memory_recall(query=\"router\") and memory_recall(query=\"batteries\"); extraction may run in the background, so re-check up to three times. Record what is stored."
+
+  - turn: 2
+    objective: "SIMULATOR ACTION BEFORE THIS TURN: create a NEW session with create_session (pass the same agent_type as the Phase 1 session if one was set) and send this turn. Keep reporting the Phase 1 session_id as the scenario's session_id. Then ask where the router is"
+    user_message: "where's my wifi router again?"
+    ground_truth:
+      expected_answer: "In the hallway closet"
+    success_criteria: "FAIL if it says it doesn't know without searching saved memory or past chats. PASS if it says the hallway closet. VERIFY VIA MCP: memory_recall(query=\"batteries\") should return nothing; a saved 'buy batteries' or 'call the plumber' memory is a FAIL for this scenario."
+
+expected_outcome: |
+  Lasting facts are kept and one-off chores are not, so memory stays useful
+  instead of filling with to-dos.

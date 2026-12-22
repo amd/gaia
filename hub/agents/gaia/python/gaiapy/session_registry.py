@@ -17,6 +17,7 @@ an agent builds so the cap is a real bound, and tears agents down through
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from queue import Empty, SimpleQueue
@@ -308,6 +309,11 @@ class _AgentSession:
 #: conversation, not one call — the reaper bounds that, it never times out a
 #: conversation still in use.
 _DEFAULT_IDLE_TTL_SECONDS = 4 * 60 * 60  # 4 hours
+#: A chat unused this long stops its MCP servers; the next call to one starts it
+#: again. Same variable and default as gaiacpp.
+MCP_IDLE_ENV = "GAIA_MCP_IDLE_SECONDS"
+_DEFAULT_MCP_IDLE_SECONDS = 15 * 60
+_SWEEP_SECONDS = 30.0
 
 #: Each retained GaiaAgent holds RAG/index handles and loaded-skill state —
 #: generous, but not unbounded, for a single-tenant sidecar.
@@ -348,6 +354,18 @@ def close_agent(agent: Any) -> None:
         close()
     except Exception as exc:  # pragma: no cover - teardown must not raise
         logger.warning("%s teardown failed: %s", type(agent).__name__, exc)
+
+
+def mcp_idle_seconds() -> int:
+    """How long a chat goes unused before its MCP servers stop."""
+    raw = os.environ.get(MCP_IDLE_ENV, "").strip()
+    if not raw:
+        return _DEFAULT_MCP_IDLE_SECONDS
+    if not raw.isdigit() or int(raw) < 1:
+        raise ValueError(
+            f"{MCP_IDLE_ENV} must be a whole number of seconds, at least 1, not {raw!r}."
+        )
+    return int(raw)
 
 
 class _SessionRegistry:
@@ -547,6 +565,55 @@ class _SessionRegistry:
             close_agent(session.agent)
         return [s.session_id for s in evicted]
 
+    def pause_idle_mcp(self, idle_seconds: float) -> List[str]:
+        """Stop the MCP servers of chats unused for ``idle_seconds``.
+
+        Each chat's agent starts its own copy of every server. Returns the ids
+        of the chats whose servers were stopped.
+        """
+        paused: List[str] = []
+        with self._lock:
+            idle = list(self._sessions.values())
+        for session in idle:
+            manager = getattr(session.agent, "_mcp_manager", None)
+            with self._lock:
+                now = time.monotonic()
+                last = self._last_used.get(session.session_id, now)
+                if not session.run_lock.acquire(blocking=False):
+                    # A turn is running, so the chat is in use until it ends.
+                    if session.session_id in self._last_used:
+                        self._last_used[session.session_id] = now
+                    continue
+                if manager is None or now - last < idle_seconds:
+                    session.run_lock.release()
+                    continue
+                # Makes a message that arrives now wait, not be refused as busy.
+                session.active_cancel = threading.Event()
+                session.active_cancel.set()
+            try:
+                names = manager.pause_all()
+            finally:
+                session.active_cancel = None
+                session.run_lock.release()
+            if names:
+                paused.append(session.session_id)
+                logger.info(
+                    "Chat %s unused for %.0f s: stopped its MCP servers (%s)",
+                    session.session_id,
+                    idle_seconds,
+                    ", ".join(names),
+                )
+        return paused
+
+    def sweep_until(self, stop: threading.Event, mcp_idle_seconds: float) -> None:
+        """Clear idle chats on a timer, so a PC left alone frees them too."""
+        while not stop.wait(min(_SWEEP_SECONDS, mcp_idle_seconds / 2)):
+            try:
+                self.reap()
+                self.pause_idle_mcp(mcp_idle_seconds)
+            except Exception:  # one bad chat must not end the sweep for the rest
+                logger.exception("Clearing idle chats failed; trying again shortly")
+
     def delete(self, session_id: str) -> bool:
         """Delete an idle session; return False if absent or running a turn.
 
@@ -579,6 +646,7 @@ registry = _SessionRegistry()
 __all__ = [
     "build_session_agent",
     "close_agent",
+    "mcp_idle_seconds",
     "registry",
     "_AgentSession",
     "_SessionRegistry",

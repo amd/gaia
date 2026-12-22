@@ -71,6 +71,9 @@ on:
       # The flagship's npm package files and lock, read by the installer and version tests.
       - 'hub/agents/gaia/npm/**'
       - 'hub/skills/**'
+      # test_codex_skills.py compares contributor skills and their generated entries.
+      - '.claude/skills/**'
+      - '.agents/skills/**'
       - 'hub/components/*/gaia-agent.yaml'
       # The flagship pins the install-script tests check install.sh/.ps1 against.
       - 'hub/agents/gaia/npm/binaries.lock.json'
@@ -84,6 +87,8 @@ on:
       # Repository files that individual unit tests read.
       - 'scripts/dev/**'
       - 'scripts/audit/**'
+      - 'scripts/testing/**'
+      - 'scripts/video-demo/R2-SETUP.md'
       - 'examples/skill_references_example.py'
       - 'examples/mcp_windows_system_health_agent.py'
       - 'cpp/packaging/package_lemonade.py'
@@ -91,6 +96,8 @@ on:
       - 'eval/ci_tiers.json'
       - 'eval/tasks/tasks.json'
       - 'eval/retrieval/**'
+      # test_agent_corpus.py stages the corpus and checks its manifest stays out.
+      - 'eval/corpus/manifest.json'
       # test_eval_ci_guide_timeouts.py scales the guide's timeouts by these categories' scenario counts.
       - 'eval/scenarios/rag_quality/**'
       - 'eval/scenarios/context_retention/**'
@@ -114,6 +121,7 @@ on:
       - 'docs/guides/gaia.mdx'
       - 'docs/guides/install.mdx'
       - 'docs/guides/npu.mdx'
+      - 'docs/guides/slack.mdx'
       - 'docs/guides/starter-skills.mdx'
       - 'docs/guides/talk.mdx'
       - 'docs/guides/tui.mdx'
@@ -174,6 +182,9 @@ on:
       # The flagship's npm package files and lock, read by the installer and version tests.
       - 'hub/agents/gaia/npm/**'
       - 'hub/skills/**'
+      # test_codex_skills.py compares contributor skills and their generated entries.
+      - '.claude/skills/**'
+      - '.agents/skills/**'
       - 'hub/components/*/gaia-agent.yaml'
       # The flagship pins the install-script tests check install.sh/.ps1 against.
       - 'hub/agents/gaia/npm/binaries.lock.json'
@@ -187,6 +198,8 @@ on:
       # Repository files that individual unit tests read.
       - 'scripts/dev/**'
       - 'scripts/audit/**'
+      - 'scripts/testing/**'
+      - 'scripts/video-demo/R2-SETUP.md'
       - 'examples/skill_references_example.py'
       - 'examples/mcp_windows_system_health_agent.py'
       - 'cpp/packaging/package_lemonade.py'
@@ -194,6 +207,8 @@ on:
       - 'eval/ci_tiers.json'
       - 'eval/tasks/tasks.json'
       - 'eval/retrieval/**'
+      # test_agent_corpus.py stages the corpus and checks its manifest stays out.
+      - 'eval/corpus/manifest.json'
       # test_eval_ci_guide_timeouts.py scales the guide's timeouts by these categories' scenario counts.
       - 'eval/scenarios/rag_quality/**'
       - 'eval/scenarios/context_retention/**'
@@ -217,6 +232,7 @@ on:
       - 'docs/guides/gaia.mdx'
       - 'docs/guides/install.mdx'
       - 'docs/guides/npu.mdx'
+      - 'docs/guides/slack.mdx'
       - 'docs/guides/starter-skills.mdx'
       - 'docs/guides/talk.mdx'
       - 'docs/guides/tui.mdx'
@@ -398,7 +414,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           prune-cache: true
 
@@ -444,6 +460,13 @@ jobs:
                                   pyfakefs keyring httpx respx matplotlib "pypdfium2>=5,<6" cvss responses \
                                   pypdf python-docx python-pptx openpyxl reportlab slack-sdk
           uv pip install --system -e ".[api]"
+          # The flagship package installs with the unit deps (#8866): tests that
+          # import it must run here, not skip wholesale or per-test.
+          uv pip install --system -e "hub/agents/gaia/python"
+          # Warm tiktoken's cl100k_base cache while network is allowed here: the
+          # unit network guard blocks that download in-process, so token-cost
+          # tests would fail and history fitting would use an approximate count.
+          python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
 
       - name: Check no test file skips wholesale
         # A file that skips at collection runs none of its tests; each one must
@@ -464,6 +487,27 @@ jobs:
         run: |
           pytest tests/unit/test_context_size_resolution.py tests/unit/test_llamacpp_backend.py tests/unit/test_lemonade_client_ctx_override.py tests/unit/test_lemonade_model_loading.py tests/integration/test_context_override_reload.py -v --tb=short
 
+      # The retrieval benchmark's answer-key check resolves quotes in the
+      # downloaded technical documents (tests/unit/rag/
+      # test_retrieval_bench_harness.py). Keyed on the sources manifest, so a
+      # re-pinned upstream file invalidates the cache instead of being served
+      # stale; every file is sha256-checked on use either way. The cache lives
+      # in the workspace and both steps name it by GAIA_RETRIEVAL_CACHE: the
+      # unit suite redirects HOME per test, so a ~/.gaia cache is invisible to
+      # the offline fetch there and the case would skip.
+      - name: Cache the retrieval corpus
+        uses: actions/cache@v6
+        with:
+          path: .retrieval-corpus-cache
+          key: retrieval-corpus-${{ hashFiles('eval/retrieval/sources.json') }}
+
+      - name: Download the retrieval corpus if not cached
+        env:
+          GAIA_RETRIEVAL_CACHE: ${{ github.workspace }}/.retrieval-corpus-cache
+        run: |
+          # Only the labelled datasets' documents, not the whole benchmark corpus.
+          python -c "from gaia.eval.retrieval import corpus; ds = corpus.load_labelled('technical_docs'); print(f'{len(ds.documents)} documents ready')"
+
       - name: Download the selection
         if: needs.select.outputs.linux_full != 'true'
         uses: actions/download-artifact@v8
@@ -476,6 +520,9 @@ jobs:
           # unit tests don't exercise memory functionality (memory has its
           # own dedicated tests with mocked embeddings).
           GAIA_MEMORY_DISABLED: "1"
+          # Where the corpus steps above put the technical documents; the
+          # suite's per-test HOME redirect makes any other location invisible.
+          GAIA_RETRIEVAL_CACHE: ${{ github.workspace }}/.retrieval-corpus-cache
           FULL: ${{ needs.select.outputs.linux_full }}
           # The nightly run records which test ran which line, for the map.
           CONTEXTS: ${{ github.event_name == 'schedule' && '--cov-context=test' || '' }}
@@ -544,9 +591,8 @@ jobs:
         env:
           GAIA_MEMORY_DISABLED: "1"
         run: |
-          # Keep the optional flagship package out of the main unit suite: its
-          # install activates unrelated characterization tests owned by other lanes.
-          uv pip install --system -e "hub/agents/gaia/python"
+          # The flagship package came in with the unit dependencies above. This
+          # step also runs the relay tests on selected runs, which the manifest may not name.
           pytest tests/unit/test_relay_*.py tests/unit/chat/ui/test_relayed_internet_switch.py -v --tb=short
 
       - name: Run CLI tool-confirmation integration tests
@@ -717,7 +763,9 @@ jobs:
           python-version: '3.10'
 
       - name: Install uv
-        run: curl -LsSf https://astral.sh/uv/install.sh | sh
+        uses: ./.github/actions/setup-venv
+        with:
+          uv-only: 'true'
 
       - name: Install dependencies
         run: |
@@ -758,7 +806,9 @@ jobs:
           cache-dependency-path: tui/go.sum
 
       - name: Install uv
-        run: curl -LsSf https://astral.sh/uv/install.sh | sh
+        uses: ./.github/actions/setup-venv
+        with:
+          uv-only: 'true'
 
       - name: Install dependencies
         run: |
@@ -836,7 +886,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           prune-cache: true
 
@@ -855,6 +905,12 @@ jobs:
                                   pyfakefs keyring httpx respx matplotlib "pypdfium2>=5,<6" cvss responses \
                                   pypdf python-docx python-pptx openpyxl reportlab slack-sdk coverage
           uv pip install --system -e ".[api]"
+          # The flagship package installs with the unit deps (#8866): tests that
+          # import it must run here, not skip wholesale or per-test.
+          uv pip install --system -e "hub/agents/gaia/python"
+          # Warm tiktoken's cl100k_base cache (see the Linux install step): the
+          # unit network guard blocks that download in-process.
+          python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
 
       - name: Validate packaging integrity
         run: |
@@ -889,9 +945,8 @@ jobs:
         env:
           GAIA_MEMORY_DISABLED: "1"
         run: |
-          # Keep the optional flagship package out of the main unit suite: its
-          # install activates unrelated characterization tests owned by other lanes.
-          uv pip install --system -e "hub/agents/gaia/python"
+          # The flagship package came in with the unit dependencies above. This
+          # step also runs the relay tests on selected runs, which the manifest may not name.
           pytest tests/unit/test_relay_*.py tests/unit/chat/ui/test_relayed_internet_switch.py -v --tb=short
 
       - name: Check no GAIA daemon outlived the tests
@@ -919,7 +974,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           prune-cache: true
 
@@ -940,6 +995,12 @@ jobs:
                                   pyfakefs keyring httpx respx matplotlib "pypdfium2>=5,<6" cvss responses \
                                   pypdf python-docx python-pptx openpyxl reportlab slack-sdk coverage
           uv pip install --system -e ".[api]"
+          # The flagship package installs with the unit deps (#8866): tests that
+          # import it must run here, not skip wholesale or per-test.
+          uv pip install --system -e "hub/agents/gaia/python"
+          # Warm tiktoken's cl100k_base cache (see the Linux install step): the
+          # unit network guard blocks that download in-process.
+          python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
 
       - name: Validate packaging integrity
         shell: bash
@@ -976,9 +1037,8 @@ jobs:
         env:
           GAIA_MEMORY_DISABLED: "1"
         run: |
-          # Keep the optional flagship package out of the main unit suite: its
-          # install activates unrelated characterization tests owned by other lanes.
-          uv pip install --system -e "hub/agents/gaia/python"
+          # The flagship package came in with the unit dependencies above. This
+          # step also runs the relay tests on selected runs, which the manifest may not name.
           pytest tests/unit/test_relay_*.py tests/unit/chat/ui/test_relayed_internet_switch.py -v --tb=short
 
       - name: Run daemon lifetime integration tests (Windows)

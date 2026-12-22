@@ -54,11 +54,20 @@ NATIVE_TOOL_LABELS: Dict[str, str] = {
     "pause_automation": "Pausing automation",
     "resume_automation": "Resuming automation",
     "remove_automation": "Removing automation",
+    "browser_tabs": "Checking browser tabs",
+    "browser_scroll": "Scrolling the page",
+    "browser_batch": "Running browser actions",
+    "browser_browse": "Browsing pages",
+    "browser_wait_for_login": "Waiting for sign-in in browser",
+    # gaiacpp's wrapper for a held-back tool: the inner call is what the profile
+    # words when it can, so this only names the wrapper itself.
+    "call_tool": "Running a found tool",
 }
 
 #: gaiacpp-only tools that write or modify durable state (no Python @tool twin).
 NATIVE_MUTATING_TOOLS = frozenset(
     {
+        "browser_browse",
         "create_automation",
         "edit_automation",
         "pause_automation",
@@ -168,6 +177,9 @@ def native_result_summary(tool: str, data: Any) -> Optional[str]:
     if not isinstance(data, dict):
         return None
     if is_native_denied(tool, data):
+        # GAIA's own redirect (read the file first, a guarded file): nobody was asked.
+        if data.get("declined_by") == "agent":
+            return "Not run: GAIA took another route"
         if data.get("already_declined") is True:
             return "Not run (declined earlier)"
         return "Declined by user"

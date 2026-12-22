@@ -486,15 +486,15 @@ func quote(s string) string {
 	return string(b)
 }
 
-// Review finding: two calls to one tool, approved then denied, must not fold
+// Review finding: two calls to one tool, approved then declined, must not fold
 // into one row — the "no" has to stay visible on its own step.
 func TestDifferentAnswersNeverFoldTogether(t *testing.T) {
 	m := sizedChat(t, 120, 40)
-	m.activity = replySteps("approved", "denied")
+	m.activity = replySteps("approved", "declined by you")
 	m.activity = append(m.activity, ActivityItem{Kind: "tool", Tool: "noop", Content: "Waiting"})
 	frame := frameOf(m)
-	if !strings.Contains(frame, "· denied") {
-		t.Errorf("the denial is not on its step:\n%s", frame)
+	if !strings.Contains(frame, "· declined by you") {
+		t.Errorf("the decline is not on its step:\n%s", frame)
 	}
 	if n := strings.Count(frame, "Send a reply"); n != 2 || strings.Contains(frame, "x2") {
 		t.Errorf("steps with different answers were folded (%d rows):\n%s", n, frame)
@@ -514,14 +514,14 @@ func replySteps(approvals ...string) []ActivityItem {
 	return out
 }
 
-// Review finding: a denied step the sidecar never closes must not sit in the
+// Review finding: a declined step the sidecar never closes must not sit in the
 // live slot with a ticking clock, as if it were running.
 func TestADeniedStepIsNeverTheLiveLine(t *testing.T) {
 	m := sizedChat(t, 120, 40)
-	m.activity = []ActivityItem{{Kind: "tool", Tool: "send_reply", Content: "Sending a reply", Approval: "denied"}}
+	m.activity = []ActivityItem{{Kind: "tool", Tool: "send_reply", Content: "Sending a reply", Approval: "declined by you"}}
 	region := ansi.Strip(m.renderLiveRegion())
-	if !strings.Contains(region, "● Send a reply · denied") {
-		t.Errorf("a denied step must render as a finished row:\n%s", region)
+	if !strings.Contains(region, "● Send a reply · declined by you") {
+		t.Errorf("a declined step must render as a finished row:\n%s", region)
 	}
 }
 

@@ -47,6 +47,14 @@ static const std::string kModelsList = R"({"data":[{"id":"mock-model"}]})";
 // Load response
 static const std::string kLoadOk = R"({"status":"ok"})";
 
+// The agent's "is this multi-step?" check (cpp/src/agent.cpp), sent before a turn's first reply
+// when the agent can show a step list, and the reply that calls the request simple.
+inline bool isStageCheck(const std::string& requestBody) {
+    return requestBody.find("Decide if the user's request is a multi-step task") != std::string::npos;
+}
+static const std::string kSimpleStageCheck =
+    R"({"choices":[{"message":{"role":"assistant","content":"{\"stages\": null}"}}]})";
+
 class MockLlmServer {
 public:
     /// Start server on an OS-assigned port.
@@ -144,6 +152,13 @@ public:
         sseQueue_.push_back(kSsePacedTag + std::to_string(intervalMs) + "\n" + rawSse);
     }
 
+    /// Serve `rawSse`, then drop the connection before the reply is complete, as a server that is
+    /// killed mid-reply does.
+    void pushDroppedSseStream(const std::string& rawSse) {
+        std::lock_guard<std::mutex> lk(mu_);
+        sseQueue_.push_back(kSseDroppedTag + rawSse);
+    }
+
     /// Answer the next streamed request with an HTTP error instead of a stream.
     void pushSseError(const std::string& body, int status) {
         std::lock_guard<std::mutex> lk(mu_);
@@ -162,6 +177,10 @@ public:
     }
 
     int requestCount() const { return requestCount_.load(); }
+    /// Stage checks answered "simple" because no reply with "stages" was queued for them.
+    /// Those are neither recorded nor counted above, so a test that never thinks about the
+    /// agent's "is this multi-step?" check sees the requests it always did.
+    int stageCheckCount() const { return stageCheckCount_.load(); }
 
     /// Number of POSTs to /api/v1/load seen so far.
     int loadRequestCount() const { return loadCount_.load(); }
@@ -170,6 +189,8 @@ public:
     int unloadRequestCount() const { return unloadCount_.load(); }
     /// Number of GETs to /test/slow that have reached the server so far.
     int slowRequestCount() const { return slowCount_.load(); }
+    /// Number of GETs to /api/v1/models (the whole catalog) seen so far.
+    int modelsRequestCount() const { return modelsCount_.load(); }
 
     /// Body GET /api/v1/health answers with from now on.
     void setHealth(const std::string& body) {
@@ -177,11 +198,36 @@ public:
         health_ = body;
     }
 
+    /// HTTP status GET /api/v1/health answers with from now on (401, 500, ...).
+    void setHealthStatus(int status) {
+        std::lock_guard<std::mutex> lk(mu_);
+        healthStatus_ = status;
+    }
+
     /// Body GET /api/v1/models answers with from now on (a Lemonade catalog).
     void setModelsList(const std::string& body) {
         std::lock_guard<std::mutex> lk(mu_);
         modelsList_ = body;
     }
+
+    /// GET /api/v1/models answers after `ms`, as Lemonade takes about half a second to.
+    void setModelsDelayMs(int ms) { modelsDelayMs_ = ms; }
+
+    /// Body every later POST /api/v1/pull answers with, as an event stream (one
+    /// `complete` event by default).
+    void setPullStream(const std::string& rawSse) {
+        std::lock_guard<std::mutex> lk(mu_);
+        pullStream_ = rawSse;
+    }
+
+    /// All captured request bodies posted to /api/v1/pull, in order.
+    std::vector<std::string> receivedPullBodies() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return receivedPullBodies_;
+    }
+
+    /// When true, every stage check goes to the queue and is recorded like any request.
+    void passStageGateToQueue(bool enabled) { passStageGateToQueue_ = enabled; }
 
     /// Status every later POST /api/v1/load answers with (200 by default).
     void setLoadStatus(int status) { loadStatus_ = status; }
@@ -263,6 +309,7 @@ private:
                 receivedHealthAuth_.push_back(req.get_header_value("Authorization"));
             }
             const std::string& fixed = reportModelLoaded_ ? kHealthOk : kHealthNoModel;
+            res.status = healthStatus_;
             res.set_content(health_.empty() ? fixed : health_, "application/json");
         });
 
@@ -283,13 +330,34 @@ private:
             res.set_content(R"({"status":"ok"})", "application/json");
         });
 
+        server_->Post("/api/v1/pull", [this](const httplib::Request& req, httplib::Response& res) {
+            std::lock_guard<std::mutex> lk(mu_);
+            receivedPullBodies_.push_back(req.body);
+            res.set_content(pullStream_, "text/event-stream");
+        });
+
         server_->Get("/api/v1/models", [this](const httplib::Request&, httplib::Response& res) {
+            ++modelsCount_;
+            if (const int ms = modelsDelayMs_.load(); ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
             std::lock_guard<std::mutex> lk(mu_);
             res.set_content(modelsList_, "application/json");
         });
 
         server_->Post("/api/v1/chat/completions",
                       [this](const httplib::Request& req, httplib::Response& res) {
+                          if (!passStageGateToQueue_ && isStageCheck(req.body)) {
+                              bool queued = false;
+                              {
+                                  std::lock_guard<std::mutex> lk(mu_);
+                                  queued = !responseQueue_.empty() &&
+                                           responseQueue_.front().body.find("stages") != std::string::npos;
+                              }
+                              if (!queued) {
+                                  ++stageCheckCount_;
+                                  res.set_content(kSimpleStageCheck, "application/json");
+                                  return;
+                              }
+                          }
                           // Store the body BEFORE incrementing requestCount_ so
                           // that any observer polling requestCount() >= N is
                           // guaranteed to find the corresponding body already
@@ -316,6 +384,17 @@ private:
                                   const size_t eol = raw.find('\n');
                                   res.status = std::stoi(raw.substr(kSseErrorTag.size(), eol - kSseErrorTag.size()));
                                   res.set_content(raw.substr(eol + 1), "application/json");
+                                  return;
+                              }
+                              if (raw.rfind(kSseDroppedTag, 0) == 0) {
+                                  auto sent = std::make_shared<bool>(false);
+                                  res.set_chunked_content_provider(
+                                      "text/event-stream",
+                                      [sent, body = raw.substr(kSseDroppedTag.size())](size_t, httplib::DataSink& sink) {
+                                          if (*sent) return false;
+                                          *sent = true;
+                                          return sink.write(body.data(), body.size());
+                                      });
                                   return;
                               }
                               if (raw.rfind(kSsePacedTag, 0) == 0) {
@@ -380,6 +459,7 @@ private:
     /// OpenAI-style token stream terminated by the [DONE] sentinel.
     inline static const std::string kSseErrorTag = std::string("\x01status:");
     inline static const std::string kSsePacedTag = std::string("\x02paced:");
+    inline static const std::string kSseDroppedTag = std::string("\x03") + "dropped:";
 
     static void sendSseChatStream(httplib::Response& res) {
         auto index = std::make_shared<size_t>(0);
@@ -500,9 +580,13 @@ private:
     int port_ = 0;
     bool reportModelLoaded_ = true;
     std::atomic<int> loadStatus_{200};
+    std::atomic<int> modelsDelayMs_{0};
     std::string modelsList_ = kModelsList;
     std::string health_;
+    int healthStatus_ = 200;
     std::string loadError_ = R"({"error":"load refused"})";
+    std::string pullStream_ = "event: complete\ndata: {\"file_index\":1,\"total_files\":1,\"percent\":100}\n\n";
+    std::vector<std::string> receivedPullBodies_;
     mutable std::mutex mu_;
     std::deque<QueuedResponse> responseQueue_;
     std::deque<std::string> sseQueue_;
@@ -514,10 +598,13 @@ private:
     std::vector<std::pair<std::string, httplib::Headers>> requestHeaders_;
     std::vector<std::string> receivedHealthAuth_;
     std::atomic<int> requestCount_{0};
+    std::atomic<int> stageCheckCount_{0};
     std::atomic<int> loadCount_{0};
     std::atomic<int> unloadCount_{0};
     std::atomic<int> slowCount_{0};
+    std::atomic<int> modelsCount_{0};
     std::atomic<bool> sseStreaming_{false};
+    std::atomic<bool> passStageGateToQueue_{false};
 };
 
 } // namespace GAIA_MOCK_LLM_SERVER_NAMESPACE

@@ -223,7 +223,7 @@ failed scenarios and compares against the first pass, repeating until
 The evals on the self-hosted AMD runners (`eval_flagship.yml`, `eval_retrieval.yml`,
 `eval_code_retrieval.yml`) run on release and release-candidate tags (`v0.24.1`,
 `v0.25.0-rc14`) and on manual dispatch, never on pull requests. The flagship eval also
-runs one weekly backlog lane (below). The offline retrieval `pr` suite is the exception:
+runs one weekly backlog lane and the memory benchmark (below). The offline retrieval `pr` suite is the exception:
 it is part of the RAG tests in `test_rag.yml`. None of them blocks publishing. A flagship
 tag run compares with the committed baseline in report mode. It files an `eval-failure`
 issue only when it measured a regression: a scenario in the stable smoke set (each passed
@@ -249,7 +249,16 @@ each scenario is in one live in [`eval/ci_tiers.json`](https://github.com/amd/ga
 | RC tag with `[full eval]` in its annotation | full | Every lane except the weekly backlog's scenarios. Nominate the RC you will promote |
 | Final tag (`v0.25.0`) | verify | Nothing re-runs. The run checks that a full sweep measured this commit or one of its RCs, and says in its summary if none did (no issue: nothing was measured) |
 | Weekly, Sunday 06:17 UTC | backlog | Scenarios that always fail or flip on most runs, on 3 machines, with a trend artifact |
-| Dispatch | `tier` input | `smoke` by default; `full` or `backlog` on request |
+| Nightly, 07:41 UTC | memory | The cross-chat memory scenarios listed in `ci_tiers.json`'s `memory` block, on one machine |
+| Weekly, Saturday 06:53 UTC | memory-full | Every `gaia_memory` and `memory` scenario |
+| Dispatch | `tier` input | `smoke` by default; `full`, `backlog`, `memory` or `memory-full` on request |
+
+The two memory tiers run on gaiacpp, as tag runs do, and are the only ones that fail on
+their own: a category whose pass rate, over the scenarios the run scored, is more than
+`max_pass_rate_drop` (10 points) below its committed baseline fails the run, and so does a
+category with no baseline (`util/memory_eval_gate.py`). The margin absorbs the flips of a
+single run; a real regression moves several scenarios. Capture the baseline from a
+`memory-full` dispatch and commit its `scorecard_<category>.json` files unedited.
 
 The Strix Halo pool scores Qwen4-35B-A3B, the model `gaia init` installs on a 64 GB+
 Strix Halo. Each category's GAIA home pins it, and a scenario that ran another model is
@@ -305,6 +314,22 @@ lightweight tag, or one without the marker, runs the evals. A final release
 ```bash
 git tag -a v0.25.2-rc3 -m "rc3 [full eval]"
 ```
+
+### gaiacpp against the last release
+
+Every flagship eval run on a release or RC tag also compares the gaiacpp built from that commit with the
+last final release's, on the same runner, for each model on the default ladder
+(`util/compare_gaiacpp_release.py`). Both answer the same short question from a cold
+prompt cache, then write a longer reply. The job fails when this build's first-turn
+prompt is more than 5% bigger, its time to the first token more than 20% longer, or its
+decoding more than 10% slower than the release's on any model. Both run in the same hour
+on the same machine, so no stored timings go stale. The job summary has the table.
+
+Prompt size is also gated on every pull request: `GaiaAgentTest.TheFixedPromptStaysWithinItsBudget`
+in gaiacpp's unit tests fails when the system prompt and tool list grow past their budget.
+`test_the_bundled_catalogue_stays_within_its_budget` does the same for the bundled skills'
+catalogue, which both harnesses send.
+Raise the budget only with a reason in the PR.
 
 ### What Claude spent
 
@@ -370,19 +395,23 @@ To score gaiacpp, run a lane on it; each category's GAIA home then runs it:
 python util/run_eval_lane.py --lane <lane> --harness gaiacpp --harness-binary path/to/gaiacpp
 ```
 
-To A/B a `gaiacpp` PR in CI on the Strix Halo pool, dispatch `eval_flagship.yml` on the PR branch with `harness=gaiacpp` (and optionally `categories` or `tier=smoke`):
+`eval_flagship.yml` scores gaiacpp, the flagship, by default: on release-candidate tags, on the weekly backlog, and on a dispatch that leaves `harness` unset. To A/B a PR in CI on the Strix Halo pool, dispatch it on the PR branch (and optionally pass `categories` or `tier=smoke`); pass `harness=gaiapy` to score the Python harness instead:
 
 ```bash
-gh workflow run eval_flagship.yml --ref <branch> -f harness=gaiacpp -f tier=smoke
+gh workflow run eval_flagship.yml --ref <branch> -f tier=smoke
 ```
 
-The workflow builds `gaiacpp` from the dispatched ref, sets `GAIA_GAIACPP_PATH`, pins `flagship_agent` to `gaiacpp` in each category's isolated GAIA home, and compares against the `gaiacpp` baseline directory in `eval/ci_tiers.json` (`harness_baselines`).
+The outcome tasks (`gaia eval tasks`) in the same workflow still run on gaiapy, because their expectations were measured there.
+
+For a gaiacpp run, the workflow builds `gaiacpp` from the checked-out ref, sets `GAIA_GAIACPP_PATH`, pins `flagship_agent` to `gaiacpp` in each category's isolated GAIA home, and compares against the `gaiacpp` baseline directory in `eval/ci_tiers.json` (`harness_baselines`).
 
 | `--compare` exit | Meaning |
 |---|---|
 | 0 | No regression |
 | 2 | A regression (or, with `--require-complete`, a missing or unmeasured scenario) |
 | 3 | Not comparable: the baseline was measured with a different agent model, eval model or harness (or, with `--require-same-fixtures`, on different fixtures or a different Lemonade build) |
+
+In `eval_flagship.yml`, a dispatched report-mode run that genuinely records a known different harness than its baseline is reported as a harness mismatch in the log and the job summary, and its own scorecard uploads with the lane artifact, instead of failing as if it had regressed; nothing is ever diffed across harnesses. The softening is narrow: an unread harness (`unknown`) stays fatal, a dispatch that had to compare and compared nothing because every category with a baseline mismatched fails as NOT CHECKED, and `enforce=true` dispatches plus tag and scheduled runs fail on any harness mismatch.
 
 ### Same fixtures, same Lemonade
 
@@ -397,6 +426,15 @@ the comparison instead. A scorecard written before these fields existed is not c
 serves them on a free port, and the runner rewrites each scenario's `~/gaia-eval` and
 `127.0.0.1:8765` to match, so two runs with different `--out` and `--port` never touch
 each other or `~`. Their evals still take turns on the machine-wide eval lock.
+
+In a lane run the agent under test never works in the checkout, whose `eval/scenarios`
+and `eval/corpus/manifest.json` hold every expected answer. `util/run_eval_lane.py` and
+CI copy the corpus documents, without their manifests, into a scratch folder outside the
+checkout (`python -m gaia.eval.agent_corpus --root <empty folder>`). That folder is the
+backend's working folder outside the `gaia_*` lanes and its only declared document
+root, and `GAIA_EVAL_CORPUS_DIR` points the runner at it. The run stops if the copy
+fails or would expose an answer. A scorecard records the folder as
+`config.fixtures.agent_corpus`; `null` means the agent was given the checkout's corpus.
 
 To score one model on a machine whose hardware would pick another, pin it and check it:
 
@@ -592,6 +630,14 @@ under **Fixed since the baseline**.
 embedder. It measures what a real user gets, including what the model gets
 wrong, and is too noisy to gate on. It needs Lemonade and holds the
 [eval lock](#one-eval-at-a-time).
+
+This benchmark drives the Python memory store. gaiacpp, the flagship, is gated
+twice: on every pull request that touches `cpp/`, by
+`tests/integration/test_gaiacpp_memory_contract.py` (the real binary against a
+scripted model, in seconds: a saved fact reaches the next chat, forget clears
+the prompt, recall and past-chat search, and planted text or a password is not
+saved), and every night by the [memory tiers](#when-ci-runs-it) of the agent
+eval on a real model.
 
 ## Flagship Agent Tasks
 
@@ -1002,7 +1048,7 @@ Each run writes `results.json` and `report.md` to `--out` (default `eval/results
 | Suite | What runs | Gated |
 |---|---|---|
 | `pr` | All 11 Verified instances from the three smallest repos (requests, flask, seaborn). Incremental replay of 10 requests commits. Robustness. | Yes; the dispatch default |
-| `nightly` | A seeded 20 of Verified plus 6 of SWE-rebench 2026, skipping repos over 20K chunks (named in the report). Incremental replay of 30 flask commits. Robustness. | Yes; release and RC tags run it |
+| `nightly` | A seeded 20 of Verified plus 6 of SWE-rebench 2026, skipping repos over 20K chunks (named in the report). Incremental replay of 30 flask commits. Robustness. | Release and RC tags select it. Comparison requires `nightly.json` from the same suite. |
 | `scale` | Fresh index of requests, TheRock, llama.cpp, django and GAIA itself, all pinned. | No, reported |
 
 Indexing throughput bounds every suite. That is why the suites are sized by repository, and why `scale` runs only on manual dispatch. Every repository and sample is pinned to a commit and seed, so two runs of a suite score the same queries over the same trees.
@@ -1017,11 +1063,13 @@ Indexing throughput bounds every suite. That is why the suites are sized by repo
 
 `--gate BASELINE` compares the run with a committed `results.json` and exits 1 on any of these:
 
-- a semantic quality metric fell by more than `--tolerance` (default 0.05)
+- semantic file recall, symbol recall or file MRR fell by more than `--tolerance` (default 0.05), or one of those metrics lost its value
+- the run skipped a previously scored query, lost an indexed gold file, or omitted a baseline quality, incremental or robustness part
 - the incremental index drifted
-- a robustness scenario or tree hazard that passed in the baseline now fails
+- a robustness scenario or tree hazard from the baseline is missing, or a passing check stops passing
+- a damaged cache no longer recovers on re-index, or a new damage scenario fails
 
-Scale numbers are shown against the baseline but never gated. A baseline that scored different queries is refused, not compared. Baselines live in `tests/fixtures/eval_baselines/code-retrieval/`. They are copied unedited from a real run, never hand-written.
+Symbol MRR and scale results are reported without gating. A baseline that scored different queries is refused, not compared. Baselines live in `tests/fixtures/eval_baselines/code-retrieval/`. They are copied unedited from a real run, never hand-written.
 
 
 ---

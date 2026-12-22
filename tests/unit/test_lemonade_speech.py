@@ -157,6 +157,10 @@ class TestTTSRequestShape:
         with pytest.raises(ConnectionError, match="lemonade.test:13305"):
             LemonadeTTSClient(base_url=BASE).synthesize("Hi.")
 
+    def test_empty_model_is_rejected_before_any_request(self):
+        with pytest.raises(ValueError, match="kokoro-v1"):
+            LemonadeTTSClient(base_url=BASE, model="")
+
     def test_empty_text_never_reaches_the_server(self, monkeypatch):
         wire = Wire(monkeypatch, [])
         with pytest.raises(ValueError):
@@ -785,6 +789,35 @@ class TestKokoroPlayer:
         self._player(fake_sd, client)
         client.ensure_model.assert_called_once()
 
+    def test_model_load_failure_surfaces_at_construction_and_retry_works(self, fake_sd):
+        client = MagicMock()
+        client.ensure_model.side_effect = LemonadeTTSError(
+            "Lemonade has no model 'kokoro-v1'"
+        )
+        with pytest.raises(LemonadeTTSError, match="no model 'kokoro-v1'"):
+            self._player(fake_sd, client)
+        client.synthesize.assert_not_called()
+
+        client.ensure_model.side_effect = None
+        tts = self._player(fake_sd, client)
+        assert tts.client is client
+        assert tts.voice_name in tts.available_voices
+        assert client.ensure_model.call_count == 2
+
+    def test_audio_client_wraps_tts_startup_failure_with_the_no_tts_escape(self):
+        from gaia.audio.audio_client import AudioClient
+
+        failure = LemonadeTTSError("no kokoro model")
+        with (
+            patch("gaia.audio.audio_client.create_client"),
+            patch("gaia.audio.kokoro_tts.KokoroTTS", side_effect=failure),
+        ):
+            client = AudioClient(enable_tts=True)
+            with pytest.raises(RuntimeError, match=r"--no-tts") as exc:
+                client.initialize_tts()
+        assert exc.value.__cause__ is failure
+        assert client.tts is None
+
     def test_speaks_in_sentence_sized_requests_with_the_chosen_voice(self, fake_sd):
         client = MagicMock()
         client.synthesize.return_value = (np.zeros(100, np.float32), TTS_SAMPLE_RATE)
@@ -962,6 +995,33 @@ class TestLiveWhisper:
         Wire(monkeypatch, [requests.ConnectionError("refused")])
         with pytest.raises(ConnectionError, match="not reachable"):
             self._asr(mic_sd)
+
+    def test_missing_sounddevice_fails_before_any_model_work(self):
+        from gaia.audio.whisper_asr import WhisperAsr
+
+        client = MagicMock()
+        with patch("gaia.audio.audio_recorder.sd", None):
+            with pytest.raises(ImportError) as exc:
+                WhisperAsr(client=client, transcription_queue=queue.Queue())
+        assert "audio recording" in str(exc.value)
+        client.ensure_model.assert_not_called()
+        client.transcribe.assert_not_called()
+
+    def test_model_load_failure_surfaces_at_construction_and_retry_works(self, mic_sd):
+        client = MagicMock()
+        client.ensure_model.side_effect = LemonadeASRError(
+            "Lemonade has no model 'Whisper-Base'"
+        )
+        with pytest.raises(LemonadeASRError, match="Whisper-Base"):
+            self._asr(mic_sd, client=client, transcription_queue=queue.Queue())
+        client.transcribe.assert_not_called()
+        assert client.ensure_model.call_count == 1
+
+        client.ensure_model.side_effect = None
+        asr = self._asr(mic_sd, client=client, transcription_queue=queue.Queue())
+        assert asr.client is client
+        assert asr.asr_error is None
+        assert client.ensure_model.call_count == 2
 
 
 class TestVoiceChatReportsASRFailure:

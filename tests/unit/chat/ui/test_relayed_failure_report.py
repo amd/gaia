@@ -155,6 +155,46 @@ def test_relayed_unrecordable_refusal_writes_no_failure_bundle(tmp_path, monkeyp
     assert not (gaia_home / "failures").exists()
 
 
+@pytest.mark.failure_records
+def test_a_reply_cut_off_keeps_its_text_and_reports_the_technical_reason(
+    tmp_path, monkeypatch
+):
+    """The chat keeps what was written; the socket error goes to the report, the story doesn't."""
+    gaia_home = tmp_path / "gaia-home"
+    monkeypatch.setenv("GAIA_HOME", str(gaia_home))
+    monkeypatch.delenv("GAIA_CONFIG_DIR", raising=False)
+    monkeypatch.setenv("LEMONADE_BASE_URL", "http://remote.invalid:8000/api/v1")
+    raw = "POST http://localhost:1/api/v1/chat/completions streaming failed: closed"
+    answer = (
+        "Once upon a time\n\nThe model server stopped before it finished this answer."
+    )
+
+    handler = _RecordingHandler()
+    relay._dispatch_one(
+        handler,
+        {
+            "type": "final",
+            "answer": answer,
+            "failed": True,
+            "failure": "reply_cut",
+            "failure_detail": raw,
+        },
+        GAIA_PROFILE,
+        model_id="M-GGUF",
+    )
+
+    (answer_event,) = [e for e in handler.events if e.get("type") == "answer"]
+    assert answer_event["content"].startswith(answer)
+    assert raw not in json.dumps(answer_event)
+    assert answer_event["failure"] == "reply_cut"
+    assert answer_event["retryable"] is True
+    record_id = RECORD_ID_RE.search(answer_event["content"]).group(0)
+    record = (gaia_home / "failures" / f"{record_id}.json").read_text(encoding="utf-8")
+    assert "streaming failed: closed" in record
+    assert "Once upon a time" not in record
+    assert helpers._failed_turn_program("gaia", "reply_cut") is None
+
+
 def test_relayed_successful_final_never_records_failure(monkeypatch):
     called = []
     monkeypatch.setattr(

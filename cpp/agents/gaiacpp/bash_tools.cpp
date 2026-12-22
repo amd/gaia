@@ -3,8 +3,10 @@
 
 #include "bash_tools.h"
 #include "text_util.h"
+#include "tool_limits.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -67,17 +69,26 @@ ToolInfo BashTools::bashExecute(std::shared_ptr<ShellSession> session) {
     info.description =
         "Execute a shell command and return its output. "
         "The command runs in the detected shell (bash preferred, sh fallback). "
-        "The shell is persistent: a 'cd' or an exported variable stays in "
-        "effect for later commands, and the current directory is returned as "
-        "cwd. On Windows without a POSIX shell, commands run as a cmd.exe "
-        "script, so write a for-loop variable as %%i rather than %i. Output is "
-        "truncated at 32 KB. Use timeout_ms to control the deadline.";
+        "Commands start in the task folder, so relative paths need no 'cd' to it "
+        "first. A 'cd' or an exported variable stays in effect for later "
+        "commands; the current directory is returned as cwd, and a note says "
+        "when it is not the task folder. On Windows without a POSIX shell, "
+        "commands run as a cmd.exe script, so write a for-loop variable as %%i "
+        "rather than %i. Very long output keeps its start and its end, with a "
+        "line between them saying how much was left out. A command gets " +
+        std::to_string(DEFAULT_TIMEOUT_MS / 1000) +
+        " seconds unless timeout_ms asks for more, as a long build or test run needs. "
+        "Set description: what it's for, in plain words.";
     info.parameters = {
         {"command", ToolParamType::STRING, /*required=*/true,
          "The shell command to execute"},
         {"timeout_ms", ToolParamType::INTEGER, /*required=*/false,
-         "Timeout in milliseconds (default: 30000)"},
+         "Timeout in milliseconds (default: " + std::to_string(DEFAULT_TIMEOUT_MS) + ")"},
+        {"description", ToolParamType::STRING, /*required=*/false,
+         "What this is for, in 3-8 plain words in the user's language "
+         "(\"Listing files in src\"). Shown as the step's title; never changes what runs."},
     };
+    info.displayOnlyArgs = {"description"};
     info.callback = [session](const json& args) {
         return doBashExecute(session ? *session : defaultSession(), args);
     };
@@ -85,13 +96,37 @@ ToolInfo BashTools::bashExecute(std::shared_ptr<ShellSession> session) {
     info.grantScope = [](const json& args) {
         return shellCommandScope(args.value("command", ""), !detectShell().empty());
     };
-    info.needsConfirm = [](const json& args) {
-        return !isReadOnlyShellCommand(args.value("command", ""), !detectShell().empty());
+    info.needsConfirm = [session](const json& args) {
+        const ShellSession& shell = session ? *session : defaultSession();
+        return !isReadOnlyShellCommand(args.value("command", ""), !detectShell().empty(), shell.cwd());
     };
     return info;
 }
 
-bool BashTools::setWorkingDirectory(const std::string& dir) { return defaultSession().setCwd(dir); }
+namespace {
+std::string durationText(int ms) {
+    if (ms % 60000 == 0) return std::to_string(ms / 60000) + (ms == 60000 ? " minute" : " minutes");
+    if (ms % 1000 == 0) return std::to_string(ms / 1000) + " s";
+    return std::to_string(ms) + " ms";
+}
+
+// One folder however the shell spells it: on Windows Git Bash reports C:\x as /c/x, and case doesn't count.
+std::string comparableFolder(std::string p) {
+#ifdef _WIN32
+    if (p.size() >= 2 && p[0] == '/' && std::isalpha(static_cast<unsigned char>(p[1])) && (p.size() == 2 || p[2] == '/')) {
+        p = std::string(1, p[1]) + ":" + (p.size() == 2 ? "/" : p.substr(2));
+    }
+    std::replace(p.begin(), p.end(), '\\', '/');
+    for (char& c : p) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+#endif
+    while (p.size() > 1 && p.back() == '/' && !(p.size() == 3 && p[1] == ':')) p.pop_back();
+    return p;
+}
+
+bool sameFolder(const std::string& a, const std::string& b) { return comparableFolder(a) == comparableFolder(b); }
+}  // namespace
 
 json BashTools::doBashExecute(ShellSession& session, const json& args) {
     std::string command = args.value("command", "");
@@ -104,35 +139,34 @@ json BashTools::doBashExecute(ShellSession& session, const json& args) {
         timeoutMs = DEFAULT_TIMEOUT_MS;
     }
 
-    ProcessResult result = session.run(command, timeoutMs, MAX_OUTPUT_BYTES);
-
-    // Truncate stdout/stderr if needed
-    std::string stdoutStr = result.stdout_output;
-    std::string stderrStr = result.stderr_output;
-
-    static constexpr const char* TRUNCATION_MSG = "\n... [output truncated at 32 KB]";
-    static const size_t TRUNC_LEN = std::strlen(TRUNCATION_MSG);
-    if (stdoutStr.size() > MAX_OUTPUT_BYTES) {
-        stdoutStr.resize(MAX_OUTPUT_BYTES - TRUNC_LEN);
-        stdoutStr += TRUNCATION_MSG;
-    }
-    if (stderrStr.size() > MAX_OUTPUT_BYTES) {
-        stderrStr.resize(MAX_OUTPUT_BYTES - TRUNC_LEN);
-        stderrStr += TRUNCATION_MSG;
-    }
+    const ProcessResult result =
+        session.run(command, timeoutMs, detail::kCommandOutputHeadBytes, detail::kCommandOutputTailBytes);
 
     json out = {
-        {"stdout", stdoutStr},
-        {"stderr", stderrStr},
+        {"stdout", result.stdoutText()},
+        {"stderr", result.stderrText()},
         {"exit_code", result.exitCode},
         {"timed_out", result.timedOut},
         {"cwd", session.cwd()},
     };
+    if (result.outputCut()) out["output_truncated"] = true;
     if (result.cancelled) out["cancelled"] = true;
     if (!result.timedOut && !result.cancelled) {
         const std::string answer = answerExit(command, result.exitCode);
         if (!answer.empty()) out["expected_exit"] = answer;
     }
+    std::string note;
+    if (result.timedOut) {
+        note = "The command was stopped at its time limit of " + durationText(timeoutMs) +
+               ". If it needs longer, run it again with a larger timeout_ms.";
+    }
+    if (!sameFolder(session.cwd(), session.startCwd())) {
+        note += std::string(note.empty() ? "" : " ") + "The shell is now in " + session.cwd() +
+                ", not the task folder " + session.startCwd() +
+                ", so later commands and relative paths start there. 'cd' back or call "
+                "reset_shell_session to return.";
+    }
+    if (!note.empty()) out["note"] = note;
     return out;
 }
 
@@ -183,22 +217,13 @@ std::vector<std::string> lastStageWords(const std::string& command) {
     if (inWord) words.push_back(word);
     return words;
 }
-
-// "C:\Git\usr\bin\grep.exe" as "grep".
-std::string programName(std::string word) {
-    const size_t slash = word.find_last_of("/\\");
-    if (slash != std::string::npos) word = word.substr(slash + 1);
-    word = detail::lowerAscii(std::move(word));
-    if (word.size() > 4 && word.compare(word.size() - 4, 4, ".exe") == 0) word.resize(word.size() - 4);
-    return word;
-}
 }  // namespace
 
 std::string BashTools::answerExit(const std::string& command, int exitCode) {
     if (exitCode != 1) return "";
     const std::vector<std::string> words = lastStageWords(command);
     if (words.empty()) return "";
-    const std::string name = programName(words[0]);
+    const std::string name = detail::programName(words[0]);
     // Each program's own documented exit 1 (grep(1), diff(1), findstr /?, fc /?); 2 and up still fail.
     for (const char* searcher : {"grep", "egrep", "fgrep", "rg", "findstr"}) {
         if (name == searcher) return name + " exits 1 when nothing matches";
@@ -303,10 +328,63 @@ ToolInfo BashTools::resetShellSession(std::shared_ptr<ShellSession> session) {
 
 namespace {
 
+#ifndef _WIN32
+// Whether a folder on PATH holds `program`, without starting anything.
+bool onPath(const std::string& program) {
+    std::istringstream path(getEnvVar("PATH"));
+    for (std::string dir; std::getline(path, dir, ':');) {
+        if (dir.empty()) continue;
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(std::filesystem::u8path(dir) / program, ec) && !ec) return true;
+    }
+    return false;
+}
+#endif
+
+// Whether `program` starts and says it is Python 3.
+bool isPython3(const std::string& program) {
+#ifdef _WIN32
+    // cmd /c drops the first and last quote of a line that starts with one, so the line gets an extra pair.
+    const std::string probe = "\"" + program + " --version\"";
+#else
+    const std::string probe = program + " --version";
+#endif
+    try {
+        const ProcessResult r = ProcessRunner::run(probe, 5000);
+        return r.exitCode == 0 && (r.stdout_output + r.stderr_output).find("Python 3") != std::string::npos;
+    } catch (const std::exception&) {
+        return false;  // not startable counts as not there
+    }
+}
+
+}  // namespace
+
+BashTools::Python BashTools::findPython() {
+    // Found on PATH without running it where the name says enough: starting a program is
+    // the slow part of an agent's own start, and many agents starting together queue on it.
+#ifdef _WIN32
+    // By full path: cmd.exe would run a python.bat in the working folder first.
+    for (const auto& program : findProgramsOnPath("python")) {
+        if (program.find("WindowsApps") == std::string::npos) return {"python", "\"" + program + "\""};
+    }
+    const std::string launcher = findProgramOnPath("py");
+    if (!launcher.empty()) return {"py -3", "\"" + launcher + "\" -3"};
+    // `python3` is usually a Store stub that runs nothing, so it counts only once it answers.
+    const std::string python3 = findProgramOnPath("python3");
+    if (!python3.empty() && isPython3("\"" + python3 + "\"")) return {"python3", "\"" + python3 + "\""};
+#else
+    if (onPath("python3")) return {"python3", "python3"};
+    if (isPython3("python")) return {"python", "python"};
+#endif
+    return {};
+}
+
+namespace {
+
 // Python and which of the libraries for documents and data it has, found by
 // find_spec, which imports nothing.
 // Asked each call: the model may have just installed one.
-json pythonLibraries(bool (*available)(const std::string&)) {
+json pythonLibraries() {
     const std::vector<std::string> libraries = {"pandas", "openpyxl", "docx", "pptx",
                                                 "pypdf", "pdfplumber", "numpy", "matplotlib"};
     std::string list;
@@ -314,34 +392,15 @@ json pythonLibraries(bool (*available)(const std::string&)) {
     // Drops the working folder from the module path, keeping user site-packages that -I would hide.
     const std::string code = "import sys;sys.path[:1]==['']and sys.path.pop(0);import importlib.util as u;"
                              "print(' '.join(n for n in [" + list + "] if u.find_spec(n)))";
-    std::string probe;
-    std::string shown;
+    const BashTools::Python python = BashTools::findPython();
+    if (python.command.empty()) return json{{"found", false}};
+    const std::string& shown = python.command;
 #ifdef _WIN32
-    (void)available;
-    // By full path, skipping the Store's app alias, which runs nothing.
-    for (const auto& program : findProgramsOnPath("python")) {
-        if (program.find("WindowsApps") != std::string::npos) continue;
-        // cmd /c drops the first and last quote of a line that starts with one, so the line gets an extra pair.
-        probe = "\"\"" + program + "\" -c \"" + code + "\"\"";
-        shown = "python";
-        break;
-    }
-    if (probe.empty()) {
-        const std::string launcher = findProgramOnPath("py");
-        if (!launcher.empty()) {
-            probe = "\"\"" + launcher + "\" -3 -c \"" + code + "\"\"";
-            shown = "py -3";
-        }
-    }
+    // cmd /c drops the first and last quote of a line that starts with one, so the line gets an extra pair.
+    const std::string probe = "\"" + python.program + " -c \"" + code + "\"\"";
 #else
-    for (const char* program : {"python3", "python"}) {
-        if (!available(program)) continue;
-        probe = std::string(program) + " -c \"" + code + "\"";
-        shown = program;
-        break;
-    }
+    const std::string probe = python.program + " -c \"" + code + "\"";
 #endif
-    if (probe.empty()) return json{{"found", false}};
     try {
         const ProcessResult r = ProcessRunner::run(probe, 15000);
         if (r.exitCode != 0) {
@@ -449,7 +508,7 @@ json BashTools::doEnvInspect(const json& /*args*/) {
         tools[name] = isToolAvailable(name);
     }
     result["tools"] = tools;
-    result["python"] = pythonLibraries(&isToolAvailable);
+    result["python"] = pythonLibraries();
 
     return result;
 }

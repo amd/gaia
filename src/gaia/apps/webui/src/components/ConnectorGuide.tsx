@@ -64,11 +64,17 @@ export const CONNECTOR_GUIDES: Record<string, GuideStep[]> = {
         { title: 'guide.tavily.key', body: 'guide.tavily.keyBody', link: { href: 'https://app.tavily.com/', label: 'guide.tavily.keyLink' } },
         { title: 'guide.pasteIt' },
     ],
+    'mcp-cloudish': [
+        { title: 'guide.cloudish.deploy', body: 'guide.cloudish.deployBody' },
+        { title: 'guide.cloudish.status', body: 'guide.cloudish.statusBody' },
+        { title: 'guide.cloudish.storage', body: 'guide.cloudish.storageBody' },
+    ],
 };
 
 /** Field hints a guide doesn't cover, so they stay beside their field. */
 const KEPT_HINTS: Record<string, string[]> = {
     microsoft_work: ['tenant_id'],
+    'mcp-cloudish': ['CLOUDISH_API_KEY'],
 };
 
 export function hasConnectorGuide(id: string): boolean {

@@ -177,3 +177,52 @@ func TestFrameContextWarning(t *testing.T) {
 		})
 	}
 }
+
+// Lemonade counted 410K of a 1M window while the estimate saw 100K: the meter
+// shows what the server holds, updated during the turn, thinking included.
+func TestContextMeterShowsTheMeasuredLoad(t *testing.T) {
+	m, now := frameChat(t, 120, 24)
+	startTurn(m, *now, "refactor the solver")
+	r := report(90000, 2000)
+	r.Window = 1_000_000
+	r.Thinking = 120000
+	r.Used = 410000
+	r.Other = 15000
+	r.Measured = &event.ContextMeasured{Source: "lemonade", PromptTokens: 409000, CompletionTokens: 1000, Window: 1_000_000}
+	m.takeContextUsage(r)
+	if h, _ := m.contextHint(); h.text != "ctx 41%" {
+		t.Errorf("measured meter read %q, want ctx 41%%", h.text)
+	}
+	got := m.contextBreakdown()
+	for _, want := range []string{"Model server load: 410.0k of 1000.0k tokens (41%), counted by Lemonade", "thinking sent back", "120.0k", "chat formatting and other", "15.0k"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("breakdown lacks %q:\n%s", want, got)
+		}
+	}
+}
+
+// gaiacpp reports the load Lemonade counted, so /context runs there: the
+// breakdown once a report came, and before one, why it may never come.
+func TestContextRunsOnGaiacpp(t *testing.T) {
+	m := nativeChat(t)
+	updated, _ := m.submit("/context")
+	next := updated.(ChatModel)
+	if next.streaming || gateError(next) != "" {
+		t.Fatalf("/context on gaiacpp was refused or sent: streaming=%v, %q", next.streaming, gateError(next))
+	}
+	before := next.messages[len(next.messages)-1].Content
+	if !strings.Contains(before, "gaiacpp sends one after each model call Lemonade counts") {
+		t.Errorf("before a report, /context on gaiacpp printed %q", before)
+	}
+
+	r := report(90000, 2000)
+	r.Window = 1_000_000
+	r.Used = 410000
+	r.Measured = &event.ContextMeasured{Source: "lemonade", PromptTokens: 409000, CompletionTokens: 1000, Window: 1_000_000}
+	next.takeContextUsage(r)
+	updated, _ = next.submit("/context")
+	after := updated.(ChatModel).messages
+	if got := after[len(after)-1].Content; !strings.Contains(got, "Model server load: 410.0k of 1000.0k tokens (41%), counted by Lemonade") {
+		t.Errorf("after a report, /context on gaiacpp printed:\n%s", got)
+	}
+}

@@ -5,7 +5,8 @@
 Dependabot writes `src/gaia/apps/webui/package-lock.json` with npm 11. Most
 workflows that install that lockfile pin Node 22, whose bundled npm is 10, so
 those steps now install with npm 11 while keeping Node and npm caching as they
-were. The one Node 24 install is left bare because Node 24 already ships npm 11.
+were. The two Node 24 installs (the final and the release-candidate publishers)
+are left bare because Node 24 already ships npm 11.
 The headless installer journeys install the same lockfile from shell and
 PowerShell scripts, so they are pinned here too.
 """
@@ -62,6 +63,23 @@ CASES = [
         "npm ci --omit=dev --ignore-scripts",
         None,
     ),
+    # The RC publisher reuses the final's anchored steps (Node 24, bare
+    # npm ci, no cache), so it carries the same pin.
+    (
+        ".github/workflows/publish.yml",
+        "publish-npm-rc",
+        "24",
+        "npm ci --omit=dev --ignore-scripts",
+        None,
+    ),
+    # The phone app type-checks against the Agent UI's source; it installs its own lockfile too.
+    (
+        ".github/workflows/test_mobile.yml",
+        "test-phone-app",
+        "22",
+        "npx -y npm@11 ci",
+        None,
+    ),
     (
         ".github/workflows/pypi.yml",
         "build",
@@ -75,6 +93,14 @@ CASES = [
         "22",
         "npx -y npm@11 ci",
         None,
+    ),
+    # The generated-files check needs the webui dev dependency behind gen-api-types.
+    (
+        ".github/workflows/generated_files.yml",
+        "check",
+        "22",
+        "npx -y npm@11 ci",
+        CACHE_PATH,
     ),
     (
         ".github/workflows/test_electron.yml",
@@ -189,8 +215,14 @@ def test_agent_ui_install_matches_dependabot_npm(
         assert setup["with"]["cache"] in ("npm", RELEASE_GATED_NPM)
         assert setup["with"]["cache-dependency-path"] == cache_path
 
+    default_wd = ((job.get("defaults") or {}).get("run") or {}).get(
+        "working-directory", ""
+    )
     installs = [
-        lines for step in job["steps"] if (lines := _npm_ci_lines(step.get("run")))
+        lines
+        for step in job["steps"]
+        if (step.get("working-directory") or default_wd) == TARGET
+        and (lines := _npm_ci_lines(step.get("run")))
     ]
     assert installs == [[command]]
 

@@ -3,12 +3,13 @@
 
 /** Settings > Automations lists what GAIA runs on its own and pauses, resumes or removes it. */
 
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AutomationsSettings, daysPhrase, everyPhrase } from '../AutomationsSettings';
 import { useActiveAgentStore } from '../../../stores/activeAgentStore';
 import { useChatStore } from '../../../stores/chatStore';
 import { translator } from '../../../i18n/useT';
+import { REMOVE_UNDO_MS } from '../../../utils/undo';
 import type { Automation } from '../../../services/automationsApi';
 
 const DIGEST: Automation = {
@@ -46,6 +47,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     useActiveAgentStore.setState({ current: null });
     useChatStore.setState({ locale: 'en', settingsSection: null });
@@ -118,31 +120,136 @@ describe('AutomationsSettings', () => {
         await waitFor(() => expect(calls.some((c) => c.key === 'POST /automations/a1b2c3d4/resume')).toBe(true));
     });
 
-    it('removes only after the confirmation, and cancel keeps it', async () => {
-        let items = [DIGEST];
+    it('hides the card at once on Remove with an Undo notice, and commits once when the window runs out', async () => {
+        let items: Automation[] = [DIGEST];
+        routes = {
+            'GET /automations': () => ({ body: { automations: items, delivers: true } }),
+            'DELETE /automations/a1b2c3d4': () => { items = []; return { body: DIGEST }; },
+        };
+        render(<AutomationsSettings />);
+        const removeButton = await screen.findByRole('button', { name: 'Remove' });
+        vi.useFakeTimers();
+        fireEvent.click(removeButton);
+
+        expect(screen.queryByRole('alertdialog')).toBeNull();
+        expect(screen.queryByText(/Remove “Inbox digest”/)).toBeNull();
+        expect(screen.queryByText(/GAIA stops running it/)).toBeNull();
+        expect(screen.queryByText('Inbox digest')).toBeNull();
+        expect(screen.queryByText(/No automations yet/)).toBeNull();
+        expect(screen.getByRole('status')).toHaveTextContent('Deleted "Inbox digest"');
+        expect(screen.getByRole('button', { name: /Undo/ })).toBeTruthy();
+        expect(calls.some((c) => c.key.startsWith('DELETE'))).toBe(false);
+
+        await act(async () => { await vi.advanceTimersByTimeAsync(REMOVE_UNDO_MS); });
+        vi.useRealTimers();
+
+        const deletes = calls.filter((c) => c.key === 'DELETE /automations/a1b2c3d4');
+        expect(deletes).toHaveLength(1);
+        expect(deletes[0].headers['x-gaia-ui']).toBe('1');
+        expect(await screen.findByText(/No automations yet/)).toBeTruthy();
+        expect(screen.queryByRole('status')).toBeNull();
+    });
+
+    it('brings the card back on Undo with no delete request, even after the window', async () => {
+        let items: Automation[] = [DIGEST];
+        routes = {
+            'GET /automations': () => ({ body: { automations: items, delivers: true } }),
+            'DELETE /automations/a1b2c3d4': () => { items = []; return { body: DIGEST }; },
+        };
+        render(<AutomationsSettings />);
+        const removeButton = await screen.findByRole('button', { name: 'Remove' });
+        vi.useFakeTimers();
+        fireEvent.click(removeButton);
+        expect(screen.queryByText('Inbox digest')).toBeNull();
+
+        fireEvent.click(screen.getByRole('button', { name: /Undo/ }));
+        expect(screen.getByText('Inbox digest')).toBeTruthy();
+        expect(screen.queryByRole('status')).toBeNull();
+
+        await act(async () => { await vi.advanceTimersByTimeAsync(REMOVE_UNDO_MS); });
+        vi.useRealTimers();
+
+        expect(screen.getByText('Inbox digest')).toBeTruthy();
+        expect(calls.some((c) => c.key.startsWith('DELETE'))).toBe(false);
+    });
+
+    it('commits the first delete at once when a second one starts, and Undo restores the second', async () => {
+        let items: Automation[] = [DIGEST, CI];
+        routes = {
+            'GET /automations': () => ({ body: { automations: items, delivers: true } }),
+            'DELETE /automations/a1b2c3d4': () => { items = items.filter((i) => i.id !== DIGEST.id); return { body: DIGEST }; },
+            'DELETE /automations/c1c1c1c1': () => { items = items.filter((i) => i.id !== CI.id); return { body: CI }; },
+        };
+        render(<AutomationsSettings />);
+        const digestCard = (await screen.findByText('Inbox digest')).closest('li')!;
+        vi.useFakeTimers();
+        fireEvent.click(within(digestCard).getByRole('button', { name: 'Remove' }));
+        expect(screen.queryByText('Inbox digest')).toBeNull();
+
+        const ciCard = screen.getByText('Main CI').closest('li')!;
+        fireEvent.click(within(ciCard).getByRole('button', { name: 'Remove' }));
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+        expect(calls.filter((c) => c.key === 'DELETE /automations/a1b2c3d4')).toHaveLength(1);
+        expect(calls.some((c) => c.key === 'DELETE /automations/c1c1c1c1')).toBe(false);
+        expect(screen.getByRole('status')).toHaveTextContent('Deleted "Main CI"');
+        vi.useRealTimers();
+        await waitFor(() => expect(screen.queryByText('Inbox digest')).toBeNull());
+        vi.useFakeTimers();
+
+        fireEvent.click(screen.getByRole('button', { name: /Undo/ }));
+        expect(screen.getByText('Main CI')).toBeTruthy();
+
+        await act(async () => { await vi.advanceTimersByTimeAsync(REMOVE_UNDO_MS); });
+        vi.useRealTimers();
+
+        expect(screen.getByText('Main CI')).toBeTruthy();
+        expect(calls.some((c) => c.key === 'DELETE /automations/c1c1c1c1')).toBe(false);
+        expect(calls.filter((c) => c.key === 'DELETE /automations/a1b2c3d4')).toHaveLength(1);
+    });
+
+    it('commits on pagehide exactly once, so a reload cannot lose the delete', async () => {
+        let items: Automation[] = [DIGEST];
         routes = {
             'GET /automations': () => ({ body: { automations: items, delivers: true } }),
             'DELETE /automations/a1b2c3d4': () => { items = []; return { body: DIGEST }; },
         };
         render(<AutomationsSettings />);
         fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
-        const sheet = screen.getByRole('alertdialog');
-        fireEvent.click(within(sheet).getByRole('button', { name: 'Cancel' }));
         expect(calls.some((c) => c.key.startsWith('DELETE'))).toBe(false);
 
-        fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
-        fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove' }));
+        fireEvent(window, new Event('pagehide'));
+        fireEvent(window, new Event('pagehide'));
+
+        await waitFor(() => expect(calls.filter((c) => c.key === 'DELETE /automations/a1b2c3d4')).toHaveLength(1));
         expect(await screen.findByText(/No automations yet/)).toBeTruthy();
+        expect(calls.filter((c) => c.key === 'DELETE /automations/a1b2c3d4').length).toBe(1);
     });
 
-    it('keeps the chat hint in the remove dialog on both agents', async () => {
+    it('shows the card again with the backend reason when the committed delete fails', async () => {
+        routes = {
+            'GET /automations': () => ({ body: { automations: [DIGEST], delivers: true } }),
+            'DELETE /automations/a1b2c3d4': () => ({ status: 500, body: { detail: 'automations.json is not writable' } }),
+        };
+        render(<AutomationsSettings />);
+        const removeButton = await screen.findByRole('button', { name: 'Remove' });
+        vi.useFakeTimers();
+        fireEvent.click(removeButton);
+
+        await act(async () => { await vi.advanceTimersByTimeAsync(REMOVE_UNDO_MS); });
+        vi.useRealTimers();
+
+        expect(await screen.findByText('Inbox digest')).toBeTruthy();
+        expect(await screen.findByRole('alert')).toHaveTextContent('automations.json is not writable');
+        expect(calls.filter((c) => c.key === 'DELETE /automations/a1b2c3d4')).toHaveLength(1);
+    });
+
+    it('keeps the ask in chat hint in the pane intro on gaiacpp', async () => {
         useActiveAgentStore.setState({ current: 'gaiacpp' });
         routes = { 'GET /automations': () => ({ body: { automations: [DIGEST], delivers: true } }) };
         render(<AutomationsSettings />);
-        fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
-        const sheet = screen.getByRole('alertdialog');
-        expect(sheet.textContent).toMatch(/ask GAIA in chat/);
-        expect(sheet.textContent).not.toMatch(/switch to Full-featured/);
+        expect(await screen.findByText(/To add one or change what it does, ask GAIA in chat/)).toBeTruthy();
+        expect(screen.queryByText(/switch to Full-featured/)).toBeNull();
     });
 
     it('shows the backend reason when a change fails', async () => {

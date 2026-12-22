@@ -294,15 +294,6 @@ void check(const json& root, const json& v, const json& s, const std::string& pa
 
 }  // namespace
 
-const std::vector<std::string>& resultSchemaKeywords() {
-    static const std::vector<std::string> all = [] {
-        std::vector<std::string> v(checkedKeywords().begin(), checkedKeywords().end());
-        v.insert(v.end(), noteKeywords().begin(), noteKeywords().end());
-        return v;
-    }();
-    return all;
-}
-
 std::string resultSchemaProblem(const json& schema) {
     if (!schema.is_object() && !schema.is_boolean()) return "the schema must be a JSON object";
     return problemIn(schema, schema, "#", 0);

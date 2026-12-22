@@ -4,12 +4,17 @@ description: "The tray icon, closing and quitting, the browser pane, updates, go
 icon: "window-maximize"
 ---
 
-The desktop app keeps GAIA running in the tray, updates when you say so, and can go back to an earlier version.
+The desktop app keeps GAIA running in the tray, downloads updates and asks before installing them, and can go back to an earlier version.
 
 ## The tray icon
 
-The desktop app keeps an icon in the system tray (the menu bar on macOS). Its
-badge shows what GAIA is doing, by shape as well as colour:
+GAIA keeps an icon in the system tray (the menu bar on macOS) that shows what it is doing. Hover over it for a short status, or click it to open the menu: jump to a chat that needs you, start a **New chat**, or choose **Quit GAIA**. Three switches under **Settings → General → Desktop app** control whether GAIA keeps running when you close the window and starts when you sign in.
+
+<AccordionGroup>
+
+<Accordion title="What the badge on the icon means">
+
+The badge shows what GAIA is doing, by shape as well as colour:
 
 | Badge | Meaning |
 |---|---|
@@ -24,7 +29,9 @@ most trays show no tooltip, the first line of the menu says the same thing.
 On Windows, the taskbar button also shows a dot when a chat needs you or a
 notification is unread.
 
-The menu:
+</Accordion>
+
+<Accordion title="The tray menu">
 
 - **Status line**, for example `Gemma-4-E4B-it on GPU · idle`.
 - **Needs you**: each chat waiting on you. Click one to open it.
@@ -46,8 +53,14 @@ in the tray. A GAIA that sits in the tray or minimised, unused, for 15 minutes
 unloads its models to give their memory back; your next message loads the
 model again. [Change the wait or turn it off](/guides/agent-ui/settings). If you quit, or restart from the update chip, while an
 answer is being written or a document is indexing, GAIA asks first and says
-that the answer will be lost; when idle it doesn't ask. Keeping GAIA running
-puts an update off until you next quit.
+that the answer will be lost; when idle it doesn't ask. With **Download it and
+ask me** (the default), quitting never installs an update. Only with **Install
+it automatically** does keeping GAIA running put an update off until you next
+quit.
+
+</Accordion>
+
+<Accordion title="The three desktop switches">
 
 **Settings → General → Desktop app** has three switches, each applied as soon
 as you flip it:
@@ -64,6 +77,10 @@ as you flip it:
   from the next launch. On Windows a launch at sign-in always starts in the
   tray.
 
+</Accordion>
+
+<Accordion title="Linux desktops with no tray icons (stock GNOME)">
+
 On a Linux desktop that shows no tray icons, such as stock GNOME, closing the
 window minimizes GAIA instead. Click GAIA in the
 dock to bring it back, or in the Activities overview where no dock is on screen
@@ -72,26 +89,38 @@ the tray** stays off there, because there's no tray to open the window from.
 No extension is needed. GAIA doesn't appear under GNOME's **Background Apps**:
 that list shows Flatpak apps only.
 
+</Accordion>
+
+</AccordionGroup>
+
 ## Close, quit and restart
 
-Chats, documents and schedules are saved on disk as you go. What happens to work in progress depends on what stopped:
+Chats, documents and schedules are saved on disk as you go. Closing the window only hides it, so replies and indexing keep going; quitting GAIA or shutting down the PC stops them, and you send the message again to retry.
+
+<Accordion title="What happens to work in progress, by case">
 
 | What happened | A reply being written | A document being indexed |
 |---------------|-----------------------|--------------------------|
 | You switch chats, open Memory or Scheduled, or close the browser tab | Keeps going; reopen the chat to watch it finish | Keeps going |
 | You close the desktop window | Keeps going: the window hides to the tray (or, on a desktop with no tray, minimizes to the dock) and GAIA keeps running. With that turned off, closing quits (next row) | Keeps going |
 | The desktop window stops working (its page crashed, or the PC ran out of memory) | Keeps going: GAIA says its window stopped working and offers **Reload window**, which brings the window back on the running GAIA, or **Quit GAIA** | Keeps going |
-| You quit GAIA, it crashes, or the PC shuts down | Stops. On the next start the reply shows what it had written so far, which tools it had started, then "This answer was interrupted when GAIA closed. Send again to retry." A scheduled run cut short shows the same in its chat. | Stops. On the next start it shows as **Failed** with **Retry**, and "Indexing was interrupted when GAIA closed" under the document |
+| You quit GAIA, it crashes, or the PC shuts down | Stops. On the next start the reply shows what it had written so far, the steps it had taken (each command with what it printed), which tools it had started, then "This answer was interrupted when GAIA closed." A scheduled run cut short shows the same in its chat. | Stops. On the next start it shows as **Failed** with **Retry**, and "Indexing was interrupted when GAIA closed" under the document |
 
 GAIA never re-runs an interrupted reply by itself: it may already have run tools, and running them twice is not safe. Send the message again to retry, or press **Try again** under the reply. While GAIA is still starting, Try again leaves the question and the reply as they are and says to try again in a moment.
 
+A command the reply ran may have started work that keeps going without GAIA, such as a job running in the background. Such a reply says so and offers **Continue** beside Try again. Continue keeps the reply and asks GAIA to pick up from what it already did: GAIA reads the commands it ran and the end of what each printed, so it can check on that job instead of starting a second one. Try again deletes the reply and asks the question from the start.
+
+</Accordion>
+
 ## Browser pane
 
-The desktop app has a browser beside the chat, so you can read a page and talk
-to GAIA about it without switching windows. Press **Cmd+Shift+B** (macOS) or
-**Ctrl+Shift+B** (Windows and Linux), or click the globe button in the chat's
-title bar, to show or hide it. The shortcut works while you're typing in a page
-in the pane too. The browser pane isn't in the web version of the Agent UI.
+The desktop app has a browser beside the chat, so you can read a page and talk to GAIA about it without switching windows. You can point at part of a page and ask about it, and GAIA can open, read and use pages in the pane too, for example to preview a page it just built. To show or hide it, click the globe button in the chat's title bar, press **Cmd+Shift+B** (macOS) or **Ctrl+Shift+B** (Windows and Linux), or type `/gaia-browser` (alias `/browser`) in the chat composer to open the pane and direct your message to it. The browser pane isn't in the web version of the Agent UI.
+
+<AccordionGroup>
+
+<Accordion title="The toolbar, tabs and sizing">
+
+The shortcut works while you're typing in a page in the pane too.
 
 - **Tabs.** **+** opens a new tab, which lists the pages this chat opened recently.
   Links that open a new window open as a new tab in the pane instead.
@@ -132,6 +161,10 @@ in the pane too. The browser pane isn't in the web version of the Agent UI.
   and so is whether each chat has its pane open. The pane and the session
   panel share the right side, so opening one closes the other.
 
+</Accordion>
+
+<Accordion title="What pages in the pane can and can't do">
+
 Pages in the pane run sandboxed and apart from GAIA. They can't use your
 camera, microphone, location or notifications, and the pane says so when a page
 asks. Downloads always ask where to save. Only http and https pages open:
@@ -139,13 +172,17 @@ asks. Downloads always ask where to save. Only http and https pages open:
 is GAIA's own local service. While a dialog or menu is open over the pane, the
 page shows as a still picture and comes back live when you close it.
 
+</Accordion>
+
+</AccordionGroup>
+
 ### Send page elements to the chat
 
-Point at part of a page and ask about it. Press **Cmd+Shift+S** (macOS) or
-**Ctrl+Shift+S** (Windows and Linux), or click **Select element** in the pane's
-toolbar, then click an element in the page. It gets an outline labelled with
-its tag and class, and a chip such as `button.primary "Save"` appears above the
-message box.
+Point at part of a page and ask about it. Click **Select element** in the pane's toolbar (or press **Cmd+Shift+S** on macOS, **Ctrl+Shift+S** on Windows and Linux), then click an element in the page. A chip such as `button.primary "Save"` appears above the message box, and you ask your question.
+
+<Accordion title="Picking several elements, and what gets sent">
+
+Picking an element outlines it, labelled with its tag and class.
 
 - **Shift-click** adds more elements, up to eight per message.
 - **Up and Down arrows** move the last pick to its parent and back to a child.
@@ -164,12 +201,18 @@ something it does. The message keeps its chips, so you can see what you sent.
 GAIA can click a picked element directly, so "click the button I picked" works.
 A pick lasts until the page reloads or navigates; after that, pick it again.
 
+</Accordion>
+
 ### GAIA uses the pane
 
+Ask "what does this page say?", "any console errors here?", "fill in this form" or "open localhost:5173 and check the settings page", and GAIA opens the pane if it was closed, reads the page and can click and type in it. You can take over at any time: press **Pause** on the strip above the page, or just click or type in it.
+
+<AccordionGroup>
+
+<Accordion title="What GAIA opens, and how you stay in control">
+
 GAIA can open pages in the pane, read the one you're looking at, and click,
-type and press keys in it, inside its frames too. Ask "what does this page say?", "any console errors
-here?", "fill in this form" or "open localhost:5173 and check the settings
-page", and the pane opens if it was closed. Pages GAIA opens get their own tab;
+type and press keys in it, inside its frames too. Pages GAIA opens get their own tab;
 it never navigates away from a page you opened.
 
 While GAIA reads a page, a strip above it says **GAIA is reading this page**.
@@ -189,11 +232,21 @@ each step happen.
 - **Your Responsive choice wins.** GAIA can show a page at a phone or tablet
   size or in dark mode to check how it looks, but if you picked a size, it
   stays, and GAIA tells you so.
+- **GAIA never signs in or types a password.** It asks you to sign in
+  yourself in the pane, and the pane keeps that sign-in.
+
+Only the chat open in the window uses the pane. A chat in the terminal, on your
+phone, or in another window keeps using GAIA's own headless browser, and each
+browser tool result says which browser answered.
+
+</Accordion>
+
+<Accordion title="When GAIA asks first">
+
 - **Buttons that can't be undone ask first.** Before GAIA clicks something like
   **Delete**, **Place order** or **Create account**, you get an **Allow once**
   prompt, even on a page on this PC. Pressing Enter or Space, or typing and
   pressing Enter, asks the same way on a page that shows such a button.
-
 - **Dev servers GAIA started need no approval.** A server GAIA started for
   this chat is read straight away, so previewing what it built just works.
 - **Any other site asks first, `localhost` included,** with **Allow once**,
@@ -203,6 +256,19 @@ each step happen.
   page moves to another site while GAIA is reading it,
   the move is stopped, and if it moves on its own later, you still see it but
   GAIA is told only where it went.
+- **Frames from another site ask for that site.** GAIA can read, click and
+  type inside frames, including ones from another site, but a frame doesn't
+  inherit the page's approval: before reading or acting in a frame from a
+  site other than the page's own or the chat's dev servers, GAIA asks for that
+  site, with the same **Allow once**, **Always allow** and **Deny**. Until
+  you approve it, the frame is left out of what GAIA reads, and GAIA takes no
+  picture of a page that shows it. A sandboxed or `data:` frame has no site
+  to approve, so GAIA never reads or acts in one.
+
+</Accordion>
+
+<Accordion title="Pictures, console, scripts and page dialogs">
+
 - **GAIA can take a picture of the page** and read its console messages and
   network requests, which helps when a page you're building misbehaves. On a
   page on this PC it can also run a short script to check what the page doesn't
@@ -219,26 +285,20 @@ each step happen.
   "Delete account?". If GAIA opened the box and its turn ends without an
   answer, the box is cancelled, so the page is never left frozen. GAIA never
   answers a box in a tab you paused or made private.
-- **Frames from another site ask for that site.** GAIA can read, click and
-  type inside frames, including ones from another site, but a frame doesn't
-  inherit the page's approval: before reading or acting in a frame from a
-  site other than the page's own or the chat's dev servers, GAIA asks for that
-  site, with the same **Allow once**, **Always allow** and **Deny**. Until
-  you approve it, the frame is left out of what GAIA reads, and GAIA takes no
-  picture of a page that shows it. A sandboxed or `data:` frame has no site
-  to approve, so GAIA never reads or acts in one.
-- **GAIA never signs in or types a password.** It asks you to sign in
-  yourself in the pane, and the pane keeps that sign-in.
 
-Only the chat open in the window uses the pane. A chat in the terminal, on your
-phone, or in another window keeps using GAIA's own headless browser, and each
-browser tool result says which browser answered.
+</Accordion>
+
+</AccordionGroup>
 
 ### Dev servers
 
-GAIA can start your project's dev server and show it in the pane. Ask "start
-the dev server and show me the home page", and GAIA runs the server, waits for
-its port to answer, and opens it in a pane tab.
+If you build web projects, GAIA can start your project's dev server and show it in the pane. Ask "start the dev server and show me the home page". GAIA asks before it runs the server, then opens it in a pane tab. The settings below are for developers.
+
+<AccordionGroup>
+
+<Accordion title="For developers: plain HTML folders and .gaia/launch.json">
+
+GAIA runs the server, waits for its port to answer, and opens it in a pane tab.
 
 **A folder of plain HTML needs no setup.** Ask GAIA to build a page and show
 it, and it serves the folder on `127.0.0.1` and `::1`, so nothing else on your
@@ -278,6 +338,13 @@ the top of the project. When that file exists, GAIA uses it:
   `PYTHONUNBUFFERED`, and names starting `VITE_`, `NEXT_PUBLIC_`, `REACT_APP_`
   or `PUBLIC_`. The server gets your `PATH`, home folder and locale from
   GAIA's environment, and none of its keys or tokens.
+- **No file yet?** GAIA writes one for you, then asks before running it.
+- **The project and `cwd` must be in folders this chat may use.**
+
+</Accordion>
+
+<Accordion title="For developers: approval, network access and one-at-a-time rules">
+
 - **Only this PC reaches a dev server.** Once the port answers, GAIA checks
   the address the server listens on. A server listening on all network
   interfaces or on a network address is stopped, with a message saying how to
@@ -286,7 +353,6 @@ the top of the project. When that file exists, GAIA uses it:
   when the command has none, and refuses one bound elsewhere; the approval
   shows the command with it. Servers also get `HOST=127.0.0.1`, and `env`
   may set `HOST` or `HOSTNAME` only to a loopback address.
-- **No file yet?** GAIA writes one for you, then asks before running it.
 - **Starting asks first** and shows the exact command, folder and port.
   **Always allow** covers that exact command for this chat; if the command,
   folder, port or `env` changes, GAIA asks again. Writing or editing the file
@@ -298,7 +364,11 @@ the top of the project. When that file exists, GAIA uses it:
 - **Logs.** Each server's output goes to one log file of at most 1 MB in the
   app's data folder. Ask "any errors in the dev server?" and GAIA reads the
   error lines, or lines holding some text.
-- **The project and `cwd` must be in folders this chat may use.**
+
+</Accordion>
+
+<Accordion title="For developers: who owns a server, and what stops it">
+
 - **Servers start only this way.** A shell command or Python script that
   starts a server (`python -m http.server`, `npm run dev`, `serve_forever()`)
   is refused, because those tools wait for the command to finish and would
@@ -314,7 +384,15 @@ the top of the project. When that file exists, GAIA uses it:
   stops the servers it left running, checking each process is still the one
   it started.
 
+</Accordion>
+
+</AccordionGroup>
+
 ## Terminal
+
+The desktop app has a terminal beside the chat for commands GAIA shows you to run yourself. Open it with the terminal button in the chat header or `` Ctrl+` ``. **Run in terminal** on a command in an answer types it in for you; nothing runs until you press Enter, and **Send result to GAIA** hands the output back.
+
+<Accordion title="How the terminal works, and what GAIA can see">
 
 The desktop app has a terminal built in, for commands GAIA shows you to run
 yourself: a sign-in that asks questions, a step you declined earlier, or anything
@@ -344,6 +422,8 @@ started. Quitting while a command runs asks first. PowerShell, bash and zsh repo
 when a command ends; with another shell the terminal shows no Finished or Failed
 line and offers **Send what's on screen to GAIA** instead.
 
+</Accordion>
+
 ## Keeping the PC awake
 
 GAIA keeps the PC from idle-sleeping while a chat is working; see [Notifications](/guides/agent-ui/control#notifications) for the battery level it stops at. If the PC does sleep mid-reply, see [Long responses](/guides/agent-ui/chat#long-responses).
@@ -358,10 +438,11 @@ the OS can't check isn't checked.
 
 ## Updates and installing a specific version
 
-GAIA downloads each new release in the background, then asks you to restart into
-it. Nothing installs until you say so, unless you choose automatic installs.
-Everything lives in **Settings → General →
-Updates** (desktop installer only):
+GAIA downloads each new release in the background, then asks you to restart into it. Nothing installs until you say so, unless you choose **Install it automatically**. Everything lives in **Settings → General → Updates** (desktop installer only). To step back from a version that causes problems, use **Go back to GAIA vX** or **Install a specific version…** in the same place.
+
+<AccordionGroup>
+
+<Accordion title="The Updates settings">
 
 - **When an update is available** — what GAIA does with a new release:
   - **Download it and ask me** (the default). The corner chip says **GAIA vX is
@@ -371,8 +452,9 @@ Updates** (desktop installer only):
   - **Only tell me**. Nothing downloads until you click **Update now** on the chip or
     **Update to vX** here.
 - **Include release candidates** — off by default. On, GAIA also offers `vX.Y.Z-rcN`
-  test builds, handled the same way as any other update. A release candidate build
-  is offered newer candidates either way.
+  test builds, handled the same way as any other update. On a release candidate
+  build the switch shows on and can't be changed, because newer candidates are
+  offered either way.
 - **Check for updates**, then **Update to vX** or **Restart to install** when one is
   waiting.
 - **Not now** — the ✕ on the chip skips that version: the chip stays away for it,
@@ -390,10 +472,23 @@ version's backend, so the first launch afterwards downloads nothing for it. A re
 that would leave no working app, such as one with no disk space, is refused with the
 reason.
 
-**On a Mac** the app can't install updates itself yet, because its builds aren't
+Checks read the [GitHub releases](https://github.com/amd/gaia/releases) and take the
+newest one on your channel that publishes this platform's update. When none does,
+the Updates section says so rather than "up to date", and you install from the
+releases page instead.
+
+</Accordion>
+
+<Accordion title="Updates on a Mac">
+
+The app can't install updates itself yet, because its builds aren't
 signed with an Apple Developer ID ([#7061](https://github.com/amd/gaia/issues/7061)).
 A new release still shows, with a **Download** link to its release page instead of
 **Update now**; install the `.dmg` from there.
+
+</Accordion>
+
+<Accordion title="What's new after an update">
 
 **What's new:** the first time GAIA starts after an update to a final release, it
 shows a short list of what's new and what's fixed, with a link to the full release
@@ -405,6 +500,10 @@ newest first, up to three, with a link to the rest. The list is in English. GAIA
 remembers the last version it ran in `~/.gaia/whats_new.json`, so this works in the
 browser too, and the terminal app shares that record: whichever app starts first after
 an update shows the list, and the other doesn't repeat it.
+
+</Accordion>
+
+<Accordion title="Pinning and going back a version">
 
 **Pinning:** after installing a specific version, GAIA stays on it and offers no
 updates. The Updates section shows "Pinned to vX.Y.Z"; click **Unpin** to resume.
@@ -425,12 +524,9 @@ it like any other go-back; the newer version stays one **Unpin** away. The card 
 older version lacks the fixes released since, security fixes included. If you keep GAIA
 running when it asks to restart, the older version installs when GAIA restarts or quits.
 
-Checks read the [GitHub releases](https://github.com/amd/gaia/releases) and take the
-newest one on your channel that publishes this platform's update. When none does,
-the Updates section says so rather than "up to date", and you install from the
-releases page instead.
+</Accordion>
 
-### Platform support
+<Accordion title="Platform support">
 
 | Platform | Specific-version install and Go back |
 |----------|-----------------|
@@ -443,9 +539,17 @@ releases page instead.
 The version list only shows releases that have an installer for your current platform. Releases without a matching artifact are filtered out automatically.
 </Note>
 
+</Accordion>
+
+</AccordionGroup>
+
 ## Uninstall
 
-On Windows, uninstall via Windows Settings → Apps → Installed apps → GAIA. On Ubuntu, `sudo apt remove gaia-desktop`. [Uninstalling](/guides/install#uninstalling) covers every platform and what is kept.
+On Windows, uninstall via Windows Settings → Apps → Installed apps → GAIA. [Uninstalling](/guides/install#uninstalling) covers every platform and what is kept.
+
+<Accordion title="Ubuntu, npm and Python CLI uninstall commands">
+
+On Ubuntu, `sudo apt remove gaia-desktop`.
 
 <Tabs>
   <Tab title="npm">
@@ -480,3 +584,5 @@ On Windows, uninstall via Windows Settings → Apps → Installed apps → GAIA.
     ```
   </Tab>
 </Tabs>
+
+</Accordion>

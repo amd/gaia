@@ -18,8 +18,15 @@ import time
 
 import pytest
 
+from gaia.agents.tools.browser_use_tools import BrowserUseToolsMixin
 from gaia.browser import driver as browser_driver
-from gaia.browser.errors import BrowserError, ElementNotFound, LoginTimedOut
+from gaia.browser.errors import (
+    BrowserError,
+    ElementNotFound,
+    LoginTimedOut,
+    NavigationBlocked,
+    NavigationFailed,
+)
 from gaia.browser.snapshot import render
 
 pytestmark = pytest.mark.skipif(
@@ -482,12 +489,7 @@ def test_a_clicked_link_to_a_blocked_address_is_refused(guarded_driver, ssrf_url
 def test_a_redirect_to_a_blocked_address_never_returns_its_body(
     guarded_driver, ssrf_url
 ):
-    """The server, not the agent, chooses where a 302 goes.
-
-    Playwright follows a server-side redirect inside the network stack without
-    re-entering the route handler, so the request IS made. What must not happen
-    is the response becoming model context.
-    """
+    """The server, not the agent, chooses where a 302 goes."""
     with pytest.raises(BrowserError) as excinfo:
         guarded_driver.goto(f"{ssrf_url}/redir")
     assert "INTERNAL-SECRET-BODY" not in str(excinfo.value)
@@ -516,6 +518,396 @@ def test_an_allowed_navigation_still_works(own_guarded_driver, ssrf_url):
     """The guard must not block the ordinary case."""
     snap = own_guarded_driver.goto(f"{ssrf_url}/index.html")
     assert "index.html" in snap["url"]
+
+
+# ------------------------------------------------------------- redirects
+
+
+class _Site:
+    """A local site that records every request and connection it gets."""
+
+    def __init__(self, host: str, respond):
+        import http.server
+
+        self.requests: list = []
+        self.connections = 0
+        site = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def _answer(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                site.requests.append(
+                    {
+                        "method": self.command,
+                        "path": self.path,
+                        "body": body.decode(),
+                        "cookie": self.headers.get("Cookie") or "",
+                        "authorization": self.headers.get("Authorization") or "",
+                    }
+                )
+                status, headers, page = respond(self.path)
+                page = page.encode()
+                self.send_response(status)
+                for name, value in {
+                    "Content-Type": "text/html",
+                    **dict(headers),
+                }.items():
+                    self.send_header(name, value)
+                self.send_header("Content-Length", str(len(page)))
+                self.end_headers()
+                self.wfile.write(page)
+
+            do_GET = do_POST = _answer
+
+            def log_message(self, *a):  # noqa: D102 — quiet
+                pass
+
+        class Server(http.server.ThreadingHTTPServer):
+            def get_request(self):
+                got = super().get_request()
+                site.connections += 1
+                return got
+
+        self._server = Server(("127.0.0.1", 0), Handler)
+        self.url = f"http://{host}:{self._server.server_address[1]}"
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+
+    def got(self, path: str) -> dict:
+        """The one request for ``path``."""
+        hits = [r for r in self.requests if r["path"] == path]
+        assert len(hits) == 1, self.requests
+        return hits[0]
+
+    def close(self):
+        self._server.shutdown()
+        self._server.server_close()
+
+
+CACHEABLE = ("Cache-Control", "max-age=600")
+
+
+@pytest.fixture
+def redirecting():
+    """``(driver, home, other, refused)``; ``home`` and ``other`` differ by host, so not in cookies."""
+    sites: dict = {}
+
+    def home(path):
+        other, refused = sites["other"].url, sites["refused"].url
+        if path.startswith("/ahead/") or path.startswith("/rules-"):
+            return _speculative_page(path.removeprefix("/ahead"), refused)
+        if path.startswith("/count"):
+            n = int(path[len("/count") :])
+            if n:
+                return 302, [("Location", f"/count{n - 1}")], ""
+            return 200, [], "<title>Counted</title>"
+        routes = {
+            "/login": (302, [("Location", f"{other}/welcome")]),
+            "/login-here": (302, [("Location", "/account/home")]),
+            "/login-303": (303, [("Location", "/account/home")]),
+            "/keep": (307, [("Location", f"{other}/received")]),
+            "/keep-refused": (307, [("Location", f"{refused}/received")]),
+            "/relative/start": (302, [("Location", "../account/home")]),
+            "/sso": (302, [("Location", "/sso2"), ("Set-Cookie", "step=1; Path=/")]),
+            "/sso2": (302, [("Location", f"{other}/welcome")]),
+            "/to-refused": (302, [("Location", f"{refused}/page"), CACHEABLE]),
+            "/via-other": (302, [("Location", f"{other}/to-refused")]),
+        }
+        if path in routes:
+            return (*routes[path], "")
+        pages = {
+            "/form": "".join(
+                f'<form method="post" action="{action}">'
+                '<input type="hidden" name="user" value="ada">'
+                f"<button>{action}</button></form>"
+                for action in (
+                    "/login",
+                    "/login-here",
+                    "/login-303",
+                    "/keep",
+                    "/keep-refused",
+                )
+            ),
+            "/account/home": '<title>Home</title><a href="next">next</a>',
+            "/account/next": "<title>Next</title>",
+            "/frames": '<title>Frames</title><iframe src="/login"></iframe>'
+            '<iframe src="/to-refused"></iframe>',
+            "/popups": '<a target="_blank" href="/login">good</a>'
+            '<a target="_blank" href="/to-refused">bad</a>',
+        }
+        return 200, [], pages.get(path, "<title>Page</title>")
+
+    def other(path):
+        if path == "/to-refused":
+            return 302, [("Location", f"{sites['refused'].url}/page")], ""
+        return (
+            200,
+            [("Set-Cookie", "session=other; Path=/")],
+            '<title>Welcome</title><p>other site</p><a href="inside">inside</a>',
+        )
+
+    sites["home"] = _Site("127.0.0.1", home)
+    sites["other"] = _Site("localhost", other)
+    sites["refused"] = _Site(
+        "127.0.0.1", lambda path: (200, [CACHEABLE], "REFUSED-BODY")
+    )
+
+    def allow(url):
+        return not url.startswith(sites["refused"].url)
+
+    d = browser_driver.PlaywrightDriver(headless=True, allow_navigation=allow)
+    d.start()
+    try:
+        yield d, sites["home"], sites["other"], sites["refused"]
+    finally:
+        d.close()
+        for site in sites.values():
+            site.close()
+
+
+def _click_named(driver, snap, name):
+    ref = next(e["ref"] for e in snap["elements"] if e["name"] == name)
+    return driver.click(ref)
+
+
+def _origin(driver):
+    return driver._submit(lambda: driver._page.evaluate("window.origin"))
+
+
+def test_a_post_redirected_to_another_site_arrives_as_a_plain_get(redirecting):
+    driver, home, other, _ = redirecting
+    driver.goto(f"{home.url}/sso2")  # sets the other site's cookie
+    other.requests.clear()
+    driver._submit(
+        lambda: driver._context.add_cookies(
+            [{"name": "home", "value": "1", "url": home.url}]
+        )
+    )
+    after = _click_named(driver, driver.goto(f"{home.url}/form"), "/login")
+    sent = home.got("/login")
+    assert (sent["method"], sent["body"]) == ("POST", "user=ada")
+    assert "home=1" in sent["cookie"]
+    arrived = other.got("/welcome")
+    assert (arrived["method"], arrived["body"]) == ("GET", "")
+    assert arrived["cookie"] == "session=other"
+    assert after["url"] == f"{other.url}/welcome"
+    assert _origin(driver) == other.url
+
+
+def test_a_link_on_the_page_a_redirect_led_to_stays_on_its_site(redirecting):
+    driver, home, other, _ = redirecting
+    snap = driver.goto(f"{home.url}/login")
+    assert snap["url"] == f"{other.url}/welcome"
+    assert _click_named(driver, snap, "inside")["url"] == f"{other.url}/inside"
+
+
+@pytest.mark.parametrize("action", ["/login-here", "/login-303"])
+def test_a_post_redirected_on_the_same_site_becomes_a_get(redirecting, action):
+    driver, home, _, _ = redirecting
+    after = _click_named(driver, driver.goto(f"{home.url}/form"), action)
+    arrived = home.got("/account/home")
+    assert (arrived["method"], arrived["body"]) == ("GET", "")
+    assert after["url"] == f"{home.url}/account/home"
+    assert _click_named(driver, after, "next")["title"] == "Next"
+
+
+def test_a_relative_redirect_resolves_against_the_page_that_sent_it(redirecting):
+    driver, home, _, _ = redirecting
+    snap = driver.goto(f"{home.url}/relative/start")
+    assert snap["url"] == f"{home.url}/account/home"
+
+
+def test_a_307_keeps_the_method_and_body(redirecting):
+    driver, home, other, _ = redirecting
+    after = _click_named(driver, driver.goto(f"{home.url}/form"), "/keep")
+    arrived = other.got("/received")
+    assert (arrived["method"], arrived["body"]) == ("POST", "user=ada")
+    assert after["url"] == f"{other.url}/received"
+
+
+def test_a_307_to_a_refused_address_sends_it_nothing(redirecting):
+    driver, home, _, refused = redirecting
+    _click_named(driver, driver.goto(f"{home.url}/form"), "/keep-refused")
+    assert home.got("/keep-refused")["body"] == "user=ada"
+    assert refused.connections == 0
+
+
+def test_a_cookie_set_on_a_redirect_is_kept_for_its_own_site(redirecting):
+    driver, home, other, _ = redirecting
+    snap = driver.goto(f"{home.url}/sso")
+    assert snap["url"] == f"{other.url}/welcome"
+    assert home.got("/sso2")["cookie"] == "step=1"
+    assert other.got("/welcome")["cookie"] == ""
+    assert {c["name"]: c["domain"] for c in driver.cookies()} == {
+        "step": "127.0.0.1",
+        "session": "localhost",
+    }
+
+
+def test_sign_in_headers_do_not_follow_a_redirect_to_another_site(redirecting):
+    driver, home, other, _ = redirecting
+    with_login = home.url.replace("http://", "http://ada:pw@")
+    driver.goto(f"{with_login}/login")
+    assert other.got("/welcome")["authorization"] == ""
+
+
+@pytest.mark.parametrize("path", ["/to-refused", "/via-other"])
+def test_a_refused_redirect_target_receives_no_request(redirecting, path):
+    driver, home, _, refused = redirecting
+    with pytest.raises(NavigationBlocked, match=refused.url):
+        driver.goto(f"{home.url}{path}")
+    assert refused.connections == 0
+
+
+def test_frames_follow_redirects_and_are_screened(redirecting):
+    driver, home, other, refused = redirecting
+    snap = driver.goto(f"{home.url}/frames")
+    assert snap["title"] == "Frames"
+    frames = driver._submit(lambda: [f.url for f in driver._page.frames])
+    assert f"{other.url}/welcome" in frames
+    assert home.got("/to-refused")
+    assert refused.connections == 0
+
+
+def test_popups_follow_redirects_and_are_screened(redirecting):
+    driver, home, other, refused = redirecting
+    after = _click_named(driver, driver.goto(f"{home.url}/popups"), "good")
+    assert after["url"] == f"{other.url}/welcome"
+    _click_named(driver, driver.back(), "bad")
+    assert home.got("/to-refused")
+    assert refused.connections == 0
+
+
+SPECULATIVE = [
+    f"{kind}-{target}"
+    for kind in ("prefetch", "prerender", "header", "link-prerender")
+    for target in ("direct", "redirected")
+]
+
+
+def _speculative_page(path, refused):
+    """The page at ``path``, which asks for ``refused`` to be loaded ahead of a click."""
+    import json
+
+    kind, _, target = path.strip("/").rpartition("-")
+    url = f"{refused}/page" if target == "direct" else "/to-refused"
+    action = "prerender" if kind == "prerender" else "prefetch"
+    rules = json.dumps(
+        {action: [{"source": "list", "urls": [url], "eagerness": "immediate"}]}
+    )
+    if kind == "rules":
+        return 200, [("Content-Type", "application/speculationrules+json")], rules
+    headers, head = [], ""
+    if kind == "header":
+        headers = [("Speculation-Rules", f'"/rules-{target}"')]
+    elif kind in ("prefetch", "prerender"):
+        head = f'<script type="speculationrules">{rules}</script>'
+    else:
+        rel = {
+            "link-prerender": 'rel="prerender"',
+            "link": 'rel="prefetch"',
+            "link-document": 'rel="prefetch" as="document"',
+        }[kind]
+        head = f'<link {rel} href="{url}">'
+    return 200, headers, f'{head}<title>Ahead</title><a href="{url}">go</a>'
+
+
+@pytest.mark.parametrize("name", SPECULATIVE)
+def test_a_page_cannot_have_a_refused_address_loaded_ahead(redirecting, name):
+    driver, home, _other, refused = redirecting
+    snap = driver.goto(f"{home.url}/ahead/{name}")
+    assert snap["title"] == "Ahead"
+    driver._submit(lambda: driver._page.wait_for_timeout(1000))
+    assert refused.connections == 0
+    _click_named(driver, snap, "go")
+    assert refused.connections == 0
+
+
+@pytest.mark.parametrize("kind", ["link", "link-document"])
+@pytest.mark.parametrize("target", ["direct", "redirected"])
+def test_a_click_is_screened_when_the_answer_is_already_cached(
+    redirecting, kind, target
+):
+    driver, home, _other, refused = redirecting
+    snap = driver.goto(f"{home.url}/ahead/{kind}-{target}")
+    driver._submit(lambda: driver._page.wait_for_timeout(1000))
+    assert [r["path"] for r in refused.requests] == ["/page"]  # now in the cache
+
+    driver._last_blocked = None
+    after = _click_named(driver, snap, "go")
+
+    assert driver._last_blocked == f"{refused.url}/page"
+    assert "REFUSED-BODY" not in after["text"]
+    assert len(refused.requests) == 1
+
+
+def test_turning_off_loading_ahead_keeps_playwrights_own_switches():
+    from playwright.sync_api import sync_playwright
+
+    def feature_lists(browser):
+        arguments = browser.new_browser_cdp_session().send(
+            "Browser.getBrowserCommandLine"
+        )["arguments"]
+        # Chromium keeps the last value of a repeated switch.
+        lists = dict(a.split("=", 1) for a in arguments if "able-features=" in a)
+        return {switch: set(names.split(",")) for switch, names in lists.items()}
+
+    driver = browser_driver.PlaywrightDriver(allow_navigation=lambda url: True)
+    with sync_playwright() as pw:
+        launch = pw.chromium.launch
+        pw.chromium.launch = lambda headless, args=(): launch(
+            headless=True, args=[*args, "--enable-automation"]
+        )
+        default = feature_lists(pw.chromium.launch(headless=True))
+        ours = feature_lists(driver._launch(pw))
+    assert default["--disable-features"]
+    for switch, features in browser_driver.NO_SPECULATIVE_LOADS.items():
+        assert ours[switch] == default[switch] | {features}
+
+
+def test_playwrights_switches_are_read_once(monkeypatch):
+    from playwright.sync_api import sync_playwright
+
+    monkeypatch.setattr(browser_driver, "_playwright_switches", None)
+    driver = browser_driver.PlaywrightDriver(
+        headless=True, allow_navigation=lambda url: True
+    )
+    launches = []
+    with sync_playwright() as pw:
+        launch = pw.chromium.launch
+        pw.chromium.launch = lambda **kw: launches.append(kw) or launch(**kw)
+        driver._launch(pw).close()
+        driver._launch(pw).close()
+    assert len(launches) == 3
+    assert launches[1] == launches[2]
+
+
+def test_redirects_are_followed_up_to_the_limit(redirecting):
+    driver, home, _, _ = redirecting
+    limit = browser_driver.MAX_REDIRECT_HOPS
+    assert driver.goto(f"{home.url}/count{limit}")["title"] == "Counted"
+    home.requests.clear()
+    with pytest.raises(NavigationFailed, match=f"more than {limit} redirects"):
+        driver.goto(f"{home.url}/count{limit + 5}")
+    assert len(home.requests) == limit + 1
+
+
+def test_saved_page_storage_survives_with_screening_on(redirecting):
+    """Reading and restoring localStorage loads each origin inside Playwright."""
+    driver, home, _, _ = redirecting
+    driver.goto(f"{home.url}/form")
+    driver._submit(lambda: driver._page.evaluate("localStorage.setItem('k', 'v')"))
+    state = driver.storage_state()
+    assert state["origins"][0]["localStorage"] == [{"name": "k", "value": "v"}]
+    again = browser_driver.PlaywrightDriver(
+        headless=True, storage_state=state, allow_navigation=lambda url: True
+    )
+    again.start()
+    try:
+        again.goto(f"{home.url}/form")
+        read = again._submit(lambda: again._page.evaluate("localStorage.getItem('k')"))
+    finally:
+        again.close()
+    assert read == "v"
 
 
 # ------------------------------------------------------- popups & disabled
@@ -606,6 +998,65 @@ def test_a_stale_popup_is_not_adopted_by_a_later_click(driver, popup_url, nav_ur
     assert "search.html" in after["url"]
 
 
+# ---------------------------------------------------- a closed window
+
+
+class _Agent(BrowserUseToolsMixin):
+    """Bare host for the tools' driver handling."""
+
+
+def _agent_with(driver):
+    agent = _Agent()
+    agent._browser_driver = driver
+    return agent
+
+
+@pytest.mark.parametrize("close", ["window", "browser"])
+def test_a_browser_the_user_closed_is_replaced(page_url, close):
+    gone = browser_driver.PlaywrightDriver(headless=True)
+    gone.start()
+    agent = _agent_with(gone)
+    agent._authenticated_origins().add("https://example.com")
+    try:
+        assert gone.started and agent._ensure_driver() is gone
+        gone._submit(
+            lambda: (gone._page if close == "window" else gone._browser).close()
+        )
+        assert not gone.started
+        fresh = agent._ensure_driver()
+        assert fresh is not gone
+        assert fresh.snapshot()["url"] == "about:blank"
+        assert not agent._authenticated_origins()
+    finally:
+        agent.cleanup_browser_use()
+
+
+def test_a_popup_that_closes_between_calls_leaves_the_browser_usable(page_url):
+    """A sign-in popup closes itself once done; nothing is reading events then."""
+    d = browser_driver.PlaywrightDriver(headless=True)
+    d.start()
+    try:
+        snap = d.goto(page_url)
+        before = next(e["ref"] for e in snap["elements"] if e["name"] == "Go now")
+
+        def open_popup():
+            with d._page.expect_popup() as popup:
+                d._page.evaluate(
+                    "() => { const w = window.open('about:blank');"
+                    " setTimeout(() => w.close(), 1000); }"
+                )
+            d._page = popup.value
+
+        d._submit(open_popup)
+        time.sleep(2)
+        assert d.started
+        with pytest.raises(ElementNotFound):
+            d.click(before)
+        assert d.snapshot()["title"] == "Fixture"
+    finally:
+        d.close()
+
+
 # ------------------------------------------------ hard real-world shapes
 
 
@@ -625,6 +1076,12 @@ HARD_PAGES = {
         '<script>h.attachShadow({mode:"open"}).innerHTML='
         '"<p>Serial: SHADOW-9021</p><button id=b>Reboot device</button>"'
         "</script></body>"
+    ),
+    "shadow_blocks.html": (
+        "<!doctype html><title>Panel</title><body><div id=h></div>"
+        '<script>h.attachShadow({mode:"open"}).innerHTML='
+        '"<style>p{color:red}</style><p>Serial</p><p>v<b>2</b>.1</p>'
+        '<p hidden>HIDDEN-1</p>"</script></body>'
     ),
     "dupe.html": (
         "<!doctype html><title>Accounts</title><body>"
@@ -709,6 +1166,13 @@ def test_text_inside_a_shadow_root_is_readable(driver, hard_url):
     snap = driver.goto(f"{hard_url}/shadow.html")
     assert "SHADOW-9021" in (snap.get("text") or "")
     assert driver.find("SHADOW-9021")["matches"], "find cannot see shadow text"
+
+
+def test_shadow_root_text_keeps_its_blocks_apart(driver, hard_url):
+    """``textContent`` ran "Serial" into "v2.1" and read the stylesheet out."""
+    snap = driver.goto(f"{hard_url}/shadow_blocks.html")
+    assert snap["text"] == "Serial v2.1"
+    assert driver.find("v2.1")["matches"] == ["Serial v2.1"]
 
 
 def test_repeated_labels_carry_enough_context_to_tell_apart(driver, hard_url):

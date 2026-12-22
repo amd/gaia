@@ -46,6 +46,10 @@ using json = nlohmann::json;
 /// the caller to supply an explicit mimeType.
 GAIA_API std::string detectImageMimeType(const std::uint8_t* data, std::size_t size);
 
+/// Why a FastFlowLM (NPU) model can't be sent an image of this MIME type, or "".
+/// FastFlowLM 1.0.15 takes PNG, JPEG and WebP only.
+GAIA_API std::string npuImageRefusal(const std::string& modelId, const std::string& mimeType);
+
 /// A single piece of message content — either text or a base64 data-URI image.
 struct ContentPart {
     enum class Kind { TEXT, IMAGE_URL };
@@ -87,6 +91,16 @@ public:
 
     /// Produce the raw data URI string (same value as toContentPart().imageUrl).
     GAIA_API std::string toDataUri() const;
+
+    /// The most pixels a picture is sent to a model with. A 1400x900 screenshot
+    /// crashes Qwen4 on Loom, and past this size every model only gets slower.
+    static constexpr std::size_t kMaxModelPixels = 1000000;
+
+    /// This image with at most maxPixels pixels, proportions kept, re-encoded
+    /// as PNG (transparency flattened onto white). An image already within the
+    /// limit, or a WebP (not decodable here), comes back unchanged.
+    /// Throws std::invalid_argument when the bytes don't decode as an image.
+    GAIA_API Image fitWithin(std::size_t maxPixels = kMaxModelPixels) const;
 
 private:
     Image() = default;
@@ -246,8 +260,8 @@ struct ToolParameter {
     ToolParamType type = ToolParamType::UNKNOWN;
     bool required = true;
     std::string description;
-    /// The JSON schema sent for this parameter in place of the bare type, for an array or
-    /// object whose shape the model must be told. Null = type and description only.
+    /// The JSON schema sent for this parameter in place of the bare type, for a parameter
+    /// whose shape the model must be told. Null = type and description only.
     json schema = nullptr;
 };
 
@@ -293,6 +307,10 @@ struct ToolInfo {
     bool atomic = false;
     ToolPolicy policy = ToolPolicy::ALLOW;                // default = backwards-compatible
     bool enabled = true;                                  // false = hidden from prompt + rejected on execute
+    // false = held back from the sent tool list, so it costs prompt room only
+    // when a run picks it into the starting set or reaches it through
+    // call_tool. Still searchable, still runnable, still permission-checked.
+    bool listed = true;
     std::optional<ToolValidateCallback> validateArgs;     // per-tool argument validator
 
     // MCP metadata (populated when tool comes from MCP server)
@@ -328,6 +346,14 @@ struct ToolInfo {
     /// The file a draft is for, from the string arguments written before it
     /// (absolute, UTF-8). "" or a throw leaves the draft unnamed. Needs draftArgument.
     std::function<std::string(const json& written)> draftTarget;
+
+    /// False only when the tool never reads or changes the process's working folder
+    /// (including relative paths), so a multi-chat host can run it without locking it.
+    bool usesWorkingFolder = true;
+
+    /// Arguments that only title the call for a person (a command's "description").
+    /// The tool ignores them, and an approval or a no is remembered without them.
+    std::vector<std::string> displayOnlyArgs;
 };
 
 // ---- LLM Usage Statistics ----
@@ -340,6 +366,10 @@ struct UsageStats {
     int cachedTokens = 0;
     /// Largest single call, prompt plus completion: how full the window got.
     int peakContextTokens = 0;
+    /// Lemonade's own count of the latest call's whole prompt (x_lemonade_context); 0 when not sent.
+    int serverPromptTokens = 0;
+    /// The window one request gets on that server (capacity_tokens); 0 when not sent.
+    int serverWindow = 0;
 
     void operator+=(const UsageStats& other) {
         promptTokens += other.promptTokens;
@@ -347,6 +377,11 @@ struct UsageStats {
         totalTokens += other.totalTokens;
         cachedTokens += other.cachedTokens;
         peakContextTokens = (std::max)(peakContextTokens, other.peakContextTokens);  // parenthesised: windows.h defines max()
+        // A count describes one request, so the latest one stands.
+        if (other.serverPromptTokens > 0) {
+            serverPromptTokens = other.serverPromptTokens;
+            serverWindow = other.serverWindow;
+        }
     }
 
     json toJson() const {
@@ -381,6 +416,8 @@ struct ParsedResponse {
     std::optional<std::string> malformedToolCall;
     // Further tag-written calls in the same reply; only the first one is run.
     size_t droppedToolCalls = 0;
+    // A call written in a text reply, as written: one copied out of a file read is a quote.
+    std::string callText;
 };
 
 // ---- Agent Configuration ----
@@ -463,6 +500,9 @@ struct AgentConfig {
     /// hands the agent the whole chat each turn, or keeps its history.
     bool historyCompaction = false;
     int contextSize = 16384;    // LLM context window size in tokens (n_ctx)
+    /// Someone chose contextSize (a flag, setting or the turn), so a hosted model keeps it
+    /// instead of the window its provider lists (Agent::hostedContextWindow).
+    bool contextSizeChosen = false;
     int maxTokens = 4096;       // Max tokens in LLM response
     /// Size maxTokens each turn from the window the model is loaded with
     /// (localMaxOutputTokens) instead of using the fixed value.
@@ -481,6 +521,11 @@ struct AgentConfig {
     /// GAIA_EVICT_THRESHOLD and GAIA_EVICT_MIN_BATCH win.
     long evictThresholdTokens = 0;
     long evictMinBatchTokens = 0;
+    /// On a hosted model, a tool result over a quarter of the loaded window reaches the model as
+    /// a summary plus its read_tool_output id; one over half of it, or over a quarter on a local
+    /// model, is saved to the folder set with Agent::setToolResultFolder().
+    /// GAIA_TOOL_RESULT_SUMMARIES=on|off wins. Not JSON.
+    bool toolResultSummaries = true;
     /// The server is the user's own (GAIA's saved `external` choice): GAIA never reloads a
     /// model there, so the window it is loaded with is the budget. Set by the host, not JSON.
     bool usersServer = false;

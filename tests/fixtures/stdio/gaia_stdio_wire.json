@@ -7,6 +7,7 @@
       "tool_decision": { "fields": ["decision", "confirm_id"], "sent_by_tui": true },
       "full_access": { "fields": ["enabled"], "sent_by_tui": true },
       "accept_edits": { "fields": ["enabled"], "sent_by_tui": true },
+      "workspace": { "fields": ["enabled"], "sent_by_tui": true },
       "cancel": { "fields": [], "sent_by_tui": true },
       "clear_history": { "fields": [], "sent_by_tui": false }
     },
@@ -28,11 +29,15 @@
         "lemonade_reachable",
         "lemonade_version",
         "lemonade_base_url",
+        "lemonade_status",
         "agent_version",
         "gaia_version",
-        "skills"
+        "skills",
+        "permission_modes",
+        "commands_ask"
       ],
       "phase_extension": ["phase", "words", "chars"],
+      "command_output_extension": ["lines"],
       "warning_extension": ["level"],
       "history_cut_extension": ["history_cut"],
       "plan_extension": ["plan"],
@@ -76,6 +81,7 @@
         "documents",
         "history",
         "query",
+        "thinking",
         "history_budget",
         "history_used",
         "turns_in_view",
@@ -83,7 +89,10 @@
         "turns_summarized",
         "at_risk",
         "at_risk_tokens",
-        "used"
+        "used",
+        "estimated_used",
+        "other",
+        "measured"
       ]
     },
     "draft": { "fields": ["tool", "text", "target"] },
@@ -97,5 +106,6 @@
     "statuses": ["running", "waiting", "done", "failed"],
     "meta_fields": ["version", "id", "title", "kind", "status", "created_at", "updated_at", "pid", "turns"],
     "transcript_fields": ["user", "answer", "error"]
-  }
+  },
+  "lemonade_status_values": ["ok", "bad-address", "unauthorized", "server-error", "not-running", "unresponsive", "unreachable"]
 }

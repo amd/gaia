@@ -23,14 +23,6 @@ from gaia.security import PathValidator
 from gaia.ui._chat_helpers import _compute_allowed_paths, _extend_cached_scope
 
 
-@pytest.fixture(autouse=True)
-def _clean_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
 @pytest.fixture
 def layout(tmp_path, monkeypatch):
     """A chat scope plus an out-of-scope Documents folder holding the PDF.

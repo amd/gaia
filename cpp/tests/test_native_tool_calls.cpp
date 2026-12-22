@@ -18,15 +18,18 @@
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <deque>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <set>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include "support/mock_llm_server.h"
@@ -698,6 +701,7 @@ TEST(NativeToolCallsTest, Qwen35_2BThinksOnceOnFirstToolFailureOnly) {
 
 TEST(NativeToolCallsTest, Qwen35_2BSeedsStagePlanOnMultiStepAndAdvancesStages) {
     bench::MockLlmServer mock;
+    mock.passStageGateToQueue(true);
     // 1) Stage gate reply -> 3 stages
     mock.pushResponse(R"({
         "id":"gate-1","object":"chat.completion",
@@ -766,6 +770,7 @@ TEST(NativeToolCallsTest, Qwen35_2BSeedsStagePlanOnMultiStepAndAdvancesStages) {
 
 TEST(NativeToolCallsTest, Qwen35_2BSkipsStagePlanOnSimplePromptAndKeepsFirstReplyThinking) {
     bench::MockLlmServer mock;
+    mock.passStageGateToQueue(true);
     // Stage gate says null -> simple prompt
     mock.pushResponse(R"({
         "id":"gate-1","object":"chat.completion",
@@ -801,29 +806,97 @@ TEST(NativeToolCallsTest, Qwen35_2BSkipsStagePlanOnSimplePromptAndKeepsFirstRepl
     EXPECT_EQ(json::parse(bodies[1])["chat_template_kwargs"], (json{{"enable_thinking", true}}));
 }
 
-TEST(NativeToolCallsTest, NonFirstReplyModelDoesNotRunStageGate) {
+namespace {
+class StageAgent : public ToolAgent {
+public:
+    std::vector<json>* history;
+    StageAgent(const AgentConfig& cfg, std::vector<json>* h) : ToolAgent(cfg), history(h) {}
+    void registerTools() override {
+        ToolAgent::registerTools();
+        ToolInfo plan;
+        plan.name = "update_plan";
+        plan.description = "Update stage checklist";
+        plan.callback = [h = history](const json& args) -> json {
+            h->push_back(args);
+            return {{"status", "success"}};
+        };
+        toolRegistry().registerTool(std::move(plan));
+    }
+};
+
+const char* kTwoStageGate = R"({"id":"gate-1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant",
+    "content":"{\"stages\":[\"Open TradingView\",\"Draw the boxes\"]}"},"finish_reason":"stop"}]})";
+}  // namespace
+
+TEST(NativeToolCallsTest, EveryModelGetsTheStageCheckNotJustTheSmallQwen) {
     bench::MockLlmServer mock;
+    mock.passStageGateToQueue(true);
+    mock.pushResponse(kTwoStageGate);
     mock.pushResponse(kPlainAnswer);
-
-    class PlanToolAgent : public ToolAgent {
-    public:
-        using ToolAgent::ToolAgent;
-        void registerTools() override {
-            ToolAgent::registerTools();
-            ToolInfo plan;
-            plan.name = "update_plan";
-            plan.description = "Update stage checklist";
-            plan.callback = [](const json&) -> json { return {{"status", "success"}}; };
-            toolRegistry().registerTool(std::move(plan));
-        }
-    };
-
-    PlanToolAgent agent(makeCfg(mock.baseUrl(), "Gemma-4-E4B-it-GGUF"));
+    std::vector<json> plans;
+    StageAgent agent(makeCfg(mock.baseUrl(), "Gemma-4-E4B-it-GGUF"), &plans);
     agent.initForTest();
-    agent.processQuery("look up BTC price and compare recent trends then decide bottom", 5);
+    agent.processQuery("open trading view and highlight Q4 in the last 4 years", 5);
 
-    ASSERT_EQ(mock.receivedBodies().size(), 1u);
-    EXPECT_FALSE(json::parse(mock.receivedBodies()[0]).contains("response_format"));
+    ASSERT_EQ(mock.receivedBodies().size(), 2u);
+    const json gate = json::parse(mock.receivedBodies()[0]);
+    EXPECT_EQ(gate["response_format"], (json{{"type", "json_object"}}));
+    EXPECT_EQ(gate["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+    EXPECT_FALSE(gate.contains("reasoning_effort"));
+    ASSERT_FALSE(plans.empty());
+    EXPECT_EQ(plans[0]["items"][0]["content"], "Open TradingView");
+}
+
+TEST(NativeToolCallsTest, AVeniceModelsStageCheckTurnsThinkingOff) {
+    bench::MockLlmServer mock;
+    mock.passStageGateToQueue(true);
+    mock.setModelsList(
+        R"({"data":[{"id":"venice.deepseek-fast","recipe":"cloud","cloud_provider":"venice","labels":["cloud","chat"]}]})");
+    mock.pushResponse(kTwoStageGate);
+    mock.pushResponse(kPlainAnswer);
+    std::vector<json> plans;
+    StageAgent agent(makeCfg(mock.baseUrl(), "venice.deepseek-fast"), &plans);
+    agent.initForTest();
+    agent.processQuery("open trading view and highlight Q4 in the last 4 years", 5);
+
+    ASSERT_EQ(mock.receivedBodies().size(), 2u);
+    const json gate = json::parse(mock.receivedBodies()[0]);
+    EXPECT_EQ(gate.value("reasoning_effort", ""), "none");
+    EXPECT_FALSE(gate.contains("chat_template_kwargs")) << "a cloud model has no chat template switch";
+    EXPECT_FALSE(plans.empty());
+}
+
+TEST(NativeToolCallsTest, NoStageCheckWhereThinkingCantBeTurnedOff) {
+    for (const char* model : {"fireworks.deepseek-v4", "amd.deepseek-v4"}) {
+        bench::MockLlmServer mock;
+        mock.passStageGateToQueue(true);
+        mock.pushResponse(kPlainAnswer);
+        std::vector<json> plans;
+        AgentConfig cfg = makeCfg(mock.baseUrl(), model);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        StageAgent agent(cfg, &plans);
+        agent.initForTest();
+        agent.processQuery("open trading view and highlight Q4 in the last 4 years", 5);
+
+        ASSERT_EQ(mock.receivedBodies().size(), 1u) << model;
+        EXPECT_EQ(mock.stageCheckCount(), 0) << model;
+        EXPECT_FALSE(json::parse(mock.receivedBodies()[0]).contains("response_format")) << model;
+        EXPECT_TRUE(plans.empty()) << model;
+    }
+}
+
+TEST(NativeToolCallsTest, ASimpleRequestGetsNoStagesOnAnyModel) {
+    bench::MockLlmServer mock;
+    mock.passStageGateToQueue(true);
+    mock.pushResponse(R"({"id":"gate-1","object":"chat.completion",
+        "choices":[{"index":0,"message":{"role":"assistant","content":"{\"stages\": null}"},"finish_reason":"stop"}]})");
+    mock.pushResponse(kPlainAnswer);
+    std::vector<json> plans;
+    StageAgent agent(makeCfg(mock.baseUrl(), "Gemma-4-E4B-it-GGUF"), &plans);
+    agent.initForTest();
+    agent.processQuery("what is the capital of france", 5);
+    EXPECT_EQ(mock.receivedBodies().size(), 2u);
+    EXPECT_TRUE(plans.empty());
 }
 
 TEST(ModelRegistryTest, OnlyQwen35_2BAndItsTextTwinThinkFirstReply) {
@@ -1118,6 +1191,74 @@ TEST(NativeToolCallsTest, AssistantTextAlongsideToolCallsIsPreserved) {
             EXPECT_EQ(m["content"], "Let me check that.");
         }
     }
+}
+
+// The text Qwen4 on the NPU sent beside a real read_tool_output call (#10967).
+const std::string kLeftoverCallMarkup =
+    "<parameter name=\"offset\">9600\n</parameter>\n<parameter length>\n20000\n</parameter>\n"
+    "</function>\n</tool_call>\n";
+
+TEST(ToolCallMarkupTest, TextThatIsOnlyCallMarkupIsDropped) {
+    EXPECT_EQ(stripToolCallMarkup(kLeftoverCallMarkup), "");
+    EXPECT_EQ(stripToolCallMarkup("<tool_call>\n<function=read_file>\n<parameter=path>\na.txt\n</parameter>\n"
+                                  "</function>\n</tool_call>"),
+              "");
+    EXPECT_EQ(stripToolCallMarkup("<tool_call>{\"name\": \"echo\", \"arguments\": {}}</tool_call>"), "");
+    // Cut off inside a tag: the rest is still the call.
+    EXPECT_EQ(stripToolCallMarkup("<tool_call>\n<function=read_file>\n<parameter=pa"), "");
+}
+
+TEST(ToolCallMarkupTest, ProseBesideCallMarkupIsKept) {
+    EXPECT_EQ(stripToolCallMarkup("I'll read the next part of the file.\n" + kLeftoverCallMarkup),
+              "I'll read the next part of the file.");
+    EXPECT_EQ(stripToolCallMarkup("First part.\n<tool_call>\n<function=echo>\n<parameter=message>\nhi\n"
+                                  "</parameter>\n</function>\n</tool_call>\nThen the rest."),
+              "First part.\n\nThen the rest.");
+}
+
+TEST(ToolCallMarkupTest, TextWithoutCallMarkupPassesThroughUnchanged) {
+    const std::string prose = "  Let me check that.\nThe value is a < b, and <b>bold</b> stays.\n";
+    EXPECT_EQ(stripToolCallMarkup(prose), prose);
+    // Other names that share a prefix are not this markup.
+    EXPECT_EQ(stripToolCallMarkup("See <functions> and <parameters>."), "See <functions> and <parameters>.");
+    EXPECT_EQ(stripToolCallMarkup(""), "");
+}
+
+namespace {
+
+class ThoughtConsole : public SilentConsole {
+public:
+    explicit ThoughtConsole(std::vector<std::string>& thoughts) : thoughts_(thoughts) {}
+    void printThought(const std::string& thought) override { thoughts_.push_back(thought); }
+
+private:
+    std::vector<std::string>& thoughts_;
+};
+
+}  // namespace
+
+TEST(NativeToolCallsTest, CallMarkupBesideANativeCallIsNotShownAsANote) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCallsResponse(
+        R"([{"id":"call_1","type":"function","function":{"name":"echo","arguments":"{\"message\":\"x\"}"}}])",
+        json("Reading on.\n" + kLeftoverCallMarkup).dump()));
+    mock.pushResponse(toolCallsResponse(
+        R"([{"id":"call_2","type":"function","function":{"name":"ping","arguments":"{}"}}])",
+        json(kLeftoverCallMarkup).dump()));
+    mock.pushResponse(kPlainAnswer);
+
+    ToolAgent agent(makeCfg(mock.baseUrl(), kToolCallingModel));
+    agent.initForTest();
+    std::vector<std::string> thoughts;
+    agent.setOutputHandler(std::make_unique<ThoughtConsole>(thoughts));
+    agent.processQuery("check", 5);
+
+    EXPECT_EQ(agent.executed, (std::vector<std::string>{"echo", "ping"}));
+    for (const std::string& t : thoughts) {
+        EXPECT_EQ(t.find("<parameter"), std::string::npos) << t;
+        EXPECT_EQ(t.find("</tool_call>"), std::string::npos) << t;
+    }
+    EXPECT_NE(std::find(thoughts.begin(), thoughts.end(), "Reading on."), thoughts.end());
 }
 
 TEST(NativeToolCallsTest, ZeroArgumentToolCallDecodesToAnEmptyObject) {
@@ -1596,6 +1737,66 @@ TEST(NativeToolCallsTest, PruningDropsToolRepliesWhoseAssistantTurnIsGone) {
     }
 }
 
+// A message cap can cut inside a turn: the note goes on the oldest question left, and calls keep their results.
+TEST(NativeToolCallsTest, AMessageCapNotesTheOldestQuestionLeftAndKeepsCallsPaired) {
+    const std::string note = "[GAIA note: earlier turns of this chat are no longer shown to you";
+    bench::MockLlmServer mock;
+    AgentConfig cfg = makeCfg(mock.baseUrl(), kToolCallingModel);
+    cfg.maxHistoryMessages = 5;
+    ToolAgent agent(cfg);
+    agent.initForTest();
+    const auto notesIn = [&](const std::vector<Message>& messages) {
+        size_t n = 0;
+        for (const auto& m : messages) n += m.content.find(note) != std::string::npos ? 1 : 0;
+        return n;
+    };
+    const auto paired = [](const std::vector<Message>& messages) {
+        std::set<std::string> asked, answered;
+        for (const auto& m : messages) {
+            for (const auto& tc : m.toolCalls) asked.insert(tc.id);
+            if (m.role == MessageRole::TOOL && m.toolCallId.has_value()) answered.insert(*m.toolCallId);
+        }
+        return asked == answered;
+    };
+
+    // user, call, result, answer: four messages, under the cap.
+    mock.pushResponse(toolCallsResponse(
+        R"([{"id":"call_1","type":"function","function":{"name":"echo","arguments":"{\"message\":\"hi\"}"}}])"));
+    mock.pushResponse(kPlainAnswer);
+    agent.processQuery("say hi", 3);
+    EXPECT_EQ(notesIn(agent.history()), 0u) << "nothing has been dropped yet";
+
+    // Two more make six: the first question goes, leaving the first turn's call ahead of the second question.
+    mock.pushResponse(kPlainAnswer);
+    agent.processQuery("second question", 3);
+    auto history = agent.history();
+    EXPECT_TRUE(paired(history));
+    ASSERT_EQ(notesIn(history), 1u);
+    const auto firstUser = std::find_if(history.begin(), history.end(),
+                                        [](const Message& m) { return m.role == MessageRole::USER; });
+    ASSERT_NE(firstUser, history.end());
+    EXPECT_EQ(firstUser->content.rfind(note, 0), 0u) << firstUser->content;
+    EXPECT_NE(firstUser->content.find("\n\nsecond question"), std::string::npos) << firstUser->content;
+
+    // Further cuts move the note with the oldest question; it is never stacked.
+    for (const char* q : {"third question", "fourth question", "fifth question"}) {
+        mock.pushResponse(kPlainAnswer);
+        agent.processQuery(q, 3);
+        history = agent.history();
+        EXPECT_TRUE(paired(history)) << q;
+        EXPECT_EQ(notesIn(history), 1u) << q;
+        size_t inOneMessage = 0;
+        for (const auto& m : history) {
+            for (size_t at = m.content.find(note); at != std::string::npos; at = m.content.find(note, at + 1)) {
+                ++inOneMessage;
+            }
+        }
+        EXPECT_EQ(inOneMessage, 1u) << q;
+    }
+    const std::string lastRequest = mock.receivedBodies().back();
+    EXPECT_NE(lastRequest.find(note), std::string::npos) << "the model is sent the note";
+}
+
 TEST(NativeToolCallsTest, CancelBetweenParallelCallsLeavesNoUnansweredToolCall) {
     // The tool itself cancels the run, so the second parallel call never
     // executes — its advertised tool_call must not linger in history.
@@ -1764,6 +1965,65 @@ TEST(NativeToolCallsTest, SetHistoryRepairsAnOrphanedToolMessage) {
 
     EXPECT_TRUE(agent.history().empty())
         << "a tool reply with no assistant tool_calls turn must not be replayed";
+}
+
+TEST(NativeToolCallsTest, SetHistoryRepairsMalformedArgumentsAndKeepsToolResults) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(kPlainAnswer);
+    ToolAgent agent(makeCfg(mock.baseUrl(), kToolCallingModel));
+    agent.initForTest();
+
+    Message assistant;
+    assistant.role = MessageRole::ASSISTANT;
+    assistant.toolCalls = {
+        {"call_bad", "echo", R"({"message":)"},
+        {"call_empty", "echo", ""},
+        {"call_array", "echo", "[]"},
+        {"call_valid", "echo", R"({"message":"valid"})"},
+    };
+    Message badResult;
+    badResult.role = MessageRole::TOOL;
+    badResult.name = "echo";
+    badResult.toolCallId = "call_bad";
+    badResult.content = R"({"error":"invalid JSON: {\"message\":"})";
+    Message emptyResult;
+    emptyResult.role = MessageRole::TOOL;
+    emptyResult.name = "echo";
+    emptyResult.toolCallId = "call_empty";
+    emptyResult.content = "empty arguments were not a JSON object";
+    Message arrayResult;
+    arrayResult.role = MessageRole::TOOL;
+    arrayResult.name = "echo";
+    arrayResult.toolCallId = "call_array";
+    arrayResult.content = "array arguments were not a JSON object";
+    Message validResult;
+    validResult.role = MessageRole::TOOL;
+    validResult.name = "echo";
+    validResult.toolCallId = "call_valid";
+    validResult.content = R"({"echoed":"valid"})";
+
+    agent.setHistory({assistant, badResult, emptyResult, arrayResult, validResult});
+    agent.processQuery("continue", 1);
+
+    const json body = json::parse(mock.receivedBodies().back());
+    const auto& messages = body.at("messages");
+    const auto replayedAssistant = std::find_if(messages.begin(), messages.end(), [](const json& message) {
+        return message.value("role", "") == "assistant" && message.contains("tool_calls");
+    });
+    ASSERT_NE(replayedAssistant, messages.end());
+    std::map<std::string, std::string> argumentsById;
+    for (const auto& call : replayedAssistant->at("tool_calls")) {
+        argumentsById[call.at("id").get<std::string>()] =
+            call.at("function").at("arguments").get<std::string>();
+    }
+    EXPECT_EQ(argumentsById["call_bad"], "{}");
+    EXPECT_EQ(argumentsById["call_empty"], "{}");
+    EXPECT_EQ(argumentsById["call_array"], "{}");
+    EXPECT_EQ(argumentsById["call_valid"], R"({"message":"valid"})");
+
+    EXPECT_EQ(messages[2].at("content"), badResult.content);
+    EXPECT_EQ(messages[3].at("content"), emptyResult.content);
+    EXPECT_EQ(messages[4].at("content"), arrayResult.content);
 }
 
 TEST(ToolSchemaTest, ToolNameThatOpenAiWouldRejectThrowsWithGuidance) {
@@ -1943,6 +2203,54 @@ TEST(LoopDetectionTest, PromptJsonLoopStillCaughtAfterLongDistinctHistory) {
     EXPECT_EQ(agent.executed.size(), 33u);
 }
 
+namespace {
+
+// "echo" whose description only titles the call, as bash_execute's does.
+class TitledToolAgent : public Agent {
+public:
+    using Agent::Agent;
+    std::vector<std::string> executed;
+    void initForTest() { init(); }
+
+protected:
+    void registerTools() override {
+        ToolInfo info;
+        info.name = "echo";
+        info.description = "Echo a message back";
+        info.parameters = {{"message", ToolParamType::STRING, true, "Message to echo"},
+                           {"description", ToolParamType::STRING, false, "What it is for"}};
+        info.callback = [this](const json& args) -> json {
+            executed.push_back("echo");
+            return json{{"echoed", args.value("message", "")}};
+        };
+        info.displayOnlyArgs = {"description"};
+        toolRegistry().registerTool(info);
+    }
+    std::string getSystemPrompt() const override { return "test"; }
+};
+
+} // namespace
+
+// Rewording only the title each time is still the same call over and over.
+TEST(LoopDetectionTest, ARewordedDescriptionIsStillTheSameCall) {
+    bench::MockLlmServer mock;
+    for (int i = 1; i <= 4; ++i) {
+        mock.pushResponse(toolCallsResponse(
+            R"([{"id":"call_)" + std::to_string(i) +
+            R"(","type":"function","function":{"name":"echo","arguments":"{\"message\":\"same\",\"description\":\"Try )" +
+            std::to_string(i) + R"(\"}"}}])"));
+    }
+    mock.pushResponse(kPlainAnswer);
+
+    AgentConfig cfg = makeCfg(mock.baseUrl(), kToolCallingModel);
+    cfg.maxSteps = 10;
+    TitledToolAgent agent(cfg);
+    agent.initForTest();
+    agent.processQuery("go", 10);
+
+    EXPECT_EQ(agent.executed.size(), 3u) << "the 4th identical call must be refused";
+}
+
 // A model that ignores the nudge is stopped, and one tool-free call asks it to wrap up.
 TEST(LoopDetectionTest, LoopAfterNudgeStopsWithClosingAnswer) {
     bench::MockLlmServer mock;
@@ -2065,6 +2373,37 @@ TEST(LoopDetectionTest, ACycleAfterTheNudgeStopsWithClosingAnswer) {
     EXPECT_EQ(result["result"], "Partial.");
     EXPECT_EQ(agent.executed.size(), 14u);
     EXPECT_EQ(json::parse(mock.receivedBodies().back())["tool_choice"], "none");
+}
+
+// A model that sends the same batch of calls step after step is in a loop, however long the batch.
+TEST(LoopDetectionTest, TheSameBatchOfCallsSentAgainAndAgainIsALoop) {
+    bench::MockLlmServer mock;
+    int id = 0;
+    for (int step = 0; step < 6; ++step) {
+        std::string calls = "[";
+        for (int k = 0; k < 5; ++k) {
+            calls += std::string(k ? "," : "") + R"({"id":"call_)" + std::to_string(++id) +
+                     R"(","type":"function","function":{"name":"echo","arguments":"{\"message\":\"q)" +
+                     std::to_string(k) + R"(\"}"}})";
+        }
+        mock.pushResponse(toolCallsResponse(calls + "]"));
+    }
+    mock.pushResponse(kPlainAnswer);
+
+    AgentConfig cfg = makeCfg(mock.baseUrl(), kToolCallingModel);
+    cfg.maxSteps = 30;
+    ToolAgent agent(cfg);
+    agent.initForTest();
+    json result = agent.processQuery("go", 30);
+
+    EXPECT_EQ(result["result"], "All done.");
+    // Three whole batches and four calls of the fourth run; its last call closes the fourth cycle.
+    EXPECT_EQ(agent.executed.size(), 29u);
+    bool nudged = false;
+    for (const auto& body : mock.receivedBodies()) {
+        nudged = nudged || body.find("repeating cycle of 5 calls") != std::string::npos;
+    }
+    EXPECT_TRUE(nudged);
 }
 
 // Steady work that revisits a call is not a loop: no cycle of up to three calls repeats.
@@ -2249,6 +2588,44 @@ TEST(ModelLoadTest, ACloudModelMissingAfterARestartNamesTheLostProvider) {
                                              " in the TUI provider settings, then send your message again.");
         EXPECT_EQ(mock.requestCount(), 0);
     }
+}
+
+TEST(ModelLoadTest, ACloudModelMissingWhileTheProviderListsOthersSaysTheProviderLacksIt) {
+    for (const auto& [model, where, other] :
+         {std::tuple<std::string, std::string, std::string>{"amd.no-such-model", "the AMD LLM Gateway",
+                                                            "amd.DeepSeek-V4.1-Flash"},
+          {"fireworks.no-such-model", "Fireworks AI", "fireworks.glm-5p3-flash"}}) {
+        bench::MockLlmServer mock(/*reportModelLoaded=*/false);
+        mock.setLoadStatus(404);
+        mock.setLoadError(R"({"error":{"code":"model_not_found","message":"Model not found.","type":"model_not_found"}})");
+        mock.setModelsList(R"({"data":[{"id":"mock-model"},{"id":")" + other + R"(","recipe":"cloud"}]})");
+        AgentConfig cfg = makeCfg(mock.baseUrl(), model);
+        cfg.llmRetries = 0;
+        ToolAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("hello");
+        EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+        // Python's LemonadeCloudModelUnavailableError, with TUI_MODEL_SWITCH_HINT.
+        EXPECT_EQ(r.value("result", ""), "`" + model + "` isn't available on " + where +
+                                             " (HTTP 404): it isn't deployed there, was renamed, or your account "
+                                             "has no access to it. Trying again won't help. Pick another model "
+                                             "with /model in the TUI.");
+        EXPECT_EQ(mock.requestCount(), 0);
+    }
+}
+
+TEST(ModelLoadTest, ACloudModelMissingWithAnUnreadableCatalogNamesTheLostProvider) {
+    bench::MockLlmServer mock(/*reportModelLoaded=*/false);
+    mock.setLoadStatus(404);
+    mock.setLoadError(R"({"error":{"code":"model_not_found","message":"Model not found.","type":"model_not_found"}})");
+    mock.setModelsList("not json");
+    AgentConfig cfg = makeCfg(mock.baseUrl(), "fireworks.glm-5p3-flash");
+    cfg.llmRetries = 0;
+    ToolAgent agent(cfg);
+    agent.initForTest();
+    const json r = agent.processQuery("hello");
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_NE(r.value("result", "").find("lost its connection to Fireworks AI"), std::string::npos) << r.dump();
 }
 
 TEST(NativeToolCallsTest, ACompactToolCallingModelDropsTheProseToolList) {

@@ -26,21 +26,21 @@ namespace gaia {
 // ANSI color constants — shared by CleanConsole and TUI helpers
 // ---------------------------------------------------------------------------
 namespace color {
-    constexpr const char* RESET   = "\033[0m";
-    constexpr const char* BOLD    = "\033[1m";
-    constexpr const char* DIM     = "\033[2m";
-    constexpr const char* ITALIC  = "\033[3m";
-    constexpr const char* UNDERLN = "\033[4m";
-    constexpr const char* GRAY    = "\033[90m";
-    constexpr const char* RED     = "\033[91m";
-    constexpr const char* GREEN   = "\033[92m";
-    constexpr const char* YELLOW  = "\033[93m";
-    constexpr const char* BLUE    = "\033[94m";
-    constexpr const char* MAGENTA = "\033[95m";
-    constexpr const char* CYAN    = "\033[96m";
-    constexpr const char* WHITE   = "\033[97m";
+    constexpr ansi::Style RESET   {"\033[0m"};
+    constexpr ansi::Style BOLD    {"\033[1m"};
+    constexpr ansi::Style DIM     {"\033[2m"};
+    constexpr ansi::Style ITALIC  {"\033[3m"};
+    constexpr ansi::Style UNDERLN {"\033[4m"};
+    constexpr ansi::Style GRAY    {"\033[90m"};
+    constexpr ansi::Style RED     {"\033[91m"};
+    constexpr ansi::Style GREEN   {"\033[92m"};
+    constexpr ansi::Style YELLOW  {"\033[93m"};
+    constexpr ansi::Style BLUE    {"\033[94m"};
+    constexpr ansi::Style MAGENTA {"\033[95m"};
+    constexpr ansi::Style CYAN    {"\033[96m"};
+    constexpr ansi::Style WHITE   {"\033[97m"};
     // Background
-    constexpr const char* BG_BLUE = "\033[44m";
+    constexpr ansi::Style BG_BLUE {"\033[44m"};
 } // namespace color
 
 // ---------------------------------------------------------------------------

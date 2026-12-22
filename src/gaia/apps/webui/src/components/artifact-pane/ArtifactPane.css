@@ -102,12 +102,14 @@
     flex: 1;
     min-width: 0;
     overflow-x: auto;
-    scrollbar-width: none;
+    scrollbar-width: thin;
 }
 
+/* A tab keeps its name's width up to the cap and never shrinks; the row scrolls instead. */
 .dp-tab {
     display: inline-flex;
     align-items: center;
+    flex: 0 0 auto;
     min-width: 0;
     max-width: 260px;
     border-radius: var(--radius-md);

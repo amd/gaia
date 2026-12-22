@@ -5,7 +5,7 @@ import { useState } from 'react';
 import { Check, ChevronRight, Circle, HelpCircle, Loader2, Minus, X } from 'lucide-react';
 import { useT } from '../../i18n/useT';
 import type { PreflightReport, SetupPlan, SetupRunStatus } from '../../types';
-import { formatSize, formatWholeGb, ltrIn, totalMemory } from './format';
+import { formatMemorySize, formatWholeGb, ltrIn, totalMemory } from './format';
 import { gpuNames } from '../../utils/modelLabels';
 
 /** `question`: waiting on the user, not on work. `unchecked`: needs a model server that isn't answering. */
@@ -59,7 +59,7 @@ export function SetupChecks({ hardware, hardwareError, plan, serverRun, awaiting
     // The setup choice is made from this value. Do not show the OS-visible RAM
     // here: an iGPU carve-out can make it look lower than the next screen.
     const modelMemory = hardwareError ? null
-        : plan?.capacity_gb != null ? formatSize(plan.capacity_gb)
+        : plan?.capacity_gb != null ? formatMemorySize(plan.capacity_gb)
             // Like the next screen: the OS figure when the server couldn't size memory.
             : serverUp ? totalMemory(plan?.system?.physical_memory, hardware?.ram_gb)
                 : null;

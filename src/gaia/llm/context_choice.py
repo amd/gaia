@@ -4,7 +4,7 @@
 """The context window a user chose for a local model, and what they may choose.
 
 GAIA picks a window automatically (``lemonade_client.context_for_capacity``).
-A user may pick another in Settings › Agent & model, from the model's floor up to the
+A user may pick another in Settings › Agent, from the model's floor up to the
 largest window that fits this PC (``model_fit.largest_context``); a model with
 no MODELS entry is offered 32K up to the window it was trained for. The choice is
 kept per model in ``config.json``'s ``context_sizes`` and used for every load of
@@ -20,6 +20,8 @@ local model below its floor, and a size chosen for one model wins over it.
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
+
+from gaia.llm.per_model_config import per_model_value, set_per_model_value
 
 #: Sizes offered between a model's floor and the most that fits.
 CONTEXT_STEPS = (32768, 65536, 131072, 262144, 524288, 1048576)
@@ -84,7 +86,7 @@ def describe_cap(cap: int) -> List[str]:
 
     lines = [
         f"GAIA gives no model a window above {cap:,} tokens on its own. A size "
-        "chosen for one model in Settings › Agent & model, and GAIA_CTX_SIZE, "
+        "chosen for one model in Settings › Agent, and GAIA_CTX_SIZE, "
         "still win over it."
     ]
     above: Dict[str, int] = {}
@@ -184,15 +186,7 @@ def context_range(
 
 def saved_context_size(model_id: Optional[str]) -> Optional[int]:
     """The size the user chose for *model_id*, or None for automatic."""
-    if not model_id:
-        return None
-    from gaia.config import GaiaConfig
-    from gaia.llm.lemonade_client import _model_ids_match
-
-    for name, tokens in GaiaConfig.load().context_sizes.items():
-        if _model_ids_match(name, model_id):
-            return tokens
-    return None
+    return per_model_value("context_sizes", model_id)
 
 
 def check_saved_size(model_id: str, tokens: int, capacity) -> None:
@@ -203,20 +197,20 @@ def check_saved_size(model_id: str, tokens: int, capacity) -> None:
             raise ContextChoiceError(
                 f"The context size you chose for {model_id} ({_k(tokens)} tokens) "
                 f"is below the {_k(UNREGISTERED_MIN_CTX)} minimum. Choose another "
-                "size, or Automatic, in Settings › Agent & model."
+                "size, or Automatic, in Settings › Agent."
             )
         return
     if tokens > span["max_fit"]:
         raise ContextChoiceError(
             f"The context size you chose for {model_id} ({_k(tokens)} tokens) does "
             f"not fit this PC, which holds at most {_k(span['max_fit'])} for it. "
-            "Choose a smaller size, or Automatic, in Settings › Agent & model."
+            "Choose a smaller size, or Automatic, in Settings › Agent."
         )
     if tokens < span["min"]:
         raise ContextChoiceError(
             f"The context size you chose for {model_id} ({_k(tokens)} tokens) is "
             f"below its {_k(span['min'])} minimum. Choose another size, or "
-            "Automatic, in Settings › Agent & model."
+            "Automatic, in Settings › Agent."
         )
 
 
@@ -224,9 +218,6 @@ def save_context_size(
     model_id: str, tokens: Optional[int], capacity, trained_max: Optional[int] = None
 ) -> None:
     """Remember *tokens* for *model_id*; None returns it to automatic."""
-    from gaia.config import GaiaConfig
-    from gaia.llm.lemonade_client import _model_ids_match
-
     if tokens is not None:
         span = context_range(model_id, capacity, trained_max)
         if span is None:
@@ -242,17 +233,4 @@ def save_context_size(
                 f"Choose one of: {choices}."
             )
 
-    def _apply(doc: Dict[str, Any]) -> None:
-        sizes = {
-            k: v
-            for k, v in (doc.get("context_sizes") or {}).items()
-            if not _model_ids_match(k, model_id)
-        }
-        if tokens is not None:
-            sizes[model_id] = tokens
-        if sizes:
-            doc["context_sizes"] = sizes
-        else:
-            doc.pop("context_sizes", None)
-
-    GaiaConfig.edit_doc(_apply)
+    set_per_model_value("context_sizes", model_id, tokens)

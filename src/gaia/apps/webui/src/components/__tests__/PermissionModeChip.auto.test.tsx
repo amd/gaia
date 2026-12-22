@@ -35,7 +35,9 @@ describe('Auto on the permission chip', () => {
         expect(items[0]).toMatch(/^Ask before acting/);
         expect(items[1]).toMatch(/^Auto/);
         expect(items[1]).toMatch(/GAIA asks before anything that could do lasting harm/);
-        expect(items[2]).toMatch(/^Full access/);
+        expect(items[2]).toMatch(/^Workspace/);
+        expect(items[3]).toMatch(/^Full access/);
+        expect(items).toHaveLength(4);
     });
 
     it('turns Auto on with one click, no warning', async () => {

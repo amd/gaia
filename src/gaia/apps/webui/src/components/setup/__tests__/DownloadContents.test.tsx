@@ -32,7 +32,8 @@ describe('Everything coming to this PC', () => {
     it('invents no size it cannot know', () => {
         const plan = P();
         render(<DownloadContents plan={{ ...plan, components: plan.components!.map((c) => (c.id === 'agent' ? { ...c, installed: false } : c)) }} />);
-        expect(row('GAIA assistant')).toHaveTextContent('Size shown when it starts');
+        expect(row('GAIA assistant').querySelector('.setup-content-side bdi')!.textContent).toBe('');
+        expect(row('GAIA assistant')).not.toHaveTextContent('Size shown when it starts');
     });
 
     it('before a run says what is here and what is to come', () => {
@@ -122,7 +123,7 @@ describe('Everything coming to this PC', () => {
         expect(row(QWEN.name)).toHaveTextContent("Answers your messages and runs GAIA's tools");
         expect(row(QWEN.name)).toHaveTextContent('From huggingface.co/amd/Qwen3.6');
         expect(row(QWEN.name)).toHaveTextContent('23.3 GB');
-        expect(row('Other')).toHaveTextContent('Size shown when it starts');
+        expect(row('Other').querySelector('.setup-content-side bdi')!.textContent).toBe('');
         expect(row('Other')).not.toHaveTextContent('From');
     });
 });

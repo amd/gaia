@@ -67,6 +67,21 @@ def starter_pack(tmp_path_factory):
     return manager.discover()
 
 
+#: Characters the bundled skills' catalogue may take. Every chat's first turn
+#: sends it, on both harnesses, so its size is time to the first token.
+#: Raising it needs a reason in the PR; a cut lowers it to the new size.
+CATALOG_BUDGET_CHARS = 10_500
+
+
+def test_the_bundled_catalogue_stays_within_its_budget(starter_pack):
+    size = len(render_catalog(starter_pack))
+    assert size <= CATALOG_BUDGET_CHARS, (
+        f"The bundled skills' catalogue grew to {size} characters, past its budget "
+        f"of {CATALOG_BUDGET_CHARS}. Shorten a description, or raise the budget "
+        "with a reason in the PR."
+    )
+
+
 def test_every_installed_skill_is_listed_with_its_description(starter_pack):
     catalog = render_catalog(starter_pack)
     assert catalog.startswith(CATALOG_HEADER)

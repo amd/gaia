@@ -9,7 +9,7 @@ command, and any process whose ``LemonadeClient`` is aimed at it, under any
 every 30 seconds. It ends when they all exit, when the client releases it, or
 when it goes :data:`LEASE_TTL` without a renewal.
 
-The policy, in three rules:
+The policy, in four rules:
 
 1. **An app closes, the models go.** When an app (``kind="app"``: Agent UI or
    TUI) leaves and no other GAIA client remains, every model is unloaded from
@@ -32,6 +32,11 @@ The policy, in three rules:
    back. The server and the agents keep running, and the next request loads
    the model again. An app whose window is showing, a terminal app and a
    running command each keep the models.
+
+4. **Done with a voice or picture, that model goes.** A speech, transcription,
+   image or sound model unused for :data:`MEDIA_IDLE_SECONDS` is unloaded even
+   while an app is open: together they can hold over 10 GB, and each loads again
+   on its next request. The chat model and the embedder are left alone.
 
 Leases are not the only evidence of use. A process too old to lease still sends
 its requests to this server, so every rule also reads the server's own
@@ -61,7 +66,7 @@ from typing import TYPE_CHECKING, Callable, Collection, Dict, List, Optional, Tu
 from gaia.logger import get_logger
 
 if TYPE_CHECKING:
-    from gaia.daemon.lemonade import LemonadeActivity
+    from gaia.daemon.lemonade import LemonadeActivity, LoadedModel
 
 logger = get_logger(__name__)
 
@@ -70,6 +75,13 @@ SWEEP_INTERVAL = 5.0
 
 #: How long daemon shutdown waits for the sweep thread to finish.
 STOP_JOIN_TIMEOUT = 1.0
+
+#: How often rule 4 reads the server, and how long it lets a model sit unused.
+MEDIA_CHECK_INTERVAL = 30.0
+MEDIA_IDLE_SECONDS = 5 * 60.0
+
+#: Lemonade's model types that do one job and are then done with.
+MEDIA_KINDS = frozenset({"tts", "transcription", "image", "audio-generation", "video"})
 
 CLIENT_KINDS = ("app", "cli")
 
@@ -229,6 +241,7 @@ class LemonadeClients:
         self._identity = identity
         self._clock = clock
         self._lock = threading.Lock()
+        self._departing = threading.Lock()
         self._clients: Dict[str, _Client] = {}
         # Bumped by every registration; a decision to unload or stop is only
         # carried out if no client arrived since it was made.
@@ -254,6 +267,9 @@ class LemonadeClients:
         # The models were unloaded for idleness and nothing has used the
         # server since.
         self._idle_unloaded = False
+        # Rule 4: each media model's last use, and when that was first seen.
+        self._media_seen: Dict[str, Tuple[str, float]] = {}
+        self._media_checked: Optional[float] = None
 
     # -- registration ------------------------------------------------------
 
@@ -337,8 +353,12 @@ class LemonadeClients:
         )
         return {"client_id": client.client_id, "clients": count, "added": True}
 
-    def release(self, client_id: str) -> dict:
+    def release(self, client_id: str, *, wait: bool = True) -> dict:
         """Remove a client; unload the models if it was the last app.
+
+        With ``wait=False`` the release is answered at once and the agents are
+        stopped and the models unloaded on a background thread, so a quitting
+        app isn't kept waiting on an agent's stop.
 
         Raises:
             KeyError: No such client (already released, or swept as dead).
@@ -347,8 +367,23 @@ class LemonadeClients:
             client = self._clients.pop(client_id)
             if client.kind == "app" and not client.agent:
                 self._unload_pending = True
+            remaining = len(self._users())
         logger.info("lemonade clients: %s released", client.name)
-        return self._after_departure()
+        if wait:
+            return self._after_departure()
+        threading.Thread(
+            target=self._after_departure_logged,
+            name="lemonade-clients-release",
+            daemon=True,
+        ).start()
+        return {"clients": remaining, "unloaded": False, "unloading": True}
+
+    def _after_departure_logged(self) -> None:
+        try:
+            self._after_departure()
+        except Exception:  # pylint: disable=broad-except
+            # Nobody waits on this thread, so the log is where it shows.
+            logger.exception("lemonade clients: freeing memory after a release failed")
 
     def sweep(self) -> None:
         """Drop clients whose processes exited or whose lease lapsed, then
@@ -386,6 +421,7 @@ class LemonadeClients:
                 client.name,
             )
         self._after_departure()
+        self._check_media_idle()
         self._check_idle()
         self._check_hidden_idle()
 
@@ -405,6 +441,27 @@ class LemonadeClients:
             "seconds_since_request": None if active_at is None else now - active_at,
             "idle_timeout_error": self._timeout_error,
         }
+
+    def unused_seconds(self, limit: Optional[float] = None) -> Optional[float]:
+        """Seconds with no client and no request, or None while a client is
+        connected. A program that never leased still shows up as requests.
+
+        Once the answer would reach *limit*, the server is read again first: a
+        request that landed since the last sweep counts.
+        """
+        unused = self._unused()
+        if unused is None or limit is None or unused < limit:
+            return unused
+        self._observe()
+        return self._unused()
+
+    def _unused(self) -> Optional[float]:
+        with self._lock:
+            if self._empty_since is None:
+                return None
+            return self._clock() - max(
+                self._empty_since, self._active_at or self._empty_since
+            )
 
     # -- the two rules -----------------------------------------------------
 
@@ -481,6 +538,11 @@ class LemonadeClients:
         return seen is None or (not seen.busy and seen.marker == marker)
 
     def _after_departure(self) -> dict:
+        # A release answered early and the sweep can both get here.
+        with self._departing:
+            return self._depart()
+
+    def _depart(self) -> dict:
         from gaia.llm.lemonade_embedded import EmbeddedLemonadeError
 
         with self._lock:
@@ -649,6 +711,63 @@ class LemonadeClients:
                 "next request loads it again)",
                 limit / 60,
             )
+
+    def _check_media_idle(self) -> None:
+        """Rule 4: unload speech, image and sound models nobody is using."""
+        from gaia.llm.lemonade_embedded import EmbeddedLemonadeError
+
+        now = self._clock()
+        checked = self._media_checked
+        if checked is not None and now - checked < MEDIA_CHECK_INTERVAL:
+            return
+        self._media_checked = now
+        seen = self._observe()
+        media = [m for m in seen.models if m.kind in MEDIA_KINDS] if seen else []
+        last = self._media_seen
+        self._media_seen = {}
+        for model in media:
+            use, since = last.get(model.name, ("", now))
+            if model.busy or model.last_use != use:
+                since = now
+            self._media_seen[model.name] = (model.last_use, since)
+            if model.pinned or now - since < MEDIA_IDLE_SECONDS:
+                continue
+            try:
+                unloaded = self._owner.unload_model(
+                    model.name, still_wanted=lambda m=model: self._still_loaded(m)
+                )
+            except EmbeddedLemonadeError as e:
+                logger.error("lemonade clients: could not unload idle model: %s", e)
+                # Wait a whole spell again rather than fail on every check.
+                self._media_seen[model.name] = (model.last_use, now)
+                continue
+            if unloaded:
+                del self._media_seen[model.name]
+                self._forget_unloaded(model)
+                logger.info(
+                    "lemonade clients: unloaded %s, unused for %g minutes (its next "
+                    "request loads it again)",
+                    model.name,
+                    (now - since) / 60,
+                )
+
+    def _still_loaded(self, model: "LoadedModel") -> bool:
+        """*model* is as it was: loaded, not busy and not used since."""
+        seen = self._observe()
+        return seen is not None and model in seen.models
+
+    def _forget_unloaded(self, model: "LoadedModel") -> None:
+        """Take the server without *model* as the baseline, so that unloading it
+        is not read as someone using the server."""
+        after = self._activity()
+        if after is None or after.busy:
+            return
+        with self._lock:
+            if self._marker is None:
+                return
+            expected = {u for u in self._marker[1] if u[0] != model.name}
+            if set(after.marker[1]) == expected:
+                self._marker = after.marker
 
     def _unchanged_since(self, generation: int) -> bool:
         """No client registered since *generation*, and none is connected."""

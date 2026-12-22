@@ -81,10 +81,12 @@ whenever a person finds a bug the pass missed.
 
 - The composer focus border is thin. A thick border was "fixed" once without anyone
   looking at the rebuilt app.
-- English, light and dark, at 390 px phone width, first. Arabic comes after and ranks
-  lower; its rules are in the `reviewing-agent-ui` skill.
+- English, light and dark, at 390 px phone width, first. German, Spanish, Portuguese
+  and Arabic come after, at one shared lower priority; what to check in each is in the
+  `reviewing-agent-ui` skill.
+- German is the overflow test: no clipped buttons, wrapped tabs or cut menu items.
 - New strings from the backend (banners, step lines, errors) are translated.
-- Visit every screen in Arabic, not only the ones the diff touched. In rc4, the Memory
+- Visit every screen in each language, not only the ones the diff touched. In rc4, the Memory
   dashboard, Scheduled tasks and the model-status popover were still entirely English
   (#6585, #6590, #6591).
 - Paths inside Arabic sentences read left to right: `~/.gaia/skills` once rendered as

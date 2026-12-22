@@ -8,6 +8,7 @@ console reads a line from stdin; a console that says it cannot answer
 (``answers_questions = False``) sends the question into the reply instead.
 """
 
+import time
 from typing import Any, Dict, List, Optional
 
 from gaia.agents.base.call_risk import NEEDS_PERSON_ARG, READ, call_risk
@@ -97,24 +98,35 @@ class UserInputToolsMixin:
                 # The default would read as the user's choice ("cancel").
                 _agent._unanswered_question = message
                 return NO_QUESTION_CHANNEL
-            if hasattr(console, "request_user_input_blocking"):
-                reply = console.request_user_input_blocking(
-                    message=message,
-                    choices=choices,
-                    default_if_no_response=None,
-                    timeout_seconds=timeout_seconds,
-                    continue_if_no_response=continue_if_no_response,
-                )
-            elif not stdin_is_interactive():
-                # Nobody is typing: input() would wait on an open pipe.
-                _agent._unanswered_question = message
-                return NO_QUESTION_CHANNEL
-            else:
-                # Non-SSE consoles (interactive sessions)
-                try:
-                    reply = input(f"\n[Agent asking]: {message}\n> ").strip()
-                except (EOFError, OSError):
-                    reply = ""
+            # Time blocked on the person answering: it is waiting time, not
+            # tool time, so the turn's footer leaves it out of "Answered in"
+            # the same way it leaves out approval waits.
+            waited_from = time.perf_counter()
+            try:
+                if hasattr(console, "request_user_input_blocking"):
+                    reply = console.request_user_input_blocking(
+                        message=message,
+                        choices=choices,
+                        default_if_no_response=None,
+                        timeout_seconds=timeout_seconds,
+                        continue_if_no_response=continue_if_no_response,
+                    )
+                elif not stdin_is_interactive():
+                    # Nobody is typing: input() would wait on an open pipe.
+                    _agent._unanswered_question = message
+                    waited_from = None
+                    return NO_QUESTION_CHANNEL
+                else:
+                    # Non-SSE consoles (interactive sessions)
+                    try:
+                        reply = input(f"\n[Agent asking]: {message}\n> ").strip()
+                    except (EOFError, OSError):
+                        reply = ""
+            finally:
+                if waited_from is not None:
+                    _agent._confirmation_wait_s = (
+                        getattr(_agent, "_confirmation_wait_s", 0.0) or 0.0
+                    ) + (time.perf_counter() - waited_from)
             if reply and reply != "__NO_RESPONSE__":
                 _agent._unanswered_question = None
                 return reply

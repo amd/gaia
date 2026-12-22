@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: MIT
 """Run an eval_flagship.yml lane on this machine, set up the way CI sets it up.
 
-    python util/run_eval_lane.py --lane gaia-signal
-    python util/run_eval_lane.py --category gaia_memory --category gaia_honesty
-    python util/run_eval_lane.py --category gaia_skills_tasks --scenario task_rss_digest
+    python util/run_eval_lane.py --harness-binary <gaiacpp> --lane gaia-signal
+    python util/run_eval_lane.py --harness gaiapy --category gaia_memory --category gaia_honesty
+    python util/run_eval_lane.py --harness gaiapy --category gaia_skills_tasks --scenario task_rss_digest
 
 A hand-rolled local run drifts from CI in ways that change scores or do harm:
 the backend started from the checkout instead of the staged fixtures, the real
@@ -38,6 +38,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -51,6 +52,30 @@ from eval_gaia_home import (  # noqa: E402
     write_default_model,
 )
 from eval_lane_matrix import REPO_ROOT, lane_env  # noqa: E402
+
+
+def _load_agent_corpus():
+    # By path: importing the gaia package here would load its agents and .env.
+    path = REPO_ROOT / "src" / "gaia" / "eval" / "agent_corpus.py"
+    spec = importlib.util.spec_from_file_location("gaia_eval_agent_corpus", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+agent_corpus = _load_agent_corpus()
+agent_corpus_dir = agent_corpus.corpus_dir
+
+
+def _load_provider_fault():
+    # By path, like the corpus loader: the proxy module is stdlib-only, and
+    # loading it directly keeps this script free of a gaia package import.
+    path = REPO_ROOT / "src" / "gaia" / "eval" / "provider_fault.py"
+    spec = importlib.util.spec_from_file_location("gaia_eval_provider_fault", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
 
 LANES_FILE = REPO_ROOT / "eval" / "ci_lanes.json"
 BASELINE_META = (
@@ -149,24 +174,29 @@ def lane_categories(lane: str) -> list[str]:
     raise SystemExit(f"No lane named {lane!r} in {LANES_FILE}. Lanes: {known}")
 
 
-def plan(categories: list[str], stage_home: Path, port: int) -> dict:
+def plan(categories: list[str], stage_home: Path, port: int, agent_root: Path) -> dict:
     """Environment, working directory and extra eval args CI would use.
 
     *stage_home* is where ``stage_eval_env.py --home`` stages this run's
     fixtures; :func:`fixture_server_env` adds the server's port once it is bound.
+    *agent_root* is where ``agent_corpus.stage`` copies the corpus documents,
+    the agent's working folder outside the gaia_* lanes.
     """
     flags = lane_env(categories)
+    corpus = str(agent_corpus_dir(agent_root))
     env = {
         "GAIA_MEMORY_DISABLED": flags["memory_disabled"],
         "GAIA_MEMORY_ADMIN": flags["memory_admin"],
         "GAIA_MEMORY_MCP_ALWAYS": flags["memory_mcp"],
         "GAIA_EVAL_SCRIPTED_USER": "1",
-        "GAIA_DOCUMENT_ROOTS": str(REPO_ROOT / "eval" / "corpus"),
+        "GAIA_DOCUMENT_ROOTS": corpus,
+        "GAIA_EVAL_CORPUS_DIR": corpus,
         "NO_PROXY": "localhost,127.0.0.1",
         "PYTHONIOENCODING": "utf-8",
         "PYTHON_KEYRING_BACKEND": "keyring.backends.null.Keyring",
     }
-    cwd = REPO_ROOT
+    # Never the checkout: its eval/scenarios and corpus manifest hold the answers.
+    cwd = agent_root
     extra_args: list[str] = []
     fixtures = flags["gaia_fixtures"] == "1"
     if fixtures:
@@ -196,8 +226,6 @@ def plan(categories: list[str], stage_home: Path, port: int) -> dict:
         extra_args = [
             "--exclude-tag",
             "live",
-            "--exclude-tag",
-            "local_blocked_win_shim",
         ]
     return {
         "env": env,
@@ -229,6 +257,39 @@ def start_fixture_server(hub_dir: Path):
     return server
 
 
+def start_provider_fault_proxy(env: dict):
+    """Start the provider fault proxy and point *env* at it.
+
+    The proxy forwards to the Lemonade server *env* names until a scenario
+    arms it, so pointing the backend at it changes nothing for scenarios
+    that do not fault the provider. Returns the proxy, whose ``url`` the
+    runner reads from ``GAIA_PROVIDER_FAULT_URL``. Only the fault-proxy path
+    needs the upstream named: there is no guessed default port, because a
+    guessed address would silently point the whole lane at a proxy whose
+    upstream is wrong or absent.
+    """
+    upstream = (env.get("LEMONADE_BASE_URL") or "").strip()
+    if not upstream:
+        raise SystemExit(
+            "gaia_resilience starts a provider fault proxy in front of "
+            "Lemonade, but LEMONADE_BASE_URL is not set, so there is no "
+            "upstream to forward to. Set LEMONADE_BASE_URL to your running "
+            "Lemonade (for example http://127.0.0.1:13305) and re-run."
+        )
+    module = _load_provider_fault()
+    proxy = module.ProviderFaultProxy(upstream)
+    proxy.start()
+    env[module.PROVIDER_FAULT_URL_ENV] = proxy.url
+    env["LEMONADE_BASE_URL"] = proxy.url
+    print(
+        f"provider fault proxy at {proxy.url} (upstream "
+        f"{proxy.upstream_origin}); gaia_resilience scenarios arm it per "
+        "scenario",
+        flush=True,
+    )
+    return proxy
+
+
 def stage_fixtures(stage_home: Path, staged_home: Path, env: dict) -> None:
     """Stage this run's fixtures, fake gh and hub under *stage_home*, from scratch.
 
@@ -255,6 +316,16 @@ def stage_fixtures(stage_home: Path, staged_home: Path, env: dict) -> None:
         check=True,
         timeout=STAGE_TIMEOUT_S,
     )
+
+
+def stage_agent_corpus(agent_root: Path) -> Path:
+    """Copy the corpus documents, without their manifests, into *agent_root*."""
+    try:
+        corpus = agent_corpus.stage(agent_root, REPO_ROOT)
+    except (ValueError, OSError) as e:
+        raise SystemExit(f"Could not stage the agent's corpus: {e}") from e
+    print(f"agent works in {agent_root} (corpus documents only)", flush=True)
+    return corpus
 
 
 def _clear_readonly(func, path, _exc):
@@ -328,10 +399,10 @@ def main() -> int:
     )
     parser.add_argument(
         "--harness",
-        default="gaiapy",
+        default="gaiacpp",
         help="Program that answers as GAIA (written as flagship_agent in each "
-        "category's GAIA home): gaiapy (the default, as in CI's baselines), "
-        "gaiacpp, or a harness this version doesn't offer yet, which also sets "
+        "category's GAIA home): gaiacpp (the default, as in CI), gaiapy, "
+        "or a harness this version doesn't offer yet, which also sets "
         "GAIA_UNPROVEN_HARNESS.",
     )
     parser.add_argument(
@@ -358,7 +429,9 @@ def main() -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     # Absolute: the backend's cwd and the scenario paths are built from it.
     stage_home = (args.out / "eval-root").resolve()
-    p = plan(categories, stage_home, args.port)
+    # In the system temp folder: --out defaults to a folder inside the checkout.
+    agent_root = Path(tempfile.mkdtemp(prefix="gaia-eval-agent-")).resolve()
+    p = plan(categories, stage_home, args.port, agent_root)
 
     if _get(f"{p['backend']}/api/health"):
         raise SystemExit(
@@ -373,11 +446,12 @@ def main() -> int:
     if homes.exists():
         shutil.rmtree(homes)
     staged_home = homes / "_staged"
-    if p["fixtures"]:
-        stage_fixtures(stage_home, staged_home, env)
     server = None
+    fault_proxy = None
     try:
+        stage_agent_corpus(agent_root)
         if p["fixtures"]:
+            stage_fixtures(stage_home, staged_home, env)
             server = start_fixture_server(stage_home / "fixture-hub")
             fixture_port = server.server_address[1]
             env.update(fixture_server_env(fixture_port))
@@ -386,6 +460,11 @@ def main() -> int:
                 f"http://127.0.0.1:{fixture_port}/",
                 flush=True,
             )
+        # The gaia_resilience provider fault scenarios arm this proxy per
+        # scenario; an externally started one (GAIA_PROVIDER_FAULT_URL set)
+        # is respected as-is.
+        if "gaia_resilience" in categories and not env.get("GAIA_PROVIDER_FAULT_URL"):
+            fault_proxy = start_provider_fault_proxy(env)
         failed = []
         for category in categories:
             cat_env = {
@@ -409,10 +488,13 @@ def main() -> int:
             return 1
         return 0
     finally:
+        if fault_proxy is not None:
+            fault_proxy.shutdown()
         if server is not None:
             server.shutdown()
             server.server_close()
         shutil.rmtree(homes, ignore_errors=True)
+        shutil.rmtree(agent_root, ignore_errors=True)
 
 
 def scenarios_by_category(categories: list[str], wanted: list[str]) -> dict:

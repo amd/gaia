@@ -43,7 +43,7 @@ from gaia.listener_guard import keep_listening_after_client_resets
 from gaia.ports import AGENT_UI_PORT
 from gaia.security import AllowedPathsEnvError, env_allowed_paths
 
-from . import api_token
+from . import api_token, app_watch
 
 # ── Backward-compatible re-exports ──────────────────────────────────────────
 # Tests use @patch("gaia.ui.server._get_chat_response") etc., so we must
@@ -57,7 +57,6 @@ from ._chat_helpers import _stream_chat_response  # noqa: F401
 from ._chat_helpers import (
     WORKING_DIR_ENV,
     WorkingDirEnvError,
-    _ui_cloud_provider,
     env_working_dir,
     writing_tool_registry,
 )
@@ -66,8 +65,10 @@ from .csp import content_security_policy
 
 # pylint: enable=unused-import
 from .database import ChatDatabase
+from .devices.access import DeviceAccess
 from .document_copies import move_library_files_out_of_shared_folder
 from .document_monitor import DocumentMonitor
+from .index_jobs import IndexJobs
 from .memory_settings import memory_enabled
 from .restart_recovery import (
     INTERRUPTED_INDEXING_ERROR,
@@ -81,6 +82,7 @@ from .routers import automations as automations_router_mod
 from .routers import changes as changes_router_mod
 from .routers import chat as chat_router_mod
 from .routers import connectors as connectors_router_mod
+from .routers import devices as devices_router_mod
 from .routers import documents as documents_router_mod
 from .routers import environment as environment_router_mod
 from .routers import files as files_router_mod
@@ -123,6 +125,9 @@ from .utils import sanitize_static_path as _sanitize_static_path
 from .utils import uploads_dir
 
 logger = logging.getLogger(__name__)
+
+# Read now: registering with the daemon removes it from the environment.
+_APP_PID = app_watch.app_pid_from_env()
 
 # Default port for agent UI server
 DEFAULT_PORT = AGENT_UI_PORT
@@ -462,6 +467,8 @@ def create_app(
     # Background indexing: track running tasks by document ID
     # so we can report status and cancel them.
     indexing_tasks: dict = {}  # doc_id -> asyncio.Task
+    # Folders being added to the library, file by file.
+    index_jobs = IndexJobs()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -544,145 +551,33 @@ def create_app(
                 preload=False,
             )
 
-        def _import_modules():
-            """Pre-import heavy pure-library modules so first-message imports are cached.
+        def _restore_model():
+            """Record the model the TUI may have picked since this app last ran.
 
-            ChatAgent/RAGSDK/MCPClientManager are intentionally excluded: their
-            import trees pull in gaia.apps.* modules that instantiate AgentSDK
-            at module level, which calls LemonadeManager.ensure_ready() and can
-            trigger a model switch.
+            Nothing loads here: the model loads when it is picked or a message is
+            sent, so an app left open holds no model memory and a different pick
+            never evicts one loaded for nothing.
             """
-            import numpy  # noqa: F401  # pylint: disable=unused-import
-
-        def _load_model():
-            """Pre-load the expected LLM model so the first prompt skips model loading.
-
-            Uses the same model_load_lock as _maybe_load_expected_model() to
-            prevent double loads if a chat request arrives during preload.
-            """
-            import httpx
-
-            from gaia.llm.lemonade_client import (
-                lemonade_auth_headers,
-                resolve_ctx_size,
-                resolve_lemonade_api_key,
-                resolve_lemonade_base_url,
-            )
-            from gaia.llm.lemonade_manager import LemonadeManager
-            from gaia.ui._chat_helpers import model_load_lock, note_model_loaded
-            from gaia.ui.warmup import preload_skip_reason
-
-            base_url = LemonadeManager.get_base_url() or resolve_lemonade_base_url()
-            _auth = lemonade_auth_headers(resolve_lemonade_api_key(base_url=base_url))
-
-            low_memory = preload_skip_reason()
-            if low_memory:
-                logger.info("Model preload skipped: %s", low_memory)
-                return
-
-            # The TUI may have picked another model since this app last ran.
             from gaia.ui.routers.providers import restore_last_model
 
             try:
                 restore_last_model(db, load=False)
             except Exception as exc:  # noqa: BLE001 - the model list reports it
                 # /api/providers/active runs the restore again and shows why.
-                logger.warning(
-                    "Could not restore the last model before the preload: %s", exc
-                )
+                logger.warning("Could not restore the last model: %s", exc)
 
-            # Check if a chat model is already loaded.
-            # Let exceptions propagate so the DispatchQueue marks the job as
-            # FAILED (not DONE) — the frontend will show "degraded" state.
-            resp = httpx.get(f"{base_url}/health", timeout=5.0, headers=_auth)
-            if resp.status_code == 200:
-                all_models = resp.json().get("all_models_loaded", [])
-                if any(m.get("type") in ("llm", "vlm") for m in all_models):
-                    return  # Already loaded — nothing to do
-
-            from gaia.daemon.broker_client import model_lease
-            from gaia.llm.lemonade_client import LemonadeClient
-            from gaia.ui.routers.system import _default_model_name
-
-            model_id = db.get_setting("custom_model") or _default_model_name()
-            # Before the lease: waiting on a sidecar's local load for a cloud
-            # model held the whole UI at "starting" for nothing.
-            if _ui_cloud_provider(model_id):
-                return
-
-            # model_load_lock guards other threads in THIS process; the broker
-            # lease guards other processes sharing Lemonade's single slot
-            # (#2248). Both are needed, and the lease spans the re-check so a
-            # sidecar cannot load between our "nothing resident" verdict and our
-            # load. Lease first, then the lock — same order as the chat
-            # pre-flight, so this background preload can never hold the lock
-            # across a cross-process wait and starve an interactive turn.
-            with model_lease(model_id, priority="background"), model_load_lock:
-                # Double-check after acquiring the lock: another thread may have
-                # loaded the model while we were waiting.
-                try:
-                    resp2 = httpx.get(f"{base_url}/health", timeout=5.0, headers=_auth)
-                    if resp2.status_code == 200:
-                        all_models2 = resp2.json().get("all_models_loaded", [])
-                        if any(m.get("type") in ("llm", "vlm") for m in all_models2):
-                            return
-                except (httpx.HTTPError, ValueError) as exc:
-                    # The load below reports its own failure if Lemonade is down.
-                    logger.warning(
-                        "Model preload: re-check of loaded models failed (%s); "
-                        "loading %s anyway",
-                        exc,
-                        model_id,
-                    )
-
-                client = LemonadeClient(verbose=False)
-                # A boot preload must never start a multi-GB download the
-                # user did not ask for (setup may be about to pick a cloud model).
-                if not client.get_model_info(model_id)["downloaded"]:
-                    logger.info(
-                        "Model preload: %s is not downloaded; skipping the boot "
-                        "preload (setup or the first chat downloads it)",
-                        model_id,
-                    )
-                    return
-                client.load_model(
-                    model_id, ctx_size=resolve_ctx_size(model_id), prompt=False
-                )
-                note_model_loaded(model_id)
-
-        # Dispatch startup tasks.  Jobs A and B run in parallel; Job C
-        # waits for A (needs Lemonade reachable) before loading the model.
+        # Dispatch startup tasks; the model restore waits for the server check.
         # A visible job's `step` needs banner.boot.<step> in every UI locale.
         lemonade_id = queue.dispatch(
             "Checking LLM server", _check_lemonade, visible=True, step="check_server"
         )
         queue.dispatch(
-            "Loading ML libraries",
-            _import_modules,
-            visible=True,
-            step="load_libraries",
-        )
-        model_job = queue.dispatch(
-            "Loading AI model",
-            _load_model,
-            visible=True,
-            depends_on=lemonade_id,
-            step="load_model",
+            "Restoring the last model", _restore_model, depends_on=lemonade_id
         )
         from gaia.ui import warmup
-        from gaia.ui.dispatch import JobStatus
 
         warmup.configure(db)
 
-        def _prime_first_prompt():
-            # A failed model load already explains a slow first turn.
-            if queue.get_job(model_job).status == JobStatus.DONE:
-                warmup.request_warm_up("startup")
-
-        # Not visible: priming the prompt must never hold the composer.
-        queue.dispatch(
-            "Priming the first prompt", _prime_first_prompt, depends_on=model_job
-        )
         # A connected Discord bridge set to autostart comes back with the app.
         queue.dispatch("Starting Discord", messaging_router_mod.autostart_discord)
 
@@ -787,9 +682,17 @@ def create_app(
                 e,
             )
 
+        # The listener for paired devices, if the PC left it on.
+        await app.state.devices.resume()
+
+        # An app that dies without quitting must not leave this backend behind.
+        if _APP_PID is not None:
+            app_watch.watch_app(_APP_PID)
+
         yield
 
         # Shutdown
+        await app.state.devices.shutdown()
         remove_local_work(active_turns_in_flight)
         # ngrok is its own process: left running, it keeps the public URL open.
         await tunnel.stop()
@@ -813,7 +716,13 @@ def create_app(
         pending = dict(indexing_tasks)
         for task in pending.values():
             task.cancel()
-        await asyncio.gather(*pending.values(), return_exceptions=True)
+        # A folder job stops after the file it is on; what it added stays, and
+        # the next start marks the files it hadn't finished interrupted.
+        running_jobs = index_jobs.running()
+        job_tasks = [job.task for job in running_jobs if job.task is not None]
+        for job in running_jobs:
+            job.cancel(closing=True)
+        await asyncio.gather(*pending.values(), *job_tasks, return_exceptions=True)
         # Closing GAIA isn't the user's Cancel: keep the interrupted reason and Retry.
         for doc_id in pending:
             db.update_document_status(
@@ -871,11 +780,15 @@ def create_app(
     app.state.ui_api_token = api_token.load_or_create_token()
     app.state.launch_codes = api_token.LaunchCodes()
     app.state.indexing_tasks = indexing_tasks
+    app.state.index_jobs = index_jobs
     app.state.max_indexed_files = int(os.environ.get("GAIA_MAX_INDEXED_FILES", "0"))
 
     # Initialize tunnel manager for mobile access
     tunnel = TunnelManager(port=port)
     app.state.tunnel = tunnel
+    # Paired devices on the home network; touches no file until it is used.
+    app.state.devices = DeviceAccess(app)
+
     redact_tunnel_token_in_access_log()
 
     # Per-session locks prevent the same session from having multiple
@@ -945,6 +858,7 @@ def create_app(
     app.include_router(documents_router_mod.router)
     app.include_router(files_router_mod.router)
     app.include_router(tunnel_router_mod.router)
+    app.include_router(devices_router_mod.router)
     app.include_router(goals_router_mod.router)
     app.include_router(memory_router_mod.router)
     app.include_router(schedules_router_mod.router)

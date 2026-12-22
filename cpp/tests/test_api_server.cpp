@@ -43,8 +43,16 @@ class ServedAgent : public Agent {
 public:
     explicit ServedAgent(const AgentConfig& cfg) : Agent(cfg) { init(); }
     std::atomic<int> echoCalls{0};
+    std::atomic<bool> reviews{false};
+    std::string sendBackNote;  // set before a run; the first answer goes back with it
+    bool reviewsAnswers() const override { return reviews.load(); }
 
 protected:
+    std::optional<std::string> reviewFinalAnswer(const std::string&) override {
+        if (sendBackNote.empty()) return std::nullopt;
+        return sendBackNote;
+    }
+
     void registerTools() override {
         toolRegistry().registerTool(
             "echo", "Echo a message back",
@@ -499,8 +507,8 @@ TEST(ApiServerTest, MultiTurnHistoryReachesTheLlm) {
 
 TEST(ApiServerTest, ImagePartBecomesImageContent) {
     Harness h;
-    // 1x1 PNG header bytes, base64.
-    const std::string png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAAA=";
+    // A whole 1x1 PNG: the server decodes an image to shrink it, so a bare header is refused.
+    const std::string png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
     json messages = json::array({{{"role", "user"},
                                   {"content", json::array({
                                       {{"type", "text"}, {"text", "describe"}},
@@ -639,6 +647,69 @@ TEST(ApiServerTest, StreamingForwardsLiveTokens) {
     EXPECT_EQ(chunks.back()["choices"][0]["finish_reason"], "stop");
 }
 
+std::string sseStream(const std::vector<std::string>& pieces) {
+    std::string out;
+    for (size_t i = 0; i < pieces.size(); ++i) {
+        const json finish = i + 1 == pieces.size() ? json("stop") : json(nullptr);
+        out += "data: " +
+               json{{"choices", json::array({{{"index", 0}, {"delta", {{"content", pieces[i]}}}, {"finish_reason", finish}}})}}
+                   .dump() +
+               "\n\n";
+    }
+    return out + "data: [DONE]\n\n";
+}
+
+TEST(ApiServerTest, AStreamedAnswerHoldingALineOfJsonIsSentOnce) {
+    Harness h({}, /*streaming=*/true);
+    h.mock.enableSseStreaming(true);
+    const std::string whole = "Put this in settings:\n{\"port\": 8080}\nthen restart.";
+    h.mock.pushSseStream(sseStream({"Put this in ", "settings:\n", "{\"port\": 8080}\n", "then restart."}));
+    auto res = h.client().Post("/v1/chat/completions", chatBody(userOnly("hi"), true), "application/json");
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 200) << res->body;
+    bool done = false;
+    auto chunks = parseSse(res->body, done);
+    EXPECT_TRUE(done);
+    EXPECT_EQ(checkChunks(chunks), whole);
+}
+
+TEST(ApiServerTest, AnAnswerTheCheckSendsBackNeverReachesAStreamingClient) {
+    Harness h({}, /*streaming=*/true);
+    h.mock.enableSseStreaming(true);
+    h.agent->reviews = true;
+    h.agent->sendBackNote = "REVIEW-NOTE it says report.md was saved, but there is no such file";
+    h.mock.pushSseStream(sseStream({"DRAFT ", "that was ", "sent back"}));
+    h.mock.pushSseStream(sseStream({"The checked ", "answer"}));
+    auto res = h.client().Post("/v1/chat/completions", chatBody(userOnly("hi"), true), "application/json");
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 200) << res->body;
+    bool done = false;
+    auto chunks = parseSse(res->body, done);
+    EXPECT_TRUE(done);
+    EXPECT_EQ(checkChunks(chunks), "The checked answer");
+    EXPECT_EQ(res->body.find("DRAFT"), std::string::npos) << res->body;
+    EXPECT_EQ(res->body.find("REVIEW-NOTE"), std::string::npos) << "the review note is the model's: " << res->body;
+    bool sawCheck = false;
+    for (const auto& c : chunks) sawCheck |= c.contains("gaia") && c["gaia"]["type"] == "answer_check";
+    EXPECT_TRUE(sawCheck) << res->body;
+}
+
+TEST(ApiServerTest, AHeldAnswerTheCheckAcceptsIsSentOnceWhole) {
+    Harness h({}, /*streaming=*/true);
+    h.mock.enableSseStreaming(true);
+    h.agent->reviews = true;
+    // Pieces that repeat each other, so a held copy sent beside the result would show.
+    h.mock.pushSseStream(sseStream({"42", " and ", "42"}));
+    auto res = h.client().Post("/v1/chat/completions", chatBody(userOnly("hi"), true), "application/json");
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 200) << res->body;
+    bool done = false;
+    auto chunks = parseSse(res->body, done);
+    EXPECT_TRUE(done);
+    EXPECT_EQ(checkChunks(chunks), "42 and 42");
+    for (const auto& c : chunks) EXPECT_FALSE(c.contains("gaia") && c["gaia"]["type"] == "answer_check");
+}
+
 TEST(ApiServerTest, StreamingWithoutAgentStreamingSendsAnswerAndUsage) {
     Harness h;
     h.mock.pushResponse(kAnswerWithUsage);
@@ -701,16 +772,16 @@ TEST(ApiServerTest, ClientDisconnectCancelsTheRun) {
     };
     auto aborted = std::async(std::launch::async, [&] { return cli.send(req); });
 
-    EXPECT_TRUE(testsupport::waitUntil([&] { return h.agent->isCancelled(); }, "the run to be cancelled"));
-    release.set_value();
-    aborted.get();
-    // The server frees its slot once the cancelled run unwinds.
+    // The model is still held, so only a cancel can end the run and free the server's slot.
     EXPECT_TRUE(testsupport::waitUntil(
         [&] {
             auto r = h.client().Get("/health");
             return r && !json::parse(r->body)["busy"].get<bool>();
         },
-        "/health to report the server idle"));
+        "the cancelled run to end while the model was still held"));
+    EXPECT_FALSE(h.agent->isCancelled()) << "the stop was the run's and ended with it";
+    release.set_value();
+    aborted.get();
 }
 
 TEST(ApiServerTest, StopEndsRun) {
@@ -1333,10 +1404,11 @@ TEST(ApiServerTest, TurnsWhoseClientsLeaveFreeTheServerEveryTime) {
             ASSERT_TRUE(testsupport::waitUntil([&] { return h.mock.requestCount() >= i + 1; },
                                                "turn " + std::to_string(i) + " to reach the model"));
         }
-        ASSERT_TRUE(testsupport::waitUntil([&] { return h.agent->isCancelled(); },
-                                           "turn " + std::to_string(i) + " to see its client leave"));
+        // The model is still held, so only the stop the client's leaving asks for can end the turn.
+        ASSERT_TRUE(testsupport::waitUntil([&] { return !serverBusy(h); },
+                                           "turn " + std::to_string(i) + " to end while the model was still held"));
+        EXPECT_FALSE(h.agent->isCancelled()) << "turn " << i << "'s stop outlived it";
         release.set_value();
-        ASSERT_TRUE(testsupport::waitUntil([&] { return !serverBusy(h); }, "turn " + std::to_string(i) + " to end"));
     }
     EXPECT_EQ(h.agent->echoCalls.load(), 0) << "a tool ran for a client that had left";
 

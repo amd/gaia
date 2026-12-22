@@ -40,6 +40,8 @@
 #include <sys/locking.h>
 #include <sys/stat.h>
 #include <windows.h>
+
+#include "win_utf8.h"
 #else
 #include <csignal>
 #include <fcntl.h>
@@ -444,7 +446,7 @@ std::string creationMessage(const Automation& item, double nowEpoch, bool paired
               AutomationStore::formatInterval(item.everySeconds) + quiet + ", first at " +
               AutomationStore::formatShortWhen(item.nextAt, nowEpoch) + ".";
     }
-    return msg + " It shows under Scheduled in the GAIA app's sidebar." + deliveryNote(paired);
+    return msg + " It also shows under Scheduled in the Agent UI." + deliveryNote(paired);
 }
 
 }  // namespace
@@ -687,9 +689,14 @@ std::string AutomationStore::parseDays(const std::string& raw) {
 
 namespace {
 
-std::string clipCheckOutput(const std::string& text) {
+// What a check keeps of each stream; the rest is read and dropped.
+constexpr size_t kCheckCaptureBytes = 65536;
+
+// `captured` is the stream before trimming: at the capture limit, how much more there was is unknown.
+std::string clipCheckOutput(const std::string& text, const std::string& captured) {
     if (text.size() <= AutomationStore::kMaxCheckOutputChars) return text;
     return text.substr(0, AutomationStore::kMaxCheckOutputChars) + "\n... (" +
+           (captured.size() >= kCheckCaptureBytes ? "at least " : "") +
            std::to_string(text.size() - AutomationStore::kMaxCheckOutputChars) + " more chars)";
 }
 
@@ -837,15 +844,6 @@ std::vector<std::string> parseAndValidateCheckArgv(const std::string& raw) {
 
 #ifdef _WIN32
 
-std::wstring utf8ToWide(const std::string& s) {
-    if (s.empty()) return L"";
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-    if (n <= 0) return L"";
-    std::wstring out(static_cast<size_t>(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), n);
-    return out;
-}
-
 std::wstring quoteWindowsArg(const std::wstring& arg) {
     if (!arg.empty() && arg.find_first_of(L" \t\n\v\"") == std::wstring::npos) return arg;
     std::wstring out(1, L'"');
@@ -935,11 +933,11 @@ AutomationStore::CheckResult runCheckArgv(const std::string& command, const std:
     si.hStdOutput = outW;
     si.hStdError = errW;
 
-    const std::wstring appW = utf8ToWide(program);
+    const std::wstring appW = detail::widen(program);
     std::wstring cmdLine = quoteWindowsArg(appW);
     for (size_t i = 1; i < argv.size(); ++i) {
         cmdLine.push_back(L' ');
-        cmdLine += quoteWindowsArg(utf8ToWide(argv[i]));
+        cmdLine += quoteWindowsArg(detail::widen(argv[i]));
     }
 
     PROCESS_INFORMATION pi{};
@@ -968,11 +966,20 @@ AutomationStore::CheckResult runCheckArgv(const std::string& command, const std:
     ResumeThread(pi.hThread);
 
     std::string outBuf, errBuf;
-    constexpr size_t kCap = 65536;
-    std::thread tOut([&]() { outBuf = readWinPipe(outR, kCap); });
-    std::thread tErr([&]() { errBuf = readWinPipe(errR, kCap); });
+    std::thread tOut([&]() { outBuf = readWinPipe(outR, kCheckCaptureBytes); });
+    std::thread tErr([&]() { errBuf = readWinPipe(errR, kCheckCaptureBytes); });
 
-    const DWORD waitRes = WaitForSingleObject(pi.hProcess, static_cast<DWORD>(timeout.count()));
+    // A wait's millisecond timeout can return a little before the clock the caller
+    // measures with, so keep waiting until the deadline has really passed.
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    DWORD waitRes = WAIT_TIMEOUT;
+    for (;;) {
+        const auto left = deadline - std::chrono::steady_clock::now();
+        if (left <= std::chrono::steady_clock::duration::zero()) break;
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(left).count() + 1;
+        waitRes = WaitForSingleObject(pi.hProcess, static_cast<DWORD>(ms));
+        if (waitRes != WAIT_TIMEOUT) break;
+    }
     bool timedOut = false;
     int exitCode = -1;
     if (waitRes == WAIT_TIMEOUT) {
@@ -1000,7 +1007,7 @@ AutomationStore::CheckResult runCheckArgv(const std::string& command, const std:
         const std::string detail = gaia::detail::trim(errBuf).substr(0, 500);
         return {false, "`" + command + "` exited with " + std::to_string(exitCode) + ": " + detail};
     }
-    return {true, clipCheckOutput(output)};
+    return {true, clipCheckOutput(output, outBuf)};
 }
 
 #else
@@ -1086,7 +1093,6 @@ AutomationStore::CheckResult runCheckArgv(const std::string& command, const std:
     ::fcntl(outPipe[0], F_SETFL, O_NONBLOCK);
     ::fcntl(errPipe[0], F_SETFL, O_NONBLOCK);
 
-    constexpr size_t kCap = 65536;
     std::string outBuf, errBuf;
     std::array<char, 4096> buf{};
     auto drain = [&](int fd, std::string& dst) {
@@ -1095,8 +1101,8 @@ AutomationStore::CheckResult runCheckArgv(const std::string& command, const std:
             const ssize_t n = ::read(fd, buf.data(), buf.size());
             if (n > 0) {
                 any = true;
-                if (dst.size() < kCap) {
-                    dst.append(buf.data(), std::min(static_cast<size_t>(n), kCap - dst.size()));
+                if (dst.size() < kCheckCaptureBytes) {
+                    dst.append(buf.data(), std::min(static_cast<size_t>(n), kCheckCaptureBytes - dst.size()));
                 }
             } else {
                 break;
@@ -1141,7 +1147,7 @@ AutomationStore::CheckResult runCheckArgv(const std::string& command, const std:
         const std::string detail = gaia::detail::trim(errBuf).substr(0, 500);
         return {false, "`" + command + "` exited with " + std::to_string(exitCode) + ": " + detail};
     }
-    return {true, clipCheckOutput(output)};
+    return {true, clipCheckOutput(output, outBuf)};
 }
 
 #endif
@@ -1717,11 +1723,30 @@ json AutomationStore::describe(const Automation& item) {
 }
 
 void AutomationStore::registerTools(ToolRegistry& registry) {
+    // A ref that names no automation fails before the user is asked to approve it.
+    const auto knownRef = [this](const std::vector<ToolParameter>& params) -> ToolValidateCallback {
+        return [this, params](const std::string&, const json& args) -> json {
+            json checked = ToolRegistry::coerceArgsToSchema(params, args);
+            const std::string invalid = ToolRegistry::validateArgsAgainstSchema(params, checked);
+            if (!invalid.empty()) throw std::invalid_argument(invalid);
+            const std::string ref = checked.value("ref", std::string());
+            std::vector<Automation> items;
+            try {
+                items = this->list();
+            } catch (const std::exception& e) {
+                throw std::invalid_argument(std::string("The automations could not be read: ") + e.what());
+            }
+            if (findIndex(items, ref) < 0) throw missingError(ref, items);
+            return checked;
+        };
+    };
+
     ToolInfo listTool;
     listTool.name = "list_automations";
     listTool.description =
         "List all scheduled reminders, summaries, alerts and triggers currently configured in GAIA.";
     listTool.policy = ToolPolicy::ALLOW;
+    listTool.usesWorkingFolder = false;
     listTool.callback = [this](const json&) -> json {
         try {
             const auto items = this->list();
@@ -1738,7 +1763,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
     createTool.name = "create_automation";
     createTool.description =
         "Create a scheduled reminder, summary, alert, or trigger that GAIA runs on its own and shows under "
-        "Scheduled in the GAIA app's sidebar (delivered via Discord). For a one-time reminder (e.g. 'remind me at 5pm to call Sam'), "
+        "Scheduled in the Agent UI (delivered via Discord). For a one-time reminder (e.g. 'remind me at 5pm to call Sam'), "
         "pass 'name', 'at' (like '10m', '5pm', '17:30', 'tomorrow 9am', or ISO datetime), and 'say' (exact message) or "
         "'prompt'. For repeating automations, pass 'every' (min '5m', e.g. '30m', '6h', '1d') and 'prompt', plus "
         "optional 'at' (time of day), 'alert'=true (stay silent unless something needs attention), 'check' (read-only "
@@ -1793,7 +1818,8 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
     ToolInfo editTool;
     editTool.name = "edit_automation";
     editTool.description =
-        "Edit an existing automation or reminder by its id or exact name. Pass only the fields to change.";
+        "Edit an existing automation or reminder by its id or exact name. Pass only the fields to change. "
+        "It changes automations only, never a file: edit files with the file tools.";
     editTool.parameters = {
         {"ref", ToolParamType::STRING, true, "The automation's id or exact name."},
         {"name", ToolParamType::STRING, false, "New name."},
@@ -1833,6 +1859,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
             return {{"status", "error"}, {"error", e.what()}};
         }
     };
+    editTool.validateArgs = knownRef(editTool.parameters);
     registry.registerTool(std::move(editTool));
 
     ToolInfo pauseTool;
@@ -1841,6 +1868,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
     pauseTool.parameters = {{"ref", ToolParamType::STRING, true, "The automation's id or exact name."}};
     pauseTool.policy = ToolPolicy::CONFIRM;
     pauseTool.allowAlways = false;
+    pauseTool.usesWorkingFolder = false;
     pauseTool.callback = [this](const json& a) -> json {
         try {
             const Automation updated = this->setPaused(a.value("ref", std::string()), true);
@@ -1853,6 +1881,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
             return {{"status", "error"}, {"error", e.what()}};
         }
     };
+    pauseTool.validateArgs = knownRef(pauseTool.parameters);
     registry.registerTool(std::move(pauseTool));
 
     ToolInfo resumeTool;
@@ -1861,6 +1890,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
     resumeTool.parameters = {{"ref", ToolParamType::STRING, true, "The automation's id or exact name."}};
     resumeTool.policy = ToolPolicy::CONFIRM;
     resumeTool.allowAlways = false;
+    resumeTool.usesWorkingFolder = false;
     resumeTool.callback = [this](const json& a) -> json {
         try {
             const Automation updated = this->setPaused(a.value("ref", std::string()), false);
@@ -1873,6 +1903,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
             return {{"status", "error"}, {"error", e.what()}};
         }
     };
+    resumeTool.validateArgs = knownRef(resumeTool.parameters);
     registry.registerTool(std::move(resumeTool));
 
     ToolInfo removeTool;
@@ -1881,6 +1912,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
     removeTool.parameters = {{"ref", ToolParamType::STRING, true, "The automation's id or exact name."}};
     removeTool.policy = ToolPolicy::CONFIRM;
     removeTool.allowAlways = false;
+    removeTool.usesWorkingFolder = false;
     removeTool.callback = [this](const json& a) -> json {
         try {
             const Automation removed = this->remove(a.value("ref", std::string()));
@@ -1896,6 +1928,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
             return {{"status", "error"}, {"error", e.what()}};
         }
     };
+    // No knownRef here: a reminder that already ran is out of the list, yet its waiting message is removed by name.
     registry.registerTool(std::move(removeTool));
 }
 

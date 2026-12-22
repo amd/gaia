@@ -31,6 +31,9 @@ export default defineConfig({
     outputDir: 'test-results',
     snapshotPathTemplate: '{testDir}/__screenshots__/{arg}-{projectName}-{platform}{ext}',
     fullyParallel: true,
+    // A loaded CI runner can spend most of a minute just opening the app;
+    // the assertions themselves are unchanged and still fail if nothing renders.
+    timeout: 90_000,
     reporter: [['list']],
     expect: {
         toHaveScreenshot: { animations: 'disabled', caret: 'hide', maxDiffPixels: 50 },

@@ -186,7 +186,7 @@ Image imageFromPart(const json& part) {
                                     " bytes");
     }
     try {
-        return Image::fromBytes(std::move(bytes), mime);
+        return Image::fromBytes(std::move(bytes), mime).fitWithin();
     } catch (const std::invalid_argument& e) {
         throw RequestError(400, std::string("invalid image: ") + e.what());
     }
@@ -298,8 +298,10 @@ std::string truncateForEvent(const std::string& s, size_t max = 4096) {
 /// One streaming completion: agent-thread producer, HTTP-thread consumer.
 class StreamSession {
 public:
-    StreamSession(std::string id, int64_t created, std::string model)
-        : id_(std::move(id)), created_(created), model_(std::move(model)) {}
+    /// `holdAnswer`: an answer check may send the answer back, so reply text waits until the
+    /// reply turns out to be a step (a tool starts) and the accepted answer is sent at the end.
+    StreamSession(std::string id, int64_t created, std::string model, bool holdAnswer)
+        : id_(std::move(id)), created_(created), model_(std::move(model)), holdAnswer_(holdAnswer) {}
 
     // ---- producer side (agent thread) ----
 
@@ -310,12 +312,13 @@ public:
             if (gate_ == Gate::Hold) break;
             if (gate_ == Gate::Undecided) {
                 if (std::isspace(static_cast<unsigned char>(c))) continue;
+                turnStart_ = contentSent_.size();
                 // A JSON envelope or fenced block is a tool call / planning
                 // reply, not answer prose.
                 if (c == '{' || c == '`') { gate_ = Gate::Hold; break; }
                 gate_ = Gate::Pass;
                 atLineStart_ = false;
-                if (!contentSent_.empty()) out += "\n\n";
+                if (!contentSent_.empty() || !held_.empty()) out += "\n\n";
             } else if (atLineStart_ && c == '{') {
                 // Prose that turns into a JSON tool call: stop before the JSON.
                 gate_ = Gate::Hold;
@@ -325,7 +328,23 @@ public:
             if (c == '\n') atLineStart_ = true;
             else if (!std::isspace(static_cast<unsigned char>(c))) atLineStart_ = false;
         }
-        if (!out.empty()) pushContentLocked(out);
+        if (out.empty()) return;
+        if (holdAnswer_) held_ += out;
+        else pushContentLocked(out);
+    }
+
+    /// A tool started, so the held text was a step's preamble, not an answer.
+    void releaseHeld() {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (held_.empty()) return;
+        pushContentLocked(held_);
+        held_.clear();
+    }
+
+    /// The answer check sent the held answer back; it never reaches the client.
+    void dropHeld() {
+        std::lock_guard<std::mutex> lk(mu_);
+        held_.clear();
     }
 
     void turnEnd() {
@@ -363,12 +382,20 @@ public:
     /// What must still be sent so the streamed content ends with `answer`.
     std::string reconcile(const std::string& answer) {
         std::lock_guard<std::mutex> lk(mu_);
+        held_.clear();  // the result carries the accepted answer
         const std::string want = detail::trim(answer);
         const std::string sent = detail::trim(contentSent_);
         if (want.empty()) return "";
         if (sent.size() >= want.size() &&
             sent.compare(sent.size() - want.size(), want.size(), want) == 0) {
             return "";
+        }
+        // This reply's prose went out as it arrived and stopped where it looked like JSON.
+        size_t from = contentSent_.find_first_not_of(" \t\r\n", turnStart_);
+        if (from != std::string::npos) {
+            std::string started = contentSent_.substr(from);
+            if (want.compare(0, started.size(), started) != 0) started = detail::trim(started);
+            if (want.compare(0, started.size(), started) == 0) return want.substr(started.size());
         }
         return contentSent_.empty() ? want : "\n\n" + want;
     }
@@ -398,6 +425,9 @@ private:
     Gate gate_ = Gate::Undecided;
     bool atLineStart_ = true;
     std::string contentSent_;
+    size_t turnStart_ = 0;  // where this reply's text starts in contentSent_
+    const bool holdAnswer_;
+    std::string held_;
 };
 
 /// The agent's OutputHandler while served: forwards to the active stream, if any.
@@ -423,8 +453,13 @@ public:
     }
     void printPlan(const json& plan, int) override { emit({{"type", "plan"}, {"plan", plan}}); }
     void printToolUsage(const std::string& name) override {
-        std::lock_guard<std::mutex> lk(mu_);
-        pendingTool_ = name;
+        std::shared_ptr<StreamSession> s;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            pendingTool_ = name;
+            s = session_;
+        }
+        if (s) s->releaseHeld();
     }
     void printToolComplete() override {}
     void prettyPrintJson(const json& data, const std::string& title) override {
@@ -441,6 +476,13 @@ public:
     }
     void printError(const std::string& m) override { emit({{"type", "error"}, {"message", m}}); }
     void printWarning(const std::string& m) override { emit({{"type", "warning"}, {"message", m}}); }
+    // The review note is the model's, not the client's: only that a check runs is sent.
+    void printAnswerRetracted(const std::string&) override {
+        if (auto s = current()) {
+            s->dropHeld();
+            s->event({{"type", "answer_check"}, {"message", "Checking the answer"}});
+        }
+    }
     void printInfo(const std::string&) override {}
     void startProgress(const std::string&) override {}
     void stopProgress() override {}
@@ -815,7 +857,7 @@ struct ApiServer::Impl {
     void startStream(httplib::Response& res, Conversation conv, bool includeUsage,
                      std::shared_ptr<BusySlot> slot) {
         auto session = std::make_shared<StreamSession>(generateCompletionId(), unixTimestamp(),
-                                                       modelName());
+                                                       modelName(), agent.reviewsAnswers());
         auto convPtr = std::make_shared<Conversation>(std::move(conv));
         res.set_header("Cache-Control", "no-cache");
         res.set_header("X-Accel-Buffering", "no");

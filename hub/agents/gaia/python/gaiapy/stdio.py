@@ -81,7 +81,7 @@ from gaiapy.session_index import IndexedOut, SessionIndex, guarded, open_index
 # The model switch lives in core so any agent can use it; re-exported because
 # /model, the HTTP surface and this module's tests reach these names here.
 from gaia import developer_mode
-from gaia.agents.base import model_switch
+from gaia.agents.base import model_switch, workspace_sandbox
 from gaia.agents.base.model_switch import (  # noqa: F401
     CLAUDE_MODELS,
     _apply_local_switch,
@@ -181,6 +181,12 @@ CONTROL_FULL_ACCESS = "full_access"
 #: ``accept_edits`` lets file edits inside the workspace run without asking;
 #: shell commands and code still ask. The middle of the TUI's Shift+Tab modes.
 CONTROL_ACCEPT_EDITS = "accept_edits"
+#: ``workspace`` adds shell commands that start in the workspace, run in the OS
+#: sandbox (``gaia.agents.base.workspace_sandbox``); everything else still asks.
+CONTROL_WORKSPACE = "workspace"
+#: The modes this agent can be put in, announced on the startup ``status`` so a
+#: host offers only these. A host must not offer one an agent leaves out.
+PERMISSION_MODES = ("ask", "accept_edits", "workspace", "full_access")
 #: The retired spelling of ``full_access``. A host still sending it is older
 #: than this agent, so the toggle it meant cannot be trusted in either
 #: direction: it is answered by turning full access OFF, the direction that
@@ -279,10 +285,12 @@ class PermissionState:
         lifts_shell_gates: bool = True,
         accept_edits: bool = False,
         edit_roots: Optional[tuple] = None,
+        workspace_access: bool = False,
     ) -> None:
         self._lock = threading.Lock()
         self._full_access = full_access
         self._accept_edits = accept_edits
+        self._workspace_access = workspace_access
         # The workspace is the folder the session was opened on; "accept edits"
         # never reaches past it.
         self._edit_roots = tuple(edit_roots) if edit_roots else (os.getcwd(),)
@@ -309,6 +317,16 @@ class PermissionState:
         with self._lock:
             return self._accept_edits
 
+    @property
+    def workspace_access(self) -> bool:
+        with self._lock:
+            return self._workspace_access
+
+    @property
+    def edit_roots(self) -> tuple:
+        with self._lock:
+            return self._edit_roots
+
     def _apply(self, handler: Any, enabled: bool) -> None:
         """Write this session's full-access decision onto one handler.
 
@@ -326,6 +344,7 @@ class PermissionState:
         handler.full_access = enabled and self._lifts_shell_gates
         handler.grants_paths = enabled
         handler.accept_edits = self._accept_edits
+        handler.workspace_access = self._workspace_access
         handler.edit_roots = self._edit_roots
 
     def set_full_access(self, enabled: bool) -> None:
@@ -353,6 +372,28 @@ class PermissionState:
                 self._handler.edit_roots = self._edit_roots
         audit.warning(
             "Accept edits %s (roots: %s)",
+            "ENABLED" if enabled else "disabled",
+            ", ".join(self._edit_roots),
+        )
+
+    def set_workspace_access(
+        self, enabled: bool, roots: Optional[tuple] = None
+    ) -> None:
+        """Turn workspace access on or off, from the very next gated tool.
+
+        *roots* replace the workspace: an HTTP session passes the chat's
+        folders. Without them it stays the folder the session was opened in,
+        the TUI's workspace.
+        """
+        with self._lock:
+            self._workspace_access = enabled
+            if roots is not None:
+                self._edit_roots = tuple(roots)
+            if self._handler is not None:
+                self._handler.workspace_access = enabled
+                self._handler.edit_roots = self._edit_roots
+        audit.warning(
+            "Workspace access %s (roots: %s)",
             "ENABLED" if enabled else "disabled",
             ", ".join(self._edit_roots),
         )
@@ -549,6 +590,8 @@ def apply_control(message: Dict[str, Any], state: PermissionState) -> None:
         state.set_full_access(bool(message.get("enabled")))
     elif verb == CONTROL_ACCEPT_EDITS:
         state.set_accept_edits(bool(message.get("enabled")))
+    elif verb == CONTROL_WORKSPACE:
+        state.set_workspace_access(bool(message.get("enabled")))
     elif verb == _RETIRED_CONTROL_VERB:
         state.set_full_access(False)
         audit.error(
@@ -645,6 +688,9 @@ def _model_state_event(agent: Any) -> Dict[str, Any]:
         "agent_version": agent_version,
         "gaia_version": gaia_version,
         "skills": _skill_commands(agent),
+        "permission_modes": list(PERMISSION_MODES),
+        # Why workspace commands still ask on this PC; None when they run sandboxed.
+        "commands_ask": workspace_sandbox.unavailable_code(),
     }
     # Reported even on the Claude path: embeddings (RAG, memory) still run on
     # Lemonade, so "chat is remote" does not mean Lemonade being down is fine.
@@ -706,18 +752,61 @@ def _lemonade_health(base_url: Optional[str]) -> Dict[str, Any]:
         # resolves an omitted URL the same way, so report that, not None.
         tried = base_url or resolve_lemonade_base_url()
         logger.warning("[lemonade] client construction failed for %r: %s", tried, exc)
-        return {"lemonade_base_url": tried, "lemonade_reachable": False}
+        return {
+            "lemonade_base_url": tried,
+            "lemonade_reachable": False,
+            "lemonade_status": "bad-address",
+        }
     state: Dict[str, Any] = {"lemonade_base_url": client.base_url}
     try:
         health = client.health_check() or {}
         state["lemonade_reachable"] = True
+        state["lemonade_status"] = "ok"
         version = health.get("version")
         if version:
             state["lemonade_version"] = str(version)
     except Exception as exc:  # pylint: disable=broad-exception-caught
         logger.debug("[lemonade] health probe failed: %s", exc)
         state["lemonade_reachable"] = False
+        status = _lemonade_failure_status(exc)
+        if status is not None:
+            state["lemonade_status"] = status
     return state
+
+
+def _lemonade_failure_status(exc: Exception) -> Optional[str]:
+    """Why the health probe failed, in words the TUI's chip can show.
+
+    The classes and the HTTP status come from the client's own error
+    taxonomy, so a key-locked server is not reported as a stopped one and a
+    busy one (5xx) is not reported as either. ``unreachable`` means only a
+    real transport failure; anything else unrecognised returns None and the
+    status ping leaves the field out rather than guess.
+    """
+    import requests
+
+    from gaia.llm.lemonade_client import (
+        LemonadeAuthError,
+        LemonadeServerDownError,
+        LemonadeUnresponsiveError,
+    )
+
+    status = getattr(exc, "http_status", None)
+    if status is not None and status >= 500:
+        return "server-error"
+    if isinstance(exc, LemonadeAuthError) or status in (401, 403):
+        return "unauthorized"
+    if isinstance(exc, LemonadeServerDownError):
+        return "not-running"
+    if isinstance(exc, LemonadeUnresponsiveError):
+        return "unresponsive"
+    cause: Optional[BaseException] = exc
+    while cause is not None:
+        # ConnectTimeout is a ConnectionError too.
+        if isinstance(cause, requests.exceptions.ConnectionError):
+            return "unreachable"
+        cause = cause.__cause__
+    return None
 
 
 def switch_model(
@@ -1218,7 +1307,7 @@ def _record_turn(
             {"role": "assistant", "content": str(answer or "")},
         ]
     history.record(_with_note(messages) if interrupted else messages)
-    history.prepare(agent, "")
+    history.prepare(agent, "", defer=True)
 
 
 def _begin_turn_record(agent: Any, query: str) -> None:
@@ -1940,6 +2029,17 @@ def build_parser() -> "argparse.ArgumentParser":
         "the control channel.",
     )
     parser.add_argument(
+        "--workspace",
+        dest="workspace_access",
+        action="store_true",
+        help="Start in workspace mode: file edits inside the folder the agent "
+        "was started in run without asking, and so do shell commands that "
+        "start there, inside an OS sandbox (bubblewrap on Linux) that can "
+        "write only that folder. Without a sandbox, commands ask. Anything "
+        "outside the folder still asks. The host can toggle it over the "
+        "control channel.",
+    )
+    parser.add_argument(
         "--bypass-permissions",
         action=_RetiredFlag,
         new_name="--full-access",
@@ -1956,7 +2056,9 @@ def main(argv: Optional[list] = None) -> int:
     _configure_logging(out, dev=args.dev)
 
     state = PermissionState(
-        full_access=args.full_access, accept_edits=args.accept_edits
+        full_access=args.full_access,
+        accept_edits=args.accept_edits,
+        workspace_access=args.workspace_access,
     )
 
     # Built ONCE, before the first query, and kept for the life of the process.
@@ -1979,6 +2081,8 @@ def main(argv: Optional[list] = None) -> int:
             "silent_mode": True,
             "streaming": True,
             "surface": _surface(),
+            # Both apps on this transport draw update_plan's list as a checklist.
+            "step_list": True,
         }
         if args.developer_mode:
             # The flag decides for this launch; without it each rebuilt agent

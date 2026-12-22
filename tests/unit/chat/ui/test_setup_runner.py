@@ -1237,13 +1237,20 @@ def client(monkeypatch):
     return TestClient(app, headers={"X-Gaia-UI": "1"}), runner
 
 
+def _check_result(**over):
+    """What ``gaia init --check --json`` prints."""
+    from gaia.installer.init_command import SetupStatus
+
+    return {**SetupStatus(ready=False, reasons=["x"], stage="setup").to_json(), **over}
+
+
 def test_check_route_adds_the_steps(client, monkeypatch):
     test_client, _ = client
     seen = {}
 
     def check(skip_chat_model, load, **_k):
         seen.update(skip_chat_model=skip_chat_model, load=load)
-        return {"ready": False, "stage": "models", "reasons": ["x"]}
+        return _check_result(stage="models")
 
     monkeypatch.setattr(setup_router, "check", check)
     resp = test_client.get(
@@ -1259,9 +1266,7 @@ def test_check_route_adds_the_steps(client, monkeypatch):
 def test_check_route_also_returns_the_cloud_steps(client, monkeypatch):
     """A local check still tells the UI what a cloud choice would download."""
     test_client, _ = client
-    monkeypatch.setattr(
-        setup_router, "check", lambda **_k: {"ready": False, "reasons": ["x"]}
-    )
+    monkeypatch.setattr(setup_router, "check", lambda **_k: _check_result())
     body = test_client.get("/api/setup/check").json()
     assert body["steps"] == sr.step_labels(False)
     assert body["cloud_steps"] == sr.step_labels(True)
@@ -1274,7 +1279,7 @@ def test_check_route_says_whether_setup_was_ever_seen_ready(
 ):
     """A set-up PC whose model server is down must not read as a first run."""
     test_client, _ = client
-    down = {"ready": False, "stage": "server", "reasons": ["not reachable"]}
+    down = _check_result(stage="server", reasons=["not reachable"])
     monkeypatch.setattr(setup_router, "check", lambda **_k: dict(down))
     monkeypatch.setattr(setup_router, "is_initialized", lambda: seen_ready)
     body = test_client.get("/api/setup/check").json()
@@ -1296,7 +1301,7 @@ def test_check_route_needs_the_ui_header(client, monkeypatch):
 
 def test_check_route_steps_follow_use_mine(client, monkeypatch):
     test_client, _ = client
-    monkeypatch.setattr(setup_router, "check", lambda **_k: {"ready": False})
+    monkeypatch.setattr(setup_router, "check", lambda **_k: _check_result())
     monkeypatch.setattr(
         setup_router, "users_lemonade_url", lambda: "http://localhost:13305/api/v1"
     )
@@ -1343,7 +1348,9 @@ def test_run_route_passes_the_switch_to_gaias_own(client, monkeypatch):
     test_client, runner = client
     seen = []
     monkeypatch.setattr(
-        runner, "start", lambda skip, gaia, **_k: seen.append((skip, gaia)) or {}
+        runner,
+        "start",
+        lambda skip, gaia, **_k: seen.append((skip, gaia)) or {"state": "running"},
     )
     test_client.post("/api/setup/run", json={"gaia_lemonade": True})
     test_client.post("/api/setup/run", json={})
@@ -2452,6 +2459,44 @@ def test_a_second_timeout_on_model_retry_offers_a_redownload(monkeypatch):
     assert runner._test_failures[VOICE] == 2
     assert row["error_kind"] == "verify"
     assert "would not load" in row["error"]
+
+
+def test_a_server_that_crashes_on_every_retest_never_offers_a_redownload(monkeypatch):
+    from gaia.installer import init_command
+
+    runner, _row = _extra_run(monkeypatch, "stuck", "It didn't finish")
+    crashed = init_command.ServerCrashed("The model server stopped during the test")
+    monkeypatch.setattr(
+        init_command,
+        "retest_model",
+        lambda client, model_id, job=None: (False, crashed, "stuck"),
+    )
+
+    for _ in range(2):
+        runner.download_model(_NoPullClient(), VOICE)
+        assert _wait_until(lambda: _models(runner)[VOICE]["state"] == "failed")
+
+    row = _models(runner)[VOICE]
+    assert row["error_kind"] == "stuck"
+    assert row["cause"] == "server_crashed"
+
+
+def test_a_crashed_test_row_keeps_its_cause(monkeypatch):
+    runner, _row = _extra_run(monkeypatch, "stuck", "It didn't finish")
+    with runner._lock:
+        runner._record_test(
+            runner._run,
+            {
+                "job": "voice",
+                "subject": VOICE,
+                "state": "failed",
+                "error": "stopped",
+                "kind": "stuck",
+                "cause": "server_crashed",
+            },
+        )
+    row = next(t for t in runner.status()["tests"] if t["subject"] == VOICE)
+    assert row["cause"] == "server_crashed"
 
 
 def test_a_passing_model_retest_clears_its_timeout_count(monkeypatch):

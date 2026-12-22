@@ -736,14 +736,16 @@ def _run_in_process_turn(monkeypatch, agent):
         session = db.create_session(model="M-GGUF", agent_type="chat")
         helpers._store_agent(session["id"], "M-GGUF", [], agent, "chat")
         request = ChatRequest(session_id=session["id"], message="hi", stream=True)
+        chunks = []
 
         async def drain():
-            async for _chunk in helpers._stream_chat_impl(
+            async for chunk in helpers._stream_chat_impl(
                 SimpleNamespace(handler=None), db, session, request
             ):
-                pass
+                chunks.append(chunk if isinstance(chunk, str) else chunk.decode())
 
         asyncio.run(drain())
+        return "".join(chunks)
     finally:
         helpers._agent_cache.clear()
         db.close()
@@ -935,22 +937,6 @@ def test_a_stopped_turn_whose_agent_thread_still_runs_keeps_the_daemon(monkeypat
     assert "chat-stuck" not in helpers._stopping_sessions
 
 
-class _NoticingAgent(_InProcessAgent):
-    def __init__(self):
-        super().__init__()
-        self.notices = []
-
-    def process_query(self, _message, **_kwargs):
-        if self.console is not None:
-            queued = list(self.console.event_queue.queue)
-            self.notices = [
-                event.get("message")
-                for event in queued
-                if isinstance(event, dict) and event.get("status") == "info"
-            ]
-        return super().process_query(_message, **_kwargs)
-
-
 def test_an_in_process_turn_shows_the_deferred_restart_notice_once(monkeypatch):
     from gaia.daemon import client as daemon_client
 
@@ -965,11 +951,10 @@ def test_an_in_process_turn_shows_the_deferred_restart_notice_once(monkeypatch):
     client._set_deferred_notice(notice)
     try:
         for _ in range(2):
-            agent = _NoticingAgent()
-            _run_in_process_turn(monkeypatch, agent)
+            stream = _run_in_process_turn(monkeypatch, _InProcessAgent())
             # Once per turn: a second turn while still deferred shows it
             # again, but never twice within one turn.
-            assert agent.notices == [notice]
+            assert stream.count(json.dumps(notice)[1:-1]) == 1, stream
     finally:
         client._set_deferred_notice(None)
 
@@ -1025,9 +1010,8 @@ def test_an_in_process_turn_does_not_show_a_stale_deferral_notice(monkeypatch):
     monkeypatch.setattr(daemon_client, "runs_replaced_install", lambda _inst: None)
     client._set_deferred_notice("GAIA's background service is out of date (v0).")
     try:
-        agent = _NoticingAgent()
-        _run_in_process_turn(monkeypatch, agent)
-        assert agent.notices == []
+        stream = _run_in_process_turn(monkeypatch, _InProcessAgent())
+        assert "out of date" not in stream, stream
         assert daemon_client.deferred_restart_notice() is None
     finally:
         client._set_deferred_notice(None)

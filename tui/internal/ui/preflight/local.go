@@ -414,6 +414,11 @@ func (l localRunner) checkLemonade(ctx context.Context, _ Config) Row {
 	if !isLoopback(base) {
 		return remoteLemonadeDownRow(row, base)
 	}
+	// Starting Lemonade only brings up its standard port, so a chosen local
+	// address on any other port would wait out the whole window for nothing.
+	if env := lemonade.EnvBaseURL(); env != "" && !onLemonadePort(env) {
+		return chosenLemonadeDownRow(row, base)
+	}
 
 	// Installed but stopped is the commonest way to land here, and it is the one
 	// case this screen can resolve by itself. Starting is not installing: an
@@ -490,6 +495,38 @@ func remoteLemonadeDownRow(row Row, base string) Row {
 		Where: lemonadeDocs,
 	}
 	return row
+}
+
+// chosenLemonadeDownRow is the row for a down server LEMONADE_BASE_URL names on
+// this machine at an address a started Lemonade does not listen on.
+func chosenLemonadeDownRow(row Row, base string) Row {
+	row.State = StateFailed
+	row.Disposition = status.DispositionHalt
+	row.Line = "not answering at " + base
+	row.Detail = "LEMONADE_BASE_URL points at a model server you chose. GAIA doesn't " +
+		"start a server at an address you chose, so it cannot bring this one up."
+	row.Remedy = Remedy{
+		Action: "Start the model server at " + base + " the way you usually do, " +
+			"or fix LEMONADE_BASE_URL (unset it to use GAIA's local server). " +
+			"Then press r to re-check.",
+		Where: lemonadeDocs,
+	}
+	return row
+}
+
+// onLemonadePort reports whether a base URL names a port a started Lemonade
+// listens on.
+func onLemonadePort(baseURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil {
+		return false
+	}
+	for _, p := range lemonade.LocalPorts {
+		if u.Port() == p {
+			return true
+		}
+	}
+	return false
 }
 
 // installServerStep is the Lemonade row's first-run step.
@@ -600,10 +637,25 @@ func (l localRunner) skipChatModel() bool {
 
 // pickedLocalModel is the local chat model the user chose, or "".
 func (l localRunner) pickedLocalModel() string {
-	if l.opts.ClaudeMode || lemonade.IsCloudID(l.opts.Model) {
+	if l.opts.ClaudeMode || isCloudChatID(l.opts.Model) {
 		return ""
 	}
 	return l.opts.Model
+}
+
+// isCloudChatID is lemonade.IsCloudID plus the models of a provider the user
+// added, which Lemonade stops listing once it forgets the key — so a missing one
+// must reach the cloud check, not read as "not downloaded".
+func isCloudChatID(id string) bool {
+	if lemonade.IsCloudID(id) {
+		return true
+	}
+	added, err := lemonade.IsAddedCloudID(id)
+	if err != nil {
+		// Reported where config.json is read; this keeps the id's own check.
+		control.Logf("preflight: classifying %s without added providers: %v", id, err)
+	}
+	return added
 }
 
 // downloadedLocalModels lists the local models Lemonade has on disk. A var so
@@ -650,7 +702,7 @@ func checkLocalModelDownloaded(ctx context.Context, base, picked string, row Row
 		return row
 	}
 	for _, m := range models {
-		if strings.EqualFold(strings.TrimPrefix(m.ID, "user."), strings.TrimPrefix(picked, "user.")) {
+		if lemonade.SameLocalID(m.ID, picked) {
 			row.State = StateOK
 			row.Line = "downloaded — chat uses " + picked
 			return row
@@ -751,7 +803,7 @@ func checkHybridModels(ctx context.Context, row Row) (Row, bool) {
 			got Row
 			ok  bool
 		)
-		if lemonade.IsCloudID(r.Model) {
+		if isCloudChatID(r.Model) {
 			got, ok = checkCloudModel(ctx, r.Model, row)
 		} else {
 			got = checkLocalModelDownloaded(ctx, "", r.Model, row)
@@ -814,7 +866,7 @@ func (l localRunner) localChatModel() string {
 // verifySkipsChatModel reports that the check has no local chat model to load:
 // chat runs on Claude or in the cloud. A picked local model is still loaded.
 func (l localRunner) verifySkipsChatModel() bool {
-	return l.opts.ClaudeMode || lemonade.IsCloudID(l.opts.Model) || l.unconnectedCloud() != ""
+	return l.opts.ClaudeMode || isCloudChatID(l.opts.Model) || l.unconnectedCloud() != ""
 }
 
 // verifyModels answers the model row by LOADING the models, not listing them: an
@@ -863,7 +915,7 @@ func (l localRunner) verifyNativeModel(ctx context.Context) (Row, string, string
 		row.Detail = "Paste your " + lemonade.Label(provider) + " key and pick a model."
 		return row, "", ""
 	}
-	if lemonade.IsCloudID(l.opts.Model) {
+	if isCloudChatID(l.opts.Model) {
 		checked, ok := checkCloudModel(ctx, l.opts.Model, row)
 		if !ok {
 			return checked, "", ""
@@ -969,7 +1021,7 @@ func (l localRunner) verifyModelsRow(ctx context.Context) (Row, string, string, 
 		case l.opts.ClaudeMode:
 			row.Line = "embedder loads — chat runs on Claude"
 			return row, "Claude", "", st
-		case lemonade.IsCloudID(l.opts.Model):
+		case isCloudChatID(l.opts.Model):
 			if missing, ok := checkCloudModel(ctx, l.opts.Model, row); !ok {
 				return missing, "", "", st
 			}
@@ -1164,9 +1216,9 @@ func (l localRunner) loadFailedRow(st gaiainit.Status) Row {
 		row.Remedy = Remedy{Action: "Close some apps to free memory, then press r to check again."}
 	} else if readEmbeddedLemonade() != nil {
 		row.Remedy = Remedy{
-			Action: "Stop GAIA's model server, then press r — it starts again with current settings. " +
+			Action: "Restart GAIA's model server, then press r — it starts again with current settings. " +
 				"If it still fails, attach the output of `gaia diagnostics` to a bug report.",
-			Command: "gaia lemonade embedded stop",
+			Command: "gaia daemon restart",
 			Where:   "https://github.com/amd/gaia/issues",
 		}
 	} else {

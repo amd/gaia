@@ -42,20 +42,28 @@ import uuid
 from typing import Any, Callable, ContextManager, Dict, List, Optional
 
 from gaia.agents.base.call_risk import RISK_NOTE_ARG, SCRIPT_ARG
+from gaia.agents.base.live_output import COMMAND_OUTPUT_PHASE
 from gaia.agents.base.tool_grants import (
     PATH_ACCESS_PROMPT_TOOL,
     PROJECT_TRUST_PROMPT_TOOL,
     SITE_ARG,
 )
+from gaia.agents.base.tools import reasoning_progress_message
+from gaia.agents.tools.app_help import APP_HELP_CARD_KIND, APP_HELP_TOOL, app_card_in
 from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
 from gaia.logger import get_logger
 from gaia.ui import saved_grants
+from gaia.ui.error_wording import plain_error
 from gaia.ui.event_narration import (
     MEMORY_WRITE_TOOLS,
     derive_narration,
+    forget_result_narration,
     is_private_memory_write,
     sanitize_memory_args,
     sanitize_memory_result,
+    step_reason,
+    unasked_mode,
+    unasked_notice,
 )
 from gaia.ui.sidecar.native_tools import (
     NATIVE_MUTATING_TOOLS,
@@ -127,6 +135,38 @@ _MODEL_SERVER_RE = re.compile(
 SERVER_DOWN_MESSAGE = "The model server isn't answering, so GAIA couldn't reply."
 
 
+def _plan_event(plan: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The sidecar's checklist (a status event's ``plan``) as the chat's ``plan`` event."""
+    steps = plan.get("steps")
+    if not isinstance(steps, list):
+        return None
+    labels: List[str] = []
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        text = str(step.get("description") or "").strip()
+        if not text and step.get("tool"):
+            tool, args = as_flagship_call(str(step["tool"]), step.get("args") or {})
+            text = derive_narration(tool, args if isinstance(args, dict) else {})
+        if text:
+            labels.append(text)
+    if not labels:
+        return None
+    current = plan.get("current_step")
+    at = current if isinstance(current, int) else 0
+    return {
+        "type": "plan",
+        "steps": labels,
+        "step_narrations": labels,
+        "current_step": at,
+        # gaiacpp sends only the step under way; the ones before it are done.
+        "stage_statuses": [
+            "completed" if i < at else "in_progress" if i == at else "pending"
+            for i in range(len(labels))
+        ],
+    }
+
+
 def _loop_state_directive(args: Dict[str, Any]) -> Dict[str, Any]:
     """A relayed set_loop_state call as the agent loop reads it, checked as the tool checks it."""
     state = str(args.get("state") or "")
@@ -167,6 +207,7 @@ def _augment_error_detail(detail: str, profile: RelayProfile = GAIA_PROFILE) -> 
     model server that refused the connection (an address and socket error).
     """
     from gaia.llm.providers.lemonade import LemonadeEngineStartError
+    from gaia.llm.surface_hints import MEMORY_REPAIR_HINT, surface_wording
 
     if detail.startswith(LemonadeEngineStartError.headline):
         logger.warning(
@@ -175,6 +216,8 @@ def _augment_error_detail(detail: str, profile: RelayProfile = GAIA_PROFILE) -> 
             detail,
         )
         return ENGINE_START_FAILED_MESSAGE
+    if MEMORY_REPAIR_HINT in detail:
+        return surface_wording(detail, "agent_ui")
     if (
         profile.lemonade_hint
         and not _ALREADY_ADVISED_RE.search(detail)
@@ -329,6 +372,7 @@ def _with_relayed_failure_record(
     content: str,
     failure: Optional[str],
     *,
+    detail: Optional[str] = None,
     model_id: Optional[str] = None,
     agent: Optional[str] = None,
 ) -> str:
@@ -341,7 +385,7 @@ def _with_relayed_failure_record(
 
     if RECORD_ID_RE.search(content) or (failure and RECORD_ID_RE.search(failure)):
         return content
-    reason = content or failure or ""
+    reason = detail or content or failure or ""
     if not reason:
         return content
     note = record_note(
@@ -519,29 +563,70 @@ def _dispatch_one(
             handler._emit(request)
             return False
 
+    if etype == "status" and isinstance(event.get("plan"), dict):
+        plan_event = _plan_event(event["plan"])
+        if plan_event:
+            handler._emit(plan_event)
+        # A plan's status line is empty: the checklist is the whole update.
+        if not str(event.get("message") or "").strip():
+            return False
+
     if etype == "status":
         status: Dict[str, Any] = {
             "type": "status",
             "message": str(event.get("message", "")),
         }
         skipped = event.get("auto_approved")
+        unasked = unasked_mode(status["message"])
         if isinstance(skipped, dict):
-            # Full access ran a gated tool: word it as the in-process agent does.
+            # gaiacpp ran a gated tool unasked: word it as the Python engine does.
             raw_args = skipped.get("args")
             tool, args = as_flagship_call(
                 str(skipped.get("action", "")),
                 raw_args if isinstance(raw_args, dict) else {},
             )
-            status["message"] = (
-                "Full access is on, so GAIA didn't ask first. "
-                f"{derive_narration(tool, args if isinstance(args, dict) else {})}"
+            status["message"] = unasked_notice(
+                "full_access", tool, args if isinstance(args, dict) else {}
             )
+            status["auto_approved"] = {"action": tool, "mode": "full_access"}
+        elif unasked:
+            # The Python engine sends only the line; the UI marks the call's step from it.
+            status["auto_approved"] = {"mode": unasked}
         if event.get("level") == "warning":
             status["status"] = "warning"
+            if isinstance(event.get("key"), str):
+                status["key"] = event["key"]
+                if isinstance(event.get("params"), dict):
+                    status["params"] = event["params"]
+        cut = event.get("history_cut")
+        if isinstance(cut, dict):
+            # The chat keeps this line above the reply, as for an in-process agent.
+            status["status"] = "history_cut"
+            for key in ("turns", "tokens"):
+                if isinstance(cut.get(key), int):
+                    status[key] = cut[key]
         # The phase is what makes it the live line ("Reading your request").
         for key in ("phase", "words", "chars", "queue"):
             if key in event:
                 status[key] = event[key]
+        words = event.get("words")
+        if (
+            event.get("phase") == "reasoning"
+            and isinstance(words, int)
+            and not isinstance(words, bool)
+        ):
+            # gaiacpp words its count its own way; both engines say it the same.
+            status["message"] = reasoning_progress_message(words)
+        if event.get("phase") == COMMAND_OUTPUT_PHASE:
+            lines = event.get("lines")
+            if not isinstance(lines, list) or not all(
+                isinstance(line, str) for line in lines
+            ):
+                raise TypeError(
+                    f"a {COMMAND_OUTPUT_PHASE} status needs `lines`, a list of "
+                    f"strings; the agent sent {lines!r}"
+                )
+            status["lines"] = lines
         if event.get("retracts_answer"):
             status["retracts_answer"] = True
         handler._emit(status)
@@ -556,6 +641,9 @@ def _dispatch_one(
         }
         if event.get("target"):
             draft["target"] = str(event["target"])
+        # An appending draft's text is only the new part: the flag must reach the pane.
+        if event.get("append"):
+            draft["append"] = True
         handler._emit(draft)
 
     elif etype == "token":
@@ -608,8 +696,18 @@ def _dispatch_one(
                 narration = derived
             else:
                 narration = raw_narration
+        elif tool == "run_shell_command":
+            # gaiacpp narrates the raw command; GAIA titles it in plain words.
+            narration = derived
         else:
-            narration = str(raw_narration or NATIVE_TOOL_LABELS.get(tool) or derived)
+            native_label = NATIVE_TOOL_LABELS.get(tool)
+            if raw_narration:
+                narration = raw_narration
+            elif native_label:
+                detail = derived.split(": ", 1)[1] if ": " in derived else ""
+                narration = f"{native_label}: {detail}" if detail else native_label
+            else:
+                narration = derived
         start: Dict[str, Any] = {
             "type": "tool_start",
             "tool": tool,
@@ -617,16 +715,18 @@ def _dispatch_one(
             "narration": narration,
         }
         start.update({k: event[k] for k in MCP_TOOL_FIELDS if event.get(k)})
+        args_event: Dict[str, Any] = {
+            "type": "tool_args",
+            "tool": tool,
+            "args": safe_args,
+            "detail": _format_tool_args(tool, safe_args) or label,
+            "narration": narration,
+        }
+        if narration == step_reason(tool, args_dict):
+            # The model's own words: the UI shows them as written, untranslated.
+            start["model_title"] = args_event["model_title"] = True
         handler._emit(start)
-        handler._emit(
-            {
-                "type": "tool_args",
-                "tool": tool,
-                "args": safe_args,
-                "detail": _format_tool_args(tool, safe_args) or label,
-                "narration": narration,
-            }
-        )
+        handler._emit(args_event)
         if tool in profile.mutating_tools or sent_tool in NATIVE_MUTATING_TOOLS:
             handler._emit(
                 {
@@ -648,7 +748,7 @@ def _dispatch_one(
         if was_sensitive:
             data = sanitize_memory_result(tool, data)
         success = _derive_success(data)
-        handler.record_tool_result(data, success)
+        latency_ms = handler.record_tool_result(data, success)
         out: Dict[str, Any] = {
             "type": "tool_result",
             "tool": tool,
@@ -657,6 +757,12 @@ def _dispatch_one(
             "success": success,
             "data": data if data is not None else {},
         }
+        finished = forget_result_narration(tool, data)
+        if finished:
+            out["narration"] = finished
+        # The call's time, so its row shows it live and in a reopened chat.
+        if latency_ms is not None:
+            out["latency_ms"] = latency_ms
         if isinstance(data, dict) and isinstance(data.get("mcp_output"), dict):
             out["mcp_output"] = data["mcp_output"]
         # The step's detail and summary are cut short; this is the whole command and output.
@@ -670,6 +776,16 @@ def _dispatch_one(
         # itself (``media_card``) from the path the payload carries.
         if render and render != "media":
             out["render"] = render
+        # gaiacpp sends app_help's card inside its raw result, as the tool returned it.
+        elif tool == APP_HELP_TOOL and (app_card := app_card_in(data)):
+            app_card = {
+                **app_card,
+                "success": success,
+                "status": "ok" if success else "error",
+                "display_message": out["summary"] or "",
+            }
+            out["render"] = APP_HELP_CARD_KIND
+            out["data"] = app_card
         handler._emit(out)
 
     elif etype == "needs_confirmation":
@@ -731,10 +847,21 @@ def _dispatch_one(
             )
             if failure_text is not None:
                 out["failure"] = failure_text
+            # Set when a reply broke off: the answer is what it had written, so
+            # the log and the report take the technical reason, never the text.
+            detail = event.get("failure_detail")
+            detail = detail if isinstance(detail, str) and detail else None
+            if detail:
+                logger.warning(
+                    "%s relay: reply cut off mid-answer: %s", profile.agent_id, detail
+                )
+                # Judged here: the partial answer's own words say nothing about it.
+                out["retryable"] = True
             # A native sidecar writes no GF-* fault record of its own.
             out["content"] = _with_relayed_failure_record(
                 cleaned,
                 failure_text,
+                detail=detail,
                 model_id=model_id,
                 agent=profile.agent_id,
             )
@@ -842,7 +969,7 @@ def _full_access_error(
         "type": "agent_error",
         "content": (
             f"Couldn't {action} Full access for the {profile.display_name} "
-            f"agent, so this turn was stopped: {exc}. Send the message again; "
+            f"agent, so this turn was stopped: {plain_error(exc)}. Send the message again; "
             "if it keeps failing, restart the agent from its card."
         ),
         "fatal": True,
@@ -879,7 +1006,7 @@ def _send_internet_switch(
                     "content": (
                         f"Internet was turned off as this message started, but "
                         f"the {profile.display_name} agent couldn't be told "
-                        f"({exc}), so the Agent UI ended this turn. Send the "
+                        f"({plain_error(exc)}), so the Agent UI ended this turn. Send the "
                         "message again."
                     ),
                     "fatal": True,
@@ -941,6 +1068,7 @@ def relay_query(
     max_steps: Optional[int] = None,
     read_timeout: float = 300.0,
     full_access: Optional[bool] = None,
+    workspace_folders: Optional[List[str]] = None,
     profile: RelayProfile = GAIA_PROFILE,
     session_id: Optional[str] = None,
     answers_confirmations: bool = False,
@@ -1038,6 +1166,13 @@ def relay_query(
     It is set on the sidecar session before the run starts, and a turn whose
     mode could not be set is stopped rather than run on a mode the user did
     not pick.
+
+    *workspace_folders* is the chat's Workspace mode, for a sidecar that takes
+    it (``profiles.workspace_supported``): its folders when the chat is in
+    Workspace, ``[]`` to turn it off, ``None`` to leave the sidecar alone. It
+    rides on ``/query`` itself, which the sidecar applies before the turn runs,
+    so there is no window where the chat says Workspace and the agent asks;
+    folders the sidecar refuses fail the request like any bad field.
     """
     # A proxy pointed at one agent driven with another's profile would send
     # that agent's body shape to the wrong /v1/<agent> prefix and label its
@@ -1092,6 +1227,10 @@ def relay_query(
         body["memory"] = memory
     if internet_off is not None:
         body["internet_off"] = internet_off
+    if workspace_folders is not None and "session_id" in body:
+        # On the turn itself, so its first gated tool is already covered: the
+        # sidecar applies it before the turn starts, session new or not.
+        body["workspace_folders"] = list(workspace_folders)
     if changes_turn_id is not None:
         body["changes_turn_id"] = changes_turn_id
     if surface is not None:
@@ -1128,12 +1267,15 @@ def relay_query(
             handler._emit(_full_access_error(profile, full_access, exc))
             return
 
+    syncs_workspace = "workspace_folders" in body
+
     # So a later POST /api/chat/user-input can find where to deliver the
     # answer (#2595) — mirrors active_relay_response's lifetime exactly.
     handler.active_relay_proxy = proxy
     handler.active_relay_run_id = rid
     # Lets a mid-run switch of the chat's mode reach this sidecar session too.
     handler.active_relay_mode_session = session_id if syncs_mode else None
+    handler.active_relay_workspace_session = session_id if syncs_workspace else None
     syncs_internet = (
         internet_off is not None
         and "session_id" in body
@@ -1293,6 +1435,7 @@ def relay_query(
         handler.active_relay_proxy = None
         handler.active_relay_run_id = None
         handler.active_relay_mode_session = None
+        handler.active_relay_workspace_session = None
         handler.active_relay_internet_session = None
 
     if handler.cancelled.is_set():

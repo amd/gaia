@@ -104,8 +104,26 @@
     padding: 6px;
 }
 .msg-actions svg { width: 16px; height: 16px; }
-/* Delete stands apart from the everyday actions. */
-.msg-actions .msg-delete { margin-inline-start: 10px; }
+/* Delete stands apart from the everyday actions: a wider gap, with a rule
+ * in it. The rule sits in the margin space, so Delete keeps its 28 px box,
+ * centred icon and hover radius, and a click on the rule deletes nothing. */
+.msg-actions .msg-delete {
+    position: relative;
+    margin-inline-start: 18px;
+}
+.msg-actions .msg-delete::before {
+    content: '';
+    position: absolute;
+    inset-inline-start: -10px;
+    inset-block-start: 6px;
+    inset-block-end: 6px;
+    width: 1px;
+    background: var(--border);
+    pointer-events: none;
+}
+/* A lone Delete has nothing to stand apart from: no gap, no rule. */
+.msg-actions .msg-delete:first-child { margin-inline-start: 0; }
+.msg-actions .msg-delete:first-child::before { content: none; }
 .msg-copy.copied { color: var(--accent-green); }
 .msg-copy.failed { color: var(--danger); }
 
@@ -139,8 +157,9 @@
     opacity: 1;
 }
 
-/* A sent message opened for editing takes the column's width. */
-.msg-user:has(.msg-edit) .msg-inner { width: min(80%, 620px); }
+/* A sent message opened for editing takes the column's width.
+   :has() sits on the bubble itself: on an ancestor it restyles every bubble on each keystroke anywhere. */
+.msg-user .msg-inner:has(.msg-edit) { width: min(80%, 620px); }
 .msg-edit {
     display: flex;
     flex-direction: column;
@@ -154,9 +173,11 @@
     resize: none;
     line-height: inherit;
     font-size: inherit;
+    /* It sizes itself by reading scrollHeight; a height transition would read the old height. */
+    transition: none;
 }
 .msg-edit-input:focus-visible { outline: none; }
-.msg-user:has(.msg-edit-input:focus-visible) .msg-inner { box-shadow: 0 0 0 2px var(--accent); }
+.msg-user .msg-inner:has(.msg-edit-input:focus-visible) { box-shadow: 0 0 0 2px var(--accent); }
 .msg-edit-actions {
     display: flex;
     justify-content: flex-end;
@@ -258,6 +279,7 @@
 
 .msg-cut-off {
     margin: 8px 0 0;
+    white-space: pre-line;
     color: var(--text-muted);
     font-size: 13px;
 }

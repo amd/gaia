@@ -59,6 +59,10 @@ describe('answerSummary', () => {
         expect(answerSummary(16_000, undefined, 'interrupted')).toBe('Interrupted after 16 s');
     });
 
+    it('keeps the first word of an interrupted turn, whose first word was real', () => {
+        expect(answerSummary(16_000, stats, 'interrupted')).toBe('Interrupted after 16 s on your GPU · first word in 1 s');
+    });
+
     it('claims no first word for a failed turn', () => {
         const cloud = { ...stats, time_to_first_token: 0.4, place: 'via Fireworks AI' };
         expect(answerSummary(1_000, cloud, 'failed')).toBe('Failed after 1 s via Fireworks AI');

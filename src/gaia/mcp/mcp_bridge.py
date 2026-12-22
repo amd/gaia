@@ -637,6 +637,11 @@ class MCPHTTPHandler(BaseHTTPRequestHandler):
             try:
                 data = json.loads(body.decode("utf-8"))
                 self.log_request_details("POST", self.path, data)
+            except UnicodeDecodeError:
+                self.log_request_details("POST", self.path)
+                logger.error("Request body is not UTF-8")
+                self.send_json(400, {"error": "Request body is not valid UTF-8"})
+                return
             except json.JSONDecodeError:
                 self.log_request_details("POST", self.path)
                 logger.error("Invalid JSON in request body")

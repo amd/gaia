@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "long_option.h"
 #include "text_util.h"
 
 #include <nlohmann/json.hpp>
@@ -27,6 +28,7 @@ namespace gaia {
 
 using json = nlohmann::json;
 using detail::lowerAscii;
+using detail::programName;
 
 namespace {
 bool urlIsLocal(const std::string& url) {
@@ -288,6 +290,10 @@ bool fetchLeavesThisPc(const std::string& command, const std::string& bare) {
         if (!fetching) continue;
         // wget -i (alone or in a cluster such as -qi) reads its destinations from a file.
         if (wget && w.size() > 1 && w[0] == '-' && w[1] != '-' && w.find('i') != std::string::npos) return true;
+        for (const char* option : {"--input-file", "--config", "--execute", "--proxy", "--preproxy", "--resolve",
+                                   "--connect-to"}) {
+            if (detail::mayBeLongOption(w, option)) return true;
+        }
         if (w[0] == '-') {
             // wget -O takes a file; curl -O takes none, and then the next word is a URL anyway.
             skipNext = takesValue.count(w) > 0;
@@ -331,7 +337,11 @@ bool wrapperFlagTakesValue(const std::string& wrapper, const std::string& flag) 
         {"run", {"--with", "--with-requirements", "--python", "-p", "--package", "--directory", "--project",
                  "--env-file", "--group", "--extra", "--index", "--from"}}};
     const auto found = valued.find(wrapper);
-    return found != valued.end() && found->second.count(flag) > 0;
+    if (found == valued.end()) return false;
+    if (found->second.count(flag) > 0) return true;
+    return wrapper != "run" && flag.find('=') == std::string::npos &&
+           std::any_of(found->second.begin(), found->second.end(),
+                       [&](const std::string& option) { return detail::mayBeLongOption(flag, option); });
 }
 
 // A wrapper's bare number: timeout 10, timeout 5s, chrt 10, taskset 0x3.
@@ -584,19 +594,6 @@ std::vector<ShellToken> shellTokens(const std::string& line) {
     }
     flush();
     return out;
-}
-
-// The program a word runs: folders and a Windows suffix dropped, lowercased.
-std::string programName(const std::string& word) {
-    std::string name = lowerAscii(word.substr(word.find_last_of("/\\") + 1));
-    for (const char* ext : {".exe", ".cmd", ".bat", ".com"}) {
-        const size_t n = std::strlen(ext);
-        if (name.size() > n && name.compare(name.size() - n, n, ext) == 0) {
-            name.resize(name.size() - n);
-            break;
-        }
-    }
-    return name;
 }
 
 // The language an interpreter runs, or "" when `name` is not one.

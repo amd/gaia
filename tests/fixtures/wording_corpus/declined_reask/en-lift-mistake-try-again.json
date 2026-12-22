@@ -1,0 +1,7 @@
+{
+  "finding": "amd/gaia#8851",
+  "why": "An ordinary English re-ask that owns a mistake and says try again must lift the decline so the call is put to the user again.",
+  "message": "my mistake, try again please",
+  "expect_lift": true,
+  "lang": "en"
+}

@@ -26,8 +26,9 @@ icon: "circle-question"
     <Tabs>
       <Tab title="Windows">
         ```powershell
-        & "$env:LOCALAPPDATA\Programs\gaia-desktop\resources\core\gaia.exe" uninstall --purge
+        & "$env:LOCALAPPDATA\Programs\gaia-ui\resources\core\gaia.exe" uninstall --purge
         ```
+        An install updated from a version that named the app `gaia-desktop` keeps that folder: use `Programs\gaia-desktop` in the path instead.
       </Tab>
       <Tab title="macOS">
         ```bash
@@ -63,7 +64,7 @@ icon: "circle-question"
   </Accordion>
 
   <Accordion title="How do I update GAIA?" icon="arrow-up">
-    GAIA checks for new releases and doesn't install one unless you say so. The desktop app downloads a new release in the background; click **Restart to update** on the corner chip, or use **Settings → General → Updates**, which also has **Check for updates**, **Install a specific version…**, and the choice to install updates automatically or only be told about them. In the Terminal UI type `/update now`, or `/update v0.25.0` for an exact version. To undo an update, use **Go back to GAIA vX** in the same Settings section, or `/update back` in the Terminal UI.
+    GAIA checks for new releases and doesn't install one unless you say so. The desktop app downloads a new release in the background; click **Restart to update** on the corner chip, or use **Settings → General → Updates**, which also has **Check for updates**, **Install a specific version…**, and the choice to install updates automatically or only be told about them. In the Terminal UI type `/update now`, or `/update v0.28.0` for an exact version. To undo an update, use **Go back to GAIA vX** in the same Settings section, or `/update back` in the Terminal UI.
 
     To turn update checks off entirely, set `GAIA_DISABLE_UPDATE=1` before launching. See the [installation guide](/guides/install#updating-gaia) for more.
   </Accordion>
@@ -160,10 +161,10 @@ Discover the capabilities of Ryzen AI with GAIA - an innovative generative AI ap
   <Accordion title="What LLMs are supported?" icon="list">
     GAIA runs models locally through [Lemonade Server](https://lemonade-server.ai), so any model in the Lemonade catalog works — GGUF models via llama.cpp on GPU/CPU, and FLM models on the Ryzen AI NPU. The models GAIA agents use by default:
 
-    - **The default chat model follows the PC's memory:** `Qwen3.5-2B-GGUF` on PCs with 16 GB of RAM or less, `Qwen3.5-4B-GGUF` on an 8 GB GPU, `Gemma-4-E4B-it-GGUF` on 24 GB+ PCs and 10 GB+ GPUs, and `Qwen4-35B-A3B-GGUF` on a 64 GB+ Strix Halo or a 48 GB GPU. All four read images. See [Choosing models](/reference/cli#choosing-models)
+    - **The default chat model follows the PC's memory:** `Qwen3.5-2B-GGUF` on PCs with 16 GB of RAM or less, `Qwen3.5-4B-GGUF` on an 8 GB GPU, `Gemma-4-E4B-it-GGUF` on 24 GB+ PCs and 10 GB+ GPUs, and `Qwen4-35B-A3B-GGUF` on a 64 GB+ Strix Halo or a 48 GB GPU, `Qwen4-35B-A3B-Loom`, the same model on AMD's Loom runtime, is offered where Lemonade runs Loom and it fits, such as a 128 GB Strix Halo, but tagged **Experimental** and never picked for you, because it may crash mid-chat. All of them read images. See [Choosing models](/reference/cli#choosing-models)
     - **Qwen3-VL-4B-Instruct-GGUF** — alternate vision model for RAG/document extraction when configured explicitly
     - **embeddinggemma-300m-GGUF** — embeddings for RAG/document Q&A
-    - **NPU (FLM):** `gemma4-it-e4b-FLM`, with documents and memory embedded on the GPU (via `gaia init --profile npu`)
+    - **NPU (FLM):** `gemma4-it-e4b-FLM`, with documents and memory embedded on the GPU (via `gaia init --profile npu`). With Lemonade 2026.51.5 or later, the model lists also offer `qwen4-35b-a3b-FLM`, tagged Untested backend, when **Experimental backends** is on and the PC has about 50 GB of RAM left after the share set aside for graphics (a 64 GB PC or larger); see [NPU Acceleration](/guides/npu)
 
     Download them per use case with `gaia init --profile <profile>` (e.g. `minimal`, `chat`, `code`, `vlm`, `npu`).
 

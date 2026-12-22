@@ -14,6 +14,7 @@ on:
     branches: [ main ]
     paths:
       - '.github/workflows/test_gaia_agent.yml'
+      - '.github/actions/setup-venv/**'
       - '.github/workflows/build_gaiapy.yml'
       # test_check_wheel_starter_skills.py reads this build action.
       - '.github/actions/build-agent-wheel/**'
@@ -70,6 +71,7 @@ on:
       - 'tests/unit/test_starter_skills.py'
       - 'tests/unit/test_stdio_permission_control.py'
       - 'tests/unit/agents/test_engine_down_query_start.py'
+      - 'tests/unit/agents/test_workspace_mode_stdio.py'
       - 'tests/unit/test_tool_loader_token_budget.py'
       - 'tests/unit/test_tool_list_invariants.py'
       - 'tests/unit/test_skill_tools_pinned.py'
@@ -93,6 +95,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - '.github/workflows/test_gaia_agent.yml'
+      - '.github/actions/setup-venv/**'
       - '.github/workflows/build_gaiapy.yml'
       # test_check_wheel_starter_skills.py reads this build action.
       - '.github/actions/build-agent-wheel/**'
@@ -149,6 +152,7 @@ on:
       - 'tests/unit/test_starter_skills.py'
       - 'tests/unit/test_stdio_permission_control.py'
       - 'tests/unit/agents/test_engine_down_query_start.py'
+      - 'tests/unit/agents/test_workspace_mode_stdio.py'
       - 'tests/unit/test_tool_loader_token_budget.py'
       - 'tests/unit/test_tool_list_invariants.py'
       - 'tests/unit/test_skill_tools_pinned.py'
@@ -193,7 +197,9 @@ jobs:
           python-version: '3.12'
 
       - name: Install uv
-        run: curl -LsSf https://astral.sh/uv/install.sh | sh
+        uses: ./.github/actions/setup-venv
+        with:
+          uv-only: 'true'
 
       - name: Install dependencies
         run: |
@@ -314,6 +320,7 @@ jobs:
             tests/unit/test_flagship_code_index_scope.py \
             tests/unit/test_stdio_permission_control.py \
             tests/unit/agents/test_engine_down_query_start.py \
+            tests/unit/agents/test_workspace_mode_stdio.py \
             tests/unit/test_starting_state_matrix.py \
             tests/unit/agents/test_answer_check_corpus.py \
             tests/unit/test_logger_import_purity.py \

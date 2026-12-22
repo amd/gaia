@@ -121,6 +121,14 @@ const (
 	workingDirectoryContractMinor = 24
 )
 
+// workspaceContract is the contract version that introduced the flagship's
+// workspace mode: `POST /sessions/{id}/workspace` and `/query`'s
+// `workspace_folders` (schema 2.35). Gaia only, like surface.
+const (
+	workspaceContractMajor = 2
+	workspaceContractMinor = 35
+)
+
 // versionProbeTimeout bounds the negotiation round-trip. Short: it is a local
 // daemon relay, and the probe must never be the reason a turn feels slow. On
 // failure the client assumes the peer is old, which is the answer that keeps
@@ -148,6 +156,8 @@ type peerContract struct {
 	supportsSurface bool
 	// supportsWorkingDirectory is true only when the peer is the gaia agent at >= 2.24.
 	supportsWorkingDirectory bool
+	// supportsWorkspace is true only when the peer is the gaia agent at >= 2.35.
+	supportsWorkspace bool
 	// answered is true only when the /version probe actually heard from the
 	// peer: a parsed 200 body, or a 404 (no such route -- which is itself a
 	// definitive "old enough to predate every contract this file tracks").
@@ -267,9 +277,11 @@ func (s *SSEClient) probeContract(ctx context.Context, inst *daemon.Instance) pe
 		contractAtLeast(payload.APIVersion, surfaceContractMajor, surfaceContractMinor)
 	supportsWorkingDirectory := s.agentID == surfaceAgentID &&
 		contractAtLeast(payload.APIVersion, workingDirectoryContractMajor, workingDirectoryContractMinor)
-	s.opts.Logf("sse: '%s' speaks contract %s (mid-run questions: %t, session: %t, mid-run follow-ups: %t, tool decisions: %t, surface: %t, start folder: %t)",
+	supportsWorkspace := s.agentID == surfaceAgentID &&
+		contractAtLeast(payload.APIVersion, workspaceContractMajor, workspaceContractMinor)
+	s.opts.Logf("sse: '%s' speaks contract %s (mid-run questions: %t, session: %t, mid-run follow-ups: %t, tool decisions: %t, surface: %t, start folder: %t, workspace: %t)",
 		s.agentID, payload.APIVersion, supports, supportsSession, supportsFollowUp, supportsDecision,
-		supportsSurface, supportsWorkingDirectory)
+		supportsSurface, supportsWorkingDirectory, supportsWorkspace)
 	agentVersion := payload.Version
 	if agentVersion == "" {
 		agentVersion = payload.AgentVersion
@@ -284,6 +296,7 @@ func (s *SSEClient) probeContract(ctx context.Context, inst *daemon.Instance) pe
 		supportsSurface:          supportsSurface,
 		answered:                 true,
 		supportsWorkingDirectory: supportsWorkingDirectory,
+		supportsWorkspace:        supportsWorkspace,
 	}
 }
 

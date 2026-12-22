@@ -148,10 +148,15 @@ jobs:
           fi
           echo "skills=$skills" >> "$GITHUB_OUTPUT"
 
+      - name: Install uv
+        if: steps.detect.outputs.skills != '[]'
+        uses: ./.github/actions/setup-venv
+        with:
+          uv-only: 'true'
+
       - name: Install GAIA
         if: steps.detect.outputs.skills != '[]'
         run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
           uv pip install --system -e .
 
       # `--show-snippets` is deliberately absent: the offending source text must
@@ -569,7 +574,7 @@ jobs:
         id: claude
         if: steps.claude_account.outcome == 'success'
         continue-on-error: true   # advisory: a crash here must not gate the merge
-        uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c  # v1.0.290
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f  # v1.0.296
         with:
           anthropic_api_key: ${{ steps.claude_account.outputs.account == 'none' && secrets.ANTHROPIC_API_KEY || '' }}
           claude_code_oauth_token: ${{ steps.claude_account.outputs.account == 'secondary' && secrets.CLAUDE_CODE_OAUTH_TOKEN_SECONDARY || secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -632,4 +637,5 @@ jobs:
             --max-turns 100
             --model ${{ env.AUDIT_MODEL }}
             --allowedTools Read,Grep,Glob,Bash
+            --disallowedTools Agent,Task
             --permission-mode default

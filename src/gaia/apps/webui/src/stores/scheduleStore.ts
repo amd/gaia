@@ -6,6 +6,7 @@
 import { create } from 'zustand';
 import type { Schedule, ScheduleResult } from '../types';
 import * as api from '../services/scheduleApi';
+import { ref, type MessageRef } from '../i18n/registry';
 import * as automationsApi from '../services/automationsApi';
 import type { Automation } from '../services/automationsApi';
 import { getT } from '../i18n/useT';
@@ -14,7 +15,7 @@ import { plainPreview } from '../utils/plainPreview';
 import { useNotificationStore } from './notificationStore';
 
 /** Extract a human-readable message from an API error. */
-function parseApiError(err: unknown, fallback: string): string {
+function parseApiError(err: unknown, fallback: MessageRef): string | MessageRef {
     if (!(err instanceof Error)) return fallback;
     const raw = err.message;
     // apiFetch throws "API 400: {\"detail\":\"...\"}" — extract the detail
@@ -127,12 +128,12 @@ interface ScheduleState {
     /** False when no paired Discord DM would receive the automations; null when unknown. */
     automationsDeliver: boolean | null;
     /** Why the automations could not be read; the schedules still show. */
-    automationsError: string | null;
+    automationsError: string | MessageRef | null;
     loading: boolean;
     /** Why the last load failed. Owned by loadSchedules; replaces the list. */
     error: string | null;
-    /** Why the last pause, resume, run now or delete failed. Shown above the list until dismissed, the next action succeeds, or the dialog closes. */
-    actionError: string | null;
+    /** Why the last pause, resume, run now or delete failed: the server's own words, or a message ref the dialog translates when it shows. Shown above the list until dismissed, the next action succeeds, or the dialog closes. */
+    actionError: string | MessageRef | null;
 
     /** Currently selected schedule (for viewing results). */
     selectedSchedule: string | null;
@@ -209,7 +210,7 @@ export const useScheduleStore = create<ScheduleState>((set, get) => ({
             });
         } catch (err) {
             log.api.error('Failed to load schedules', err);
-            set({ error: 'Failed to load schedules', loading: false });
+            set({ error: getT()('schedules.loadFailed'), loading: false });
         }
     },
 
@@ -247,7 +248,7 @@ export const useScheduleStore = create<ScheduleState>((set, get) => ({
             }));
         } catch (err) {
             log.api.error(`Failed to update schedule "${name}"`, err);
-            set({ actionError: parseApiError(err, 'Failed to update schedule') });
+            set({ actionError: parseApiError(err, ref('schedules.updateFailed')) });
         }
     },
 
@@ -260,7 +261,7 @@ export const useScheduleStore = create<ScheduleState>((set, get) => ({
             }));
         } catch (err) {
             log.api.error(`Failed to run schedule "${name}" now`, err);
-            set({ actionError: parseApiError(err, 'Could not run the schedule now') });
+            set({ actionError: parseApiError(err, ref('schedules.runNowFailed')) });
         }
     },
 
@@ -274,7 +275,7 @@ export const useScheduleStore = create<ScheduleState>((set, get) => ({
             }));
         } catch (err) {
             log.api.error(`Failed to delete schedule "${name}"`, err);
-            set({ actionError: parseApiError(err, 'Failed to delete schedule') });
+            set({ actionError: parseApiError(err, ref('schedules.deleteFailed')) });
         }
     },
 
@@ -287,7 +288,7 @@ export const useScheduleStore = create<ScheduleState>((set, get) => ({
             set({ automations: list.automations, automationsDeliver: list.delivers, automationsError: null });
         } catch (err) {
             log.api.error('Failed to load automations', err);
-            set({ automationsError: parseApiError(err, 'Failed to load automations') });
+            set({ automationsError: parseApiError(err, ref('schedules.automationsLoadFailed')) });
         }
     },
 
@@ -301,7 +302,7 @@ export const useScheduleStore = create<ScheduleState>((set, get) => ({
             }));
         } catch (err) {
             log.api.error(`Failed to ${paused ? 'pause' : 'resume'} automation "${id}"`, err);
-            set({ actionError: parseApiError(err, 'Failed to update the automation') });
+            set({ actionError: parseApiError(err, ref('schedules.automationUpdateFailed')) });
         }
     },
 
@@ -312,7 +313,7 @@ export const useScheduleStore = create<ScheduleState>((set, get) => ({
             set((state) => ({ automations: state.automations.filter((a) => a.id !== id), actionError: null }));
         } catch (err) {
             log.api.error(`Failed to remove automation "${id}"`, err);
-            set({ actionError: parseApiError(err, 'Failed to remove the automation') });
+            set({ actionError: parseApiError(err, ref('schedules.automationRemoveFailed')) });
         }
     },
 

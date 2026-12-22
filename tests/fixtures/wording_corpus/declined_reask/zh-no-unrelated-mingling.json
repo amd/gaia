@@ -1,0 +1,7 @@
+{
+  "finding": "amd/gaia#8851",
+  "why": "An unrelated Chinese question about expected output must not lift the decline, so the call stays declined.",
+  "message": "那个命令本应输出什么？",
+  "expect_lift": false,
+  "lang": "zh"
+}

@@ -1,61 +1,86 @@
 ---
 title: "Getting started"
-description: "Install the GAIA desktop app, set it up and get your first answer"
+description: "From download to your first answer in a few minutes"
 icon: "rocket"
 ---
 
-From download to your first answer takes a few minutes, plus the model download. Each step below is one screen in the app.
+Three parts: install the app, let it set itself up, ask your first question. A few minutes of clicking, plus one model download.
+
+## Install
 
 <Steps>
-  <Step title="Install GAIA">
-    Download **Install GAIA** from [amd-gaia.ai](https://amd-gaia.ai/#install) and run it. On Windows, tick **GAIA Agent UI (desktop app)** on Choose Components, then open **GAIA** from the Start Menu.
+  <Step title="Download and run the installer">
+    Click **Install GAIA for Windows** on [amd-gaia.ai](https://amd-gaia.ai/#install) and run the file. On **Choose Components**, tick **GAIA Agent UI (desktop app)**.
 
-    Other platforms and install methods are under [Other ways to install](#other-ways-to-install).
+    On Linux or macOS, or installing another way? See [Other ways to install](#other-ways-to-install).
   </Step>
 
-  <Step title="Let GAIA check your PC">
-    The first launch opens setup. **Check this PC** looks at your processor, GPU, NPU, memory and disk. You don't need to do anything but wait for it to finish, then press **Continue**.
+  <Step title="Open GAIA">
+    Launch **GAIA** from the Start Menu or your desktop. The first launch opens setup.
+  </Step>
+</Steps>
+
+## First-time setup
+
+Setup has five screens and does most of the work itself. No model downloads until you say so.
+
+<Steps>
+  <Step title="Check this PC">
+    GAIA looks at your processor, graphics chip (GPU), AI chip (NPU), memory and disk. Wait for it to finish, then press **Continue**.
 
     <Frame>
       <img src="/images/agent-ui/setup-check.png" alt="Setup step 1, Check this PC, showing what setup found" />
     </Frame>
   </Step>
 
-  <Step title="Choose where chat runs">
-    **Your setup** offers two cards:
+  <Step title="Your setup">
+    A model is the part of GAIA that answers you. Choose where it runs:
 
-    - A model on this PC, such as **Run Gemma 4 E4B (Multimodal) on this PC**, marked **Recommended for this PC** and already picked. The card shows the download size and what it runs on. Your chats stay on the PC.
-    - **Use a cloud model**. Nothing large downloads, but you need an API key and each message goes to the provider.
+    - **On this PC**, marked **Recommended for this PC** and already picked. Private, and works offline.
+    - **Use a cloud model**. No big download, but you need an API key (a password from the provider, who charges for use), and each message goes to the provider.
+    - **Use the AMD LLM Gateway**, shown only on AMD's network or VPN. Models AMD hosts for its employees; messages go to AMD's gateway, not a third party.
 
-    Not sure? Keep the model on this PC. You can change it later.
+    Each card shows the essentials; **More about this** opens the rest.
+
+    Not sure? Keep the model on this PC; you can change it later. Then press **Download and start**. **Customize** lets you pick the models yourself.
+
+    With a cloud or gateway card picked, **Continue** opens its connect screen: paste the key, press **Test and connect**, check the model it names, then press **Continue** to start setup. See [Connect a cloud model](#connect-a-cloud-model).
 
     <Frame>
       <img src="/images/agent-ui/setup-plan.png" alt="Setup step 2, Your setup, with a model on this PC recommended and a cloud model as the other choice" />
     </Frame>
   </Step>
 
-  <Step title="Download and start">
-    Press **Download and start**. Nothing downloads before this. The screen shows each part, its size, the speed and the time left. You can leave it running; **Cancel** keeps what finished.
+  <Step title="Download">
+    GAIA downloads everything it listed, with the size, speed and time left for each part. You can leave it running; **Cancel** keeps what finished.
 
     <Frame>
       <img src="/images/agent-ui/setup-download.png" alt="Setup step 3, Download, with progress for each part and each model" />
     </Frame>
   </Step>
 
-  <Step title="Wait for the test">
-    **Test** loads the model and asks it one real question, so you know GAIA works before you use it. When the required tests pass, setup says **GAIA is ready**. Press **Start chatting**.
+  <Step title="Test">
+    GAIA loads the model and asks it a real question, so you know it works before you rely on it.
 
     <Frame>
       <img src="/images/agent-ui/setup-test.png" alt="Setup step 4, Test, running each part for real" />
     </Frame>
   </Step>
 
-  <Step title="Ask your first question">
-    Type a question in the message box and press `Enter`. The starters under the box fill it in if you'd rather start from one; nothing is sent until you press `Enter`.
+  <Step title="Ready">
+    When setup says **GAIA is ready**, press **Start chatting**.
+  </Step>
+</Steps>
 
-    > *"Give me a recipe for banana bread"*
-    >
-    > *"Split a $142 dinner four ways with a 20% tip"*
+Something went wrong? Open **Having trouble?** at the bottom of any setup screen, or see [Setup in detail](#setup-in-detail).
+
+## Your first chat
+
+<Steps>
+  <Step title="Ask a question">
+    Type a question and press `Enter`. Or pick one of the starters under the message box; nothing is sent until you press `Enter`.
+
+    > *"Give me a banana bread recipe"*
 
     <Frame>
       <img src="/images/agent-ui/new-chat.png" alt="A new chat with the message box and a row of three starters" />
@@ -63,49 +88,46 @@ From download to your first answer takes a few minutes, plus the model download.
   </Step>
 
   <Step title="Ask about one of your files">
-    Drag a PDF or a spreadsheet into the chat and ask about it.
+    Drag a PDF or a spreadsheet into the chat.
 
     > *"Summarize this PDF in 3 bullet points"*
-
-    GAIA reads the file on your PC. See [Documents, files and history](/guides/agent-ui/documents).
   </Step>
 
-  <Step title="Answer GAIA when it asks">
-    Before GAIA changes a file or runs a command, it asks above the message box. Choose **Allow once**, **Always allow** or **Deny**. See [Permissions](/guides/agent-ui/control#permissions).
-  </Step>
+  <Step title="Say yes or no when GAIA asks">
+    Before GAIA changes a file or runs a command, it asks. Try it:
 
-  <Step title="Look at what the answer used">
-    The panel on the right of a chat shows what the answer read, what the chat made and changed, and what it may touch. Open it with the panel button at the right of the chat's title bar; it also opens by itself the first time GAIA creates or changes a file in a chat. See [The session panel](/guides/agent-ui/documents#the-session-panel).
+    > *"Save that summary as notes.txt on my Desktop"*
 
-    <Frame>
-      <img src="/images/agent-ui/answer.png" alt="A finished answer with the session panel open on the right" />
-    </Frame>
+    Choose **Allow once**, **Always allow** or **Deny**.
   </Step>
 </Steps>
 
-## What to try next
+That's it. You're set up.
 
 <CardGroup cols={2}>
+  <Card title="What you can do" icon="wand-magic-sparkles" href="/guides/agent-ui/features">
+    Every feature, with something to try for each
+  </Card>
+
   <Card title="Chatting with GAIA" icon="comments" href="/guides/agent-ui/chat">
-    Queue messages, edit and retry, compare models, cards and read aloud
-  </Card>
-
-  <Card title="Documents, files and history" icon="folder-open" href="/guides/agent-ui/documents">
-    Ask about documents, find files, review and undo changes
-  </Card>
-
-  <Card title="Models, control and privacy" icon="shield-halved" href="/guides/agent-ui/control">
-    Switch models, see where answers run, and decide what GAIA may do
-  </Card>
-
-  <Card title="Connect and extend" icon="plug" href="/guides/agent-ui/extend">
-    Skills, your mail and calendar, memory, scheduled tasks and your phone
+    Get more out of every conversation
   </Card>
 </CardGroup>
 
----
+## Find your way around
 
-## Your first chat screen
+<Frame>
+  <img src="/images/agent-ui/answer.png" alt="A finished answer with the session panel open on the right" />
+</Frame>
+
+- **Left:** the sidebar, with **Memory**, **Usage**, **Scheduled**, **Connectors**, **Documents**, **Skills** and [your chats](/guides/agent-ui/documents#your-chats).
+- **Middle:** the chat. In the message box, **+** attaches files, the shield sets [what GAIA may do](/guides/agent-ui/control#permissions) (**Ask before acting**, **Auto**, **Workspace** or **Full access**), and the run-mode chip says whether chat runs **Local** or in the **Cloud** ([switch](/guides/agent-ui/control#choose-where-gaia-runs)).
+- **Right:** [the session panel](/guides/agent-ui/documents#the-session-panel), with what the answer used and what the chat changed. It opens by itself the first time GAIA makes a file in a chat.
+- **Bottom left:** where answers run, notifications, phone access and **Settings**.
+- In the desktop app, the terminal button in the chat header opens a [terminal](/guides/agent-ui/desktop#terminal).
+- Press `Ctrl+/` (`⌘/` on macOS) to see every keyboard shortcut.
+
+<Accordion title="The first chat screen, in detail">
 
 The app opens straight to an empty chat: a greeting and a message box over a
 quiet field of dots laid out like the NPU's tile array. The dots say what GAIA
@@ -124,15 +146,21 @@ system settings, the dots hold still.
 Around the message box:
 
 - **+** attaches files, or drag them in.
-- The shield picks the [permission mode](/guides/agent-ui/control#permissions): **Ask**, **Auto** or **Full access**.
+- The shield picks the [permission mode](/guides/agent-ui/control#permissions): **Ask**, **Auto**, **Workspace** or **Full access**.
 - The run-mode chip says where chat runs, **Local** or **Cloud**; hover it for the model. Click it to [switch](/guides/agent-ui/control#choose-where-gaia-runs).
 - The sidebar on the left holds **Memory**, **Scheduled**, **Connectors**, **Documents**, **Skills** and [your chats](/guides/agent-ui/documents#your-chats).
 
+</Accordion>
+
 ## Setup in detail
 
-The steps above are the short path. This section covers every screen of setup and the choices behind **Customize**.
+The steps above are the short path. Open a section for everything on that screen.
 
 ### Check this PC
+
+What setup checks, and what happens when a model server is already on the PC.
+
+<Accordion title="Check this PC and Your setup, in full">
 
 **First run:** no separate setup command is needed. The window opens and
 GAIA checks the PC by itself: processor, GPU, NPU, memory, disk, its model
@@ -143,23 +171,56 @@ already runs on the PC, it asks which one GAIA should use: **Install
 GAIA's own**, recommended because it is the version GAIA is tested with
 and keeps its own copy of each model, or **Use the one I have**, which
 keeps one copy of each model. **Your setup** then offers two cards of equal
-weight: a model on this PC, recommended and picked, with its
+weight, three on AMD's network, where **Use the AMD LLM Gateway** sits between them: a model on this PC, recommended and picked, with its
 download size and the reasons (where gaiacpp is on the PC or can be
 downloaded, it also names the agent, and **Change** opens Customize at the
 agent choice), and **Use a cloud model**, which downloads no chat model, needs an API key and sends each message to the provider.
-**Download and start** takes the local setup; with the cloud card picked,
-**Continue** opens the provider's key. Each step's main action is at the
+**Download and start** takes the local setup; with the cloud or gateway card picked,
+**Continue** opens that card's connect screen. Each step's main action is at the
 bottom right, and the language can be changed from the first screen.
 
+</Accordion>
+
+### Connect a cloud model
+
+The cloud and gateway cards each open their own connect screen. Nothing downloads until you press **Continue** there.
+
+<Accordion title="The connect screens, in full">
+
+**Connect the AMD LLM Gateway** asks only for your gateway key, with a link to
+how to get one. **Connect a cloud provider** lists the providers GAIA can set up:
+Fireworks AI, any provider you already added, Venice, and **Another
+OpenAI-compatible API**, which takes a name, the API address and the key (the
+key header waits under **Key header**). The gateway appears only on AMD's network
+or VPN, or when it is the model you already use.
+
+**Test and connect** shows each stage as it runs: testing the key, reading the
+models, choosing the model. **Cancel** stops it and leaves the form as it was.
+Once connected, the screen says **Connected to** the provider and the model it
+uses, with a list to pick another model. Setup starts only when you press
+**Continue**. For Fireworks AI the price list is the model choice, before you
+connect.
+
+**Your own Lemonade Server:** when it already has the provider set up, the screen
+says so and asks for no key. When it doesn't, GAIA asks before adding it there,
+and adds nothing else. A yes counts for that server only; pointing GAIA at
+another server asks again.
+
+</Accordion>
+
 ### Customize
+
+Pick the device (graphics chip or NPU), the agent (**Fast and light**, the default, or **Full-featured**), and each model yourself.
+
+<Accordion title="Every choice on Customize">
 
 **Customize**, at the bottom left of Your setup, opens the model choices; the steps beside the screen stay
 the same. **Run on** comes first: **Graphics (GPU)**, which uses llama.cpp
 on Vulkan, or **Ryzen AI NPU**, which uses FastFlowLM, on a PC whose NPU has
-the memory for GAIA's NPU model or already has an NPU model. These are the
+the memory for one of GAIA's NPU models or already has an NPU model. These are the
 two GAIA has tested. **Experimental backends**, under it, also offers models
-on Lemonade backends GAIA hasn't tested, tagged **Untested backend**; GAIA asks
-before it turns on. Picking a device picks that device's chat model, and the
+on Lemonade backends GAIA hasn't tested, and Qwen4 35B A3B NPU, tagged
+**Untested backend**; GAIA asks before it turns on. Picking a device picks that device's chat model, and the
 chat list shows only that device's models. Setup keeps llama.cpp on Vulkan
 when it starts. On an integrated GPU, **Change how memory is split** opens GPU
 memory from there or from Check this PC. It is optional: unless you pick a
@@ -169,11 +230,15 @@ the default) starts in a fraction of a second and typically uses under 30 MB of
 memory, but has fewer tools so far; **Full-featured** (`gaiapy`) has every tool
 and feature, but uses more memory and starts more slowly. On a PC with no
 gaiacpp build (an Intel Mac, Windows or Linux on ARM), Full-featured is the default.
+A custom build of GAIA, run from source, has no Fast and light to download: its
+row says so, and Full-featured is the default until you build gaiacpp from the
+checkout's `cpp/`, which GAIA then uses and tags **Built from this checkout**.
 **Compare the two** under the choice lists what changes on Fast and light: its
 file changes can't be undone from the
-chat, document search matches words and not meaning, it can't create images,
-transcribe audio or turn a document into speech, and the context meter doesn't
-show how full the conversation is. Your pick is saved when you press **Continue**, before
+chat, document search matches words and not meaning, it can't
+transcribe audio, turn a document into speech, make music, read your mail or
+use pages in the browser pane, and the context meter shows
+how full the conversation is only on a Lemonade Server that counts each request. Your pick is saved when you press **Continue**, before
 setup's test chat, so that chat talks to the agent you chose. If gaiacpp isn't
 on the PC, the **Download** step gets it first, with its own progress bar,
 while the models wait; then it becomes the agent and the models download, and
@@ -185,21 +250,33 @@ that download fails, or GAIA can't switch to it, setup stops there and offers
 to try again or carry on with gaiapy. Where this release offers no gaiacpp, its row says
 **Not installed** and the reason is shown under it. A gaiacpp left by another
 GAIA release is tagged **Out of date**, with an **Update** button that
-downloads this release's copy. You can switch later in Settings › Agent & model. The models are grouped by job, and picking
+downloads this release's copy. You can switch later in Settings › Models › Agent. The models are grouped by job, and picking
 a chat model updates the jobs that depend on it:
 
 | Job | What you choose |
 |---|---|
-| Chat | One model, from the ones that fit this PC. **Recommended** is what GAIA evaluated as the default for this PC, and **Verified** passed GAIA's evaluations. **Untested** models run at your own risk and wait behind **Show untested models**, which opens on its own when your chat model is one. A model too big for this PC isn't listed, unless it is already your chat model |
-| Reading images | Nothing, when the chat model reads images itself. Otherwise Gemma 4 E4B is preselected, and you can pick another or skip it. On the NPU, Gemma 4 E4B NPU reads images itself and nothing else downloads. An NPU model that doesn't read images turns it off: setup says so and downloads nothing for it, and a chat with an image says the image won't be read |
-| Documents and memory | The embedding model |
+| Chat | One model, from the ones that fit this PC. **Recommended** is what GAIA evaluated as the default for this PC, and **Verified** passed GAIA's evaluations. **Untested** models run at your own risk and wait behind **Show untested models**, which opens on its own when your chat model is one. **Experimental** marks a model GAIA offers but setup never picks, because it may crash mid-chat: Qwen4 35B A3B on Loom, on a PC where Lemonade runs Loom. Pick it and its warning says to switch to Qwen4 35B A3B if chat stops. A model too big for this PC isn't listed, unless it is already your chat model |
+| Reading images | Nothing, when the chat model reads images itself. Otherwise Gemma 4 E4B is preselected, and you can pick another or skip it. With **Experimental backends** on, a downloaded model Lemonade labels `vision` is listed too, marked **Untested**. On the NPU, Gemma 4 E4B NPU reads images itself and nothing else downloads. An NPU model that doesn't read images turns it off: setup says so and downloads nothing for it, and a chat with an image says the image won't be read. With **Experimental backends** on, you can still pick such an NPU model under **Reading images** in Settings if Lemonade labels it `vision` |
+| Documents and memory | The embedding model. Full-featured and the document library search with it; Fast and light chats search by words, and the Ready screen says so |
 | Optional extras | Speech to text, text to speech and creating images, off by default. Creating images isn't available with Gemma 4 E4B |
 
 **What you'll get** shows the result of those choices. A chat model you
 already chose that is too big for this PC's memory, or a selection too big for
 the disk, gets a warning with the numbers, and you can still go ahead.
 
+If the disk is too full for the chat model or for GAIA itself, **Download and
+start** stays off. The screen says which drive is short and how much to free;
+free it, then press **Check again**, or pick a smaller chat model under
+**Customize**. A chat model already on this PC needs no
+room for its download.
+
+</Accordion>
+
 ### Download
+
+Everything that comes to this PC, with its size and where it comes from. **Cancel** keeps what finished, and **Retry** or **Resume** continues.
+
+<Accordion title="Progress, dropped connections and optional extras">
 
 **Download** lists everything that comes to this PC, with its size and
 where it comes from: the model server, the model runtime, Python packages,
@@ -217,7 +294,13 @@ setup doesn't wait for them, and the Ready screen names any still coming.
 Extras you add are remembered if you quit setup. If you stop with only
 extras left, **Finish without the extras** checks the rest and finishes.
 
+</Accordion>
+
 ### Test
+
+Setup runs each part for real and says it's ready only when the required tests pass. A failed test offers **Test again** and **Choose another model**.
+
+<Accordion title="What is tested, and what a failure offers">
 
 **Test** runs what you downloaded, because a download doesn't prove it
 works: the server answers, the chat model loads and answers, the vision
@@ -230,7 +313,11 @@ broken model, an option to download it again. **Choose another model**
 goes back to **Your setup**, where you can switch to a cloud model or
 **Customize** the local ones. A model that failed for
 any other reason, such as too little free memory or an empty answer,
-keeps its file: its **Retry** tests it again without downloading it. A
+keeps its file: its **Retry** tests it again without downloading it. When
+the model server stops partway through a test, or can't get the graphics
+memory it needs, setup says the file is fine and that another program may be
+using the PC's graphics memory: close it and choose **Test again**, or choose
+a smaller model. A
 test that doesn't finish in time stops with an error instead of hanging. Running `gaia init`
 yourself beforehand also works.
 
@@ -239,14 +326,20 @@ light** and that message fails after the model passed its own test, the failure
 names Fast and light instead of the model, shows what the agent said went wrong,
 and offers **Finish setup on Full-featured** beside **Test again**. That button saves
 gaiapy as your agent and runs the tests again on it; setup is ready only when
-they pass. You can switch back in Settings › Agent & model.
+they pass. You can switch back in Settings › Models › Agent.
 
 If the message fails because Fast and light's file is missing or fails its
 check, setup says so and offers the same two buttons as the new-chat screen:
 **Download gaiacpp again**, which runs the tests again once it's in, and **Use
 Full-featured**, which saves gaiapy and runs them again on it.
 
+</Accordion>
+
 ### If setup has trouble
+
+Open **Having trouble?** at the bottom of any step for its log and **Save a troubleshooting report**.
+
+<Accordion title="Logs, the troubleshooting report and a failed first run">
 
 Each step keeps a log. The logs and **Save a troubleshooting report** sit
 under **Having trouble?** at the bottom of every step, which opens by
@@ -261,21 +354,38 @@ load the model), the new-chat screen shows GAIA's error and a **Choose a
 model** button, so you can switch to a cloud model or a smaller one before
 your first message. Setup runs again on the next launch.
 
+</Accordion>
+
 ### Change your choices later
+
+**Settings → Models → Setup** lists everything setup chose, and **Run setup again** goes through it once more. Your models, keys and chats stay.
+
+<Accordion title="Downloading a missing model, and changing models later">
 
 Later, if a job needs a model that isn't on this PC, GAIA says which one,
 how big it is and where it comes from, and offers **Download and
 continue**. Your message waits until it's ready.
 
-**Settings → Setup** lists everything setup chose, each with a link to where
+**Settings → Models → Setup** lists everything setup chose, each with a link to where
 you change it, and **Run setup again** goes through it once more. Your
-models, keys and chats stay.
+models, keys and chats stay. Its **Models on this PC** count is the
+**Downloaded** group of the model list it opens. **Other downloads** names the
+rest of setup's own models that are on this PC (search, speech and image models,
+and any chat model this PC can't run); models setup doesn't know about aren't
+listed there.
 
-Every choice can be changed later in **Settings → Agent & model**: the default chat
+Every choice can be changed later in **Settings → Models → Model provider**: the default chat
 model and the models on this PC under **Manage downloads and disk space**
 (tick a skipped model and **Apply** to download it; **Remove** deletes one
 only after you confirm), **GPU memory** on integrated-GPU PCs, and the
 downloads in progress, which also show in the sidebar while they run.
+
+The **Default chat model** list offers the same models as the **Models** list on
+that page: NPU builds GAIA hasn't tested stay out unless one is already your chat
+model, a model on a backend GAIA hasn't tested is tagged **Untested backend**, and
+Qwen4 35B A3B on Loom is tagged **Experimental**.
+
+</Accordion>
 
 ## Other ways to install
 
@@ -290,14 +400,13 @@ downloads in progress, which also show in the sidebar while they run.
     download. This is
     the simplest path for non-developer end users.
 
-
     **Artifact naming** (`electron-builder.yml`):
     `gaia-agent-ui-<version>-<arch>-setup.<ext>` — e.g. `gaia-agent-ui-X.Y.Z-x64-setup.exe`
     and `gaia-agent-ui-X.Y.Z-amd64.deb`.
 
     **Windows (.exe):**
     1. Download **Install GAIA for Windows** from [amd-gaia.ai](https://amd-gaia.ai/#install) (`gaia-<version>-win-x64-setup.exe`) and run it.
-    2. Tick **GAIA Agent UI (desktop app)** on Choose Components (and the terminal too, if you want it), then launch "GAIA" from the desktop or Start Menu (binary: `gaia-desktop`).
+    2. Tick **GAIA Agent UI (desktop app)** on Choose Components (and the terminal too, if you want it), then launch "GAIA" from the desktop or Start Menu (binary: `gaia-ui.exe`).
     3. Update by running the newer installer; it keeps your choices.
     4. Uninstall via Windows Settings → Apps → Installed apps → GAIA.
 
@@ -306,7 +415,7 @@ downloads in progress, which also show in the sidebar while they run.
     **Ubuntu (.deb):**
     ```bash
     sudo apt install ./gaia-agent-ui-<version>-amd64.deb
-    gaia-desktop
+    gaia-ui
     # Update: apt install the newer .deb the same way.
     # Uninstall (apt package name is `gaia-desktop`):
     sudo apt remove gaia-desktop

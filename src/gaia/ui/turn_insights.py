@@ -25,6 +25,65 @@ logger = logging.getLogger(__name__)
 
 _ROUND = 3
 
+# Under either, a rate times how the network delivered the reply, not the model:
+# recorded cloud calls under 0.1 s read 470-1500 tok/s where long ones read 140.
+MIN_SPEED_TOKENS = 16
+MIN_SPEED_SECONDS = 0.25
+#: Below this, time to first token is mostly fixed cost, not reading speed.
+MIN_READING_TOKENS = 256
+
+# The Agent UI localizes these exact texts (liveStatus.ts).
+TOO_SHORT_TO_TIME = "The reply was too short to time how fast it was written."
+TOO_FEW_TO_READ = (
+    "Too few new tokens to give a reading speed; the rest came from the cache."
+)
+
+
+def long_enough_to_time(tokens: Optional[float], rate: Optional[float]) -> bool:
+    """Whether *tokens* written at *rate* per second make a speed worth showing."""
+    if not tokens or not rate:
+        return False
+    return tokens >= MIN_SPEED_TOKENS and tokens / rate >= MIN_SPEED_SECONDS
+
+
+def with_timed_speeds(stats: Dict[str, Any]) -> Dict[str, Any]:
+    """Saved answer *stats* without the speeds its reply was too short to give.
+
+    Answers saved before the minimum existed still hold them.
+    """
+    stats = dict(stats)
+    written, rate = _num(stats.get("output_tokens")), stats.get("tokens_per_second")
+    if written and _num(rate) and not long_enough_to_time(written, rate):
+        del stats["tokens_per_second"]
+    if isinstance(stats.get("performance"), dict):
+        stats["performance"] = timed_performance(stats["performance"])
+    return stats
+
+
+def timed_performance(perf: Dict[str, Any]) -> Dict[str, Any]:
+    """:func:`with_timed_speeds` for a turn's performance record alone."""
+    reasons = {}
+    written, rate = _num(perf.get("tokens_out")), perf.get(
+        "generation_tokens_per_second"
+    )
+    if written and _num(rate) and not long_enough_to_time(written, rate):
+        reasons["generation"] = TOO_SHORT_TO_TIME
+    new = _num(perf.get("tokens_new"))
+    if (
+        new is not None
+        and new < MIN_READING_TOKENS
+        and perf.get("prefill_tokens_per_second") is not None
+    ):
+        reasons["prefill"] = TOO_FEW_TO_READ
+    if not reasons:
+        return perf
+    perf = {**perf, "unknown": dict(perf.get("unknown") or {})}
+    for which, why in reasons.items():
+        perf[f"{which}_tokens_per_second"] = None
+        perf[f"{which}_source"] = None
+        perf["unknown"][f"{which}_tokens_per_second"] = why
+    return perf
+
 
 # ── Context ────────────────────────────────────────────────────────────────
 
@@ -258,9 +317,28 @@ def context_categories(usage: Dict[str, Any]) -> List[Dict[str, Any]]:
     ]
     if usage.get("query"):
         rows.append(("query", "Your message", usage["query"]))
+    if usage.get("thinking"):
+        rows.append(("thinking", "Thinking", usage["thinking"]))
+    if usage.get("other"):
+        # Counted by the server, not itemized by GAIA: chat formatting and the like.
+        rows.append(("other", "Chat formatting and other", usage["other"]))
     return [
         {"key": key, "label": label, "tokens": tokens} for key, label, tokens in rows
     ]
+
+
+def with_categories(usage: Dict[str, Any]) -> Dict[str, Any]:
+    """*usage* with the panel's ``categories``, when it has the parts for them.
+
+    A report streamed during a turn then fills the panel's rows as the fetched
+    one does.
+    """
+    if "categories" in usage:
+        return usage
+    try:
+        return {**usage, "categories": context_categories(usage)}
+    except (KeyError, TypeError):
+        return usage
 
 
 def tools_by_load(agent: Any) -> Dict[str, List[str]]:
@@ -578,8 +656,11 @@ def summarize_turn(
 
 
 def _weighted_rate(pairs: List[Tuple[float, float]]) -> Optional[float]:
-    """Tokens over seconds summed across calls, from ``(tokens, rate)`` pairs."""
-    pairs = [(n, r) for n, r in pairs if n and r]
+    """Tokens over seconds summed across calls, from ``(tokens, rate)`` pairs.
+
+    Calls too short to time are left out, so a burst can't skew the others.
+    """
+    pairs = [(n, r) for n, r in pairs if long_enough_to_time(n, r)]
     if not pairs:
         return None
     return round(sum(n for n, _ in pairs) / sum(n / r for n, r in pairs), 1)
@@ -605,14 +686,17 @@ def _speeds(steps: List[Dict[str, Any]], calls: List[Dict[str, Any]]) -> Dict[st
             "The reply wasn't streamed, so there was no first word to time."
         )
 
-    prefill_pairs = [(c["new"], c["ttft"]) for c in calls if c["new"] and c["ttft"]]
+    readable = [(c["new"] or 0) >= MIN_READING_TOKENS for c in calls]
+    prefill_pairs = [
+        (c["new"], c["ttft"]) for c, ok in zip(calls, readable) if ok and c["ttft"]
+    ]
     prefill_source = "server" if prefill_pairs else None
     if not prefill_pairs:
         # Only steps with one model call: their first-token time is that call's.
         prefill_pairs = [
             (c["new"], _num(s.get("ttft_seconds")))
-            for s, c in zip(steps, calls)
-            if s.get("llm_calls") == 1 and c["new"] and _num(s.get("ttft_seconds"))
+            for s, c, ok in zip(steps, calls, readable)
+            if ok and s.get("llm_calls") == 1 and _num(s.get("ttft_seconds"))
         ]
         prefill_source = "client" if prefill_pairs else None
     prefill = (
@@ -623,23 +707,31 @@ def _speeds(steps: List[Dict[str, Any]], calls: List[Dict[str, Any]]) -> Dict[st
     if prefill is None:
         unknown["prefill_tokens_per_second"] = (
             "The model server didn't report how many prompt tokens were new."
-            if not any(c["new"] for c in calls)
-            else "No first-word time was measured to divide by."
+            if all(c["new"] is None for c in calls)
+            else (
+                "No first-word time was measured to divide by."
+                if any(readable)
+                else TOO_FEW_TO_READ
+            )
         )
 
-    generation = _weighted_rate([(c["output"], c["rate"]) for c in calls])
+    server_pairs = [(c["output"], c["rate"]) for c in calls]
+    client_pairs = [
+        (c["output"], _num(s.get("output_tok_per_s"))) for s, c in zip(steps, calls)
+    ]
+    generation = _weighted_rate(server_pairs)
     generation_source = "server" if generation else None
     if generation is None:
-        generation = _weighted_rate(
-            [
-                (c["output"], _num(s.get("output_tok_per_s")))
-                for s, c in zip(steps, calls)
-            ]
-        )
+        generation = _weighted_rate(client_pairs)
         generation_source = "client" if generation else None
     if generation is None:
+        # One token has no time after the first, so its call reports no rate at all.
+        written = [c["output"] for c in calls if c["output"]]
+        one_token = bool(written) and max(written) < 2
         unknown["generation_tokens_per_second"] = (
-            "No output token count and timing were reported together."
+            TOO_SHORT_TO_TIME
+            if one_token or any(n and r for n, r in server_pairs + client_pairs)
+            else "No output token count and timing were reported together."
         )
     return {
         "first_token_seconds": first,
@@ -738,7 +830,7 @@ def model_now(model_id: Optional[str]) -> Dict[str, Any]:
     client = LemonadeClient(verbose=False)
     try:
         health = client.health_check(timeout=5)
-        system_info = client.get_system_info(timeout=5)
+        system_info = client.get_hardware_info(first_wait=5)
     except LemonadeClientError as exc:
         out["error"] = f"The model server did not answer at {client.base_url}: {exc}"
         return out
@@ -761,8 +853,8 @@ def model_now(model_id: Optional[str]) -> Dict[str, Any]:
             ctx_size=loaded.get("ctx_size"),
         )
     requirement = find_model_requirement(model_id)
-    if requirement is not None and requirement.size_gb:
-        out["weights_gb"] = requirement.size_gb
+    if requirement is not None and requirement.loaded_gb:
+        out["weights_gb"] = requirement.loaded_gb
         if requirement.kv_bytes_per_token and out["ctx_size"]:
             from gaia.llm.model_fit import kv_cache_gb
 
@@ -777,5 +869,5 @@ def model_now(model_id: Optional[str]) -> Dict[str, Any]:
         logger.warning("context: free memory unknown: %s", exc)
         free = None
     if free is not None:
-        out["free_gb"] = round(free.free_gb, 1)
+        out["free_gb"] = round(free.total_free_gb, 1)
     return out

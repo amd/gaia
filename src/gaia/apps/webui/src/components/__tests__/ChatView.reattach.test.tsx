@@ -128,3 +128,16 @@ describe('a pending permission prompt (#5247)', () => {
         expect(useChatStore.getState().awaitingUser).toBe(false);
     });
 });
+
+describe("a running turn's clock after a reload", () => {
+    it('counts from when the user asked, not from the replay', async () => {
+        const askedAt = new Date(Date.now() - 125_000).toISOString();
+        mockedApi.getMessages.mockResolvedValue({
+            messages: [{ id: 1, session_id: 'a', role: 'user', content: 'Check my notes', created_at: askedAt, rag_sources: null }],
+            total: 1,
+        });
+        render(<ChatView key="a" sessionId="a" />);
+        await screen.findByRole('button', { name: /Allow once/ });
+        await waitFor(() => expect(document.querySelector('.flow-live-row .flow-tool-latency')?.textContent).toMatch(/^2m 0[5-9]s$/));
+    });
+});

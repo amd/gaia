@@ -28,7 +28,7 @@ from gaia.agents.base.context_eviction import (
     eviction_limits,
     request_tokens,
 )
-from gaia.agents.base.tools import _TOOL_REGISTRY, tool
+from gaia.agents.base.tools import tool
 from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
 
 _TOOL = "probe_for_window_test"
@@ -49,14 +49,6 @@ def _isolated_env(monkeypatch, tmp_path):
         EVICT_MIN_BATCH_ENV_VAR,
     ):
         monkeypatch.delenv(name, raising=False)
-
-
-@pytest.fixture
-def clean_registry():
-    snapshot = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(snapshot)
 
 
 def _secret(number: int) -> str:
@@ -179,7 +171,7 @@ def test_the_same_prompt_evicts_on_a_small_window_only(window, fires):
     assert (fired is not None) is fires
 
 
-def test_env_counts_are_absolute_overrides(monkeypatch, clean_registry):
+def test_env_counts_are_absolute_overrides(monkeypatch):
     monkeypatch.setenv(EVICT_THRESHOLD_ENV_VAR, "900")
     monkeypatch.setenv(EVICT_MIN_BATCH_ENV_VAR, "11")
     agent = _make_agent(context_eviction="on")
@@ -220,7 +212,6 @@ def test_recent_steps_stay_whole_while_they_fit_the_keep_budget():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.usefixtures("clean_registry")
 def test_a_16k_window_never_overflows_and_an_evicted_fact_reads_back():
     window = 16384
     reads = 20

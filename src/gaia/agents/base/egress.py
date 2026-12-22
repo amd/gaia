@@ -207,22 +207,23 @@ def url_fragments(url: str) -> List[str]:
     return frags
 
 
-def _strings(value: Any) -> Iterable[str]:
+def arg_strings(value: Any) -> Iterable[str]:
+    """Every string inside a tool call's arguments, however deeply nested."""
     if isinstance(value, str):
         yield value
     elif isinstance(value, dict):
         for v in value.values():
-            yield from _strings(v)
+            yield from arg_strings(v)
     elif isinstance(value, (list, tuple)):
         for v in value:
-            yield from _strings(v)
+            yield from arg_strings(v)
 
 
 def outbound(tool_name: str, tool_args: Any) -> Optional[Tuple[str, List[str], str]]:
     """``(kind, fragments, url)`` for a call that sends something out, else None."""
     args = tool_args if isinstance(tool_args, dict) else {}
     if tool_name.startswith("mcp_"):
-        return MCP, [s for s in _strings(args) if s.strip()], ""
+        return MCP, [s for s in arg_strings(args) if s.strip()], ""
     sink = SINKS.get(tool_name)
     if sink is None:
         return None

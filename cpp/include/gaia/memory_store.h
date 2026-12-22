@@ -3,7 +3,8 @@
 //
 // MemoryStore: facts, preferences, reminders and past conversations the agent
 // keeps across sessions — the native side of the Python agent's remember /
-// recall / update_memory / forget / search_past_conversations tools.
+// recall / update_memory / forget / forget_everything /
+// search_past_conversations tools.
 //
 // It reads and writes the Python agent's own database (memory.db, found as the
 // Python store finds it), so both agents share one memory. The Python store
@@ -41,6 +42,13 @@ struct GAIA_API MemoryEntry {
     std::string updatedAt;
 };
 
+/// Rows one clearAll() deleted from each table, as Python's clear_all returns.
+struct GAIA_API MemoryClearCounts {
+    std::int64_t knowledge = 0;
+    std::int64_t toolHistory = 0;
+    std::int64_t conversations = 0;
+};
+
 /// One stored conversation turn.
 struct GAIA_API ConversationTurn {
     std::int64_t id = 0;
@@ -67,11 +75,16 @@ public:
     static std::string refusalFor(const std::string& content);
 
     /// Stores a fact and returns its id. Throws std::invalid_argument for an
-    /// unknown category, empty content, a credential-shaped content, domain or entity, or a due date
-    /// that is not an ISO 8601 date.
+    /// unknown category, empty content, a credential-shaped content, domain or entity, content
+    /// carrying model tool-call markup, or a due date that is not an ISO 8601 date.
+    /// With `correction` set (the user's message corrects a stored fact), the live entries
+    /// about the same subject that the new fact overlaps most are retired in the same
+    /// transaction: `superseded_by` points at the new id, so recall, listings and the prompt
+    /// skip them while forget still reaches them. `replaced` receives the retired entries.
     std::string remember(const std::string& content, const std::string& category = "fact",
                          const std::string& domain = "", const std::string& entity = "",
-                         bool sensitive = false, const std::string& dueAt = "");
+                         bool sensitive = false, const std::string& dueAt = "", bool correction = false,
+                         std::vector<MemoryEntry>* replaced = nullptr);
 
     /// Keyword search when `query` is set, else the newest entries; filters optional.
     /// When `countAsUse` is true, each returned row bumps use_count, confidence (+0.02,
@@ -81,9 +94,17 @@ public:
                                     bool countAsUse = false);
 
     /// false when there is no such memory. Throws std::invalid_argument for a
-    /// credential, or a memory the user set up under Memory › Profile setup.
+    /// credential, model tool-call markup, or a memory the user set up under Memory › Profile setup.
     bool update(const std::string& id, const std::string& content);
-    bool forget(const std::string& id);
+    /// The memory as it was before it was deleted; nullopt when there is no such memory.
+    std::optional<MemoryEntry> forget(const std::string& id);
+    /// Erases all of memory as Python's clear_all does: every knowledge row
+    /// (sensitive and profile included), tool history and conversations, the
+    /// forgotten list, staged skill deltas and synthesis goals; approved
+    /// lessons stay. Bumps the erase counter, then vacuums and truncates the
+    /// WAL so nothing deleted reads back from disk. Throws std::runtime_error
+    /// when that scrub cannot finish after the rows already went.
+    MemoryClearCounts clearAll();
     size_t count();
 
     /// Keeps one turn of a chat for search_past_conversations. Empty text, and
@@ -134,14 +155,19 @@ public:
     bool archiveDelta(const std::string& id);
 
     /// A short block of what the user told GAIA about themselves, for the system prompt ("" when none); one line per entry.
+    /// An entry that looks like a credential is replaced by a notice.
     std::string promptBlock(int limit = 10);
 
-    /// remember, recall, update_memory, forget, search_past_conversations. update_memory and
-    /// forget ask first, unless `userText` (the user's own message this turn) asked for them.
-    /// remember asks when the fact restates `material` (what this session's tools returned)
-    /// and the user's message asked to keep nothing; without both providers it never asks.
-    /// When `writesAllowed` returns false (e.g. a private chat), `recall` still reads
-    /// memories without incrementing their retrieval counters.
+    /// remember, recall, update_memory, forget, forget_everything,
+    /// search_past_conversations. update_memory, forget and forget_everything ask first,
+    /// unless `userText` (the user's own message this turn) asked for them.
+    /// As the Python agent's tools do, remember and update_memory refuse a secret `userText`
+    /// states, a detail it said to leave out, model tool-call markup, and text that restates
+    /// `material` (what this session's tools returned) when `userText` asked to keep nothing;
+    /// recall lists entries marked sensitive only when `userText` asks for them, and shows a
+    /// notice in place of an entry that looks like a credential. Without `userText` nothing
+    /// sensitive is listed. When `writesAllowed` returns false (e.g. a private chat), `recall`
+    /// still reads memories without incrementing their retrieval counters.
     void registerTools(ToolRegistry& registry, std::function<std::string()> userText = {},
                        std::function<std::string()> material = {},
                        std::function<bool()> writesAllowed = {});
@@ -149,12 +175,36 @@ public:
     /// Whether the user's message asks to keep something ("remember that...", "note this down").
     static bool asksToStore(const std::string& userText);
     /// Whether `fact` restates `material` rather than what the user said: two or more of its
-    /// words come only from the material, and they outnumber the user's own two to one.
+    /// words come only from the material, and they outnumber the user's own two to one. The
+    /// words of `prior` (the memory an update replaces) count on neither side.
     static bool copiedFromMaterial(const std::string& fact, const std::string& userText,
-                                   const std::string& material);
+                                   const std::string& material, const std::string& prior = "");
+
+    /// Whether the user's message asks for memories marked sensitive, by that name or to forget one.
+    static bool asksForSensitive(const std::string& userText);
+    /// Gate tier for sensitive rows: 2 explicit (sensitive words or a forget
+    /// ask, opens every recall path), 1 owner (a direct question about their
+    /// own fact, opens query recall only), 0 none.
+    static int asksForSensitiveTier(const std::string& userText);
+    /// Whether saving `fact` would keep a detail `userText` said to leave out ("...leave it out").
+    static bool userDeclined(const std::string& fact, const std::string& userText);
+    /// Why `content` may not be stored when it carries a model's chat-template tokens outside
+    /// code ("<|tool_call>"), or "". `unrunToolCalls` gets how many tool calls sit inside it.
+    static std::string modelMarkupRefusal(const std::string& content, int* unrunToolCalls = nullptr);
+    /// "" when a chat may file a memory under `label`; else the sentence remember answers with
+    /// after saving it as a fact instead (an unknown label, or a profile category).
+    static std::string chatCategoryNote(const std::string& label);
+
+    /// Whether a call is to one of the tools registerTools() adds, in any letter case, or is a
+    /// call_tool call that names one. Its arguments and result hold the user's memories, so no
+    /// log keeps them.
+    static bool isMemoryCall(const std::string& tool, const json& args);
 
     /// Whether the user's message asks to forget something ("forget my old address").
     static bool asksToForget(const std::string& userText);
+    /// Whether the user's message asks to wipe all of memory ("forget everything about me",
+    /// "delete all my data"), not one fact: the test that also waives its approval card.
+    static bool asksToForgetEverything(const std::string& userText);
     /// Whether the user's message asks to change something or states that it changed.
     static bool asksToChangeMemory(const std::string& userText);
 
@@ -164,6 +214,9 @@ public:
 
 private:
     void importOldStore(const std::string& path);
+    size_t sensitiveCount(const std::string& category);
+    size_t sensitiveCount(const std::string& query, const std::string& category);
+    std::optional<MemoryEntry> entryById(const std::string& id);
     std::unique_ptr<Database> db_;
     std::mutex mutex_;
 };

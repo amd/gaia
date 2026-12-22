@@ -358,7 +358,7 @@ func TestPaletteListsEverySubmitCommand(t *testing.T) {
 		// already offers, not commands of their own. Listing them at the top
 		// level would put rows nobody asked for above the command that
 		// explains them.
-		for _, prefix := range []string{"/full-access", "/cost", "/slack"} {
+		for _, prefix := range []string{"/full-access", "/workspace", "/cost", "/slack"} {
 			if strings.HasPrefix(cmd, prefix) {
 				base = prefix
 			}

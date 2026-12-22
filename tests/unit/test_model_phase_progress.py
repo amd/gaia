@@ -62,7 +62,7 @@ def test_entering_a_think_block_reports_the_reasoning_phase():
     assert handler.event_queue.get_nowait() == {
         "type": "status",
         "status": "working",
-        "message": "Reasoning",
+        "message": "Thinking it through",
         "phase": "reasoning",
     }
 
@@ -138,7 +138,7 @@ def test_after_a_tool_the_model_reads_its_result():
     agent._announce_model_call(after_tools=True)
 
     agent.console.report_phase.assert_called_once_with(
-        "reading", "Reading the tool results"
+        "reading", "Going over what it found"
     )
 
 
@@ -148,7 +148,7 @@ def test_reasoning_progress_is_a_phase_with_a_count():
     agent._report_reasoning_progress(1234)
 
     agent.console.report_phase.assert_called_once_with(
-        "reasoning", "Reasoning — 1,234 words so far", words=1234
+        "reasoning", "Thinking it through — 1,234 words so far", words=1234
     )
 
 
@@ -158,7 +158,7 @@ def test_a_one_word_thought_is_counted_in_the_singular():
     agent._report_reasoning_progress(1)
 
     agent.console.report_phase.assert_called_once_with(
-        "reasoning", "Reasoning — 1 word so far", words=1
+        "reasoning", "Thinking it through — 1 word so far", words=1
     )
 
 
@@ -170,4 +170,4 @@ def test_a_held_back_one_word_envelope_is_counted_in_the_singular():
     event = handler.event_queue.get_nowait()
     assert event["phase"] == "reasoning"
     assert event["words"] == 1
-    assert event["message"] == "Reasoning — 1 word so far"
+    assert event["message"] == "Thinking it through — 1 word so far"

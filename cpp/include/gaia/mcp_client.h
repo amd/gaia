@@ -69,6 +69,13 @@ GAIA_API int mcpServerTimeout(const std::string& name, const json& config, int f
 ///         array of non-empty strings no longer than a tool-name glob may be.
 GAIA_API std::vector<std::string> mcpAlwaysAllow(const std::string& name, const json& config);
 
+/// A `tools/call` result as the model reads it: the `content[]` blocks joined into one
+/// `content` string (text as written, a text resource's text, a line naming an image,
+/// audio, binary resource or link), with `structuredContent` kept. `isError: true` comes
+/// back as `{"isError": true, "error": <the text>}`. A result with no `content` array
+/// is returned unchanged.
+GAIA_API json mcpToolResultForModel(const json& result);
+
 /// A request the caller stopped waiting for (its cancel check returned true). The
 /// message names the method and the JSON-RPC request id. A stdio server was stopped;
 /// an HTTP server was sent `notifications/cancelled` for that id (never for

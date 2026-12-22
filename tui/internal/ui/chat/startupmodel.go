@@ -98,21 +98,39 @@ func (m ChatModel) WithModelMemory(save func(provider, model string) error) Chat
 	return m
 }
 
-// WithExpectedModel names, in the header, the local model the readiness gate
-// loaded for this session, until the agent's own model-state ping replaces it.
-// Ignored when the launch already names a model or runs on Claude.
+// WithExpectedModel names, in the header, the model this session runs on
+// until the agent's own model-state ping replaces it. With a startup turn
+// pending that is the pending saved or picked model, for any provider: the
+// gate's model is recorded for the refusal fallback, never shown. Without
+// one it is the local model the readiness gate loaded. Ignored on a Claude
+// launch, whose chip names the launch model instead.
 func (m ChatModel) WithExpectedModel(id string) ChatModel {
-	// The header names the model being restored, not the one it replaces.
-	if m.startup.pending && (m.startup.provider == "" || m.startup.provider == "local") {
-		m.startup.gateModel = strings.TrimSpace(id)
-		id = m.startup.model
-	}
-	if id = strings.TrimSpace(id); id == "" || m.modelDisplay != "" || m.claudeMode {
+	gate := strings.TrimSpace(id)
+	if m.startup.pending && m.startup.model != "" {
+		m.startup.gateModel = gate
+		if m.claudeMode {
+			return m
+		}
+		// Display only: modelID stays empty so the first ping is not mistaken
+		// for an unrequested revert. This also overrides a name seeded from
+		// the launch argv (applyLaunchClaude).
+		m.modelDisplay = m.startup.model
+		m.modelBackend = "lemonade"
+		m.modelRemote = false
+		if m.startup.provider != "" && m.startup.provider != "local" {
+			m.modelBackend = m.startup.provider
+			// Claude names its model through modelID once the ping lands;
+			// marking it remote now would hide the pending name behind the
+			// bare Claude chip (renderModelChip), so only the cloud
+			// providers are remote here.
+			m.modelRemote = m.startup.provider != "claude"
+		}
 		return m
 	}
-	// Display only: modelID stays empty so the first ping is not mistaken for
-	// an unrequested revert.
-	m.modelDisplay = id
+	if gate == "" || m.modelDisplay != "" || m.claudeMode {
+		return m
+	}
+	m.modelDisplay = gate
 	m.modelBackend = "lemonade"
 	return m
 }
@@ -171,9 +189,13 @@ func (m *ChatModel) endStartupTurn(reason string) {
 // choice back to the user.
 func (m ChatModel) startupRefused() (ChatModel, tea.Cmd) {
 	m.startup.unresolved = false
-	if m.modelID == "" && m.startup.gateModel != "" && m.modelDisplay == m.startup.model {
-		// No ping replaced the restore target, so name what is actually loaded.
+	// No ping during the turn replaced the restore target, so name what is
+	// actually loaded. pinged, not modelID: a launch argv can seed modelID
+	// before any ping arrives (applyLaunchClaude).
+	if !m.startup.pinged && m.startup.gateModel != "" && m.modelDisplay == m.startup.model {
 		m.modelDisplay = m.startup.gateModel
+		m.modelBackend = "lemonade"
+		m.modelRemote = false
 	}
 	m.messages = append(m.messages, Message{Role: RoleError, Content: startupFailureLine(m.startup)})
 	panel := providers.New(m.lemonadeBaseURL, m.width, m.height)

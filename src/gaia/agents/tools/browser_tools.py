@@ -61,6 +61,18 @@ def _download_refusal(reason: str) -> Dict[str, Any]:
     return {**NOT_EXECUTED, "status": "error", "error": reason}
 
 
+def _names_a_file(path: Path) -> bool:
+    """Whether a download destination is a file path rather than a folder.
+
+    True when it ends in an extension with a letter (``setup.exe``, not
+    ``v1.2``) and is not an existing folder.
+    """
+    suffix = path.suffix[1:]
+    if not suffix or not any(c.isalpha() for c in suffix):
+        return False
+    return not path.is_dir()
+
+
 def _download_denied(validator, dest_path: Path) -> str:
     """Why *dest_path* may not be written, and where a download can go instead."""
     message = validator.access_denied_message(str(dest_path))
@@ -840,7 +852,8 @@ class BrowserToolsMixin:
                 response.raise_for_status()
             except BlockedHostError as e:
                 _refuse_host_this_turn(mixin, "fetch_page", {"url": url}, e)
-                return f"Error: {e}"
+                open_page = getattr(mixin, "open_page_hint", None)
+                return f"Error: {e}{open_page(url) if open_page else ''}"
             except ValueError as e:
                 return f"Error: {e}"
             except Exception as e:
@@ -1083,6 +1096,19 @@ class BrowserToolsMixin:
             validator = getattr(mixin, "_path_validator", None)
             # Saved under the same canonical folder the checks below judge.
             save_to = str(_workspace_target(mixin, save_to))
+
+            # A save_to that names a file saves under that name, not in a new
+            # folder called after it.
+            target = Path(save_to)
+            if _names_a_file(target):
+                if filename and filename != target.name:
+                    return (
+                        f"Error: save_to names the file '{target.name}' but "
+                        f"filename='{filename}' names another. Pass a folder as "
+                        "save_to and the name as filename=, or drop filename=."
+                    )
+                filename = target.name
+                save_to = str(target.parent)
 
             # Refuse a blocked folder (/etc, ~/.ssh, ...) before any request.
             if validator:

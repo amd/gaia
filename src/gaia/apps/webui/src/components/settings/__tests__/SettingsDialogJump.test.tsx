@@ -25,6 +25,7 @@ vi.mock('../GeneralSettings', () => ({
         );
     },
 }));
+vi.mock('../AgentSettings', () => ({ AgentSettings: () => <p>agent pane</p> }));
 vi.mock('../SetupSettings', () => ({ SetupSettings: () => <p>setup pane</p> }));
 vi.mock('../ModelSettings', () => ({
     // Like the real pane: the setting appears only once its data has loaded.
@@ -81,7 +82,7 @@ describe('SettingsDialog jump from Setup', () => {
 
         fireEvent.click(screen.getByRole('button', { name: 'Back to Setup' }));
         expect(screen.getByText('setup pane')).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Setup' })).toHaveFocus();
+        expect(screen.getByRole('button', { name: 'Models' })).toHaveFocus();
         expect(screen.queryByRole('button', { name: 'Back to Setup' })).not.toBeInTheDocument();
     });
 
@@ -131,10 +132,10 @@ describe('SettingsDialog jump from Setup', () => {
 
     it('moves focus to the tab it opened when the setting is not there', async () => {
         render(<SettingsDialog onUseSkill={vi.fn()} />);
-        act(() => screen.getByRole('button', { name: 'Setup' }).focus());
+        act(() => screen.getByRole('button', { name: 'General' }).focus());
         act(() => useChatStore.getState().jumpToSetting({ section: 'model', target: '#no-such-setting', from: 'setup' }));
         await act(async () => { await vi.advanceTimersByTimeAsync(100); });
-        expect(screen.getByRole('button', { name: 'Agent & model' })).toHaveFocus();
+        expect(screen.getByRole('button', { name: 'Models' })).toHaveFocus();
     });
 
     it('focuses the heading\'s own summary when a row points at a section title', async () => {
@@ -144,9 +145,9 @@ describe('SettingsDialog jump from Setup', () => {
         expect(screen.getByText('GPU memory').closest('summary')).toHaveFocus();
     });
 
-    it('shows no way back when the section was picked from the list', () => {
+    it('shows no way back when the page was picked from the list', () => {
         render(<SettingsDialog onUseSkill={vi.fn()} />);
-        fireEvent.click(screen.getByRole('button', { name: 'Agent & model' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Models' }));
         expect(screen.queryByRole('button', { name: /Back to/ })).not.toBeInTheDocument();
     });
 });

@@ -33,6 +33,7 @@ from gaia.config import (
 )
 from gaia.home import DOCUMENT_COPIES_SUBDIR
 from gaia.llm import lemonade_embedded
+from gaia.ui.event_narration import UNASKED_NOTICES, unasked_mode
 from gaia.utils.hashing import sha256_file
 from gaia.utils.image_formats import IMAGE_EXTENSIONS
 from gaia.utils.user_folders import documents_dir
@@ -201,6 +202,46 @@ def session_to_response(
     )
 
 
+def mark_running_call_auto_approved(steps: list, auto_approved: dict) -> bool:
+    """Mark the call still running as one that ran without asking.
+
+    False when no call is running or the mode is unknown; the caller then keeps
+    the status line as its own row, so nothing is lost.
+    """
+    mode = auto_approved.get("mode") or "full_access"
+    if mode not in UNASKED_NOTICES:
+        logger.warning("Unknown auto-approval mode %r; showing it as a row", mode)
+        return False
+    for step in reversed(steps):
+        if step.get("type") != "tool":
+            continue
+        if "result" in step or "success" in step:
+            return False
+        step["autoApproved"] = mode
+        return True
+    return False
+
+
+def fold_auto_approved_rows(steps: list) -> list:
+    """Turn the rows older turns saved for unasked calls into a mark on the call before each."""
+    folded: list = []
+    call = None
+    for step in steps:
+        is_dict = isinstance(step, dict)
+        mode = (
+            unasked_mode(str(step.get("label") or ""))
+            if is_dict and step.get("type") == "status"
+            else None
+        )
+        if mode and call is not None:
+            call["autoApproved"] = mode
+            continue
+        if is_dict and step.get("type") == "tool":
+            call = step
+        folded.append(step)
+    return folded
+
+
 def _steps_to_response(msg: dict, step_model) -> Optional[list]:
     """A message's persisted steps; one unreadable step never hides the rest."""
     raw_steps = msg["agent_steps"]
@@ -211,7 +252,7 @@ def _steps_to_response(msg: dict, step_model) -> Optional[list]:
             logger.error("Message %s has unreadable agent_steps: %s", msg.get("id"), e)
             return None
     steps = []
-    for raw in raw_steps:
+    for raw in fold_auto_approved_rows(raw_steps):
         try:
             steps.append(step_model(**raw))
         except (TypeError, ValueError) as e:
@@ -302,6 +343,7 @@ def message_to_response(msg: dict) -> MessageResponse:
         failed=bool(msg.get("failed")),
         agent_program=msg.get("agent_program"),
         failure=msg.get("failure"),
+        retryable=(None if msg.get("retryable") is None else bool(msg["retryable"])),
     )
 
 
@@ -687,7 +729,8 @@ def format_size(size_bytes: int) -> str:
     units = ["B", "KB", "MB", "GB", "TB"]
     i = 0
     size = float(size_bytes)
-    while size >= 1024 and i < len(units) - 1:
+    # Compare the rounded value, so 1048575 B reads 1.0 MB, not 1024.0 KB.
+    while round(size, 1) >= 1024 and i < len(units) - 1:
         size /= 1024
         i += 1
     return f"{size:.1f} {units[i]}"
@@ -880,3 +923,26 @@ def forget_document_cache(file_hash: str) -> int:
     models = {dc.embedding_model for dc in DEFAULT_DEVICE_CONFIGS}
     models.add(DEFAULT_EMBEDDING_MODEL)
     return len(forget_cached_document(file_hash, sorted(models)))
+
+
+def refuse_while_busy(
+    status_prefix: str, setup_message: str, chat_message: str
+) -> None:
+    """Raise 409 while setup is testing the agent or a chat is answering.
+
+    For changes that restart or replace the running agent. The body's
+    ``status`` is ``<status_prefix>_setup_busy`` or ``<status_prefix>_chat_busy``.
+    """
+    from gaia.ui.run_manager import run_manager
+    from gaia.ui.setup_runner import runner as setup_runner
+
+    if (setup_runner.status() or {}).get("state") in ("running", "verifying"):
+        raise HTTPException(
+            status_code=409,
+            detail={"status": f"{status_prefix}_setup_busy", "message": setup_message},
+        )
+    if run_manager.active_sessions():
+        raise HTTPException(
+            status_code=409,
+            detail={"status": f"{status_prefix}_chat_busy", "message": chat_message},
+        )

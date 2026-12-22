@@ -69,7 +69,15 @@ struct JsonEventOptions {
     /// in an event is valid UTF-8 (bytes that are not become U+FFFD), so dump() never throws.
     /// What the sink throws reaches the caller of the handler's method.
     std::function<void(const json& event)> sink;
+    /// Stdio only: also send the model's reasoning as it streams, as
+    /// `{"type": "reasoning", "delta"}` events (reasoning_content, or text inside
+    /// <think> tags). Off by default, so a reader of the stdio contract sees no new event.
+    bool reasoningDeltas = false;
 };
+
+/// A checklist the agent keeps (printPlan with a current step) as the `plan` a `status`
+/// event carries: `{"steps": [{"description"} or {"tool", "args"}], "current_step"}`.
+GAIA_API json planOnWire(const json& plan, int currentStep);
 
 /// Emits structured JSONL events for gaia-tui, the Agent UI, or any embedder.
 ///
@@ -152,7 +160,10 @@ public:
     void printToolComplete() override;
     void prettyPrintJson(const json& data, const std::string& title) override;
     void printToolProgress(const std::string& phase, const std::string& message) override;
+    void printToolOutput(const std::vector<std::string>& lines) override;
+    void printHistoryCut(const std::string& message, int turns, long tokens, bool lost) override;
     void printReasoningProgress(size_t words) override;
+    void printReasoningDelta(const std::string& piece) override;
 
     // === Status Messages ===
     void printError(const std::string& message) override;
@@ -185,6 +196,7 @@ private:
     void status(const std::string& message);
     void flushTokens();
     void flushTokensLocked();
+    void emitReasoningLocked(const std::string& piece);
     void resetStream();
 
     JsonEventOptions options_;

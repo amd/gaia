@@ -1,55 +1,24 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** Sizes, speeds and times for setup, in decimal units (1 GB = 1000 MB), as the backend counts. */
+/**
+ * Sizes, speeds and times for setup, from the one shared source in utils/sizeUnits.core.
+ * Memory figures (installed total, fit and capacity, GPU memory) display in binary GB
+ * labelled GB, as Task Manager shows them; file and download sizes stay decimal GB,
+ * as the backend counts them. Backend quantities themselves stay decimal internally.
+ */
 
 import { getLocale, isolate, type Say } from '../../i18n/registry';
 
-const GB = 1e9;
-
-/** "1.8 TB" once the GB figure shown would reach 1000; null below that. */
-function asTb(gb: number, shownGb: number): string | null {
-    return shownGb >= 1000 ? `${(gb / 1000).toFixed(1)} TB` : null;
-}
-
-/** "23.3 GB", "300 MB" under 1 GB, "1.8 TB" from 1000 GB. */
-export function formatSize(gb: number): string {
-    if (gb > 0 && gb < 1) return `${Math.max(1, Math.round(gb * 1000))} MB`;
-    return asTb(gb, Number(gb.toFixed(1))) ?? `${gb.toFixed(1)} GB`;
-}
-
-/** "251 GB", or "1.8 TB" from 1000 GB. */
-export function formatWholeGb(gb: number): string {
-    return asTb(gb, Math.round(gb)) ?? `${Math.round(gb)} GB`;
-}
-
-/** Lemonade's "GB" of installed memory are binary (GiB); setup shows decimal GB throughout. */
-const GB_PER_GIB = 1024 ** 3 / GB;
-
-/**
- * Installed memory, from Lemonade's report ("128.00 GB", in GiB) in decimal GB like the
- * GPU memory pane. The OS figure is the fallback: on a PC that sets memory aside for its
- * GPU, it is the smaller amount the OS can use.
- */
-export function totalMemory(reported: string | null | undefined, ramGb: number | null | undefined): string | null {
-    const gib = reported ? Number.parseFloat(reported) : Number.NaN;
-    if (Number.isFinite(gib) && reported?.trim().toUpperCase().endsWith('GB')) return formatSize(gib * GB_PER_GIB);
-    if (reported) return reported;
-    return ramGb != null ? formatSize(ramGb) : null;
-}
-
-/**
- * A memory-fit number from the plan: a model's need or this PC's memory for
- * models. The plan reports both in decimal GB, like the GPU memory pane, so
- * every memory number on a screen carries this one label.
- */
-export function formatFitGb(gb: number): string {
-    return `${gb.toFixed(1)} GB`;
-}
-
-export function formatBytes(bytes: number): string {
-    return formatSize(bytes / GB);
-}
+export {
+    formatBinaryFitGb as formatFitGb,
+    formatBinarySize,
+    formatDecimalBytes as formatBytes,
+    formatDecimalGbAsBinary as formatMemorySize,
+    formatDecimalSize as formatSize,
+    formatWholeDecimalGb as formatWholeGb,
+    totalMemoryBinary as totalMemory,
+} from '../../utils/sizeUnits.core';
 
 /** "18 MB/s"; one decimal under 10 MB/s. */
 export function formatSpeed(bps: number): string {

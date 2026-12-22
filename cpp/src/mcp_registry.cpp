@@ -44,7 +44,7 @@ std::string pythonStr(const json& value) {
 
 /// Validate a Streamable HTTP entry. `${VAR}` in header values is left as-is:
 /// MCPClient::fromConfig() expands it at connect time, so a reconnect re-reads it.
-// A {"$keyring": "<service>:<name>"} value, read from the OS keyring. The
+// A {"$keyring": "gaia.connections:<connector>:<KEY>"} value, read from the OS keyring. The
 // secret stays in memory: it is never written back to any config.
 std::string keyringValue(const std::string& id, const std::string& key, const json& ref,
                          const std::string& where) {
@@ -439,6 +439,7 @@ const std::vector<std::string>& connectorCatalogIds() {
     static const std::vector<std::string> kCatalogIds = {
         "google",
         "mcp-brave-search",
+        "mcp-cloudish",
         "mcp-discord",
         "mcp-git",
         "mcp-github",

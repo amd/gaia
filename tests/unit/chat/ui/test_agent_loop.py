@@ -10,6 +10,7 @@ test_database.py). A goal store that cannot be read fails the tick loudly
 rather than looking like "no goals".
 """
 
+import asyncio
 import os
 import sqlite3
 from types import SimpleNamespace
@@ -58,6 +59,32 @@ class TestResolveAgentMode:
         assert (
             resolve_agent_mode(FakeDB({"agent_mode": "goal_driven"})) == "goal_driven"
         )
+
+
+class TestServerRestartInOneProcess:
+    """The loop is one object per process, but each server run has its own event loop."""
+
+    def test_a_second_run_still_answers_triggers(self, monkeypatch):
+        loop = AgentLoop()
+        handled = []
+
+        async def record(trigger):
+            handled.append(trigger.session_id)
+
+        monkeypatch.setattr(loop, "_process_trigger", record)
+
+        async def one_server_run(session_id):
+            await loop.start(FakeDB(), SimpleNamespace())
+            # Let the loop reach its wait first: that is what ties a queue to a loop.
+            await asyncio.sleep(0.05)
+            loop.notify_user_message(session_id)
+            await asyncio.sleep(0.05)
+            await loop.stop()
+
+        asyncio.run(one_server_run("first"))
+        asyncio.run(one_server_run("second"))
+
+        assert handled == ["first", "second"]
 
 
 class TestGoalStoreFailure:

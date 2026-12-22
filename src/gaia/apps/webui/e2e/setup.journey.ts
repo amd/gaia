@@ -104,33 +104,37 @@ test('Customize picks another chat model, vision follows it, and the labels say 
     expect(pulled.find((r) => r.model === UNTESTED_CHAT_MODEL)?.body_keys).toEqual(expect.arrayContaining(['checkpoint', 'recipe']));
 });
 
-test('the cloud path hides an unreachable gateway, and offers it once the host answers', async ({ page, journey, say, shot, open }) => {
+test('setup leaves an unreachable gateway out, and offers it as its own choice once the host answers', async ({ page, journey, say, shot, open }) => {
     const gatewayPort = await journey.closedPort();
     await journey.startFake();
     await journey.startBackend({ GAIA_GATEWAY_BASE_URL: `http://127.0.0.1:${gatewayPort}/Unified/v1` });
-    const toKey = async () => {
+    const toPlan = async () => {
         await open();
         await pastChecks(page, say);
-        await page.getByRole('radio', { name: say('setup.plan.cloud') }).check();
-        await page.getByRole('button', { name: say('setup.continue') }).click();
-        await expect(stepTitle(page)).toHaveText(say('setup.key.title'));
+        await expect(page.getByRole('radio', { name: say('setup.plan.cloud') })).toBeVisible();
     };
-    await toKey();
+    const gatewayCard = page.getByRole('radio', { name: say('setup.plan.gateway') });
+    await toPlan();
+    await expect(gatewayCard).toHaveCount(0);
 
-    const gateway = page.getByRole('radio', { name: /AMD LLM Gateway/ });
+    // Cloud is third-party providers only: the gateway is never one of them.
+    await page.getByRole('radio', { name: say('setup.plan.cloud') }).check();
+    await page.getByRole('button', { name: say('setup.continue') }).click();
+    await expect(stepTitle(page)).toHaveText(say('setup.key.title'));
     await expect(page.getByRole('radio', { name: /Fireworks/ })).toBeVisible();
-    await expect(gateway).toHaveCount(0);
-    await expect(page.getByRole('button', { name: say('setup.key.checkAgain') })).toHaveCount(0);
+    await expect(page.getByRole('radio', { name: /AMD LLM Gateway/ })).toHaveCount(0);
     await shot('gateway-unreachable');
 
-    // The gateway is checked as setup opens: once the host answers, the next visit offers it.
+    // The gateway is checked as setup opens: once the host answers, the next visit offers its card.
     await journey.listen(gatewayPort);
-    await toKey();
-    await expect(gateway).toBeEnabled();
-    await expect(gateway).toContainText(say('setup.where.amdNote'));
-    await gateway.click();
-    await expect(gateway).toHaveAttribute('aria-checked', 'true');
-    await expect(page.getByRole('button', { name: say('setup.key.connect') })).toBeEnabled();
+    await toPlan();
+    await expect(gatewayCard).toBeEnabled();
+    await gatewayCard.check();
+    await page.getByRole('button', { name: say('setup.continue') }).click();
+    await expect(stepTitle(page)).toHaveText(say('setup.gateway.title'));
+    // Its own step: no provider list to pick the gateway from a second time.
+    await expect(page.getByRole('radio', { name: /Fireworks/ })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: say('setup.key.connect') })).toBeVisible();
     await shot('gateway-reachable');
 });
 
@@ -205,7 +209,9 @@ test('finishing setup without choosing a GPU size changes nothing', async ({ pag
 test('Settings runs setup again', async ({ page, journey, say, shot, open }) => {
     await openSetUp(journey, open, page, say);
     await page.getByRole('button', { name: say('sidebar.settings') }).first().click();
-    await page.getByRole('dialog', { name: say('sidebar.settings') }).getByRole('button', { name: say('settings.section.setup'), exact: true }).click();
+    const settings = page.getByRole('dialog', { name: say('sidebar.settings') });
+    await settings.getByRole('button', { name: say('settings.group.models'), exact: true }).click();
+    await settings.locator('[data-link="settings.group.setupLink"]').click();
     await page.getByTestId('setup-run-again').click();
     await page.getByRole('button', { name: say('settings.setup.confirmYes') }).click();
     await pastChecks(page, say);
@@ -228,12 +234,13 @@ test('a server that already has the models still gets setup, which installs the 
     expect(journey.pulls(), 'the models were already on the server').toEqual([]);
 });
 
-// #10110: a user's own Lemonade with Gemma on disk that won't load, and a model on
+// #10110: a user's own Lemonade with Gemma on disk that won't load, and two models on
 // Lemonade's Loom engine. Skipping Reading images must skip its test, and setup
-// offers no chat model on an engine GAIA hasn't tested.
+// offers GAIA's tested Loom model but no other chat model on that engine.
 test('Skip for now on Reading images skips its test, and an untested engine is not offered', async ({ page, journey, say, shot, open }) => {
-    const LOOM = 'Qwen4-35B-A3B-Loom';
-    await journey.startFake({ models: [...ALL_MODELS, UNTESTED_CHAT_MODEL, LOOM], env: { FAKE_LEMONADE_LOAD_FAIL: CHAT_MODEL } });
+    const LOOM = 'Qwen3-8B-Loom';
+    const TESTED_LOOM = 'Qwen4-35B-A3B-Loom';
+    await journey.startFake({ models: [...ALL_MODELS, UNTESTED_CHAT_MODEL, LOOM, TESTED_LOOM], env: { FAKE_LEMONADE_LOAD_FAIL: CHAT_MODEL } });
     await journey.startBackend();
     await open();
     await pastChecks(page, say);
@@ -250,6 +257,9 @@ test('Skip for now on Reading images skips its test, and an untested engine is n
     await expect(row(UNTESTED_CHAT_MODEL).getByRole('radio')).toBeChecked();
     await shot('models-offered');
     await expect.soft(page.locator(`[title="${LOOM}"]`), 'a chat model on an engine GAIA has not tested').toHaveCount(0);
+    const tested = row(TESTED_LOOM);
+    await expect.soft(tested, 'the Loom model GAIA has tested').toHaveCount(1);
+    await expect.soft(tested.locator('.mc-chip.is-untested-backend')).toHaveCount(0);
 
     const vision = page.locator('.mc-job').nth(1);
     await vision.getByRole('radio', { name: say('setup.job.skipVision') }).check();
@@ -264,10 +274,10 @@ test('Skip for now on Reading images skips its test, and an untested engine is n
     expect(journey.config().default_model).toBe(UNTESTED_CHAT_MODEL);
 });
 
-// #10328: with Experimental backends turned on in Customize, the Loom model is
-// offered with an Untested backend tag, and setup runs its Test on it.
+// #10328: with Experimental backends turned on in Customize, an untested Loom model
+// is offered with an Untested backend tag, and setup runs its Test on it.
 test('Experimental backends offers a Loom model tagged Untested backend, and setup tests it', async ({ page, journey, say, shot, open }) => {
-    const LOOM = 'Qwen4-35B-A3B-Loom';
+    const LOOM = 'Qwen3-8B-Loom';
     await journey.startFake({ models: [...ALL_MODELS, LOOM] });
     await journey.startBackend();
     await open();
@@ -415,13 +425,13 @@ test('a Lemonade on another port with an admin key: setup connects, asks for tha
     await page.getByRole('button', { name: say('setup.ready.start') }).click();
     const settings = page.getByRole('dialog', { name: say('sidebar.settings') });
     await page.getByRole('button', { name: say('sidebar.settings') }).first().click();
-    await settings.getByRole('button', { name: say('settings.section.model'), exact: true }).click();
+    await settings.getByRole('button', { name: say('settings.group.models'), exact: true }).click();
     const ctx = settings.locator('#ctx-size');
     await ctx.scrollIntoViewIfNeeded();
     await expect(ctx.locator('option').first()).toContainText('1M');
     await shot('context-1m');
 
-    await settings.getByRole('button', { name: say('settings.section.images'), exact: true }).click();
+    await settings.locator('[data-link="setup.job.vision"]').click();
     const reader = settings.locator('#vision-model');
     await expect(reader).toBeVisible();
     await expect(reader.locator('option').first()).not.toBeEmpty();

@@ -12,7 +12,7 @@
 
 const fs = require("fs");
 const os = require("os");
-const path = require("path");
+const gaiaHome = require("../gaia-home.cjs");
 
 /** Lemonade's default port; LEMONADE_BASE_URL can name another. Python: lemonade_client.DEFAULT_PORT. */
 const LEMONADE_DEFAULT_PORT = 13305;
@@ -20,12 +20,9 @@ const LEMONADE_DEFAULT_PORT = 13305;
 const MCP_PORTS = [8765, 8766, 8767, 8768, 8769];
 const CACHE_MS = 5000;
 
-/** Where the daemon records its port. Python: gaia/daemon/paths.py host_dir(). */
+/** Where the daemon records its port. */
 function daemonInstanceFile(env = process.env, home = os.homedir()) {
-  if (env.GAIA_DAEMON_HOME) return path.join(env.GAIA_DAEMON_HOME, "instance.json");
-  const gaiaHome = (env.GAIA_HOME || "").trim();
-  if (gaiaHome) return path.join(gaiaHome.replace(/^~(?=$|[\\/])/, home), "host", "instance.json");
-  return path.join(home, ".gaia", "host", "instance.json");
+  return gaiaHome.daemonInstanceFile({ env, homedir: home });
 }
 
 function portOfUrl(raw) {

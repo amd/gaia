@@ -82,3 +82,29 @@ async def test_indexing_starts_only_after_the_server_check(monkeypatch, tmp_path
         release.set()  # a failing assert must not leave the boot job blocking exit
         task.cancel()
         await queue.shutdown()
+
+
+async def _three_chunks(_path, display_name=None, progress_key=None):
+    return 3
+
+
+def test_the_status_route_reports_a_document_waiting_for_the_server(
+    mock_home, monkeypatch
+):
+    from fastapi.testclient import TestClient
+
+    from gaia.ui.server import create_app
+
+    monkeypatch.setattr("gaia.ui.server._index_document", _three_chunks)
+    client = TestClient(create_app(db_path=":memory:"))
+    doc = mock_home / "notes.txt"
+    doc.write_text("hello", encoding="utf-8")
+    added = client.post("/api/documents/upload-path", json={"filepath": str(doc)})
+    assert added.status_code == 200, added.text
+    waiting = {"phase": "starting", "done": 0, "total": None}
+    monkeypatch.setitem(helpers.INDEX_PROGRESS, added.json()["id"], waiting)
+
+    answer = client.get(f"/api/documents/{added.json()['id']}/status")
+
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["progress"] == waiting

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { memo, useState } from 'react';
-import { MessageBubble, isErrorContent, turnEnding } from './MessageBubble';
+import { MessageBubble, isErrorContent, splitCutOff, turnEnding } from './MessageBubble';
 import { HistoryNotice, LibraryNotices } from './ChatNotices';
 import { RetryWithMenu } from './RetryWithMenu';
 import { AnswerComparison } from './AnswerComparison';
@@ -11,6 +11,7 @@ import { ChatAgentRecovery } from './ChatAgentRecovery';
 import { NativeAgentFailedNotice } from './NativeAgentFailedNotice';
 import type { Comparison } from '../hooks/useAnswerComparison';
 import type { Message } from '../types';
+import { retryWontHelp } from '../utils/failedTurn';
 
 export interface TranscriptRowProps {
     message: Message;
@@ -47,7 +48,7 @@ export interface TranscriptRowProps {
 }
 
 /** Failure causes (`done.failure`) that are not the agent's doing. */
-const NOT_THE_AGENTS_FAULT = new Set(['model_server_down', 'model_unavailable']);
+const NOT_THE_AGENTS_FAULT = new Set(['model_server_down', 'model_unavailable', 'reply_cut']);
 /** The agent couldn't start, crashed or its stream ended (`done.failure`). */
 const AGENT_FAILED = 'agent_failed';
 
@@ -58,8 +59,13 @@ export const TranscriptRow = memo(function TranscriptRow({
     onTryAgain, onContinue, onKeepAnswer, onCloseComparison,
 }: TranscriptRowProps) {
     const cutOff = msg.role === 'assistant' && turnEnding(msg.content, msg.stopState) === 'interrupted';
+    const cutOffAfterTools = cutOff && !!splitCutOff(msg.content)?.tools;
     const stopped = msg.role === 'assistant' && msg.stopState === 'stopped' && !msg.stopError;
-    const canTryAgain = (msg.failed === true || cutOff || stopped) && !busy && !readOnly && isLast;
+    // A failed turn that cannot succeed on asking again offers no Try again (#7981):
+    // the server's classification when it saved one, else what its text says.
+    const failedRetryable = msg.failed === true
+        && (msg.retryable ?? !retryWontHelp(msg.content));
+    const canTryAgain = (failedRetryable || cutOff || stopped) && !busy && !readOnly && isLast;
     const canRetry = !canTryAgain && !busy && !comparing && !readOnly
         && msg.role === 'assistant' && isLast
         && !msg.stopState && !msg.failed && !isErrorContent(msg.content);
@@ -73,6 +79,7 @@ export const TranscriptRow = memo(function TranscriptRow({
     // The recovery card names the real cause and its fixes; the generic failure above it would contradict them.
     const [agentProblem, setAgentProblem] = useState(false);
     const replaced = recovers && agentProblem;
+    const serverDown = msg.failure === 'model_server_down' && isLast && !busy;
     return (
         <div className={className} data-message-id={msg.id} data-role={msg.role}>
             {notice && <HistoryNotice text={notice} />}
@@ -96,11 +103,12 @@ export const TranscriptRow = memo(function TranscriptRow({
                     <RetryWithMenu answeredBy={model} onPick={(picked) => onRetryWith(msg, picked)} />
                 ) : undefined}
                 onTryAgain={canTryAgain ? () => onTryAgain(msg) : undefined}
-                onContinue={canTryAgain && stopped ? onContinue : undefined}
+                onContinue={canTryAgain && (stopped || cutOffAfterTools) ? onContinue : undefined}
                 latest={msg.role === 'assistant' && isLast}
                 latencyMs={latencyMs}
+                fixShownBelow={serverDown}
             />}
-            {msg.failure === 'model_server_down' && isLast && !busy && <ModelServerDownNotice />}
+            {serverDown && <ModelServerDownNotice />}
             {recovers ? (
                 <ChatAgentRecovery key={msg.id} onTryAgain={() => onTryAgain(msg)} onProblem={setAgentProblem} otherwise={ranOnNative ? <NativeAgentFailedNotice /> : null} />
             ) : ranOnNative && <NativeAgentFailedNotice />}

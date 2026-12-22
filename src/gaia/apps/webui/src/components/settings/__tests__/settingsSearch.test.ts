@@ -8,12 +8,15 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { SEARCH_ENTRIES, fold, searchSettings, type SearchEntry } from '../settingsSearch';
 import { LOCALES, translate, type MessageKey } from '../../../i18n/registry';
+import { useDeviceStore } from '../../../stores/deviceStore';
 
 type Win = { gaiaAPI?: unknown; gaiaUpdater?: unknown };
 const win = window as unknown as Win;
 const asDesktopApp = () => { win.gaiaAPI = { tray: {} }; win.gaiaUpdater = {}; };
+/** The desktop app on a PC with device pairing on: every setting shows. */
+const everythingShown = () => { asDesktopApp(); useDeviceStore.setState({ available: true }); };
 
-afterEach(() => { delete win.gaiaAPI; delete win.gaiaUpdater; });
+afterEach(() => { delete win.gaiaAPI; delete win.gaiaUpdater; useDeviceStore.setState({ available: null }); });
 
 const labels = (query: string, locale = 'en') => searchSettings(query, locale).map((e) => e.label);
 const sections = (query: string, locale = 'en') => searchSettings(query, locale).map((e) => e.section);
@@ -40,7 +43,7 @@ const FINDS: Case[] = [
     ['priv', 'settings.section.privacy', 1],
     ['notif', 'settings.section.notifications', 1],
     ['perm', 'settings.section.permissions', 1],
-    ['agent', 'settings.section.model', 1],
+    ['agent', 'settings.section.agent', 1],
     // What people call it, which is not what the screen calls it.
     ['dark mode', 'settings.appearance', 1],
     ['night mode', 'settings.appearance', 1],
@@ -75,8 +78,9 @@ const FINDS: Case[] = [
     ['delete model', 'settings.models.manage', 1],
     ['free disk space', 'settings.models.manage', 1],
     ['uninstall', 'settings.models.manage', 1],
-    ['change model', 'settings.model.inUseTitle', 1],
-    ['default model', 'settings.model.inUseTitle', 2],
+    ['change model', 'runMode.settings.title', 1],
+    ['default model', 'runMode.settings.title', 1],
+    ['model in use', 'settings.model.inUseTitle', 1],
     ['stable diffusion', 'settings.section.images', 1],
     ['ocr', 'setup.job.vision', 1],
     ['screenshots', 'setup.job.vision', 1],
@@ -125,13 +129,14 @@ const FINDS: Case[] = [
     ['help', 'settings.about.docs', 1],
     ['wizard', 'settings.setup.runAgain', 2],
     ['lightweight', 'features.customize', 2],
-    ['hybrid', 'settings.section.mode', 1],
+    ['hybrid', 'settings.section.model', 1],
+    ['gaiacpp', 'settings.section.agent', 1],
     ['lazy tool loading', 'settings.advanced.dynamicTitle', 1],
     ['model context protocol', 'settings.advanced.mcp', 1],
     // Word order, case, spacing and punctuation.
     ['size context', 'settings.ctx.label', 1],
     ['chats delete', 'settings.privacy.deleteTitle', 2],
-    ['AGENT & MODEL', 'settings.section.model', 1],
+    ['MODEL   provider', 'settings.section.model', 1],
     ['  Local   ONLY  ', 'settings.privacy.localOnlyTitle', 1],
     ['local-only', 'settings.privacy.localOnlyTitle', 1],
     ['full-access', 'settings.permissions.fullAccess', 1],
@@ -273,6 +278,14 @@ describe('settings this install does not have', () => {
         expect(labels('check for updates')).toEqual([]);
     });
 
+    it('find Phones and tablets only on a PC with device pairing on', () => {
+        expect(labels('Phones and tablets')).not.toContain('settings.section.devices');
+        useDeviceStore.setState({ available: false });
+        expect(labels('Phones and tablets')).not.toContain('settings.section.devices');
+        useDeviceStore.setState({ available: true });
+        expect(labels('Phones and tablets')[0]).toBe('settings.section.devices');
+    });
+
     it('come back the moment the desktop app is there', () => {
         asDesktopApp();
         for (const label of DESKTOP_ONLY) expect(labels(translate('en', label, SEARCH_ENTRIES.find((e) => e.label === label)!.params))).toContain(label);
@@ -280,7 +293,7 @@ describe('settings this install does not have', () => {
 });
 
 describe('every setting in the index', () => {
-    const everywhere = () => { asDesktopApp(); return SEARCH_ENTRIES; };
+    const everywhere = () => { everythingShown(); return SEARCH_ENTRIES; };
     const sameName = (entry: SearchEntry, locale: string) => {
         const name = fold(translate(locale, entry.label, entry.params), locale);
         return SEARCH_ENTRIES.filter((e) => fold(translate(locale, e.label, e.params), locale) === name).length;
@@ -364,7 +377,7 @@ describe('every setting in the index', () => {
     });
 
     it('covers every section', () => {
-        const SECTIONS = ['general', 'setup', 'mode', 'model', 'features', 'images', 'permissions', 'skills', 'connectors', 'messaging', 'automations', 'memory', 'notifications', 'voice', 'privacy', 'advanced', 'developer', 'about'];
+        const SECTIONS = ['general', 'setup', 'agent', 'model', 'features', 'images', 'permissions', 'skills', 'connectors', 'messaging', 'devices', 'automations', 'memory', 'browser', 'notifications', 'voice', 'privacy', 'advanced', 'developer', 'about'];
         expect([...new Set(SEARCH_ENTRIES.map((e) => e.section))].sort()).toEqual([...SECTIONS].sort());
     });
 });
@@ -397,7 +410,7 @@ describe('under stress', () => {
 
     it('survives any real word scrambled or cut short', () => {
         const next = random(7);
-        asDesktopApp();
+        everythingShown();
         for (const entry of SEARCH_ENTRIES) {
             const name = fold(translate('en', entry.label, entry.params), 'en');
             for (let n = 0; n < 20; n++) {

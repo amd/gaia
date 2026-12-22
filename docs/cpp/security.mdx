@@ -16,6 +16,7 @@ The GAIA C++ framework executes tool calls requested by the LLM. Without guardra
 | LLM passes malformed or dangerous arguments | `validateArgs` callback |
 | LLM calls a high-risk tool without user awareness | `ToolPolicy::CONFIRM` callback |
 | Injected content triggers a destructive **MCP** tool | [Automatic MCP confirmation gate](#mcp-tools-are-confirm-gated-by-default) |
+| A reply copies, word for word, a tool call it read in a file or tool result this turn | Taken as part of the answer and not run, even when the model meant to make that call. Applies to calls written as text, not native tool calls; a call the model rewrites in its own way still runs, so keep sensitive tools behind `CONFIRM` |
 | Path traversal via `..` in file arguments | `gaia::validatePath()` |
 | Shell injection via user-controlled argument strings | `gaia::isSafeShellArg()` |
 

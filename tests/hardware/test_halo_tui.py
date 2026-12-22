@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import string
 import subprocess
 import sys
 import threading
@@ -204,9 +205,11 @@ def _save(tui_mcp, name: str) -> None:
 
 
 def _word() -> str:
-    """A lowercase code word with letters in it, so its capitals differ from it."""
-    word = secrets.token_hex(4)
-    return word if any(c.isalpha() for c in word) else _word()
+    """A lowercase code word of letters only, so its capitals differ from it.
+
+    Not hex: a model may call a hex string a number with nothing to capitalize.
+    """
+    return "".join(secrets.choice(string.ascii_lowercase) for _ in range(8))
 
 
 def test_the_tui_reaches_chat_and_answers_from_a_real_model(tui):

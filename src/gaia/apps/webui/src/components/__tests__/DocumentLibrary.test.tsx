@@ -93,7 +93,7 @@ describe('DocumentLibrary with no chat open', () => {
         mockedApi.uploadDocumentByPath.mockResolvedValue(COMPLETE_DOC);
         render(<DocumentLibrary />);
 
-        fireEvent.change(screen.getByLabelText('File path to add'), { target: { value: '/tmp/good.pdf' } });
+        fireEvent.change(screen.getByLabelText('Add a file or folder by path'), { target: { value: '/tmp/good.pdf' } });
         fireEvent.click(screen.getByRole('button', { name: 'Add' }));
 
         await waitFor(() => expect(useChatStore.getState().draftDocumentIds).toEqual(['doc-ok-1']));
@@ -105,7 +105,7 @@ describe('DocumentLibrary with no chat open', () => {
         mockedApi.uploadDocumentByPath.mockRejectedValueOnce(new Error('File not found'));
         mockedApi.uploadDocumentByPath.mockResolvedValueOnce(COMPLETE_DOC);
         render(<DocumentLibrary />);
-        const box = screen.getByLabelText('File path to add') as HTMLInputElement;
+        const box = screen.getByLabelText('Add a file or folder by path') as HTMLInputElement;
 
         fireEvent.change(box, { target: { value: '/tmp/q3/reprot.pdf' } });
         fireEvent.click(screen.getByRole('button', { name: 'Add' }));
@@ -125,7 +125,7 @@ describe('DocumentLibrary with no chat open', () => {
         mockedApi.uploadDocumentByPath.mockResolvedValue(COMPLETE_DOC);
         render(<DocumentLibrary />);
 
-        fireEvent.change(screen.getByLabelText('File path to add'), { target: { value: pasted } });
+        fireEvent.change(screen.getByLabelText('Add a file or folder by path'), { target: { value: pasted } });
         fireEvent.click(screen.getByRole('button', { name: 'Add' }));
 
         await waitFor(() => expect(mockedApi.uploadDocumentByPath).toHaveBeenCalledWith(expected));
@@ -168,7 +168,7 @@ describe('DocumentLibrary with no chat open', () => {
         mockedApi.attachDocument.mockResolvedValue(undefined);
         render(<DocumentLibrary />);
 
-        fireEvent.change(screen.getByLabelText('File path to add'), { target: { value: '/tmp/good.pdf' } });
+        fireEvent.change(screen.getByLabelText('Add a file or folder by path'), { target: { value: '/tmp/good.pdf' } });
         fireEvent.click(screen.getByRole('button', { name: 'Add' }));
 
         await waitFor(() => expect(mockedApi.attachDocument).toHaveBeenCalledWith('sess-1', 'doc-ok-1'));
@@ -190,7 +190,7 @@ describe('DocumentLibrary says where documents go', () => {
     });
 
     const indexPath = () => {
-        fireEvent.change(screen.getByLabelText('File path to add'), { target: { value: '/tmp/good.pdf' } });
+        fireEvent.change(screen.getByLabelText('Add a file or folder by path'), { target: { value: '/tmp/good.pdf' } });
         fireEvent.click(screen.getByRole('button', { name: 'Add' }));
     };
 
@@ -396,7 +396,7 @@ describe('DocumentLibrary path box', () => {
     const emptyList = { documents: [], total: 0, total_size_bytes: 0, total_chunks: 0 };
 
     function submitPath(path: string) {
-        fireEvent.change(screen.getByLabelText('File path to add'), { target: { value: path } });
+        fireEvent.change(screen.getByLabelText('Add a file or folder by path'), { target: { value: path } });
         fireEvent.click(screen.getByRole('button', { name: 'Add' }));
     }
 
@@ -418,9 +418,26 @@ describe('DocumentLibrary path box', () => {
         const notice = await screen.findByRole('status');
         expect(notice.textContent).toContain('Added 2 files from "documents".');
         expect(notice.textContent).toContain("Skipped 1 file of a type GAIA can't add.");
-        expect(mockedApi.indexFolder).toHaveBeenCalledWith('C:\\Users\\me\\.gaia\\documents', false);
+        expect(mockedApi.indexFolder).toHaveBeenCalledWith('C:\\Users\\me\\.gaia\\documents', false, expect.any(Function));
+        expect(notice.textContent).toContain("Subfolders aren't included.");
         expect(useChatStore.getState().draftDocumentIds).toEqual(['doc-ok-1', 'doc-ok-2']);
         expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('indexes the subfolders too when Include subfolders is ticked', async () => {
+        mockedApi.listDocuments.mockResolvedValue(emptyList);
+        mockedApi.uploadDocumentByPath.mockRejectedValue(
+            Object.assign(new Error('is a folder'), { httpStatus: 400, reason: 'is_folder' }),
+        );
+        mockedApi.indexFolder.mockResolvedValue({ indexed: 1, failed: 0, skipped: 0, errors: [], documents: [COMPLETE_DOC] });
+        render(<DocumentLibrary />);
+
+        fireEvent.click(await screen.findByRole('checkbox', { name: 'Include subfolders' }));
+        submitPath('/home/me/projects');
+
+        const notice = await screen.findByRole('status');
+        expect(mockedApi.indexFolder).toHaveBeenCalledWith('/home/me/projects', true, expect.any(Function));
+        expect(notice.textContent).not.toContain("Subfolders aren't included.");
     });
 
     it('names the files a folder skipped and why', async () => {
@@ -710,6 +727,7 @@ describe('DocumentLibrary notices follow the interface language', () => {
         ['corrupted', 'يبدو أن «broken.pdf» تالف.'],
         ['empty_file', 'الملف «broken.pdf» فارغ.'],
         ['model_server_down', 'ينتظر «broken.pdf» خادم النماذج في GAIA لأنه لا يستجيب.'],
+        ['model_server_failed', 'توقّف خادم النماذج في GAIA أثناء قراءة «broken.pdf». حاول إضافته مرة أخرى.'],
     ])("reads a folder's %s file in Arabic, not the indexer's English", async (kind, reason) => {
         setUiLocale('ar');
         mockedApi.listDocuments.mockResolvedValue(emptyList);

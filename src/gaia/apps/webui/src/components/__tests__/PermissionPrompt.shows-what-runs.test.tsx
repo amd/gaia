@@ -124,6 +124,27 @@ describe('a permission card shows what will run', () => {
         expect(screen.getByRole('alertdialog')).not.toHaveTextContent('Windows reads it as:');
     });
 
+    // #10120/#10078: the reading is cmd.exe's, so only Windows offers it.
+    it.each([
+        ['Win32', true],
+        ['MacIntel', false],
+        ['Linux x86_64', false],
+    ])('on %s, the cmd reading is %s shown', (platform, shown) => {
+        vi.spyOn(navigator, 'platform', 'get').mockReturnValue(platform);
+        show({ toolArgs: { command: 'de^l plain.txt' } });
+        if (shown) {
+            expect(screen.getByTestId('perm-cmd-reading')).toHaveTextContent('del plain.txt');
+        } else {
+            expect(screen.queryByTestId('perm-cmd-reading')).not.toBeInTheDocument();
+        }
+    });
+
+    it('shows no cmd reading when every caret is quoted, since the text did not change', () => {
+        vi.spyOn(navigator, 'platform', 'get').mockReturnValue('Win32');
+        show({ toolArgs: { command: 'echo "a ^& b"' } });
+        expect(screen.queryByTestId('perm-cmd-reading')).not.toBeInTheDocument();
+    });
+
     it('adds nothing to an ordinary command', () => {
         show({ toolArgs: { command: 'git status' } });
         expect(screen.queryByTestId('perm-hidden-note')).not.toBeInTheDocument();

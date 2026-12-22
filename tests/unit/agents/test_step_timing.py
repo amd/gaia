@@ -19,7 +19,7 @@ import pytest
 
 from gaia.agents.base.agent import Agent
 from gaia.agents.base.step_timing import StepTimer
-from gaia.agents.base.tools import _TOOL_REGISTRY, tool
+from gaia.agents.base.tools import tool
 from gaia.chat.sdk import AgentConfig, AgentSDK
 from gaia.llm.base_client import LLMClient
 from gaia.llm.lemonade_client import LemonadeClient
@@ -331,6 +331,7 @@ def _provider(backend):
     provider._last_model = "test-model"
     provider._system_prompt = None
     provider._last_usage = None
+    provider._last_context = None
     provider._last_finish_reason = None
     provider._last_ttft_seconds = None
     provider._last_streamed = False
@@ -394,7 +395,11 @@ class TestLemonadeProviderMeasures:
         backend = MagicMock()
         backend.chat_completions.return_value = iter(stream)
         backend.cloud_model_provider.return_value = None
-        backend.get_stats.return_value = {"time_to_first_token": 0.4}
+        backend.get_stats.return_value = {
+            "time_to_first_token": 0.4,
+            "prompt_tokens": 5,
+            "output_tokens": 9,
+        }
         provider = _provider(backend)
 
         out = list(
@@ -407,8 +412,216 @@ class TestLemonadeProviderMeasures:
         assert provider.get_last_finish_reason() == "tool_calls"
         assert provider.get_last_usage()["completion_tokens"] == 9
         assert provider.get_last_usage()["reasoning_tokens"] == 3
-        # A local stream keeps /stats, which carries the ttft the UI shows.
-        assert provider.get_performance_stats() == {"time_to_first_token": 0.4}
+        # The stream's own counts, with the server's ttft for this same request.
+        stats = provider.get_performance_stats()
+        assert stats["prompt_tokens"] == 5 and stats["completion_tokens"] == 9
+        assert stats["time_to_first_token"] == 0.4
+
+    def test_stream_keeps_lemonades_count_of_the_request(self):
+        """``x_lemonade_context`` rides the final choice chunk, before the usage one."""
+        context = {
+            "last_prompt_tokens": 410000,
+            "cached_prompt_tokens": 409000,
+            "capacity_tokens": 1000000,
+            "slot_id": 2,
+            "retained_context_tokens": 410012,
+        }
+        stream = [
+            {"choices": [{"delta": {"content": "hi"}, "finish_reason": None}]},
+            {
+                "choices": [{"delta": {}, "finish_reason": "stop"}],
+                "x_lemonade_context": context,
+            },
+            {
+                "choices": [],
+                "usage": {
+                    "prompt_tokens": 410000,
+                    "completion_tokens": 12,
+                    "total_tokens": 410012,
+                },
+            },
+        ]
+        backend = MagicMock()
+        backend.chat_completions.return_value = iter(stream)
+        backend.cloud_model_provider.return_value = None
+        backend.get_stats.return_value = {}
+        provider = _provider(backend)
+
+        list(provider.chat([{"role": "user", "content": "x"}], stream=True))
+
+        stats = provider.get_performance_stats()
+        assert stats["context"] == context
+        assert stats["cached_tokens"] == 409000
+
+    def test_non_streamed_reply_keeps_lemonades_count(self):
+        backend = MagicMock()
+        backend.chat_completions.return_value = {
+            "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 11, "completion_tokens": 2, "total_tokens": 13},
+            "x_lemonade_context": {
+                "last_prompt_tokens": 11,
+                "capacity_tokens": 4096,
+                "slot_id": True,
+                "evaluated_prompt_tokens": -1,
+            },
+        }
+        provider = _provider(backend)
+
+        provider.chat([{"role": "user", "content": "x"}])
+
+        # Only whole, non-negative counts are kept.
+        assert provider.get_performance_stats()["context"] == {
+            "last_prompt_tokens": 11,
+            "capacity_tokens": 4096,
+        }
+
+    def test_a_new_call_forgets_the_last_calls_count(self):
+        backend = MagicMock()
+        backend.cloud_model_provider.return_value = None
+        backend.chat_completions.side_effect = [
+            {
+                "choices": [{"message": {"content": "a"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 1},
+                "x_lemonade_context": {"last_prompt_tokens": 5},
+            },
+            {
+                "choices": [{"message": {"content": "b"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 7, "completion_tokens": 1},
+            },
+        ]
+        provider = _provider(backend)
+
+        provider.chat([{"role": "user", "content": "x"}])
+        provider.chat([{"role": "user", "content": "y"}])
+
+        assert "context" not in provider.get_performance_stats()
+
+    def test_stream_never_takes_another_requests_stats(self):
+        """With parallel requests /stats can describe another client's request."""
+        stream = [
+            {"choices": [{"delta": {"content": "hi"}, "finish_reason": "stop"}]},
+            {
+                "choices": [],
+                "usage": {
+                    "prompt_tokens": 410000,
+                    "completion_tokens": 12,
+                    "total_tokens": 410012,
+                },
+            },
+        ]
+        backend = MagicMock()
+        backend.chat_completions.return_value = iter(stream)
+        backend.cloud_model_provider.return_value = None
+        backend.get_stats.return_value = {
+            "time_to_first_token": 0.1,
+            "prompt_tokens": 900,
+            "output_tokens": 40,
+            "input_tokens": 900,
+        }
+        provider = _provider(backend)
+
+        list(provider.chat([{"role": "user", "content": "x"}], stream=True))
+
+        stats = provider.get_performance_stats()
+        assert stats["prompt_tokens"] == 410000
+        assert "time_to_first_token" not in stats and "input_tokens" not in stats
+
+    @staticmethod
+    def _cached_stream(timings=None):
+        """A later step's stream: most of its prompt came from the prefix cache."""
+        usage_chunk = {
+            "choices": [],
+            "usage": {
+                "prompt_tokens": 410000,
+                "completion_tokens": 12,
+                "total_tokens": 410012,
+                "prompt_tokens_details": {"cached_tokens": 409000},
+            },
+        }
+        if timings is not None:
+            usage_chunk["timings"] = timings
+        return [
+            {"choices": [{"delta": {"content": "hi"}, "finish_reason": None}]},
+            {
+                "choices": [{"delta": {}, "finish_reason": "stop"}],
+                "x_lemonade_context": {
+                    "last_prompt_tokens": 410000,
+                    "evaluated_prompt_tokens": 1000,
+                    "cached_prompt_tokens": 409000,
+                    "uncached_prompt_tokens": 1000,
+                },
+            },
+            usage_chunk,
+        ]
+
+    def _stats_after(self, stream, server):
+        backend = MagicMock()
+        backend.chat_completions.return_value = iter(stream)
+        backend.cloud_model_provider.return_value = None
+        backend.get_stats.return_value = server
+        provider = _provider(backend)
+        list(provider.chat([{"role": "user", "content": "x"}], stream=True))
+        return provider.get_performance_stats()
+
+    def test_a_cache_hit_still_reads_as_this_request(self):
+        """A /stats prompt count without the cached part is still this request's."""
+        stats = self._stats_after(
+            self._cached_stream(),
+            {
+                "time_to_first_token": 0.2,
+                "tokens_per_second": 31.5,
+                "prompt_tokens": 1000,
+                "input_tokens": 1000,
+                "output_tokens": 12,
+            },
+        )
+        assert stats["time_to_first_token"] == 0.2
+        assert stats["tokens_per_second"] == 31.5
+        assert stats["prompt_tokens"] == 410000 and stats["cached_tokens"] == 409000
+
+    def test_the_streams_own_timings_need_no_stats(self):
+        """llama.cpp's timings on the usage chunk are what /stats reads its ttft from."""
+        stats = self._stats_after(
+            self._cached_stream({"prompt_ms": 250.0, "predicted_per_second": 40.0}),
+            {
+                "time_to_first_token": 9.0,
+                "tokens_per_second": 3.0,
+                "prompt_tokens": 900,
+                "output_tokens": 40,
+            },
+        )
+        assert stats["time_to_first_token"] == 0.25
+        assert stats["tokens_per_second"] == 40.0
+
+    def test_usage_timing_fields_count_too(self):
+        """FastFlowLM puts its ttft and speed in the usage object."""
+        stream = [
+            {"choices": [{"delta": {"content": "hi"}, "finish_reason": "stop"}]},
+            {
+                "choices": [],
+                "usage": {
+                    "prompt_tokens": 50,
+                    "completion_tokens": 4,
+                    "prefill_duration_ttft": 0.12,
+                    "decoding_speed_tps": 22.0,
+                },
+            },
+        ]
+        stats = self._stats_after(stream, {})
+        assert stats["time_to_first_token"] == 0.12
+        assert stats["tokens_per_second"] == 22.0
+
+    def test_another_requests_stats_still_lend_nothing(self):
+        stats = self._stats_after(
+            self._cached_stream(),
+            {
+                "time_to_first_token": 0.1,
+                "prompt_tokens": 999,
+                "input_tokens": 999,
+                "output_tokens": 12,
+            },
+        )
+        assert "time_to_first_token" not in stats and "input_tokens" not in stats
 
 
 class TestLemonadeClientStreamUsage:
@@ -434,6 +647,35 @@ class TestLemonadeClientStreamUsage:
         assert sent["stream_options"] == {"include_usage": True}
         assert chunks[-1]["usage"] == {"completion_tokens": 7}
 
+    def test_lemonades_context_passes_through_on_the_final_chunk(self, monkeypatch):
+        client = LemonadeClient(verbose=False, ctx_size_override=1024)
+        monkeypatch.setattr(client, "_ensure_model_loaded", lambda *a, **k: None)
+        monkeypatch.setattr(
+            "gaia.daemon.broker_client.model_lease",
+            lambda *a, **k: MagicMock(),
+        )
+        context = {"last_prompt_tokens": 40, "capacity_tokens": 1024}
+        delta = SimpleNamespace(
+            role=None, content="hi", reasoning_content=None, tool_calls=None
+        )
+        choice = SimpleNamespace(index=0, delta=delta, finish_reason="stop")
+        sdk = MagicMock()
+        sdk.chat.completions.create.return_value = [
+            SimpleNamespace(
+                id="u",
+                created=0,
+                model="m",
+                choices=[choice],
+                usage=None,
+                x_lemonade_context=context,
+            )
+        ]
+        monkeypatch.setattr("gaia.llm.lemonade_client.OpenAI", lambda **kw: sdk)
+
+        chunks = list(client.chat_completions("Gemma-4-E4B-it-GGUF", [], stream=True))
+
+        assert chunks[-1]["x_lemonade_context"] == context
+
     def test_local_stream_also_asks_for_usage(self, monkeypatch):
         """#3739 made the ask unconditional: a local stream's /stats is the
         server's last request, not necessarily this one."""
@@ -442,14 +684,6 @@ class TestLemonadeClientStreamUsage:
 
 
 # ─────────────────────────── the agent loop ────────────────────────────────
-
-
-@pytest.fixture
-def _clean_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
 
 
 class _TimedAgent(Agent):
@@ -464,7 +698,7 @@ LLM_DELAY = 0.05
 TOOL_DELAY = 0.03
 
 
-def test_process_query_trace_and_summary_carry_the_breakdown(_clean_registry):
+def test_process_query_trace_and_summary_carry_the_breakdown():
     @tool
     def slow_lookup() -> dict:
         """Look something up slowly."""
@@ -536,7 +770,7 @@ def test_process_query_trace_and_summary_carry_the_breakdown(_clean_registry):
     assert agent.chat.llm_call_sink is None
 
 
-def test_a_step_whose_tool_fails_still_records_its_stats(_clean_registry):
+def test_a_step_whose_tool_fails_still_records_its_stats():
     """The error-recovery path used to skip the step's record, losing its tool and tokens."""
 
     @tool
@@ -599,9 +833,7 @@ def _native_tool_calls(*names):
     [("flaky_lookup",), ("good_lookup", "flaky_lookup"), ("flaky_lookup",) * 2],
     ids=["one-failing", "one-of-two-failing", "all-failing"],
 )
-def test_a_step_whose_native_tool_call_fails_still_records_its_stats(
-    _clean_registry, calls
-):
+def test_a_step_whose_native_tool_call_fails_still_records_its_stats(calls):
     """Native ``tool_calls`` (Gemma, Qwen, cloud) take a separate error path."""
 
     @tool
@@ -670,7 +902,7 @@ class _FinishPerCall(FakeProvider):
         return super().chat(messages, model=model, stream=stream, **kwargs)
 
 
-def test_a_step_cut_off_and_continued_keeps_its_tokens(_clean_registry):
+def test_a_step_cut_off_and_continued_keeps_its_tokens():
     """Any early exit after a model call records the step, not just tool failures."""
     with patch("gaia.agents.base.agent.AgentSDK"):
         agent = _TimedAgent(silent_mode=True, skip_lemonade=True)
@@ -733,7 +965,7 @@ def _footer_output_tokens(agent):
 
 
 @pytest.mark.parametrize("streaming", [False, True], ids=["non-streaming", "streaming"])
-def test_cut_offs_in_a_row_are_each_recorded_once(_clean_registry, streaming):
+def test_cut_offs_in_a_row_are_each_recorded_once(streaming):
     provider = _FinishPerCall(
         ["The value", "is still", json.dumps({"thought": "d", "answer": "Done."})],
         ["length", "length", "stop"],
@@ -750,7 +982,7 @@ def test_cut_offs_in_a_row_are_each_recorded_once(_clean_registry, streaming):
     assert sum(r["performance_stats"]["completion_tokens"] for r in records) == 60
 
 
-def test_a_step_that_records_itself_is_not_recorded_again(_clean_registry):
+def test_a_step_that_records_itself_is_not_recorded_again():
     """The boundary check must not add a second record for an ordinary step."""
     provider = _FinishPerCall(
         [json.dumps({"thought": "d", "answer": "Done."})],
@@ -767,9 +999,7 @@ def test_a_step_that_records_itself_is_not_recorded_again(_clean_registry):
 _REJECTED_PLAN = json.dumps({"thought": "plan", "plan": [{"description": "no tool"}]})
 
 
-def test_an_early_exit_on_the_last_step_counts_in_the_step_cap_footer(
-    _clean_registry,
-):
+def test_an_early_exit_on_the_last_step_counts_in_the_step_cap_footer():
     """Out of steps right after a rejected plan: the closing answer's footer
     and the trace both carry the rejected step's tokens."""
     provider = _FinishPerCall(
@@ -787,9 +1017,37 @@ def test_an_early_exit_on_the_last_step_counts_in_the_step_cap_footer(
     assert _footer_output_tokens(agent) == 40
 
 
-def test_a_statless_early_exit_does_not_borrow_the_closing_calls_stats(
-    _clean_registry,
-):
+@pytest.mark.parametrize("streaming", [False, True], ids=["non-streaming", "streaming"])
+def test_the_answer_events_step_count_includes_the_closing_call(streaming):
+    """Step count means the agent's steps taken: loop steps headed live plus
+    the closing call a limit stop makes. The SSE handler only sees headers,
+    so without the agent's own count the footer drops the closing call."""
+    from gaia.ui.sse_handler import SSEOutputHandler
+
+    provider = _FinishPerCall(
+        [_REJECTED_PLAN, json.dumps({"thought": "d", "answer": "Partial."})],
+        ["stop", "stop"],
+        usage=_USAGE,
+    )
+    agent = _cut_off_agent(provider, streaming=streaming)
+    handler = SSEOutputHandler()
+    agent.console = handler
+
+    result = agent.process_query("Go.", max_steps=1)
+
+    assert result["steps_taken"] == 2
+    events = []
+    while not handler.event_queue.empty():
+        event = handler.event_queue.get_nowait()
+        if event:
+            events.append(event)
+    answer = [e for e in events if e.get("type") == "answer"][-1]
+    assert answer["steps"] == 2
+    assert answer["tokens"] == 40
+    assert answer["input_tokens"] == 20
+
+
+def test_a_statless_early_exit_does_not_borrow_the_closing_calls_stats():
     """A rejected step with no stats of its own must not be filled with the
     step-cap call's numbers, which already have their own record."""
     provider = _UsagePerCall(
@@ -811,7 +1069,7 @@ def test_a_statless_early_exit_does_not_borrow_the_closing_calls_stats(
     assert result["timing_summary"]["llm_calls"] == 2
 
 
-def test_a_failed_call_keeps_its_time_and_borrows_no_tokens(_clean_registry):
+def test_a_failed_call_keeps_its_time_and_borrows_no_tokens():
     """The server still reports the previous turn's request; a step whose own
     call raised must not claim those tokens."""
     provider = _FinishPerCall(
@@ -849,7 +1107,7 @@ _CLOSING = json.dumps({"thought": "d", "answer": "Here is what I did."})
 @pytest.mark.parametrize("streaming", [False, True], ids=["non-streaming", "streaming"])
 @pytest.mark.parametrize("answered", [True, False], ids=["after-answer", "no-answer"])
 def test_a_statless_step_ended_by_the_turn_scope_does_not_borrow_the_closing_stats(
-    _clean_registry, streaming, answered
+    streaming, answered
 ):
     """A tool that ends the turn: the closing call's 20 tokens are counted once."""
 
@@ -877,7 +1135,7 @@ def test_a_statless_step_ended_by_the_turn_scope_does_not_borrow_the_closing_sta
 
 @pytest.mark.parametrize("streaming", [False, True], ids=["non-streaming", "streaming"])
 def test_a_statless_step_stopped_by_the_loop_guard_does_not_borrow_the_closing_stats(
-    _clean_registry, streaming
+    streaming,
 ):
     """Repeated identical calls end the turn: the closing call is counted once."""
 
@@ -907,7 +1165,7 @@ def test_a_statless_step_stopped_by_the_loop_guard_does_not_borrow_the_closing_s
 
 @pytest.mark.parametrize("streaming", [False, True], ids=["non-streaming", "streaming"])
 def test_a_step_that_saved_its_stats_is_not_recorded_again_by_the_closing_call(
-    _clean_registry, streaming
+    streaming,
 ):
     """With stats of its own, the ending step is recorded once and keeps them."""
 
@@ -932,7 +1190,7 @@ def test_a_step_that_saved_its_stats_is_not_recorded_again_by_the_closing_call(
     assert _footer_output_tokens(agent) == 40
 
 
-def test_a_failing_closing_call_still_leaves_the_step_recorded_once(_clean_registry):
+def test_a_failing_closing_call_still_leaves_the_step_recorded_once():
     """The closing call raises: the ending step keeps one record, no borrowed tokens."""
 
     @tool

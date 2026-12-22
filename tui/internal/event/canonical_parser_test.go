@@ -260,3 +260,14 @@ func TestAnAgentsOwnErrorIsShownVerbatim(t *testing.T) {
 		t.Fatalf("detail = %q, want it verbatim", got.Detail)
 	}
 }
+
+func TestParseCanonicalStatusCarriesTheLemonadeReason(t *testing.T) {
+	e := ParseCanonicalEvent([]byte(`{"type":"status","lemonade_reachable":false,"lemonade_status":"unauthorized"}`))
+	s, ok := e.(CanonicalStatusEvent)
+	if !ok {
+		t.Fatalf("expected CanonicalStatusEvent, got %T", e)
+	}
+	if s.LemonadeStatus != "unauthorized" {
+		t.Errorf("lemonade_status = %q", s.LemonadeStatus)
+	}
+}

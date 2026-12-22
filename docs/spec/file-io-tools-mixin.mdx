@@ -655,8 +655,10 @@ if not is_allowed:
 
 Writes go through `validate_write`, which additionally refuses
 [`BLOCKED_DIRECTORIES`](#allowed-paths-configuration) and any file that executes
-on its own — shell rc files, PowerShell profiles, `~/.config/autostart/*`,
-systemd user units, `LaunchAgents`, and anything inside a repo's `.git/`.
+on its own — shell rc files, PowerShell profiles and the `Documents/PowerShell`
+folder, `~/.config/autostart/*`, systemd user units, `LaunchAgents`, the Windows
+Startup folder, gaiacpp's settings folder (`~/.config/gaiacpp`,
+`%APPDATA%\gaiacpp`), and anything inside a repo's `.git/`.
 
 `search_in_files` applies the read denylist per file as it walks, so a directory
 grep cannot return what `read_file` would have refused.

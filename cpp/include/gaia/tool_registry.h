@@ -39,6 +39,10 @@ using ToolPreApproval = std::function<bool(const ToolInfo& tool, const json& arg
 /// and keeps the answer from saving an "always" grant.
 using ToolCallGate = std::function<std::string(const ToolInfo& tool, const json& args)>;
 
+/// Runs just before a tool's callback, once every check and approval has passed. Throwing
+/// stops the call, and the message becomes the tool's error.
+using ToolRunObserver = std::function<void(const ToolInfo& tool, const json& args)>;
+
 /// The grant an "always" answer to this call records ("bash_execute:cmd:git status"),
 /// or "" when the tool refuses standing grants, has no scope rule, or nothing narrow enough to grant.
 GAIA_API std::string grantKeyOf(const ToolInfo& tool, const json& args);
@@ -62,8 +66,15 @@ public:
     /// Install (or clear, with {}) the pre-approval consulted before the confirm callback.
     void setPreApproval(ToolPreApproval approve) { preApproval_ = std::move(approve); }
 
+    /// Variables every process a tool's callback starts on its thread gets (see ChildEnvScope),
+    /// such as the marker that tells a program an agent started it. Empty sets none.
+    void setToolChildEnv(std::map<std::string, std::string> vars) { toolChildEnv_ = std::move(vars); }
+
     /// Install (or clear, with {}) the per-call gate, consulted after the pre-check.
     void setCallGate(ToolCallGate gate) { callGate_ = std::move(gate); }
+
+    /// Install (or clear, with {}) the observer told of each call that is about to run.
+    void setRunObserver(ToolRunObserver observer) { runObserver_ = std::move(observer); }
 
     /// Register a tool with the registry.
     /// @param info Complete tool information including callback.
@@ -90,6 +101,9 @@ public:
     /// Mirrors Python Agent._resolve_tool_name().
     /// @return Resolved name, or empty string if no unique match.
     std::string resolveName(const std::string& name) const;
+
+    /// *args* without the tool's display-only arguments: what makes two calls the same call.
+    json callIdentity(const std::string& name, const json& args) const;
 
     /// Check if a tool is registered.
     bool hasTool(const std::string& name) const;
@@ -158,8 +172,9 @@ public:
     void clear();
 
     /// Format tools as a string for LLM system prompt.
-    /// Mirrors Python Agent._format_tools_for_prompt().
-    std::string formatForPrompt() const;
+    /// Mirrors Python Agent._format_tools_for_prompt(). Without descriptions it is
+    /// only each tool's signature, for a request whose tool definitions carry the rest.
+    std::string formatForPrompt(bool withDescriptions = true) const;
 
     /// Build OpenAI function-calling schemas for every *enabled* tool.
     /// Mirrors Python Agent._build_openai_tool_schemas(). Returns a JSON array
@@ -198,6 +213,19 @@ public:
 
     /// Return names of all currently enabled tools (in registration order).
     std::vector<std::string> enabledTools() const;
+
+    /// Hold a tool back from the sent tool list without disabling it: it stays
+    /// searchable and runnable (call_tool reaches it), but its schema is not
+    /// sent. False when the tool is not registered.
+    bool setListed(const std::string& name, bool listed);
+
+    /// Whether a tool is in the sent tool list. False when not registered.
+    bool isListed(const std::string& name) const;
+
+    /// Run the tool `call_tool` names, through every check executeTool
+    /// applies. The stopgap that lets a held-back tool run without changing
+    /// the sent list mid-run, which would break prompt caching.
+    json callHeldBackTool(const std::string& name, const json& args);
 
     // ---- Security configuration ----
 
@@ -240,6 +268,7 @@ private:
     std::vector<std::string> declinedTargets_;          // files this turn's declined calls named
     std::vector<std::string> declinedCommands_;         // program + arguments this turn's declined commands ran
     std::string lastDeclined_;                          // this turn's latest declined call, as shown
+    std::string lastDeclinedKey_;                       // its key in declinedCalls_
     std::set<std::string> approvedCalls_;               // calls the user approved in this chat
     std::string unattendedRemedy_;
 
@@ -247,6 +276,8 @@ private:
     ToolArgRewrite argRewrite_;
     ToolPreApproval preApproval_;
     ToolCallGate callGate_;
+    std::map<std::string, std::string> toolChildEnv_;
+    ToolRunObserver runObserver_;
     std::map<std::string, ToolInfo> tools_;
     std::map<std::string, std::string> offNotices_;  // tools left out on purpose -> what a call is told
     ToolConfirmCallback confirmCallback_;

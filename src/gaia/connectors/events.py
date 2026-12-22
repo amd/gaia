@@ -3,7 +3,7 @@
 """
 Event-emitter Protocol for ``gaia.connectors``.
 
-The router (``src/gaia/ui/routers/connections.py``) implements this protocol
+The router (``src/gaia/ui/routers/connectors.py``) implements this protocol
 with a per-subscriber bounded ``asyncio.Queue`` and registers itself via
 ``set_emitter`` at app startup. Other callers (CLI / SDK) leave the emitter
 unset; the no-op default emits to logging only.

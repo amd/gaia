@@ -744,6 +744,8 @@ class ModelProgress:
     #: Loaded models skipped (and chats using them) for ``memory_in_use``.
     in_use_models: List[str] = field(default_factory=list)
     in_use_chats: List[str] = field(default_factory=list)
+    #: A failed test's narrower reason (``graphics_memory``, ``server_crashed``).
+    cause: Optional[str] = None
 
     def add_log(self, line: str) -> None:
         """Keep *line*; a progress bar's redraw replaces the one before it."""
@@ -783,6 +785,8 @@ class ModelProgress:
             data["in_use_models"] = list(self.in_use_models)
         if self.in_use_chats:
             data["in_use_chats"] = list(self.in_use_chats)
+        if self.cause:
+            data["cause"] = self.cause
         return data
 
 
@@ -1300,6 +1304,7 @@ class SetupRunner:
             self._pulls[model_id] = stop
             entry.state, entry.error, entry.speed_bps = "verifying", None, 0
             entry.in_use_models, entry.in_use_chats = [], []
+            entry.cause = None
             entry.add_log(f"Testing {model_id} again")
             if self._run is not None and entry.test_job != LOAD_CHECK_JOB:
                 self._record_test(
@@ -1311,9 +1316,12 @@ class SetupRunner:
         ).start()
         return self.status() or {"state": "idle"}
 
-    def _test_failure_kind(self, model_id: str, kind: Optional[str]) -> Optional[str]:
+    def _test_failure_kind(
+        self, model_id: str, kind: Optional[str], cause: Optional[str] = None
+    ) -> Optional[str]:
         """Count stuck tests once, so setup and Retry use the same escalation."""
-        if kind != "stuck":
+        # A server that crashed mid-test had loaded the file: never call it broken.
+        if kind != "stuck" or cause:
             return kind
         attempts = self._test_failures.get(model_id, 0) + 1
         self._test_failures[model_id] = attempts
@@ -1354,15 +1362,19 @@ class SetupRunner:
             if passed:
                 entry.state, entry.error, entry.error_kind = "ready", None, None
                 entry.in_use_models, entry.in_use_chats = [], []
+                entry.cause = None
                 self._test_failures.pop(model_id, None)
                 entry.add_log("Test passed")
             else:
-                reported_kind = self._test_failure_kind(model_id, kind)
+                reported_kind = self._test_failure_kind(
+                    model_id, kind, getattr(error, "cause", None)
+                )
                 entry.state = "failed"
                 entry.error_kind, entry.error = _test_failure(
                     model_id, reported_kind, error
                 )
                 entry.error = crashed or entry.error
+                entry.cause = getattr(error, "cause", None)
                 if entry.error_kind == "memory_in_use":
                     entry.in_use_models = list(getattr(error, "models", ()))
                     entry.in_use_chats = list(getattr(error, "chats", ()))
@@ -1516,7 +1528,7 @@ class SetupRunner:
                     subject = test_event.get("subject")
                     if test_event.get("state") == "failed" and subject:
                         test_event["kind"] = self._test_failure_kind(
-                            subject, test_event.get("kind")
+                            subject, test_event.get("kind"), test_event.get("cause")
                         )
                     elif test_event.get("state") == "passed" and subject:
                         self._test_failures.pop(subject, None)
@@ -1598,8 +1610,8 @@ class SetupRunner:
             k: event.get(k)
             for k in ("job", "subject", "state", "error", "kind", "seconds")
         }
-        # Only a chat test that failed on gaiacpp names its agent.
-        for k in ("agent", "agent_error", "agent_problem"):
+        # A gaiacpp chat failure names its agent; a failing server, its cause.
+        for k in ("agent", "agent_error", "agent_problem", "cause"):
             if event.get(k):
                 row[k] = event[k]
         run.tests[(row["job"], row["subject"])] = row
@@ -1766,7 +1778,11 @@ class SetupRunner:
                     if model_id not in self._models:
                         continue
                     kind = test.get("kind")
-                    if kind == "stuck" and self._test_failures.get(model_id, 0) >= 2:
+                    if (
+                        kind == "stuck"
+                        and not test.get("cause")
+                        and self._test_failures.get(model_id, 0) >= 2
+                    ):
                         kind = "broken"
                     failed_kinds[model_id], failed_models[model_id] = _test_failure(
                         model_id, kind, test.get("error")
@@ -1781,6 +1797,7 @@ class SetupRunner:
                         if failed_kinds[model_id] == "memory_in_use"
                         else []
                     )
+                    self._models[model_id].cause = test.get("cause")
                     self._models[model_id].test_job = test.get("job")
                 # Downloaded but untested models stay unchecked; failed tests
                 # remain retryable so a successful retest can re-verify setup.
@@ -1888,6 +1905,7 @@ class SetupRunner:
                         if kinds[i] == "memory_in_use"
                         else []
                     )
+                    self._models[i].cause = test.get("cause")
                     self._models[i].test_job = test.get("job")
                     # The friendly line may leave out the test's own words.
                     self._models[i].add_log(

@@ -14,6 +14,11 @@ the Agent UI's counterpart of ``PermissionState`` in the flagship's stdio host
   lasting harm, reach outside the chat's folders or go beyond what was asked
   is asked about, with the reason. A chat created in this backend run starts
   on it when ``auto_mode`` is set in ``~/.gaia/config.json``.
+- **workspace**: inside the chat's folders, file edits run without asking and
+  so do shell commands, in the OS sandbox
+  (:mod:`gaia.agents.base.workspace_sandbox`) that lets them write those
+  folders and nothing else. Everything else asks as in ask, with the same
+  timeout. Set per chat only: it covers that chat's folders.
 - **full access**: gated calls run without asking and the shell runs any
   command, exactly as the TUI's ``/full-access``. A chat created in this backend
   run starts on it only when ``full_access`` is set in ``~/.gaia/config.json``
@@ -36,7 +41,7 @@ run of GAIA carries over only where the person said so, as a saved grant.
 from __future__ import annotations
 
 import threading
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from gaia.agents.base.tool_grants import GrantScope, grant_scope
 from gaia.logger import get_logger
@@ -46,8 +51,12 @@ logger = get_logger(__name__)
 
 MODE_ASK = "ask"
 MODE_AUTO = "auto"
+MODE_WORKSPACE = "workspace"
 MODE_FULL_ACCESS = "full_access"
-MODES = (MODE_ASK, MODE_AUTO, MODE_FULL_ACCESS)
+MODES = (MODE_ASK, MODE_AUTO, MODE_WORKSPACE, MODE_FULL_ACCESS)
+#: What a new chat can start in: every mode but workspace, which covers one
+#: chat's own folders.
+DEFAULT_MODES = (MODE_ASK, MODE_AUTO, MODE_FULL_ACCESS)
 
 #: How long a permission prompt waits for the person, as in the TUI. Expiry denies.
 CONFIRM_TIMEOUT_SECONDS = 600
@@ -78,6 +87,7 @@ class SessionPermissions:
         _check_mode(mode)
         self._lock = threading.Lock()
         self._mode = mode
+        self._workspace_roots: Tuple[str, ...] = ()
         self._grants: Dict[str, GrantScope] = {}
         self._relayed: Dict[str, str] = {}
         self._relayed_agent: Optional[str] = None
@@ -98,6 +108,18 @@ class SessionPermissions:
             logger.warning("Agent UI full access ENABLED")
         else:
             logger.info("Agent UI permission mode set to %s", mode)
+
+    @property
+    def workspace_roots(self) -> Tuple[str, ...]:
+        with self._lock:
+            return self._workspace_roots
+
+    def set_workspace_roots(self, folders: Iterable[str]) -> None:
+        """The chat's folders: what workspace access covers, from the next step."""
+        with self._lock:
+            self._workspace_roots = tuple(folders)
+            if self._handler is not None:
+                self._handler.edit_roots = self._workspace_roots
 
     def grants(self) -> List[Dict[str, str]]:
         """Every grant in this chat: its own, then the relayed agent's."""
@@ -195,6 +217,8 @@ class SessionPermissions:
         handler.auto_approve_gated_tools = full
         handler.full_access = full
         handler.auto_mode = self._mode == MODE_AUTO
+        handler.workspace_access = self._mode == MODE_WORKSPACE
+        handler.edit_roots = self._workspace_roots
 
 
 _registry: Dict[str, SessionPermissions] = {}

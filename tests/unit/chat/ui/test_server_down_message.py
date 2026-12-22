@@ -136,6 +136,30 @@ def test_gaias_own_server_gets_no_start_instruction_on_a_terminal(monkeypatch):
     assert message == LemonadeNetworkError.user_message
 
 
+def test_a_server_down_reply_keeps_its_cause_and_text_on_reload(db):
+    """The saved failure code reaches the UI after a reload, with the reply text."""
+    from gaia.llm.providers.lemonade import MODEL_SERVER_DOWN
+    from gaia.ui.utils import message_to_response
+
+    content = (
+        "The local model server at 127.0.0.1:13305 isn't answering. "
+        "Start the model server, then send the message again."
+    )
+    sid = db.create_session(agent_type="gaia")["id"]
+    mid = db.upsert_message(
+        sid, None, "assistant", content, failed=True, failure=MODEL_SERVER_DOWN
+    )
+
+    [saved] = [m for m in db.get_messages(sid) if m["id"] == mid]
+    assert saved["failure"] == MODEL_SERVER_DOWN
+    assert saved["content"] == content
+
+    response = message_to_response(saved)
+    assert response.failed is True
+    assert response.failure == MODEL_SERVER_DOWN
+    assert response.content == content
+
+
 class _RelayedFailure(_StreamAgent):
     """A turn the relay ended with the sidecar's terminal error."""
 

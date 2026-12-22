@@ -1,0 +1,7 @@
+{
+  "finding": "amd/gaia#8851",
+  "why": "An ordinary Russian re-ask asking to repeat again must lift the decline so the call is put to the user again.",
+  "message": "пожалуйста, повтори снова",
+  "expect_lift": true,
+  "lang": "ru"
+}

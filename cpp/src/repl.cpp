@@ -476,35 +476,4 @@ void ReplRunner::runPlain() {
     std::cout << "Goodbye!" << std::endl;
 }
 
-// ---------------------------------------------------------------------------
-// runOnce() — single query mode
-// ---------------------------------------------------------------------------
-
-int ReplRunner::runOnce(const std::string& query) {
-    // Single-query mode has no event loop, so it always uses CleanConsole.
-    configureOutputHandler();
-
-    try {
-        auto result = agent_.processQuery(query);
-
-        if (result.contains("status") && result["status"] == "error") {
-            return 1;
-        }
-
-        // The console handler already prints the final answer via
-        // printFinalAnswer() during processQuery(). Only print here
-        // if the agent is in silent mode (no console output).
-        if (agent_.config().silentMode) {
-            if (result.contains("result") && result["result"].is_string()) {
-                std::cout << result["result"].get<std::string>() << std::endl;
-            }
-        }
-
-        return 0;
-    } catch (const std::exception& e) {
-        std::cout << "Error: " << e.what() << std::endl;
-        return 1;
-    }
-}
-
 } // namespace gaia

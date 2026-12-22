@@ -5,13 +5,16 @@ package root
 import (
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/amd/gaia/tui/internal/catalog"
+	"github.com/amd/gaia/tui/internal/sessionstore"
 	"github.com/amd/gaia/tui/internal/ui/preflight"
 	"github.com/amd/gaia/tui/internal/ui/providers"
+	"github.com/amd/gaia/tui/internal/ui/sessions"
 )
 
 const flashID = "fireworks.deepseek-v4p1-flash"
@@ -170,6 +173,125 @@ func TestAPickAtTheGateIsHandedToTheChat(t *testing.T) {
 	if m.startupProvider != "amd" || m.startupModel != "amd.gpt-4.1" {
 		t.Fatalf("gate pick not handed on: provider=%q model=%q", m.startupProvider, m.startupModel)
 	}
+}
+
+// The process launch time is handed to the first chat once, at the same seam
+// as the startup turn and gate model. Clearing the root copy here is what
+// stops an /agents switch back to the flagship from counting the whole
+// session as its warm-up; the chat-side consumption itself is covered in
+// chat's warmup tests.
+func TestLaunchTimeIsHandedToTheFirstChatOnce(t *testing.T) {
+	agent := fixtureAgent(t, catalog.FlagshipID)
+	launch := time.Now().Add(-9 * time.Second)
+	m := NewFlagshipModel(agent, false).WithLaunchTime(launch)
+	if !m.launchTime.Equal(launch) {
+		t.Fatalf("launchTime = %v, want %v", m.launchTime, launch)
+	}
+	updated, _ := m.launchAgent(agent, true)
+	m = updated.(FlagshipModel)
+	if !m.launchTime.IsZero() {
+		t.Fatalf("launchTime must be consumed by the first chat, still %v", m.launchTime)
+	}
+	m2 := NewFlagshipModel(agent, false)
+	if !m2.launchTime.IsZero() {
+		t.Fatalf("a model with no launch time set must stay zero, got %v", m2.launchTime)
+	}
+}
+
+// A prompt the user answers before the first chat exists must not count as
+// launch work: resolving it restarts the launch clock at answer time, so
+// gate work and downloads after the answer still count. The session picker
+// cases drive the root SelectedMsg/ClosedMsg handlers with a chat already
+// present (the handler level), because a pre-chat pick is consumed by
+// launchAgent before the chat's clock can be observed from this package.
+func TestInteractivePromptsRestartTheLaunchClock(t *testing.T) {
+	past := time.Now().Add(-2 * time.Minute)
+	assertRestarted := func(t *testing.T, m FlagshipModel, before, after time.Time) {
+		t.Helper()
+		if m.launchTime.Before(before) || m.launchTime.After(after) {
+			t.Fatalf("launchTime = %v, want reset to answer time in [%v, %v] (was %v)",
+				m.launchTime, before, after, past)
+		}
+	}
+
+	t.Run("gate provider pick", func(t *testing.T) {
+		m := providerBlockedRoot(t).WithLaunchTime(past)
+		next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")})
+		m = next.(FlagshipModel)
+		before := time.Now()
+		next, _ = m.Update(providers.SelectedMsg{ID: "amd.gpt-4.1"})
+		m = next.(FlagshipModel)
+		defer m.preflight.Cancel()
+		after := time.Now()
+		assertRestarted(t, m, before, after)
+		if m.startupModel == "" {
+			t.Fatal("the pick was not handed on")
+		}
+	})
+
+	t.Run("gate provider panel closed", func(t *testing.T) {
+		m := providerBlockedRoot(t).WithLaunchTime(past)
+		next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")})
+		m = next.(FlagshipModel)
+		before := time.Now()
+		next, _ = m.Update(providers.ClosedMsg{})
+		m = next.(FlagshipModel)
+		defer m.preflight.Cancel()
+		assertRestarted(t, m, before, time.Now())
+	})
+
+	t.Run("gate chat choice", func(t *testing.T) {
+		agent := catalog.Agent{ID: catalog.FlagshipID, Name: "GAIA"}
+		m := NewFlagshipModel(agent, false).WithLaunchTime(past)
+		m.preflight = &preflight.Model{}
+		m.pending = &agent
+		m.activeView = viewPreflight
+		before := time.Now()
+		next, _ := m.Update(preflight.ChatChosenMsg{AgentID: catalog.FlagshipID, Provider: "fireworks"})
+		m = next.(FlagshipModel)
+		assertRestarted(t, m, before, time.Now())
+		if m.chatChoice != "fireworks" {
+			t.Fatalf("chatChoice = %q, want the choice kept", m.chatChoice)
+		}
+	})
+
+	t.Run("session picker choice", func(t *testing.T) {
+		m, _ := sessionChat(t)
+		m = m.WithLaunchTime(past)
+		s := sessionstore.Session{ID: m.SessionID()}
+		before := time.Now()
+		next, _ := m.Update(sessions.SelectedMsg{Session: s})
+		m = next.(FlagshipModel)
+		assertRestarted(t, m, before, time.Now())
+	})
+
+	t.Run("session picker stop and switch", func(t *testing.T) {
+		// The reopen hands the clock to the new chat at once, so the
+		// restart is asserted on what the chat received: deliberation
+		// before the answer must not reach it.
+		m, dir := sessionChat(t)
+		s := seedSession(t, dir, "abcdef99", "Other session", false, sessionstore.Turn{User: "q", Answer: "a"})
+		m = m.WithLaunchTime(past)
+		before := time.Now()
+		next, _ := m.Update(sessions.StopAndSwitchMsg{Session: s})
+		m = next.(FlagshipModel)
+		if m.chat == nil {
+			t.Fatal("stop-and-switch did not reopen a chat")
+		}
+		if got := m.chat.LaunchTime(); got.Before(before) || got.After(time.Now()) {
+			t.Fatalf("chat launchTime = %v, want reset to answer time in [%v, %v] (was %v)",
+				got, before, time.Now(), past)
+		}
+	})
+
+	t.Run("session picker closed", func(t *testing.T) {
+		m, _ := sessionChat(t)
+		m = m.WithLaunchTime(past)
+		before := time.Now()
+		next, _ := m.Update(sessions.ClosedMsg{})
+		m = next.(FlagshipModel)
+		assertRestarted(t, m, before, time.Now())
+	})
 }
 
 func TestHeaderNamesTheModelTheGateLoaded(t *testing.T) {

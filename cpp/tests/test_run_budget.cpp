@@ -3,13 +3,15 @@
 //
 // The run budget (AgentConfig::maxTurnTokens / maxTurnSeconds): when a turn stops,
 // how the stop is told apart from a user's cancel, and that every turn starts afresh.
-// Also the one-line notice when Auto tool-calling detection gets no answer from a server.
+// Also the one-line notice when Auto tool-calling detection gets no answer from a server,
+// and that a hosted model's window is read off the catalogue once per model.
 
 #include <gtest/gtest.h>
 
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <functional>
 #include <future>
 #include <iostream>
@@ -24,6 +26,7 @@
 #include <gaia/console.h>
 #include <gaia/json_event_handler.h>
 
+#include "support/env.h"
 #include "support/mock_llm_server.h"
 #include "support/recording_console.h"
 
@@ -501,6 +504,26 @@ TEST(RunBudgetTime, TheLimitPassingDuringAToolStopsTheTurnOnceTheToolReturns) {
     EXPECT_EQ(mock.requestCount(), 1) << "no model call after the limit";
 }
 
+// The limit passes after a reply written as text is read and before its tool runs.
+TEST(RunBudgetTime, TheLimitPassingBeforeATextToolCallIsNotASuccess) {
+    struct SlowConsole : SilentConsole {
+        void printThought(const std::string&) override { std::this_thread::sleep_for(std::chrono::milliseconds(2500)); }
+    };
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer(R"({"thought":"add them","tool":"add","tool_args":{"a":2,"b":3}})"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Never;
+    cfg.maxTurnSeconds = 2.0;
+    BudgetAgent agent(cfg);
+    agent.initForTest();
+    agent.setOutputHandler(std::make_unique<SlowConsole>());
+
+    const json r = agent.processQuery("add 2 and 3");
+    EXPECT_TRUE(agent.executed.empty());
+    EXPECT_EQ(r["stop_reason"], "time_limit_reached") << r.dump();
+    EXPECT_EQ(r["status"], "incomplete") << r.dump();
+}
+
 TEST(RunBudgetTime, AFastTurnIsNotRelabelled) {
     bench::MockLlmServer mock;
     mock.pushResponse(answer("Quick."));
@@ -705,6 +728,25 @@ TEST(RunBudgetCancel, ACancelSeenAtTheSameCheckAsTheBudgetWins) {
     EXPECT_EQ(r["status"], "cancelled") << r.dump();
     EXPECT_FALSE(r.contains("stop_reason"));
     EXPECT_EQ(r["result"], "[Cancelled after 1 step(s)]");
+}
+
+// gaiacpp -p stops itself when an action needs approval; nobody cancelled it.
+TEST(RunBudgetCancel, OnlyAWatchedRunSaysTheUserCancelled) {
+    for (const bool headless : {false, true}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "add", {{"a", 1}}, 10, 5));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = headless;
+        BudgetAgent agent(cfg);
+        agent.initForTest();
+        const bench::RecordingConsole* console = bench::RecordingConsole::attach(agent);
+        agent.setCancelCheck([&] { return mock.requestCount() >= 1; });
+
+        EXPECT_EQ(agent.processQuery("go")["status"], "cancelled");
+        const auto said = console->warnings();
+        ASSERT_EQ(said.size(), 1u) << "headless: " << headless;
+        EXPECT_EQ(said[0], headless ? "Stopped early" : "Cancelled by user");
+    }
 }
 
 TEST(RunBudgetCancel, ABudgetSeenBeforeTheCancelWins) {
@@ -990,4 +1032,53 @@ TEST(AutoToolCallingNoticeStress, AgentsSharingNothingEachSayItOnce) {
     }
     for (auto& th : threads) th.join();
     EXPECT_EQ(wrong.load(), 0);
+}
+
+// ---- A hosted model's window, asked once ----
+
+namespace {
+struct NoGaiaConfig {
+    testsupport::EnvGuard file{"GAIA_CONFIG_FILE"};
+    NoGaiaConfig() {
+        file.set((std::filesystem::temp_directory_path() / "gaia-run-budget-no-config" / "config.json").u8string());
+    }
+};
+}  // namespace
+
+TEST(AgentHostedContextWindow, TheCatalogueIsAskedOncePerModel) {
+    NoGaiaConfig noCap;
+    bench::MockLlmServer mock;
+    mock.setModelsList(R"({"data":[
+        {"id":"venice.big","recipe":"cloud","cloud_provider":"venice","max_context_window":200000},
+        {"id":"venice.small","recipe":"cloud","cloud_provider":"venice","max_context_window":32768}]})");
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = "venice.big";
+    BudgetAgent agent(cfg);
+    agent.initForTest();
+    const int before = mock.modelsRequestCount();
+
+    EXPECT_EQ(agent.hostedContextWindow(cfg), 200000);
+    EXPECT_EQ(agent.hostedContextWindow(cfg), 200000);
+    EXPECT_EQ(agent.resolveCloudProvider(cfg), "venice");
+    EXPECT_EQ(mock.modelsRequestCount() - before, 1) << "one lookup serves every later step and the provider";
+
+    cfg.modelId = "venice.small";
+    EXPECT_EQ(agent.hostedContextWindow(cfg), 32768) << "a provider's 32K is not raised to 131072";
+    cfg.modelId = "venice.missing";
+    EXPECT_EQ(agent.hostedContextWindow(cfg), 131072);
+    EXPECT_EQ(agent.hostedContextWindow(cfg), 131072);
+    EXPECT_EQ(mock.modelsRequestCount() - before, 3) << "once for each model";
+}
+
+TEST(AgentHostedContextWindow, AServerThatCannotSayIsNotAskedEveryStep) {
+    NoGaiaConfig noCap;
+    bench::MockLlmServer mock;
+    mock.setModelsList("not a catalog");
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = "fireworks.some-model";
+    BudgetAgent agent(cfg);
+    agent.initForTest();
+    const int before = mock.modelsRequestCount();
+    for (int i = 0; i < 3; ++i) EXPECT_EQ(agent.hostedContextWindow(cfg), 131072);
+    EXPECT_EQ(mock.modelsRequestCount() - before, 1);
 }

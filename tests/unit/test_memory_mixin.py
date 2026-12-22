@@ -822,6 +822,13 @@ class TestSystemPrompt:
         # System context is auto-populated at init; personal memories are absent.
         assert "No personal memories stored yet" in prompt
 
+    def test_system_prompt_says_to_remember_environment_blockers(self, mixin_host):
+        """An environment blocker found mid-task is saved as an error memory."""
+        prompt = mixin_host.get_memory_system_prompt()
+        assert "- Environment blocker found (missing tool or CLI, unreachable" in prompt
+        assert "service) → remember(category='error') so later sessions know." in prompt
+        assert "- Info changed → recall() old item, then update_memory()" in prompt
+
 
 # ===========================================================================
 # 4. Tool Registration
@@ -1767,6 +1774,25 @@ class TestToolExecutionLogging:
         assert "missing path" in rows[0]["result_summary"]
         assert "PARAMETERS_SHOULD_NOT_BE_LOGGED" not in rows[0]["result_summary"]
         assert "tool_docs" not in rows[0]["result_summary"]
+
+    def test_a_token_cut_by_the_summary_limit_is_still_masked(
+        self, mixin_host, monkeypatch
+    ):
+        """The 500-character summary cut must not leave a token's head behind."""
+        token = "ghp_FAKE" + "0" * 32
+
+        def leaky(self_arg, name, args):
+            # str() of the dict starts the token at character 480, so the cut
+            # keeps 20 characters of it: too few for the token shape to match.
+            return {"status": "ok", "output": "x" * 451 + " " + token}
+
+        monkeypatch.setattr(FakeAgent, "_execute_tool", leaky)
+
+        mixin_host._execute_tool("run_shell_command", {"command": "env"})
+
+        (row,) = mixin_host.memory_store.get_tool_history("run_shell_command")
+        assert "ghp_FAKE" not in row["result_summary"]
+        assert "[redacted]" in row["result_summary"]
 
     def test_execute_tool_logs_failure(self, mixin_host):
         """_execute_tool logs failed tool calls with error details."""
@@ -5980,19 +6006,30 @@ class TestBackgroundExtraction:
         assert not any("PYTHONHASHSEED" in p for p in prompts)
 
     def test_turn_returns_before_extraction_finishes(self, bg_host):
-        """The answer is done the moment the turn ends; extraction follows."""
+        """The answer is done the moment the turn ends; extraction follows.
+
+        Asserted directly, not by timing: extraction stays blocked on its stub
+        while the turn's own work returns, so a regression that awaits
+        extraction fails here instead of sneaking inside a time bound.
+        """
         release = threading.Event()
         bg_host.chat = self._blocking_chat(release)
         user, assistant = self._turn()
 
-        start = time.monotonic()
-        bg_host._after_process_query(user, assistant)
-        elapsed = time.monotonic() - start
+        returned = threading.Event()
 
-        assert elapsed < 1.0, f"turn blocked on extraction for {elapsed:.2f}s"
-        assert self._stored_contents(bg_host) == []
+        def after_query() -> None:
+            bg_host._after_process_query(user, assistant)
+            returned.set()
 
-        release.set()
+        worker = threading.Thread(target=after_query, daemon=True)
+        worker.start()
+        try:
+            assert returned.wait(timeout=10), "turn waited for the blocked extraction"
+            assert self._stored_contents(bg_host) == []
+        finally:
+            release.set()
+
         assert bg_host.wait_for_memory_extraction(timeout=10) is True
         assert any("Fridays" in c for c in self._stored_contents(bg_host))
 

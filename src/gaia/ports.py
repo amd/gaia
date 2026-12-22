@@ -31,6 +31,10 @@ from gaia.utils.process_tree import taskkill_exe
 
 #: The Agent UI backend's default port. Light to import, so the CLI can read it.
 AGENT_UI_PORT = 4200
+#: ``gaia api``'s default port (the OpenAI-compatible API server).
+API_SERVER_PORT = 8080
+#: The SDK ``AgentMCPServer``'s default; equals API_SERVER_PORT, so both can't run on defaults.
+AGENT_MCP_SERVER_PORT = 8080
 
 log = get_logger(__name__)
 

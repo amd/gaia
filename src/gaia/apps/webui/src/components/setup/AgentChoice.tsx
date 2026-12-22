@@ -37,6 +37,7 @@ const DIFFERENCES: MessageKey[] = [
 /** Why gaiacpp can't be downloaded, in the UI's words rather than the server's English. */
 export const WHY: Record<NonNullable<AgentProgram['unavailable_code']>, MessageKey> = {
     no_release: 'setup.agent.why.noRelease',
+    custom_build: 'setup.agent.why.customBuild',
     unreachable: 'setup.agent.why.unreachable',
     unverifiable: 'setup.agent.why.unverifiable',
 };
@@ -44,6 +45,7 @@ export const WHY: Record<NonNullable<AgentProgram['unavailable_code']>, MessageK
 const SAVE_ERRORS: Record<string, MessageKey> = {
     agent_switch_chat_busy: 'setup.agent.error.chatBusy',
     agent_switch_setup_busy: 'setup.agent.error.setupBusy',
+    agent_switch_terminal_busy: 'setup.agent.error.terminalBusy',
     gaiacpp_not_installed: 'setup.agent.error.notInstalled',
 };
 
@@ -131,8 +133,9 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
         setListing((l) => (l ? { ...l, current: id } : l));
         try {
             const updated = await api.updateSettings({ flagship_agent: id });
+            // The switch stopped the running agent; the next message starts the saved one.
             useActiveAgentStore.getState().setCurrent(updated.flagship_agent);
-            if (mounted.current) setListing((l) => (l ? { ...l, current: updated.flagship_agent } : l));
+            if (mounted.current) setListing((l) => (l ? { ...l, current: updated.flagship_agent, running: null } : l));
         } catch (err) {
             if (!mounted.current) return;
             setSaveError(saveErrorParam(err));
@@ -183,6 +186,8 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
     const outdated = (p: AgentProgram | undefined) => !!p && p.id === 'gaiacpp' && p.installed && p.update_available === true && p.can_download;
     const downloading = job?.state === 'downloading';
     const selected = pending ?? listing?.current;
+    // A terminal session can start the other program than the one saved here.
+    const otherRuns = !!listing?.running && listing.running !== listing.current;
 
     const choose = (id: FlagshipAgent) => {
         const p = program(id);
@@ -193,7 +198,7 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
             return;
         }
         if (saving || downloading || needsDownload(p)) return;
-        if (id !== listing.current) void save(id, listing.current);
+        if (id !== listing.current || otherRuns) void save(id, listing.current);
     };
 
     const cpp = program('gaiacpp');
@@ -243,6 +248,7 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
                                     </span>
                                     {o.id === recommended && <span className="setup-choice-tag">{t('setup.offer.recommended')}</span>}
                                     {unavailable && <span className="setup-choice-tag agent-choice-off">{t('setup.agent.notInstalled')}</span>}
+                                    {p?.from_checkout && <span className="setup-choice-tag agent-choice-off is-quiet">{t('setup.agent.fromCheckout')}</span>}
                                     {old && !updateShown && <span className="setup-choice-tag agent-choice-off">{t('setup.agent.outOfDate')}</span>}
                                     {p && !installed(p) && !unavailable && !inSettings && (
                                         <span className="setup-choice-tag agent-choice-off is-quiet">{t('settings.model.notDownloaded')}</span>
@@ -300,6 +306,11 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
                             );
                         })}
                     </RadioGroup>
+                    {inSettings && otherRuns && !saving && (
+                        <p className="agent-choice-why" role="status">
+                            {t('settings.agent.runningOther', { running: listing.running ?? '', current: listing.current })}
+                        </p>
+                    )}
                     {job && (job.state === 'downloading' || job.state === 'failed') && (
                         <AgentDownloadRow
                             job={job}

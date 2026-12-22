@@ -7,7 +7,8 @@ The tables in cpp/README.md and docs/cpp/ are written between marker comments
 from what the code actually holds:
 
 * every ``"GAIA_*"``, ``"GAIACPP_*"``, ``"LEMONADE_*"`` or ``"FIREWORKS_*"``
-  string literal in the shipped C++ (not its tests), described by ``ENV_VARS``;
+  string literal, and ``"NO_COLOR"``, in the shipped C++ (not its tests),
+  described by ``ENV_VARS``;
 * every header under cpp/include/gaia/, summarised by its opening comment.
 
 Usage:
@@ -39,7 +40,7 @@ SOURCE_SUFFIXES = {".cpp", ".cc", ".h", ".hpp"}
 
 # Found by name, not by call shape, so a read moved into a settings loader or a
 # table of names is still found.
-ENV_LITERAL = re.compile(r'"((?:GAIA|GAIACPP|LEMONADE|FIREWORKS)_[A-Z0-9_]+)"')
+ENV_LITERAL = re.compile(r'"((?:GAIA|GAIACPP|LEMONADE|FIREWORKS)_[A-Z0-9_]+|NO_COLOR)"')
 
 # The settings table names each variable once; a read is a use of its
 # `Setting::X` id, credited to the part of the code that uses it.
@@ -84,13 +85,28 @@ ENV_VARS: dict[str, EnvVar] = {
         "`%APPDATA%\\gaiacpp\\config.json`, else `~/.config/gaiacpp/config.json`",
         "gaiacpp's settings file. The file tools refuse to write it",
     ),
+    "GAIA_AGENT_CHILD": EnvVar(
+        "-",
+        "Not read. gaiacpp sets it to `1` for every process a tool starts, except with "
+        "full access, and `gaia skill`, `gaia trust` and `gaia project` refuse to run "
+        "under it",
+    ),
     "GAIA_AGENT_MAX_STEPS": EnvVar(
         "-", "Step limit, as `--max-steps`. `GAIA_MAX_STEPS` wins when both are set"
+    ),
+    "GAIA_BROWSER_PANE_DISCOVERY": EnvVar(
+        "`<gaiaHome>/run/browser-pane.json`",
+        "Path to the Electron browser-pane bridge discovery file (`url` and bearer `token`)",
+    ),
+    "GAIA_BROWSER_TRACE_LOG": EnvVar(
+        "-",
+        "Set to `1` to write per-step JSONL diagnostics for `browser_browse` runs under `<gaiaHome>/logs/browser-trace.jsonl`",
     ),
     "GAIA_ALLOWED_PATHS": EnvVar(
         "-",
         "Narrows every folder the tools may use to these absolute paths (`;`-separated "
         "on Windows, `:` elsewhere). A path outside is refused without an approval card. "
+        "When it leaves a chat no folder, every shell command is refused and the reply says why. "
         "Set but empty, a relative or missing entry, or full access beside it "
         '(`--full-access`, `--yolo`, `"yolo": true`) stops gaiacpp at start; a '
         "sidecar run asking for `full_access` gets a 422. `--stdio`'s full access, "
@@ -101,9 +117,11 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_AUTO_APPROVE_TOOLS": EnvVar(
         "off",
-        "`1`, `true`, `yes` or `on` runs gated tools without asking, except installs, "
-        "learned-skill changes, folders outside the allowed ones and shell commands "
-        "that change anything",
+        "`1`, `true`, `yes` or `on` runs gated tools and shell commands without asking, "
+        "except installs, learned-skill changes and folders outside the allowed ones. "
+        "A person in the Agent UI or terminal UI is no longer asked about shell "
+        "commands, including ones GAIA can't check; `--mcp` still refuses those "
+        "without `--full-access`",
     ),
     "GAIA_BASE_URL": EnvVar(
         "-", "Endpoint, as `--base-url` and `AgentConfig::baseUrl`"
@@ -139,6 +157,11 @@ ENV_VARS: dict[str, EnvVar] = {
         "-", "", replaced_by="GAIA_BASE_URL", note="Prints a warning"
     ),
     "GAIA_CPP_CTX_SIZE": EnvVar("-", "", replaced_by="GAIA_CONTEXT_SIZE"),
+    "GAIA_DAEMON_HOME": EnvVar(
+        "`$GAIA_HOME/host`",
+        "The GAIA daemon's folder, read to ask a running daemon to start a stopped "
+        "model server",
+    ),
     "GAIA_ENGINEERING_TOKEN": EnvVar("-", _DAEMON_SECRET),
     "GAIA_EVICT_KEEP": EnvVar(
         "`3`",
@@ -178,6 +201,10 @@ ENV_VARS: dict[str, EnvVar] = {
         "on",
         "`on` or `off`: summarize a long chat's oldest turns, or drop them. Beats `history_compaction` in GAIA's `config.json`; any other value stops the run",
     ),
+    "GAIA_DAEMON_PID": EnvVar(
+        "-",
+        "Set by the GAIA daemon: its process id. The sidecar shuts down when that process ends",
+    ),
     "GAIA_HUB_URL": EnvVar(
         "`https://hub.amd-gaia.ai`", "Skill hub for `skills install`"
     ),
@@ -186,6 +213,12 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_LEARNING_IDLE_SECONDS": EnvVar(
         "`60`", "Daemon sidecar: quiet seconds before a skill-learning review starts"
+    ),
+    "GAIA_MCP_IDLE_SECONDS": EnvVar(
+        "`900`",
+        "Daemon sidecar: seconds a chat goes unused before the MCP servers it started "
+        "on this PC stop. The next call to one starts it again. The Python agent "
+        "reads it too",
     ),
     "GAIA_LEMONADE_EMBEDDED": EnvVar(
         "-",
@@ -246,6 +279,12 @@ ENV_VARS: dict[str, EnvVar] = {
         "`0` (none)",
         "The whole task's time limit in seconds, as `--time-limit`",
     ),
+    "GAIA_TOOL_RESULT_SUMMARIES": EnvVar(
+        "`on`",
+        "`off` keeps every large tool result clipped instead of summarizing it (over a quarter "
+        "of the loaded window, hosted models only) or saving it to a file (over half, or over a "
+        "quarter on a local model). Read at each turn's start",
+    ),
     "GAIA_TURN_LOG": EnvVar("-", "File that `-p` appends one JSON line per run to"),
     "GAIA_VAULT_FILE": EnvVar(
         "`~/.gaia/connectors/vault.enc`",
@@ -257,7 +296,10 @@ ENV_VARS: dict[str, EnvVar] = {
         "Python agent reads it",
     ),
     "GAIA_WEB_FETCH_ALLOW_PRIVATE": EnvVar(
-        "-", "`1` lets the web tools reach the local network"
+        "-",
+        "`1` lets the web tools, and fetchers such as `curl` in shell commands, reach this PC "
+        "and private network ranges; link-local addresses stay refused by the web tools, and a "
+        "shell fetch of one still asks",
     ),
     "GAIA_WEB_SEARCH_URL": EnvVar(
         "DuckDuckGo", "Comma-separated search endpoints `web_search` uses instead"
@@ -273,6 +315,14 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "LEMONADE_MODEL": EnvVar(
         "-", "`LemonadeClient`'s model when its config names none"
+    ),
+    "NO_COLOR": EnvVar(
+        "-",
+        "When set and not empty, the console's progress, errors and approval prompts "
+        "carry no colour codes ([no-color.org](https://no-color.org)). Unset, they are "
+        "coloured only on a terminal, never into a pipe or a file, and never in a "
+        "`-p` run whose stdout is not a terminal or that has `--output-format json`. "
+        "The full-screen terminal UI keeps its own colours",
     ),
 }
 

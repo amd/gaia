@@ -238,7 +238,6 @@ export const SYSTEM_STATUS = {
     expected_model_loaded: true, download_progress: null, init_state: 'ready',
     init_tasks: [
         { name: 'Checking LLM server', step: 'check_server', status: 'done' },
-        { name: 'Loading ML libraries', step: 'load_libraries', status: 'done' },
         { name: 'Loading AI model', step: 'load_model', status: 'done' },
     ],
     warm_up: { state: 'done', elapsed_seconds: 2.0, prompt_tokens: 1800, cached_tokens: 1800, error: null },
@@ -282,19 +281,21 @@ export interface AgentProgramsAnswers {
     poll?: object;
     /** The agent in use. */
     current?: 'gaiapy' | 'gaiacpp';
+    /** The program the GAIA agent runs on now, when it differs from the saved one. */
+    running?: string | null;
     /** gaiapy missing is a fresh PC, where setup's run installs it. */
     gaiapy?: 'installed' | 'missing';
 }
 
 /** The agent programs as this PC would report them, and the gaiacpp download's answers. */
-export async function withAgentPrograms(page: Page, { gaiacpp = 'installed', download = IDLE_AGENT_DOWNLOAD, poll, current = 'gaiapy', gaiapy = 'installed' }: AgentProgramsAnswers = {}): Promise<void> {
+export async function withAgentPrograms(page: Page, { gaiacpp = 'installed', download = IDLE_AGENT_DOWNLOAD, poll, current = 'gaiapy', running = null, gaiapy = 'installed' }: AgentProgramsAnswers = {}): Promise<void> {
     const cpp = gaiacpp === 'installed' ? AGENT_PROGRAMS.programs[1]
         : gaiacpp === 'downloadable' ? { ...AGENT_PROGRAMS.programs[1], installed: false, can_download: true }
             // A copy an older installer left on PATH, under a newer app.
             : gaiacpp === 'outdated' ? { ...AGENT_PROGRAMS.programs[1], can_download: true, update_available: true, version: '0.27.0-rc.8', release_version: '0.27.0-rc.10' }
-            : { ...AGENT_PROGRAMS.programs[1], installed: false, size_bytes: null, unavailable_reason: 'this GAIA release has no gaiacpp to download. Use the Python agent, or update GAIA.', unavailable_code: 'no_release' };
+            : { ...AGENT_PROGRAMS.programs[1], installed: false, size_bytes: null, unavailable_reason: 'this GAIA release has no gaiacpp to download. Use the Full-featured agent, or update GAIA.', unavailable_code: 'no_release' };
     const py = gaiapy === 'installed' ? AGENT_PROGRAMS.programs[0] : { ...AGENT_PROGRAMS.programs[0], installed: false, size_bytes: 153_000_000 };
-    const listing = { ...AGENT_PROGRAMS, current, programs: [py, cpp], download };
+    const listing = { ...AGENT_PROGRAMS, current, running, programs: [py, cpp], download };
     await page.route((url) => url.pathname.startsWith('/api/agent-programs'), async (route) => {
         const { pathname } = new URL(route.request().url());
         if (pathname === '/api/agent-programs') await route.fulfill({ json: listing });
@@ -382,6 +383,15 @@ const VISION_PLAN = {
     ],
 };
 
+export const CONTEXT_CAP = {
+    max_context_tokens: null, min: 8192, max: 16777216, options: [32768, 65536, 131072, 262144, 524288, 1048576], note: null,
+};
+
+export const MODEL_THINKING = {
+    model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B (Multimodal)', chosen: null, stale: null,
+    options: ['low', 'high', 'xhigh'],
+};
+
 const ROUTES: Record<string, unknown> = {
     'GET /setup/plan': VISION_PLAN,
     'GET /sessions': { sessions: SESSIONS, total: SESSIONS.length },
@@ -422,6 +432,9 @@ const ROUTES: Record<string, unknown> = {
     [`GET /chat/performance/${ANSWER_SESSION}`]: CHAT_PERFORMANCE,
     [`GET /chat/context-fit/${ANSWER_SESSION}`]: CHAT_CONTEXT_FIT,
     'GET /providers/local/context': MODEL_CONTEXT,
+    'GET /providers/local/thinking': MODEL_THINKING,
+    'GET /providers/context-cap': CONTEXT_CAP,
+    'GET /gpu-memory': { applies: false },
     // A model on this PC: the composer shows no spending.
     [`GET /spending/chat/${ANSWER_SESSION}`]: {
         paid: false, model: 'Gemma-4-E4B-it-GGUF', price_source: 'list price',
@@ -447,7 +460,10 @@ const ROUTES: Record<string, unknown> = {
     'GET /schedules': SCHEDULES,
     'GET /automations': { automations: [], delivers: true },
     'GET /goals/health': { error: null },
+    'GET /memory/health': { damaged: false, path: null, reason: null },
     'GET /documents': DOCUMENTS,
+    // The Documents dialog asks which folders are still being added when it opens.
+    'GET /documents/index-jobs': { jobs: [] },
     // Installed, so no screen shows the "GAIA agent isn't installed" notice unless its test asks.
     'GET /agents': { agents: [{ id: 'gaia', name: 'GAIA', description: '', source: 'installed', conversation_starters: [], models: [] }], total: 1 },
     'GET /connectors': { connectors: [] },
@@ -498,6 +514,8 @@ const ROUTES: Record<string, unknown> = {
  */
 /** Server-sent event streams the app subscribes to; each opens quiet. */
 const STREAMS = new Set(['GET /sessions/events', 'GET /connectors/events']);
+/** Device pairing is off unless a scene turns it on (`withDevices`): the backend answers 403, which hides it. */
+const PAIRING_OFF = new Set(['GET /devices/status', 'GET /devices']);
 
 /** A tenth of a second of silence: what POST /speech answers when a reply is read aloud. */
 function silentWav(): Buffer {
@@ -520,6 +538,10 @@ export async function mockApi(page: Page): Promise<string[]> {
             await route.fulfill({ status: 200, contentType: 'text/event-stream', body: ': no events\n\n' });
             return;
         }
+        if (PAIRING_OFF.has(key)) {
+            await route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ detail: 'Device pairing is off.' }) });
+            return;
+        }
         if (key === 'POST /speech') {
             await route.fulfill({ status: 200, contentType: 'audio/wav', body: silentWav() });
             return;
@@ -532,6 +554,18 @@ export async function mockApi(page: Page): Promise<string[]> {
         await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(ROUTES[key]) });
     });
     return unhandled;
+}
+
+/** Another chat's own endpoints, answered as the answer chat's are, with `messages` as its messages. */
+export async function answersLike(page: Page, sessionId: string, messages: unknown): Promise<void> {
+    await page.route((url) => url.pathname.includes(sessionId), (route: Route) => {
+        const url = new URL(route.request().url());
+        const path = url.pathname.replace(/^\/api/, '').split(sessionId).join(ANSWER_SESSION);
+        const key = `${route.request().method()} ${path}`;
+        if (key === `GET /sessions/${ANSWER_SESSION}/messages`) return route.fulfill({ json: messages });
+        if (key in ROUTES) return route.fulfill({ json: ROUTES[key] });
+        return route.fallback();
+    });
 }
 
 /** No flagship agent installed, so the app shows its "GAIA agent isn't installed" notice. */
@@ -584,15 +618,6 @@ const FIREWORKS_MODELS = [
     { id: 'fireworks.deepseek-v4p1', context_length: 131072, downloaded: true, labels: [], rank: 2, note: 'long documents', evidence: null, price: null },
     { id: 'fireworks.other-model', context_length: 65536, downloaded: true, labels: [], rank: null, note: null, evidence: null, price: null },
 ];
-
-export const CONTEXT_CAP = {
-    max_context_tokens: null, min: 8192, max: 16777216, options: [32768, 65536, 131072, 262144, 524288, 1048576], note: null,
-};
-
-export const MODEL_THINKING = {
-    model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B (Multimodal)', chosen: null, stale: null,
-    options: ['low', 'high', 'xhigh'],
-};
 
 export const FAILED_LINK_CHECK = {
     ok: false, url: 'https://huggingface.co/unsloth/flint-GGUF',
@@ -805,6 +830,46 @@ export const DISCORD_STATES: Record<string, Record<string, unknown>> = {
     taken_over: { ...DISCORD_BASE, ...DISCORD_BOT, state: 'taken_over', paired: true, owner_name: 'kalin', detail: 'Another PC is answering this Discord bot.' },
     token_invalid: { ...DISCORD_BASE, ...DISCORD_BOT, state: 'token_invalid', paired: true, owner_name: 'kalin', detail: 'Discord rejected the bot token (HTTP 401). Reset the token in the Developer Portal and paste the new one.' },
 };
+
+const DEVICE_STATUS_BASE = {
+    listening: true, port: 4243, error_code: null, error_detail: null, pairing_open: false, pairing_expires_at: null,
+    idle_expiry_days: 90, pending_expiry_minutes: 10, failed_redemptions: [],
+};
+const AT_ISO = (minutesAgo: number) => new Date(NOW.getTime() - minutesAgo * 60_000).toISOString();
+const IPAD = { id: 'dev-ipad', name: "Someone's iPad Pro with a rather long name", platform: 'ipados', status: 'allowed', created_at: AT_ISO(9000), last_seen_at: AT_ISO(1500), expires_at: null };
+const PHONE = { id: 'dev-phone', name: 'هاتف سارة', platform: 'ios', status: 'pending', created_at: AT_ISO(1), last_seen_at: null, expires_at: new Date(NOW.getTime() + 9 * 60_000).toISOString() };
+
+/** Settings > Phones and tablets, one answer per state the pane shows. */
+export const DEVICE_STATES: Record<string, { status: Record<string, unknown>; devices: unknown[] }> = {
+    off: { status: { ...DEVICE_STATUS_BASE, listening: false }, devices: [] },
+    empty: { status: DEVICE_STATUS_BASE, devices: [] },
+    waiting: { status: DEVICE_STATUS_BASE, devices: [PHONE, IPAD] },
+    failed: {
+        status: { ...DEVICE_STATUS_BASE, failed_redemptions: [
+            { at: AT_ISO(3), address: '192.168.1.23', reason: 'expired' },
+            { at: AT_ISO(2), address: '192.168.1.40', reason: 'rate_limited' },
+        ] },
+        devices: [IPAD],
+    },
+    portInUse: { status: { ...DEVICE_STATUS_BASE, listening: false, error_code: 'port_in_use', error_detail: 'Port 4243 is in use.' }, devices: [IPAD] },
+};
+
+/** A pairing code as the PC shows it; never a real invitation. */
+export const DEVICE_OFFER = {
+    v: 1, name: 'OFFICE-DESKTOP', pc_id: 'pc-fixture', origins: ['https://192.168.1.10:4243'],
+    pin: 'a'.repeat(64), invite: 'fixture-invitation', exp: Math.floor(NOW.getTime() / 1000) + 600,
+};
+
+export async function withDevices(page: Page, state: { status: Record<string, unknown>; devices: unknown[] }): Promise<void> {
+    let status = state.status;
+    await page.route('**/api/devices/status', (route) => route.fulfill({ json: status }));
+    await page.route('**/api/devices', (route) => route.fulfill({ json: { devices: state.devices } }));
+    await page.route('**/api/devices/pairing', (route) => {
+        const opening = route.request().method() === 'POST';
+        status = { ...status, pairing_open: opening, pairing_expires_at: opening ? new Date(DEVICE_OFFER.exp * 1000).toISOString() : null };
+        return route.fulfill({ json: opening ? DEVICE_OFFER : status });
+    });
+}
 
 export async function withDiscord(page: Page, status: Record<string, unknown>): Promise<void> {
     await page.route('**/api/messaging/discord', (route) => route.fulfill({ json: status }));

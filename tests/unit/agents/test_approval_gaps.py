@@ -628,6 +628,13 @@ def test_binaries_for_keeps_shared_grants_apart():
         "home/u/.zshrc",
         "home/u/.profile",
         "home/u/.config/fish/config.fish",
+        "home/u/.bash_aliases",
+        "home/u/.logout",
+        "home/u/.INPUTRC",
+        "home/u/.xsessionrc",
+        "home/u/.gitconfig",
+        "etc/gitconfig",
+        "etc/crontab",
         "Documents/PowerShell/Microsoft.PowerShell_profile.ps1",
         "AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/run.bat",
         "home/u/.config/autostart/app.desktop",
@@ -650,11 +657,32 @@ def test_files_that_run_on_their_own_are_recognized(path):
         ".vscode/extensions.json",
         "tasks.json",
         "bashrc",
+        "docs/gitconfig.md",
+        "crontab.txt",
         "",
     ],
 )
 def test_ordinary_files_are_not(path):
     assert runs_on_its_own(path) is None
+
+
+def test_every_startup_file_the_file_tools_refuse_is_asked_about_as_a_download():
+    from gaia.security import STARTUP_EXECUTION_FILE_NAMES
+
+    assert not [n for n in STARTUP_EXECUTION_FILE_NAMES if not runs_on_its_own(n)]
+
+
+@pytest.mark.parametrize(
+    "path,why",
+    [
+        (".bashrc", "your shell runs it when it starts"),
+        (".gitconfig", "git runs the programs it names"),
+        ("crontab", "cron runs the commands it lists"),
+        (".xinitrc", "your desktop session runs it when you sign in"),
+    ],
+)
+def test_a_startup_file_is_named_with_what_runs_it(path, why):
+    assert runs_on_its_own(path) == f"{path}: {why}"
 
 
 def test_name_parts_folds_what_windows_drops():
@@ -815,84 +843,94 @@ def test_full_access_saves_it_without_asking(downloads, tmp_path, mode):
 
 
 def _guarded(allow):
+    """``(driver, pause, cdp)``: ``pause`` plays one paused document request."""
     from gaia.browser.driver import PlaywrightDriver
 
     driver = PlaywrightDriver(headless=True, allow_navigation=allow)
-    driver._context = MagicMock()
+    driver._browser = MagicMock()
     driver._install_navigation_guard()
-    return driver, driver._context.route.call_args[0][1]
+    cdp = driver._browser.new_browser_cdp_session.return_value
+    event, handler = cdp.on.call_args[0]
+    assert event == "Fetch.requestPaused"
+    cdp.send.assert_called_once_with(
+        "Fetch.enable",
+        {"patterns": [{"resourceType": "Document", "requestStage": "Request"}]},
+    )
+    cdp.send.reset_mock()
+
+    def pause(url, request_id="r0", previous=None):
+        paused = {"requestId": request_id, "request": {"url": url}}
+        if previous:
+            paused["redirectedRequestId"] = previous
+        handler(paused)
+
+    return driver, pause, cdp
 
 
-def _nav_request(url="https://example.com/"):
-    request = MagicMock()
-    request.url = url
-    request.resource_type = "document"
-    request.is_navigation_request.return_value = True
-    return request
+def _refused_with(cdp, reason, request_id="r0"):
+    cdp.send.assert_called_once_with(
+        "Fetch.failRequest", {"requestId": request_id, "errorReason": reason}
+    )
+
+
+def test_an_allowed_navigation_is_continued_unchanged():
+    _, pause, cdp = _guarded(lambda url: True)
+    pause("https://example.com/")
+    cdp.send.assert_called_once_with("Fetch.continueRequest", {"requestId": "r0"})
 
 
 def test_a_check_that_raises_refuses_the_navigation():
     def broken(url):
         raise RuntimeError("resolver crashed")
 
-    driver, guard = _guarded(broken)
-    route = MagicMock()
-    guard(route, _nav_request())
-    route.abort.assert_called_once_with("blockedbyclient")
-    route.continue_.assert_not_called()
-    route.fetch.assert_not_called()
+    driver, pause, cdp = _guarded(broken)
+    pause("https://example.com/")
+    _refused_with(cdp, "BlockedByClient")
     assert "resolver crashed" in driver._guard_failure
 
 
 def test_a_redirect_check_that_raises_refuses_the_navigation():
-    calls = []
-
     def flaky(url):
-        calls.append(url)
-        if len(calls) > 1:
+        if url != "https://example.com/":
             raise ValueError("bad redirect target")
         return True
 
-    driver, guard = _guarded(flaky)
-    route = MagicMock()
-    response = MagicMock(status=302, headers={"location": "http://10.0.0.1/"})
-    route.fetch.return_value = response
-    guard(route, _nav_request())
-    route.abort.assert_called_once_with("blockedbyclient")
-    route.fulfill.assert_not_called()
-    route.continue_.assert_not_called()
+    driver, pause, cdp = _guarded(flaky)
+    pause("https://example.com/")
+    cdp.send.reset_mock()
+    pause("http://10.0.0.1/", "r1", previous="r0")
+    _refused_with(cdp, "BlockedByClient", "r1")
     assert driver._guard_failure
 
 
-def test_an_abort_that_raises_still_never_continues():
-    def broken(url):
-        raise RuntimeError("boom")
-
-    driver, guard = _guarded(broken)
-    route = MagicMock()
-    route.abort.side_effect = RuntimeError("route already handled")
-    guard(route, _nav_request())
-    route.continue_.assert_not_called()
+def test_a_refusal_the_browser_no_longer_wants_still_never_continues():
+    driver, pause, cdp = _guarded(lambda url: False)
+    cdp.send.side_effect = RuntimeError("Invalid InterceptionId")
+    pause("https://example.com/")
+    _refused_with(cdp, "BlockedByClient")
+    assert driver._last_blocked == "https://example.com/"
 
 
-def test_a_site_that_fails_to_load_is_not_a_guard_failure():
-    driver, guard = _guarded(lambda url: True)
-    route = MagicMock()
-    route.fetch.side_effect = RuntimeError("net::ERR_NAME_NOT_RESOLVED\nmore")
-    guard(route, _nav_request())
-    route.abort.assert_called_once_with("failed")
-    route.continue_.assert_not_called()
+def test_a_navigation_that_went_away_is_not_a_guard_failure():
+    driver, pause, cdp = _guarded(lambda url: True)
+    cdp.send.side_effect = RuntimeError("Invalid InterceptionId")
+    pause("https://example.com/")
     assert driver._guard_failure is None
-    assert driver._fetch_failure == "net::ERR_NAME_NOT_RESOLVED"
 
 
 def test_too_many_redirects_is_refused_not_continued():
-    driver, guard = _guarded(lambda url: True)
-    route = MagicMock()
-    route.fetch.return_value = MagicMock(status=302, headers={"location": "/again"})
-    guard(route, _nav_request())
-    route.abort.assert_called_once_with("failed")
-    route.continue_.assert_not_called()
+    from gaia.browser.driver import MAX_REDIRECT_HOPS
+
+    driver, pause, cdp = _guarded(lambda url: True)
+    pause("https://example.com/")
+    for hop in range(1, MAX_REDIRECT_HOPS + 1):
+        pause("https://example.com/again", f"r{hop}", previous=f"r{hop - 1}")
+    assert {c.args[0] for c in cdp.send.call_args_list} == {"Fetch.continueRequest"}
+    cdp.send.reset_mock()
+    last = MAX_REDIRECT_HOPS + 1
+    pause("https://example.com/again", f"r{last}", previous=f"r{last - 1}")
+    _refused_with(cdp, "Failed", f"r{last}")
+    assert f"more than {MAX_REDIRECT_HOPS} redirects" in driver._fetch_failure
 
 
 def _goto_failing(setup):

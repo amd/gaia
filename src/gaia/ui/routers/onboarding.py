@@ -12,10 +12,12 @@ verify" (#1727).
 
 No silent fallbacks: a shortage of disk is a hard blocker with the exact GB
 figures; anything we cannot probe becomes a named warning, never a silent pass.
+Only what is still to download counts, on the drive the models go to.
 """
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -35,9 +37,12 @@ from gaia.llm.lemonade_client import (
 )
 from gaia.llm.lemonade_manager import gpu_display_info, gpu_names
 from gaia.logger import get_logger
+from gaia.tls import client_ssl_context
 
+from .. import setup_plan
 from ..database import ChatDatabase
 from ..dependencies import get_db
+from ..models import WireModel
 
 logger = get_logger(__name__)
 
@@ -50,11 +55,12 @@ _RECOMMENDED_DISK_GB = 6.0
 # RAM below which the floor model is likely to swap/fail to load.
 _RECOMMENDED_MEMORY_GB = 8.0
 # Embedder plus room for a pull's partial files, on top of a model's weights.
+# Also what setup itself needs free when the model is already here.
 _DOWNLOAD_HEADROOM_GB = 2.0
 
 
 def _recommended_download() -> tuple[str, float]:
-    """The model chat will load here, and the disk its download needs.
+    """The model chat will load here, and the disk its whole download needs.
 
     The same ``resolve_default_chat_model`` every agent uses, so setup pulls the
     model the first chat asks for — on a 64 GB machine that is not the floor.
@@ -66,6 +72,63 @@ def _recommended_download() -> tuple[str, float]:
     if requirement is None or not requirement.size_gb:
         return model, _RECOMMENDED_DISK_GB
     return model, max(_RECOMMENDED_DISK_GB, requirement.size_gb + _DOWNLOAD_HEADROOM_GB)
+
+
+def _model_download_check(model: str, full_gb: float) -> Dict[str, Any]:
+    """What *model* still needs on the models drive, and what to say if it's short.
+
+    Returns ``{"required_gb", "free_gb", "blocker", "warning", "short"}``. Until the
+    model server can say whether the model is here, only a drive too full for
+    setup itself blocks; a drive too small for a whole download is a warning,
+    and the setup screen reads this again once the server answers.
+    """
+    result: Dict[str, Any] = {
+        "required_gb": full_gb,
+        "free_gb": None,
+        "blocker": None,
+        "warning": None,
+        "short": None,
+    }
+    try:
+        state = setup_plan.model_disk_state(model)
+    except setup_plan.SetupPlanError as exc:
+        logger.warning("onboarding: could not check the models drive: %s", exc)
+        result["warning"] = f"Could not check whether {model} is downloaded: {exc}"
+        return result
+    free = result["free_gb"] = state["disk"]["free_gb"]
+    where = state["disk"]["path"] or "the models drive"
+    if state["downloaded"]:
+        # The plan warns about anything smaller still to download.
+        result["required_gb"] = _DOWNLOAD_HEADROOM_GB
+        if free is not None and free < _DOWNLOAD_HEADROOM_GB:
+            result["short"] = _disk_short(_DOWNLOAD_HEADROOM_GB, free, where)
+            result["blocker"] = (
+                f"Not enough disk space: {model} is downloaded, but setup still "
+                f"needs about {_DOWNLOAD_HEADROOM_GB:.1f} GB, and only {free:.1f} GB "
+                f"is free on {where}."
+            )
+        return result
+    known = state["downloaded"] is not None
+    need = max(_DOWNLOAD_HEADROOM_GB, full_gb - state["on_disk_gb"])
+    result["required_gb"] = round(need, 1)
+    if free is None:
+        result["warning"] = (
+            "Could not read the free space where models are downloaded; "
+            f"{model} needs about {need:.1f} GB."
+        )
+    elif free < (need if known else _DOWNLOAD_HEADROOM_GB):
+        result["short"] = _disk_short(need, free, where, model)
+        result["blocker"] = (
+            f"Not enough disk space: downloading {model} needs about {need:.1f} GB, "
+            f"but only {free:.1f} GB is free on {where}."
+        )
+    elif free < need:
+        result["warning"] = (
+            f"GAIA can't tell yet whether {model} is already downloaded. If it "
+            f"isn't, the download needs about {need:.1f} GB, and only {free:.1f} GB "
+            f"is free on {where}."
+        )
+    return result
 
 
 _LEMONADE_SYSTEM_INFO_ERROR = "Lemonade system-info query failed"
@@ -101,7 +164,9 @@ async def _probe_lemonade_devices() -> Dict[str, Any]:
 
         base_url = resolve_lemonade_base_url()
         auth = lemonade_auth_headers(resolve_lemonade_api_key(base_url=base_url))
-        async with httpx.AsyncClient(timeout=3.0) as client:
+        async with httpx.AsyncClient(
+            timeout=3.0, verify=await client_ssl_context()
+        ) as client:
             resp = await client.get(f"{base_url}/system-info", headers=auth)
             if resp.status_code != 200:
                 result["lemonade_error"] = _LEMONADE_SYSTEM_INFO_ERROR
@@ -150,6 +215,30 @@ def _classify_tier(ram_gb: Optional[float], npu: Optional[bool]) -> str:
     return "insufficient"
 
 
+class DiskShort(BaseModel):
+    """A drive setup needs more free space on, in decimal GB."""
+
+    need_gb: float
+    free_gb: float
+    free_up_gb: float
+    path: str
+    #: The chat model the space is for; None when GAIA itself needs it.
+    model: Optional[str] = None
+
+
+def _disk_short(
+    need_gb: float, free_gb: float, path: str, model: Optional[str] = None
+) -> DiskShort:
+    return DiskShort(
+        need_gb=round(need_gb, 1),
+        free_gb=round(free_gb, 1),
+        # Never 0: a shortage too small to show still needs clearing.
+        free_up_gb=max(0.1, round(need_gb - free_gb, 1)),
+        path=path,
+        model=model,
+    )
+
+
 class PreflightReport(BaseModel):
     """Result of the first-run hardware scan."""
 
@@ -173,6 +262,8 @@ class PreflightReport(BaseModel):
     compatible: bool = True
     blockers: List[str] = Field(default_factory=list)
     warnings: List[str] = Field(default_factory=list)
+    #: The drive a disk blocker is about, GAIA's own before the models'.
+    disk_short: Optional[DiskShort] = None
 
 
 @router.get("/api/onboarding/preflight", response_model=PreflightReport)
@@ -180,7 +271,8 @@ async def onboarding_preflight() -> PreflightReport:
     """Scan hardware and report whether this machine can run the first-run model.
 
     Reuses :func:`check_compatibility` so the blockers/warnings match the hub
-    install path exactly, then layers a tier + model recommendation on top.
+    install path exactly, then layers the model's own download, a tier and a
+    model recommendation on top.
     """
     devices = await _probe_lemonade_devices()
 
@@ -190,13 +282,12 @@ async def onboarding_preflight() -> PreflightReport:
     # Synthesize the recommended first-run download's requirements and run the
     # shared checker. Only an NPU build of the model asks for an NPU (advisory) —
     # a GGUF model runs on the GPU or CPU, so an absent NPU is nothing to report.
-    # The report carries the detected RAM/disk, so we surface those values from
-    # the *same* scan that produced the blockers/warnings — one detection, no
-    # drift between what we display and what we gate on.
-    model, disk_gb = _recommended_download()
+    # The shared checker covers GAIA's own drive; _model_download_check, the models'.
+    model, full_gb = _recommended_download()
+    download = await asyncio.to_thread(_model_download_check, model, full_gb)
     reqs = Requirements(
         min_memory_gb=_RECOMMENDED_MEMORY_GB,
-        min_disk_gb=disk_gb,
+        min_disk_gb=_DOWNLOAD_HEADROOM_GB,
         npu=runs_on_npu(model),
         platforms=[],  # cross-platform; don't block on the platform triple here
     )
@@ -212,12 +303,24 @@ async def onboarding_preflight() -> PreflightReport:
     )
 
     ram_gb = report.total_memory_gb
+    blockers = [*report.blockers, *filter(None, [download["blocker"]])]
+    warnings = [*report.warnings, *filter(None, [download["warning"]])]
+    free_gb = download["free_gb"]
+    disk_short = download["short"]
+    if not report.disk_ok:
+        disk_short = _disk_short(
+            _decimal_gb(_DOWNLOAD_HEADROOM_GB),
+            _decimal_gb(report.free_disk_gb),
+            str(gaia_home()),
+        )
 
     return PreflightReport(
         os=report.detected_platform,
         detected_platform=report.detected_platform,
         ram_gb=_decimal_gb(ram_gb),
-        disk_free_gb=_decimal_gb(report.free_disk_gb),
+        disk_free_gb=(
+            free_gb if free_gb is not None else _decimal_gb(report.free_disk_gb)
+        ),
         npu_detected=npu_detected,
         gpu_name=devices["gpu_name"],
         gpu_vram_gb=gpu_vram,
@@ -227,15 +330,47 @@ async def onboarding_preflight() -> PreflightReport:
         tier=_classify_tier(ram_gb, npu_detected),
         recommended_profile="chat",
         recommended_model=model,
-        required_disk_gb=disk_gb,
+        required_disk_gb=download["required_gb"],
         required_memory_gb=_RECOMMENDED_MEMORY_GB,
-        compatible=report.compatible,
-        blockers=list(report.blockers),
-        warnings=list(report.warnings),
+        compatible=not blockers,
+        blockers=blockers,
+        warnings=warnings,
+        disk_short=disk_short,
     )
 
 
-@router.get("/api/onboarding/start")
+class StartCardView(WireModel):
+    """A task a new chat offers."""
+
+    skill: str
+    title: str
+    note: str
+    prompt: str
+    needs_input: bool
+
+
+class StartWorkingFolder(WireModel):
+    """The folder a new chat's agent works in."""
+
+    path: str
+    name: str
+    gaia_folder: bool
+    choosable: bool
+
+
+class StartScreenResponse(WireModel):
+    """A new chat's task cards and working folder; ``skills_error`` says why there are no cards."""
+
+    cards: List[StartCardView]
+    working_folder: StartWorkingFolder
+    skills_error: Optional[str]
+
+
+@router.get(
+    "/api/onboarding/start",
+    response_model=StartScreenResponse,
+    response_model_exclude_unset=True,
+)
 def new_chat_start(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
     """A new chat's task cards and working folder, from what is set up here.
 

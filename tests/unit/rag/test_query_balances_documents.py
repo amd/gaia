@@ -23,14 +23,6 @@ LOUD = "Vendor A quote: the total price of every quote line is listed here. "
 QUIET = "Supplier {n} sends its offer. Amount due: {total} dollars."
 
 
-@pytest.fixture(autouse=True)
-def _clean_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
 def _vector(text: str) -> np.ndarray:
     """The loud document sits on the query; the quiet ones well away from it."""
     if "Vendor A" in text or text == QUERY:

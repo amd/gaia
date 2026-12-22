@@ -58,10 +58,15 @@ def api_client(memory_store):
     Patches the module-level _store singleton in the memory router so all
     endpoints use our tmp_path-backed store instead of ~/.gaia/memory.db.
     """
+    from gaia.ui.database import ChatDatabase
+    from gaia.ui.dependencies import get_db
     from gaia.ui.routers import memory as memory_mod
 
     app = FastAPI()
     app.include_router(memory_mod.router)
+    # Saving a sensitive fact renames the chats named after it.
+    db = ChatDatabase(":memory:")
+    app.dependency_overrides[get_db] = lambda: db
 
     # Inject test store into the module-level singleton
     original_store = memory_mod._store
@@ -675,12 +680,12 @@ class TestMaintenanceEndpoints:
 
         def _consolidate(max_sessions):
             calls.append(max_sessions)
-            return {"consolidated": 2, "extracted_items": 3}
+            return {"consolidated": 2, "windows": 1, "extracted_items": 3}
 
         monkeypatch.setattr(memory_mod, "_consolidate_fn", _consolidate)
         resp = api_client.post("/api/memory/consolidate?max_sessions=7")
         assert resp.status_code == 200
-        assert resp.json() == {"consolidated": 2, "extracted_items": 3}
+        assert resp.json() == {"consolidated": 2, "windows": 1, "extracted_items": 3}
         assert calls == [7]
 
     def test_rebuild_embeddings_endpoint(self, api_client, memory_store):

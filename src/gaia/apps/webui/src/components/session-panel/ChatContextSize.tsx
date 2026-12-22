@@ -7,7 +7,7 @@ import * as api from '../../services/api';
 import { useT } from '../../i18n/useT';
 import { log } from '../../utils/logger';
 import { formatWindow } from '../modelMeta';
-import { formatTokens } from '../ContextMeter';
+import { formatTokens } from '../../utils/format';
 import { AUTOMATIC, currentSize, targetSize, useContextChoice } from '../settings/useContextChoice';
 import type { ChatCompacted, ContextFit } from '../../types';
 import './ChatContextSize.css';

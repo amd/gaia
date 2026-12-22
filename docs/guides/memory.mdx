@@ -22,10 +22,10 @@ Before using Agent Memory, make sure you have the following in place:
   cd gaia
   uv venv .venv --python 3.12
   source .venv/bin/activate        # Windows: .venv\Scripts\activate
-  uv pip install -e ".[dev,rag]"
+  uv pip install -e ".[dev,rag,ui]"
   ```
 
-- **Extras required:** `[dev,rag]` — `[rag]` adds document indexing (memory recall needs only the core install); `[dev]` adds the developer toolchain
+- **Extras required:** `[dev,rag,ui]` — `[ui]` adds the Agent UI and the GAIA daemon that `gaia chat` starts; `[rag]` adds document indexing (memory recall needs only the core install); `[dev]` adds the developer toolchain
 
 - **Model server:** nothing to start — `gaia daemon` resolves and supervises it. If Lemonade isn't installed yet, run `gaia init`
 
@@ -182,7 +182,18 @@ Agent: "Noted. I'll remind you as it gets closer."
 
 You: "I always want dark mode in code examples"
 Agent: "Got it, I'll apply that preference going forward."
+
+You: "Correction: my favourite colour is now ochre, not teal"
+Agent: "Updated -- ochre it is. Teal is no longer kept."
+       [the new fact retires the one it corrects; only ochre is recalled]
 ```
+
+When your message corrects a saved fact ("correction", "actually", "no longer",
+"moved to", "is now"), the new fact replaces the one it corrects instead of sitting
+beside it: the old entry is kept in the fact history (see
+[Fact lineage](#how-memory-improves-over-time)) but is no longer recalled,
+listed or summarised. A fact about a different subject, or one that merely
+repeats what is saved, is left alone.
 
 ### recall
 
@@ -212,7 +223,8 @@ Modifies an existing memory entry. The agent uses `recall` first to find the ID,
 ```
 You: "Actually, we switched from React to Vue"
 Agent: "Updated -- I've changed your project's framework from React to Vue 3."
-       [agent recalls the React fact, updates it in place, marks old as superseded]
+       [agent recalls the React fact and updates it in place; saving the
+        correction with remember would retire the React fact the same way]
 
 You: "What's today looking like?"
 Agent: "You have a busy afternoon. By the way, your online course
@@ -222,7 +234,7 @@ Agent: "You have a busy afternoon. By the way, your online course
 
 ### forget
 
-Removes one memory, by its ID or by your own words for it ("allergic to shellfish"). Words erase a memory only when exactly one clearly matches, and if that memory was saved more than once, every copy goes; otherwise nothing is erased and GAIA checks which one you meant. GAIA won't learn it again from the old conversations that mentioned it. If you tell GAIA again later, it learns it again.
+Removes one memory, by its ID or by your own words for it ("allergic to shellfish"). Words erase a memory only when exactly one clearly matches, and if that memory was saved more than once, every copy goes; otherwise nothing is erased and GAIA checks which one you meant. The chat's step names the memory that went ("Deleted from memory: Allergic to shellfish"), or reads "Deleted a sensitive memory" for a private one, whose text never leaves the memory store. GAIA won't learn it again from the old conversations that mentioned it. If you tell GAIA again later, it learns it again.
 
 ```
 You: "Forget what you know about the old deployment process"
@@ -348,9 +360,10 @@ Some knowledge is private -- email addresses, API tokens, health information, fi
 | `recall` and past-conversation search | Returned | Returned only when your own message asks for them (for example "my private notes", or to forget one) |
 | Tool history args | Full args logged | Args redacted to keys only |
 | Memory page | Normal display | Hidden until clicked |
+| Chat titles in the sidebar | May name it | Never name it; a chat GAIA named after it goes back to "New Chat" when it is marked or forgotten (a title you typed is kept). A message that asks to keep something private ("Remember privately: ...") never names its chat, not even while GAIA answers it |
 | Terminal `/memory` view | Normal display | Shown in full, tagged `sensitive` -- not blurred |
 
-The agent can still reach sensitive data when you ask for it in your own words: mention sensitive, private, secret, password or PIN, or ask it to forget something. Text the agent reads from a file or web page can't unlock them, and they are never put in the session context at the start of the first user message.
+The agent can still reach sensitive data when you ask for it in your own words: mention sensitive, private, secret, password or PIN, ask it to forget something, or ask directly for your own fact in a search ("what's my ...", "when's my ...", "do you remember my ..."), which returns the private rows that search matches while listings still leave private rows out and say how many. Text the agent reads from a file or web page can't unlock them, and they are never put in the session context at the start of the first user message. Allergies and dietary restrictions are saved as ordinary facts unless you ask to keep them private, so later chats can apply them to food suggestions.
 
 ```
 You: "Remember Sarah's email is sarah@company.com, mark it as sensitive"
@@ -433,7 +446,7 @@ The Agent UI has a **Memory** page for seeing and correcting what GAIA knows abo
 gaia chat --ui
 ```
 
-Full-featured (`gaiapy`) and Fast and light (`gaiacpp`) share one memory, so what one remembered the other knows, and the page shows the same memory whichever agent is chosen under **Settings › Agent & model**. Reminders, due dates and where an item came from work the same on both. Switching agents changes nothing on the page.
+Full-featured (`gaiapy`) and Fast and light (`gaiacpp`) share one memory, so what one remembered the other knows, and the page shows the same memory whichever agent is chosen under **Settings › Models › Agent**. Reminders, due dates and where an item came from work the same on both. Switching agents changes nothing on the page.
 
 **Goals** run on Full-featured. While Fast and light is the agent, the **Goals** tab says so; the rest of the page works as usual.
 
@@ -442,7 +455,7 @@ Full-featured (`gaiapy`) and Fast and light (`gaiacpp`) share one memory, so wha
 The page opens on **What GAIA knows about you**: the facts, preferences, reminders and notes GAIA uses in every chat, grouped and in plain words, each with where it came from ("Picked up in a chat", "You added this").
 
 - **Edit** an item in place when it's wrong.
-- **Forget** an item in one click. GAIA won't learn it again from old chats; **Undo** restores it.
+- **Forget** an item in one click. Every copy of that fact goes with it, the page says how many entries went, and GAIA won't learn it again from old chats. A memory that only mentions the fact alongside something else stays. **Undo** restores all of them, except for a sensitive memory, which is gone for good.
 - **Add** something GAIA should know, like "I prefer short answers".
 - The page lists the 200 newest items first. With more, it says how many there are, and **Show more** lists the next 200.
 

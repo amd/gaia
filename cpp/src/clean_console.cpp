@@ -162,10 +162,10 @@ void CleanConsole::prettyPrintJson(const json& data,
         printOutputPreview(output);
     }
 
-    // Show tool output preview — MCP format: {"content": [{"type": "text", "text": "..."}]}
-    if (data.contains("content") && data["content"].is_array()) {
-        std::string output;
-        for (const auto& item : data["content"]) {
+    // Show tool output preview — MCP: {"content": "..."} from MCPClient, or a raw content[] array.
+    if (data.contains("content") && (data["content"].is_string() || data["content"].is_array())) {
+        std::string output = data["content"].is_string() ? data["content"].get<std::string>() : "";
+        for (const auto& item : data["content"].is_array() ? data["content"] : json::array()) {
             if (item.is_object() && item.value("type", "") == "text" &&
                 item.contains("text") && item["text"].is_string()) {
                 if (!output.empty()) output += "\n";

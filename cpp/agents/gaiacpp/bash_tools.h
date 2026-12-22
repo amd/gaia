@@ -34,10 +34,11 @@ public:
     static void registerAll(ToolRegistry& registry);
 
     /// bash_execute: Execute a shell command.
-    /// Args: {"command": string, "timeout_ms"?: int (default 30000)}
+    /// Args: {"command": string, "timeout_ms"?: int (default 120000)}
     /// Policy: CONFIRM (user must approve each command)
     /// Returns: {"stdout": string, "stderr": string, "exit_code": int, "timed_out": bool,
-    ///           "expected_exit"?: string}
+    ///           "cwd": string, "expected_exit"?: string, "note"?: string (a timeout, or a cwd
+    ///           that is not the session's start folder)}
     /// On error: {"error": string}
     static ToolInfo bashExecute();
 
@@ -50,10 +51,6 @@ public:
 
     /// The process-wide session bashExecute() runs in.
     static ShellSession& defaultSession();
-
-    /// Move the shared shell session to `dir` before its next command.
-    /// False when `dir` isn't a directory.
-    static bool setWorkingDirectory(const std::string& dir);
 
     /// The shell commands run in: on Windows Git Bash / MSYS2 by quoted full
     /// path (never the WSL launcher), "" for cmd.exe; elsewhere bash, else sh.
@@ -68,6 +65,16 @@ public:
     /// Policy: ALLOW (read-only inspection)
     /// Returns: {"shell": string, "os": string, "path": [string], "tools": {"name": bool}}
     static ToolInfo envInspect();
+
+    /// How Python 3 starts on this machine.
+    struct Python {
+        std::string command;  ///< What to type in the shell: "python", "py -3" or "python3"; "" for none.
+        std::string program;  ///< What gaiacpp itself runs: on Windows the quoted full path, so nothing in the working folder runs instead.
+    };
+
+    /// Python 3 as found on PATH now, skipping the Store's `python` alias, which runs nothing.
+    /// Only a name that may not be Python 3 (`python3` on Windows, `python` elsewhere) is started to check.
+    static Python findPython();
 
     /// get_system_info: the Python agent's tool of the same name, so "how much free disk space
     /// or memory do I have?" needs no shell command and no folder.
@@ -100,11 +107,8 @@ private:
     /// Uses "which" on POSIX; on Windows a PATH scan that never looks in the working folder.
     static bool isToolAvailable(const std::string& toolName);
 
-    /// Maximum output size before truncation (32 KB).
-    static inline constexpr size_t MAX_OUTPUT_BYTES = 32768;
-
-    /// Default command timeout in milliseconds.
-    static inline constexpr int DEFAULT_TIMEOUT_MS = 30000;
+    /// Default command timeout in milliseconds: room for a short loop over a few builds or commits.
+    static inline constexpr int DEFAULT_TIMEOUT_MS = 120000;
 };
 
 } // namespace gaia

@@ -24,12 +24,17 @@
 #include <gaia/json_utils.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/memory_store.h>
+#include <gaia/secrets.h>
+#include <gaia/shell_audit.h>
 #include <gaia/shell_guard.h>
 #include <gaia/workspace.h>
 
+#include "bash_tools.h"
 #include "cli_setup.h"
+#include "delegation.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
+#include "path_utils.h"
 #include "wire_util.h"
 
 namespace fs = std::filesystem;
@@ -164,15 +169,21 @@ bool editIsInside(const std::string& target, const std::vector<std::string>& roo
     return false;
 }
 
+bool acceptsEdit(const std::string& tool, const json& args, const std::vector<std::string>& roots) {
+    if (tool != "file_write" && tool != "file_edit") return false;
+    if (!args.is_object() || !args.contains("path") || !args["path"].is_string()) return false;
+    return editIsInside(paths::expandUser(args["path"].get<std::string>()), roots);
+}
+
 const std::vector<std::string>& StdioServer::eventTypes() {
     static const std::vector<std::string> types = {"status", "token", "tool_call", "tool_result",
-                                                   "needs_confirmation", "final", "error"};
+                                                   "needs_confirmation", "final", "error", "context_usage"};
     return types;
 }
 
 const std::vector<std::string>& StdioServer::controlVerbs() {
-    static const std::vector<std::string> verbs = {"tool_decision", "full_access", "accept_edits", "cancel",
-                                                   "clear_history"};
+    static const std::vector<std::string> verbs = {"tool_decision", "full_access", "accept_edits", "workspace",
+                                                   "cancel", "clear_history"};
     return verbs;
 }
 
@@ -214,7 +225,8 @@ std::ostream& StdioServer::log() { return options_.log ? *options_.log : std::ce
 void StdioServer::write(const json& event) {
     const std::string type = event.value("type", "");
     const auto& known = eventTypes();
-    if (std::find(known.begin(), known.end(), type) == known.end()) {
+    const bool embedderOnly = type == "reasoning" && options_.reasoningDeltas;  // never sent to the TUI
+    if (!embedderOnly && std::find(known.begin(), known.end(), type) == known.end()) {
         throw std::logic_error("gaiacpp --stdio tried to write a '" + type + "' event, which the TUI can't read");
     }
     if (hostGone_) return;
@@ -265,6 +277,29 @@ void StdioServer::watchHost() {
     }
 }
 
+namespace {
+/// The status ping's reason for an HttpError, in the vocabulary gaiapy shares
+/// (see #11159). Empty for a case it does not recognise, so no field is sent.
+std::string lemonadeStatusOf(const HttpError& e) {
+    switch (e.transport()) {
+        case TransportFailure::BadAddress:
+            return "bad-address";
+        case TransportFailure::ConnectFailed:
+            // A refused connection, an unresolved host and no route look alike,
+            // so this can't claim the server is stopped.
+            return "unreachable";
+        case TransportFailure::Timeout:
+            return "unresponsive";
+        case TransportFailure::Dropped:  // only a streamed reply, never a status ping
+        case TransportFailure::None:
+            break;
+    }
+    if (e.status() == 401 || e.status() == 403) return "unauthorized";
+    if (e.status() >= 500) return "server-error";
+    return "";
+}
+}  // namespace
+
 json StdioServer::statusEvent() {
     const AgentConfig cfg = agent_.config();
     const std::string provider = cloudProviderOf(cfg.modelId);
@@ -284,7 +319,11 @@ json StdioServer::statusEvent() {
                   {"lemonade_base_url", base},
                   {"agent_version", options_.agentVersion},
                   {"gaia_version", options_.agentVersion},
-                  {"skills", std::move(skillCommands)}};
+                  {"skills", std::move(skillCommands)},
+                  // No sandbox here, so workspace is never offered (applyControl says so if sent anyway);
+                  // commands_ask stays null because there are no sandboxed commands to explain.
+                  {"permission_modes", json::array({"ask", "accept_edits", "full_access"})},
+                  {"commands_ask", nullptr}};
     // Its own short-lived client: a server that doesn't answer must not hold up the first line.
     try {
         HttpClientConfig hc;
@@ -297,6 +336,7 @@ json StdioServer::statusEvent() {
         const bool lemonade = base.size() >= 7 && base.compare(base.size() - 7, 7, "/api/v1") == 0;
         const json health = parseBoundedJsonOrDiscarded(http.get(lemonade ? "/health" : "/models").body);
         event["lemonade_reachable"] = true;
+        event["lemonade_status"] = "ok";
         if (provider.empty()) {
             const std::string resolved = agent_.resolveCloudProvider(cfg);
             if (!resolved.empty()) {
@@ -307,6 +347,13 @@ json StdioServer::statusEvent() {
         if (health.is_object() && health.contains("version") && health["version"].is_string()) {
             event["lemonade_version"] = health["version"];
         }
+    } catch (const HttpError& e) {
+        // A typed reason, so the TUI can say a key was rejected or the server is
+        // busy instead of showing one down chip for everything (#11163).
+        const std::string status = lemonadeStatusOf(e);
+        if (!status.empty()) event["lemonade_status"] = status;
+        std::lock_guard<std::mutex> lock(logMutex_);
+        log() << "[gaiacpp] the model server at " << base << " did not answer: " << e.what() << std::endl;
     } catch (const std::exception& e) {
         std::lock_guard<std::mutex> lock(logMutex_);
         log() << "[gaiacpp] the model server at " << base << " did not answer: " << e.what() << std::endl;
@@ -383,6 +430,13 @@ void StdioServer::applyControl(const json& message) {
     } else if (verb == "accept_edits") {
         acceptEdits_ = controlFlag(message, "enabled");
         note(std::string("accept edits ") + (acceptEdits_ ? "ENABLED" : "disabled"));
+    } else if (verb == "workspace") {
+        // The Python agent's mode (commands in an OS sandbox). gaiacpp has no
+        // sandbox, so it never offers the mode and keeps asking: a host that
+        // sends it anyway changes nothing here, and the log says so.
+        if (controlFlag(message, "enabled")) {
+            note("workspace mode is not available in gaiacpp yet: nothing changed, gated tools still ask");
+        }
     } else if (verb == "cancel") {
         // A query read but not started yet is the one the host means.
         auto queued = std::find_if(queue_.begin(), queue_.end(),
@@ -491,14 +545,16 @@ void StdioServer::pumpStdin() {
     watchHost();
 }
 
+bool StdioServer::declinedThisTurn(const std::string& path) const {
+    return std::any_of(declinedPaths_.begin(), declinedPaths_.end(), [&](const std::string& d) {
+        return path.rfind(d, 0) == 0 &&
+               (path.size() == d.size() || path[d.size()] == '/' || path[d.size()] == '\\');
+    });
+}
+
 bool StdioServer::askForPath(const std::string& path) {
     // One prompt per place per turn: a no is not asked again for what is inside it.
-    for (const auto& d : declinedPaths_) {
-        if (path.rfind(d, 0) == 0 &&
-            (path.size() == d.size() || path[d.size()] == '/' || path[d.size()] == '\\')) {
-            return false;
-        }
-    }
+    if (declinedThisTurn(path)) return false;
     json args = {{"path", path}};
     std::error_code ec;
     if (fs::is_directory(fs::u8path(path), ec)) args["kind"] = "folder";
@@ -515,10 +571,8 @@ bool StdioServer::askForPath(const std::string& path) {
 ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
                                       const std::function<ToolConfirmResult()>& ask) {
     const bool pathAccess = tool == kPathAccessPrompt;
-    const bool edit = (tool == "file_write" || tool == "file_edit") && args.is_object() && args.contains("path") &&
-                      args["path"].is_string();
     // Judged off the lock: it reads the filesystem and PATH.
-    const bool acceptable = edit && editIsInside(args["path"].get<std::string>(), options_.editRoots);
+    const bool acceptable = acceptsEdit(tool, args, options_.editRoots);
     // Read off the lock: it looks at the files the command names.
     const bool shell = isShellTool(tool);
     const std::string command =
@@ -565,11 +619,14 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
     return result;
 }
 
-json StdioServer::switchableModels() {
+json StdioServer::switchableModels() { return switchableChatModels(agent_); }
+
+json switchableChatModels(GaiaAgent& agent) {
     static const std::set<std::string> notChat = {"embeddings", "image", "reranker", "reranking", "transcription",
                                                   "realtime-transcription", "tts", "audio-generation",
-                                                  "voice-design", "classification", "upscaling", "3d"};
-    const json catalog = agent_.lemonade().listModels(true);
+                                                  "voice-design", "classification", "upscaling", "3d",
+                                                  "video", "image-to-video"};
+    const json catalog = agent.lemonade().listModels(true);
     if (!catalog.is_object() || !catalog.contains("data") || !catalog["data"].is_array()) {
         throw std::runtime_error("its model list had no 'data' array");
     }
@@ -658,12 +715,20 @@ json StdioServer::runModelCommand(const std::string& arg) {
     const std::string provider = !cloudProviderOf(target).empty() ? cloudProviderOf(target)
                                                                   : agent_.resolveCloudProvider(cfg);
     applyStdioModel(cfg, target, options_.nativeTools, !provider.empty());
+    resizeUnsetWindow(cfg, !provider.empty());
     agent_.setConfig(cfg);
     agent_.rebuildSystemPrompt();
     write(statusEvent());
     return {{"type", "final"},
             {"answer", "Switched to **" + target + "** " +
                            (provider.empty() ? "(runs on this PC)." : "(cloud: chat is sent to " + provider + ").")}};
+}
+
+void StdioServer::resizeUnsetWindow(AgentConfig& cfg, bool cloud) const {
+    if (options_.unsetWindow <= 0) return;
+    cfg.contextSize = unsetWindowFor(cfg.modelId, cfg.baseUrl, options_.unsetWindow, cloud,
+                                     [&] { return agent_.hostedContextWindow(cfg); });
+    if (cfg.maxTokensFromWindow) cfg.maxTokens = localMaxOutputTokens(cfg.contextSize);
 }
 
 json StdioServer::warmUp() {
@@ -784,6 +849,11 @@ void StdioServer::runQuery(const std::string& query, bool events) {
         waiting = waitingOwed_;
         waitingOwed_ = false;
     }
+    if (turn && turn->contains("reply_cut")) {
+        // The user reads a plain sentence; the transport's words are for whoever debugs it.
+        log() << "[gaiacpp] reply cut off: "
+              << redactCredentials(maskCredentials((*turn)["reply_cut"].value("detail", ""))) << std::endl;
+    }
     if (turn) events_->emitRunResult(*turn);
     else write(terminal);
     if (waiting && agent_.eventInbox()->hasPending()) eventsWaiting();
@@ -797,6 +867,7 @@ int StdioServer::run() {
         JsonEventOptions wire;
         wire.schema = JsonEventSchema::Stdio;
         wire.confirmTimeout = options_.confirmTimeout;
+        wire.reasoningDeltas = options_.reasoningDeltas;
         wire.sink = [this](const json& event) { write(event); };
         wire.shellNote = [this](const std::string& command) { return agent_.shellApprovalNote(command); };
         wire.toolNote = [this](const std::string& tool) { return agent_.automationDeliveryWarning(tool); };
@@ -806,8 +877,22 @@ int StdioServer::run() {
         events_ = events.get();
         events_->attach(agent_);
         agent_.setOutputHandler(std::move(events));
+        // After every model call Lemonade counted: the terminal UI's context meter.
+        agent_.setContextCallback([this](const json& context) {
+            json event = context;
+            event["type"] = "context_usage";
+            write(event);
+        });
         agent_.setAllowedToolsStore(grants_);
         agent_.setPathAccessPrompt([this](const std::string& path) { return askForPath(path); });
+        // With nobody asked, the audit log is the only record of what the shell ran.
+        agent_.toolRegistry().setRunObserver(shellAuditObserver(
+            [this] {
+                std::lock_guard<std::mutex> lock(mutex_);
+                return fullAccess_;
+            },
+            [] { return BashTools::defaultSession().cwd(); }));
+        agent_.setGrantedPathOpener([this](const std::string& path) { return !declinedThisTurn(path); });
         if (options_.preApproveTools) {
             agent_.setPreApproval([this] {
                 std::lock_guard<std::mutex> lock(mutex_);
@@ -828,10 +913,11 @@ int StdioServer::run() {
         const json status = statusEvent();
         if (status.value("model_remote", false)) {
             AgentConfig cfg = agent_.config();
-            if (cfg.nativeToolCalls == NativeToolCalls::Auto) {
-                applyStdioModel(cfg, cfg.modelId, options_.nativeTools, /*cloud=*/true);
-                agent_.setConfig(cfg);
-            }
+            const bool autoTools = cfg.nativeToolCalls == NativeToolCalls::Auto;
+            if (autoTools) applyStdioModel(cfg, cfg.modelId, options_.nativeTools, /*cloud=*/true);
+            const int launchWindow = cfg.contextSize;
+            resizeUnsetWindow(cfg, /*cloud=*/true);
+            if (autoTools || cfg.contextSize != launchWindow) agent_.setConfig(cfg);
         }
         write(status);
         reader_ = std::thread([this] { pumpStdin(); });

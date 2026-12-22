@@ -29,7 +29,9 @@ describe("isGaiaExecutable", () => {
     "C:\\Users\\you\\.gaia\\agents\\gaia\\gaia-agent.exe",
     "C:\\Users\\you\\.gaia\\bin\\lemond.exe",
     "D:/other/home/.gaia/venv/Scripts/uvicorn.exe",
-    "C:\\Program Files\\GAIA\\gaia-desktop.exe",
+    "C:\\Program Files\\GAIA\\gaia-ui.exe",
+    // The desktop app's name before gaia-ui, which an upgrade keeps running until restart.
+    "C:\\Users\\you\\AppData\\Local\\Programs\\gaia-desktop\\gaia-desktop.exe",
     "C:\\anywhere\\gaia-agent.exe",
   ])("%s is GAIA", (p) => expect(isGaiaExecutable(p)).toBe(true));
 
@@ -74,7 +76,7 @@ describe("summarizeHolders", () => {
   });
 
   test("this app's own process tree is never offered for closing", () => {
-    const own = proc(OWN_PID, "C:\\Program Files\\GAIA\\gaia-desktop.exe");
+    const own = proc(OWN_PID, "C:\\Program Files\\GAIA\\gaia-ui.exe");
     const raw = [
       { ...own, ancestors: [] },
       { ...proc(600, "C:\\Users\\you\\.gaia\\venv\\Scripts\\gaia.exe"), ancestors: [own] },
@@ -86,7 +88,7 @@ describe("summarizeHolders", () => {
   });
 
   test("a non-GAIA child of this app is not GAIA either", () => {
-    const own = proc(OWN_PID, "C:\\Program Files\\GAIA\\gaia-desktop.exe");
+    const own = proc(OWN_PID, "C:\\Program Files\\GAIA\\gaia-ui.exe");
     const raw = [{ ...proc(700, BASE_PYTHON), ancestors: [own] }];
     expect(summarizeHolders(raw, OWN_PID)[0]).toMatchObject({ pid: 700, isGaia: false });
   });

@@ -9,7 +9,9 @@
 
 #pragma once
 
+#include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -39,6 +41,10 @@ inline constexpr const char* LEMONADE_COMPACT_LLAMACPP_ARGS =
 inline constexpr const char* LEMONADE_GPU_TOKEN_EMBD_ARGS =
     "--override-tensor token_embd=Vulkan0";
 
+/// Load chat models on the compact model server (one slot) for the rest of the
+/// process, whatever the GAIA config says. gaiacpp --no-full-model-server does so.
+GAIA_API void setFullModelServerOff(bool off);
+
 // ---- Config ----
 
 /// Configuration for LemonadeClient.
@@ -66,22 +72,40 @@ struct GAIA_API LemonadeHealth {
 /// How many requests a loaded model serves at once.
 struct GAIA_API ModelCapacity {
     int slots = 0;        // llama.cpp slots; 0 when the server did not say
+    int contextSize = 0;  // the window the model was loaded with; 0 when not reported
+    bool sharedWindow = false;  // --kv-unified: every slot draws on the one window
     std::string recipe;   // "llamacpp", "flm", "cloud"; empty when not reported
     std::string unknown;  // why slots is 0 (empty when it is known)
 };
 
 // ---- Composite status ----
 
-/// Composite status from health + models endpoints.
+/// The server's status, read from /health.
 /// Mirrors Python LemonadeStatus dataclass.
 struct GAIA_API LemonadeStatus {
     bool running = false;
     std::string url;
     int contextSize = 0;
+    /// The models in memory: /health's all_models_loaded entries, each with its
+    /// model_name (else its checkpoint) repeated as "id". Downloaded models are listModels().
     std::vector<json> loadedModels;
     json healthData;
-    std::string error;
+    std::string error;  // why the server could not be reached (empty when it answered)
 };
+
+// ---- Model download ----
+
+/// One `progress` event of a streamed POST /pull. Lemonade counts bytes per file.
+struct GAIA_API PullProgress {
+    std::string file;
+    int fileIndex = 0;               // 1-based
+    int totalFiles = 0;
+    uint64_t bytesDownloaded = 0;    // of this file
+    uint64_t bytesTotal = 0;         // of this file; 0 until the server knows
+    uint64_t totalDownloadSize = 0;  // of the whole model when the server says, else 0
+};
+
+using PullProgressCallback = std::function<void(const PullProgress&)>;
 
 // ---- Client ----
 
@@ -90,19 +114,49 @@ struct GAIA_API LemonadeStatus {
 /// (Loom) the entry's max_context_window. Mirrors Python entry_ctx_size.
 GAIA_API int loadedContextSize(const json& entry);
 
+/// The window a hosted model gets when its catalogue entry lists none. Mirrors Python CLOUD_DEFAULT_CTX.
+inline constexpr int kHostedDefaultWindow = 131072;
+
+/// The window one /models catalogue entry is shown with, or 0 when it lists none: a cloud
+/// entry's max_context_window (its context_length is the window Lemonade last "loaded" it
+/// at), else its context_length. Only a positive whole number counts. Mirrors Python
+/// catalog_context_window.
+GAIA_API int catalogContextWindow(const json& entry);
+
+/// The user's max_context_tokens from GAIA's config.json, or 0 when windows are not capped.
+/// @throws std::runtime_error when it is neither 0 nor a whole number from 8,192 to 16,777,216
+GAIA_API int savedContextCap();
+
+/// A hosted model's window from what its catalogue lists (`listed`, 0 = none, then
+/// kHostedDefaultWindow), limited to `cap` when above 0.
+GAIA_API int hostedWindowFor(int listed, int cap);
+
+/// True when two Lemonade model ids name the same model: case, surrounding
+/// spaces and a leading "user." are ignored, and an empty id matches nothing.
+/// Mirrors Python _model_ids_match.
+GAIA_API bool modelIdsMatch(const std::string& a, const std::string& b);
+
+/// A streamed reply began more tool calls than maxToolCallsPerReply() allows, so the rest of
+/// it was not read. Nothing from it may run: the calls past the limit are cut off part-way.
+struct GAIA_API ToolCallFlood : std::runtime_error {
+    ToolCallFlood(const std::string& what, size_t limit) : std::runtime_error(what), limit(limit) {}
+    size_t limit;  // the cap that was passed
+};
+
 /// HTTP client for the Lemonade inference server.
 ///
 /// Mirrors the subset of Python LemonadeClient used by the C++ Agent:
 ///   - isServerRunning()        → quick reachability check
 ///   - ready()                  → server running with status "ok"
 ///   - healthCheck()            → full status including loaded model + ctx size
-///   - getStatus()              → composite health + models status
+///   - getStatus()              → health plus the models in memory
 ///   - listModels()             → GET /models
 ///   - getModelDetails()        → GET /models/{id}
 ///   - unloadModel()            → POST /unload
-///   - checkModelLoaded()       → case-insensitive model search in listModels
+///   - checkModelLoaded()       → whether /health lists the model as in memory
 ///   - getStats()               → GET /stats
 ///   - getSystemInfo()          → GET /system-info
+///   - getHardwareInfo()        → /system-info, or the hardware it reported last
 ///   - setParams()              → POST /params
 ///   - loadModel()              → POST /load {"model_name":…, "ctx_size":…}
 ///   - ensureModelLoaded()      → load only when necessary
@@ -141,13 +195,29 @@ public:
     /// Fetch full health status (model id, context size, …).
     LemonadeHealth healthCheck();
 
-    /// Composite status from health + models endpoints.
+    /// Whether the server answers and which models it holds in memory, from /health.
+    /// Never throws: a server that cannot be reached is `running == false`, with
+    /// `error` saying why.
     /// Mirrors Python get_status().
     LemonadeStatus getStatus();
 
     /// The slot count modelId was loaded with: `--parallel` in Lemonade's /health, or
     /// `total_slots` in /props on a bare llama.cpp server. Mirrors Python slot_count().
     ModelCapacity modelCapacity(const std::string& modelId);
+
+    /// Slots requests are pinned to, as Python's CONVERSATION_SLOT and SIDE_SLOT.
+    static constexpr int kConversationSlot = 0;
+    static constexpr int kSideSlot = 1;
+
+    /// The llama.cpp slot a chat's turns are pinned to (`id_slot`), so title, memory and summary
+    /// calls on kSideSlot never overwrite its prompt cache: kConversationSlot for a llama.cpp model
+    /// Lemonade loaded with more than one slot, else -1 (send none). Read once per model.
+    int conversationSlot(const std::string& modelId);
+
+    /// kSideSlot when modelId's turns are pinned and /health says it is loaded with more than one
+    /// slot right now, else -1 (send none). Read on every call, as Python does: a reload can drop
+    /// to one slot, and llama.cpp holds a request pinned to a missing slot indefinitely.
+    int sideSlot(const std::string& modelId);
 
     /// GET /props beside /v1 on a bare llama.cpp server. Null for a Lemonade URL, which has no /props.
     /// @throws HttpError or json::parse_error when the server cannot answer.
@@ -158,13 +228,12 @@ public:
 
     // ---- Model management ----
 
-    /// List models available on the server.
-    /// @param showAll  Also include models not currently loaded
+    /// List the models on the server: the downloaded ones, in memory or not.
+    /// @param showAll  Also include the catalog models that are not downloaded
     /// Mirrors Python list_models().
     json listModels(bool showAll = false);
 
-    /// Get details for a specific model by ID.
-    /// Mirrors Python get_model_details().
+    /// Get details for a specific model by ID (GET /models/{id}).
     json getModelDetails(const std::string& modelId);
 
     /// Unload a specific model (when modelName is non-empty) or all loaded models.
@@ -173,7 +242,10 @@ public:
     /// Mirrors Python unload_model().
     void unloadModel(const std::string& modelName = "", bool ignoreIfNotLoaded = false);
 
-    /// Return true if the given model is currently loaded (case-insensitive match).
+    /// True when /health lists the model as in memory, not merely downloaded. Names
+    /// are compared without case and without a leading "user.".
+    /// @throws HttpError when the server cannot be reached or answers with an error,
+    ///         std::runtime_error when its answer is not a JSON object.
     /// Mirrors Python check_model_loaded().
     bool checkModelLoaded(const std::string& modelId);
 
@@ -186,15 +258,32 @@ public:
     /// Mirrors Python get_system_info().
     json getSystemInfo(bool verbose = false);
 
+    /// This PC's devices, memory and default llama.cpp backend, within seconds.
+    /// Like getSystemInfo(), but when Lemonade does not answer (it can take a
+    /// minute with no internet) this returns the hardware it last reported, kept
+    /// while the PC's memory and GPUs are unchanged. Use it for anything a chat
+    /// waits on; use getSystemInfo() for install, disk or cloud state.
+    /// @param firstWaitSec  Caps the wait when nothing was reported before.
+    /// @throws HttpError as getSystemInfo() does, except for a server that took the
+    ///         request and has not answered; then, with nothing kept, std::runtime_error.
+    /// Mirrors Python get_hardware_info().
+    json getHardwareInfo(std::optional<double> firstWaitSec = std::nullopt);
+
     /// Set server-side parameters.
     json setParams(const json& params);
 
-    /// Download a model with POST /pull. A built-in model is pulled by name
-    /// alone; `checkpoint` / `recipe` register a new one and are only valid for
-    /// a `user.` model (Lemonade rejects them for built-ins). Throws
-    /// std::invalid_argument on that misuse, HttpError on a server refusal.
+    /// Download a model with a streamed POST /pull, calling `onProgress` for each
+    /// progress event. A built-in model is pulled by name alone; `checkpoint` /
+    /// `recipe` register a new one and are only valid for a `user.` model
+    /// (Lemonade rejects them for built-ins). Returns the `complete` event's data.
+    /// Ending the stream (the abort check, or the process exiting) cancels the pull.
+    /// @param timeoutSec  Max seconds to wait for the next byte of the stream.
+    /// @throws std::invalid_argument on that misuse; HttpError on a server refusal;
+    ///         std::runtime_error on an `error` event, a stream that ends without
+    ///         `complete`, or a stop through the abort check.
     json pullModel(const std::string& modelName, const std::string& checkpoint = "",
-                   const std::string& recipe = "", int timeoutSec = 3600);
+                   const std::string& recipe = "", const PullProgressCallback& onProgress = {},
+                   int timeoutSec = 3600);
 
     /// Embed `inputs` with `model` via POST /embeddings (OpenAI shape), in
     /// batches. One vector per input, in order. Throws on any failure or a
@@ -328,6 +417,12 @@ public:
     }
     size_t maxReplyBytes() const { return maxReplyBytes_; }
 
+    /// Most tool calls one streamed reply may begin; 0 (the default) means no cap. A reply that
+    /// starts one more is cut off at once and chatCompletionsStreaming throws ToolCallFlood,
+    /// instead of reading a looping model to its token limit.
+    void setMaxToolCallsPerReply(size_t calls) { maxToolCalls_ = calls; }
+    size_t maxToolCallsPerReply() const { return maxToolCalls_; }
+
     /// Polled on every streamed chunk; returning true ends the stream early.
     void setAbortCheck(std::function<bool()> check) {
         abortCheck_ = check;
@@ -365,16 +460,32 @@ private:
     bool usersServer_ = false;
     std::string loadedRecipe_;
     std::string recipeModel_;
+    std::string slotModel_;
+    int slotForModel_ = -1;
     int unloadSettleTimeoutMs_ = 120000;
     int unloadSettlePollMs_ = 200;
     bool debug_ = false;
     bool hasApiKey_ = false;
     std::string apiKeyHeaderName_;  // the header setApiKey last set, removed on the next call
+    std::string apiKeyHeaderValue_;
+    bool urlSignIn_ = true;
     size_t maxReplyBytes_ = LEMONADE_MAX_REPLY_BYTES;
+    size_t maxToolCalls_ = 0;
     std::function<bool()> abortCheck_;
     StreamCallback reasoningCallback_;
     std::function<void(const ToolCall&)> toolCallCallback_;
     HttpClient http_;
 };
+
+/// modelId's entry in `client`'s catalogue: GET /models/{id}, else the whole catalogue. A json
+/// null when the server answered without one, nullopt when neither request was answered.
+/// With client.debug(), each failed request is printed to stderr after `logTag`.
+GAIA_API std::optional<json> catalogEntry(LemonadeClient& client, const std::string& modelId,
+                                          const std::string& logTag = "[Lemonade]");
+
+/// The window modelId gets when a hosted provider serves it and nobody chose one:
+/// hostedWindowFor(its catalogue window, savedContextCap()). Asks the server on every call;
+/// Agent::hostedContextWindow asks once per model.
+GAIA_API int hostedContextWindow(LemonadeClient& client, const std::string& modelId);
 
 } // namespace gaia

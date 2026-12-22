@@ -45,6 +45,8 @@ def _choose(value) -> None:
 @pytest.fixture(autouse=True)
 def _own_config_file(tmp_path, monkeypatch):
     monkeypatch.setattr(config_mod, "GAIA_CONFIG_FILE", tmp_path / "config.json")
+    # A terminal's pin lives beside the daemon's state.
+    monkeypatch.setenv("GAIA_DAEMON_HOME", str(tmp_path / "host"))
 
 
 @pytest.fixture(autouse=True)
@@ -198,7 +200,7 @@ def test_a_chosen_gaiacpp_that_is_missing_fails_and_says_how_to_switch_back(
         _flagship_manager().build_spawn_command(port=45123)
     text = str(e.value)
     assert "gaiacpp" in text and str(no_gaiacpp) in text
-    assert "Settings › Agent & model" in text
+    assert "Settings › Agent" in text
 
 
 def test_a_gaiacpp_that_cannot_report_its_version_is_not_started(fake_gaiacpp):
@@ -341,7 +343,9 @@ def stops(monkeypatch):
 
     seen = []
     monkeypatch.setattr(
-        daemon_client, "stop_sidecar", lambda agent_id="email": seen.append(agent_id)
+        daemon_client,
+        "stop_sidecar",
+        lambda agent_id="email", switch_to=None: seen.append(agent_id),
     )
     return seen
 
@@ -433,7 +437,7 @@ def test_an_agent_that_will_not_stop_is_reported_with_what_was_saved(
 ):
     from gaia.ui.sidecar import daemon_client
 
-    def _refuse(agent_id="email"):
+    def _refuse(agent_id="email", switch_to=None):
         raise SidecarError("the daemon did not answer")
 
     monkeypatch.setattr(daemon_client, "stop_sidecar", _refuse)
@@ -610,3 +614,141 @@ def test_a_switch_is_refused_while_setup_is_running_its_tests(
         client.put("/api/settings", json={"flagship_agent": "gaiacpp"}).status_code
         == 200
     )
+
+
+# ---------------------------------------------------------------- what runs vs what is saved
+
+
+@pytest.fixture
+def runs(monkeypatch):
+    """The program the daemon reports the GAIA agent running on; None when stopped."""
+    from gaia.ui.sidecar import daemon_client
+
+    state = {"program": None}
+    monkeypatch.setattr(
+        daemon_client, "running_program", lambda agent_id: state["program"]
+    )
+    return state
+
+
+def test_agent_programs_report_what_runs_beside_what_is_saved(
+    client, fake_gaiacpp, runs
+):
+    _choose("gaiapy")
+    runs["program"] = "gaiacpp"
+    body = client.get("/api/agent-programs").json()
+    assert (body["current"], body["running"]) == ("gaiapy", "gaiacpp")
+
+
+def test_agent_programs_report_nothing_running_as_null(client, fake_gaiacpp, runs):
+    assert client.get("/api/agent-programs").json()["running"] is None
+
+
+def test_choosing_the_saved_agent_while_the_other_runs_restarts_it(
+    client, fake_gaiacpp, stops, runs
+):
+    # A terminal session started gaiacpp while gaiapy is the saved choice.
+    _choose("gaiapy")
+    runs["program"] = "gaiacpp"
+    r = client.put("/api/settings", json={"flagship_agent": "gaiapy"})
+    assert r.status_code == 200, r.text
+    assert stops == ["gaia"]
+
+
+def test_choosing_gaiapy_unsaved_while_gaiacpp_runs_restarts_it(
+    client, fake_gaiacpp, stops, runs
+):
+    runs["program"] = "gaiacpp"
+    client.put("/api/settings", json={"flagship_agent": "gaiapy"})
+    assert GaiaConfig.load().flagship_agent == "gaiapy"
+    assert stops == ["gaia"]
+
+
+def test_the_running_program_is_read_from_the_daemons_agent_list(monkeypatch):
+    from gaia.ui.sidecar import daemon_client
+
+    class _Inst:
+        base_url, token, api_version = "http://127.0.0.1:1", "t", "1.9"
+
+    class _Resp:
+        status_code = 200
+
+        def json(self):
+            running = {"agent_id": "gaia", "state": "running", "program": "gaiacpp"}
+            return {"agents": [running]}
+
+    monkeypatch.setattr(daemon_client, "attach", lambda: _Inst())
+    monkeypatch.setattr(daemon_client, "_check_agents_floor", lambda inst: None)
+    monkeypatch.setattr(daemon_client.requests, "get", lambda *a, **k: _Resp())
+    assert daemon_client.running_program("gaia") == "gaiacpp"
+    monkeypatch.setattr(daemon_client, "attach", lambda: None)
+    assert daemon_client.running_program("gaia") is None
+
+
+# ---------------------------------------------------------------- a switch never cuts an answer
+
+
+@pytest.fixture
+def switches(monkeypatch):
+    """Record each switch the settings route asks of the daemon; ``busy`` refuses it."""
+    from gaia.daemon.sidecars.errors import ProgramBusyError
+    from gaia.ui.sidecar import daemon_client
+
+    state = {"calls": [], "busy": None}
+
+    def _stop(agent_id="email", switch_to=None):
+        state["calls"].append((agent_id, switch_to))
+        if state["busy"]:
+            raise ProgramBusyError(state["busy"])
+
+    monkeypatch.setattr(daemon_client, "stop_sidecar", _stop)
+    return state
+
+
+def test_switching_back_asks_the_daemon_to_switch_not_just_stop(
+    client, fake_gaiacpp, switches, runs
+):
+    _choose("gaiacpp")
+    runs["program"] = "gaiapy"  # a terminal moved it
+    r = client.put("/api/settings", json={"flagship_agent": "gaiacpp"})
+    assert r.status_code == 200, r.text
+    assert switches["calls"] == [("gaia", "gaiacpp")]
+
+
+def test_a_switch_while_the_terminal_is_answering_is_refused_and_changes_nothing(
+    client, fake_gaiacpp, switches, runs
+):
+    _choose("gaiacpp")
+    runs["program"] = "gaiapy"
+    switches["busy"] = "GAIA is answering in a terminal window with gaiapy"
+    r = client.put("/api/settings", json={"flagship_agent": "gaiacpp"})
+    assert r.status_code == 409
+    detail = r.json()["detail"]
+    assert detail["status"] == "agent_switch_terminal_busy"
+    assert "answering in a terminal window" in detail["message"]
+    assert GaiaConfig.load().flagship_agent == "gaiacpp"
+
+
+def test_a_new_choice_refused_mid_turn_is_not_saved(
+    client, fake_gaiacpp, switches, runs
+):
+    _choose("gaiapy")
+    runs["program"] = "gaiapy"
+    switches["busy"] = "GAIA is answering with gaiapy in another window"
+    r = client.put("/api/settings", json={"flagship_agent": "gaiacpp"})
+    assert r.status_code == 409
+    assert GaiaConfig.load().flagship_agent == "gaiapy"
+
+
+def test_a_pin_left_from_a_terminal_counts_as_what_answers(
+    client, fake_gaiacpp, switches, runs
+):
+    _choose("gaiacpp")
+    fetch.pin_flagship("gaiapy")  # the agent is stopped, pinned by a terminal
+    body = client.get("/api/agent-programs").json()
+    assert (body["current"], body["running"]) == ("gaiacpp", "gaiapy")
+
+    r = client.put("/api/settings", json={"flagship_agent": "gaiacpp"})
+    assert r.status_code == 200, r.text
+    assert switches["calls"] == [("gaia", "gaiacpp")]
+    assert fetch.pinned_flagship() is None

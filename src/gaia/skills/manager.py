@@ -130,6 +130,17 @@ def default_project_dir() -> Optional[Path]:
     return Path(root) if root else None
 
 
+def untrusted_project_remedy(folder: Path) -> str:
+    """How the user lets GAIA load *folder*'s skills, as one sentence."""
+    from gaia.skills.capture import shell_path
+
+    return (
+        "to load its skills they can run "
+        f"`gaia trust add {shell_path(folder)}` in their own terminal, then ask "
+        "again."
+    )
+
+
 def claude_skills_dirs(project_dir: Optional[Path] = None) -> list[Path]:
     """Return the read-only Claude Code import roots (project, then user)."""
     project = Path(project_dir) if project_dir is not None else Path.cwd()
@@ -166,7 +177,9 @@ def _plugin_skill_folders(base: Path, manifest: dict) -> list[Path]:
     return folders
 
 
-def claude_plugin_skill_roots(project_dir: Optional[Path] = None) -> list[SkillRoot]:
+def claude_plugin_skill_roots(
+    project_dir: Optional[Path] = None, *, project_settings: bool = True
+) -> list[SkillRoot]:
     """The skill folders of the Claude Code plugins enabled for this user here.
 
     Read as Claude Code reads them: ``~/.claude/plugins/installed_plugins.json``
@@ -176,21 +189,21 @@ def claude_plugin_skill_roots(project_dir: Optional[Path] = None) -> list[SkillR
     plugin's ``defaultEnabled``), and its skills are ``skills/<name>/SKILL.md``,
     the folders its manifest's ``skills`` adds, or a lone ``SKILL.md`` at its
     root. *project_dir* defaults to the working directory, as for
-    :func:`claude_skills_dirs`. No registry means no plugins; an unreadable
-    file is warned about, naming it.
+    :func:`claude_skills_dirs`; with *project_settings* False the project's
+    settings are not read, for a folder the user has not trusted. No registry
+    means no plugins; an unreadable file is warned about, naming it.
     """
     claude = Path.home() / ".claude"
     registry = claude / "plugins" / "installed_plugins.json"
     project = (Path(project_dir) if project_dir is not None else Path.cwd()) / ".claude"
+    settings = [claude / "settings.json"]
+    if project_settings:
+        settings += [project / "settings.json", project / "settings.local.json"]
     where = registry
     try:
         installs = _json_object(registry, "plugins")
         enabled: dict = {}
-        for where in (
-            claude / "settings.json",
-            project / "settings.json",
-            project / "settings.local.json",
-        ):
+        for where in settings:
             enabled.update(_json_object(where, "enabledPlugins"))
     except (OSError, ValueError) as exc:
         _warn_once(f"Not listing Claude Code plugin skills: {where}", str(exc))
@@ -248,6 +261,7 @@ class SkillManager:
         project_dir: Optional[Path | str] = None,
         include_claude_roots: bool = True,
         excluded_names: Optional[Iterable[str]] = None,
+        project_trusted: Optional[Callable[[Path], bool]] = None,
     ) -> None:
         """Build a manager over the v1 discovery roots.
 
@@ -261,8 +275,14 @@ class SkillManager:
                 working directory's is used, as an unlisted ``claude-import``.
             include_claude_roots: Set False to skip the read-only import roots.
             excluded_names: Host-disabled skills, omitted from all discovery roots.
+            project_trusted: Asked with the project folder (*project_dir*, else
+                the working directory) whenever its ``.claude/skills`` exists.
+                False leaves that root out, and the project's Claude Code
+                settings unread, as gaiacpp does. ``None`` (the CLI) always
+                includes it.
         """
         self._excluded_names = frozenset(excluded_names or ())
+        self._project_trusted = project_trusted
         self._agent_dirs = [Path(p) for p in (agent_skill_dirs or [])]
         self._user_root = (
             Path(user_skills_root) if user_skills_root is not None else None
@@ -305,11 +325,12 @@ class SkillManager:
         ]
         roots.append(SkillRoot(ROOT_USER, self.user_root, read_only=False))
         if self._include_claude:
-            claude = (
-                self._claude_dirs
-                if self._claude_dirs is not None
-                else claude_skills_dirs(self._project_dir)
-            )
+            withheld = self.withheld_project_folder() is not None
+            if self._claude_dirs is not None:
+                claude = self._claude_dirs
+            else:
+                claude = claude_skills_dirs(self._project_dir)
+                claude = claude[1:] if withheld else claude
             project_skills = (
                 claude_skills_dirs(self._project_dir)[0]
                 if self._project_dir is not None and self._claude_dirs is None
@@ -325,9 +346,61 @@ class SkillManager:
             )
             if self._claude_dirs is None:
                 if self._plugin_roots is None:
-                    self._plugin_roots = claude_plugin_skill_roots(self._project_dir)
+                    self._plugin_roots = claude_plugin_skill_roots(
+                        self._project_dir, project_settings=not withheld
+                    )
                 roots.extend(self._plugin_roots)
         return roots
+
+    def withheld_project_folder(self) -> Optional[Path]:
+        """The untrusted project folder whose Claude Code files are left out, else ``None``.
+
+        Withheld when the folder has a ``.claude/skills`` to load or a
+        ``.claude/settings.json`` / ``settings.local.json`` that could turn
+        plugins on.
+        """
+        if (
+            self._project_trusted is None
+            or self._claude_dirs is not None
+            or not self._include_claude
+        ):
+            return None
+        folder = self._project_dir if self._project_dir is not None else Path.cwd()
+        claude_dir = folder / ".claude"
+        if not (
+            (claude_dir / "skills").is_dir()
+            or (claude_dir / "settings.json").is_file()
+            or (claude_dir / "settings.local.json").is_file()
+        ):
+            return None
+        try:
+            # There, .claude/skills is the user's own ~/.claude/skills.
+            if folder.resolve() == Path.home().resolve():
+                return None
+        except RuntimeError:  # no resolvable home: the folder cannot be it
+            pass
+        return None if self._project_trusted(folder) else folder
+
+    def withheld_project_skills(self, folder: Optional[Path] = None) -> list[str]:
+        """Names of the skills in the untrusted project's ``.claude/skills``, sorted.
+
+        *folder* is a :meth:`withheld_project_folder` answer already in hand.
+        """
+        folder = folder if folder is not None else self.withheld_project_folder()
+        if folder is None or not (folder / ".claude" / "skills").is_dir():
+            return []
+        root = SkillRoot(
+            ROOT_CLAUDE_PROJECT, folder / ".claude" / "skills", read_only=True
+        )
+        names = []
+        for entry in sorted(root.path.iterdir()):
+            if not (entry / SKILL_FILENAME).is_file():
+                continue
+            try:
+                names.append(_parse(entry, root).name)
+            except SkillError as exc:
+                log.debug("Untrusted project skill %s does not parse: %s", entry, exc)
+        return sorted(names)
 
     # ------------------------------------------------------------------
     # Discovery (progressive disclosure level 1 — metadata only)
@@ -580,6 +653,13 @@ class SkillManager:
     # ------------------------------------------------------------------
 
     def _not_found_message(self, name: str) -> str:
+        folder = self.withheld_project_folder()
+        if folder is not None and name in self.withheld_project_skills(folder):
+            return (
+                f"Skill {name!r} is in {folder / '.claude' / 'skills'}, but GAIA "
+                f"does not load skills from {folder}: the user has not trusted "
+                f"that folder. Tell the user; {untrusted_project_remedy(folder)}"
+            )
         known = sorted(self.discover())
         roots = ", ".join(str(r.path) for r in self.roots)
         known_text = ", ".join(known) if known else "(none discovered)"

@@ -3,7 +3,7 @@
 
 /** API client for GAIA Agent UI backend. */
 
-import type { Session, Message, FeaturedLibrary, LinkAddResult, LinkPreview, Document, SystemStatus, Settings, StreamEvent, TunnelStatus, BrowseResponse, IndexFolderResponse, MCPServerStatus, AgentInfo, CloudPriceList, SpendingReport, ChatSpending, SkillInfo, WarmUpStatus, LemonadeTarget, LemonadeFound, LemonadeTargetBody, ResourceUsage, AgentPrograms, AgentDownload, UsageReport } from '../types';
+import type { Session, Message, FeaturedLibrary, LinkAddResult, LinkPreview, Document, SystemStatus, Settings, StreamEvent, TunnelStatus, BrowseResponse, IndexFolderResponse, IndexJob, MCPServerStatus, AgentInfo, CloudPriceList, SpendingReport, ChatSpending, SkillInfo, WarmUpStatus, LemonadeTarget, LemonadeFound, LemonadeTargetBody, ResourceUsage, AgentPrograms, AgentDownload, UsageReport } from '../types';
 import type { LogReadResponse, LogSourcesResponse, ModelServerInfo, SessionSearchResponse } from '../types/api.gen';
 import type { FileDiff, TurnChanges, UndoResult, UndoSettings } from '../types/changes';
 import type { PageElementWire } from '../../services/browser-pane/contract';
@@ -11,11 +11,14 @@ import { getApiBase } from '../utils/apiBase';
 import { log } from '../utils/logger';
 import { noteBackendAnswer } from '../stores/uiAuthStore';
 import { chatDraftKey, clearSavedDraft } from '../utils/savedDraft';
+import { StreamDroppedError, StreamStalledError, StreamTimeoutError } from './apiErrors';
 
 // -- Helpers -------------------------------------------------------------------
 
 export { parseErrorDetail, parseErrorStatus, parseErrorFields, ApiError, getFriendlyError, UI_HEADER, redactSecrets, apiFetch } from './apiFetch';
 import { parseErrorDetail, parseErrorStatus, parseErrorBody, isBareInternalError, ApiError, getFriendlyError, UI_HEADER, apiFetch } from './apiFetch';
+
+export { StreamDroppedError, StreamStalledError, StreamTimeoutError } from './apiErrors';
 
 // -- System --------------------------------------------------------------------
 
@@ -293,8 +296,8 @@ export async function updateSession(id: string, data: { title?: string; title_is
     return apiFetch('PUT', `/sessions/${id}`, data);
 }
 
-export async function deleteSession(id: string): Promise<void> {
-    await apiFetch('DELETE', `/sessions/${id}`);
+export async function deleteSession(id: string, options?: { keepalive?: boolean }): Promise<void> {
+    await apiFetch('DELETE', `/sessions/${id}`, undefined, undefined, undefined, options?.keepalive);
     // Unsent text must not outlive the chat it was typed into.
     clearSavedDraft(chatDraftKey(id));
 }
@@ -388,8 +391,6 @@ export interface StreamCallbacks {
     onDone: (event: StreamEvent) => void;
     /** Error occurred. */
     onError: (error: Error) => void;
-    /** A new agent was created and registered â€” refresh the agent list. */
-    onAgentCreated?: (event: StreamEvent) => void;
     /** The backend answered the request; a wait shown before this is over. */
     onConnected?: () => void;
 }
@@ -484,30 +485,6 @@ export const SEND_WAITING_NOTICE_TEXT = 'Waiting for GAIA to start this answerâ€
 /** An attach replays at once; a slower answer means the backend is stuck or unreachable. */
 export const ATTACH_HEADER_TIMEOUT_MS = 30_000;
 
-/** The stream went silent past STREAM_IDLE_MS; the run may still be going server-side. */
-export class StreamStalledError extends Error {
-    constructor(readonly idleMs: number) {
-        super(`The connection to GAIA went silent for ${Math.round(idleMs / 1000)} s.`);
-        this.name = 'StreamStalledError';
-    }
-}
-
-/** The connection broke after the run started (network switch, proxy reset, restart). */
-export class StreamDroppedError extends Error {
-    /** `unreachable`: the request never reached GAIA, so nothing there is still answering. */
-    constructor(readonly cause: unknown, readonly unreachable = false) {
-        super(`The connection to GAIA was cut: ${cause instanceof Error ? cause.message : String(cause)}`);
-        this.name = 'StreamDroppedError';
-    }
-}
-
-/** The backend never started answering the request. */
-export class StreamTimeoutError extends Error {
-    constructor(readonly endpoint: 'send' | 'attach', readonly timeoutMs: number) {
-        super(`GAIA did not start answering within ${Math.round(timeoutMs / 1000)} s.`);
-        this.name = 'StreamTimeoutError';
-    }
-}
 
 /** Bound the wait for response headers, and say so when it runs long. */
 function watchHeaders(
@@ -659,9 +636,6 @@ async function consumeSSEResponse(
                             log.stream.error(`Stream error event:`, event.content);
                             errorReceived = true;
                             callbacks.onError(new Error(event.content || 'Unknown error'));
-                        } else if (event.type === 'agent_created') {
-                            log.stream.info(`Agent created: ${event.agent_id}`);
-                            callbacks.onAgentCreated?.(event);
                         } else if (event.type === 'mcp_status') {
                             // Settings reads the same report from GET /mcp/status; here it is only logged.
                             const servers = event.servers ?? [];
@@ -821,14 +795,8 @@ export async function deleteDocument(id: string): Promise<void> {
     return apiFetch('DELETE', `/documents/${id}`);
 }
 
-/** How far a running index has got: PDF pages read, then chunks embedded. */
-export interface IndexProgress {
-    /** `starting`: waiting for GAIA's model server to start, at launch. */
-    phase: 'starting' | 'reading' | 'embedding';
-    done: number;
-    /** Null when the count isn't known upfront (e.g. pages of a non-PDF). */
-    total: number | null;
-}
+import type { IndexProgress } from '../utils/documentLibrary.core';
+export type { IndexProgress };
 
 export async function getDocumentStatus(id: string): Promise<{
     id: string;
@@ -844,10 +812,12 @@ export async function getDocumentStatus(id: string): Promise<{
 /**
  * Where a library document opens, at `page` when given. Absolute, so it opens
  * the same in a browser tab and, from the desktop app's file:// page, in the
- * system browser (the shell hands http links to it).
+ * system browser (the shell hands http links to it). Away from the PC only the
+ * chat `sessionId` names may open its documents.
  */
-export function documentFileUrl(id: string, page?: number): string {
+export function documentFileUrl(id: string, sessionId?: string | null, page?: number): string {
     const url = new URL(`${getApiBase()}/documents/${encodeURIComponent(id)}/file`, window.location.href);
+    if (sessionId) url.searchParams.set('session_id', sessionId);
     if (page) url.hash = `page=${page}`;
     return url.href;
 }
@@ -870,13 +840,77 @@ export async function detachDocument(sessionId: string, documentId: string): Pro
 
 // -- File Browser -----------------------------------------------------------------
 
-export async function browseFiles(path?: string): Promise<BrowseResponse> {
-    const params = path ? `?path=${encodeURIComponent(path)}` : '';
-    return apiFetch('GET', `/files/browse${params}`);
+/** On a paired device, file reads name the chat and see only its folders. */
+function withChat(params: URLSearchParams, sessionId?: string | null): URLSearchParams {
+    if (sessionId) params.set('session_id', sessionId);
+    return params;
 }
 
-export async function indexFolder(folderPath: string, recursive: boolean = true): Promise<IndexFolderResponse> {
+export async function browseFiles(path?: string, sessionId?: string | null): Promise<BrowseResponse> {
+    const params = withChat(new URLSearchParams(path ? { path } : {}), sessionId).toString();
+    return apiFetch('GET', `/files/browse${params ? `?${params}` : ''}`);
+}
+
+/** Start adding a folder's documents; the server indexes them one at a time as a job. */
+export async function startIndexFolder(folderPath: string, recursive: boolean = true): Promise<IndexJob> {
     return apiFetch('POST', '/documents/index-folder', { folder_path: folderPath, recursive });
+}
+
+/** How far a folder job has got, file by file. */
+export async function getIndexJob(jobId: string): Promise<IndexJob> {
+    return apiFetch('GET', `/documents/index-jobs/${encodeURIComponent(jobId)}`);
+}
+
+/** The folder jobs the server knows: running ones first, then recent finished ones. */
+export async function listIndexJobs(): Promise<{ jobs: IndexJob[] }> {
+    return apiFetch('GET', '/documents/index-jobs');
+}
+
+/** Stop a folder job: the file it is on and the rest are left; the files already added stay. */
+export async function cancelIndexJob(jobId: string): Promise<{ cancelled: boolean; job_id: string }> {
+    return apiFetch('POST', `/documents/index-jobs/${encodeURIComponent(jobId)}/cancel`);
+}
+
+/** How often a running folder job is asked for its progress. */
+export const INDEX_JOB_POLL_MS = 1000;
+/** Reports in a row the server may fail to give before the watch gives up. */
+export const INDEX_JOB_MAX_MISSED_REPORTS = 30;
+
+/**
+ * Follow a folder job until it ends, calling `onProgress` with each report,
+ * and resolve with the final one. A report the server can't give (it is
+ * restarting, say) is retried on the next tick, up to
+ * `INDEX_JOB_MAX_MISSED_REPORTS` in a row; a job it no longer knows rejects.
+ */
+export async function watchIndexJob(job: IndexJob, onProgress?: (job: IndexJob) => void): Promise<IndexJob> {
+    let current = job;
+    let missed = 0;
+    onProgress?.(current);
+    while (current.state === 'running') {
+        await new Promise((resolve) => setTimeout(resolve, INDEX_JOB_POLL_MS));
+        try {
+            current = await getIndexJob(current.job_id);
+        } catch (err) {
+            if ((err as { httpStatus?: number } | null)?.httpStatus === 404) throw err;
+            if (++missed >= INDEX_JOB_MAX_MISSED_REPORTS) throw err;
+            continue;
+        }
+        missed = 0;
+        onProgress?.(current);
+    }
+    return current;
+}
+
+/**
+ * Add a folder's documents and wait for the job to end. `onProgress` sees each
+ * report meanwhile; the result carries the same counts the one-shot call had.
+ */
+export async function indexFolder(
+    folderPath: string,
+    recursive: boolean = true,
+    onProgress?: (job: IndexJob) => void,
+): Promise<IndexFolderResponse> {
+    return watchIndexJob(await startIndexFolder(folderPath, recursive), onProgress);
 }
 
 export async function openFileOrFolder(path: string, reveal: boolean = true, sessionId?: string): Promise<{ status: string; path: string }> {
@@ -958,7 +992,7 @@ export function uploadMedia(file: File, onProgress: (percent: number) => void, s
 
 // -- File Search & Preview ----------------------------------------------------------
 
-export async function searchFiles(query: string, fileTypes?: string, maxResults?: number): Promise<{
+export async function searchFiles(query: string, fileTypes?: string, maxResults?: number, sessionId?: string | null): Promise<{
     results: Array<{ name: string; path: string; size: number; size_display: string; extension: string; modified: string; directory: string }>;
     total: number;
     query: string;
@@ -968,10 +1002,10 @@ export async function searchFiles(query: string, fileTypes?: string, maxResults?
     const params = new URLSearchParams({ query });
     if (fileTypes) params.set('file_types', fileTypes);
     if (maxResults) params.set('max_results', String(maxResults));
-    return apiFetch('GET', `/files/search?${params}`);
+    return apiFetch('GET', `/files/search?${withChat(params, sessionId)}`);
 }
 
-export async function previewFile(path: string, lines?: number): Promise<{
+export async function previewFile(path: string, lines?: number, sessionId?: string | null): Promise<{
     path: string;
     name: string;
     size: number;
@@ -986,7 +1020,7 @@ export async function previewFile(path: string, lines?: number): Promise<{
 }> {
     const params = new URLSearchParams({ path });
     if (lines) params.set('lines', String(lines));
-    return apiFetch('GET', `/files/preview?${params}`);
+    return apiFetch('GET', `/files/preview?${withChat(params, sessionId)}`);
 }
 
 // -- Mobile Access / Tunnel -------------------------------------------------------
