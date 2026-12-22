@@ -12,6 +12,30 @@ GAIA (Generative AI Is Awesome) is AMD's open-source framework for running gener
 - SDK Reference: https://amd-gaia.ai/docs/sdk
 - Guides: https://amd-gaia.ai/docs/guides
 
+## Core Principles: Earn the User's Trust
+
+**The Agent UI must build trust with the user through transparency, control and
+reliability.** These come before looks, speed of delivery and new features, and they hold
+for the TUI and the CLI too. This section is the one full copy; other files link here.
+
+- **Transparency: the user can always see what GAIA is doing and with what.** Show each
+  step, the model and whether it runs on this PC or in the cloud, what leaves the PC, how
+  full the context is, the files changed, and what went wrong. Say "not measured" rather
+  than guess. Show cost where there is one: a cloud model. A local model never shows
+  dollars, not even $0.
+- **Control: the user decides, and can stop or undo.** Permissions, model and harness mode
+  selection, local model management, context size, stop and undo are critical controls.
+  **Removing an option, or hiding it where people won't find it, is breaking
+  functionality,** even in the name of a simpler screen. Move secondary options one
+  obvious click away, in a plainly named menu. Before a redesign, list every control on
+  the screen; afterwards, show where each one is.
+- **Reliability: it works every time, and says so honestly when it doesn't.** No lost
+  messages, chats or files. A failure says what happened and what to do next. "Done" means
+  done and checked.
+
+When two of these seem to pull apart, or a design looks better without one, keep the
+control and the information and find a clearer way to show them.
+
 ## How You Communicate
 
 **Canonical output-style rule — Claude's one voice.** If a developer reads it, this

@@ -21,6 +21,14 @@ If something here conflicts with `CLAUDE.md`, `CLAUDE.md` wins.
 
 ---
 
+## Core principles
+
+GAIA must build trust with the user through **transparency, control and reliability**.
+Read [the full principles](CLAUDE.md#core-principles-earn-the-users-trust) before you change anything a user sees. Removing
+or burying an option counts as breaking functionality.
+
+---
+
 ## Working in Codex
 
 Read [CLAUDE.md](CLAUDE.md) before editing.

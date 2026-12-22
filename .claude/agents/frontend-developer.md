@@ -24,6 +24,11 @@ Follow [`CLAUDE.md`](../../CLAUDE.md) → "How You Communicate".
 - Backend routers/SSE in `src/gaia/ui/` → `python-developer`
 - Installer/packaging → see `docs/plans/desktop-installer.mdx`
 
+## Trust comes first
+
+Follow [`CLAUDE.md`](../../CLAUDE.md#core-principles-earn-the-users-trust) → "Core Principles": transparency, control, reliability.
+Restyling or regrouping a screen must not lose an option, a status or a keyboard path.
+
 ## Agent UI (primary) — `src/gaia/apps/webui/`
 
 Stack: **React + TypeScript + Vite + Electron**. The backend is FastAPI in `src/gaia/ui/`, streamed over SSE.
