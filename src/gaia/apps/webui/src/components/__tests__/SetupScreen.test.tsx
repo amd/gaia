@@ -215,6 +215,20 @@ describe('SetupScreen: checking this PC', () => {
         expect(screen.getByText(/Needs 30 GB of disk/)).toBeInTheDocument();
     });
 
+    it('says how much space is short and where, and reads it again once freed', async () => {
+        const disk_short = { need_gb: 39.1, free_gb: 14, free_up_gb: 25.1, path: 'D:\\models', model: null };
+        mockedApi.getOnboardingPreflight.mockResolvedValue({ ...HARDWARE, compatible: false, blockers: ['Not enough disk space.'], disk_short });
+        await open();
+        const alert = screen.getByText(/Not enough free disk space/).closest('[role="alert"]') as HTMLElement;
+        expect(alert).toHaveTextContent('Setup needs 39.1 GB on D:\\models, and only 14.0 GB is free. Free up 25.1 GB there, then check again.');
+        expect(alert).not.toHaveTextContent("can't run GAIA's models");
+        mockedApi.getOnboardingPreflight.mockResolvedValue(HARDWARE);
+        fireEvent.click(within(alert).getByRole('button', { name: 'Check again' }));
+        await waitFor(() => expect(screen.queryByText(/Not enough free disk space/)).not.toBeInTheDocument());
+        clickStart();
+        await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledTimes(1));
+    });
+
     it("says the model list couldn't be read and reads it again on Try again", async () => {
         mockedApi.getSetupPlan.mockRejectedValueOnce(new Error('Lemonade answered but could not list its models: 500'));
         renderSetup();
@@ -249,6 +263,24 @@ describe('SetupScreen: a cold PC (no model server yet)', () => {
         expect(mockedApi.startSetup).not.toHaveBeenCalled();
         fireEvent.click(screen.getByRole('button', { name: "Install GAIA's own" }));
         await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledExactlyOnceWith(false, false, { serverOnly: true }));
+    });
+
+    // Product bug: the app's own server came up without a setup run, and the first read stuck.
+    it('reads the GPU and NPU again once the model server answers', async () => {
+        mockedApi.getOnboardingPreflight
+            .mockResolvedValueOnce({ ...HARDWARE, lemonade_running: false, lemonade_error: 'connection refused' })
+            .mockResolvedValue(HARDWARE);
+        let answer: (p: SetupPlan) => void = () => {};
+        mockedApi.getSetupPlan.mockReturnValueOnce(new Promise((r) => { answer = r; })).mockResolvedValue(COLD_BIG());
+        renderSetup();
+        await waitFor(() => expect(mockedApi.getOnboardingPreflight).toHaveBeenCalledTimes(1));
+        await act(async () => { answer(COLD_BIG()); });
+        // All five pass, so the list folds into one line; open it to see what was found.
+        fireEvent.click(await screen.findByRole('button', { name: 'All 5 checks passed' }));
+        const device = screen.getByText('Processor, GPU and NPU').closest('li') as HTMLElement;
+        expect(device).toHaveTextContent('AMD Radeon 8060S');
+        expect(device).not.toHaveTextContent("didn't report them");
+        expect(mockedApi.getOnboardingPreflight).toHaveBeenCalledTimes(2);
     });
 
     it("doesn't offer to install GAIA's own once it is already running", async () => {
@@ -1677,6 +1709,57 @@ describe('SetupScreen: testing', () => {
         await toModels();
     });
 
+    describe('after Choose another model', () => {
+        const onDisk = (...ids: string[]) => plan(COLD_BIG().catalog!.map((e) => (ids.includes(e.id) ? { ...e, downloaded: true } : e)));
+        async function chooseAnother(after: SetupPlan) {
+            mockedApi.startSetup.mockResolvedValue(failedRun('memory'));
+            await startLocal();
+            const choose = await screen.findByRole('button', { name: 'Choose another model' });
+            mockedApi.getSetupPlan.mockResolvedValue(after);
+            const reads = mockedApi.getSetupPlan.mock.calls.length;
+            fireEvent.click(choose);
+            await waitFor(() => expect(mockedApi.getSetupPlan.mock.calls.length).toBeGreaterThan(reads));
+            return within(await screen.findByRole('region', { name: 'Recommended setup' }));
+        }
+
+        it('shows the models the run downloaded as on this PC, not as a download', async () => {
+            const card = await chooseAnother(onDisk(QWEN.id, GEMMA.id, EMBED.id));
+            await waitFor(() => expect(card.queryByText('Download', { exact: true })).toBeNull());
+            await toModels();
+            expect(screen.getByText('Everything is already on this PC.')).toBeInTheDocument();
+            fireEvent.click(screen.getByRole('button', { name: 'Change models' }));
+            const row = job('Chat').getByText(QWEN.name).closest('li')!;
+            expect(row).toHaveTextContent('On this PC');
+            expect(row).not.toHaveTextContent('23.3 GB');
+        });
+
+        it('says the list may be out of date when reading it again fails, and reads it on Try again', async () => {
+            mockedApi.startSetup.mockResolvedValue(failedRun('memory'));
+            await startLocal();
+            const choose = await screen.findByRole('button', { name: 'Choose another model' });
+            mockedApi.getSetupPlan.mockRejectedValueOnce(new Error('Lemonade answered 500'));
+            fireEvent.click(choose);
+            await screen.findByRole('region', { name: 'Recommended setup' });
+            const alert = await screen.findByText("Couldn't refresh the model list, so what shows as downloaded may be out of date.");
+            expect(alert.closest('[role="alert"]')).toHaveTextContent('Lemonade answered 500');
+
+            mockedApi.getSetupPlan.mockResolvedValue(onDisk(QWEN.id, GEMMA.id, EMBED.id));
+            fireEvent.click(within(alert.closest('[role="alert"]') as HTMLElement).getByRole('button', { name: 'Try again' }));
+            await waitFor(() => expect(screen.queryByText(/Couldn't refresh the model list/)).toBeNull());
+            const card = within(screen.getByRole('region', { name: 'Recommended setup' }));
+            await waitFor(() => expect(card.queryByText('Download', { exact: true })).toBeNull());
+        });
+
+        it('still offers a model the run did not download as a download', async () => {
+            const card = await chooseAnother(onDisk(GEMMA.id, EMBED.id));
+            expect(await card.findByText('Download', { exact: true })).toBeInTheDocument();
+            await toModels();
+            const row = job('Chat').getByText(QWEN.name).closest('li')!;
+            expect(row).toHaveTextContent(/Download.*23\.3 GB/);
+            expect(row).not.toHaveTextContent('On this PC');
+        });
+    });
+
     // The Customize list holds only local models, so a failed local test left no way to the cloud.
     it('offers the cloud model after a failed local chat test', async () => {
         mockedApi.startSetup.mockResolvedValue(failedRun('stuck'));
@@ -2531,5 +2614,211 @@ describe('SetupScreen: an unreachable AMD gateway (#5604)', () => {
         const card = (await screen.findByRole('radio', { name: 'Use the AMD LLM Gateway' })).closest('section') as HTMLElement;
         await waitFor(() => expect(card).toHaveTextContent('Already set up on your Lemonade Server.'));
         expect(card).not.toHaveTextContent('Needs your gateway key.');
+    });
+});
+
+// #10946: Ready must name the agent in use when it says how documents are searched.
+describe('SetupScreen: Ready and the agent in use', () => {
+    const done = (e: typeof QWEN) => ({ ...e, downloaded: true, size_gb: 0 });
+    const READY_PLAN = () => plan([done(QWEN), done(GEMMA), done(EMBED)]);
+    const WORDS = 'Fast and light chats search by words';
+    const documentsRow = () => screen.getByText('Documents and memory').closest('div') as HTMLElement;
+
+    it('follows an agent switched on Customize, read again once Ready', async () => {
+        // The server reports what was saved: gaiapy until setup saves gaiacpp.
+        mockedApi.updateSettings.mockResolvedValue({ ...SETTINGS, flagship_agent: 'gaiacpp' });
+        mockedApi.getAgentPrograms.mockImplementation(async () => ({
+            ...AGENT_PROGRAMS, current: mockedApi.updateSettings.mock.calls.length > 0 ? 'gaiacpp' : 'gaiapy',
+        }));
+        mockedApi.getSetupPlan.mockImplementation(async () => (mockedApi.startSetup.mock.calls.length > 0 ? READY_PLAN() : COLD_BIG()));
+        await open();
+        await toModels();
+        const agent = within(await screen.findByRole('region', { name: 'Agent' }));
+        fireEvent.click(await agent.findByRole('radio', { name: /gaiacpp/ }));
+        clickContinue();
+        await waitFor(() => expect(mockedApi.updateSettings).toHaveBeenCalledWith({ flagship_agent: 'gaiacpp' }));
+        await startChatting(4000);
+        await waitFor(() => expect(documentsRow()).toHaveTextContent(WORDS));
+    });
+
+    it('reads the agent on a reload that resumes past the plan', async () => {
+        mockedApi.getSetupStatus.mockResolvedValue(READY);
+        mockedApi.getSetupPlan.mockResolvedValue(READY_PLAN());
+        mockedApi.getAgentPrograms.mockResolvedValue({ ...AGENT_PROGRAMS, current: 'gaiacpp' });
+        renderSetup();
+        await startChatting(4000);
+        expect(screen.queryByRole('region', { name: 'Recommended setup' })).toBeNull();
+        await waitFor(() => expect(documentsRow()).toHaveTextContent(WORDS));
+    });
+
+    it('names only the search model on Full-featured', async () => {
+        mockedApi.getSetupStatus.mockResolvedValue(READY);
+        mockedApi.getSetupPlan.mockResolvedValue(READY_PLAN());
+        renderSetup();
+        await startChatting(4000);
+        await waitFor(() => expect(mockedApi.getAgentPrograms).toHaveBeenCalled());
+        await act(async () => {});
+        expect(documentsRow()).toHaveTextContent(/^Documents and memoryembeddinggemma-300m$/);
+    });
+});
+
+describe('SetupScreen: a new plan before the person has chosen anything', () => {
+    const QWEN4 = { ...QWEN_READS, id: 'Qwen4-35B-A3B-GGUF', name: 'Qwen4-35B-A3B', size_gb: 37.1, full_size_gb: 37.1 };
+    const LOW_DISK = { disk: { path: 'C:\\Users\\me\\.cache', free_gb: 11.7, source: 'lemonade' as const } };
+    const picks = (id: string) => ({ chat_model: { id, user_set: false, size_gb: null, downloaded: null }, recommended_model: id });
+    /** An empty folder on a nearly full drive: Qwen4 doesn't fit, so Gemma is the pick. */
+    const EMPTY_FOLDER = () => plan([
+        { ...QWEN4, recommended: false, planned: false, selected: false }, GEMMA_CHAT, EMBED, WHISPER,
+    ], { ...LOW_DISK, ...picks(GEMMA_CHAT.id) });
+    const onDisk = { downloaded: true, size_gb: 0 };
+    /** A folder that already holds both: Qwen4 is the pick, with nothing to download but memory. */
+    const FULL_FOLDER = () => plan([
+        { ...QWEN4, ...onDisk }, { ...GEMMA_CHAT, ...onDisk, recommended: false, planned: false, selected: false }, EMBED, WHISPER,
+    ], { ...LOW_DISK, ...picks(QWEN4.id) });
+
+    async function useFolder(next: SetupPlan) {
+        fireEvent.click(await screen.findByRole('button', { name: /Use models already on this PC/ }));
+        fireEvent.change(screen.getByRole('textbox', { name: 'Models folder' }), { target: { value: 'D:\\models' } });
+        const reads = mockedApi.getSetupPlan.mock.calls.length;
+        mockedApi.getSetupPlan.mockResolvedValue(next);
+        fireEvent.click(screen.getByRole('button', { name: 'Use this folder' }));
+        await waitFor(() => expect(mockedApi.getSetupPlan.mock.calls.length).toBeGreaterThan(reads));
+        await act(async () => {});
+    }
+    const backToChecks = async () => {
+        fireEvent.click(rail().getByRole('button', { name: /Check this PC/ }));
+        await screen.findByRole('region', { name: 'What setup found' });
+    };
+
+    beforeEach(() => {
+        mockedApi.getSetupPlan.mockResolvedValue(EMPTY_FOLDER());
+        mockedApi.chooseSetupModelsFolder.mockResolvedValue({} as never);
+        mockedApi.chooseSetupChatModel.mockImplementation(async (id) => ({ ...FULL_FOLDER(), ...picks(id) }));
+        mockedApi.skipSetupModel.mockResolvedValue(FULL_FOLDER());
+    });
+
+    it('recommends and sets up Qwen4 once the models folder that holds it is chosen', async () => {
+        renderSetup();
+        await useFolder(FULL_FOLDER());
+        expect(await planScreen()).toHaveTextContent('Run Qwen4-35B-A3B');
+        clickStart();
+        await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledTimes(1));
+        // Any chat model saved here would become default_model in place of the pick.
+        expect(mockedApi.chooseSetupChatModel).not.toHaveBeenCalled();
+        expect(mockedApi.skipSetupModel).not.toHaveBeenCalled();
+    });
+
+    it('can start once the chosen folder already holds the model the disk had no room for', async () => {
+        const SHORT = { ...HARDWARE, compatible: false, blockers: ['Needs 39 GB of disk; 14 GB free.'] };
+        mockedApi.getOnboardingPreflight.mockResolvedValue(SHORT);
+        renderSetup();
+        await screen.findByRole('button', { name: /Use models already on this PC/ });
+        mockedApi.getOnboardingPreflight.mockResolvedValue(HARDWARE);
+        await useFolder(FULL_FOLDER());
+        await planScreen();
+        expect(screen.queryByText(/Needs 39 GB of disk/)).not.toBeInTheDocument();
+        clickStart();
+        await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledTimes(1));
+    });
+
+    describe('when the disk has no room for the saved chat model', () => {
+        const SHORT_FOR = (model: string | null) => ({
+            ...HARDWARE, compatible: false, blockers: ['Not enough disk space.'],
+            disk_short: { need_gb: 39.1, free_gb: 11.7, free_up_gb: 27.4, path: 'C:\\hub', model },
+        });
+        const QWEN4_SAVED = () => plan([
+            QWEN4, { ...GEMMA_CHAT, recommended: false, planned: false, selected: false }, EMBED, WHISPER,
+        ], { ...LOW_DISK, ...picks(QWEN4.id) });
+        const start = () => screen.getByRole('button', { name: /^ ?(Download and start|Test and start)$/ });
+        async function pickGemma() {
+            await toModels();
+            fireEvent.click(chatRadio(/Gemma-4-E4B-it/));
+            fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+            await waitFor(start);
+        }
+
+        beforeEach(() => mockedApi.getSetupPlan.mockResolvedValue(QWEN4_SAVED()));
+
+        it('can start with a smaller chat model picked under Customize', async () => {
+            mockedApi.getOnboardingPreflight.mockResolvedValue(SHORT_FOR(QWEN4.id));
+            await open();
+            expect(start()).toBeDisabled();
+            await pickGemma();
+            expect(screen.queryByText(/Not enough free disk space/)).not.toBeInTheDocument();
+            expect(start()).toBeEnabled();
+        });
+
+        it("stays blocked when GAIA's own drive is the full one", async () => {
+            mockedApi.getOnboardingPreflight.mockResolvedValue(SHORT_FOR(null));
+            await open();
+            await pickGemma();
+            expect(screen.getByText(/Not enough free disk space/)).toBeInTheDocument();
+            expect(start()).toBeDisabled();
+        });
+    });
+
+    it('goes back to the smaller pick when the folder is changed back', async () => {
+        mockedApi.getSetupPlan.mockResolvedValue(FULL_FOLDER());
+        renderSetup();
+        await useFolder(EMPTY_FOLDER());
+        expect(await planScreen()).toHaveTextContent('Run Gemma-4-E4B-it');
+    });
+
+    it('keeps a chat model the person picked when the plan changes', async () => {
+        mockedApi.getSetupPlan.mockResolvedValue(FULL_FOLDER());
+        await open();
+        await toModels();
+        fireEvent.click(chatRadio(/Gemma-4-E4B-it/));
+        await backToChecks();
+        await useFolder({ ...FULL_FOLDER(), left_for_apps_gb: 50 });
+        clickContinue();
+        expect(await planScreen()).toHaveTextContent('Run Gemma-4-E4B-it');
+        clickStart();
+        await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalled());
+        expect(mockedApi.chooseSetupChatModel).toHaveBeenCalledWith(GEMMA_CHAT.id, expect.anything(), false);
+    });
+
+    it('keeps an optional model the person ticked, and takes the new chat model, when the plan changes', async () => {
+        await open();
+        await toModels();
+        fireEvent.click(screen.getByRole('checkbox', { name: /Speech to text/ }));
+        await backToChecks();
+        await useFolder(FULL_FOLDER());
+        expect(await planScreen()).toHaveTextContent('Run Qwen4-35B-A3B');
+        clickStart();
+        await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalled());
+        expect(mockedApi.startSetup.mock.calls[0][2]?.extraModels).toEqual([WHISPER.id]);
+        expect(mockedApi.chooseSetupChatModel).not.toHaveBeenCalled();
+    });
+
+    it("drops last time's unfinished download when the new folder has none, and offers one it does have", async () => {
+        const half = () => plan([{ ...QWEN4, partial: true, partial_gb: 30, size_gb: 7.1 }, EMBED], picks(QWEN4.id));
+        mockedApi.getSetupPlan.mockResolvedValue(half());
+        renderSetup();
+        await screen.findByText(/Last time’s download didn’t finish/);
+        await useFolder(FULL_FOLDER());
+        await waitFor(() => expect(screen.queryByText(/Last time’s download didn’t finish/)).not.toBeInTheDocument());
+        cleanup();
+
+        mockedApi.getSetupPlan.mockResolvedValue(EMPTY_FOLDER());
+        renderSetup();
+        await useFolder(half());
+        expect(await screen.findByText(/Last time’s download didn’t finish/)).toBeInTheDocument();
+        expect(await planScreen()).toHaveTextContent('Run Qwen4-35B-A3B');
+        expect(mockedApi.startSetup).not.toHaveBeenCalled();
+    });
+
+    it('keeps what a run started with when a plan read during it picks another model', async () => {
+        const running = runStatus([progress({ id: GEMMA_CHAT.id, state: 'failed', error: 'The drive is full.', error_kind: 'disk_full', can_retry: true })], { state: 'failed' });
+        mockedApi.startSetup.mockResolvedValue(running);
+        await open();
+        mockedApi.getSetupPlan.mockResolvedValue(FULL_FOLDER());
+        const reads = mockedApi.getSetupPlan.mock.calls.length;
+        clickStart();
+        // The full disk reads the plan again.
+        await waitFor(() => expect(mockedApi.getSetupPlan.mock.calls.length).toBeGreaterThan(reads));
+        await act(async () => {});
+        fireEvent.click(rail().getByRole('button', { name: /Your setup/ }));
+        expect(await planScreen()).toHaveTextContent('Run Gemma-4-E4B-it');
     });
 });

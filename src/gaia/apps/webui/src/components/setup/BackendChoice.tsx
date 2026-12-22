@@ -54,7 +54,7 @@ export function BackendChoice({ plan, selection, onSelection, disabled = false, 
     const recommended = recommendedSelection(plan).defaultChat;
     const gpuChat = recommended && !catalog.find((e) => e.id === recommended && isNpu(e))
         ? recommended
-        : catalog.find((e) => e.chat_choice && e.gaia_model && e.support === 'verified' && !isNpu(e))?.id;
+        : catalog.find((e) => e.chat_choice && e.gaia_model && e.support === 'verified' && !e.experimental && !isNpu(e))?.id;
 
     const choose = (id: 'gpu' | 'npu') => {
         if (id === 'npu' && npuModel && !onNpu) onSelection(pickChat(selection, catalog, npuModel.id));

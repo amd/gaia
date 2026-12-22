@@ -32,6 +32,7 @@ export type SettingsSection =
     | 'devices'
     | 'automations'
     | 'memory'
+    | 'browser'
     | 'privacy'
     | 'notifications'
     | 'voice'
@@ -264,6 +265,9 @@ interface ChatState {
      *  Used when switching sessions so the incoming view never mirrors the
      *  previous session's in-flight stream (issue #1580). */
     resetStreaming: () => void;
+    /** When each chat's running turn began, so its clock survives leaving the chat and the replay on return. */
+    turnStarts: Record<string, number>;
+    setTurnStart: (sessionId: string, at: number) => void;
 
     // Agent activity (steps during current response)
     agentSteps: AgentStep[];
@@ -278,6 +282,8 @@ interface ChatState {
     addSkillStep: (step: AgentStep | null) => void;
     /** Add a finished step before the running tool call it happened inside, so steps stay in time order. */
     addStepBeforeRunningCall: (step: AgentStep) => void;
+    /** The running tool call's command printed these last lines; none is running, nothing changes. */
+    setRunningToolOutput: (lines: string[]) => void;
     /** Counts skill_use events, so the session panel's Skills section re-reads mid-reply. */
     skillUses: number;
     clearAgentSteps: () => void;
@@ -347,6 +353,8 @@ interface ChatState {
     fileBrowserFromLibrary: boolean;
     /** Open settings section, or null when settings is closed. */
     settingsSection: SettingsSection | null;
+    /** Settings was opened without naming a section; a phone shows the section list first. */
+    settingsList: boolean;
     /** Setup was asked to run again from Settings. */
     setupAgain: boolean;
     runSetupAgain: (on: boolean) => void;
@@ -409,6 +417,8 @@ interface ChatState {
     /** Open Settings › Connectors with *connectorId*'s tile open. */
     openConnectorSettings: (connectorId: string) => void;
     jumpToSetting: (jump: SettingsJump, provider?: ProviderId) => void;
+    /** Phone: go back from the open section to the list. */
+    showSettingsList: () => void;
     closeSettings: () => void;
     setShowMemoryDashboard: (show: boolean) => void;
     setShowUsageDashboard: (show: boolean) => void;
@@ -638,6 +648,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
     setStreaming: (streaming) => set(streaming ? { isStreaming: true, gaiaMood: null } : { isStreaming: false }),
     setStreamContent: (content) => set({ streamingContent: content }),
     clearStreamContent: () => set({ streamingContent: '' }),
+    turnStarts: {},
+    setTurnStart: (sessionId, at) => set((state) => ({ turnStarts: { ...state.turnStarts, [sessionId]: at } })),
     resetStreaming: () => set({ isStreaming: false, streamingContent: '', agentSteps: [], cards: [], gaiaMood: null, liveStatus: null, livePhase: null, recordingStages: null, recordingSections: null, awaitingUser: false }),
 
     // Agent activity
@@ -698,6 +710,18 @@ export const useChatStore = create<ChatState>((set, get) => ({
         }),
     addStepBeforeRunningCall: (step) =>
         set((state) => ({ agentSteps: beforeRunningCall(state.agentSteps, step) })),
+    setRunningToolOutput: (lines) =>
+        set((state) => {
+            for (let i = state.agentSteps.length - 1; i >= 0; i--) {
+                const step = state.agentSteps[i];
+                if (step.type !== 'tool') continue;
+                if (!step.active) return state;
+                const steps = [...state.agentSteps];
+                steps[i] = { ...step, liveOutput: lines };
+                return { agentSteps: steps };
+            }
+            return state;
+        }),
     skillUses: 0,
     clearAgentSteps: () => set({ agentSteps: [], liveStatus: null, livePhase: null, recordingStages: null, recordingSections: null, awaitingUser: false }),
     gaiaMood: null,
@@ -787,6 +811,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     showFileBrowser: false,
     fileBrowserFromLibrary: false,
     settingsSection: null,
+    settingsList: false,
     setupAgain: false,
     runSetupAgain: (on) => set({ setupAgain: on }),
     settingsProvider: null,
@@ -858,19 +883,23 @@ export const useChatStore = create<ChatState>((set, get) => ({
     leaveFileBrowser: () => set({ showFileBrowser: false, fileBrowserFromLibrary: false }),
     openSettings: (section, provider) => set((s) => ({
         settingsSection: section ?? s.lastSettingsSection,
+        settingsList: section === undefined,
         settingsProvider: provider ?? null,
         settingsConnector: null,
         settingsJump: null,
     })),
     openConnectorSettings: (connectorId) => set({
         settingsSection: 'connectors',
+        settingsList: false,
         settingsProvider: null,
         settingsConnector: connectorId,
         settingsJump: null,
     }),
-    jumpToSetting: (jump, provider) => set({ settingsSection: jump.section, settingsProvider: provider ?? null, settingsConnector: null, settingsJump: jump }),
+    jumpToSetting: (jump, provider) => set({ settingsSection: jump.section, settingsList: false, settingsProvider: provider ?? null, settingsConnector: null, settingsJump: jump }),
+    showSettingsList: () => set({ settingsList: true, settingsJump: null }),
     closeSettings: () => set((s) => ({
         settingsSection: null,
+        settingsList: false,
         settingsProvider: null,
         settingsConnector: null,
         settingsJump: null,

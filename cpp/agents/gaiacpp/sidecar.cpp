@@ -39,6 +39,7 @@
 #include <gaia/model_registry.h>
 #include <gaia/secrets.h>
 #include <gaia/security.h>
+#include <gaia/shell_audit.h>
 #include <gaia/shell_guard.h>
 #include <gaia/skill_library.h>
 
@@ -294,6 +295,10 @@ public:
     void printToolProgress(const std::string& phase, const std::string& m) override {
         emit({{"type", "status"}, {"message", m}, {"phase", phase}});
     }
+    void printToolOutput(const std::vector<std::string>& lines) override {
+        if (lines.empty()) return;
+        emit({{"type", "status"}, {"phase", "command_output"}, {"message", lines.back()}, {"lines", lines}});
+    }
     void printHistoryCut(const std::string& m, int turns, long tokens, bool) override {
         emit({{"type", "status"}, {"message", m}, {"history_cut", {{"turns", turns}, {"tokens", tokens}}}});
     }
@@ -407,7 +412,12 @@ std::string toolCategory(const ToolInfo& t) {
         {"file_read", "file_io"}, {"file_write", "file_io"}, {"file_edit", "file_io"},
         {"file_search", "file_search"}, {"bash_execute", "shell"}, {"wait_for_condition", "shell"}, {"env_inspect", "shell"},
         {"get_shell_state", "shell"}, {"reset_shell_session", "shell"},
-        {"web_fetch", "browser"}, {"web_search", "browser"}, {"index_document", "rag"}, {"query_documents", "rag"},
+        {"web_fetch", "browser"}, {"web_search", "browser"},
+        {"browser_open", "browser"}, {"browser_snapshot", "browser"}, {"browser_click", "browser"},
+        {"browser_type", "browser"}, {"browser_upload", "browser"}, {"browser_scroll", "browser"}, {"browser_batch", "browser"},
+        {"browser_find", "browser"}, {"browser_back", "browser"}, {"browser_tabs", "browser"},
+        {"browser_browse", "browser"}, {"browser_wait_for_login", "browser"},
+        {"index_document", "rag"}, {"query_documents", "rag"},
         {"list_indexed_documents", "rag"}, {"index_codebase", "code_index"}, {"search_code", "code_index"},
         {"get_index_status", "code_index"}, {"clear_code_index", "code_index"},
         {"analyze_image", "vlm"}, {"generate_image", "sd"}, {"list_sd_models", "sd"}, {"transcribe_audio", "audio"},
@@ -579,6 +589,8 @@ struct UnreadableAttachment : std::runtime_error {
 
 // What the Agent UI reads to offer its own Start button (contract: final.failure).
 constexpr const char* kModelServerDown = "model_server_down";
+// The reply broke off after part of it was shown, and something answers at the server: `answer` keeps that part.
+constexpr const char* kReplyCut = "reply_cut";
 
 Surface surfaceOf(const std::string& name) { return name == "agent_ui" ? Surface::App : Surface::Terminal; }
 
@@ -986,6 +998,7 @@ private:
         o.memoryPrivate = s.memoryPrivate;
         if (!s.shell) s.shell = BashTools::newSession();
         o.shell = s.shell;
+        o.sessionId = s.temporary ? "" : s.id;
         Session* raw = &s;
         auto agent = std::make_unique<GaiaAgent>(cfg, o);
         agent->setMemorySessionId(s.temporary ? "" : s.id);
@@ -1038,6 +1051,10 @@ private:
         agent->setAllowedToolsStore(s.grants);
         agent->setToolConfirmCallback(
             [this, raw](const std::string& tool, const json& args) { return confirm(*raw, tool, args); });
+        // With nobody asked, the audit log is the only record of what the shell ran.
+        agent->toolRegistry().setRunObserver(shellAuditObserver([raw] { return raw->bypass.load(); }, [raw] {
+            return raw->shell && !raw->shell->cwd().empty() ? raw->shell->cwd() : raw->workingDirectory;
+        }));
         if (opts_.preApproveTools) {
             agent->setPreApproval([raw] {
                 if (raw->bypass.load()) return false;
@@ -1216,12 +1233,65 @@ private:
         const std::string autoSummary =
             s.agent ? s.agent->automationConfirmSummary(tool, args) : AutomationStore::confirmSummary(tool, args);
         const std::string learnSummary = s.agent ? s.agent->learningConfirmSummary(tool, args) : "";
-        const std::string summary = shell ? "Run: " + visible(args.value("command", ""), Shown::Command)
-                                    : pathAccess             ? approvalSummary(tool, args)
-                                    : tool == "web_fetch"    ? forwardingQuestion(args)
-                                    : !learnSummary.empty() ? learnSummary
-                                    : !autoSummary.empty()  ? autoSummary
-                                                            : "Use " + shownTool;
+        std::string browserSummary;
+        if (tool == "browser_open") {
+            const std::string url = visible(args.value("url", ""), Shown::Line);
+            browserSummary = url.empty() ? "Open GAIA Browser" : "Open " + url + " in GAIA Browser";
+        } else if (tool == "browser_snapshot") {
+            std::string origin;
+            if (s.agent && s.agent->browserPane()) {
+                try {
+                    origin = visible(s.agent->browserPane()->currentOrigin(), Shown::Line);
+                } catch (...) {
+                    origin.clear();
+                }
+            }
+            browserSummary = origin.empty() ? "Read the page in GAIA Browser" : "Read " + origin + " in GAIA Browser";
+        } else if (tool == "browser_click") {
+            browserSummary = "Click " + visible(args.value("ref", ""), Shown::Name) + " in GAIA Browser";
+        } else if (tool == "browser_type") {
+            browserSummary = "Type into " + visible(args.value("ref", ""), Shown::Name) + " in GAIA Browser";
+        } else if (tool == "browser_upload") {
+            std::string names;
+            if (args.contains("paths") && args["paths"].is_array()) {
+                size_t count = 0;
+                for (const auto& item : args["paths"]) {
+                    if (!item.is_string()) continue;
+                    const std::string base = fs::u8path(item.get<std::string>()).filename().u8string();
+                    if (!names.empty()) names += ", ";
+                    names += visible(base.empty() ? item.get<std::string>() : base, Shown::Name);
+                    if (++count >= 3) break;
+                }
+                if (args["paths"].size() > 3) names += " (+" + std::to_string(args["paths"].size() - 3) + " more)";
+            }
+            std::string destOrigin;
+            if (s.agent && s.agent->browserPane()) {
+                try {
+                    destOrigin = visible(s.agent->browserPane()->currentOrigin(), Shown::Line);
+                } catch (...) {
+                    destOrigin.clear();
+                }
+            }
+            const std::string dest = destOrigin.empty() ? "in GAIA Browser" : ("to " + destOrigin + " in GAIA Browser");
+            browserSummary = names.empty() ? ("Upload files " + dest) : ("Upload " + names + " " + dest);
+        } else if (tool == "browser_browse") {
+            const std::string startUrl = visible(args.value("start_url", ""), Shown::Line);
+            const std::string goal = visible(args.value("goal", ""), Shown::Line);
+            browserSummary = !startUrl.empty()
+                                 ? "Browse " + startUrl + " in GAIA Browser"
+                                 : (!goal.empty() ? "Browse in GAIA Browser: " + goal : "Browse pages with GAIA Browser");
+        } else if (tool == "browser_wait_for_login") {
+            const std::string url = visible(args.value("url", ""), Shown::Line);
+            browserSummary =
+                url.empty() ? "Wait for sign-in in GAIA Browser" : "Open " + url + " in GAIA Browser for sign-in";
+        }
+        const std::string summary = shell                     ? "Run: " + visible(args.value("command", ""), Shown::Command)
+                                    : pathAccess              ? approvalSummary(tool, args)
+                                    : tool == "web_fetch"     ? forwardingQuestion(args)
+                                    : !browserSummary.empty() ? browserSummary
+                                    : !learnSummary.empty()   ? learnSummary
+                                    : !autoSummary.empty()    ? autoSummary
+                                                              : "Use " + shownTool;
         json ev = {{"type", "needs_confirmation"},
                    {"run_id", run->id},
                    {"action", shownTool},
@@ -2283,6 +2353,7 @@ private:
                 s->agent->rebuildSystemPrompt();  // memory or indexed documents may have changed
                 if (DocumentIndex* docs = s->agent->documents()) dropRemovedPassages(history, docs->files());
                 dropDetachedReads(history, gone, s->agent->workingFolder());
+                compactBrowserSnapshots(history);
                 s->agent->setHistory(history);
                 const size_t before = s->agent->history().size();
                 if (run->cancelled) throw std::runtime_error("cancelled");
@@ -2420,6 +2491,7 @@ private:
                     if (r.value("status", "success") == "error") {
                         terminal["failed"] = true;
                         terminal["failure"] = r.value("error", r.value("result", "The turn failed"));
+                        const json cut = r.value("reply_cut", json());
                         // The server may have gone mid-turn: say so, not the transport's generic advice.
                         LemonadeClient probe(server.baseUrl);
                         probe.setApiKey(server.apiKey);
@@ -2429,6 +2501,25 @@ private:
                         if (!down.empty()) {
                             terminal["answer"] = down;
                             terminal["failure"] = nothing ? std::string(kModelServerDown) : down;
+                        }
+                        // The apps show `answer` in place of the streamed text, so it carries that text too.
+                        if (cut.is_object()) {
+                            const std::string told = cut.value("told", "");
+                            std::string note = r.value("result", "");
+                            std::string detail = cut.value("detail", "");
+                            if (nothing) {
+                                const std::string lead = kServerStoppedUnanswered;
+                                const std::string remedy = down.rfind(lead, 0) == 0 ? down.substr(lead.size()) : down;
+                                note = cut.value("note", "") + " " + remedy + note.substr((std::min)(told.size(), note.size()));
+                            } else {
+                                // A server that answers with an error may be restarting: its words are for the log,
+                                // and the next message names the fix if it stays that way.
+                                terminal["failure"] = kReplyCut;
+                                if (!down.empty()) detail += " " + down;
+                            }
+                            const std::string text = cut.value("text", "");
+                            terminal["answer"] = text.empty() ? note : text + "\n\n" + note;
+                            terminal["failure_detail"] = redactCredentials(maskCredentials(detail));
                         }
                     }
                     if (!s->temporary && !terminal.value("failed", false)) {

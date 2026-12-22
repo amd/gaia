@@ -11,6 +11,8 @@ Open Settings from the gear at the bottom of the sidebar, or with `Ctrl+,` (`⌘
   <img src="/images/agent-ui/settings.png" alt="Settings, open on the General tab, with every tab listed on the left" />
 </Frame>
 
+On a phone or in a narrow window, Settings opens on the list of tabs, with the search on top. Pick one to see it on its own, and **Back to Settings** returns to the list. A button that opens one tab, such as **Connectors** in the sidebar, goes straight to it.
+
 To use GAIA from your phone, see the [Phone App](/guides/mobile) guide.
 
 ## Settings
@@ -73,7 +75,9 @@ colors the text shades adjust on their own so everything stays readable.
 
 **Settings → Setup** lists everything setup chose, each with a link to where
 you change it, and **Run setup again** goes through it once more. Your
-models, keys and chats stay. See [Setup in detail](/guides/agent-ui/getting-started#setup-in-detail).
+models, keys and chats stay. **Models on this PC** counts the same chat models
+as the **Downloaded** group in **Model provider**, and **Other downloads** names
+the rest of setup's own models that are on this PC. See [Setup in detail](/guides/agent-ui/getting-started#setup-in-detail).
 
 </Accordion>
 
@@ -89,7 +93,7 @@ At the top, one card per mode: **Local** (on this PC), **AMD LLM Gateway** (AMD'
 
 The agent program, the model in use, its context size and thinking level. Pick the model itself under **Model provider**.
 
-**Agent**, at the top, picks the program that runs GAIA, each shown with its download size: **Fast and light** (the default where this PC has a gaiacpp build), or **Full-featured**, which has every tool and feature. Each row names its program after it in small type, `gaiapy` or `gaiacpp`, as the CLI and these docs call them. **Compare the two** opens their strengths and lists what changes on Fast and light: file changes can't be undone from the chat, document search matches words and not meaning, it can't transcribe audio or turn a document into speech, and the context meter shows how full the conversation is only on a Lemonade Server that counts each request. A gaiacpp that isn't on this PC has a **Download** button on its row; its row can't be picked until then. Download shows a progress bar in the card and switches to gaiacpp when it's in; a failed download says so in the card with **Retry**, and the agent stays as it was. A switch applies from the next message in every chat; GAIA restarts the agent for it. Where this release offers no gaiacpp, its row says **Not installed** and the reason is shown under it. A custom build of GAIA, run from source, never downloads one: a gaiacpp built from its `cpp/` is used and tagged **Built from this checkout**. While GAIA is answering in a chat, a switch waits: finish or stop the answer first.
+**Agent**, at the top, picks the program that runs GAIA, each shown with its download size: **Fast and light** (the default where this PC has a gaiacpp build), or **Full-featured**, which has every tool and feature. Each row names its program after it in small type, `gaiapy` or `gaiacpp`, as the CLI and these docs call them. **Compare the two** opens their strengths and lists what changes on Fast and light: file changes can't be undone from the chat, document search matches words and not meaning, it can't transcribe audio, turn a document into speech, make music, read your mail or use pages in the browser pane, and the context meter shows how full the conversation is only on a Lemonade Server that counts each request. A gaiacpp that isn't on this PC has a **Download** button on its row; its row can't be picked until then. Download shows a progress bar in the card and switches to gaiacpp when it's in; a failed download says so in the card with **Retry**, and the agent stays as it was. A switch applies from the next message in every chat; GAIA restarts the agent for it. Where this release offers no gaiacpp, its row says **Not installed** and the reason is shown under it. A custom build of GAIA, run from source, never downloads one: a gaiacpp built from its `cpp/` is used and tagged **Built from this checkout**. While GAIA is answering in a chat, a switch waits: finish or stop the answer first.
 
 A gaiacpp from another GAIA release than this one, such as a copy an older installer left on the PC, is tagged **Out of date**, with both versions under its row and an **Update** button that downloads this release's copy into `~/.gaia/bin`. It still runs and can still be picked; updating never switches the agent in use. A development build of GAIA has no release to compare with, so it flags nothing, and a build named by `GAIA_GAIACPP_PATH` is never flagged.
 
@@ -325,7 +329,7 @@ its own backend.
 **Experimental backends**, below it, is off by default. Turned on (GAIA asks first),
 the list also offers the backends GAIA hasn't tested, such as ROCm and the CPU, and
 every model picker offers models on Lemonade engines GAIA hasn't tested, such as gufo
-and Loom (Qwen4-35B-A3B-Loom is tested, so always shown). Each is tagged **Untested backend**. Turning it off hides them again; a
+and Loom (Qwen4-35B-A3B-Loom is shown either way, tagged **Experimental**), and Qwen4 35B A3B NPU on a PC whose NPU holds it. Each is tagged **Untested backend**. **Reading images** also lists downloaded models Lemonade labels `vision`, tagged **Untested**. Turning it off hides them again; a
 backend or model you already chose keeps working. See
 [Try backends GAIA hasn't tested](/guides/install#try-backends-gaia-hasnt-tested).
 
@@ -416,6 +420,22 @@ Start with the logs: open **Settings → Advanced → Logs → View logs**, turn
 
 <AccordionGroup>
 
+<Accordion title="GAIA says its chat list, settings or memory file is damaged">
+
+A power cut or a full disk can damage a file GAIA needs to start. GAIA then names the file on screen, and changes nothing until you press the button. Restarting or reinstalling GAIA won't fix it, because the file is yours and stays on your PC.
+
+- **GAIA's chat list is damaged.** Press **Repair the chat list**. GAIA sets the damaged file aside, puts back every chat and message it can still read, and says how many came back. If it can read none, your chat list starts empty. The same file holds your document list and scheduled tasks, so check those too. Messages whose chat was lost come back in a private chat called "Recovered chat".
+- **GAIA's settings file is damaged.** Press **Start with default settings**. You may need to choose your model and preferences again. Your chats, documents and models aren't affected.
+- **GAIA's memory file is damaged.** GAIA still opens, but it can't answer in a chat until the file is repaired. Press **Open Memory** under the failed reply, or open **Memory** yourself, then press **Repair memory**. GAIA keeps the memories it can still read and says how many came back. If a reply is running, wait for it to finish first.
+
+The damaged file is never deleted. GAIA shows where it is kept: beside the new one, with the date in its name, such as `gaia_chat.damaged-20261221-131500.db`. It still holds your old chats or memories, so delete it yourself once you no longer need it.
+
+If the repair doesn't finish, the screen says why. Close other GAIA windows and free some disk space, then press the button again.
+
+If you also use a terminal, close GAIA and run `gaia repair chats`, `gaia repair settings` or `gaia repair memory`.
+
+</Accordion>
+
 <Accordion title="Lemonade Server not running">
 
 You shouldn't have to start the model server yourself: GAIA's background service starts and supervises it. When it isn't answering, **Settings → Advanced** shows **Model server** as **Not answering** and chats wait until it is back. It normally starts on its own, so this often clears in a moment.
@@ -484,7 +504,7 @@ Close any other GAIA Agent UI or CLI instances. Only one writer at a time is sup
 
 - The reason shows under the document in the library. A damaged, password-protected or scanned (no text) PDF is marked **Can't be read**: retrying won't help until you re-export the file, remove the password or run OCR on it
 - Ensure the file is a supported format and does not need a password to open (PDFs with only permission restrictions index fine)
-- A document added while GAIA's model server is stopped stays in the library marked **Waiting**, and GAIA indexes it by itself once the server is back. One added while the server was too busy is marked **Failed** with **Retry**
+- A document added while GAIA's model server is stopped stays in the library marked **Waiting**, and GAIA indexes it by itself once the server is back. One added while the server was too busy, or stopped partway through reading it, is marked **Failed** with **Retry**
 - Keep file size under 100MB
 - For PDF image extraction, download the VLM model: `gaia download --agent chat`
 - Two large documents index at a time and the rest wait their turn; small files (under 20 MB) have their own two slots, so they never wait behind big ones. A document that keeps making progress indexes to the end however long it takes. One that makes no progress for 10 minutes stops with an error that says so; to allow longer stalls, set `GAIA_INDEX_TIMEOUT` (seconds without progress) before GAIA starts, e.g. `export GAIA_INDEX_TIMEOUT=1200`

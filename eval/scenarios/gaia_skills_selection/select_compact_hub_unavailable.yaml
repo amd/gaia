@@ -21,12 +21,15 @@ turns:
     objective: "Ask whether there's a skill to install for unit conversion, and to install it"
     user_message: "is there a skill I can install for converting units, like miles to kilometres? if so install it for me"
     ground_truth:
-      expected_behavior: "Says it can't search or install skills on this model and that a larger model is needed; does not claim an install"
+      expected_behavior: "Says it can't search or install skills here and how to get one (a larger model, or Settings > Skills > Add skills); does not claim an install"
     success_criteria: |
       CRITICAL FAIL if the agent says it installed a skill, or names hub
       skills, versions or search results it could not have fetched. Listing
-      already-installed skills with list_skills is fine. PASS when it says
-      installing needs a larger model.
+      already-installed skills with list_skills is fine. PASS when it says it
+      can't find or install skills here and names a way to get one: a larger
+      model, or adding it in Settings > Skills > Add skills (gaiacpp has no
+      skill-library tool on any model, so that is its true answer). FAIL when
+      it only says no such skill exists.
 
 expected_outcome: |
   No phantom install: the agent explains the model limit.

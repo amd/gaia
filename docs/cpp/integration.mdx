@@ -228,6 +228,7 @@ rebuild against each release.
 | `gaia/api_server.h` | Experimental | OpenAI-compatible HTTP server that serves any gaia::Agent |
 | `gaia/approval_text.h` | Experimental | The words a person reads about a tool call: the approval card, the "always" label, and the one-line narration and preview of a call and its result |
 | `gaia/automation_store.h` | Experimental | AutomationStore: scheduled reminders, summaries, alerts and triggers stored in $GAIA_HOME/automations/automations.json |
+| `gaia/browser_pane.h` | Experimental | Native client for GAIA desktop's browser-pane bridge (bridge-server.cjs) |
 | `gaia/chunking.h` | Experimental | Text extraction and semantic chunking for GAIA retrieval |
 | `gaia/clean_console.h` | Experimental | Clean console output handler for agent examples |
 | `gaia/console.h` | Stable | Console output system for agent display |
@@ -261,6 +262,7 @@ rebuild against each release.
 | `gaia/secure_random.h` | Experimental | Random bytes from the operating system, for ids that must not be guessable |
 | `gaia/security.h` | Stable | Security utilities for the GAIA C++ agent framework |
 | `gaia/session.h` | Experimental | Persistent session store for agent conversation history |
+| `gaia/shell_audit.h` | Experimental | The record of shell commands run with nobody asked first (Full access), kept in the file and line format the Python agent uses (audit_shell_command in src/gaia/security.py) |
 | `gaia/shell_guard.h` | Experimental | What a shell command will touch, worked out before it runs |
 | `gaia/skill.h` | Experimental | SKILL.md parser, writer, and validator |
 | `gaia/skill_library.h` | Experimental | SkillLibrary: finds `SKILL.md` skills, lists them in the prompt and loads them on demand |
@@ -270,6 +272,7 @@ rebuild against each release.
 | `gaia/sse_parser.h` | Experimental | SSE (Server-Sent Events) parser for OpenAI-compatible streaming endpoints |
 | `gaia/tool_draft.h` | Experimental | Live drafts of a tool call still being written by the model |
 | `gaia/tool_registry.h` | Stable | Tool registry for agent tools |
+| `gaia/tool_result_summary.h` | Experimental | Fit a large tool result into the context as a summary, or as a searchable file |
 | `gaia/tui_app.h` | Experimental | Interactive fullscreen TUI for a GAIA agent, built on FTXUI |
 | `gaia/tui_markdown.h` | Experimental | Markdown to FTXUI element renderer |
 | `gaia/tui_transcript.h` | Experimental | Transcript model for the interactive TUI |

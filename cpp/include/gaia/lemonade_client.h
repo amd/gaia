@@ -156,6 +156,7 @@ struct GAIA_API ToolCallFlood : std::runtime_error {
 ///   - checkModelLoaded()       → whether /health lists the model as in memory
 ///   - getStats()               → GET /stats
 ///   - getSystemInfo()          → GET /system-info
+///   - getHardwareInfo()        → /system-info, or the hardware it reported last
 ///   - setParams()              → POST /params
 ///   - loadModel()              → POST /load {"model_name":…, "ctx_size":…}
 ///   - ensureModelLoaded()      → load only when necessary
@@ -204,6 +205,20 @@ public:
     /// `total_slots` in /props on a bare llama.cpp server. Mirrors Python slot_count().
     ModelCapacity modelCapacity(const std::string& modelId);
 
+    /// Slots requests are pinned to, as Python's CONVERSATION_SLOT and SIDE_SLOT.
+    static constexpr int kConversationSlot = 0;
+    static constexpr int kSideSlot = 1;
+
+    /// The llama.cpp slot a chat's turns are pinned to (`id_slot`), so title, memory and summary
+    /// calls on kSideSlot never overwrite its prompt cache: kConversationSlot for a llama.cpp model
+    /// Lemonade loaded with more than one slot, else -1 (send none). Read once per model.
+    int conversationSlot(const std::string& modelId);
+
+    /// kSideSlot when modelId's turns are pinned and /health says it is loaded with more than one
+    /// slot right now, else -1 (send none). Read on every call, as Python does: a reload can drop
+    /// to one slot, and llama.cpp holds a request pinned to a missing slot indefinitely.
+    int sideSlot(const std::string& modelId);
+
     /// GET /props beside /v1 on a bare llama.cpp server. Null for a Lemonade URL, which has no /props.
     /// @throws HttpError or json::parse_error when the server cannot answer.
     json serverProps();
@@ -242,6 +257,17 @@ public:
     /// @param verbose  Include detailed hardware info
     /// Mirrors Python get_system_info().
     json getSystemInfo(bool verbose = false);
+
+    /// This PC's devices, memory and default llama.cpp backend, within seconds.
+    /// Like getSystemInfo(), but when Lemonade does not answer (it can take a
+    /// minute with no internet) this returns the hardware it last reported, kept
+    /// while the PC's memory and GPUs are unchanged. Use it for anything a chat
+    /// waits on; use getSystemInfo() for install, disk or cloud state.
+    /// @param firstWaitSec  Caps the wait when nothing was reported before.
+    /// @throws HttpError as getSystemInfo() does, except for a server that took the
+    ///         request and has not answered; then, with nothing kept, std::runtime_error.
+    /// Mirrors Python get_hardware_info().
+    json getHardwareInfo(std::optional<double> firstWaitSec = std::nullopt);
 
     /// Set server-side parameters.
     json setParams(const json& params);
@@ -434,11 +460,15 @@ private:
     bool usersServer_ = false;
     std::string loadedRecipe_;
     std::string recipeModel_;
+    std::string slotModel_;
+    int slotForModel_ = -1;
     int unloadSettleTimeoutMs_ = 120000;
     int unloadSettlePollMs_ = 200;
     bool debug_ = false;
     bool hasApiKey_ = false;
     std::string apiKeyHeaderName_;  // the header setApiKey last set, removed on the next call
+    std::string apiKeyHeaderValue_;
+    bool urlSignIn_ = true;
     size_t maxReplyBytes_ = LEMONADE_MAX_REPLY_BYTES;
     size_t maxToolCalls_ = 0;
     std::function<bool()> abortCheck_;

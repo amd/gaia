@@ -307,6 +307,10 @@ struct ToolInfo {
     bool atomic = false;
     ToolPolicy policy = ToolPolicy::ALLOW;                // default = backwards-compatible
     bool enabled = true;                                  // false = hidden from prompt + rejected on execute
+    // false = held back from the sent tool list, so it costs prompt room only
+    // when a run picks it into the starting set or reaches it through
+    // call_tool. Still searchable, still runnable, still permission-checked.
+    bool listed = true;
     std::optional<ToolValidateCallback> validateArgs;     // per-tool argument validator
 
     // MCP metadata (populated when tool comes from MCP server)
@@ -346,6 +350,10 @@ struct ToolInfo {
     /// False only when the tool never reads or changes the process's working folder
     /// (including relative paths), so a multi-chat host can run it without locking it.
     bool usesWorkingFolder = true;
+
+    /// Arguments that only title the call for a person (a command's "description").
+    /// The tool ignores them, and an approval or a no is remembered without them.
+    std::vector<std::string> displayOnlyArgs;
 };
 
 // ---- LLM Usage Statistics ----
@@ -513,6 +521,11 @@ struct AgentConfig {
     /// GAIA_EVICT_THRESHOLD and GAIA_EVICT_MIN_BATCH win.
     long evictThresholdTokens = 0;
     long evictMinBatchTokens = 0;
+    /// On a hosted model, a tool result over a quarter of the loaded window reaches the model as
+    /// a summary plus its read_tool_output id; one over half of it, or over a quarter on a local
+    /// model, is saved to the folder set with Agent::setToolResultFolder().
+    /// GAIA_TOOL_RESULT_SUMMARIES=on|off wins. Not JSON.
+    bool toolResultSummaries = true;
     /// The server is the user's own (GAIA's saved `external` choice): GAIA never reloads a
     /// model there, so the window it is loaded with is the budget. Set by the host, not JSON.
     bool usersServer = false;

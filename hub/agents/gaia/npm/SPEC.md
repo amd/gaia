@@ -561,6 +561,15 @@ before the new text or the check's next `tool_call`, and the client drops the
 `token` text since the last `tool_call`, so a turn shows one answer. A check
 that keeps the answer sends no retraction.
 
+While a shell command runs, a `status` with `"phase": "command_output"`
+carries `lines`: the command's last 5 lines that hold something, stdout and
+stderr as they arrived, escape sequences dropped, each cut to 200 characters,
+and masked as the finished result is. `message` is the last of them. One comes
+at most four times a second (twice on the Python agent), only when the lines
+change; each replaces the last, and the call's `tool_result` ends them. A
+command that prints nothing sends none, and neither does the Python agent on
+Windows, whose readers hand over output only at the end.
+
 A warning `status` (`level: "warning"`, for example configured MCP servers
 that were dropped or memory that is unavailable) may also carry `key`, a locale
 message key, and `params`, its string-valued interpolations, so a client can
@@ -699,6 +708,16 @@ connection. Cloud models go through that server too, so the provider was never
 reached; the turn fails at once instead of retrying, and its `answer` names the
 server, not the provider. Offer to start the server. Older binaries never send
 `failure`, so read it only when present.
+
+`"reply_cut"` (from `gaiacpp`) means the reply broke off part-way, for example
+because the model server stopped. Its `answer` is the text already written, a
+blank line, then a plain sentence saying what happened, so show all of it. A
+cloud provider that drops the connection is a `reply_cut` too, even before any
+text: `answer` is then only the sentence, which names the provider. It is
+sent even when the server then answers its health check with an error. If
+nothing answers there, `failure` is `"model_server_down"` and `answer` still
+keeps the text. Either way `failure_detail` holds the technical reason,
+including that health-check error: log it, don't show it.
 
 A one-shot run's `final` carries `time_limit_reached: true` when its
 `time_limit` stopped the turn (treat the answer as incomplete), and

@@ -1997,3 +1997,29 @@ textarea.mem-input { resize: vertical; }
     line-height: 1.5;
     color: var(--text-secondary);
 }
+
+/* A damaged memory file, and what its repair kept. */
+.mem-damaged {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+    margin-block: 12px;
+    padding: 16px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+}
+
+.mem-damaged h3,
+.mem-damaged p {
+    margin: 0;
+}
+
+.mem-damaged-path {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+}
+
+.mem-damaged-error {
+    color: var(--danger);
+}

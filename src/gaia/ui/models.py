@@ -188,6 +188,8 @@ class LoadedModelInfo(BaseModel):
     # requested | launch | lemonade_default; None for remote/NPU/unknown.
     backend_source: Optional[str] = None
     ctx_size: Optional[int] = None
+    # Tagged Experimental, with a warning that it may crash.
+    experimental: bool = False
 
 
 class BackendOption(BaseModel):
@@ -302,6 +304,8 @@ class WarmUpStatus(BaseModel):
     prompt_tokens: Optional[int] = None
     cached_tokens: Optional[int] = None
     error: Optional[str] = None
+    # model_server_down when the model server stopped during the load
+    error_cause: Optional[str] = None
     model: Optional[str] = None  # what the warm-up loads, once resolved
     device: Optional[str] = None  # npu | gpu | cpu; None when unknown
 
@@ -803,6 +807,8 @@ class AgentStepResponse(BaseModel):
     autoDeclined: Optional[bool] = None
     # A memory save was refused (private chat, memory off); nothing was stored, and it did not fail.
     skipped: Optional[bool] = None
+    # It ran without asking: "full_access" or "accept_edits" was on.
+    autoApproved: Optional[Literal["full_access", "accept_edits"]] = None
     # A structured warning's locale key and params (#7116), so a reopened chat
     # renders the saved warning in the reader's language, not its English label.
     key: Optional[str] = None
@@ -811,7 +817,11 @@ class AgentStepResponse(BaseModel):
     planSteps: Optional[List[str]] = None
     planNarrations: Optional[List[str]] = None
     currentStep: Optional[int] = None
+    # An update_plan list: each stage's "pending", "in_progress" or "completed".
+    stageStatuses: Optional[List[Literal["pending", "in_progress", "completed"]]] = None
     narration: Optional[str] = None
+    # The narration is the model's own words for the step, shown untranslated.
+    modelTitle: Optional[bool] = None
     timestamp: int = 0
     commandOutput: Optional[CommandOutputResponse] = None
     fileList: Optional[FileListResponse] = None
@@ -1006,7 +1016,8 @@ class DocumentResponse(BaseModel):
     # "corrupted", "encrypted", "empty" (no extractable text), "empty_file"
     # (nothing to index), "unsupported_workbook" (.xls or password-protected)
     # or "workbook_too_large" (past the .xlsx size, row or cell caps).
-    # "model_server_down" / "model_server_busy": the file is fine; retry later.
+    # "model_server_down" / "model_server_busy" / "model_server_failed": the
+    # file is fine; retry later.
     error_kind: Optional[str] = None
 
 
@@ -1103,8 +1114,8 @@ class FolderFailure(BaseModel):
 
     file: str
     # ``corrupted``, ``encrypted``, ``empty``, ``empty_file``,
-    # ``unsupported_workbook``, ``workbook_too_large``, ``model_server_down`` or
-    # ``model_server_busy``;
+    # ``unsupported_workbook``, ``workbook_too_large``, ``model_server_down``,
+    # ``model_server_busy`` or ``model_server_failed``;
     # None when the failure has no kind and only ``errors`` explains it.
     kind: Optional[str] = None
 
@@ -1126,6 +1137,64 @@ class IndexFolderResponse(BaseModel):
     errors: List[str] = Field(default_factory=list)
     # One entry per ``errors`` entry, in the same order.
     failures: List[FolderFailure] = Field(default_factory=list)
+
+
+IndexJobFileState = Literal[
+    "queued", "extracting", "embedding", "done", "failed", "cancelled"
+]
+
+
+class IndexJobFile(BaseModel):
+    """One file of a folder indexing job, and how far it has got."""
+
+    # Shown to the user: the path relative to the folder.
+    file: str
+    state: IndexJobFileState
+    # The library row, once the file is indexed.
+    doc_id: Optional[str] = None
+    chunk_count: int = 0
+    # While embedding: chunks embedded so far, and how many there are.
+    chunks_done: Optional[int] = None
+    chunks_total: Optional[int] = None
+    # While extracting a PDF: pages read so far, and the page count.
+    pages_done: Optional[int] = None
+    pages_total: Optional[int] = None
+    # Why the file failed, in words, and the kind the UI translates.
+    error: Optional[str] = None
+    error_kind: Optional[str] = None
+
+
+class IndexFolderJobResponse(IndexFolderResponse):
+    """A folder indexing job: the counts of ``IndexFolderResponse`` so far, plus each file.
+
+    ``POST /api/documents/index-folder`` answers with it at once, while
+    ``state`` is ``running``; ``GET /api/documents/index-jobs/{job_id}``
+    returns the same shape as the job goes on. ``documents`` lists the files
+    indexed so far, and the library lists them as soon as each finishes.
+    """
+
+    job_id: str
+    state: Literal["running", "done", "cancelled", "failed"]
+    # Why the job as a whole failed (``state`` is ``failed``); per-file
+    # failures are in ``errors``.
+    error: Optional[str] = None
+    folder: str
+    recursive: bool = True
+    files: List[IndexJobFile] = Field(default_factory=list)
+    total: int = 0
+
+
+class IndexJobListResponse(BaseModel):
+    """The folder jobs the server knows, running ones first."""
+
+    jobs: List[IndexFolderJobResponse] = Field(default_factory=list)
+
+
+class IndexJobCancelResponse(BaseModel):
+    """Confirmation that a folder job was told to stop; files already added stay."""
+
+    cancelled: bool
+    job_id: str
 
 
 # ── File Search & Preview ─────────────────────────────────────────────

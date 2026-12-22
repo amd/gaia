@@ -178,34 +178,65 @@ class TestOffered:
     def test_big_pc_is_offered_gemma_and_qwen4_once_lemonade_lists_it(self):
         cap = capacity_from_system_info(STRIX_HALO_128)
         listed = ["Gemma-4-E4B-it-GGUF", lc.NPU_LARGE_MODEL_NAME]
-        assert lc.npu_chat_models_that_fit(cap, listed) == list(lc.NPU_OFFERED_MODELS)
-        assert set(lc.NPU_OFFERED_MODELS) <= set(
-            lc.optional_chat_models_that_fit(cap, listed)
+        assert lc.npu_chat_models_that_fit(cap, listed, experimental=True) == list(
+            lc.NPU_OFFERED_MODELS
         )
+        assert set(lc.NPU_OFFERED_MODELS) <= set(
+            lc.optional_chat_models_that_fit(cap, listed, experimental=True)
+        )
+
+    def test_qwen4_npu_needs_experimental_backends_on(self):
+        """Unproven, so with the switch off only the user's own pick keeps it."""
+        cap = capacity_from_system_info(STRIX_HALO_128)
+        listed = [lc.NPU_LARGE_MODEL_NAME]
+        assert lc.npu_chat_models_that_fit(cap, listed, experimental=False) == [
+            lc.NPU_DEFAULT_MODEL_NAME
+        ]
+        assert lc.NPU_LARGE_MODEL_NAME not in lc.optional_chat_models_that_fit(
+            cap, listed, experimental=False
+        )
+        kept = ["user." + lc.NPU_LARGE_MODEL_NAME]
+        assert lc.npu_chat_models_that_fit(
+            cap, listed, experimental=False, keep=kept
+        ) == list(lc.NPU_OFFERED_MODELS)
+        # Keeping it never lets in one this Lemonade cannot pull.
+        assert lc.npu_chat_models_that_fit(cap, [], experimental=False, keep=kept) == [
+            lc.NPU_DEFAULT_MODEL_NAME
+        ]
+
+    def test_qwen4_npu_is_tagged_untested_backend(self):
+        from gaia.llm.backend_support import npu_build_untested, recipe_untested
+
+        assert npu_build_untested(lc.NPU_LARGE_MODEL_NAME)
+        assert recipe_untested({"id": lc.NPU_LARGE_MODEL_NAME, "recipe": "flm"})
+        assert not npu_build_untested(lc.NPU_DEFAULT_MODEL_NAME)
+        assert not recipe_untested({"id": lc.NPU_DEFAULT_MODEL_NAME, "recipe": "flm"})
 
     @pytest.mark.parametrize("listed", [None, [], ["gemma4-it-e4b-FLM"]])
     def test_a_lemonade_that_lists_no_qwen4_npu_is_offered_gemma_only(self, listed):
         """Lemonade before 2026.51.5 cannot pull it; Gemma's download is what
         installs the NPU backend, so Gemma needs no listing."""
         cap = capacity_from_system_info(STRIX_HALO_128)
-        assert lc.npu_chat_models_that_fit(cap, listed) == [lc.NPU_DEFAULT_MODEL_NAME]
+        assert lc.npu_chat_models_that_fit(cap, listed, experimental=True) == [
+            lc.NPU_DEFAULT_MODEL_NAME
+        ]
         assert lc.NPU_LARGE_MODEL_NAME not in lc.optional_chat_models_that_fit(
-            cap, listed
+            cap, listed, experimental=True
         )
 
     def test_16gb_laptop_is_not_offered_qwen4_even_when_listed(self):
         cap = capacity_from_system_info(RYZEN_AI_16)
-        assert lc.npu_chat_models_that_fit(cap, [lc.NPU_LARGE_MODEL_NAME]) == [
-            lc.NPU_DEFAULT_MODEL_NAME
-        ]
+        assert lc.npu_chat_models_that_fit(
+            cap, [lc.NPU_LARGE_MODEL_NAME], experimental=True
+        ) == [lc.NPU_DEFAULT_MODEL_NAME]
 
     @pytest.mark.parametrize("npu_gb", [32.0, 48.0])
     def test_qwen4_npu_needs_a_64gb_pc(self, npu_gb):
         """FastFlowLM's requirement: 25 GB loaded plus a 22 GB table read from disk."""
         cap = MachineCapacity(16.0, "AMD iGPU", 500.0, npu_memory_gb=npu_gb)
-        assert lc.npu_chat_models_that_fit(cap, [lc.NPU_LARGE_MODEL_NAME]) == [
-            lc.NPU_DEFAULT_MODEL_NAME
-        ]
+        assert lc.npu_chat_models_that_fit(
+            cap, [lc.NPU_LARGE_MODEL_NAME], experimental=True
+        ) == [lc.NPU_DEFAULT_MODEL_NAME]
 
     def test_gaia_init_refuses_a_saved_qwen4_npu_where_the_pickers_hide_it(
         self, monkeypatch
@@ -256,16 +287,18 @@ class TestOffered:
     def test_qwen4_npu_needs_disk_for_its_45gb_download(self):
         cap = MachineCapacity(16.0, "AMD iGPU", 30.0, npu_memory_gb=62.4)
         assert lc.NPU_LARGE_MODEL_NAME not in lc.npu_chat_models_that_fit(
-            cap, [lc.NPU_LARGE_MODEL_NAME]
+            cap, [lc.NPU_LARGE_MODEL_NAME], experimental=True
         )
 
     def test_16gb_laptop_is_offered_gemma_only(self):
         cap = capacity_from_system_info(RYZEN_AI_16)
-        assert lc.npu_chat_models_that_fit(cap) == [lc.NPU_DEFAULT_MODEL_NAME]
+        assert lc.npu_chat_models_that_fit(cap, experimental=False) == [
+            lc.NPU_DEFAULT_MODEL_NAME
+        ]
 
     def test_pc_without_npu_is_offered_neither(self):
         cap = capacity_from_system_info(NO_NPU)
-        assert lc.npu_chat_models_that_fit(cap) == []
+        assert lc.npu_chat_models_that_fit(cap, experimental=True) == []
 
 
 class TestNpuProfilePick:
@@ -345,6 +378,10 @@ class TestTuiAgrees:
         assert set(npu) == set(lc.NPU_OFFERED_MODELS)
         # The TUI hides the same models until Lemonade lists them.
         assert {i for i, e in npu.items() if e.get("listed_only")} == set(
+            lc.NPU_OPTIONAL_CHAT_MODELS
+        )
+        # ...and offers them, tagged Untested backend, only with the switch on.
+        assert {i for i, e in npu.items() if e.get("untested")} == set(
             lc.NPU_OPTIONAL_CHAT_MODELS
         )
         for model_id, entry in npu.items():

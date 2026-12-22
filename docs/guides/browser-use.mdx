@@ -54,10 +54,11 @@ saved sign-ins back as it opens each site.
 
 | Tool | What it does | Needs approval |
 |---|---|---|
-| `browser_open(url)` | Open a page, return its elements | the first time a chat uses a saved sign-in for that site, and when signed in |
+| `browser_open(url?)` | Open a page and return its elements; in GAIA desktop, omit `url` to reveal the browser pane | the first time a chat uses a saved sign-in for that site, and when signed in |
 | `browser_snapshot()` | Re-read the current page | no (in the browser pane: other sites, and frames from sites not yet approved) |
 | `browser_click(ref)` | Click an element; `ref` is a snapshot ref like `g2e5`, or `p1` for an element the user [picked in the pane](/guides/agent-ui/desktop#send-page-elements-to-the-chat) | only when signed in |
 | `browser_type(ref, text, press_enter)` | Fill a field or pick an option | only when signed in |
+| `browser_upload(ref, paths)` | Upload 1 to 10 local workspace files to a file input or upload button (browser pane only; credential files and paths outside the workspace are blocked) | always |
 | `browser_login(url)` | Hand over for sign-in, then save the session | always |
 | `browser_sessions()` | List sites with a saved sign-in | no |
 | `browser_back()` | Go back a page | no |

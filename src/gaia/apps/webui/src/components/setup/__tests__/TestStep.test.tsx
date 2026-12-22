@@ -101,6 +101,21 @@ describe('Test step', () => {
         expect(onChooseAnother).toHaveBeenCalledTimes(1);
     });
 
+    it.each<[SetupTest['kind'], NonNullable<SetupTest['cause']>, string]>([
+        ['stuck', 'server_crashed', 'The model server stopped partway through the test. The model file is fine.'],
+        ['memory', 'graphics_memory', "The model server couldn't get the graphics memory it needed. The model file is fine."],
+    ])('for a %s model server (%s) names graphics memory and tests again first, with no re-download', (kind, cause, why) => {
+        const { onRetry } = show([row('chat', 'failed', { subject: QWEN.id, kind, cause, error: 'backend_watchdog_reset' })], 'failed');
+        expect(rowOf(/Chat: loads and answers/)).toHaveTextContent(why);
+        const alert = screen.getByRole('alert');
+        expect(alert).toHaveTextContent("Another program may be using this PC's graphics memory. Close it and test again, or choose a smaller model.");
+        expect(within(alert).queryByRole('button', { name: /Download .* again/ })).not.toBeInTheDocument();
+        const again = within(alert).getByRole('button', { name: 'Test again' });
+        expect(again).toHaveClass('btn-primary');
+        fireEvent.click(again);
+        expect(onRetry).toHaveBeenCalledTimes(1);
+    });
+
     it('offers no local model picker on a cloud setup', () => {
         render(
             <TestStep

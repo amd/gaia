@@ -82,6 +82,11 @@ using ModelGate =
 /// it is none of those. Read from the exception's type and HTTP status, never its text.
 GAIA_API std::string errorKindOf(const std::exception& e);
 
+/// Why a bash_execute command failed, or nullopt when it didn't or `tool` is another tool: a
+/// non-zero exit (unless the result marks it expected_exit, as grep's 1 for no match), the time
+/// limit, or a stop. The same rule as the Agent UI's tool_result_failed.
+GAIA_API std::optional<std::string> shellCommandFailure(const std::string& tool, const json& result);
+
 /// A result the final answer reports that the turn's record doesn't show.
 struct ClaimGap {
     enum class Kind {
@@ -247,6 +252,21 @@ public:
     /// history's length before the turn finds the turn's own messages from it.
     size_t messagesRemovedLastTurn() const { return removedLastTurn_; }
 
+    /// The agent-loop step the query in progress is on (0 before its first step).
+    int turnStep() const { return turnStep_; }
+
+    /// Tool calls the query in progress has made, and how many of them failed.
+    struct TurnToolCallCounts {
+        int calls = 0;
+        int errors = 0;
+    };
+    TurnToolCallCounts turnToolCallCounts() const {
+        TurnToolCallCounts counts;
+        counts.calls = static_cast<int>(turnToolCalls_.size());
+        for (const auto& call : turnToolCalls_) counts.errors += call.ok() ? 0 : 1;
+        return counts;
+    }
+
     /// Get a snapshot of the current conversation history (for session persistence).
     /// Returns a copy to avoid races with processQuery() on another thread.
     std::vector<Message> history() const {
@@ -265,7 +285,8 @@ public:
     /// Request cancellation of the current processQuery() run.
     /// The agent loop checks this flag between steps and exits early
     /// with a partial result. Safe to call from any thread.
-    /// The flag is automatically reset at the start of the next processQuery().
+    /// The flag is automatically reset at the start of the next processQuery(),
+    /// and counts only while a turn runs: requests made between turns are not cancelled.
     void requestCancel() {
         cancelled_.store(true);
         std::lock_guard<std::mutex> lock(followupMutex_);
@@ -388,6 +409,10 @@ public:
     /// Checks built-in cloud prefixes first, then asks the server once for custom `<provider>.<model>` ids.
     std::string resolveCloudProvider(const AgentConfig& cfg);
 
+    /// "Fireworks AI closed the connection before it finished." when `e` is cfg's cloud provider
+    /// dropping the connection, seen directly or through Lemonade. "" for any other failure.
+    std::string providerDropCause(const std::exception& e, const AgentConfig& cfg);
+
     /// Cached cloud provider name from an earlier catalog lookup for cfg's model, or "".
     std::string cachedCloudProvider(const AgentConfig& cfg) const;
 
@@ -508,6 +533,15 @@ protected:
     /// Tests only: move the clock the time limit is measured on forward, as a long command would.
     void advanceClockForTest(std::chrono::steady_clock::duration d) { clockSkew_ += d; }
 
+    /// This agent holds a chat: its turns go to the model's conversation slot
+    /// (LemonadeClient::conversationSlot); side questions and summaries go to its side slot.
+    /// A helper running beside it leaves this off.
+    void setPinsConversationSlot(bool pins) { pinsConversationSlot_ = pins; }
+
+    /// The private folder a very large tool result is saved to (AgentConfig::toolResultSummaries);
+    /// "" (the default) sends such a result clipped, with a notice saying why.
+    void setToolResultFolder(std::string dir) { toolResultFolder_ = std::move(dir); }
+
     /// Initialize the agent after construction.
     /// Call this at the end of subclass constructors to register tools.
     /// This exists because virtual dispatch doesn't work from base constructors in C++.
@@ -524,6 +558,10 @@ protected:
     /// Return agent-specific system prompt additions.
     /// Override to customize agent behavior.
     virtual std::string getSystemPrompt() const { return ""; }
+
+    /// A rule about how to call tools, kept next to the reply format where the model reads it
+    /// last; with native tool calls (no format section) it ends the prompt instead.
+    virtual std::string toolCallRule() const { return ""; }
 
     /// What differs from one session to the next (the folder, the date). It goes
     /// after the tool list, so a model server can reuse everything before it.
@@ -634,6 +672,12 @@ protected:
         bool executed = true;
         /// Failure message reported by the tool, empty on success.
         std::string error;
+        /// Why a command the tool ran failed (shellCommandFailure()), empty when it didn't. The
+        /// tool still did its job, so succeeded stays true: the command ran, and checks of what
+        /// ran read it that way.
+        std::string commandFailure;
+        /// Whether the call worked, as the step log, the telemetry and the apps count it.
+        bool ok() const { return succeeded && commandFailure.empty(); }
     };
 
     /// Called once after each tool execution finishes and is added to turnToolCalls().
@@ -733,7 +777,8 @@ private:
     /// Fold the oldest turns of `messages` into a summary once they pass 90% of the
     /// history budget, down to half of it. `turnStart` (where this turn's own
     /// messages begin) moves with them; the count removed is added to `removed`.
-    /// A failed summary drops turns only when they no longer fit, and says so.
+    /// A failed summary drops turns only when they no longer fit, and says so; a chat resent
+    /// unchanged keeps them dropped until the turns after them outgrow the room.
     /// False when `window` is too small to summarize in, so old turns drop as before.
     bool foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, const AgentConfig& cfg, int window,
                         size_t overheadBytes, size_t& removed);
@@ -746,6 +791,11 @@ private:
     /// Say, once per conversation, that the oldest turns no longer reach the model.
     void tellHistoryDropped(int turns, long tokens);
 
+    /// One summary side call: no tools, thinking off, the side slot, bounded in time, its tokens
+    /// charged to the budget. `replyTokens` is the reply's own budget, before reasoning headroom.
+    LlmResult callSummarizer(const std::string& system, const std::string& prompt, const AgentConfig& cfg,
+                             int replyTokens);
+
     /// One summarizer call: the notes it wrote, cut to `notesCap` tokens.
     std::string writeSummaryNotes(const std::string& prompt, const AgentConfig& cfg, int notesCap);
 
@@ -757,6 +807,19 @@ private:
     /// Serialize a tool result for the conversation, keeping the full text in
     /// the output store when it has to be clipped.
     std::string recordToolOutput(const json& toolResult, int maxChars);
+
+    /// `full`, stored as output `id`, cut to its head and tail with a marker naming the id.
+    static std::string clippedOutput(const std::string& full, int maxChars, int id);
+
+    /// `toolResult` as the model sees it: recordToolOutput(), or, for a result too large for the
+    /// window, a summary or a saved-file notice (tool_result_summary.h). A tier that fails is
+    /// logged, shown as a warning, and sent clipped with a notice naming why.
+    std::string toolResultForModel(const std::string& tool, const json& toolArgs, const json& toolResult,
+                                   const AgentConfig& cfg);
+
+    /// One side call, thinking off and off the conversation's slot: a short summary of `text`.
+    std::string summarizeToolText(const std::string& tool, const json& toolArgs, const std::string& text,
+                                  const AgentConfig& cfg);
 
     /// The most characters of `tool`'s result that go into the conversation.
     int resultCharLimit(const std::string& tool, const AgentConfig& cfg) const;
@@ -863,7 +926,9 @@ private:
     RunBudget* paidBy_ = nullptr;  // countTokensToward()
     void nameBudgetStop(json& toolResult) const;
     bool userCancelRequested() const {
-        if (cancelled_.load() || (cancelCheck_ && cancelCheck_())) return true;
+        // A stopped turn's flag stays set until the next turn starts; between turns it must not
+        // cancel a model-list or load request made outside one.
+        if ((cancelled_.load() && inFlight_.load()) || (cancelCheck_ && cancelCheck_())) return true;
         std::shared_ptr<const std::vector<AddedCancelCheck>> added;
         {
             std::lock_guard<std::mutex> lock(addedCancelChecksMutex_);
@@ -988,6 +1053,10 @@ private:
     size_t removedLastTurn_ = 0;
     // A summary call is running: thinking off, and at most this many seconds.
     int sideCallTimeoutSec_ = 0;
+    bool pinsConversationSlot_ = false;
+    std::string toolResultFolder_;  // where a very large tool result is saved; "" for none
+    // callLlmResilient is sending the chat's own history: the one call that may take its slot.
+    bool chatCall_ = false;
 
     // Security: persistent allowed-tools store (shared with tools_)
     std::shared_ptr<AllowedToolsStore> allowedToolsStore_;

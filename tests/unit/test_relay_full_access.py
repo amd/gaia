@@ -194,8 +194,8 @@ class _AutoApprovingProxy(_Proxy):
         return iter(events + [{"type": "final", "answer": "done"}])
 
 
-def test_full_access_says_in_each_step_that_nobody_was_asked():
-    """Full-featured adds this note to every action full access ran unasked."""
+def test_full_access_marks_each_call_that_nobody_was_asked_about():
+    """Worded and marked as Full-featured does, so both engines look the same."""
     _, events = _relay(_AutoApprovingProxy(), True)
 
     notes = [e for e in events if e.get("type") == "status"]
@@ -205,12 +205,14 @@ def test_full_access_says_in_each_step_that_nobody_was_asked():
             "status": "warning",
             "message": "Full access is on, so GAIA didn't ask first. "
             "Writing file: /w/full-note.txt",
+            "auto_approved": {"action": "write_file", "mode": "full_access"},
         },
         {
             "type": "status",
             "status": "warning",
             "message": "Full access is on, so GAIA didn't ask first. "
-            "Running command: rm full-note.txt",
+            "Deleting full-note.txt",
+            "auto_approved": {"action": "run_shell_command", "mode": "full_access"},
         },
     ]
 

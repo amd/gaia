@@ -16,6 +16,8 @@ You don't turn a skill on. GAIA loads one when it fits, and the chat shows a hig
 
 **Settings → Skills** lists what GAIA can load, grouped by where each came from: built into GAIA, your `~/.gaia/skills` folder, the `.claude/skills` folder of the project GAIA is working in (chat uses those only once you trust the folder), or your other Claude Code skill folders and enabled Claude Code plugins. Type `/` anywhere in a message to run any of them; a plugin's skill is `/<plugin>:<skill>`, as in Claude Code. **Remove** deletes a skill you added to `~/.gaia/skills`. A skill added or removed reaches chats already open with their next message.
 
+A skill that needs a feature the model or agent program doesn't have won't load, and GAIA says what's missing instead of trying the task another way: image-gen on a smaller model, for example, or transcribe-meeting on the Fast and light agent. See [What each model can do](/guides/agent-ui/control#what-each-model-can-do).
+
 See [Starter Skills](/guides/starter-skills) and [Add skills from a link](/guides/starter-skills#add-skills-from-a-link).
 
 </Accordion>

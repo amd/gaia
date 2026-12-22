@@ -134,6 +134,16 @@ def _restore_environ():
 
 
 @pytest.fixture(autouse=True)
+def _no_tool_result_summaries(monkeypatch):
+    """Keep large tool results on the condensing path unless a test asks for summaries.
+
+    A summary is a model call; unit-test agents have no model to make it.
+    Tests of the summaries set ``GAIA_TOOL_RESULT_SUMMARIES=on`` themselves.
+    """
+    monkeypatch.setenv("GAIA_TOOL_RESULT_SUMMARIES", "off")
+
+
+@pytest.fixture(autouse=True)
 def _isolate_gaia_config(tmp_path_factory, monkeypatch):
     """Keep unit tests off the developer's real ``~/.gaia/config.json``.
 
@@ -202,6 +212,16 @@ def _forget_machine_memory(monkeypatch):
 
     monkeypatch.setattr(lemonade_client, "_CAPACITY_CACHE", {})
     monkeypatch.setattr(lemonade_client, "_SYSTEM_INFO_CACHE", {})
+
+
+@pytest.fixture(autouse=True)
+def _forget_cloud_provider_vision_cache():
+    """One test's upstream vision probe must not carry into the next."""
+    from gaia.llm import cloud_providers
+
+    cloud_providers.clear_vision_cache()
+    yield
+    cloud_providers.clear_vision_cache()
 
 
 @pytest.fixture(autouse=True)

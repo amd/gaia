@@ -42,11 +42,13 @@ import uuid
 from typing import Any, Callable, ContextManager, Dict, List, Optional
 
 from gaia.agents.base.call_risk import RISK_NOTE_ARG, SCRIPT_ARG
+from gaia.agents.base.live_output import COMMAND_OUTPUT_PHASE
 from gaia.agents.base.tool_grants import (
     PATH_ACCESS_PROMPT_TOOL,
     PROJECT_TRUST_PROMPT_TOOL,
     SITE_ARG,
 )
+from gaia.agents.base.tools import reasoning_progress_message
 from gaia.agents.tools.app_help import APP_HELP_CARD_KIND, APP_HELP_TOOL, app_card_in
 from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
 from gaia.logger import get_logger
@@ -59,6 +61,9 @@ from gaia.ui.event_narration import (
     is_private_memory_write,
     sanitize_memory_args,
     sanitize_memory_result,
+    step_reason,
+    unasked_mode,
+    unasked_notice,
 )
 from gaia.ui.sidecar.native_tools import (
     NATIVE_MUTATING_TOOLS,
@@ -148,11 +153,17 @@ def _plan_event(plan: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if not labels:
         return None
     current = plan.get("current_step")
+    at = current if isinstance(current, int) else 0
     return {
         "type": "plan",
         "steps": labels,
         "step_narrations": labels,
-        "current_step": current if isinstance(current, int) else 0,
+        "current_step": at,
+        # gaiacpp sends only the step under way; the ones before it are done.
+        "stage_statuses": [
+            "completed" if i < at else "in_progress" if i == at else "pending"
+            for i in range(len(labels))
+        ],
     }
 
 
@@ -196,6 +207,7 @@ def _augment_error_detail(detail: str, profile: RelayProfile = GAIA_PROFILE) -> 
     model server that refused the connection (an address and socket error).
     """
     from gaia.llm.providers.lemonade import LemonadeEngineStartError
+    from gaia.llm.surface_hints import MEMORY_REPAIR_HINT, surface_wording
 
     if detail.startswith(LemonadeEngineStartError.headline):
         logger.warning(
@@ -204,6 +216,8 @@ def _augment_error_detail(detail: str, profile: RelayProfile = GAIA_PROFILE) -> 
             detail,
         )
         return ENGINE_START_FAILED_MESSAGE
+    if MEMORY_REPAIR_HINT in detail:
+        return surface_wording(detail, "agent_ui")
     if (
         profile.lemonade_hint
         and not _ALREADY_ADVISED_RE.search(detail)
@@ -358,6 +372,7 @@ def _with_relayed_failure_record(
     content: str,
     failure: Optional[str],
     *,
+    detail: Optional[str] = None,
     model_id: Optional[str] = None,
     agent: Optional[str] = None,
 ) -> str:
@@ -370,7 +385,7 @@ def _with_relayed_failure_record(
 
     if RECORD_ID_RE.search(content) or (failure and RECORD_ID_RE.search(failure)):
         return content
-    reason = content or failure or ""
+    reason = detail or content or failure or ""
     if not reason:
         return content
     note = record_note(
@@ -562,17 +577,21 @@ def _dispatch_one(
             "message": str(event.get("message", "")),
         }
         skipped = event.get("auto_approved")
+        unasked = unasked_mode(status["message"])
         if isinstance(skipped, dict):
-            # Full access ran a gated tool: word it as the in-process agent does.
+            # gaiacpp ran a gated tool unasked: word it as the Python engine does.
             raw_args = skipped.get("args")
             tool, args = as_flagship_call(
                 str(skipped.get("action", "")),
                 raw_args if isinstance(raw_args, dict) else {},
             )
-            status["message"] = (
-                "Full access is on, so GAIA didn't ask first. "
-                f"{derive_narration(tool, args if isinstance(args, dict) else {})}"
+            status["message"] = unasked_notice(
+                "full_access", tool, args if isinstance(args, dict) else {}
             )
+            status["auto_approved"] = {"action": tool, "mode": "full_access"}
+        elif unasked:
+            # The Python engine sends only the line; the UI marks the call's step from it.
+            status["auto_approved"] = {"mode": unasked}
         if event.get("level") == "warning":
             status["status"] = "warning"
             if isinstance(event.get("key"), str):
@@ -590,6 +609,24 @@ def _dispatch_one(
         for key in ("phase", "words", "chars", "queue"):
             if key in event:
                 status[key] = event[key]
+        words = event.get("words")
+        if (
+            event.get("phase") == "reasoning"
+            and isinstance(words, int)
+            and not isinstance(words, bool)
+        ):
+            # gaiacpp words its count its own way; both engines say it the same.
+            status["message"] = reasoning_progress_message(words)
+        if event.get("phase") == COMMAND_OUTPUT_PHASE:
+            lines = event.get("lines")
+            if not isinstance(lines, list) or not all(
+                isinstance(line, str) for line in lines
+            ):
+                raise TypeError(
+                    f"a {COMMAND_OUTPUT_PHASE} status needs `lines`, a list of "
+                    f"strings; the agent sent {lines!r}"
+                )
+            status["lines"] = lines
         if event.get("retracts_answer"):
             status["retracts_answer"] = True
         handler._emit(status)
@@ -659,8 +696,18 @@ def _dispatch_one(
                 narration = derived
             else:
                 narration = raw_narration
+        elif tool == "run_shell_command":
+            # gaiacpp narrates the raw command; GAIA titles it in plain words.
+            narration = derived
         else:
-            narration = str(raw_narration or NATIVE_TOOL_LABELS.get(tool) or derived)
+            native_label = NATIVE_TOOL_LABELS.get(tool)
+            if raw_narration:
+                narration = raw_narration
+            elif native_label:
+                detail = derived.split(": ", 1)[1] if ": " in derived else ""
+                narration = f"{native_label}: {detail}" if detail else native_label
+            else:
+                narration = derived
         start: Dict[str, Any] = {
             "type": "tool_start",
             "tool": tool,
@@ -668,16 +715,18 @@ def _dispatch_one(
             "narration": narration,
         }
         start.update({k: event[k] for k in MCP_TOOL_FIELDS if event.get(k)})
+        args_event: Dict[str, Any] = {
+            "type": "tool_args",
+            "tool": tool,
+            "args": safe_args,
+            "detail": _format_tool_args(tool, safe_args) or label,
+            "narration": narration,
+        }
+        if narration == step_reason(tool, args_dict):
+            # The model's own words: the UI shows them as written, untranslated.
+            start["model_title"] = args_event["model_title"] = True
         handler._emit(start)
-        handler._emit(
-            {
-                "type": "tool_args",
-                "tool": tool,
-                "args": safe_args,
-                "detail": _format_tool_args(tool, safe_args) or label,
-                "narration": narration,
-            }
-        )
+        handler._emit(args_event)
         if tool in profile.mutating_tools or sent_tool in NATIVE_MUTATING_TOOLS:
             handler._emit(
                 {
@@ -798,10 +847,21 @@ def _dispatch_one(
             )
             if failure_text is not None:
                 out["failure"] = failure_text
+            # Set when a reply broke off: the answer is what it had written, so
+            # the log and the report take the technical reason, never the text.
+            detail = event.get("failure_detail")
+            detail = detail if isinstance(detail, str) and detail else None
+            if detail:
+                logger.warning(
+                    "%s relay: reply cut off mid-answer: %s", profile.agent_id, detail
+                )
+                # Judged here: the partial answer's own words say nothing about it.
+                out["retryable"] = True
             # A native sidecar writes no GF-* fault record of its own.
             out["content"] = _with_relayed_failure_record(
                 cleaned,
                 failure_text,
+                detail=detail,
                 model_id=model_id,
                 agent=profile.agent_id,
             )

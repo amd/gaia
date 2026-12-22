@@ -5,20 +5,14 @@ import { useEffect, useId, useState, type ReactNode } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { useT } from '../../i18n/useT';
 import type { SetupCatalogEntry, SetupPlan } from '../../types';
-import { UntestedBackendTag } from '../UntestedBackendTag';
+import { ExperimentalWarning } from '../ExperimentalTag';
+import { SupportTag } from '../SupportTag';
 import { formatSize } from './format';
 import { onDiskKey, statusText, tooBigText } from './ModelChecklist';
 import {
-    canCreateImages, cantRunHere, catalogOf, imageChoices, isEmbedding, isNpu, isOptional, isVision, pickChat, pickImage, pickVision, resolveVision,
+    canCreateImages, cantRunHere, catalogOf, imageChoices, isEmbedding, isNpu, isOptional, isVision, isVisionChoice, pickChat, pickImage, pickVision, resolveVision,
     sdxlOf, visionOffOnNpu, toggle, VISION_NONE, type Selection,
 } from './selection';
-
-function Support({ entry }: { entry: SetupCatalogEntry }) {
-    const t = useT();
-    if (entry.support === 'verified') return <span className="mc-chip is-verified">{t('setup.label.verified')}</span>;
-    if (entry.support === 'untested') return <span className="mc-chip is-untested">{t('setup.label.untested')}</span>;
-    return null;
-}
 
 interface RadioRowProps {
     name: string;
@@ -42,14 +36,14 @@ function RadioRow({ name, entry: e, checked, recommended, disabled, remote, onPi
                         <span className="mc-name" title={e.id}><bdi>{e.name}</bdi></span>
                         <span className="mc-chips">
                             {recommended && <span className="mc-pill">{t('setup.models.recommended')}</span>}
-                            <Support entry={e} />
-                            <UntestedBackendTag show={!!e.backend_untested} />
+                            <SupportTag support={e.support} experimental={!!e.experimental} backendUntested={!!e.backend_untested} />
                             {isNpu(e) && <bdi className="mc-chip is-npu">{t('setup.models.npu')}</bdi>}
                         </span>
                     </span>
                     <span className="mc-status">{statusText(e, t, remote)}</span>
                     {e.fits === false && <span className="mc-warn is-big" role="note"><AlertTriangle size={13} aria-hidden="true" /> {tooBigText(e, t)}</span>}
                     {e.fits === true && e.tight && <span className="mc-warn" role="note"><AlertTriangle size={13} aria-hidden="true" /> {t('setup.models.warn.tight')}</span>}
+                    <ExperimentalWarning show={!!e.experimental} />
                     {children}
                 </span>
             </label>
@@ -143,7 +137,9 @@ export function JobModels({ plan, selection, onSelection, disabled }: Props) {
     const untested = chatRows.filter((e) => e.support !== 'verified');
     const visionPick = resolveVision(catalog, selection);
     const builtIn = !!chat?.reads_images;
-    const visionRows = catalog.filter((e) => isVision(e) && e.id !== chat?.id);
+    const visionRows = catalog
+        .filter((e) => (isVisionChoice(e, !!plan.experimental_backends) || e.id === plan.vision_model) && (!builtIn || e.id !== chat?.id))
+        .sort((a, b) => Number(isVision(b) || b.reads_images) - Number(isVision(a) || a.reads_images));
     const embedder = catalog.find(isEmbedding);
     const extra = (role: string) => catalog.find((e) => isOptional(e) && e.roles.includes(role as never));
     const remote = !!plan.lemonade?.remote;
@@ -243,7 +239,7 @@ export function JobModels({ plan, selection, onSelection, disabled }: Props) {
                             checked={selection.ticked.has(embedder.id)}
                             disabled={disabled}
                             warning={selection.ticked.has(embedder.id) ? null : t('setup.job.documentsOff')}
-                            chips={<><span className="mc-pill">{t('setup.models.recommended')}</span><Support entry={embedder} /></>}
+                            chips={<><span className="mc-pill">{t('setup.models.recommended')}</span><SupportTag support={embedder.support} experimental={!!embedder.experimental} /></>}
                             onChange={(on) => set(embedder.id, on)}
                         />
                     </ul>

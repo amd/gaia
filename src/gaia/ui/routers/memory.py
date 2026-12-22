@@ -456,6 +456,21 @@ class MemoryReinitializeResponse(WireModel):
     system_context: MemorySystemContextRefresh
 
 
+class MemoryHealthResponse(WireModel):
+    """The damaged memory file, or nulls when it is sound."""
+
+    damaged: bool
+    path: Optional[str] = None
+    reason: Optional[str] = None
+
+
+class MemoryRepairResponse(WireModel):
+    """Where the damaged file is kept, and how many memories came back."""
+
+    kept_at: str
+    memories: int
+
+
 class MemoryCommitResponse(WireModel):
     """How many approved items were stored."""
 
@@ -562,6 +577,69 @@ def memory_store_info() -> Dict:
     Reads the saved choice only; it never starts or asks an agent.
     """
     return {"agent": _memory_agent(), "supports": {"goals": True}}
+
+
+# ---------------------------------------------------------------------------
+# A damaged memory file
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/api/memory/health",
+    # The answer names a path on this PC.
+    dependencies=[Depends(refuse_on_device_listener)],
+    response_model=MemoryHealthResponse,
+)
+def memory_health() -> Dict:
+    """Whether the memory file is damaged, so no retry can load it."""
+    from gaia.home_repair import find_damaged_memory
+
+    damaged = find_damaged_memory(read_rows=False)
+    if damaged is None:
+        return {"damaged": False}
+    return {"damaged": True, "path": str(damaged.path), "reason": damaged.reason}
+
+
+@router.post(
+    "/api/memory/repair",
+    dependencies=[Depends(_require_ui_header), Depends(refuse_on_device_listener)],
+    response_model=MemoryRepairResponse,
+)
+def repair_damaged_memory() -> Dict:
+    """Set a damaged memory file aside and keep the memories it still holds.
+
+    Stops the agent first: it has the file open, and would go on writing to the
+    one set aside. The next message starts it again.
+    """
+    from gaia.daemon.sidecars.errors import SidecarError
+    from gaia.home_repair import RepairError, repair_memory
+    from gaia.ui.security import FLAGSHIP_AGENT_ID
+    from gaia.ui.sidecar import daemon_client
+
+    from .._chat_helpers import active_turns_in_flight, evict_all_session_agents
+
+    if active_turns_in_flight():
+        raise HTTPException(
+            409, "A reply is running. Repair the memory once it finishes."
+        )
+    evict_all_session_agents()
+    close_store()
+    try:
+        daemon_client.stop_sidecar(FLAGSHIP_AGENT_ID)
+        result = repair_memory()
+    except (SidecarError, RepairError) as exc:
+        logger.error("[memory router] memory repair failed: %s", exc)
+        raise HTTPException(503, str(exc)) from exc
+    finally:
+        # A page that loaded meanwhile may have opened the file set aside.
+        close_store()
+    if result.kept_at is None:
+        raise HTTPException(409, "GAIA's memory file isn't damaged. Reload the page.")
+    logger.warning("Repaired memory; the damaged file is kept at %s", result.kept_at)
+    return {
+        "kept_at": str(result.kept_at),
+        "memories": result.recovered.get("knowledge", 0),
+    }
 
 
 # ---------------------------------------------------------------------------

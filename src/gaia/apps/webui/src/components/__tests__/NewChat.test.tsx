@@ -10,6 +10,7 @@ import { useModelStore } from '../../stores/modelStore';
 import * as api from '../../services/api';
 import { FlagshipMissing } from '../../utils/newTask';
 import { forgetInstalledSkills } from '../../utils/installedSkills';
+import { NEW_CHAT_DRAFT_KEY, clearSavedDraft } from '../../utils/savedDraft';
 import newChatCss from '../NewChat.css?raw';
 import type { ActiveModel, AgentProgram, AgentPrograms, Document, Settings, StartScreen, SystemStatus } from '../../types';
 
@@ -994,5 +995,24 @@ describe('NewChat when the chosen gaiacpp cannot start', () => {
 
         expect(await screen.findByText(/couldn't start its agent/)).toBeInTheDocument();
         expect(box).toHaveValue('summarize my notes');
+    });
+
+    it('keeps a message whose send fails after the box was closed (#11028)', async () => {
+        vi.mocked(api.getStartScreen).mockResolvedValue(START);
+        let fail!: () => void;
+        const onSend = vi.fn(() => new Promise<void>((_, reject) => { fail = () => reject(new Error('the model server stopped')); }));
+        const first = render(<NewChat onSend={onSend} />);
+        await screen.findByText('my-project');
+        const box = screen.getByLabelText('Message');
+        fireEvent.change(box, { target: { value: 'summarize my notes' } });
+        fireEvent.keyDown(box, { key: 'Enter' });
+        await waitFor(() => expect(onSend).toHaveBeenCalled());
+        first.unmount();
+
+        await act(async () => fail());
+        render(<NewChat onSend={vi.fn()} />);
+
+        expect(screen.getByLabelText('Message')).toHaveValue('summarize my notes');
+        clearSavedDraft(NEW_CHAT_DRAFT_KEY);
     });
 });

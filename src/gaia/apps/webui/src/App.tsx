@@ -59,6 +59,7 @@ import { FLAGSHIP_AGENT_ID, FlagshipMissing, hasFlagshipAgent, isFlagshipMissing
 import { runWhileVisible } from './utils/visibleInterval';
 import { RETRY_INITIAL_MS, retryUntilOk, type Retrier } from './utils/retry';
 import { shouldShowStartupScreen } from './utils/startupGate';
+import { DamagedFileScreen } from './components/DamagedFileScreen';
 import { StartupFailed, StartupWaiting } from './components/StartupScreen';
 import { getT, useT } from './i18n/useT';
 import { MOBILE_MAX_PX } from './utils/constants';
@@ -472,7 +473,10 @@ function App() {
 
     useEffect(() => runWhileVisible(statusPoller.start), [statusPoller]);
     // The desktop app restarts a crashed backend on a new port; re-check once it's back.
-    useEffect(() => followBackendLifecycle(() => { void checkSystemStatus(); }), [checkSystemStatus]);
+    useEffect(() => followBackendLifecycle(() => {
+        void checkSystemStatus();
+        void useDeviceStore.getState().refreshIfUnknown();
+    }), [checkSystemStatus]);
 
     // ── Chats ───────────────────────────────────────────────────────────
     const sessionFingerprint = useRef('');
@@ -579,6 +583,10 @@ function App() {
 
     // Whether paired devices exist for this window: their section and indicator show only on the PC with pairing on.
     useEffect(() => { void useDeviceStore.getState().refresh(); }, []);
+    // The first read can run before the backend answers; ask again once setup finds it.
+    useEffect(() => {
+        if (setup.state === 'ready') void useDeviceStore.getState().refreshIfUnknown();
+    }, [setup.state]);
 
     // Another client (MCP bridge) can ask this window to show a chat.
     useEffect(() => {
@@ -937,6 +945,7 @@ function App() {
     useMobileAccessRequests((on) => { void (on ? openMobileAccess() : stopMobileAccess()); });
     useEffect(() => { announceMobileAccess(tunnelActive); }, [tunnelActive]);
 
+    const damagedFile = useBackendStore((s) => s.lifecycle?.damagedFile ?? null);
     const isMobile = useMediaQuery(`(max-width: ${MOBILE_MAX_PX}px)`);
 
     // A transient status loss must not replace a UI that was already shown.
@@ -946,6 +955,15 @@ function App() {
         mainUiShownRef.current,
     );
     if (!showStartup && setup.state !== 'needed' && setup.state !== 'backendDown') mainUiShownRef.current = true;
+
+    // Nothing answers until it is repaired, whatever else was on screen.
+    if (damagedFile) {
+        return (
+            <div className="app">
+                <DamagedFileScreen file={damagedFile} onOpen={() => void useBackendStore.getState().openAfterRepair()} />
+            </div>
+        );
+    }
 
     // Nothing works without the API token; the status poll clears this once the browser signs in.
     if (signInRequired) {

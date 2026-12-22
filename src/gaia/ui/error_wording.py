@@ -34,34 +34,58 @@ def looks_like_raw_exception(text: str) -> bool:
 def plain_error(exc: BaseException) -> str:
     """One plain sentence for *exc*, never its repr.
 
-    An exception that carries a ``user_message`` says that. A transport failure
-    says what happened to the request. Any other exception whose text reads like
+    An exception that carries a ``user_message`` says that. A transport failure,
+    or a wrapper quoting one's repr, says what happened to the request. Any other exception whose text reads like
     a repr is logged in full and described by its kind only.
     """
     user_message = getattr(exc, "user_message", None)
     if isinstance(user_message, str) and user_message.strip():
         return user_message.strip()
 
-    try:
-        import requests  # pylint: disable=import-outside-toplevel
-    except ImportError:  # pragma: no cover - requests is a core dependency
-        requests = None  # type: ignore[assignment]
-    if requests is not None:
-        # Neutral about which process was called: the emit names it, and says what to do.
-        if isinstance(exc, requests.exceptions.Timeout):
-            return "the request timed out"
-        if isinstance(exc, requests.exceptions.ConnectionError):
-            if _was_dropped(exc):
-                return "the connection was closed before an answer came"
-            return "the connection was refused"
-        if isinstance(exc, requests.exceptions.RequestException):
-            return "the request failed"
-
+    said = _transport_wording(exc)
+    if said:
+        return said
     text = str(exc).strip()
     if text and not looks_like_raw_exception(text):
         return text
+    # A wrapper that quotes a transport failure's repr says what happened to the request.
+    for cause in _causes(exc):
+        said = _transport_wording(cause)
+        if said:
+            return said
     logger.warning("chat error shown without its text: %r", exc)
     return "an unexpected error; the details are in GAIA's log"
+
+
+def connection_dropped(exc: BaseException) -> bool:
+    """True when *exc* or its cause is a connection that was made and then closed."""
+    return _was_dropped(exc)
+
+
+def _transport_wording(exc: BaseException) -> str | None:
+    try:
+        import requests  # pylint: disable=import-outside-toplevel
+    except ImportError:  # pragma: no cover - requests is a core dependency
+        return None
+    # Neutral about which process was called: the emit names it, and says what to do.
+    if isinstance(exc, requests.exceptions.Timeout):
+        return "the request timed out"
+    if isinstance(exc, requests.exceptions.ConnectionError):
+        if _was_dropped(exc):
+            return "the connection was closed before an answer came"
+        return "the connection was refused"
+    if isinstance(exc, requests.exceptions.RequestException):
+        return "the request failed"
+    return None
+
+
+def _causes(exc: BaseException):
+    seen = {id(exc)}
+    cur = exc.__cause__ or exc.__context__
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        yield cur
+        cur = cur.__cause__ or cur.__context__
 
 
 def _was_dropped(exc: BaseException) -> bool:

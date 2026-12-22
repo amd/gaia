@@ -86,9 +86,14 @@ func (e Entry) SizeGB() float64 {
 }
 
 // Featured reports a row shown under "Recommended": a recommendation that is
-// not just an option.
+// neither just an option nor experimental.
 func (e Entry) Featured() bool {
-	return e.Recommended != nil && !e.Recommended.Option
+	return e.Recommended != nil && !e.Recommended.Option && !e.Recommended.Experimental
+}
+
+// Experimental reports a row the picker tags Experimental, with ExperimentalWarning.
+func (e Entry) Experimental() bool {
+	return e.Recommended != nil && e.Recommended.Experimental
 }
 
 // engine is the Lemonade recipe the row's model runs on, lower-cased.

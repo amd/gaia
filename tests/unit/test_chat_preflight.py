@@ -12,8 +12,11 @@ from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
+import requests
+import urllib3
 
 from gaia.ui._chat_helpers import _maybe_load_expected_model
+from gaia.ui.error_wording import looks_like_raw_exception
 
 # ---------------------------------------------------------------------------
 # Patch targets
@@ -270,6 +273,60 @@ def test_load_model_exception_ends_the_turn():
 
         with pytest.raises(RuntimeError, match="load failed"):
             _maybe_load_expected_model("Qwen3.5-35B-A3B-GGUF", sse_handler=_sse())
+
+
+def _load_fails_with(error):
+    """Run a pre-flight whose load raises *error*, as LemonadeClient wraps it."""
+    from gaia.llm.lemonade_client import LemonadeClientError
+
+    def load(*_a, **_k):
+        try:
+            raise error
+        except requests.exceptions.RequestException as e:
+            raise LemonadeClientError(f"Request failed: {str(e)}") from e
+
+    with (
+        patch(_LEMONADE_MANAGER) as mock_mgr,
+        patch(_HTTPX_GET, return_value=_health_ok([])),
+        patch(_LEMONADE_CLIENT) as mock_cls,
+    ):
+        mock_mgr.get_base_url.return_value = _BASE_URL
+        mock_cls.return_value.load_model.side_effect = load
+        _maybe_load_expected_model(_EXPECTED_LLM, sse_handler=_sse())
+
+
+def test_a_model_server_that_drops_the_load_says_so_plainly():
+    """#11028: the server died mid-load; the user reads a sentence, not a repr."""
+    from gaia.ui._chat_helpers import ModelServerStoppedError
+
+    reset = ConnectionResetError(10054, "An existing connection was forcibly closed")
+    dropped = requests.exceptions.ConnectionError(
+        urllib3.exceptions.ProtocolError("Connection aborted.", reset)
+    )
+    with pytest.raises(ModelServerStoppedError) as exc:
+        _load_fails_with(dropped)
+    said = str(exc.value)
+    assert said.startswith(
+        f"The model server stopped while loading {_EXPECTED_LLM}. Try again."
+    )
+    assert exc.value.failure == "model_server_down"
+    assert not looks_like_raw_exception(said)
+
+
+def test_a_refused_load_names_the_refusal_without_the_repr():
+    refused = requests.exceptions.ConnectionError(
+        "HTTPConnectionPool(host='127.0.0.1', port=13305): Max retries exceeded "
+        "(Caused by NewConnectionError('<urllib3.connection.HTTPConnection>: "
+        "Failed to establish a new connection: [WinError 10061]'))"
+    )
+    with pytest.raises(RuntimeError) as exc:
+        _load_fails_with(refused)
+    said = str(exc.value)
+    assert (
+        f"Could not load {_EXPECTED_LLM} before answering: the connection was refused."
+        in said
+    )
+    assert not looks_like_raw_exception(said)
 
 
 # ---------------------------------------------------------------------------
@@ -677,7 +734,7 @@ def test_a_turn_on_a_blocked_npu_model_says_why_instead_of_try_again(monkeypatch
         },
     }
     monkeypatch.setattr(
-        providers, "_lemonade", lambda method, path: (200, answers[path])
+        providers, "_lemonade", lambda _method, path, **_kw: (200, answers[path])
     )
 
     with (
@@ -720,7 +777,7 @@ def test_a_turn_on_an_npu_model_that_may_not_fit_still_loads(monkeypatch):
         },
     }
     monkeypatch.setattr(
-        providers, "_lemonade", lambda method, path: (200, answers[path])
+        providers, "_lemonade", lambda _method, path, **_kw: (200, answers[path])
     )
 
     with (

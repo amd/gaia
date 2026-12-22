@@ -145,10 +145,11 @@ The app then opens on its setup screen, which asks where chat should run:
   Qwen3.5-2B-GGUF (~2 GB) on a PC with 16 GB of RAM or less; Gemma-4-E4B-it-GGUF
   (~6 GB) on most larger PCs; or Qwen4-35B-A3B-GGUF (~37 GB, about 44 GB in all) on a
   64 GB+ Strix Halo or a 48 GB GPU, where enough memory is free. Where Lemonade runs AMD's Loom
-  runtime and about 49 GB is free, such as a 128 GB Strix Halo, it picks Qwen4-35B-A3B-Loom, the
-  same model compiled for Loom and writing about 1.6 times as fast. Setup installs Loom's engine
-  before that download; if Lemonade can't install it (GitHub can refuse a busy shared network),
-  the screen says so and sets up Qwen4-35B-A3B-GGUF instead. The screen says how much
+  runtime and about 49 GB is free, such as a 128 GB Strix Halo, you can choose
+  Qwen4-35B-A3B-Loom, the same model compiled for Loom and writing about 1.6 times as fast. It
+  is tagged **Experimental** because it may crash mid-chat, so setup never picks it for you.
+  Setup installs Loom's engine before that download; if Lemonade can't install it (GitHub can
+  refuse a busy shared network), setup says so and downloads nothing. The screen says how much
   memory the pick leaves for other apps. When a larger model is passed over, the screen says
   why, for example how much memory it needs and how much is free. You can pick
   another model that fits. If the download won't fit the disk, the screen says
@@ -261,7 +262,7 @@ step.
 GAIA offers only the backends it has tested: llama.cpp on Vulkan for the GPU, and
 FastFlowLM for a Ryzen AI NPU. If you test GAIA on your own Lemonade, you can opt in to
 the rest: Lemonade engines such as gufo and Loom (Qwen4-35B-A3B-Loom, the one Loom model GAIA
-has tested, is offered without it), and llama.cpp on ROCm, Metal or the
+has tested, is offered without it, tagged **Experimental**), and llama.cpp on ROCm, Metal or the
 CPU. Turn on **Experimental backends** in **Settings → Advanced → Model server**, or
 under **Run on** when you Customize setup, or from a terminal:
 

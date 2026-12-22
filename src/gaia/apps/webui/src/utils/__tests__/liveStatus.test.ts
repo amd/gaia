@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { stripIsolates } from '../../i18n/registry';
 import { tEn, translator } from '../../i18n/useT';
-import { localizeContextReason, localizeLiveStatus } from '../liveStatus';
+import { localizeContextReason, localizeLiveStatus, localizeNarration } from '../liveStatus';
 import { SEND_WAITING_NOTICE_TEXT } from '../../services/api';
 
 const ar = (label: string) => stripIsolates(localizeLiveStatus(translator('ar'), label));
@@ -29,10 +29,10 @@ describe('localizeLiveStatus', () => {
     it('leaves every known line unchanged in English', () => {
         for (const label of [
             'Reading your request',
-            'Reading the tool results',
-            'Reasoning',
-            'Reasoning — 1,234 words so far',
-            'Reasoning — 1 word so far',
+            'Going over what it found',
+            'Thinking it through',
+            'Thinking it through — 1,234 words so far',
+            'Thinking it through — 1 word so far',
             'Loading Gemma-4-E4B-it-GGUF into memory',
             'Downloading Gemma-4-E4B-it-GGUF',
             'Reconnecting to the model server…',
@@ -64,8 +64,8 @@ describe('localizeLiveStatus', () => {
     });
 
     it('keeps counts, attempts and model names in the Arabic line', () => {
-        expect(ar('Reasoning — 1,234 words so far')).toContain('الكلمات حتى الآن: 1,234');
-        expect(ar('Reasoning — 1 word so far')).toContain('كلمة واحدة');
+        expect(ar('Thinking it through — 1,234 words so far')).toContain('الكلمات حتى الآن: 1,234');
+        expect(ar('Thinking it through — 1 word so far')).toContain('كلمة واحدة');
         expect(ar('Connection lost. Reconnecting (attempt 2 of 3)…')).toContain('المحاولة 2 من 3');
         expect(ar('Loading Gemma-4-E4B-it-GGUF into memory')).toContain('جارٍ تحميل Gemma-4-E4B-it-GGUF');
     });
@@ -168,5 +168,13 @@ describe('localizeLiveStatus', () => {
 
     it('recognises the lines the UI itself writes', () => {
         expect(ar(SEND_WAITING_NOTICE_TEXT)).toContain('بانتظار أن يبدأ GAIA');
+    });
+
+    it('localizes browser_wait_for_login narration with detail in Arabic', () => {
+        const line = 'Waiting for sign-in in browser: Sign in to GitHub';
+        expect(localizeNarration(tEn, line)).toBe(line);
+        const arabic = stripIsolates(localizeNarration(translator('ar'), line));
+        expect(arabic).toContain('بانتظار تسجيل الدخول في المتصفح');
+        expect(arabic).toContain('Sign in to GitHub');
     });
 });

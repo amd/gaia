@@ -33,6 +33,7 @@ Endpoints covered:
 
 import contextlib
 import json
+import os
 import sqlite3
 from unittest.mock import MagicMock, patch
 
@@ -2885,3 +2886,84 @@ class TestDeleteForgetsOnlyFactsAboutTheUser:
         data = client.get("/api/memory/knowledge?about_user=true").json()
 
         assert [i["content"] for i in data["items"]] == ["User lives in Calgary"]
+
+
+# ---------------------------------------------------------------------------
+# A damaged memory file
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def damaged_memory(tmp_path, monkeypatch):
+    """The page on a damaged memory file, and the ids of the agents stopped."""
+    path = tmp_path / "memory.db"
+    path.write_bytes(b"not a database" * 1000)
+    monkeypatch.setenv("GAIA_MEMORY_DB", str(path))
+    stopped = []
+    monkeypatch.setattr("gaia.ui.sidecar.daemon_client.stop_sidecar", stopped.append)
+    memory_router_mod.close_store()
+    app = FastAPI()
+    app.include_router(memory_router_mod.router)
+    with TestClient(app, headers={"X-Gaia-UI": "1"}) as c:
+        yield c, path, stopped
+    memory_router_mod.close_store()
+
+
+def test_a_damaged_memory_file_is_named_and_repaired_on_request(damaged_memory):
+    client, path, stopped = damaged_memory
+    health = client.get("/api/memory/health").json()
+    assert health["damaged"] and health["path"] == str(path)
+    assert path.exists() and not stopped
+
+    done = client.post("/api/memory/repair")
+
+    assert done.status_code == 200, done.text
+    assert done.json()["memories"] == 0
+    assert os.path.exists(done.json()["kept_at"])
+    # The agent has the file open, so it goes first.
+    assert stopped == ["gaia"]
+    assert client.get("/api/memory/health").json()["damaged"] is False
+    assert client.get("/api/memory/knowledge").json()["total"] == 0
+    assert client.post("/api/memory/repair").status_code == 409
+
+
+def test_memory_is_not_repaired_under_a_running_reply(damaged_memory, monkeypatch):
+    client, path, stopped = damaged_memory
+    before = path.read_bytes()
+    monkeypatch.setattr("gaia.ui._chat_helpers.active_turns_in_flight", lambda: "busy")
+    refused = client.post("/api/memory/repair")
+    assert refused.status_code == 409 and "reply is running" in refused.text
+    assert path.read_bytes() == before and not stopped
+
+
+def test_a_memory_file_in_use_is_not_reported_as_sound(damaged_memory):
+    client, path, _ = damaged_memory
+    path.unlink()
+    MemoryStore(path).close()
+    with contextlib.closing(sqlite3.connect(path, isolation_level=None)) as other:
+        other.execute("PRAGMA locking_mode=EXCLUSIVE")
+        other.execute("BEGIN EXCLUSIVE")
+        assert client.get("/api/memory/health").json()["damaged"] is False
+        refused = client.post("/api/memory/repair")
+    assert refused.status_code == 503 and "locked" in refused.text
+    assert "close other GAIA windows" in refused.text
+
+
+def test_failed_page_loads_do_not_hold_a_damaged_file_open(damaged_memory):
+    client, path, _ = damaged_memory
+    failures = []  # Keeps each traceback, and so its half-opened store, alive.
+    for page in ("knowledge", "entities", "upcoming"):
+        with pytest.raises(sqlite3.DatabaseError) as failure:
+            client.get(f"/api/memory/{page}")
+        failures.append(failure)
+    stores = [
+        entry.frame.f_locals["self"]
+        for failure in failures
+        for entry in failure.traceback
+        if isinstance(entry.frame.f_locals.get("self"), MemoryStore)
+    ]
+    assert stores
+    for store in stores:
+        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+            store._conn.execute("SELECT 1")
+    assert client.post("/api/memory/repair").status_code == 200

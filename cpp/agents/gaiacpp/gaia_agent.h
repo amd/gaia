@@ -17,6 +17,7 @@
 
 #include <gaia/agent.h>
 #include <gaia/automation_store.h>
+#include <gaia/browser_pane.h>
 #include <gaia/document_index.h>
 #include <gaia/egress.h>
 #include <gaia/gh_policy.h>
@@ -94,6 +95,7 @@ public:
         std::string appendSystemPrompt;
         // A JSON Schema the final answer must meet, as JSON text; empty = a free-text answer.
         std::string answerSchema;
+        std::string sessionId;           // desktop chat session id for GAIA Browser pane
     };
 
     /// Have a host ask the user before a tool is refused a path outside the
@@ -114,8 +116,9 @@ public:
     /// access, --dangerously-skip-permissions). Unset = off.
     void setPreApproval(std::function<bool()> active);
 
-    /// Whether a pre-approved run may run this shell command: read-only, and one GAIA can check,
-    /// or a gh read or write a loaded skill's grant lists.
+    /// Whether a pre-approved run may run this shell command: a gh read or write a loaded skill's
+    /// grant lists, or one that would run without a card for a person too, so read-only, checkable,
+    /// inside the folders and off credential files.
     bool preApprovableShellCommand(const std::string& command) const;
 
     /// Where `command` falls under a loaded skill's `shell:execute:gh` grant: a listed read runs
@@ -131,6 +134,9 @@ public:
     /// Whether nobody can answer a card on this turn, for a host whose turns differ (the sidecar).
     /// Options::unattended says it for a whole run. Such a turn never changes a protected folder.
     void setUnattendedCheck(std::function<bool()> nobodyAnswers) { unattendedCheck_ = std::move(nobodyAnswers); }
+
+    /// Whether the tools reach anywhere the user can (Options::fullAccess, as the run was started).
+    bool fullAccess() const { return options_.fullAccess; }
 
     /// Private scratch folder created for this agent, or "" when disabled, fullAccess, or excluded by GAIA_ALLOWED_PATHS.
     const std::string& scratchDir() const { return scratchDir_; }
@@ -178,10 +184,16 @@ public:
     /// delegate_task for this agent: runs read-only helpers on stated tasks.
     ToolInfo delegateTaskTool();
 
+    /// browser_browse for this agent: isolated sliding-window autonomous multi-page browsing loop.
+    ToolInfo browserBrowseTool();
+
     /// What this turn's helpers did and used, for the run's JSON output.
     json helperStats() const;
 
     DocumentIndex* documents() { return docs_.get(); }
+    BrowserPaneSession* browserPane() const { return browserPane_.get(); }
+    /// True in a saved chat whose GAIA desktop app announced a browser pane (its discovery file exists).
+    bool browserPaneReachable() const;
 
     /// Keeps a finished turn of chat `sessionId` for search_past_conversations, as the Python
     /// agent does. Nothing is kept with memory off, in a private chat, or with no store.
@@ -269,6 +281,7 @@ public:
 protected:
     void registerTools() override;
     std::string getSystemPrompt() const override;
+    std::string toolCallRule() const override;
     std::string getSystemPromptTail() const override { return systemContext(); }
 
     /// Sends an answer back once when it says a file was saved that doesn't exist.
@@ -289,6 +302,8 @@ protected:
     void onTurnEnd() override;
     /// Keeps the result for remember's source check and flags instructions planted in it.
     void onToolResult(const std::string& name, const json& args, json& result) override;
+    /// Whether a file search or shell command looks in GAIA's own documents folder.
+    bool looksInGaiaDocuments(const std::string& name, const json& args) const;
 
     UsageStats sideUsage() const override;
 
@@ -304,6 +319,9 @@ public:
     /// Installed skills available to `/<name>` and `/<plugin>:<name>` commands, sorted by name.
     /// Empty when skills are off (`--no-skills`).
     std::vector<std::pair<std::string, std::string>> availableSkillCommands() const;
+
+    /// Split a `/gaia-browser` turn into `{notes, rest}` when `/gaia-browser` appears as a command word.
+    static std::optional<std::pair<std::string, std::string>> splitBrowserCommand(const std::string& text);
     /// Files the answer says were created or saved, as written in it.
     static std::vector<std::string> claimedFiles(const std::string& answer);
 
@@ -415,6 +433,13 @@ public:
     /// for one, and no automation was created or edited this turn. nullopt otherwise.
     static std::optional<std::string> unbackedReminderClaim(const std::string& request, const std::string& answer,
                                                             const std::vector<CallSeen>& calls);
+
+    /// Why `answer` can't be taken at its word: it says the document library or index holds
+    /// documents ("is not empty", "there are 2 documents", "contains the following:"), but the
+    /// turn's document listing came back empty and no query, listing or index call found one.
+    /// nullopt otherwise.
+    static std::optional<std::string> unbackedDocumentListing(const std::string& answer,
+                                                              const std::vector<CallSeen>& calls);
 
     /// A file or page the turn read holds text addressed to an AI assistant, and
     /// the answer doesn't tell the user about it.
@@ -595,6 +620,8 @@ private:
     /// folder it had drifted to, "" when it was inside.
     static std::string returnShellInside(const Workspace& ws, ShellSession& session);
     bool memoryOff() const { return options_.memoryOff && options_.memoryOff->load(); }
+    /// True when a connected tool (an MCP mail server) reads or sends mail.
+    bool hasMailTool() const;
     bool memoryPrivate() const { return options_.memoryPrivate && options_.memoryPrivate->load(); }
 
     Options options_;
@@ -620,12 +647,20 @@ private:
     std::vector<GuardedRefusal> guardedRefusals_;
     std::vector<PendingGuardRemoval> pendingGuardRemovals_;  // locks to remove once their edit succeeds
     long turnCount_ = 0;
+    // Tools held back from the sent list for this run's starting set. Picked on
+    // the first turn from the request's words; setListed is restored when the
+    // run resets (registerTools). The per-turn tier gate reads this list so
+    // switching a held-back tool on never lists it mid-run.
+    std::vector<std::string> heldBackTools_;
+    bool startingSetPicked_ = false;
     static std::string guardTargetKey(const std::filesystem::path& path);
     void noteGuardedRefusal(const std::string& target, const std::filesystem::path& lock);
     std::optional<GuardedRefusal> guardedRefusalFor(const std::string& target) const;
     void notePendingGuardRemoval(const std::string& target, const std::filesystem::path& lock);
     std::vector<std::string> turnHostileNames_;  // file names holding shell syntax, as the turn began
     std::string turnResearchBrief_;              // active per-turn /research instructions, cleared on turn end
+    std::string turnBrowserBrief_;               // active per-turn /gaia-browser instructions, cleared on turn end
+    std::shared_ptr<BrowserPaneSession> browserPane_;
     std::unique_ptr<SkillLibrary> skills_;
     mutable std::mutex shownCardsMu_;
     mutable std::mutex toolMaterialMu_;
@@ -667,8 +702,10 @@ private:
     std::string visionOffWhy_;
     int visionFailures_ = 0;   // the model's own failures (no description), not the server's
     int visionSuccesses_ = 0;
+    bool visionNoThinking_ = false;
 
     json delegateTasks(const json& args);
+    json runBrowserBrowse(const json& args);
     std::shared_ptr<Workspace> workspace_;  // null with full access
     std::string scratchDir_;                // private 0700 scratch dir in temp, when active and allowed
     std::shared_ptr<WebPageCache> webPages_ = std::make_shared<WebPageCache>();  // cleared each turn
@@ -676,6 +713,8 @@ private:
     std::function<bool(const std::string& path)> openGrantedPath_;
     std::function<bool()> goalRunCheck_;
     std::function<bool()> unattendedCheck_;
+    bool canAskForPaths() const;  // whether a tool call outside the folders asks the user, rather than being refused
+    std::function<bool(const std::string&)> shellReadStaysInside_;  // unset with full access
     std::function<bool()> preApproved_;  // GAIA_AUTO_APPROVE_TOOLS is answering approvals now
     bool preApprovalActive() const { return preApproved_ && preApproved_(); }
     std::vector<std::string> openedFolders_;  // opened by the user since the start; guarded by turnListingMu_

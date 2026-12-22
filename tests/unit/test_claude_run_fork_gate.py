@@ -288,7 +288,7 @@ def test_pr_review_runs_on_fork_prs():
     callers = {
         name for wf_name, name, _ in _fork_pr_callers() if wf_name == "claude.yml"
     }
-    assert {"pr-review", "pr-rereview"} <= callers
+    assert {"pr-review", "pr-rereview", "issue-handler"} <= callers
 
 
 # --- the guard catches violations (mutated copies, never the live file) -----

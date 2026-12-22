@@ -908,8 +908,10 @@ def _inspect_npu_repo(
             "new",
             "Not already listed",
             f"{name} is one of GAIA's own models, so it is not added from a link. "
-            "Your model list shows it when this PC's NPU memory holds it and its "
-            "Lemonade lists it; download it from there.",
+            "GAIA hasn't tested it, so your model list shows it only with "
+            "Experimental backends on (Settings → Advanced → Model server), when "
+            "this PC's NPU memory holds it and its Lemonade lists it; download it "
+            "from there.",
         )
     if offered:
         return fail(

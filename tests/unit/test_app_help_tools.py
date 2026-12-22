@@ -80,6 +80,7 @@ def test_dark_mode_gets_the_appearance_choice():
         ("set a custom model", "settings.advanced.custom_model"),
         ("change the model server", "settings.advanced.model_server"),
         ("connect Gmail", "settings.connectors"),
+        ("import browser logins", "settings.browser"),
     ],
 )
 def test_a_security_setting_gets_a_way_in_and_never_a_control(topic, place):

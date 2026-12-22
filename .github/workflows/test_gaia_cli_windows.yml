@@ -156,8 +156,10 @@ on:
 
 # Cancel in-progress runs when a new run is triggered
 concurrency:
+  # Queued runs wait for their turn instead of being cancelled by a newer
+  # push to the same ref, while different refs keep separate groups.
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read

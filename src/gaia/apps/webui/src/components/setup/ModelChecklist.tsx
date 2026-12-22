@@ -9,6 +9,7 @@ import type { SetupCatalogEntry, SetupModelProgress, SetupPlan } from '../../typ
 import { formatBytes, formatFitGb, formatSize } from './format';
 import { useDebounced, useTweened } from './motion';
 import { Reveal } from './Reveal';
+import { ExperimentalTag, ExperimentalWarning } from '../ExperimentalTag';
 import { UntestedBackendTag } from '../UntestedBackendTag';
 import {
     catalogOf, chatCandidates, installedOnlyRows, isEmbedding, isNpu, isVision, mainRows, moreRows,
@@ -326,9 +327,11 @@ export function ModelChecklist({ plan, selection, onToggle, onDefaultChat, label
                                                 <span className="mc-chip">{t('setup.models.purpose.chat')}</span>
                                                 {isNpu(e) && <span className="mc-chip is-npu">{t('setup.models.npu')}</span>}
                                                 <UntestedBackendTag show={!!e.backend_untested} />
+                                                <ExperimentalTag show={!!e.experimental} />
                                             </span>
                                         </span>
                                         <span className="mc-status">{t('setup.models.status.onPc')} · {t('setup.models.useAsDefault')}</span>
+                                        <ExperimentalWarning show={!!e.experimental} />
                                     </span>
                                 </label>
                             </li>
@@ -350,7 +353,7 @@ export function ModelChecklist({ plan, selection, onToggle, onDefaultChat, label
                         {candidates.length === 0 && <option value="">{t.bare('setup.models.noChat')}</option>}
                         {candidates.map((e) => (
                             <option key={e.id} value={e.id}>
-                                {e.name}{isNpu(e) ? ` (${t('setup.models.npu')})` : ''}{e.backend_untested ? ` (${t('setup.label.untestedBackend')})` : ''}
+                                {e.name}{isNpu(e) ? ` (${t('setup.models.npu')})` : ''}{e.backend_untested ? ` (${t('setup.label.untestedBackend')})` : ''}{e.experimental ? ` (${t('setup.label.experimental')})` : ''}
                             </option>
                         ))}
                     </select>

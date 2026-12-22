@@ -11,8 +11,8 @@ import pytest
 from gaia.agents.base.console import AgentConsole, SilentConsole
 
 
-def _cp1252_stream():
-    return io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict")
+def _cp1252_stream(errors="strict"):
+    return io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors=errors)
 
 
 def _use_cp1252_stdio(monkeypatch):
@@ -57,3 +57,26 @@ def test_utf8_stream_is_left_strict(monkeypatch):
     AgentConsole()
 
     assert out.errors == "strict"
+
+
+def test_surrogateescape_cp1252_stdout_does_not_crash(monkeypatch):
+    # Windows CPython gives a redirected stdout cp1252 + surrogateescape.
+    out = _cp1252_stream("surrogateescape")
+    monkeypatch.setattr(sys, "stdout", out)
+    console = AgentConsole()
+    console.rich_available = False
+
+    console.print_processing_start("Plan a trip \U0001f680", max_steps=5)
+
+    assert out.errors == "replace"
+    out.flush()
+    assert b"Plan a trip ?" in out.buffer.getvalue()
+
+
+def test_already_replacing_handler_is_left_alone(monkeypatch):
+    out = _cp1252_stream("backslashreplace")
+    monkeypatch.setattr(sys, "stdout", out)
+
+    AgentConsole()
+
+    assert out.errors == "backslashreplace"

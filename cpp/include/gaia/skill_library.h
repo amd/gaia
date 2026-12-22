@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -119,6 +120,12 @@ public:
     using BodyResolver = std::function<ResolvedSkill(const Skill& authored)>;
     void setBodyResolver(BodyResolver resolver) { resolver_ = std::move(resolver); }
 
+    /// Why this agent can't run a skill (a tool it needs isn't offered here), or "" when it can.
+    /// load_skill refuses with that reason instead of handing over instructions the model can't follow.
+    using AvailabilityCheck = std::function<std::string(const Skill& skill)>;
+    void setAvailabilityCheck(AvailabilityCheck check) { availability_ = std::move(check); }
+    std::string unavailableReason(const Skill& skill) const { return availability_ ? availability_(skill) : ""; }
+
     /// loadFull with the learned changes applied: what the model is given. A
     /// skill held in the prompt is resolved again each time the prompt is built.
     /// `applied` receives how many changes took effect.
@@ -126,6 +133,11 @@ public:
 
     /// list_skills and load_skill.
     void registerTools(ToolRegistry& registry);
+
+    /// For a compact model, leave out a skill that needs a tool its tier withholds or that can run
+    /// none of the tools it needs: a compact model improvises a stand-in for a missing tool, while a
+    /// full model reads why and says what it can't do.
+    void setCompact(bool compact) { compact_ = compact; }
 
     /// The user root (~/.gaia/skills, or $GAIA_HOME/skills).
     static std::string userRoot();
@@ -190,14 +202,17 @@ private:
     std::vector<std::string> failures_;
     std::vector<std::string> shadowed_;
     BodyResolver resolver_;
+    AvailabilityCheck availability_;
     Skill loadIntoPrompt(const std::string& name, const Skill& meta);
     std::string learnedBody(const Skill& authored, size_t* applied) const;
     /// What a skill needs and this agent lacks: its own tools, and built-in ones it names.
     std::string toolsNotice(const Skill& skill) const;
-    /// Whether the skill needs a tool this model is not offered; such a skill is never listed.
-    bool needsWithheldTool(const Skill& skill) const;
+    /// Why the skill can't be offered to this model, or empty: it needs a tool withheld on this PC or,
+    /// with compact_, one the tier withholds, or it can run none of the tools it needs.
+    std::string cannotOffer(const Skill& skill) const;
 
     const ToolRegistry* registry_ = nullptr;  // owned by the agent that owns this library
+    std::atomic<bool> compact_{false};
 
     mutable std::mutex loadedMutex_;
     std::map<std::string, Skill> loaded_;  // full skills loaded via the seam

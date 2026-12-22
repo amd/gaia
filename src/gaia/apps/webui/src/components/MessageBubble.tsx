@@ -3,7 +3,7 @@
 
 import React, { createContext, useCallback, useContext, useId, useLayoutEffect, useRef, useState, useEffect, useMemo } from 'react';
 import type { Components, Options as MarkdownOptions } from 'react-markdown';
-import { Copy, Check, AlertCircle, AlertTriangle, Trash2, RefreshCw, RotateCw, Play, Pencil, FolderOpen, Square, FileText, ScrollText, Settings, SquareTerminal, Image as ImageIcon } from 'lucide-react';
+import { Copy, Check, AlertCircle, AlertTriangle, Trash2, RefreshCw, RotateCw, Play, Pencil, FolderOpen, Square, FileText, ScrollText, Settings, SquareTerminal, Brain, Image as ImageIcon } from 'lucide-react';
 import { useTerminalStore } from '../stores/terminalStore';
 import { offerCommand } from '../terminal/terminalActions';
 import { runnableCommand } from '../utils/shellCommand';
@@ -23,10 +23,12 @@ import { remarkKeepIndent } from '../utils/remarkKeepIndent';
 import { remarkSkillCommand } from '../utils/remarkSkillCommand';
 import { useInstalledSkills } from '../utils/installedSkills';
 import { namesASkill } from '../utils/skillCommand';
+import { mergeWithBuiltinCommands } from '../utils/builtinCommands';
+import { browserPaneApi } from '../stores/browserPaneStore';
 import { SkillMention } from './SkillMention';
 import { normalizeMathDelimiters } from '../utils/mathDelimiters';
 import { remarkNumericColumns } from '../utils/remarkNumericColumns';
-import { AgentActivity, timelineShowsFinalGlyph, toolActionLabel } from './AgentActivity';
+import { AgentActivity, InLiveRow, timelineShowsFinalGlyph, toolActionLabel } from './AgentActivity';
 import { EmailConnectCta, isAuthRequiredMessage } from './email/EmailConnectCta';
 import { RenderCard } from './render/RenderCard';
 import * as api from '../services/api';
@@ -35,6 +37,7 @@ import { plainAnswerText } from '../utils/plainText';
 import { AnswerStats } from './AnswerStats';
 import { dropErrorsEchoedInAnswer, isErrorContent, isModelFailure, namesAgentLog } from '../utils/answerErrors.core';
 import { SERVER_CANCELLED_TEXT, splitCutOff, turnEnding } from '../utils/turnEnding.core';
+export { SERVER_CANCELLED_TEXT };
 
 export { dropErrorsEchoedInAnswer, isErrorContent, isModelFailure, namesAgentLog, splitCutOff, turnEnding };
 import { displayModelName, useInferencePlace, useModelNames } from '../stores/modelStore';
@@ -58,6 +61,7 @@ import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { dropAnswerDrafts } from '../utils/answerDrafts';
 import { describeFailedTurn, failedTurnDetails, serverMessageText } from '../utils/failedTurn';
 import { localizeServerDownReply } from '../utils/serverDownReply';
+import { localizeReplyCut, splitReplyCut } from '../utils/replyCut.core';
 import { splitUploadedImages } from '../utils/messageImages';
 import { ImageThumbs } from './ImageThumbs';
 import {
@@ -111,19 +115,21 @@ interface MessageBubbleProps {
     latencyMs?: number;
     /** A fix under the bubble explains the failure, so it drops its own banner. */
     fixShownBelow?: boolean;
-    /** The model's current phase while streaming; null shows "Thinking...". */
+    /** The model's current phase while streaming; null shows "Thinking". */
     liveStatus?: string | null;
     /** What a running tool's own model calls are doing; shown on that tool's row. */
     toolStatus?: string | null;
     /** The run is blocked on the user's approval or answer; the indicator says so instead of timing the model. */
     awaitingUser?: boolean;
+    /** When the running turn began, so its live clock counts from there after a chat switch too. */
+    turnStartedAt?: number;
 }
 
 
 
 /**
  * Live status next to GAIA's name: the model's current phase ("Reading your request",
- * "Reasoning — 38 words so far"), or "Thinking..." until the first one arrives.
+ * "Reasoning — 38 words so far"), or "Thinking" until the first one arrives.
  * One calm line in the UI font; the whole label shows at once.
  */
 function ThinkingIndicator({ active, label, awaitingUser = false, glyph = 'brain' }: { active: boolean; label?: string | null; awaitingUser?: boolean; glyph?: EyesGlyph }) {
@@ -134,6 +140,8 @@ function ThinkingIndicator({ active, label, awaitingUser = false, glyph = 'brain
     const waitingOnModel = active && !awaitingUser && isModelWaitLabel(label);
     const modelWaitElapsed = useElapsedSeconds(waitingOnModel);
     const place = useInferencePlace();
+    // On a run's live line, that line's eyes and clock already show.
+    const inRow = useContext(InLiveRow);
 
     // Her mood often arrives with the answer's first words: the eyes stay to play it, then fold away.
     if (!active) return <MoodEyes glyph={glyph} />;
@@ -142,10 +150,10 @@ function ThinkingIndicator({ active, label, awaitingUser = false, glyph = 'brain
 
     return (
         <span className={`thinking-indicator${!awaitingUser ? ' is-live' : ''}`}>
-            <span className="step-glyph is-live" aria-hidden="true"><LiveEyes phase={eyesPhase(label, awaitingUser)} /></span>
+            {!inRow && <span className="step-glyph is-live" aria-hidden="true"><LiveEyes phase={eyesPhase(label, awaitingUser)} /></span>}
             <span>
                 <span className="thinking-indicator-text">{text}</span>
-                {!awaitingUser && elapsed >= PHASE_ELAPSED_MIN_S && (
+                {!inRow?.clock && !awaitingUser && elapsed >= PHASE_ELAPSED_MIN_S && (
                     <span className="thinking-indicator-elapsed"> · <bdi dir="ltr">{elapsed}s</bdi></span>
                 )}
             </span>
@@ -314,7 +322,7 @@ function formatCutOffTools(
     return Array.from(new Set(labels)).join(', ');
 }
 
-export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActive, cards, onDelete, onResend, extraActions, onTryAgain, onContinue, onRegenerate, onEditStart, editing = false, editDraft = null, onEditDraft, onEdit, onEditCancel, laterCount = 0, latest = false, latencyMs, fixShownBelow = false, liveStatus, toolStatus, awaitingUser }: MessageBubbleProps) {
+export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActive, cards, onDelete, onResend, extraActions, onTryAgain, onContinue, onRegenerate, onEditStart, editing = false, editDraft = null, onEditDraft, onEdit, onEditCancel, laterCount = 0, latest = false, latencyMs, fixShownBelow = false, liveStatus, toolStatus, awaitingUser, turnStartedAt }: MessageBubbleProps) {
     const t = useT();
     useModelNames();
     const echo = useMemo(() => {
@@ -328,9 +336,14 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     const showServerLog = useLogsStore((s) => s.show);
     const openSettings = useChatStore((s) => s.openSettings);
     const jumpToSetting = useChatStore((s) => s.jumpToSetting);
+    const replyCut = useMemo(
+        () => (message.role === 'assistant' && !isStreaming ? splitReplyCut(message.content, message.failure) : null),
+        [message.content, message.failure, message.role, isStreaming],
+    );
+    // A partial answer's own words say nothing about the failure; its note does.
     const failedTurn = useMemo(
-        () => (isError && !isStreaming ? describeFailedTurn(message.content) : null),
-        [isError, isStreaming, message.content],
+        () => (isError && !isStreaming ? describeFailedTurn(replyCut?.note ?? message.content) : null),
+        [isError, isStreaming, message.content, replyCut],
     );
     const stopState = message.role === 'assistant'
         ? message.stopState ?? (message.content.trim() === SERVER_CANCELLED_TEXT ? 'stopped' : undefined)
@@ -340,7 +353,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
         [message.content, message.role, isStreaming],
     );
     // The error that ended a partly written answer, shown apart from the answer.
-    const endedBy = cutOff ? null : echo.endedBy;
+    const endedBy = cutOff ? null : replyCut?.note ?? echo.endedBy;
     // What the user typed is never agent output — render it verbatim.
     // Memoized because the assistant path runs a brace-depth parser.
     const userParts = useMemo(
@@ -350,12 +363,12 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     const cleanedContent = useMemo(
         () => {
             if (userParts) return markStrayDirection(userParts.text);
-            const body = cutOff
-                ? cutOff.body
+            const body = cutOff ?? replyCut
+                ? (cutOff ?? replyCut)!.body
                 : endedBy ? message.content.trimEnd().slice(0, -endedBy.length) : message.content;
             return cleanToolCallContent(body, Boolean(isStreaming));
         },
-        [message.content, userParts, isStreaming, cutOff, endedBy],
+        [message.content, userParts, isStreaming, cutOff, replyCut, endedBy],
     );
     // A reply the model server's outage ended reads in the interface language;
     // unmatched wording stays as the backend sent it.
@@ -365,10 +378,13 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
             : cleanedContent),
         [cleanedContent, isStreaming, message.failure, message.role, t],
     );
-    // What the user typed marks the skill command it ran; an answer is left as written.
+    // What the user typed marks the skill or built-in command it ran; an answer is left as written.
     const namesSkill = userParts !== null && namesASkill(userParts.text);
     const installed = useInstalledSkills(namesSkill);
-    const userSkills = namesSkill ? installed : null;
+    const userSkills = useMemo(
+        () => (namesSkill ? mergeWithBuiltinCommands(installed, !!browserPaneApi(), (key) => t(key)) : null),
+        [namesSkill, installed, t],
+    );
     // What GAIA's eyes settle on once the reply is done: a strong reaction's icon,
     // a question mark when it ends on a question, otherwise the brain.
     const settledMood = useMemo(
@@ -380,6 +396,9 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
         : 'brain';
     // Where this turn's mood and icon live: on its last thought, or on a line of their own.
     // Decided once, so nothing appears or moves when the reply finishes.
+    // A turn that ended short stays open, so the user sees what happened.
+    const endedShort = message.role === 'assistant' && !isStreaming
+        && turnEnding(message.content, stopState, isError || Boolean(endedBy)) !== undefined;
     const finalOnTimeline = useMemo(() => timelineShowsFinalGlyph(echo.steps ?? [], cleanedContent), [echo.steps, cleanedContent]);
     const hasAnswerText = Boolean(cleanedContent.trim()) && !(stopState && cleanedContent.trim() === SERVER_CANCELLED_TEXT);
     // Stopped before its answer: what it had written to the user is in its notes, so Copy takes those.
@@ -540,9 +559,14 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             awaitingUser={awaitingUser}
                             toolStatus={isStreaming ? toolStatus : null}
                             answer={isStreaming ? undefined : cleanedContent}
+                            workedMs={latencyMs}
+                            keepOpen={endedShort}
+                            startedAt={isStreaming ? turnStartedAt : undefined}
                             liveLine={isStreaming && (
                                 <ThinkingIndicator active={!!agentStepsActive || !cleanedContent} label={liveStatus} awaitingUser={awaitingUser} glyph={final} />
                             )}
+                            modelWorking={!!isStreaming && (!!agentStepsActive || !cleanedContent)}
+                            livePhase={eyesPhase(liveStatus, !!awaitingUser)}
                             // Only once the live line is gone: while it shows, it has the eyes.
                             moodHost={finalOnTimeline && (isStreaming ? !agentStepsActive && !!cleanedContent : latest)}
                             finalGlyph={final}
@@ -652,7 +676,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                         </p>
                     )}
                     {endedBy && (
-                        <p className="msg-cut-off" role="note" dir="auto">{serverMessageText(t, endedBy)}</p>
+                        <p className="msg-cut-off" role="note" dir="auto">{replyCut ? localizeReplyCut(t, endedBy) : serverMessageText(t, endedBy)}</p>
                     )}
                     {onContinue && !isStreaming && (stopState
                         ? cleanedContent.trim() && cleanedContent.trim() !== SERVER_CANCELLED_TEXT
@@ -667,6 +691,12 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                         <button type="button" className="msg-try-again" onClick={onTryAgain}>
                             <RotateCw size={12} aria-hidden="true" />
                             {t('msg.tryAgain')}
+                        </button>
+                    )}
+                    {failedTurn?.kind === 'memoryDamaged' && (
+                        <button type="button" className="msg-try-again" onClick={() => useChatStore.getState().setShowMemoryDashboard(true)}>
+                            <Brain size={12} aria-hidden="true" />
+                            {t('appHelp.open.memory')}
                         </button>
                     )}
                     {failedTurn?.sections.map((section) => (
@@ -690,7 +720,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             <ScrollText size={12} aria-hidden="true" />
                             {t('logs.agentLog')}
                         </button>
-                    ) : (isError || (message.role === 'assistant' && isModelFailure(message.content))) && !isStreaming && (message.turnSummary?.model?.remote ?? place?.remote) === false && (
+                    ) : (isError || (message.role === 'assistant' && isModelFailure(message.content))) && !isStreaming && failedTurn?.kind !== 'memoryDamaged' && (message.turnSummary?.model?.remote ?? place?.remote) === false && (
                         /* A local model failed: what Lemonade and its backend wrote says why. Older turns fall back to the picked model. */
                         <button type="button" className="msg-try-again" onClick={() => showServerLog('model_server')}>
                             <ScrollText size={12} aria-hidden="true" />

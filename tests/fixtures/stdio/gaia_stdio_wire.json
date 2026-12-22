@@ -29,6 +29,7 @@
         "lemonade_reachable",
         "lemonade_version",
         "lemonade_base_url",
+        "lemonade_status",
         "agent_version",
         "gaia_version",
         "skills",
@@ -36,6 +37,7 @@
         "commands_ask"
       ],
       "phase_extension": ["phase", "words", "chars"],
+      "command_output_extension": ["lines"],
       "warning_extension": ["level"],
       "history_cut_extension": ["history_cut"],
       "plan_extension": ["plan"],
@@ -104,5 +106,6 @@
     "statuses": ["running", "waiting", "done", "failed"],
     "meta_fields": ["version", "id", "title", "kind", "status", "created_at", "updated_at", "pid", "turns"],
     "transcript_fields": ["user", "answer", "error"]
-  }
+  },
+  "lemonade_status_values": ["ok", "bad-address", "unauthorized", "server-error", "not-running", "unresponsive", "unreachable"]
 }

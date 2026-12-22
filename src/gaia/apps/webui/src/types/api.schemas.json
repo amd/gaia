@@ -663,6 +663,21 @@
         "title": "Active",
         "type": "boolean"
       },
+      "autoApproved": {
+        "anyOf": [
+          {
+            "enum": [
+              "full_access",
+              "accept_edits"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Autoapproved"
+      },
       "autoDeclined": {
         "anyOf": [
           {
@@ -831,6 +846,17 @@
         ],
         "title": "Mcptool"
       },
+      "modelTitle": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Modeltitle"
+      },
       "narration": {
         "anyOf": [
           {
@@ -985,6 +1011,25 @@
           }
         ],
         "title": "Skipped"
+      },
+      "stageStatuses": {
+        "anyOf": [
+          {
+            "items": {
+              "enum": [
+                "pending",
+                "in_progress",
+                "completed"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Stagestatuses"
       },
       "success": {
         "anyOf": [
@@ -4555,6 +4600,46 @@
     "title": "DiscoveryCommitItem",
     "type": "object"
   },
+  "DiskShort": {
+    "description": "A drive setup needs more free space on, in decimal GB.",
+    "properties": {
+      "free_gb": {
+        "title": "Free Gb",
+        "type": "number"
+      },
+      "free_up_gb": {
+        "title": "Free Up Gb",
+        "type": "number"
+      },
+      "model": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Model"
+      },
+      "need_gb": {
+        "title": "Need Gb",
+        "type": "number"
+      },
+      "path": {
+        "title": "Path",
+        "type": "string"
+      }
+    },
+    "required": [
+      "need_gb",
+      "free_gb",
+      "free_up_gb",
+      "path"
+    ],
+    "title": "DiskShort",
+    "type": "object"
+  },
   "DismissDownloadRequest": {
     "properties": {
       "model_name": {
@@ -6808,27 +6893,8 @@
     "title": "ImageSettingsUpdate",
     "type": "object"
   },
-  "IndexFolderRequest": {
-    "description": "Request to index all supported documents in a folder.",
-    "properties": {
-      "folder_path": {
-        "title": "Folder Path",
-        "type": "string"
-      },
-      "recursive": {
-        "default": true,
-        "title": "Recursive",
-        "type": "boolean"
-      }
-    },
-    "required": [
-      "folder_path"
-    ],
-    "title": "IndexFolderRequest",
-    "type": "object"
-  },
-  "IndexFolderResponse": {
-    "description": "Response from folder indexing operation.",
+  "IndexFolderJobResponse": {
+    "description": "A folder indexing job: the counts of ``IndexFolderResponse`` so far, plus each file.\n\n``POST /api/documents/index-folder`` answers with it at once, while\n``state`` is ``running``; ``GET /api/documents/index-jobs/{job_id}``\nreturns the same shape as the job goes on. ``documents`` lists the files\nindexed so far, and the library lists them as soon as each finishes.",
     "properties": {
       "documents": {
         "items": {
@@ -6836,6 +6902,17 @@
         },
         "title": "Documents",
         "type": "array"
+      },
+      "error": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Error"
       },
       "errors": {
         "items": {
@@ -6856,10 +6933,30 @@
         "title": "Failures",
         "type": "array"
       },
+      "files": {
+        "items": {
+          "$ref": "#/components/schemas/IndexJobFile"
+        },
+        "title": "Files",
+        "type": "array"
+      },
+      "folder": {
+        "title": "Folder",
+        "type": "string"
+      },
       "indexed": {
         "default": 0,
         "title": "Indexed",
         "type": "integer"
+      },
+      "job_id": {
+        "title": "Job Id",
+        "type": "string"
+      },
+      "recursive": {
+        "default": true,
+        "title": "Recursive",
+        "type": "boolean"
       },
       "skipped": {
         "default": 0,
@@ -6882,9 +6979,190 @@
         "default": 0,
         "title": "Skipped Images",
         "type": "integer"
+      },
+      "state": {
+        "enum": [
+          "running",
+          "done",
+          "cancelled",
+          "failed"
+        ],
+        "title": "State",
+        "type": "string"
+      },
+      "total": {
+        "default": 0,
+        "title": "Total",
+        "type": "integer"
       }
     },
-    "title": "IndexFolderResponse",
+    "required": [
+      "job_id",
+      "state",
+      "folder"
+    ],
+    "title": "IndexFolderJobResponse",
+    "type": "object"
+  },
+  "IndexFolderRequest": {
+    "description": "Request to index all supported documents in a folder.",
+    "properties": {
+      "folder_path": {
+        "title": "Folder Path",
+        "type": "string"
+      },
+      "recursive": {
+        "default": true,
+        "title": "Recursive",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "folder_path"
+    ],
+    "title": "IndexFolderRequest",
+    "type": "object"
+  },
+  "IndexJobCancelResponse": {
+    "description": "Confirmation that a folder job was told to stop; files already added stay.",
+    "properties": {
+      "cancelled": {
+        "title": "Cancelled",
+        "type": "boolean"
+      },
+      "job_id": {
+        "title": "Job Id",
+        "type": "string"
+      }
+    },
+    "required": [
+      "cancelled",
+      "job_id"
+    ],
+    "title": "IndexJobCancelResponse",
+    "type": "object"
+  },
+  "IndexJobFile": {
+    "description": "One file of a folder indexing job, and how far it has got.",
+    "properties": {
+      "chunk_count": {
+        "default": 0,
+        "title": "Chunk Count",
+        "type": "integer"
+      },
+      "chunks_done": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Chunks Done"
+      },
+      "chunks_total": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Chunks Total"
+      },
+      "doc_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Doc Id"
+      },
+      "error": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Error"
+      },
+      "error_kind": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Error Kind"
+      },
+      "file": {
+        "title": "File",
+        "type": "string"
+      },
+      "pages_done": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Pages Done"
+      },
+      "pages_total": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Pages Total"
+      },
+      "state": {
+        "enum": [
+          "queued",
+          "extracting",
+          "embedding",
+          "done",
+          "failed",
+          "cancelled"
+        ],
+        "title": "State",
+        "type": "string"
+      }
+    },
+    "required": [
+      "file",
+      "state"
+    ],
+    "title": "IndexJobFile",
+    "type": "object"
+  },
+  "IndexJobListResponse": {
+    "description": "The folder jobs the server knows, running ones first.",
+    "properties": {
+      "jobs": {
+        "items": {
+          "$ref": "#/components/schemas/IndexFolderJobResponse"
+        },
+        "title": "Jobs",
+        "type": "array"
+      }
+    },
+    "title": "IndexJobListResponse",
     "type": "object"
   },
   "IndexProgressResponse": {
@@ -7850,6 +8128,11 @@
           }
         ],
         "title": "Device"
+      },
+      "experimental": {
+        "default": false,
+        "title": "Experimental",
+        "type": "boolean"
       },
       "model_type": {
         "anyOf": [
@@ -8977,6 +9260,43 @@
     "title": "MemoryEntity",
     "type": "object"
   },
+  "MemoryHealthResponse": {
+    "additionalProperties": true,
+    "description": "The damaged memory file, or nulls when it is sound.",
+    "properties": {
+      "damaged": {
+        "title": "Damaged",
+        "type": "boolean"
+      },
+      "path": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Path"
+      },
+      "reason": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Reason"
+      }
+    },
+    "required": [
+      "damaged"
+    ],
+    "title": "MemoryHealthResponse",
+    "type": "object"
+  },
   "MemoryKnowledgeItem": {
     "additionalProperties": true,
     "description": "One knowledge row (the embedding BLOB is never sent).",
@@ -9431,6 +9751,26 @@
       "system_context"
     ],
     "title": "MemoryReinitializeResponse",
+    "type": "object"
+  },
+  "MemoryRepairResponse": {
+    "additionalProperties": true,
+    "description": "Where the damaged file is kept, and how many memories came back.",
+    "properties": {
+      "kept_at": {
+        "title": "Kept At",
+        "type": "string"
+      },
+      "memories": {
+        "title": "Memories",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "kept_at",
+      "memories"
+    ],
+    "title": "MemoryRepairResponse",
     "type": "object"
   },
   "MemorySession": {
@@ -11086,6 +11426,16 @@
           }
         ],
         "title": "Disk Free Gb"
+      },
+      "disk_short": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/DiskShort"
+          },
+          {
+            "type": "null"
+          }
+        ]
       },
       "gpu_name": {
         "anyOf": [
@@ -19998,6 +20348,17 @@
           }
         ],
         "title": "Error"
+      },
+      "error_cause": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Error Cause"
       },
       "model": {
         "anyOf": [
