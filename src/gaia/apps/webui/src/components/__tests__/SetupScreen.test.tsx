@@ -2715,16 +2715,17 @@ describe('SetupScreen: a new plan before the person has chosen anything', () => 
         expect(mockedApi.chooseSetupChatModel).toHaveBeenCalledWith(GEMMA_CHAT.id, expect.anything(), false);
     });
 
-    it('keeps an optional model the person ticked when the plan changes', async () => {
+    it('keeps an optional model the person ticked, and takes the new chat model, when the plan changes', async () => {
         await open();
         await toModels();
         fireEvent.click(screen.getByRole('checkbox', { name: /Speech to text/ }));
         await backToChecks();
         await useFolder(FULL_FOLDER());
-        await planScreen();
+        expect(await planScreen()).toHaveTextContent('Run Qwen4-35B-A3B');
         clickStart();
         await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalled());
         expect(mockedApi.startSetup.mock.calls[0][2]?.extraModels).toEqual([WHISPER.id]);
+        expect(mockedApi.chooseSetupChatModel).not.toHaveBeenCalled();
     });
 
     it("drops last time's unfinished download when the new folder has none, and offers one it does have", async () => {
