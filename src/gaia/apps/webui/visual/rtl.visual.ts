@@ -6522,6 +6522,32 @@ for (const locale of ['en', 'de', 'ar']) {
     });
 }
 
+for (const locale of ['en', 'de', 'ar']) {
+    test(`the model menu offers a retry when a saved key found no models (${locale})`, async ({ page }) => {
+        await open(page, '', locale, async (p) => {
+            await withModelPage(p, MODEL_LIST, null, undefined, { models_discovered: false });
+            await p.route('**/api/providers/fireworks/refresh', (route) => route.fulfill({
+                status: 502,
+                json: { detail: { status: 'cloud_no_models', message: "Fireworks AI found no models: the key may be wrong, or Fireworks AI didn't answer. Try again, or check the key in Settings." } },
+            }));
+        });
+        await modeChip(page).click();
+        const menu = page.getByRole('dialog');
+        await menu.locator('.run-mode-expand').nth(1).click();
+        const refresh = menu.locator('.popover-heading-action');
+        await expect(refresh).toBeVisible();
+        await expect(menu.locator('.run-mode-state.is-warning')).toBeVisible();
+        await shot(page, `model-menu-no-models-${locale}`);
+        expect(await audit(page)).toEqual([]);
+
+        await refresh.click();
+        await expect(menu.locator('.popover-message.is-error')).toBeVisible();
+        await expect(refresh).toBeEnabled();
+        await shot(page, `model-menu-no-models-retried-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+}
+
 /** A Google connector holding these accounts, as GET /api/connectors sends it. */
 const MULTI_ACCOUNT_GOOGLE = (accounts: Array<{ account_id: string; email: string; status: string; is_default: boolean }>) => ({
     id: 'google', display_name: 'Google', type: 'oauth_pkce', icon: null, category: 'email', tier: 'core',

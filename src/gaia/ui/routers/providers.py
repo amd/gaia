@@ -119,11 +119,20 @@ _TIMEOUT = 60
 class ProviderError(Exception):
     """A provider call failed, with the remedy."""
 
-    def __init__(self, message: str, status: int = 502, *, waiting: bool = False):
+    def __init__(
+        self,
+        message: str,
+        status: int = 502,
+        *,
+        waiting: bool = False,
+        reason: Optional[str] = None,
+    ):
         super().__init__(message)
         self.status = status
         # The OS is showing a key-store prompt: the screen asks again, nothing failed.
         self.waiting = waiting
+        # A machine-readable cause the Agent UI words in the user's language.
+        self.reason = reason
 
 
 class _ModelListFailed(ProviderError):
@@ -1472,12 +1481,16 @@ class LocalRestartResponse(WireModel):
 
 
 OS_PROMPT_WAITING = "os_prompt_waiting"
+# A keyed cloud provider listed no models; Lemonade can't say if the key or the provider failed.
+CLOUD_NO_MODELS = "cloud_no_models"
 
 
 def _raise(e: ProviderError) -> None:
     detail: Any = surface_wording(str(e), "agent_ui")
     if e.waiting:
         detail = {"status": OS_PROMPT_WAITING, "message": detail}
+    elif e.reason:
+        detail = {"status": e.reason, "message": detail}
     raise HTTPException(status_code=e.status, detail=detail) from e
 
 
@@ -2349,6 +2362,25 @@ def provider_models(
         _raise(e)
 
 
+def _no_models_on_refresh(provider: str) -> ProviderError:
+    # Lemonade reports a count, not why discovery failed, so name both causes.
+    return ProviderError(
+        f"{_name(provider)} found no models: the key may be wrong, "
+        f"or {_name(provider)} didn't answer. Try again, or check "
+        "the key in Settings.",
+        502,
+        reason=CLOUD_NO_MODELS,
+    )
+
+
+def _refreshed(provider: str) -> Dict[str, Any]:
+    """The provider's model list after a refresh; an empty one is a failed refresh."""
+    models = _list_models(provider)
+    if not models:
+        raise _no_models_on_refresh(provider)
+    return {"provider": provider, "models": models, "blocked": False}
+
+
 @router.post(
     "/api/providers/{provider}/refresh",
     response_model=ProviderModelsResponse,
@@ -2367,11 +2399,7 @@ def refresh_provider_models(provider: str) -> Dict[str, Any]:
         )
     if _uses_users_server():
         try:
-            return {
-                "provider": provider,
-                "models": _list_models(provider),
-                "blocked": False,
-            }
+            return _refreshed(provider)
         except ProviderError as e:
             _raise(e)
     from gaia.connectors.credential_wait import (
@@ -2384,11 +2412,7 @@ def refresh_provider_models(provider: str) -> Dict[str, Any]:
         _require_loopback(_base_url())
         # Re-auth would replace the known list with the outage's empty one.
         if _known_models_active(provider):
-            return {
-                "provider": provider,
-                "models": _list_models(provider),
-                "blocked": False,
-            }
+            return _refreshed(provider)
         try:
             key = _usable_key(provider)
         except CredentialStoreLocked as e:
@@ -2405,21 +2429,13 @@ def refresh_provider_models(provider: str) -> Dict[str, Any]:
             if status >= 400:
                 raise _cloud_error(provider, status, result, echo_body=False)
             if not result.get("models_discovered"):
-                raise ProviderError(
-                    f"{_name(provider)} returned no models while refreshing; "
-                    "try again later.",
-                    502,
-                )
+                raise _no_models_on_refresh(provider)
         elif not (_cloud_entry(provider) or {}).get("env_var_set"):
             raise ProviderError(
                 f"No saved key for {_name(provider)}. Connect it in Settings first.",
                 409,
             )
-        return {
-            "provider": provider,
-            "models": _list_models(provider),
-            "blocked": False,
-        }
+        return _refreshed(provider)
     except ProviderError as e:
         _raise(e)
 
