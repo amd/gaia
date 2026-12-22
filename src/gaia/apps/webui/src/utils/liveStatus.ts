@@ -173,6 +173,22 @@ export function localizeContextReason(t: Translate, reason: string): string {
         : reason;
 }
 
+const SPEED_REASONS = new Map<string, Parameters<Translate>[0]>([
+    ['The reply was too short to time how fast it was written.', 'ctx.tooShortTitle'],
+    ['Too few new tokens to give a reading speed; the rest came from the cache.', 'ctx.tooFewTitle'],
+]);
+
+/** Why a turn has no speed, in the chosen language, or undefined for a reason GAIA has no text for. */
+export function knownSpeedReason(t: Translate, reason: string | undefined): string | undefined {
+    const key = reason === undefined ? undefined : SPEED_REASONS.get(reason);
+    return key && t(key);
+}
+
+/** Why a turn has no speed, in the chosen language; an unknown reason stays as sent. */
+export function localizeSpeedReason(t: Translate, reason: string | undefined): string | undefined {
+    return knownSpeedReason(t, reason) ?? reason;
+}
+
 /**
  * `label` in the chosen language when it is a status line GAIA knows; any other
  * line (a tool's progress, a retry notice) is shown as the backend wrote it.
