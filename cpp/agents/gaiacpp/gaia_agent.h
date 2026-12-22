@@ -661,6 +661,8 @@ private:
     std::string turnResearchBrief_;              // active per-turn /research instructions, cleared on turn end
     std::string turnBrowserBrief_;               // active per-turn /gaia-browser instructions, cleared on turn end
     std::shared_ptr<BrowserPaneSession> browserPane_;
+    mutable std::mutex browserScreenshotsMu_;
+    std::vector<std::string> savedBrowserScreenshots_;
     std::unique_ptr<SkillLibrary> skills_;
     mutable std::mutex shownCardsMu_;
     mutable std::mutex toolMaterialMu_;

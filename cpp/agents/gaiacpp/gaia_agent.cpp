@@ -137,6 +137,7 @@ GaiaAgent::~GaiaAgent() {
     if (skills_) skills_->setBodyResolver({});
     // A subagent can hold the workspace past this agent; its skill folders go with this agent.
     if (workspace_) workspace_->setReadOnlyRoots({});
+    if (browserPane_) browserPane_->setOnScreenshotSaved({});
     releaseScratchDir(scratchDir_);
 }
 
@@ -681,9 +682,12 @@ void GaiaAgent::registerTools() {
                 }
             }
         }
-        // A loaded skill's files are read without a card, as the Python agent does; never written.
+        // A loaded skill's files and saved browser screenshots are read without a card; never written.
         ws->setReadOnlyRoots([this] {
-            return skills_ ? skills_->loadedDirectories() : std::vector<std::string>{};
+            std::vector<std::string> roots = skills_ ? skills_->loadedDirectories() : std::vector<std::string>{};
+            std::lock_guard<std::mutex> lock(browserScreenshotsMu_);
+            roots.insert(roots.end(), savedBrowserScreenshots_.begin(), savedBrowserScreenshots_.end());
+            return roots;
         });
         auto& reg = toolRegistry();
         reg.registerTool(Workspace::confineRead(FileIOTools::fileRead(), ws, {"path"}));
@@ -764,6 +768,17 @@ void GaiaAgent::registerTools() {
     if (browserPaneReachable()) {
         browserPane_ = std::make_shared<BrowserPaneSession>(
             options_.sessionId, options_.internetOff, [this] { return isCancelled(); });
+        static constexpr size_t kMaxSavedBrowserScreenshots = 50;
+        browserPane_->setOnScreenshotSaved([this](const std::string& path) {
+            std::lock_guard<std::mutex> lock(browserScreenshotsMu_);
+            if (std::find(savedBrowserScreenshots_.begin(), savedBrowserScreenshots_.end(), path) ==
+                savedBrowserScreenshots_.end()) {
+                savedBrowserScreenshots_.push_back(path);
+                if (savedBrowserScreenshots_.size() > kMaxSavedBrowserScreenshots) {
+                    savedBrowserScreenshots_.erase(savedBrowserScreenshots_.begin());
+                }
+            }
+        });
         BrowserPaneSession::registerTools(
             toolRegistry(), browserPane_, [this](const std::string& origin) -> bool {
                 if (origin.empty()) return false;
@@ -1163,7 +1178,7 @@ void GaiaAgent::registerTools() {
         } else if (searchScope.absolutePattern) {
             why = openOutside([&] { return ws->forReading()->judgePath(searchScope.target); });
         } else if (args.contains("path") && args["path"].is_string()) {
-            const bool reads = tool.name == "file_read" || tool.name == "file_search";
+            const bool reads = tool.name == "file_read" || tool.name == "file_search" || tool.name == "analyze_image";
             why = openOutside([&] {
                 return (reads ? ws->forReading() : std::shared_ptr<const Workspace>(ws))
                     ->judgePath(args["path"].get<std::string>());
@@ -1690,9 +1705,10 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
            (tools().hasTool("browser_open") && tools().isEnabled("browser_open")
                 ? std::string(
                       "\n\n## GAIA Browser\nYou have a built-in side browser pane in GAIA desktop ("
-                      "browser_open, browser_snapshot, browser_click, browser_type, browser_scroll, "
+                      "browser_open, browser_snapshot, browser_screenshot, browser_click, browser_type, browser_scroll, "
                       "browser_batch, browser_find, browser_back, browser_tabs, browser_browse, "
-                      "browser_wait_for_login). "
+                      "browser_wait_for_login). Use browser_screenshot (then analyze_image on its image_path) "
+                      "when you need to visually inspect the browser pane. "
                       "When the user asks to research, investigate, check sentiment, search, compare, "
                       "or read multiple posts/threads/pages on a website, call browser_browse (with "
                       "start_url and a clear goal) so GAIA actively drives the browser (clicks into "
@@ -2148,8 +2164,9 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
                 "Use browser_open only to open a single known page or reveal a blank pane (omit url only when asked to "
                 "show a blank pane). To hand off for sign-in, call browser_wait_for_login (pass url if the login page "
                 "is not open yet and pass reason; it returns immediately while the user signs in). You also have "
-                "browser_snapshot, browser_click, browser_type, browser_scroll, browser_batch, browser_find, "
-                "browser_back, and browser_tabs. When taking multiple browser steps or adapting after a page "
+                "browser_snapshot, browser_screenshot, browser_click, browser_type, browser_scroll, browser_batch, browser_find, "
+                "browser_back, and browser_tabs. Use browser_screenshot (then analyze_image on its image_path) "
+                "to visually inspect the page in GAIA Browser. When taking multiple browser steps or adapting after a page "
                 "update, call the next browser tool directly without mid-task narration or apologies, and "
                 "never mention internal tool names, element refs, or snapshots to the user. For GAIA Browser "
                 "tasks, use these built-in browser_* tools — never use bash_execute to launch an external browser "
@@ -2858,7 +2875,7 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
     info.callback = [this, ws](const json& args) -> json {
         const std::string path = paths::expandUser(args.value("path", ""));
         if (ws) {
-            const std::string why = ws->checkPath(path);
+            const std::string why = ws->forReading()->checkPath(path);
             if (!why.empty()) return {{"status", "error"}, {"error", why}};
         }
         std::optional<Image> img;
@@ -4730,7 +4747,7 @@ std::optional<std::string> GaiaAgent::handBackNote(const std::string& answer, co
 std::optional<std::string> GaiaAgent::announcedStepNote(const std::string& answer, const std::vector<CallSeen>& calls) {
     static const std::regex namesFile(R"(\w\.[a-z][a-z0-9]{1,3}\b)", std::regex::icase);
     static const std::regex namesWebOrBrowser(
-        R"(\b(?:web_fetch|web_search|browser_(?:open|browse|snapshot|click|type|scroll|find)|gaia\s+browser)"
+        R"(\b(?:web_fetch|web_search|browser_(?:open|browse|snapshot|screenshot|click|type|scroll|find)|gaia\s+browser)"
         R"(|(?:these|those|the|each|top)\s+(?:web\s+)?(?:pages?|threads?|posts?|links?|urls?|sites?|articles?|results?))\b)",
         std::regex::icase);
     const std::string plain = plainPunctuation(answer, "-");

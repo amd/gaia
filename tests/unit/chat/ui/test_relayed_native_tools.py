@@ -551,6 +551,7 @@ class TestEveryGaiacppToolHasWords:
             "git_log",
             "git_show",
             "browser_open",
+            "browser_screenshot",
             "browser_snapshot",
             "browser_wait_for_login",
         }

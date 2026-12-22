@@ -3534,3 +3534,591 @@ TEST(BrowserPaneUploadAndReloadTest, OpenUrlSkipsReloadOnSameUrlSnapshotHonorsSt
     std::error_code ec;
     fs::remove_all(tmpDir, ec);
 }
+
+TEST(BrowserPaneScreenshotTest, CapturesPageAndElementClipValidatesRefOriginAndUrl) {
+    const std::string token = "test-screenshot-token";
+    // Valid 1x1 PNG.
+    const std::string pngB64 =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+    std::mutex reqMu;
+    std::string activeUrl = "https://example.com/dashboard";
+    std::string returnedUrl = "https://example.com/dashboard";
+    std::vector<gaia::json> screenshotBodies;
+    int screenshotCalls = 0;
+
+    httplib::Server bridge;
+    bridge.Post("/v1/origin", [&](const httplib::Request& req, httplib::Response& res) {
+        if (req.get_header_value("Authorization") != "Bearer " + token) {
+            res.status = 401;
+            return;
+        }
+        const std::string origin = gaia::browserOriginOf(activeUrl);
+        res.set_content(gaia::json({{"tabId", "t1"}, {"url", activeUrl}, {"origin", origin}}).dump(),
+                        "application/json");
+    });
+    bridge.Post("/v1/evaluate", [&](const httplib::Request& req, httplib::Response& res) {
+        if (req.get_header_value("Authorization") != "Bearer " + token) {
+            res.status = 401;
+            return;
+        }
+        gaia::json out = {
+            {"tabId", "t1"},
+            {"frames", gaia::json::array({
+                {{"frameId", "main"}, {"ok", true}, {"value", {
+                    {"url", activeUrl},
+                    {"title", "Dashboard"},
+                    {"elements", gaia::json::array({
+                        {{"ref", "g1e1"}, {"role", "button"}, {"name", "Refresh"}},
+                    })},
+                    {"truncated", false},
+                    {"text", "Dashboard body"},
+                    {"text_truncated", false},
+                }}},
+                {{"frameId", "sub-frame-7"}, {"ok", true}, {"value", {
+                    {"url", activeUrl},
+                    {"title", "Embed"},
+                    {"elements", gaia::json::array({
+                        {{"ref", "g1e2"}, {"role", "button"}, {"name", "Chart"}},
+                    })},
+                    {"truncated", false},
+                    {"text", ""},
+                    {"text_truncated", false},
+                }}},
+            })},
+        };
+        res.set_content(out.dump(), "application/json");
+    });
+    bridge.Post("/v1/screenshot", [&](const httplib::Request& req, httplib::Response& res) {
+        if (req.get_header_value("Authorization") != "Bearer " + token) {
+            res.status = 401;
+            return;
+        }
+        std::lock_guard<std::mutex> lock(reqMu);
+        ++screenshotCalls;
+        screenshotBodies.push_back(gaia::json::parse(req.body));
+        res.set_content(gaia::json({
+            {"png", pngB64},
+            {"width", 640},
+            {"height", 480},
+            {"url", returnedUrl},
+        }).dump(), "application/json");
+    });
+
+    const int port = bridge.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(port, 0);
+    std::thread serverThread([&] { bridge.listen_after_bind(); });
+    struct StopGuard {
+        httplib::Server& srv;
+        std::thread& t;
+        ~StopGuard() { srv.stop(); if (t.joinable()) t.join(); }
+    } stopGuard{bridge, serverThread};
+
+    const fs::path tmpDir = fs::temp_directory_path() / ("gaia-bp-shot-" + std::to_string(gaia_getpid()));
+    std::error_code ec;
+    fs::remove_all(tmpDir, ec);
+    fs::create_directories(tmpDir);
+    const fs::path discFile = tmpDir / "disc.json";
+    {
+        std::ofstream out(discFile);
+        out << gaia::json({{"port", port}, {"token", token}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
+    }
+    EnvGuard discGuard("GAIA_BROWSER_PANE_DISCOVERY", discFile.u8string());
+    EnvGuard homeGuard("GAIA_HOME", tmpDir.u8string());
+
+    auto session = std::make_shared<gaia::BrowserPaneSession>("chat-shot");
+    std::vector<std::string> savedPaths;
+    session->setOnScreenshotSaved([&](const std::string& p) { savedPaths.push_back(p); });
+
+    gaia::ToolRegistry reg;
+    auto store = std::make_shared<gaia::AllowedToolsStore>("");
+    reg.setAllowedToolsStore(store);
+    int confirmCalls = 0;
+    std::vector<std::string> confirmedTools;
+    reg.setConfirmCallback([&](const std::string& tool, const gaia::json&) {
+        ++confirmCalls;
+        confirmedTools.push_back(tool);
+        return gaia::ToolConfirmResult::ALLOW_ONCE;
+    });
+    auto isOriginApproved = [store](const std::string& origin) -> bool {
+        return store->isAlwaysAllowed(
+            std::string(gaia::BrowserPaneSession::kBrowserSiteGrantFamily) + ":site:" + origin);
+    };
+    gaia::BrowserPaneSession::registerTools(reg, session, isOriginApproved);
+
+    // (d) Unapproved origin prompts once; approved origin auto-allows afterwards.
+    auto fullRes = reg.executeTool("browser_screenshot", gaia::json::object());
+    EXPECT_EQ(confirmCalls, 1);
+    ASSERT_EQ(confirmedTools.size(), 1u);
+    EXPECT_EQ(confirmedTools[0], "browser_screenshot");
+
+    // (a) Full-page screenshot decodes base64 PNG and writes under <gaiaHome>/screenshots/browser-pane/.
+    ASSERT_EQ(fullRes.value("status", ""), "success") << fullRes.dump();
+    const std::string savedPath = fullRes.value("image_path", "");
+    ASSERT_FALSE(savedPath.empty());
+    EXPECT_NE(savedPath.find((tmpDir / "screenshots" / "browser-pane").u8string()), std::string::npos);
+    EXPECT_TRUE(fs::is_regular_file(fs::u8path(savedPath)));
+    {
+        std::ifstream in(fs::u8path(savedPath), std::ios::binary);
+        std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        ASSERT_GE(bytes.size(), 8u);
+        EXPECT_EQ(bytes.substr(0, 8), std::string("\x89PNG\r\n\x1a\n", 8));
+    }
+    EXPECT_EQ(fullRes.value("width", 0), 640);
+    EXPECT_EQ(fullRes.value("height", 0), 480);
+    EXPECT_EQ(fullRes.value("url", ""), activeUrl);
+    EXPECT_NE(fullRes.value("next_step", "").find("analyze_image"), std::string::npos);
+    ASSERT_EQ(savedPaths.size(), 1u);
+    EXPECT_EQ(savedPaths[0], savedPath);
+    {
+        std::lock_guard<std::mutex> lock(reqMu);
+        ASSERT_EQ(screenshotBodies.size(), 1u);
+        EXPECT_EQ(screenshotBodies[0].value("sessionId", ""), "chat-shot");
+        EXPECT_TRUE(screenshotBodies[0]["tabId"].is_null());
+        EXPECT_TRUE(screenshotBodies[0]["clip"].is_null());
+        EXPECT_EQ(screenshotBodies[0].value("maxWidth", 0), 1280);
+    }
+
+    // Take a snapshot so subframe ref f1g1e2 maps to frameId "sub-frame-7".
+    ASSERT_EQ(reg.executeTool("browser_snapshot", gaia::json::object()).value("status", ""), "ok");
+    // Origin is now approved, so subsequent browser_screenshot calls do NOT re-prompt.
+    auto clipRes = reg.executeTool("browser_screenshot", {{"ref", "f1g1e2"}});
+    EXPECT_EQ(confirmCalls, 1);
+    ASSERT_EQ(clipRes.value("status", ""), "success") << clipRes.dump();
+    EXPECT_NE(clipRes.value("message", "").find("f1g1e2"), std::string::npos);
+    {
+        std::lock_guard<std::mutex> lock(reqMu);
+        ASSERT_EQ(screenshotBodies.size(), 2u);
+        ASSERT_TRUE(screenshotBodies[1]["clip"].is_object());
+        EXPECT_EQ(screenshotBodies[1]["clip"].value("selector", ""), "[data-gaia-ref=\"g1e2\"]");
+        EXPECT_EQ(screenshotBodies[1]["clip"].value("frameId", ""), "sub-frame-7");
+    }
+
+    // (c) Invalid ref is rejected without calling bridge.
+    const int beforeInvalid = screenshotCalls;
+    auto badRefRes = reg.executeTool("browser_screenshot", {{"ref", "bad ref!"}});
+    EXPECT_EQ(badRefRes.value("status", ""), "error");
+    EXPECT_EQ(screenshotCalls, beforeInvalid);
+
+    // (f) Off-scope/disallowed returned URL is rejected (no file written, callback not called).
+    {
+        std::lock_guard<std::mutex> lock(reqMu);
+        returnedUrl = "https://unapproved.example.org/secret";
+    }
+    const size_t savedBeforeOffScope = savedPaths.size();
+    auto offScopeRes = reg.executeTool("browser_screenshot", gaia::json::object());
+    EXPECT_EQ(offScopeRes.value("status", ""), "error");
+    EXPECT_EQ(savedPaths.size(), savedBeforeOffScope);
+
+    fs::remove_all(tmpDir, ec);
+}
+
+TEST(BrowserPaneScreenshotTest, SavedScreenshotIsReadableByAnalyzeImageButNotWritableAndKeepsSkillRoots) {
+    struct TestAgent : gaia::GaiaAgent {
+        using gaia::GaiaAgent::GaiaAgent;
+        using gaia::GaiaAgent::toolRegistry;
+    };
+
+    const std::string token = "test-agent-shot-token";
+    const std::string pngB64 =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const std::string activeUrl = "https://example.com/app";
+
+    httplib::Server bridge;
+    bridge.Post("/v1/origin", [&](const httplib::Request& req, httplib::Response& res) {
+        if (req.get_header_value("Authorization") != "Bearer " + token) {
+            res.status = 401;
+            return;
+        }
+        res.set_content(gaia::json({{"tabId", "t1"}, {"url", activeUrl}, {"origin", "https://example.com"}}).dump(),
+                        "application/json");
+    });
+    bridge.Post("/v1/screenshot", [&](const httplib::Request& req, httplib::Response& res) {
+        if (req.get_header_value("Authorization") != "Bearer " + token) {
+            res.status = 401;
+            return;
+        }
+        res.set_content(gaia::json({
+            {"png", pngB64},
+            {"width", 320},
+            {"height", 240},
+            {"url", activeUrl},
+        }).dump(), "application/json");
+    });
+    const int bridgePort = bridge.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(bridgePort, 0);
+    std::thread bridgeThread([&] { bridge.listen_after_bind(); });
+
+    httplib::Server llm;
+    llm.Post("/api/v1/chat/completions", [&](const httplib::Request&, httplib::Response& res) {
+        res.set_content(gaia::json({
+            {"choices", gaia::json::array({
+                {{"message", {{"role", "assistant"}, {"content", "saw screenshot"}}}},
+            })},
+        }).dump(), "application/json");
+    });
+    const int llmPort = llm.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(llmPort, 0);
+    std::thread llmThread([&] { llm.listen_after_bind(); });
+
+    struct StopGuard {
+        httplib::Server& b;
+        std::thread& bt;
+        httplib::Server& l;
+        std::thread& lt;
+        ~StopGuard() {
+            b.stop();
+            if (bt.joinable()) bt.join();
+            l.stop();
+            if (lt.joinable()) lt.join();
+        }
+    } stopGuard{bridge, bridgeThread, llm, llmThread};
+
+    const fs::path tmpDir = fs::temp_directory_path() / ("gaia-bp-agent-shot-" + std::to_string(gaia_getpid()));
+    std::error_code ec;
+    fs::remove_all(tmpDir, ec);
+    const fs::path wsDir = tmpDir / "workspace";
+    const fs::path gaiaHomeDir = tmpDir / "gaia-home";
+    const fs::path skillDir = gaiaHomeDir / "skills" / "demo-shot-skill";
+    fs::create_directories(wsDir);
+    fs::create_directories(skillDir);
+    const fs::path skillNote = skillDir / "notes.txt";
+    {
+        std::ofstream(skillDir / "SKILL.md") << "---\nname: demo-shot-skill\ndescription: demo\n---\nDemo body\n";
+        std::ofstream(skillNote) << "skill-note-content";
+    }
+    const fs::path discFile = tmpDir / "disc.json";
+    {
+        std::ofstream out(discFile);
+        out << gaia::json({{"port", bridgePort}, {"token", token}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
+    }
+    EnvGuard discGuard("GAIA_BROWSER_PANE_DISCOVERY", discFile.u8string());
+    EnvGuard homeGuard("GAIA_HOME", gaiaHomeDir.u8string());
+
+    gaia::AgentConfig cfg;
+    cfg.silentMode = true;
+    cfg.baseUrl = "http://127.0.0.1:" + std::to_string(llmPort) + "/api/v1";
+    cfg.modelId = "mock-vision";
+    gaia::GaiaAgent::Options opts;
+    opts.memory = false;
+    opts.automations = false;
+    opts.documents = false;
+    opts.skills = true;
+    opts.vision = true;
+    opts.scratchDir = false;
+    opts.workspaceRoots = {wsDir.u8string()};
+    opts.sessionId = "chat-agent-shot";
+
+    TestAgent agent(cfg, opts);
+    auto& reg = agent.toolRegistry();
+    reg.setConfirmCallback([](const std::string&, const gaia::json&) {
+        return gaia::ToolConfirmResult::ALLOW_ONCE;
+    });
+
+    // Load the skill so its directory is in the agent's read-only roots.
+    ASSERT_EQ(reg.executeTool("load_skill", {{"name", "demo-shot-skill"}}).value("status", ""), "success");
+
+    // Capture a screenshot through the agent's registered browser_screenshot tool.
+    auto shotRes = reg.executeTool("browser_screenshot", gaia::json::object());
+    ASSERT_EQ(shotRes.value("status", ""), "success") << shotRes.dump();
+    const std::string savedPath = shotRes.value("image_path", "");
+    ASSERT_FALSE(savedPath.empty());
+
+    // Sibling file in the same screenshots folder must remain unreadable.
+    const fs::path sibling = fs::u8path(savedPath).parent_path() / "sibling.png";
+    {
+        std::ofstream(sibling, std::ios::binary) << "not-ours";
+    }
+    auto siblingRes = reg.executeTool("analyze_image", {{"path", sibling.u8string()}, {"question", "what?"}});
+    EXPECT_EQ(siblingRes.value("status", ""), "error");
+    EXPECT_NE(siblingRes.value("error", "").find("Refused:"), std::string::npos);
+
+    // analyze_image CAN read the saved screenshot in the restricted workspace.
+    auto visionRes = reg.executeTool("analyze_image", {{"path", savedPath}, {"question", "what is shown?"}});
+    EXPECT_EQ(visionRes.value("status", ""), "success") << visionRes.dump();
+    EXPECT_EQ(visionRes.value("answer", ""), "saw screenshot");
+
+    // file_write to the saved screenshot MUST be refused.
+    auto writeRes = reg.executeTool("file_write", {{"path", savedPath}, {"content", "overwrite"}});
+    EXPECT_NE(writeRes.value("error", "").find("Refused:"), std::string::npos) << writeRes.dump();
+
+    // Skill read-only root MUST still work after screenshot saved.
+    auto skillRead = reg.executeTool("file_read", {{"path", skillNote.u8string()}});
+    EXPECT_NE(skillRead.value("content", "").find("skill-note-content"), std::string::npos) << skillRead.dump();
+
+    fs::remove_all(tmpDir, ec);
+}
+
+TEST(BrowserPaneScreenshotTest, RefusesOriginChangeOrNeedsConfirmErrorWithoutAutoApproving) {
+    const std::string token = "test-toctou-token";
+    const std::string pngB64 =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+    std::mutex mu;
+    std::string activeUrl = "https://site-a.example/page";
+    std::string screenshotUrl = "https://site-b.example/secret";
+    bool failOrigin = false;
+
+    httplib::Server bridge;
+    bridge.Post("/v1/origin", [&](const httplib::Request& req, httplib::Response& res) {
+        if (req.get_header_value("Authorization") != "Bearer " + token) {
+            res.status = 401;
+            return;
+        }
+        std::lock_guard<std::mutex> lock(mu);
+        if (failOrigin) {
+            res.status = 500;
+            res.set_content(gaia::json({{"error", {{"code", "internal"}, {"message", "transient"}}}}).dump(),
+                            "application/json");
+            return;
+        }
+        res.set_content(
+            gaia::json({{"tabId", "t1"}, {"url", activeUrl}, {"origin", gaia::browserOriginOf(activeUrl)}}).dump(),
+            "application/json");
+    });
+    bridge.Post("/v1/screenshot", [&](const httplib::Request& req, httplib::Response& res) {
+        if (req.get_header_value("Authorization") != "Bearer " + token) {
+            res.status = 401;
+            return;
+        }
+        std::lock_guard<std::mutex> lock(mu);
+        res.set_content(gaia::json({
+            {"png", pngB64},
+            {"width", 100},
+            {"height", 100},
+            {"url", screenshotUrl},
+        }).dump(), "application/json");
+    });
+
+    const int port = bridge.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(port, 0);
+    std::thread serverThread([&] { bridge.listen_after_bind(); });
+    struct StopGuard {
+        httplib::Server& srv;
+        std::thread& t;
+        ~StopGuard() { srv.stop(); if (t.joinable()) t.join(); }
+    } stopGuard{bridge, serverThread};
+
+    const fs::path tmpDir = fs::temp_directory_path() / ("gaia-bp-toctou-" + std::to_string(gaia_getpid()));
+    std::error_code ec;
+    fs::remove_all(tmpDir, ec);
+    fs::create_directories(tmpDir);
+    const fs::path discFile = tmpDir / "disc.json";
+    {
+        std::ofstream out(discFile);
+        out << gaia::json({{"port", port}, {"token", token}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
+    }
+    EnvGuard discGuard("GAIA_BROWSER_PANE_DISCOVERY", discFile.u8string());
+    EnvGuard homeGuard("GAIA_HOME", tmpDir.u8string());
+
+    // (a) Tab navigates from approved origin A (observed in needsConfirm) to unapproved origin B before callback runs.
+    {
+        auto session = std::make_shared<gaia::BrowserPaneSession>("chat-toctou-a");
+        std::vector<std::string> savedPaths;
+        session->setOnScreenshotSaved([&](const std::string& p) { savedPaths.push_back(p); });
+        gaia::ToolRegistry reg;
+        reg.setConfirmCallback([&](const std::string&, const gaia::json&) {
+            std::lock_guard<std::mutex> lock(mu);
+            activeUrl = "https://site-b.example/secret";
+            screenshotUrl = "https://site-b.example/secret";
+            return gaia::ToolConfirmResult::ALLOW_ONCE;
+        });
+        gaia::BrowserPaneSession::registerTools(reg, session);
+
+        auto res = reg.executeTool("browser_screenshot", gaia::json::object());
+        EXPECT_EQ(res.value("status", ""), "error") << res.dump();
+        EXPECT_TRUE(session->isOriginAllowed("https://site-a.example"));
+        EXPECT_FALSE(session->isOriginAllowed("https://site-b.example"));
+        EXPECT_TRUE(savedPaths.empty());
+    }
+
+    // (b) currentOrigin() fails during needsConfirm then succeeds with unapproved origin B in callback.
+    {
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            failOrigin = true;
+            activeUrl = "https://site-b.example/secret";
+            screenshotUrl = "https://site-b.example/secret";
+        }
+        auto session = std::make_shared<gaia::BrowserPaneSession>("chat-toctou-b");
+        std::vector<std::string> savedPaths;
+        session->setOnScreenshotSaved([&](const std::string& p) { savedPaths.push_back(p); });
+        gaia::ToolRegistry reg;
+        int confirmCalls = 0;
+        reg.setConfirmCallback([&](const std::string&, const gaia::json&) {
+            ++confirmCalls;
+            return gaia::ToolConfirmResult::ALLOW_ONCE;
+        });
+        gaia::BrowserPaneSession::registerTools(reg, session);
+
+        auto res = reg.executeTool("browser_screenshot", gaia::json::object());
+        EXPECT_EQ(res.value("status", ""), "error") << res.dump();
+        EXPECT_EQ(confirmCalls, 0);
+        EXPECT_FALSE(session->isOriginAllowed("https://site-b.example"));
+        EXPECT_TRUE(savedPaths.empty());
+    }
+
+    fs::remove_all(tmpDir, ec);
+}
+
+TEST(BrowserPaneScreenshotTest, PrunesOldRegularScreenshotsLeavingNewestUnrelatedAndSymlinks) {
+    const fs::path tmpDir = fs::temp_directory_path() / ("gaia-bp-prune-" + std::to_string(gaia_getpid()));
+    std::error_code ec;
+    fs::remove_all(tmpDir, ec);
+    fs::create_directories(tmpDir);
+
+    const std::vector<std::string> names = {
+        "pane_20260101_000001_aaaaaa.png",
+        "pane_20260101_000002_bbbbbb.png",
+        "pane_20260101_000003_cccccc.png",
+        "pane_20260101_000004_dddddd.png",
+        "pane_20260101_000005_eeeeee.png",
+    };
+    for (const auto& name : names) {
+        std::ofstream(tmpDir / name, std::ios::binary) << "png";
+    }
+    const fs::path unrelated = tmpDir / "keep.png";
+    std::ofstream(unrelated, std::ios::binary) << "keep";
+
+#ifndef _WIN32
+    const fs::path symlinkPath = tmpDir / "pane_00000000_000000_link.png";
+    fs::create_symlink(unrelated, symlinkPath, ec);
+    ASSERT_FALSE(ec) << ec.message();
+#endif
+
+    // Missing directory is ignored without throwing.
+    EXPECT_NO_THROW(gaia::pruneOldScreenshots((tmpDir / "does-not-exist").u8string(), 3));
+
+    gaia::pruneOldScreenshots(tmpDir.u8string(), 3);
+
+    EXPECT_FALSE(fs::exists(tmpDir / names[0]));
+    EXPECT_FALSE(fs::exists(tmpDir / names[1]));
+    EXPECT_TRUE(fs::is_regular_file(tmpDir / names[2]));
+    EXPECT_TRUE(fs::is_regular_file(tmpDir / names[3]));
+    EXPECT_TRUE(fs::is_regular_file(tmpDir / names[4]));
+    EXPECT_TRUE(fs::is_regular_file(unrelated));
+#ifndef _WIN32
+    EXPECT_TRUE(fs::is_symlink(symlinkPath));
+#endif
+
+    fs::remove_all(tmpDir, ec);
+}
+
+TEST(BrowserPaneScreenshotTest, CapsSavedBrowserScreenshotsListAt50) {
+    struct TestAgent : gaia::GaiaAgent {
+        using gaia::GaiaAgent::GaiaAgent;
+        using gaia::GaiaAgent::toolRegistry;
+    };
+
+    const std::string token = "test-cap-token";
+    const std::string pngB64 =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const std::string activeUrl = "https://example.com/cap";
+
+    httplib::Server bridge;
+    bridge.Post("/v1/origin", [&](const httplib::Request& req, httplib::Response& res) {
+        if (req.get_header_value("Authorization") != "Bearer " + token) {
+            res.status = 401;
+            return;
+        }
+        res.set_content(gaia::json({{"tabId", "t1"}, {"url", activeUrl}, {"origin", "https://example.com"}}).dump(),
+                        "application/json");
+    });
+    bridge.Post("/v1/screenshot", [&](const httplib::Request& req, httplib::Response& res) {
+        if (req.get_header_value("Authorization") != "Bearer " + token) {
+            res.status = 401;
+            return;
+        }
+        res.set_content(gaia::json({
+            {"png", pngB64},
+            {"width", 100},
+            {"height", 100},
+            {"url", activeUrl},
+        }).dump(), "application/json");
+    });
+    const int bridgePort = bridge.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(bridgePort, 0);
+    std::thread bridgeThread([&] { bridge.listen_after_bind(); });
+
+    httplib::Server llm;
+    llm.Post("/api/v1/chat/completions", [&](const httplib::Request&, httplib::Response& res) {
+        res.set_content(gaia::json({
+            {"choices", gaia::json::array({
+                {{"message", {{"role", "assistant"}, {"content", "ok"}}}},
+            })},
+        }).dump(), "application/json");
+    });
+    const int llmPort = llm.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(llmPort, 0);
+    std::thread llmThread([&] { llm.listen_after_bind(); });
+
+    struct StopGuard {
+        httplib::Server& b;
+        std::thread& bt;
+        httplib::Server& l;
+        std::thread& lt;
+        ~StopGuard() {
+            b.stop();
+            if (bt.joinable()) bt.join();
+            l.stop();
+            if (lt.joinable()) lt.join();
+        }
+    } stopGuard{bridge, bridgeThread, llm, llmThread};
+
+    const fs::path tmpDir = fs::temp_directory_path() / ("gaia-bp-cap-" + std::to_string(gaia_getpid()));
+    std::error_code ec;
+    fs::remove_all(tmpDir, ec);
+    const fs::path wsDir = tmpDir / "workspace";
+    const fs::path gaiaHomeDir = tmpDir / "gaia-home";
+    fs::create_directories(wsDir);
+    fs::create_directories(gaiaHomeDir);
+    const fs::path discFile = tmpDir / "disc.json";
+    {
+        std::ofstream out(discFile);
+        out << gaia::json({{"port", bridgePort}, {"token", token}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
+    }
+    EnvGuard discGuard("GAIA_BROWSER_PANE_DISCOVERY", discFile.u8string());
+    EnvGuard homeGuard("GAIA_HOME", gaiaHomeDir.u8string());
+
+    gaia::AgentConfig cfg;
+    cfg.silentMode = true;
+    cfg.baseUrl = "http://127.0.0.1:" + std::to_string(llmPort) + "/api/v1";
+    cfg.modelId = "mock-vision";
+    gaia::GaiaAgent::Options opts;
+    opts.memory = false;
+    opts.automations = false;
+    opts.documents = false;
+    opts.skills = false;
+    opts.vision = true;
+    opts.scratchDir = false;
+    opts.workspaceRoots = {wsDir.u8string()};
+    opts.sessionId = "chat-cap";
+
+    TestAgent agent(cfg, opts);
+    auto& reg = agent.toolRegistry();
+    reg.setConfirmCallback([](const std::string&, const gaia::json&) {
+        return gaia::ToolConfirmResult::ALLOW_ONCE;
+    });
+
+    std::vector<std::string> paths;
+    paths.reserve(52);
+    for (int i = 0; i < 52; ++i) {
+        auto res = reg.executeTool("browser_screenshot", gaia::json::object());
+        ASSERT_EQ(res.value("status", ""), "success") << res.dump();
+        paths.push_back(res.value("image_path", ""));
+    }
+
+    // Oldest two were evicted once the list exceeded 50.
+    for (int i = 0; i < 2; ++i) {
+        auto evicted = reg.executeTool("analyze_image", {{"path", paths[i]}, {"question", "what?"}});
+        EXPECT_EQ(evicted.value("status", ""), "error");
+        EXPECT_NE(evicted.value("error", "").find("Refused:"), std::string::npos) << evicted.dump();
+    }
+    // Entry #3 (oldest retained) and entry #52 (newest) remain readable.
+    auto oldestKept = reg.executeTool("analyze_image", {{"path", paths[2]}, {"question", "what?"}});
+    EXPECT_EQ(oldestKept.value("status", ""), "success") << oldestKept.dump();
+    auto newestKept = reg.executeTool("analyze_image", {{"path", paths[51]}, {"question", "what?"}});
+    EXPECT_EQ(newestKept.value("status", ""), "success") << newestKept.dump();
+
+    fs::remove_all(tmpDir, ec);
+}

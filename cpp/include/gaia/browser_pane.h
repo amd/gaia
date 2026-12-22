@@ -59,6 +59,9 @@ GAIA_API bool isDestructiveBrowserLabel(const std::string& label);
 /// to URL + Title + a short compaction note. Returns the number of compacted messages.
 GAIA_API size_t compactBrowserSnapshots(std::vector<Message>& messages);
 
+/// Prune oldest regular non-symlink `pane_*.png` screenshots in `dir`, keeping at most `maxFiles`.
+GAIA_API void pruneOldScreenshots(const std::string& dir, size_t maxFiles = 100);
+
 /// Per-chat session state for driving GAIA desktop's side browser pane.
 class GAIA_API BrowserPaneSession {
 public:
@@ -87,6 +90,9 @@ public:
 
     /// Read a compact ref-addressable snapshot of the active tab in the browser pane.
     json snapshot(const std::string& cursorLabel = "");
+
+    /// Capture a PNG screenshot of the visible page or a single element ref to <gaiaHome>/screenshots/browser-pane/.
+    json screenshot(const std::string& ref = "");
 
     /// Click an element by snapshot ref ("g1e3") or picked ref ("p1").
     json click(const std::string& ref, const std::string& cursorLabel = "");
@@ -154,6 +160,7 @@ public:
 
     void setOriginGrantCheck(std::function<bool(const std::string& origin)> check);
     void setFilePathCheck(std::function<std::string(const std::string& path)> check);
+    void setOnScreenshotSaved(std::function<void(const std::string& path)> cb);
 
 private:
     struct RefMeta {
@@ -175,6 +182,7 @@ private:
     std::function<bool()> cancelCheck_;
     std::function<bool(const std::string& origin)> isOriginAlwaysAllowed_;
     std::function<std::string(const std::string& path)> checkFilePath_;
+    std::function<void(const std::string& path)> onScreenshotSaved_;
 
     mutable std::mutex mu_;
     int generation_ = 0;

@@ -240,9 +240,9 @@ std::string forwardingNote(const std::string& url) {
 std::string toolRisk(const std::string& tool) {
     if (isShellTool(tool) || tool.rfind("git_", 0) == 0) return "execute";
     if (tool == "web_fetch" || tool == "web_search" || tool == "take_screenshot" ||
-        tool == "browser_open" || tool == "browser_snapshot" || tool == "browser_scroll" ||
-        tool == "browser_batch" || tool == "browser_find" || tool == "browser_back" ||
-        tool == "browser_tabs" || tool == "browser_wait_for_login") return "read";
+        tool == "browser_open" || tool == "browser_snapshot" || tool == "browser_screenshot" ||
+        tool == "browser_scroll" || tool == "browser_batch" || tool == "browser_find" ||
+        tool == "browser_back" || tool == "browser_tabs" || tool == "browser_wait_for_login") return "read";
     return "write";
 }
 

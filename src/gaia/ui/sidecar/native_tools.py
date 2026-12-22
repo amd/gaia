@@ -55,6 +55,7 @@ NATIVE_TOOL_LABELS: Dict[str, str] = {
     "resume_automation": "Resuming automation",
     "remove_automation": "Removing automation",
     "browser_tabs": "Checking browser tabs",
+    "browser_screenshot": "Taking a screenshot of the page",
     "browser_scroll": "Scrolling the page",
     "browser_batch": "Running browser actions",
     "browser_browse": "Browsing pages",
