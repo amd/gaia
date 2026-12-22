@@ -118,6 +118,11 @@ smaller cache, and the window is capped at 32K unless you chose a size in
 Settings or set `GAIA_CTX_SIZE`. NPU (FastFlowLM) models are not affected.
 About 1.1 GB less.
 
+That one slot holds your chat. So GAIA names the chat from your first message
+instead of asking the model for a title, and lists the stages of a longer job up
+front only for a chat's first message. Later messages then start quickly, because
+the model reads only what is new.
+
 ### The native agent
 
 [gaiacpp](/cpp/gaia-agent) gets launch flags for parts that are off:

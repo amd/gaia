@@ -2546,6 +2546,7 @@ private:
                             if (msgs.empty() && m.role == MessageRole::USER) {
                                 m.content = history_summary::withoutSummary(m.content);
                             }
+                            m.reasoning.reset();  // kept in the agent, not in the app's chat database
                             msgs.push_back(m.toJson());
                         }
                         terminal["model_messages"] = msgs;

@@ -1178,8 +1178,11 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     }
 
     // Add conversation messages
+    const bool sendsReasoning = cfg.resendReasoning || lemonade_.needsExactHistory(cfg.modelId);
     for (const auto& msg : messages) {
         msgArray.push_back(msg.toJson());
+        // Kept from a reply written on another model, before the chat switched to this one.
+        if (!sendsReasoning && msg.reasoning) msgArray.back().erase(msg.reasoningField);
     }
 
     requestBody["messages"] = msgArray;
@@ -1266,7 +1269,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
             reasonedBytes += piece.size();
             // Kept to send back with the reply; past 256 KB (a runaway), the latest part.
-            if (cfg.resendReasoning) {
+            if (sendsReasoning) {
                 lastReasoning_ += piece;
                 if (lastReasoning_.size() > 320 * 1024) lastReasoning_.erase(0, lastReasoning_.size() - 256 * 1024);
             }
@@ -1477,7 +1480,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
 
     if (responseJson.contains("choices") && !responseJson["choices"].empty()) {
         const auto& choice = responseJson["choices"][0];
-        if (cfg.resendReasoning && choice.is_object() && choice.contains("message") &&
+        if (sendsReasoning && choice.is_object() && choice.contains("message") &&
             choice["message"].is_object()) {
             for (const char* key : {"reasoning_content", "reasoning"}) {
                 const auto r = choice["message"].find(key);
@@ -1953,7 +1956,8 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 console_->printWarning("The server turned away the reasoning sent back with earlier replies; "
                                        "sending none from now on.");
             }
-            if (cfg.resendReasoning && !reasoningRefused_ &&
+            // callLlm() fills it only when it is to be sent back.
+            if (!reasoningRefused_ &&
                 lastReasoning_.find_first_not_of(" \t\r\n") != std::string::npos) {
                 r.reasoningText = std::move(lastReasoning_);
                 r.reasoningField = lastReasoningField_.empty() ? "reasoning_content" : lastReasoningField_;
@@ -2151,10 +2155,16 @@ size_t bytesBetween(const std::vector<Message>& messages, size_t from, size_t to
                                              messages.begin() + static_cast<std::ptrdiff_t>(to)));
 }
 
+// What `m` says, without the reasoning that came with it: a host that re-sends the chat has none.
+std::string saidIn(Message m) {
+    m.reasoning.reset();
+    return m.toJson().dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
 std::string prefixHash(const std::vector<Message>& messages, size_t count) {
     Sha256 digest;
     for (size_t i = 0; i < count && i < messages.size(); ++i) {
-        const std::string one = messages[i].toJson().dump(-1, ' ', false, json::error_handler_t::replace);
+        const std::string one = saidIn(messages[i]);
         digest.update(one.data(), one.size());
         digest.update("\x1e", 1);
     }
@@ -2364,6 +2374,10 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
             window = h.contextSize;
             budget = historyBudget(cfg, window, overheadBytes);
         }
+    }
+    // Replies' old reasoning goes before anything the user or the model said.
+    if (used > budget * kFoldFraction && dropOldReasoning(messages, 0) > 0) {
+        used = static_cast<double>(historyBytes(messages)) * perByte;
     }
 
     // Turns an earlier turn dropped stay dropped while the chat before them is unchanged and the rest
@@ -3925,6 +3939,15 @@ void Agent::setHistory(std::vector<Message> history) {
         std::lock_guard<std::mutex> lock(toolOutputsMutex_);
         if (named >= nextToolOutputId_) nextToolOutputId_ = static_cast<int>(named) + 1;
     }
+    // The same chat sent again: its replies get back the reasoning kept here (needsExactHistory).
+    for (size_t i = 0; i < history.size() && i < conversationHistory_.size(); ++i) {
+        const Message& kept = conversationHistory_[i];
+        if (saidIn(history[i]) != saidIn(kept)) break;
+        if (kept.reasoning && !history[i].reasoning) {
+            history[i].reasoning = kept.reasoning;
+            history[i].reasoningField = kept.reasoningField;
+        }
+    }
     conversationHistory_ = std::move(history);
 }
 
@@ -4598,9 +4621,15 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const std::string provider = resolveCloudProvider(cfg);
         return provider.empty() || provider == "venice";
     };
+    // With one slot the check would push the chat so far out of the model server's memory.
+    const auto stageCheckEvictsChat = [&] {
+        return std::any_of(messages.begin(), messages.end(),
+                           [](const Message& m) { return m.role == MessageRole::ASSISTANT; }) &&
+               lemonade_.hasOneSlot(cfg.modelId);
+    };
     if (cfg.useNativeToolCalls() && stepsLimit > 1 &&
         !cancelRequested() && tools_.hasTool("update_plan") && tools_.isEnabled("update_plan") &&
-        countWords(userInput) >= 4 && stageCheckFits()) {
+        countWords(userInput) >= 4 && stageCheckFits() && !stageCheckEvictsChat()) {
         try {
             if (!cfg.modelId.empty()) lemonade_.ensureModelLoaded();
             json gateReq = {
@@ -4655,6 +4684,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (provider == "venice") gateReq["reasoning_effort"] = "none";
             const int gateTimeout =
                 requestTimeout_ ? std::clamp(requestTimeout_(), 1, 30) : 30;
+            if (const int slot = lemonade_.sideSlot(cfg.modelId); slot >= 0) gateReq["id_slot"] = slot;
             const std::string gateRaw = lemonade_.chatCompletions(gateReq, gateTimeout);
             const json gateJson = json::parse(gateRaw);
             if (gateJson.contains("choices") && gateJson["choices"].is_array() && !gateJson["choices"].empty()) {
@@ -6053,8 +6083,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // Strip image parts (base64 data URIs) so they don't accumulate in
     // history across turns — text-only retention by contract.
     const size_t bytesWithReasoning = historyBytes(messages);
+    const bool keepsReasoning = lemonade_.needsExactHistory(cfg.modelId);
     for (auto& msg : messages) {
-        msg.reasoning.reset();  // this turn's reasoning: a later turn starts from the answers
+        if (!keepsReasoning) msg.reasoning.reset();  // a later turn starts from the answers
         if (msg.role == MessageRole::TOOL && !msg.toolCallId.has_value()) {
             std::string toolName = msg.name.value_or("tool");
             msg.role = MessageRole::USER;
@@ -6104,6 +6135,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             const LemonadeHealth h = lemonade_.healthCheck();
             if (h.running && h.modelId == cfg.modelId && h.contextSize > window) window = h.contextSize;
             const long room = historyRoom(window, cfg.maxTokens);
+            if (tokens > room && dropOldReasoning(messages, 0) > 0) {
+                tokens = static_cast<long>(static_cast<double>(tokens) * historyBytes(messages) / bytes);
+            }
             if (tokens > room && evictor) {
                 // Earlier turns keep their key lines; the whole text stays readable by id.
                 size_t lastTurn = 0;
@@ -6119,8 +6153,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 }
                 if (!earlier.empty()) {
                     std::map<std::string, std::string> kept;
+                    const size_t before = historyBytes(messages);
                     evictToolOutputs(messages, earlier, kept);
-                    tokens = static_cast<long>(static_cast<double>(tokens) * historyBytes(messages) / bytes);
+                    tokens = static_cast<long>(static_cast<double>(tokens) * historyBytes(messages) / before);
                 }
             }
             if (tokens > room) {

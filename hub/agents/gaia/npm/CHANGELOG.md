@@ -18,6 +18,10 @@ Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
   turn with `failure: "reply_cut"` and a sentence such as "Fireworks AI closed
   the connection before it finished. Try again." in place of a raw CURL error or
   advice about the local model server.
+- **Follow-ups on Loom no longer re-read the whole chat.** `gaiacpp` now sends
+  each reply's reasoning back with it on a Loom model, on later turns too, since
+  Loom reuses a chat only when the next request continues it exactly. The
+  reasoning stays in memory and is not in `model_messages`.
 
 ## [0.3.14]
 

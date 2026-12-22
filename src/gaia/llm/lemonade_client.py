@@ -7386,6 +7386,19 @@ class LemonadeClient:
         Raises:
             LemonadeClientError: If the health check fails
         """
+        return self._stated_slots(model_name) or 1
+
+    def has_one_slot(self, model_name: str) -> bool:
+        """Whether the loaded *model_name* was started with ``--parallel 1``.
+
+        False when it names no ``--parallel``: llama.cpp then picks its own count.
+
+        Raises:
+            LemonadeClientError: If the health check fails
+        """
+        return self._stated_slots(model_name) == 1
+
+    def _stated_slots(self, model_name: str) -> Optional[int]:
         for entry in self.health_check().get("all_models_loaded", []):
             if not (
                 _model_ids_match(entry.get("model_name"), model_name)
@@ -7398,7 +7411,7 @@ class LemonadeClient:
                 slots = _slots_in_flags(flags)
                 if slots is not None:
                     return slots
-        return 1
+        return None
 
     def parallel_capacity(self, model_name: str) -> int:
         """How many requests the loaded *model_name* serves at once.

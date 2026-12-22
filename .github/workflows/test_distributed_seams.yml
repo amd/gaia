@@ -39,6 +39,7 @@ on:
       # The harness contract suite: both agents behind the real daemon.
       - 'tests/integration/test_harness_surface_contract.py'
       - 'tests/integration/test_gaiacpp_memory_contract.py'
+      - 'tests/integration/test_follow_up_reads_only_new_text.py'
       - 'tests/integration/harness_contract/**'
       - 'tests/fixtures/gaia/mcp_stub/**'
       - 'installer/headless/fake_model_server.py'
@@ -79,6 +80,7 @@ on:
       # The harness contract suite: both agents behind the real daemon.
       - 'tests/integration/test_harness_surface_contract.py'
       - 'tests/integration/test_gaiacpp_memory_contract.py'
+      - 'tests/integration/test_follow_up_reads_only_new_text.py'
       - 'tests/integration/harness_contract/**'
       - 'tests/fixtures/gaia/mcp_stub/**'
       - 'installer/headless/fake_model_server.py'
@@ -111,7 +113,7 @@ jobs:
   distributed-seams:
     name: Distributed Seams (py3.12)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 26
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
     steps:
       - uses: actions/checkout@v7
@@ -184,7 +186,7 @@ jobs:
           echo "harnesses=gaiapy,gaiacpp" >> "$GITHUB_OUTPUT"
 
       - name: Run harness contract suite
-        timeout-minutes: 12
+        timeout-minutes: 18
         env:
           GAIA_MEMORY_DISABLED: "1"
           GAIA_TEST_GAIACPP: ${{ steps.gaiacpp.outputs.binary }}
@@ -192,4 +194,5 @@ jobs:
         run: |
           uv pip install --system --quiet -e ".[ui]"
           python -m pytest tests/integration/test_harness_surface_contract.py \
-            tests/integration/test_gaiacpp_memory_contract.py -q --timeout=300
+            tests/integration/test_gaiacpp_memory_contract.py \
+            tests/integration/test_follow_up_reads_only_new_text.py -q --timeout=300

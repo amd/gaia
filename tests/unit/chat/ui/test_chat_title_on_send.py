@@ -26,6 +26,7 @@ from gaia.ui.server import create_app
 ESSAY = "Chat A: write a 1200-word essay on the history of tea."
 PROVISIONAL = "Chat A: write a 1200-word essay on the history of tea"
 CLOUD_MODEL = "fireworks.deepseek-v4p1-flash"
+LOOM_MODEL = "Qwen4-35B-A3B-UD-Q4_K_XL-Loom"
 LEMONADE = "http://127.0.0.1:18767/api/v1"
 PASTE_LINES = "\n".join(
     f"Line {i}: the quick brown fox jumps over the lazy dog near the river bank"
@@ -277,6 +278,57 @@ def test_a_title_that_keeps_failing_stops_being_requested():
 
     assert [t.await_count for t in tries] == [1, 1, 1, 0]
     assert db.get_session(sid)["title"] == PROVISIONAL
+
+
+@pytest.mark.parametrize(
+    "side_slot, awaits",
+    [(False, [1, 0, 0, 0]), (True, [1, 1, 1, 0])],
+    ids=["one-slot", "side-slot"],
+)
+def test_a_failed_title_is_not_retried_on_a_local_model_with_one_slot(
+    side_slot, awaits
+):
+    """Qwen4 on Loom was asked for a title around every message (#11257)."""
+    db, sid = _provisional_chat()
+
+    with patch.object(ch, "_has_side_slot", AsyncMock(return_value=side_slot)):
+        tries = [_retitle(db, sid, LOOM_MODEL, reply=None) for _ in range(4)]
+
+    assert [t.await_count for t in tries] == awaits
+    assert db.get_session(sid)["title"] == PROVISIONAL
+
+
+@pytest.mark.parametrize(
+    "recipe, args, asked",
+    [
+        ("llamacpp", "", 1),
+        ("llamacpp", "--parallel 1", 0),
+        ("llamacpp", "--parallel 2", 1),
+        ("loom", "", 1),
+        ("flm", "", 1),
+    ],
+)
+def test_a_model_with_one_slot_is_never_asked_for_a_title(recipe, args, asked):
+    """There the request would make the next message re-read the whole chat."""
+    db, sid = _provisional_chat()
+    health = {
+        "all_models_loaded": [
+            {
+                "model_name": LOOM_MODEL,
+                "recipe": recipe,
+                "recipe_options": {"llamacpp_args": args},
+            }
+        ]
+    }
+
+    with patch(
+        "gaia.llm.lemonade_client.LemonadeClient.health_check", return_value=health
+    ):
+        made = _retitle(db, sid, LOOM_MODEL, reply="Tea History")
+
+    assert made.await_count == asked
+    title = db.get_session(sid)["title"]
+    assert title == ("Tea History" if asked else PROVISIONAL)
 
 
 def test_small_talk_stops_being_titled_after_a_while():
