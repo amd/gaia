@@ -54,12 +54,34 @@ describe('a reply that broke off', () => {
         expect(localizeReplyCut(translator('de'), unnamed)).toContain('Der Cloud-Anbieter hat');
     });
 
+    it('says why a cloud provider could not answer, in the interface language', () => {
+        const faults = {
+            slow: 'hat zu lange nicht geantwortet',
+            unreachable: 'war nicht erreichbar.',
+            offline: 'Prüfe deine Internetverbindung.',
+            insecure: 'sichere Verbindung',
+        } as const;
+        for (const [key, german] of Object.entries(faults) as [keyof typeof faults, string][]) {
+            for (const provider of ['Fireworks AI', 'The cloud provider']) {
+                const note = `${tEn(`server.cut.${key}`, { provider })} Try again.`;
+                expect(splitReplyCut(note, 'reply_cut')).toEqual({ body: '', note });
+                expect(localizeReplyCut(translator('en'), note)).toBe(note);
+                const de = localizeReplyCut(translator('de'), note);
+                expect(de).toContain(german);
+                expect(de).toContain(provider === 'Fireworks AI' ? provider : 'Der Cloud-Anbieter');
+                expect(de).toContain('Versuche es erneut.');
+            }
+        }
+    });
+
     it('matches the sentences gaiacpp writes', () => {
         const agent = readFileSync(resolve(__dirname, '../../../../../../../cpp/src/agent.cpp'), 'utf-8');
         for (const key of ['stopped', 'lost', 'other', 'kept', 'sendAgain', 'tryAgain'] as const) {
             expect(agent).toContain(`"${tEn(`server.cut.${key}`)}"`);
         }
-        expect(agent).toContain(`"${tEn('server.cut.provider', { provider: '' })}"`);
+        for (const key of ['provider', 'slow', 'unreachable', 'offline', 'insecure'] as const) {
+            expect(agent).toContain(`"${tEn(`server.cut.${key}`, { provider: '' })}"`);
+        }
         expect(agent).toContain('"The cloud provider"');
     });
 });

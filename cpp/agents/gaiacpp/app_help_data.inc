@@ -1066,7 +1066,9 @@ constexpr SectionEntry kSections[] = {
          "If a cloud provider drops the connection before any of the answer has arrived,\n"
          "GAIA asks it again a few times. If that doesn't help, or part of the answer\n"
          "was already there, the reply says which provider it was, such as \"Fireworks AI\n"
-         "closed the connection before it finished.\" Your key is fine: press **Try again**.",
+         "closed the connection before it finished.\" Your key is fine: press **Try again**.\n"
+         "It also says when the provider took too long to answer, when your PC looks\n"
+         "offline, or when a secure connection couldn't be made.",
      "",
      ""},
     {"agent_ui",

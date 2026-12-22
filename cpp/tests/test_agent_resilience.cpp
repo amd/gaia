@@ -2563,6 +2563,87 @@ TEST(AgentStreaming, AProviderThatKeepsDroppingIsNamedAndTheClosingRequestSaysWh
     }
 }
 
+// libcurl's words as Lemonade relays them, in the wording of old and new libcurl.
+TEST(AgentStreaming, EachNetworkFaultFromACloudProviderIsSaidPlainlyAndRetriedOnlyWhereItHelps) {
+    const std::string closed = "Fireworks AI closed the connection before it finished.";
+    const std::string slow = "Fireworks AI took too long to answer.";
+    const std::string unreachable = "Fireworks AI could not be reached.";
+    const std::string offline =
+        "Fireworks AI could not be reached, because this PC looks offline. Check your internet connection.";
+    const std::string insecure = "Fireworks AI could not be reached over a secure connection. Check this PC's date and "
+                                 "time, and any proxy or security software.";
+    const std::string cutOff = "This answer was cut off before it was finished.";
+    const struct { std::string curl, said; int retries; } cases[] = {
+        {"Timeout was reached", slow, 1},
+        {"Error in the HTTP2 framing layer", closed, 3},
+        {"Couldn't connect to server", unreachable, 3},
+        {"Could not connect to server", unreachable, 3},
+        {"Couldn't resolve host name", offline, 1},
+        {"Could not resolve hostname", offline, 1},
+        {"Could not resolve proxy name", unreachable, 0},
+        {"SSL connect error", insecure, 0},
+        {"SSL peer certificate or SSH remote key was not OK", insecure, 0},
+        {"Problem with the SSL CA cert (path? access rights?)", insecure, 0},
+        {"Failed writing received data to disk/application", cutOff, 0},
+        {"Out of memory", cutOff, 0}};
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.curl);
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        mock.pushSseStream("data: " + json{{"error", {{"message", "CURL error: " + c.curl}}}}.dump() + "\n\n");
+        mock.pushSseStream(sse({delta({{"content", "Hello."}}, "stop")}));
+        AgentConfig cfg = cloudCfg(mock);
+        cfg.llmRetries = 3;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        std::vector<std::string> said;
+        agent.setOutputHandler(std::make_unique<WarningsConsole>(&said));
+        const json r = agent.processQuery("Say hello.");
+        if (c.retries > 0) {
+            EXPECT_EQ(r["result"], "Hello.");
+            said.resize(1);
+            EXPECT_EQ(said[0].rfind(c.said + " Retry 1/" + std::to_string(c.retries) + " in ", 0), 0u) << said[0];
+        } else {
+            EXPECT_EQ(mock.requestCount(), 1);
+            EXPECT_EQ(r["result"], c.said + " Try again.");
+        }
+    }
+}
+
+TEST(AgentStreaming, AProviderThatKeepsTimingOutIsAskedOnceMoreAndNotForAClosingAnswer) {
+    for (const bool headless : {false, true}) {
+        SCOPED_TRACE(headless);
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        mock.pushSseStream(addCallSse());
+        const std::string timedOut = "data: {\"error\":{\"message\":\"SSE stream failed: CURL error: Timeout was reached\"}}\n\n";
+        for (int i = 0; i < 4; ++i) mock.pushSseStream(timedOut);
+        AgentConfig cfg = cloudCfg(mock);
+        cfg.headless = headless;
+        cfg.llmRetries = 6;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("add 1 and 2");
+        EXPECT_EQ(mock.requestCount(), 3) << "each try can be half a minute of silence";
+        EXPECT_EQ(r["status"], "error");
+        EXPECT_EQ(r["result"].get<std::string>().rfind("Fireworks AI took too long to answer. Try again.", 0), 0u) << r["result"];
+        EXPECT_EQ(r["result"].get<std::string>().find("CURL"), std::string::npos) << r["result"];
+    }
+}
+
+TEST(AgentStreaming, ARefusalThatEchoesACurlErrorIsNotANetworkFault) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseError(R"({"error":{"message":"bad request: 'why do I get CURL error: Timeout was reached?'"}})", 400);
+    AgentConfig cfg = cloudCfg(mock);
+    cfg.llmRetries = 3;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const std::string why = agent.processQuery("why?")["result"];
+    EXPECT_EQ(mock.requestCount(), 1);
+    EXPECT_NE(why.find("400"), std::string::npos) << why;
+}
+
 TEST(AgentStreaming, AProviderDropAfterVisibleTextIsNotRetriedWhereSomeoneSawIt) {
     bench::MockLlmServer mock;
     mock.enableSseStreaming(true);
@@ -2577,15 +2658,17 @@ TEST(AgentStreaming, AProviderDropAfterVisibleTextIsNotRetriedWhereSomeoneSawIt)
 }
 
 TEST(AgentStreaming, ALocalModelsBrokenStreamIsNotRetried) {
-    bench::MockLlmServer mock;
-    mock.enableSseStreaming(true);
-    mock.pushSseStream(kProviderDropEvent);
-    AgentConfig cfg = cloudCfg(mock, kModel);
-    cfg.llmRetries = 2;
-    ResilienceAgent agent(cfg);
-    agent.initForTest();
-    EXPECT_EQ(agent.processQuery("Write a long story.")["status"], "error");
-    EXPECT_EQ(mock.requestCount(), 1);
+    for (const std::string& broke : {kProviderDropEvent, std::string("data: {\"error\":{\"message\":\"CURL error: Timeout was reached\"}}\n\n")}) {
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        mock.pushSseStream(broke);
+        AgentConfig cfg = cloudCfg(mock, kModel);
+        cfg.llmRetries = 2;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        EXPECT_EQ(agent.processQuery("Write a long story.")["status"], "error");
+        EXPECT_EQ(mock.requestCount(), 1);
+    }
 }
 
 // The closing request (here at the step limit) waits to retry too.
