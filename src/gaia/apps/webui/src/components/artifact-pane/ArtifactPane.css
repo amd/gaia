@@ -105,11 +105,12 @@
     scrollbar-width: thin;
 }
 
-/* Tabs stop shrinking while a name still shows; past that the row scrolls. */
+/* A tab keeps its name's width up to the cap and never shrinks; the row scrolls instead. */
 .dp-tab {
     display: inline-flex;
     align-items: center;
-    min-width: min(120px, max-content);
+    flex: 0 0 auto;
+    min-width: 0;
     max-width: 260px;
     border-radius: var(--radius-md);
     color: var(--text-secondary);

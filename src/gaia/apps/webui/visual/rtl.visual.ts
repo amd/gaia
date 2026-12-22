@@ -11760,6 +11760,55 @@ test('a document that can only be read says why Edit is off', async ({ page }) =
     expect(await audit(page)).toEqual([]);
 });
 
+// Seven files beside a chat squeezed every tab down to its icon.
+const MANY_DOCUMENTS = [
+    DOCUMENT_PATH,
+    'C:\\Users\\me\\Documents\\a.md',
+    'C:\\Users\\me\\Documents\\volunteer-schedule-september.md',
+    'C:\\Users\\me\\Documents\\bear-locker-quotes-comparison.md',
+    'C:\\Users\\me\\Documents\\trail-permit-renewal-county.md',
+    'C:\\Users\\me\\Documents\\rainier-work-party-plan.md',
+    'C:\\Users\\me\\Documents\\shed-inventory-loppers-saws.md',
+    'C:\\Users\\me\\Documents\\meeting-notes-sep-25-draft.md',
+];
+
+for (const locale of ['en', 'ar'] as const) {
+    test(`with many documents open each tab keeps its name readable and the open one in view (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await withDocument(p);
+            await p.addInitScript(([chat, tabs]) => {
+                localStorage.setItem('gaia.documentPane.chats', JSON.stringify([[chat, { tabs, active: tabs[tabs.length - 1], open: true, closedByUser: false }]]));
+            }, [ANSWER_SESSION, MANY_DOCUMENTS] as const);
+        });
+        const pane = page.locator('.document-pane.is-docked');
+        await expect(pane.locator('.dp-tab')).toHaveCount(MANY_DOCUMENTS.length);
+        await expect(pane.locator('.dp-tab.active .dp-tab-name span')).toHaveText('meeting-notes-sep-25-draft.md');
+        await nextFrames(page);
+        const layout = await pane.locator('.dp-tabs').evaluate((row) => {
+            const strip = row.getBoundingClientRect();
+            const tabs = [...row.querySelectorAll<HTMLElement>('.dp-tab')].map((tab) => {
+                const name = tab.querySelector<HTMLElement>('.dp-tab-name span')!;
+                return { name: name.textContent, width: tab.getBoundingClientRect().width, whole: name.scrollWidth <= name.clientWidth + 1 };
+            });
+            const active = row.querySelector('.dp-tab.active')!.getBoundingClientRect();
+            return {
+                scrolls: row.scrollWidth > row.clientWidth + 1,
+                tabs,
+                activeInView: active.left >= strip.left - 1 && active.right <= strip.right + 1,
+            };
+        });
+        expect(layout.scrolls, 'the tab row scrolls rather than squeezing its tabs').toBe(true);
+        for (const tab of layout.tabs) {
+            expect(tab.width >= 120 || tab.whole, `tab "${tab.name}" is ${Math.round(tab.width)}px with its name cut`).toBe(true);
+        }
+        const short = layout.tabs.find((tab) => tab.name === 'a.md')!;
+        expect(short.whole && short.width < 120, 'a short name is not padded out').toBe(true);
+        expect(layout.activeInView, 'the open document\'s tab is scrolled into view').toBe(true);
+        await shot(page, `document-many-tabs-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+}
+
 test('a document that is gone says so and offers the folder', async ({ page }) => {
     await open(page, `#${ANSWER_SESSION}`, 'en', async (p) => { await withDocument(p, { refusal: 'gone' }); });
     await page.locator('.doc-card').click();
