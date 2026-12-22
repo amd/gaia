@@ -167,7 +167,12 @@ export async function collectPackageHistory(env: CollectEnv, f: Fetcher, today: 
   const settled = utcDay(new Date(today.getTime() - 2 * 86_400_000));
   const rows: unknown[][] = [];
   const gaps: D1PreparedStatement[] = [];
-  for (const pkg of PACKAGES.npm) {
+  // Each package on its own: one registry refusing must not lose the others' night.
+  const failed: string[] = [];
+  const each = async (pkgs: readonly string[], read: (pkg: string) => Promise<void>): Promise<void> => {
+    for (const pkg of pkgs) await read(pkg).catch((e: Error) => void failed.push(e.message));
+  };
+  await each(PACKAGES.npm, async (pkg) => {
     const npm = await getJson<{ downloads: { day: string; downloads: number }[] }>(
       f,
       `https://api.npmjs.org/downloads/range/${start}:${end}/${pkg}`,
@@ -181,15 +186,15 @@ export async function collectPackageHistory(env: CollectEnv, f: Fetcher, today: 
       if (d.downloads === 0 && typical >= 5) gaps.push(env.DB.prepare("DELETE FROM package_daily WHERE source = 'npm' AND package = ? AND day = ?").bind(pkg, d.day));
       else rows.push(["npm", pkg, d.day, d.downloads]);
     }
-  }
-  for (const pkg of PACKAGES.pypi) {
+  });
+  await each(PACKAGES.pypi, async (pkg) => {
     const pypi = await getJson<{ data: { category: string; date: string; downloads: number }[] }>(
       f,
       `https://pypistats.org/api/packages/${pkg.toLowerCase()}/overall?mirrors=false`,
     );
     rows.push(...pypi.data.filter((d) => d.category === "without_mirrors" && d.date <= settled).map((d) => ["pypi", pkg, d.date, d.downloads]));
-  }
-  for (const pkg of PACKAGES.crates) {
+  });
+  await each(PACKAGES.crates, async (pkg) => {
     // crates.io refuses requests without a User-Agent naming the caller.
     const c = await getJson<{ version_downloads: { date: string; downloads: number }[]; meta?: { extra_downloads?: { date: string; downloads: number }[] } }>(
       f,
@@ -199,8 +204,9 @@ export async function collectPackageHistory(env: CollectEnv, f: Fetcher, today: 
     const perDay = new Map<string, number>();
     for (const d of [...c.version_downloads, ...(c.meta?.extra_downloads ?? [])]) perDay.set(d.date, (perDay.get(d.date) ?? 0) + d.downloads);
     rows.push(...[...perDay].filter(([day]) => day <= settled).map(([day, n]) => ["crates", pkg, day, n]));
-  }
+  });
   await writeAtomic(env.DB, [...gaps, ...insertMany(env.DB, "package_daily", ["source", "package", "day", "downloads"], rows)]);
+  if (failed.length) throw new Error(`${failed.join(" ")} (${rows.length} rows stored from the other packages)`);
   return `${rows.length} daily package rows from ${PACKAGES.npm.length + PACKAGES.pypi.length + PACKAGES.crates.length} package(s)`;
 }
 

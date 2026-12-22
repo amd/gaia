@@ -82,15 +82,22 @@ export async function githubDownload(env: CollectEnv, f: Fetcher, url: string): 
   return res;
 }
 
+/** What a refusal means and what to do, by who refused. */
+export function refusal(res: Response, url: string): string {
+  if (new URL(url).hostname !== "api.github.com") {
+    return res.status === 429 ? "That registry is limiting requests; the next collection tries again." : "Check the package name and that the registry is up.";
+  }
+  if (res.status === 429 || (res.status === 403 && res.headers.get("x-ratelimit-remaining") === "0")) {
+    return "The GitHub rate limit is used up: set the GITHUB_TOKEN secret, or wait an hour (see README.md).";
+  }
+  if (res.status === 403) return "GITHUB_TOKEN lacks a permission this needs: see the token's permissions in README.md.";
+  return "Check the URL and the token's permissions.";
+}
+
 export async function getJson<T>(f: Fetcher, url: string, init?: RequestInit): Promise<T> {
   const res = await f(url, init);
   if (!res.ok) {
-    throw new Error(
-      `GET ${url} returned HTTP ${res.status}. ` +
-        (res.status === 403 || res.status === 429
-          ? "This is usually the GitHub rate limit: set the GITHUB_TOKEN secret (see README.md)."
-          : "Check the URL and the token's permissions."),
-    );
+    throw new Error(`GET ${url} returned HTTP ${res.status}. ${refusal(res, url)}`);
   }
   return (await res.json()) as T;
 }

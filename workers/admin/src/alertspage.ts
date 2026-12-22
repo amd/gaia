@@ -24,14 +24,12 @@ function act(path,body,done){say('');return post(path,body).then(function(t){ret
 
 function drawSummary(){var a=D.alerts,bad=0,warn=0,muted=0;a.open.forEach(function(x){if(x.mutedUntil)muted++;else if(x.severity==='bad')bad++;else warn++;});
   var c=a.check,hook=a.webhook;
-  var cell=function(label,value,sub,cls){return '<div class="card kpi'+(cls?' lv-'+cls:'')+'"><div class="kl">'+label+'</div><div class="kv num'+(cls==='bad'?' bad':cls==='warn'?' warnc':'')+'">'+value+'</div><div class="ks">'+sub+'</div></div>';};
-  el('ov').innerHTML='<div class="strip">'
-   +cell('Red',fmt(bad),'need action',bad?'bad':'good')
-   +cell('Amber',fmt(warn),'worth a look',warn?'warn':'good')
+  var cell=function(label,value,sub,cls){return '<div class="card kpi'+(cls?' lv-'+cls:'')+'"><div class="kl">'+label+'</div><div class="kv num'+(cls==='bad'?' bad':cls==='warn'?' warnc':'')+'">'+value+'</div><div class="ks">'+facts(sub)+'</div></div>';};
+  el('ov').innerHTML=strip(cell('Red',fmt(bad),'need action',bad?'bad':c?'good':'')
+   +cell('Amber',fmt(warn),'worth a look',warn?'warn':c?'good':'')
    +cell('Muted',fmt(muted),'hidden from the count and the webhook','')
    +cell('Last check'+info('a-check'),c?esc(c.finished_at.slice(5,16).replace('T',' ')):'never',c?(c.ok?'UTC · every rule checked':'UTC · some rules could not be checked'):'runs with the next collection',!c||a.stale||!c.ok?'bad':'good')
-   +cell('Webhook',hook.error?'misconfigured':hook.on?esc(hook.format):'off',hook.error?esc(hook.error):hook.on?'red alerts are sent when they open and when they resolve':'alerts show on the dashboard only; set ALERT_WEBHOOK_URL to send them (see README)',hook.error?'bad':'')
-   +'</div>';
+   +cell('Webhook',hook.error?'misconfigured':hook.on?esc(hook.format):'off',hook.error?esc(hook.error):hook.on?'red alerts are sent when they open and when they resolve':'alerts show on the dashboard only; set ALERT_WEBHOOK_URL to send them (see README)',hook.error?'bad':''));
   var notes=[];
   if(!c)notes.push('Alerts have not been checked yet. They are checked at the end of each data collection; press Check now to run the rules on the data already collected.');
   else if(a.stale)notes.push('The last alert check was '+when(c.finished_at)+' UTC, more than '+a.staleHours+' hours ago, so this list is out of date. The nightly collection has probably stopped: check the Worker’s cron trigger.');
@@ -50,16 +48,22 @@ function drawResolved(){var a=D.alerts,box=el('resolved');
    +a.resolved.map(function(x){return '<tr><td>'+sev(x.severity)+'</td><td>'+pageLink(x.page)+'</td><td class="trunc" style="max-width:520px" title="'+esc(x.detail)+'">'+esc(x.title)+'</td><td>'+when(x.first_seen)+'</td><td>'+when(x.resolved_at)+'</td><td class="n" data-v="'+(Date.parse(x.resolved_at)-Date.parse(x.first_seen))+'">'+age(x.first_seen,x.resolved_at)+'</td></tr>';}).join('')+'</table></div>'
    :'<div class="empty">Nothing was resolved in the last 30 days.</div>';}
 
-function drawRules(){var a=D.alerts,box=el('rules'),openBy={};a.open.forEach(function(x){openBy[x.rule]=(openBy[x.rule]||0)+1;});
-  box.innerHTML='<div class="scroll" style="max-height:none"><table><tr><th>Page</th><th>Rule</th><th>Fires when</th><th class="n">Open</th><th>On</th><th>Send</th></tr>'
-   +a.rules.map(function(r){return '<tr'+(r.enabled?'':' style="opacity:.55"')+'><td>'+pageLink(r.page)+'</td><td><b>'+esc(r.title)+'</b></td><td style="white-space:normal;min-width:320px;color:var(--ink2)">'+esc(r.what)+'</td><td class="n">'+(openBy[r.id]||'')+'</td>'
+/* One fold per page, so forty rules read as six lines; a fold you opened stays open after a change. */
+var OPENG={};
+function drawRules(){var a=D.alerts,box=el('rules'),openBy={},by={},order=[];a.open.forEach(function(x){openBy[x.rule]=(openBy[x.rule]||0)+1;});
+  a.rules.forEach(function(r){if(!by[r.page]){by[r.page]=[];order.push(r.page);}by[r.page].push(r);});
+  box.innerHTML=order.map(function(p){var rs=by[p],off=rs.filter(function(r){return !r.enabled;}).length,quiet=rs.filter(function(r){return r.enabled&&!r.notify;}).length,n=rs.reduce(function(t,r){return t+(openBy[r.id]||0);},0);
+    return '<details class="grp" data-grp="'+esc(p)+'"'+(OPENG[p]?' open':'')+'><summary><b>'+esc((PAGES[p]||[p])[0])+'</b><span class="ks">'+plural(rs.length,'rule')+(off?', '+off+' off':', all on')+(quiet?', '+quiet+' not sent':'')+'</span>'+(n?'<span class="ks warnc">'+plural(n,'open alert')+'</span>':'')+'</summary>'
+     +'<div class="scroll" style="max-height:none"><table><tr><th>Rule</th><th>Fires when</th><th class="n">Open</th><th>On</th><th>Send</th></tr>'
+   +rs.map(function(r){return '<tr'+(r.enabled?'':' style="opacity:.55"')+'><td style="white-space:normal;min-width:150px"><b>'+esc(r.title)+'</b></td><td style="white-space:normal;min-width:260px;color:var(--ink2)">'+esc(r.what)+'</td><td class="n">'+(openBy[r.id]||'')+'</td>'
      +'<td data-v="'+(r.enabled?1:0)+'"><label class="chk"><input type="checkbox" data-rule="'+esc(r.id)+'" data-f="enabled"'+(r.enabled?' checked':'')+' aria-label="'+esc(r.title)+': on"></label></td>'
-     +'<td data-v="'+(r.notify?1:0)+'"><label class="chk"><input type="checkbox" data-rule="'+esc(r.id)+'" data-f="notify"'+(r.notify?' checked':'')+(r.enabled?'':' disabled')+' aria-label="'+esc(r.title)+': send to the webhook"></label></td></tr>';}).join('')+'</table></div>';
+     +'<td data-v="'+(r.notify?1:0)+'"><label class="chk"><input type="checkbox" data-rule="'+esc(r.id)+'" data-f="notify"'+(r.notify?' checked':'')+(r.enabled?'':' disabled')+' aria-label="'+esc(r.title)+': send to the webhook"></label></td></tr>';}).join('')+'</table></div></details>';}).join('');
+  box.querySelectorAll('[data-grp]').forEach(function(d){d.addEventListener('toggle',function(){OPENG[d.getAttribute('data-grp')]=d.open;});});
   box.querySelectorAll('[data-rule]').forEach(function(c){c.addEventListener('change',function(){var id=c.getAttribute('data-rule'),r=a.rules.filter(function(x){return x.id===id;})[0],b={rule:id,enabled:r.enabled,notify:r.notify};b[c.getAttribute('data-f')]=c.checked;
     act('/api/alerts/rule',b,function(){return b.enabled?'':'Rule turned off. Its open alerts close at the next check.';});});});}
 
 function drawSources(){var a=D.alerts,box=el('sources-t');
-  box.innerHTML=a.sources.length?'<div class="scroll" style="max-height:none"><table><tr><th>Source</th><th>Last run (UTC)</th><th>Result</th></tr>'+a.sources.map(function(l){return '<tr><td>'+esc(l.source)+'</td><td>'+when(l.finished_at)+'</td><td class="'+(l.ok?'':'bad')+'" style="white-space:normal">'+(l.ok?'':'Failed: ')+esc(l.detail)+'</td></tr>';}).join('')+'</table></div>':'<div class="empty">No data collected yet.</div>';}
+  box.innerHTML=a.sources.length?'<div class="scroll" style="max-height:none"><table><tr><th>Source</th><th>Last run (UTC)</th><th>Result</th></tr>'+a.sources.map(function(l){return '<tr><td>'+esc(l.source)+'</td><td>'+when(l.finished_at)+'</td><td class="'+(l.ok?'':'bad')+'" style="white-space:normal">'+folded((l.ok?'':'Failed: ')+l.detail)+'</td></tr>';}).join('')+'</table></div>':'<div class="empty">No data collected yet.</div>';}
 
 function draw(){var a=D.alerts;if(!a){el('ov').innerHTML='<div class="card empty">Could not load alerts.</div>';return;}
   drawSummary();drawOpen();drawResolved();drawRules();drawSources();
@@ -84,7 +88,7 @@ export function renderAlertsPage(windowDays: number): string {
   return shell(
     "alerts",
     "Alerts",
-    "What needs attention across every page: failing data sources, numbers past their cut-offs, broken workflows, eval regressions and nights that measured nothing. Checked after every collection.",
+    "What needs attention across every page. Checked after every collection.",
     body,
     ALERTS_JS.replace("__WINDOW__", String(windowDays)),
   );

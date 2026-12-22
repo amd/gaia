@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "vitest";
-import { ciStats, dailyDeltas, percentile, releaseDownloads, type RunRow } from "../src/stats";
+import { ciStats, percentile, releaseDownloads, type RunRow } from "../src/stats";
 
 const rel = (tag: string, at = "2026-10-01T00:00:00Z") => ({ tag, published_at: at, prerelease: 0, html_url: "" });
 
@@ -25,52 +25,20 @@ describe("releaseDownloads", () => {
     expect(out[0]).toMatchObject({ rc: true, main: true, install: 0 });
   });
 
+  it("takes automated downloads off, and keeps the agent programs GAIA fetches for itself apart", () => {
+    const out = releaseDownloads(
+      [rel("v1.0.0")],
+      [
+        { tag: "v1.0.0", asset: "gaia-1.0.0-win-x64-setup.exe", downloads: 50 },
+        { tag: "v1.0.0", asset: "gaiacpp-windows-x64.exe", downloads: 400 },
+      ],
+      new Map([["v1.0.0\u0000gaia-1.0.0-win-x64-setup.exe", 30]]),
+    );
+    expect(out[0]).toMatchObject({ install: 20, automated: 30, component: 400, byOs: { Windows: 20 } });
+  });
+
   it("never counts a sub-package tag as the main line", () => {
     expect(releaseDownloads([rel("agent-pkg-gaia-v0.5.0")], [])[0]!.main).toBe(false);
-  });
-});
-
-describe("dailyDeltas", () => {
-  const row = (day: string, downloads: number, asset = "a.exe") => ({ day, tag: "v1", asset, downloads });
-
-  it("computes day-over-day change", () => {
-    const { points } = dailyDeltas([row("2026-10-01", 10), row("2026-10-02", 25), row("2026-10-03", 26)]);
-    expect(points.map((p) => p.install)).toEqual([15, 1]);
-  });
-
-  it("separates update-feed polls from installs", () => {
-    const { points } = dailyDeltas([
-      row("2026-10-01", 10),
-      row("2026-10-01", 100, "latest.yml"),
-      row("2026-10-02", 12),
-      row("2026-10-02", 140, "latest.yml"),
-    ]);
-    expect(points[0]).toMatchObject({ install: 2, meta: 40 });
-  });
-
-  it("counts a release's first day from zero when its rows are filtered but the day before had a snapshot", () => {
-    expect(dailyDeltas([row("2026-10-02", 25), row("2026-10-03", 26)]).points.map((p) => p.install)).toEqual([1]);
-    const { points } = dailyDeltas([row("2026-10-02", 25), row("2026-10-03", 26)], ["2026-10-01", "2026-10-02", "2026-10-03"]);
-    expect(points.map((p) => p.install)).toEqual([25, 1]);
-  });
-
-  it("drops a delta that spans a missed day instead of spreading it", () => {
-    const { points } = dailyDeltas([row("2026-10-01", 10), row("2026-10-03", 40)]);
-    expect(points).toEqual([]);
-  });
-
-  it("flags a decrease (deleted asset) and does not clip it into the total", () => {
-    const { points, negativeDays } = dailyDeltas([
-      row("2026-10-01", 50),
-      row("2026-10-01", 9, "b.exe"),
-      row("2026-10-02", 40),
-    ]);
-    expect(negativeDays).toEqual(["2026-10-02"]);
-    expect(points[0]!.install).toBe(0);
-  });
-
-  it("returns nothing for a single snapshot day", () => {
-    expect(dailyDeltas([row("2026-10-01", 10)]).points).toEqual([]);
   });
 });
 

@@ -161,22 +161,37 @@ export async function collectCommits(env: CollectEnv, f: Fetcher, sinceDay?: str
 export async function collectPackageHistory(env: CollectEnv, f: Fetcher, today: Date): Promise<string> {
   const end = utcDay(today);
   const start = utcDay(new Date(today.getTime() - 360 * 86_400_000));
-  const npm = await getJson<{ downloads: { day: string; downloads: number }[] }>(
-    f,
-    `https://api.npmjs.org/downloads/range/${start}:${end}/${env.NPM_PACKAGE}`,
-  );
-  const pypi = await getJson<{ data: { category: string; date: string; downloads: number }[] }>(
-    f,
-    `https://pypistats.org/api/packages/${env.PYPI_PACKAGE}/overall?mirrors=false`,
-  );
+  type PyPi = { data: { category: string; date: string; downloads: number }[] };
+  // Each registry on its own: one refusing must not lose the other's night.
+  const [npm, pypi] = await Promise.allSettled([
+    getJson<{ downloads: { day: string; downloads: number }[] }>(f, `https://api.npmjs.org/downloads/range/${start}:${end}/${env.NPM_PACKAGE}`),
+    getJson<PyPi>(f, `https://pypistats.org/api/packages/${env.PYPI_PACKAGE}/system`),
+  ]);
   // npm reports 0 for days it has not computed yet; the last two days are left out rather than stored as zero.
   const settled = utcDay(new Date(today.getTime() - 2 * 86_400_000));
   const rows = [
-    ...npm.downloads.filter((d) => d.day <= settled).map((d) => ["npm", env.NPM_PACKAGE, d.day, d.downloads]),
-    ...pypi.data.filter((d) => d.category === "without_mirrors").map((d) => ["pypi", env.PYPI_PACKAGE, d.date, d.downloads]),
+    ...(npm.status === "fulfilled" ? npm.value.downloads.filter((d) => d.day <= settled).map((d) => ["npm", env.NPM_PACKAGE, d.day, d.downloads]) : []),
+    ...(pypi.status === "fulfilled" ? pypiRows(pypi.value.data).map((d) => [d.source, env.PYPI_PACKAGE, d.day, d.downloads]) : []),
   ];
   await writeAtomic(env.DB, insertMany(env.DB, "package_daily", ["source", "package", "day", "downloads"], rows));
+  const failed = [npm, pypi].flatMap((r) => (r.status === "rejected" ? [(r.reason as Error).message] : []));
+  if (failed.length) throw new Error(`${failed.join(" ")} (${rows.length} rows stored from the other registry)`);
   return `${rows.length} daily package rows`;
+}
+
+/**
+ * PyPI downloads per day in two parts: `pypi-os`, where the installer named an
+ * operating system, and `pypi-none`, where it did not. pip and uv always name
+ * one, so the second part is mirrors, scanners and scripts.
+ */
+export function pypiRows(data: { category: string; date: string; downloads: number }[]): { source: "pypi-os" | "pypi-none"; day: string; downloads: number }[] {
+  const by = new Map<string, { os: number; none: number }>();
+  for (const d of data) {
+    const v = by.get(d.date) ?? by.set(d.date, { os: 0, none: 0 }).get(d.date)!;
+    if (["Windows", "Linux", "Darwin"].includes(d.category)) v.os += d.downloads;
+    else v.none += d.downloads;
+  }
+  return [...by].flatMap(([day, v]) => [{ source: "pypi-os" as const, day, downloads: v.os }, { source: "pypi-none" as const, day, downloads: v.none }]);
 }
 
 /**

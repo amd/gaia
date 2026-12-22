@@ -35,6 +35,7 @@ CREDENTIAL_USES = "./.github/actions/claude-credential"
 #: Workflows whose `gaia eval agent` is driven and judged by the CLI.
 EVAL_WORKFLOWS = [
     "eval_flagship.yml",
+    "eval_pc_evals.yml",
     "eval_scenario_lane.yml",
     "test_gaia_agent_eval.yml",
     "gaia_scorecard_refresh.yml",

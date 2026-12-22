@@ -5,9 +5,9 @@
  * The dashboard: three pages (Users, Developers, CI) sharing one shell, one
  * chart renderer and one set of controls. Charts are inline SVG drawn by a
  * small script; the only external fetch is the main site's Google Fonts
- * stylesheet. The look follows the GAIA website (Space Grotesk / Inter /
- * JetBrains Mono, porcelain and graphite grounds, copper accent); chart series
- * use the validated categorical palette. Client scripts are String.raw and use
+ * stylesheet. The look follows the GAIA website (website/src/design/tokens.css:
+ * Antonio / Titillium Web / JetBrains Mono, black ground, AMD red accent); chart
+ * series use the validated categorical palette. Client scripts are String.raw and use
  * no template literals, so they are emitted exactly as written.
  */
 
@@ -15,139 +15,158 @@ import { TH } from "./thresholds";
 
 const CSS = String.raw`
 :root{color-scheme:light;
---bg:#f5f2ec;--bg2:#eae5dc;--surface:rgba(0,0,0,.022);--surface2:rgba(0,0,0,.045);
---line:rgba(0,0,0,.19);--line2:rgba(0,0,0,.08);--border2:rgba(0,0,0,.28);--hdr:rgba(245,242,236,.8);
---ink:#242129;--ink2:#645d6a;--mute:#6b6472;--accent:#9a4930;--accent2:#7e3a25;--accent-dim:rgba(154,73,48,.45);--accent-soft:rgba(154,73,48,.1);
---bad:#b3261e;--good:#1c7c46;--warn:#9a6a00;
---s1:#2a78d6;--s2:#eb6834;--s3:#1baf7a;--s4:#eda100;--s5:#e87ba4;--neutral:#a8a79f;--shadow:0 18px 40px -22px rgba(36,33,41,.22),0 0 0 1px rgba(154,73,48,.08)}
+--bg:#f6f6f7;--bg2:#fff;--card:#fff;--surface2:rgba(0,0,0,.05);
+--line:rgba(0,0,0,.17);--line2:rgba(0,0,0,.08);--border2:rgba(0,0,0,.34);--hdr:rgba(246,246,247,.86);
+--ink:#101012;--ink2:#4a4a50;--mute:#66666d;--brand:#ed1c24;--accent:#c3121a;--accent-dim:rgba(195,18,26,.45);--accent-soft:rgba(195,18,26,.09);--fill:#d3121a;
+--bad:#b3261e;--good:#1c7c46;--warn:#8a5f00;
+--s1:#2a78d6;--s2:#eb6834;--s3:#1baf7a;--s4:#eda100;--s5:#e87ba4;--neutral:#a8a79f;--shadow:0 18px 40px -22px rgba(0,0,0,.28),0 0 0 1px rgba(195,18,26,.12)}
 :root[data-theme=dark]{color-scheme:dark;
---bg:#17161c;--bg2:#222128;--surface:rgba(255,255,255,.024);--surface2:rgba(255,255,255,.045);
---line:rgba(255,255,255,.15);--line2:rgba(255,255,255,.07);--border2:rgba(255,255,255,.24);--hdr:rgba(23,22,28,.78);
---ink:#f0ede7;--ink2:#aaa5b0;--mute:#a09ba6;--accent:#eba474;--accent2:#f3c1a0;--accent-dim:rgba(235,164,116,.45);--accent-soft:rgba(235,164,116,.12);
+--bg:#000;--bg2:#17171a;--card:#0d0d0f;--surface2:rgba(255,255,255,.07);
+--line:rgba(255,255,255,.2);--line2:rgba(255,255,255,.09);--border2:rgba(255,255,255,.3);--hdr:rgba(0,0,0,.78);
+--ink:#fff;--ink2:#bdbdbd;--mute:#949494;--accent:#ff4b51;--accent-dim:rgba(237,28,36,.45);--accent-soft:rgba(237,28,36,.14);
 --bad:#f2787c;--good:#5cc96e;--warn:#e5b567;
---s1:#3987e5;--s2:#d95926;--s3:#199e70;--s4:#c98500;--s5:#d55181;--neutral:#6f6e67;--shadow:0 24px 60px -24px rgba(0,0,0,.7),0 0 0 1px rgba(235,164,116,.14)}
+--s1:#3987e5;--s2:#d95926;--s3:#199e70;--s4:#c98500;--s5:#d55181;--neutral:#6f6e67;--shadow:0 24px 60px -24px rgba(0,0,0,.8),0 0 0 1px rgba(237,28,36,.18)}
+:root{--display:Antonio,"Arial Narrow",Arial,sans-serif;--mono:"JetBrains Mono","Fira Code",Consolas,monospace;--ease:cubic-bezier(.2,.7,.2,1)}
 *{box-sizing:border-box}
-html{scroll-behavior:smooth;scroll-padding-top:130px}
-body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;min-height:100vh;-webkit-font-smoothing:antialiased}
+html{scroll-behavior:smooth;scroll-padding-top:136px}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "Titillium Web",Arial,sans-serif;min-height:100vh;-webkit-font-smoothing:antialiased}
 .num{font-variant-numeric:tabular-nums}
-a{color:inherit}
-:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
-.mono,code{font-family:"JetBrains Mono","Fira Code",Consolas,monospace}
-code{font-size:12px;background:var(--surface2);padding:1px 5px;border-radius:5px}
+a{color:inherit;text-underline-offset:3px;text-decoration-color:var(--border2)}a:hover{text-decoration-color:var(--accent)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.mono,code{font-family:var(--mono)}
+code{font-size:12.5px;background:var(--surface2);padding:1px 5px}
 
 .top{position:sticky;top:0;z-index:20;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);background:var(--hdr);border-bottom:1px solid var(--line)}
 .row{max-width:1200px;margin:0 auto;padding:0 28px;display:flex;align-items:center;gap:16px}
-.row1{height:58px}.row2{height:48px;border-top:1px solid var(--line2);gap:12px;flex-wrap:wrap}
-.brand{display:flex;align-items:baseline;gap:8px;text-decoration:none}
-.wm{font-family:"Space Grotesk",Inter,sans-serif;font-size:18px;font-weight:600;letter-spacing:-.02em}
-.sm{font-family:"JetBrains Mono",monospace;font-size:10px;color:var(--mute)}
-.badge{font-family:"JetBrains Mono",monospace;border:1px solid var(--accent-dim);border-radius:6px;padding:2px 6px;font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:var(--accent)}
-.tabs{display:flex;gap:2px;margin-left:12px;align-self:stretch}
-.tabs a{display:flex;align-items:center;text-decoration:none;color:var(--ink2);padding:0 14px;font-size:14px;border-bottom:2px solid transparent;transition:color .2s}
-.tabs a:hover{color:var(--ink)}.tabs a[aria-current=page]{color:var(--ink);font-weight:600;border-bottom-color:var(--accent)}
+.row1{height:66px}.row2{min-height:50px;gap:8px 18px;flex-wrap:wrap;padding-top:8px;padding-bottom:8px}.row2::before{content:"";position:absolute;left:0;right:0;top:66px;border-top:1px solid var(--line2)}
+.brand{display:flex;align-items:center;gap:10px;text-decoration:none}.brand::before{content:"";width:8px;height:8px;background:var(--brand);flex:none}
+.wm{font-family:var(--display);font-size:24px;font-weight:600;letter-spacing:.2em;line-height:1}
+.sm{font-family:var(--mono);font-size:12.5px;color:var(--mute);white-space:nowrap}
+.badge{font-family:var(--mono);border:1px solid var(--line);border-radius:2px;padding:1px 6px;font-size:12.5px;color:var(--mute)}
+.tabs{display:flex;gap:2px;margin-left:14px;align-self:stretch}
+.tabs a{display:flex;align-items:center;text-decoration:none;color:var(--ink2);padding:0 13px;font-size:15px;border-bottom:2px solid transparent;border-top:2px solid transparent;transition:color .2s}
+.tabs a:hover{color:var(--ink)}.tabs a[aria-current=page]{color:var(--ink);font-weight:600;border-bottom-color:var(--brand)}
 .spacer{flex:1}
-.ctl{display:flex;align-items:center;gap:8px}.ctl>span{font-family:"JetBrains Mono",monospace;font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--mute)}
-.seg{display:inline-flex;border:1px solid var(--line);border-radius:9px;overflow:hidden}
-.seg button{background:none;border:0;color:var(--ink2);padding:5px 10px;font:inherit;font-size:12.5px;cursor:pointer;border-right:1px solid var(--line);transition:color .2s,background-color .2s}
-.seg button:last-child{border-right:0}.seg button:hover{color:var(--ink);background:var(--surface2)}
-.seg button[aria-pressed=true]{background:var(--accent-soft);color:var(--accent);font-weight:600}
-.icon{background:none;border:1px solid var(--line);color:var(--ink2);border-radius:9px;width:34px;height:30px;cursor:pointer;font-size:14px;transition:color .2s,border-color .2s}
-.icon:hover{color:var(--accent);border-color:var(--accent-dim)}
-.toggle{background:none;border:1px solid var(--line);color:var(--ink2);border-radius:9px;padding:5px 10px;font:inherit;font-size:12.5px;cursor:pointer}
-.toggle[aria-pressed=true]{background:var(--accent-soft);color:var(--accent);border-color:var(--accent-dim);font-weight:600}
-select{background:transparent;color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:5px 8px;font:inherit;font-size:12.5px;max-width:240px}
+.ctl{display:flex;align-items:center;gap:9px}.ctl>span{font-family:var(--mono);font-size:12.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--mute)}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:2px;overflow:hidden}
+.seg button{background:none;border:0;color:var(--ink2);padding:5px 11px;font:inherit;font-size:14px;line-height:1.35;cursor:pointer;transition:color .2s,background-color .2s;white-space:nowrap}
+.seg button:hover{color:var(--ink);background:var(--surface2)}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg);font-weight:600}
+.top .seg button[aria-pressed=true]{background:var(--fill);color:#fff}
+.icon,.toggle,select{background:none;border:1px solid var(--line);color:var(--ink2);border-radius:2px;font:inherit;font-size:14px;cursor:pointer;transition:color .2s,border-color .2s}
+.icon{width:34px;height:32px}.toggle{padding:5px 12px;line-height:1.35}
+.icon:hover,.toggle:hover,select:hover{color:var(--ink);border-color:var(--accent-dim)}
+.toggle[aria-pressed=true]{background:var(--fill);border-color:var(--fill);color:#fff;font-weight:600}.toggle:disabled{opacity:.6;cursor:default}
+select{background:var(--card);color:var(--ink);padding:5px 8px;max-width:240px}
 
-main{max-width:1200px;margin:0 auto;padding:4px 28px 64px}
-section{margin-top:52px}
-.head{display:flex;align-items:baseline;gap:10px;margin-bottom:2px}
-h1{font-family:"Space Grotesk",Inter,sans-serif;font-size:clamp(1.9rem,1.3rem + 2vw,40px);font-weight:600;letter-spacing:-.03em;margin:36px 0 4px;line-height:1.05}
-h2{font-family:"Space Grotesk",Inter,sans-serif;font-size:22px;font-weight:600;margin:0;letter-spacing:-.02em}
-.lede{color:var(--ink2);margin:6px 0 22px;max-width:680px;font-size:15px;line-height:1.6}
-.card{border-radius:14px;border:1px solid var(--line);background:var(--surface);min-width:0}
-.kpi,.big{transition:border-color .35s,background-color .35s,box-shadow .35s}
-.kpi:hover,.big:hover{border-color:var(--accent-dim);background:var(--surface2);box-shadow:var(--shadow)}
-.ch{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:14px 18px 4px}
-.ch .t{font-family:"Space Grotesk",Inter,sans-serif;font-weight:600;font-size:15px;letter-spacing:-.01em;display:flex;align-items:center}
-.ch .d{color:var(--ink2);font-size:12.5px;flex-basis:100%;margin-top:-6px}
+main{max-width:1200px;margin:0 auto;padding:4px 28px 72px}
+section{margin-top:64px;scroll-margin-top:0}
+.head{display:flex;align-items:center;gap:14px;margin-bottom:18px}.head::before{content:"";width:24px;height:2px;background:var(--brand);flex:none}
+h1{font-family:var(--display);font-size:clamp(2.75rem,1.9rem + 2.8vw,64px);font-weight:600;letter-spacing:.01em;text-transform:uppercase;margin:36px 0 8px;line-height:1}
+h2{font-family:var(--display);font-size:30px;font-weight:600;margin:0;letter-spacing:.02em;text-transform:uppercase;line-height:1.1}
+.lede{color:var(--ink2);margin:16px 0 14px;max-width:680px;font-size:17px;font-weight:300;line-height:1.5}
+.jump{display:flex;gap:6px 20px;flex-wrap:wrap;margin:0 0 24px;font-size:14px}.jump a{color:var(--ink2);text-decoration:none;border-bottom:1px solid var(--line);transition:color .2s,border-color .2s}.jump a:hover{color:var(--ink);border-color:var(--accent)}
+.card{border-radius:2px;border:1px solid var(--line);background:var(--card);min-width:0}
+.kpi,.big{transition:border-color .35s var(--ease),box-shadow .35s var(--ease),transform .35s var(--ease)}
+.kpi:hover{border-color:var(--accent-dim);box-shadow:var(--shadow);transform:translateY(-2px)}
+.ch{display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap;padding:16px 20px 6px}
+.ch .t{font-family:var(--display);font-weight:600;font-size:18px;letter-spacing:.03em;text-transform:uppercase;line-height:1.3;display:flex;align-items:center}
+.ch .d{color:var(--ink2);font-size:14px;flex-basis:100%;margin-top:-4px}
 
-.hero{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:14px}
-.big{padding:24px 26px}
-.kl{font-family:"JetBrains Mono",monospace;color:var(--mute);font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;display:flex;align-items:center}
-.bigval{font-family:"Space Grotesk",Inter,sans-serif;font-size:clamp(3rem,2rem + 3vw,64px);line-height:1;margin:12px 0 10px;letter-spacing:-.035em;font-weight:600}
-.ks{color:var(--ink2);font-size:13px}.ks b{color:var(--ink);font-weight:600}
-.bar2{display:flex;height:8px;border-radius:4px;overflow:hidden;gap:2px;margin:16px 0 8px;background:var(--line2)}.bar2 span{display:block;height:100%}
-.grid4{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
-.strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(148px,1fr));gap:12px}
-.kpi{padding:15px 17px}
-.kv{font-family:"Space Grotesk",Inter,sans-serif;font-size:28px;font-weight:600;line-height:1.1;margin:8px 0 3px;letter-spacing:-.025em}
-.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
-.stack>*+*{margin-top:14px}
+.big{position:relative;display:grid;grid-template-columns:minmax(0,330px) minmax(0,1fr);gap:8px 20px}
+.big::after{content:"";position:absolute;right:-1px;top:-1px;width:14px;height:14px;background:var(--brand);clip-path:polygon(0 0,100% 0,100% 100%);pointer-events:none}
+.fig{padding:24px 0 20px 24px}.figc{padding-top:14px;min-width:0;display:flex;flex-direction:column}.figc .ch{padding-top:8px}.figc .cb{flex:1}
+.kl{font-family:var(--mono);color:var(--mute);font-size:12.5px;letter-spacing:.06em;text-transform:uppercase;display:flex;align-items:center;line-height:1.35}
+.bigval{font-family:var(--display);font-size:clamp(3.75rem,2.6rem + 4vw,92px);line-height:1;margin:14px 0 24px;letter-spacing:.01em;font-weight:600}
+.ks{color:var(--ink2);font-size:14px;line-height:1.45}.ks b{color:var(--ink);font-weight:600}.mute{color:var(--mute)}
+.ks .l+.l{color:var(--mute)}
+.lo{margin-top:12px;color:var(--ink2);font-size:14px}.lo summary{cursor:pointer}.lo summary:hover{color:var(--ink)}.lo ul{margin:6px 0 0;padding:0;list-style:none}.lo li{display:flex;justify-content:space-between;gap:12px;padding:3px 0;border-top:1px solid var(--line2)}
+.strip{display:flex;flex-wrap:wrap;gap:12px}.strip>.kpi{flex:1 1 max(158px,calc(100%/var(--cols,4) - 12px))}
+.kpi{padding:16px 18px;position:relative;scroll-margin-top:136px}
+.kv{font-family:var(--display);font-size:36px;font-weight:600;line-height:1.1;margin:8px 0 6px;letter-spacing:.01em}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.grid2>.card{display:flex;flex-direction:column}.grid2>.card>.cb{flex:1;display:flex;flex-direction:column}.grid2>.card>.cb>.tv{margin-top:auto}.grid2>.card>.cb>.empty{margin:auto}
+.stack>*+*{margin-top:14px}.stack>.head+*{margin-top:0}
 
-label.chk{display:inline-flex;gap:6px;align-items:center;color:var(--ink2);font-size:12.5px;cursor:pointer}
-input[type=checkbox]{accent-color:var(--accent);width:14px;height:14px;margin:0}
-.split{display:grid;grid-template-columns:minmax(0,1fr) 250px}
+label.chk{display:inline-flex;gap:7px;align-items:center;color:var(--ink2);font-size:14px;cursor:pointer}
+input[type=checkbox]{accent-color:var(--fill);width:15px;height:15px;margin:0}
+.split{display:grid;grid-template-columns:minmax(0,1fr) 260px}
 .cb{padding:4px 12px 8px;min-width:0;position:relative}
-.side{border-left:1px solid var(--line);padding:16px 18px}
-.legend{display:flex;gap:4px 14px;flex-wrap:wrap;color:var(--ink2);font-size:12px;padding:0 140px 2px 8px;min-height:18px}
+.side{border-left:1px solid var(--line);padding:16px 20px}
+.legend{display:flex;gap:4px 16px;flex-wrap:wrap;color:var(--ink2);font-size:14px;padding:0 116px 4px 8px;min-height:22px}
+.legend:empty{min-height:8px;padding-bottom:0}
 .srow{break-inside:avoid}
-.legend i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:6px}
-.zoom{position:absolute;right:16px;top:2px;font-size:11px;color:var(--mute);display:flex;gap:8px;align-items:center}
-.zoom button{background:var(--accent-soft);color:var(--accent);border:0;border-radius:7px;padding:3px 9px;font:inherit;font-size:11.5px;font-weight:600;cursor:pointer}
+.legend i{display:inline-block;width:10px;height:10px;margin-right:7px}
+.zoom{position:absolute;right:16px;top:3px;font-size:12.5px;color:var(--mute);display:flex;gap:8px;align-items:center}
+.zoom span{opacity:0;transition:opacity .25s}.cb:hover .zoom span{opacity:1}@media(hover:none){.zoom span{display:none}}
+.zoom button{background:var(--fill);color:#fff;border:0;border-radius:2px;padding:3px 10px;font:inherit;font-size:13px;font-weight:600;cursor:pointer}
 svg.c{width:100%;height:auto;display:block;overflow:visible;user-select:none;-webkit-user-select:none;cursor:crosshair}
 .grid{stroke:var(--line2)}.axis{stroke:var(--mute);opacity:.6}
-.tick{fill:var(--mute);font-size:10.5px;font-family:"JetBrains Mono",monospace}.vl{fill:var(--ink2);font-size:10.5px;font-family:"JetBrains Mono",monospace}
-.hit{fill:transparent}.hit.on{fill:var(--accent-soft)}.sel{fill:var(--accent-soft);stroke:var(--accent-dim)}
-.share h4{margin:0 0 8px;font-family:"JetBrains Mono",monospace;font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--mute);font-weight:500}
+.tick{fill:var(--mute);font-size:12.5px;font-family:"Titillium Web",Arial,sans-serif;font-variant-numeric:tabular-nums}.vl{fill:var(--ink2);font-size:12.5px;font-family:"Titillium Web",Arial,sans-serif}
+.hit{fill:transparent}.hit.on{fill:var(--surface2)}.sel{fill:var(--accent-soft);stroke:var(--accent-dim)}
+.share h4{margin:0 0 8px;font-family:var(--mono);font-size:12.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--mute);font-weight:500}
 .share h4:not(:first-of-type){margin-top:18px}
-.srow{display:grid;grid-template-columns:90px 1fr 38px;gap:8px;align-items:center;font-size:12.5px;margin:6px 0}
-.srow .b{height:6px;background:var(--line2);border-radius:3px;overflow:hidden}.srow .b i{display:block;height:100%;border-radius:3px}
+.srow{display:grid;grid-template-columns:96px 1fr 40px;gap:8px;align-items:center;font-size:14px;margin:6px 0}
+.srow .b{height:6px;background:var(--line2);overflow:hidden}.srow .b i{display:block;height:100%}
+.fw{padding:4px 10px 10px}.fw .srow{grid-template-columns:64px 1fr 106px;margin:9px 0}.fw .srow .b{height:12px}.fw .srow .p{text-align:left}
 .srow .p{text-align:right;color:var(--ink2)}.srow .p.good{color:var(--good)}.srow .p.bad{color:var(--bad)}
-details.tv{border-top:1px solid var(--line)}details.tv summary{cursor:pointer;color:var(--ink2);padding:9px 18px;font-size:12.5px}details.tv summary:hover{color:var(--accent)}
-.scroll{max-height:340px;overflow:auto;padding:0 18px 12px;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
-table{border-collapse:collapse;width:100%;font-size:12.5px}
-td,th{padding:6px 10px;border-bottom:1px solid var(--line2);text-align:left;white-space:nowrap}
-th{font-family:"JetBrains Mono",monospace;color:var(--mute);font-weight:500;font-size:10px;letter-spacing:.1em;text-transform:uppercase;position:sticky;top:0;background:var(--bg)}
-th.sortable{cursor:pointer;user-select:none}th.sortable:hover,th.sortable:focus-visible{color:var(--ink2)}th[aria-sort=ascending]::after{content:" ▲"}th[aria-sort=descending]::after{content:" ▼"}
+details.tv summary{cursor:pointer;color:var(--mute);padding:8px;font-size:13.5px;width:max-content}details.tv summary:hover{color:var(--ink)}#rel-table details.tv summary{padding:8px 20px 14px}
+.scroll{max-height:340px;overflow:auto;padding:0 20px 14px;scrollbar-width:thin;scrollbar-color:var(--line) transparent}.cb .scroll{padding:0 8px 8px}
+table{border-collapse:collapse;width:100%;font-size:14px}
+td,th{padding:8px 10px;border-bottom:1px solid var(--line2);text-align:left;white-space:nowrap}td:first-child,th:first-child{padding-left:0}td:last-child,th:last-child{padding-right:0}
+tr:last-child td{border-bottom:0}tr:hover>td{background:var(--surface2)}
+th{font-family:var(--mono);color:var(--mute);font-weight:500;font-size:12.5px;letter-spacing:.02em;position:sticky;top:0;background:var(--card);border-bottom-color:var(--line);z-index:1}
+th.sortable{cursor:pointer;user-select:none}th.sortable:hover,th.sortable:focus-visible{color:var(--ink)}th[aria-sort=ascending]::after{content:" ▲"}th[aria-sort=descending]::after{content:" ▼"}
 .n{text-align:right;font-variant-numeric:tabular-nums}
 .trunc{max-width:340px;overflow:hidden;text-overflow:ellipsis}
 td.trunc.clipped{cursor:zoom-in}td.trunc.clipped:hover{color:var(--accent)}
 td.trunc.wide{white-space:normal;max-width:none!important;overflow:visible;word-break:break-word;cursor:zoom-out}
-.st{display:inline-flex;align-items:center;gap:6px}.dot{width:7px;height:7px;border-radius:50%;display:inline-block}
-.pb{display:inline-block;width:56px;height:5px;border-radius:3px;background:var(--line2);vertical-align:middle;margin-right:8px;overflow:hidden}.pb i{display:block;height:100%}
-.more{background:none;border:0;color:var(--accent);cursor:pointer;font:inherit;font-size:12.5px;font-weight:500;padding:10px 18px}
+.st{display:inline-flex;align-items:center;gap:7px}.dot{width:8px;height:8px;border-radius:50%;display:inline-block}
+.pb{display:inline-block;width:56px;height:5px;background:var(--line2);vertical-align:middle;margin-right:8px;overflow:hidden}.pb i{display:block;height:100%}
+.more{background:none;border:0;color:var(--accent);cursor:pointer;font:inherit;font-size:14px;font-weight:600;padding:10px 20px}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .good{color:var(--good)}.bad{color:var(--bad)}.warnc{color:var(--warn)}
-.kpi.lv-good{box-shadow:inset 3px 0 0 var(--good)}.kpi.lv-warn{box-shadow:inset 3px 0 0 var(--warn)}.kpi.lv-bad{box-shadow:inset 3px 0 0 var(--bad)}
-.lvdot{width:7px;height:7px;border-radius:50%;display:inline-block;margin-right:7px;flex:none}
-.attn{border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin:0 0 10px;background:var(--surface);font-size:13px;display:flex;gap:8px 18px;flex-wrap:wrap;align-items:center}
-.attn b{font-family:"JetBrains Mono",monospace;font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--mute);font-weight:500}
-.attn a{text-decoration:none;display:inline-flex;align-items:center;gap:2px}.attn a:hover{text-decoration:underline}
-.bell-n{font-family:"JetBrains Mono",monospace;font-size:10.5px;font-weight:600;min-width:17px;height:17px;line-height:17px;padding:0 5px;border-radius:9px;margin-left:6px;text-align:center;background:var(--surface2);color:var(--ink2)}
-.hstrip{display:flex;gap:3px;flex-wrap:wrap;padding:8px 10px 4px}.hstrip a{width:13px;height:26px;border-radius:3px;display:block}.hstrip a:hover,.hstrip a:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-.hgrid td,.hgrid th{padding:3px 2px}.hgrid td.hc{width:16px;text-align:center}.hgrid th.hc{font-size:9px;letter-spacing:0;writing-mode:vertical-rl;height:52px;cursor:pointer}.hgrid i{display:inline-block;width:11px;height:11px;border-radius:2px;vertical-align:middle}
+.kpi.lv-good{border-left:3px solid var(--good)}.kpi.lv-warn{border-left:3px solid var(--warn)}.kpi.lv-bad{border-left:3px solid var(--bad)}
+.lvdot{width:8px;height:8px;border-radius:50%;display:inline-block;margin-right:7px;flex:none}
+.attn{border:1px solid var(--line);border-radius:2px;padding:11px 18px;margin:0 0 12px;background:var(--card);font-size:14.5px;display:flex;gap:8px 20px;flex-wrap:wrap;align-items:center}
+.attn b{font-family:var(--mono);font-size:12.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--mute);font-weight:500}
+.attn a{text-decoration:none;display:inline-flex;align-items:center;gap:3px}.attn a:hover{text-decoration:underline}
+.attn details{margin-left:auto}.attn details[open]{flex-basis:100%;margin-left:0}.attn summary{cursor:pointer;color:var(--ink2)}.attn summary:hover{color:var(--ink)}
+.attn details div{display:flex;gap:8px 20px;flex-wrap:wrap;padding-top:10px;animation:drop .35s var(--ease)}@keyframes drop{from{opacity:0;transform:translateY(-6px)}}
+.lt summary{cursor:pointer;list-style:none}.lt summary::-webkit-details-marker{display:none}.lt summary span{color:var(--mute);text-decoration:underline;margin-left:4px;white-space:nowrap}.lt[open] summary span{display:none}.lt>div{margin-top:8px;color:var(--mute);font-size:13px;word-break:break-word;max-height:220px;overflow:auto}
+.grp{border-top:1px solid var(--line2)}.grp:first-child{border-top:0}.grp>summary{cursor:pointer;padding:12px 20px;display:flex;gap:14px;align-items:baseline;list-style:none}.grp>summary::-webkit-details-marker{display:none}.grp>summary::before{content:"+";font-family:var(--mono);color:var(--accent);width:10px}.grp[open]>summary::before{content:"−"}
+.grp>summary b{font-weight:600;min-width:96px}.grp>summary:hover{background:var(--surface2)}.grp>.scroll{animation:drop .35s var(--ease);padding-left:44px}
+.bell-n{font-family:var(--mono);font-size:12.5px;font-weight:600;min-width:19px;height:19px;line-height:19px;padding:0 5px;border-radius:10px;margin-left:7px;text-align:center;background:var(--surface2);color:var(--ink2)}
+.hstrip{display:flex;gap:3px;flex-wrap:wrap;padding:8px 10px 4px}.hstrip a{width:13px;height:26px;display:block}.hstrip a:hover,.hstrip a:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.hgrid td,.hgrid th{padding:3px 2px}.hgrid td.hc{width:16px;text-align:center}.hgrid th.hc{font-size:12.5px;letter-spacing:0;writing-mode:vertical-rl;height:108px;cursor:pointer}.hgrid i{display:inline-block;width:11px;height:11px;vertical-align:middle}
 .bell-n:empty{display:none}.bell-n.bad{background:var(--bad);color:var(--bg)}.bell-n.warn{background:var(--warn);color:var(--bg)}
-.legend span{cursor:pointer;user-select:none;border-radius:6px;padding:1px 4px;margin:-1px -4px}.legend span:hover{background:var(--surface2)}
+.legend span{cursor:pointer;user-select:none;padding:1px 4px;margin:-1px -4px}.legend span:hover{background:var(--surface2)}
 .legend span.off{opacity:.45;text-decoration:line-through}
 .chips{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
-.team{padding:12px 16px;margin:-6px 0 14px;display:flex;gap:8px 10px;flex-wrap:wrap;align-items:center}.team input{flex:1 1 320px;min-width:0;font:13px "JetBrains Mono",monospace;padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}.team .ks{flex-basis:100%}
-.chip{border:1px solid var(--line);background:none;color:var(--ink2);border-radius:999px;padding:3px 10px;font:inherit;font-size:12px;cursor:pointer}
+.team{padding:14px 18px;margin:-6px 0 14px;display:flex;gap:8px 10px;flex-wrap:wrap;align-items:center}.team input{flex:1 1 320px;min-width:0;font:14px var(--mono);padding:6px 10px;border:1px solid var(--line);border-radius:2px;background:var(--bg);color:var(--ink)}.team .ks{flex-basis:100%}
+.chip{border:1px solid var(--line);background:none;color:var(--ink2);border-radius:999px;padding:4px 12px;font:inherit;font-size:13.5px;line-height:1.35;cursor:pointer;transition:color .2s,border-color .2s}
 .chip:hover{color:var(--ink);border-color:var(--accent-dim)}
-.chip[aria-pressed=true]{background:var(--accent-soft);color:var(--accent);border-color:var(--accent-dim);font-weight:600}
-.cover{color:var(--mute);font-size:11.5px;padding:0 8px 4px}
-.banner{background:var(--surface);padding:10px 14px;border-radius:9px;color:var(--ink2);font-size:13px;margin:12px 0;border:1px solid var(--line);border-left:3px solid var(--warn)}
-.empty{color:var(--mute);padding:28px 20px;text-align:center;font-size:13px}
-.skel{height:180px;margin:12px;border-radius:10px;background:linear-gradient(90deg,var(--line2),var(--surface2),var(--line2));background-size:200% 100%;animation:sh 1.4s infinite}
+.chip[aria-pressed=true]{background:var(--fill);color:#fff;border-color:var(--fill);font-weight:600}
+.cover{color:var(--mute);font-size:13.5px;padding:0 8px 4px}
+.banner{background:var(--card);padding:11px 18px;border-radius:2px;color:var(--ink2);font-size:14.5px;margin:12px 0;border:1px solid var(--line);border-left:3px solid var(--warn)}
+.empty{color:var(--mute);padding:26px 20px;text-align:center;font-size:14.5px}.empty .lt{text-align:left;max-width:860px;margin:0 auto}
+.flt select{max-width:128px}
+.nodata .needs,.nodata .jump{display:none}
+.skel{height:180px;margin:12px;background:linear-gradient(90deg,var(--line2),var(--surface2),var(--line2));background-size:200% 100%;animation:sh 1.4s infinite}
 @keyframes sh{to{background-position:-200% 0}}
-.info{width:14px;height:14px;padding:0;margin-left:6px;border:0;background:none;color:var(--mute);cursor:help;display:inline-grid;place-items:center;vertical-align:middle;opacity:.75;transition:color .2s,opacity .2s;flex:none}
-.info svg{width:14px;height:14px;display:block}
+.info{width:16px;height:16px;padding:0;margin-left:7px;border:0;background:none;color:var(--mute);cursor:help;display:inline-grid;place-items:center;vertical-align:middle;opacity:.75;transition:color .2s,opacity .2s;flex:none}
+.info svg{width:15px;height:15px;display:block}
 .info:hover,.info:focus-visible{color:var(--accent);opacity:1}
-#tip{position:fixed;pointer-events:none;background:var(--bg2);color:var(--ink);border:1px solid var(--border2);border-radius:10px;padding:8px 11px;font-size:12px;line-height:1.45;box-shadow:var(--shadow);display:none;z-index:30;max-width:330px}
-#tip .it{display:block;margin-bottom:3px;font-weight:600;color:var(--accent)}
-footer{margin-top:56px;border-top:1px solid var(--line);padding-top:14px;color:var(--mute);font-size:12px}
+#tip{position:fixed;pointer-events:none;background:var(--bg2);color:var(--ink);border:1px solid var(--border2);border-radius:2px;padding:10px 13px;font-size:14px;line-height:1.45;box-shadow:var(--shadow);display:none;z-index:30;max-width:360px}
+#tip .it{display:block;margin-bottom:3px;font-weight:600}
+footer{margin-top:64px;border-top:1px solid var(--line);padding-top:16px;color:var(--mute);font-size:14px}
 footer summary{cursor:pointer;display:flex;align-items:center;gap:4px}
-@media(prefers-reduced-motion:reduce){.skel{animation:none}html{scroll-behavior:auto}.kpi,.big{transition:none}}
-@media(max-width:960px){.hero,.split,.grid2{grid-template-columns:1fr}.side{border-left:0;border-top:1px solid var(--line)}
-.row{padding:0 16px}.row2{height:auto;padding-top:8px;padding-bottom:8px}main{padding:4px 16px 56px}.sm,.badge{display:none}.tabs{margin-left:4px}.tabs a{padding:0 9px}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}html{scroll-behavior:auto}}
+[hidden]{display:none!important}
+@media(max-width:960px){.big,.split,.grid2{grid-template-columns:minmax(0,1fr)}.fig{padding:20px 20px 0}.side{border-left:0;border-top:1px solid var(--line)}
+.row{padding-left:16px;padding-right:16px}main{padding:4px 16px 56px}.brand .sm{display:none}.tabs{margin-left:4px}.tabs a{padding:0 10px}section{margin-top:48px}}
+@media(max-width:760px){html{scroll-padding-top:16px}.kpi{scroll-margin-top:16px}.top{position:static}.row1{flex-wrap:wrap;height:auto;padding-top:14px;gap:0 16px}.row1 .tabs{order:9;flex:1 0 100%;margin:6px -16px 0;padding:0 6px;height:46px;overflow-x:auto;scrollbar-width:none}.row1 .tabs a{flex:none}
+.row2::before{display:none}.row2{border-top:1px solid var(--line2)}.row2 .ctl>span{display:none}.row2 .spacer,#labels{display:none}.top .seg button{padding:7px 10px}h1{margin-top:28px}.kv{font-size:30px}.kpi{padding:14px}.legend{padding-right:8px}.zoom{position:static;justify-content:flex-end;padding:0 8px}.zoom:not(:has(button)){display:none}
+.ch{padding:14px 14px 6px}.ch>.spacer{display:none}.ch>.seg{max-width:100%;overflow-x:auto}.cb{padding:4px 4px 8px}.scroll{padding-left:14px;padding-right:14px}.grp>.scroll{padding-left:14px}}
 `;
 
 const CORE_JS = String.raw`
@@ -196,6 +215,8 @@ function showTip(e,h){tip.innerHTML=h;tip.style.display='block';var w=tip.offset
   if(x+w>innerWidth-8)x=e.clientX-w-14;if(y+hh>innerHeight-8)y=e.clientY-hh-14;tip.style.left=Math.max(8,x)+'px';tip.style.top=Math.max(8,y)+'px';}
 function hideTip(){tip.style.display='none';}
 var GLYPH='__GLYPH__';
+/* A long collector message, folded to its first part; the rest opens on click. */
+function folded(t){t=String(t);if(t.length<=200)return esc(t);var c=t.slice(0,170),i=Math.max(c.lastIndexOf('; '),c.lastIndexOf('. '),c.lastIndexOf(': '));return '<details class="lt"><summary>'+esc(i>60?c.slice(0,i):c)+'… <span>Show full message</span></summary><div>'+esc(t)+'</div></details>';}
 function info(k){return '<button type="button" class="info" data-info="'+k+'" aria-label="About: '+esc(INFO[k]?INFO[k][0]:k)+'">'+GLYPH+'</button>';}
 function showInfo(b){var t=INFO[b.getAttribute('data-info')];if(!t)return;tip.innerHTML='<span class="it">'+esc(t[0])+'</span>'+esc(t[1]);tip.style.display='block';
   var r=b.getBoundingClientRect(),w=tip.offsetWidth,hh=tip.offsetHeight,y=r.bottom+8;if(y+hh>innerHeight-8)y=r.top-hh-8;tip.style.left=Math.max(8,Math.min(r.left-10,innerWidth-w-8))+'px';tip.style.top=Math.max(8,y)+'px';}
@@ -238,7 +259,7 @@ document.addEventListener('toggle',function(){markClipped();},true);
 /* A cell is HTML, or {h:HTML,v:sort key} when its text does not sort (an ISO date behind "Oct 29, 2026"). */
 function tableView(head,rows){return '<details class="tv"><summary>Table view</summary><div class="scroll"><table><tr>'+head.map(function(h,i){return '<th'+(i?' class="n"':'')+'>'+esc(h)+'</th>';}).join('')+'</tr>'+rows.map(function(r){return '<tr>'+r.map(function(c,i){var o=c!=null&&typeof c==='object';return '<td'+(i?' class="n"':'')+(o?' data-v="'+esc(c.v)+'"':'')+'>'+(o?c.h:c)+'</td>';}).join('')+'</tr>';}).join('')+'</table></div></details>';}
 /* Place value labels without overlap: largest values first, skip any that would collide. */
-function placeLabels(cands,minX,maxX){var placed=[],out='';cands.sort(function(a,b){return b.v-a.v;}).forEach(function(c){var w=c.text.length*6.8+10,x0=c.x-w/2,x1=c.x+w/2;if(x0<minX||x1>maxX)return;
+function placeLabels(cands,minX,maxX){var placed=[],out='';cands.sort(function(a,b){return b.v-a.v;}).forEach(function(c){var w=c.text.length*6.6+10,x0=c.x-w/2,x1=c.x+w/2;if(x0<minX||x1>maxX)return;
   for(var i=0;i<placed.length;i++){var p=placed[i];if(x0<p[1]&&x1>p[0]&&Math.abs(c.y-p[2])<16)return;}placed.push([x0,x1,c.y]);out+='<text x="'+c.x.toFixed(1)+'" y="'+c.y.toFixed(1)+'" class="vl" text-anchor="middle">'+esc(c.text)+'</text>';});return out;}
 function svgPoint(svg,e){var p=svg.createSVGPoint();p.x=e.clientX;p.y=e.clientY;return p.matrixTransform(svg.getScreenCTM().inverse());}
 /* Drag-to-zoom: onZoom(p0,p1) receives the selected x span in svg pixels. */
@@ -257,10 +278,10 @@ function chart(id,spec){if(spec.partial!==false&&spec.type==='bar'&&!spec.note&&
 function emptyBox(id,msg){delete SPECS[id];var b=el(id);if(b)b.innerHTML='<div class="empty">'+msg+'</div>';}
 function draw(id){
   var spec=SPECS[id],box=el(id);if(!box||!spec)return;
-  var all=spec.keys.length;if(!all){box.innerHTML='<div class="empty">'+esc(spec.empty||'No data for this range yet.')+'</div>';return;}
+  var all=spec.keys.length;if(!all||(spec.type==='bar'&&spec.series.every(function(x){return x.vals.every(function(v){return !v;});}))){box.innerHTML='<div class="empty">'+esc(spec.empty||'Nothing in this range.')+(spec.cover?' '+esc(spec.cover):'')+'</div>';return;}
   var hid=HID[id]||{},z=Z[id],a=z?z[0]:0,b=z?z[1]:all-1,n=b-a+1,keys=spec.keys.slice(a,b+1),S2=spec.series.filter(function(s){return !hid[s.name];}).map(function(s){return {name:s.name,color:s.color,fmt:s.fmt,vals:s.vals.slice(a,b+1)};});
   var lab=function(i){return spec.cats?spec.cats[a+i]:shortLab(keys[i],spec.gran);},lng=function(i){return spec.catsLong?spec.catsLong[a+i]:spec.cats?spec.cats[a+i]:longLab(keys[i],spec.gran);};
-  var W=Math.max(320,Math.round(box.clientWidth-24)),H=spec.h||240,L=52,R=12,T=18,B=30,yfmt=spec.yfmt||cmp,stacked=spec.stacked&&spec.type!=='line';
+  var W=Math.max(320,Math.round(box.clientWidth-24)),H=spec.h||240,L=54,R=12,T=18,B=30,yfmt=spec.yfmt||cmp,stacked=spec.stacked&&spec.type!=='line';
   var mx=0;for(var i=0;i<n;i++){var t=0;S2.forEach(function(s){var v=s.vals[i];if(v==null)return;if(stacked)t+=v;else if(v>mx)mx=v;});if(stacked&&t>mx)mx=t;}
   var ymin=spec.ymin==null?0:spec.ymin,tk=niceTicks(ymin,spec.ymax!=null?spec.ymax:mx,Math.max(4,Math.floor((H-T-B)/26)),spec.ymax!=null),ymax=tk.max;
   var cw=(W-L-R)/n,X=function(i){return L+(i+.5)*cw;},Y=function(v){return T+(1-(v-ymin)/((ymax-ymin)||1))*(H-T-B);};
@@ -271,7 +292,7 @@ function draw(id){
       s+='<line x1="'+x+'" x2="'+x+'" y1="'+(H-B)+'" y2="'+(H-B+5)+'" class="axis"/><text x="'+x+'" y="'+(H-9)+'" class="tick" text-anchor="middle">'+esc(tx)+'</text>';}
     else if(cw>=4)s+='<line x1="'+x+'" x2="'+x+'" y1="'+(H-B)+'" y2="'+(H-B+3)+'" class="axis"/>';}
   var labels=[];
-  if(n>1&&spec.selected!=null&&spec.selected>=a&&spec.selected<=b)s+='<rect x="'+(L+(spec.selected-a)*cw).toFixed(1)+'" y="'+T+'" width="'+cw.toFixed(1)+'" height="'+(H-T-B)+'" fill="var(--accent-soft)"/>';
+  if(n>1&&spec.selected!=null&&spec.selected>=a&&spec.selected<=b)s+='<rect x="'+(L+(spec.selected-a)*cw).toFixed(1)+'" y="'+T+'" width="'+cw.toFixed(1)+'" height="'+(H-T-B)+'" fill="var(--surface2)"/>';
   if(spec.type==='area'){var acc=[];for(i=0;i<n;i++)acc.push(0);
     S2.forEach(function(se){var top=[],bot=[],k;for(k=0;k<n;k++){var v=se.vals[k]||0;bot.push(acc[k]);acc[k]+=v;top.push(acc[k]);}
       var d='M'+X(0).toFixed(1)+','+Y(top[0]).toFixed(1);for(k=1;k<n;k++)d+=' L'+X(k).toFixed(1)+','+Y(top[k]).toFixed(1);for(k=n-1;k>=0;k--)d+=' L'+X(k).toFixed(1)+','+Y(bot[k]).toFixed(1);
@@ -291,7 +312,7 @@ function draw(id){
       if(stacked&&S.labels&&ac>0)labels.push({x:X(c),y:Y(ac)-5,v:ac,text:yfmt(ac)});}
   }
   s+=placeLabels(labels,L,W-R);
-  if(spec.target!=null&&spec.target>=ymin&&spec.target<=ymax){var ty=Y(spec.target).toFixed(1);s+='<line x1="'+L+'" x2="'+(W-R)+'" y1="'+ty+'" y2="'+ty+'" stroke="var(--accent)" stroke-width="1.2" stroke-dasharray="5 4"/><text x="'+(W-R-4)+'" y="'+(Number(ty)-5)+'" class="vl" text-anchor="end" style="fill:var(--accent)">'+esc(spec.targetLabel||'Target')+'</text>';}
+  if(spec.target!=null&&spec.target>=ymin&&spec.target<=ymax){var ty=Y(spec.target).toFixed(1);s+='<line x1="'+L+'" x2="'+(W-R)+'" y1="'+ty+'" y2="'+ty+'" stroke="var(--ink2)" stroke-width="1.2" stroke-dasharray="5 4"/><text x="'+(W-R-4)+'" y="'+(Number(ty)-5)+'" class="vl" text-anchor="end">'+esc(spec.targetLabel||'Target')+'</text>';}
   for(i=0;i<n;i++)s+='<rect class="hit" x="'+(L+i*cw).toFixed(1)+'" y="'+T+'" width="'+cw.toFixed(1)+'" height="'+(H-T-B)+'" data-i="'+i+'"/>';
   var leg='<div class="legend">'+(spec.series.length>1?spec.series.map(function(se){var off=!!hid[se.name];return '<span role="button" tabindex="0" aria-pressed="'+!off+'" title="Click to '+(off?'show':'hide')+' '+esc(se.name)+'" data-leg="'+esc(se.name)+'"'+(off?' class="off"':'')+'><i style="background:'+se.color+'"></i>'+esc(se.name)+'</span>';}).join(''):'')+'</div>';
   var tv=tableView([spec.cats?(spec.catName||'Bucket'):(spec.gran==='week'?'Week of':spec.gran==='month'?'Month':'Day')].concat(spec.series.map(function(se){return se.name;})),
@@ -330,14 +351,17 @@ function cellLv(v,rule){var lv=level(v,rule);return lv?' class="n '+(lv==='good'
 var LVC={good:'var(--good)',warn:'var(--warn)',bad:'var(--bad)'};
 /* A KPI card; amber and red ones are also listed in the page's attention bar with the reason. */
 function kpi(key,label,value,sub,lv,why){if(lv)ATTN.push({key:key,label:label,value:value,lv:lv,why:why||''});
-  return '<div class="card kpi'+(lv?' lv-'+lv:'')+'" id="k-'+key+'"'+(why?' title="'+esc(why)+'"':'')+'><div class="kl">'+(lv?'<span class="lvdot" style="background:'+LVC[lv]+'"></span>':'')+label+info(key)+(lv?'<span class="sr"> ('+(lv==='good'?'healthy':lv==='warn'?'needs attention':'unhealthy')+(why?': '+esc(why):'')+')</span>':'')+'</div><div class="kv num'+(lv==='bad'?' bad':lv==='warn'?' warnc':'')+'">'+value+'</div><div class="ks">'+sub+'</div></div>';}
-/* Problems first, then wins: every scored headline number lands in one of the two lines. */
-function drawAttention(){var box=el('attn');if(!box)return;
+  return '<div class="card kpi'+(lv?' lv-'+lv:'')+'" id="k-'+key+'"'+(why?' title="'+esc(why)+'"':'')+'><div class="kl">'+(lv?'<span class="lvdot" style="background:'+LVC[lv]+'"></span>':'')+label+info(key)+(lv?'<span class="sr"> ('+(lv==='good'?'healthy':lv==='warn'?'needs attention':'unhealthy')+(why?': '+esc(why):'')+')</span>':'')+'</div><div class="kv num'+(lv==='bad'?' bad':lv==='warn'?' warnc':'')+'">'+value+'</div><div class="ks">'+facts(sub)+'</div></div>';}
+/* One fact per line under a card's number; the first line reads strongest. */
+function facts(sub){return String(sub).split(' · ').filter(Boolean).map(function(x){return '<div class="l">'+(/^v\d/.test(x)?x:x.charAt(0).toUpperCase()+x.slice(1))+'</div>';}).join('');}
+/* Cards in rows without a lone one left over. */
+function strip(h){var n=h.split('class="card kpi').length-1;return '<div class="strip" style="--cols:'+(n<=5?n:n===6||n===9?3:4)+'">'+h+'</div>';}
+/* One bar: problems by name, and the healthy numbers behind a count that opens on click. */
+function drawAttention(){var box=el('attn');if(!box)return;var was=box.querySelector&&box.querySelector('details'),open=was&&was.open;
   var link=function(a){var c=a.lv==='bad'?'bad':a.lv==='warn'?'warnc':'good';return '<a href="#'+(el('k-'+a.key)?'k-'+a.key:a.key)+'" title="'+esc(a.why)+'"><span class="lvdot" style="background:'+LVC[a.lv]+'"></span>'+a.label+': <span class="'+c+'">'+a.value+'</span></a>';};
   var bad=ATTN.filter(function(a){return a.lv==='bad';}).concat(ATTN.filter(function(a){return a.lv==='warn';})),good=ATTN.filter(function(a){return a.lv==='good';});
-  var h=bad.length?'<div class="attn"><b>Needs attention</b>'+bad.map(link).join('')+'</div>':ATTN.length?'<div class="attn"><span class="lvdot" style="background:var(--good)"></span>Every headline number on this page is in its healthy range.</div>':'';
-  if(good.length)h+='<div class="attn"><b>Going well</b>'+good.map(link).join('')+'</div>';
-  box.innerHTML=h;}
+  box.innerHTML=ATTN.length?'<div class="attn">'+(bad.length?'<b>Needs attention</b>'+bad.map(link).join(''):'<span><span class="lvdot" style="background:var(--good)"></span>Nothing on this page needs attention.</span>')
+    +(good.length?'<details'+(open?' open':'')+'><summary>'+good.length+' going well</summary><div>'+good.map(link).join('')+'</div></details>':'')+'</div>':'';}
 
 function setUrl(extra){var p=new URLSearchParams();p.set('range',S.range);if(S.gran!=='auto')p.set('gran',S.gran);if(S.labels)p.set('labels','1');
   Object.keys(extra||{}).forEach(function(k){if(extra[k])p.set(k,extra[k]);});history.replaceState(null,'','?'+p.toString()+location.hash);}
@@ -373,7 +397,7 @@ function drawStatus(){var o=D.status;if(!o||!o.log.length){el('status').innerHTM
   var core=['issues','commits','runs','releases'].map(function(k){return latest[k]&&latest[k].ok?latest[k].finished_at:null;}).filter(Boolean).sort(),asOf=core.length?core[0]:last.finished_at;
   el('fresh').textContent='Data as of '+asOf.slice(5,16).replace('T',' ')+' UTC';
   el('status').innerHTML='<details><summary>'+(bad.length?'<span class="bad">'+bad.length+' of '+srcs.length+' data sources failed on their last run</span>':behind.length?'<span class="warnc">'+behind.join(', ')+' still catching up; the rest ok</span>':'<span class="good">All '+srcs.length+' data sources ok</span>')+' · data as of '+esc(asOf.replace('T',' ').slice(0,16))+' UTC'+info('collection')+'</summary>'
-   +'<div class="scroll" style="padding:8px 0 0"><table><tr><th>When (UTC)</th><th>Source</th><th>Result</th></tr>'+o.log.map(function(l){return '<tr><td>'+esc(l.finished_at.replace('T',' ').slice(0,16))+'</td><td>'+esc(l.source)+'</td><td class="'+(l.ok?'':'bad')+'" style="white-space:normal">'+(l.ok?'':'Failed: ')+esc(l.detail)+'</td></tr>';}).join('')+'</table></div></details>';}
+   +'<div class="scroll" style="padding:8px 0 0"><table><tr><th>When (UTC)</th><th>Source</th><th>Result</th></tr>'+o.log.map(function(l){return '<tr><td>'+esc(l.finished_at.replace('T',' ').slice(0,16))+'</td><td>'+esc(l.source)+'</td><td class="'+(l.ok?'':'bad')+'" style="white-space:normal">'+folded((l.ok?'':'Failed: ')+l.detail)+'</td></tr>';}).join('')+'</table></div></details>';}
 var rz;window.addEventListener('resize',function(){clearTimeout(rz);rz=setTimeout(function(){Object.keys(SPECS).forEach(function(id){draw(id);});if(DRAW.rel)DRAW.rel();},150);});
 function boot(jobs,render){
   document.querySelectorAll('[data-range]').forEach(function(b){b.addEventListener('click',function(){S.range=b.dataset.range;syncShell();load(jobs(),render);});});
@@ -390,25 +414,29 @@ export const INFO_COMMON = String.raw`
 
 const USERS_JS = String.raw`
 var INFO={` + INFO_COMMON + String.raw`
-'installs':['Installs to date','Downloads of installer and app files (.exe, .msi, .deb, .AppImage, .rpm, .dmg, .pkg, .whl and similar) attached to GitHub releases, across every release and release candidate. Read from the GitHub Releases API. GitHub counts every download, including automation and repeat downloads, so this is an upper bound on people.'],
+'installs':['Installer downloads','Downloads of installers from final releases: the desktop app, the terminal app and the Python package, in the selected days, against the same number of days just before. Left out: our own workflows, one-off sweeps by bots, release candidates, and the agent programs GAIA fetches for itself in setup and updates. GitHub names no client, so our workflows are recognised by the files and runs they are known to use. It still counts updates of existing installs and repeat downloads: downloads, not people. Green: flat or up, or down less than 10%. Amber: down 10 to 30%. Red: down more than 30%.'],
+'left-out':['Left out of the count','Our workflows: the release files our installer tests fetch on every pull request and release tag. Sweeps: on some days a bot downloads every file of every release once; a day counts as one when more than half of the files older than 14 days gain a download (a normal day is under 5%), and one download per file is taken off. Release candidates: mostly our own testing. GAIA’s own components: agent programs the app fetches itself, so one install is not counted twice.'],
+'traffic':['Repository traffic','Views of the repository’s pages on GitHub and git clones of it, per day, from GitHub’s traffic API. GitHub keeps only the last 14 days, so this history starts 14 days before the first collection, and a stretch of missed nights longer than 14 days is lost for good. GitHub counts unique visitors and cloners per day; they cannot be added across days, so they show only when grouped by day, and every sum over a range counts visits, not people. Clones include CI checkouts, so they overstate people cloning.'],
+'referrers':['Top referrers and pages','GitHub’s own top 10 sites that sent visitors, and top 10 pages, over the 14 days before the latest collection. Unique visitors here are GitHub’s count over those 14 days, by its own counting, which can exceed the views. Each night’s list is kept in the database.'],
+'usage':['Installs in use','Each desktop app whose user said yes adds one, once per day, week and month, the first time it runs in that period. It sends no identifier: only its version, operating system and whether it was first counted in the last 7 days, 8 to 35 days ago or earlier. The tall older bands are people who stayed. Most people will not say yes, so read this as a floor and watch its direction. The counter is public, so it can be faked.'],
+'first-week':['First 7 days of each release','Installer downloads in each final release’s first seven nightly counts, so an old release and a new one compare on equal terms. Automation is left out as in the headline. Releases closer together share the same people, so a faster cadence lowers each bar. Missing: releases from before daily snapshots began and any with a missed night in its first week.'],
 'polls':['Not counted as installs','Files that are not installs: update feeds (latest*.yml), .blockmap update data, checksums and signatures. Most are update checks: desktop apps v0.17 to v0.22 download latest.yml from GitHub every time they start, so this number is mostly old installs still in use.'],
 'stars':['Stars added','Stars added in the selected days, against the same number of days just before. Green: at least 90% of the earlier pace. Amber: 60 to 90%. Red: below 60%. The total is GitHub’s own count.'],
-'pkg':['Package downloads','PyPI (pypistats.org, mirrors excluded) plus npm, over the selected days up to the newest day PyPI has published, against the same number of days just before. Includes CI and automated installs, so treat it as reach rather than users. Green: flat or up, or down less than 10%. Amber: down 10 to 30%. Red: down more than 30%.'],
-'latest':['Latest release','The newest final release and its installs so far. Its installs keep growing for a few weeks after it ships. Below: its installs on each of the last two days, and its best day since it shipped if that was earlier. A day runs from one nightly collection (03:17 UTC) to the next and is named for the day it mostly covers; a missed collection leaves that day out. Coloured by days since it shipped, for a monthly release cadence. Green: within 35 days. Amber: 35 to 60. Red: more than 60.'],
+'pkg':['Package downloads','PyPI downloads that name an operating system (pypistats.org) plus npm, over the selected days up to the newest day PyPI has published, against the same number of days just before. pip and uv always name an operating system, so PyPI downloads without one are mirrors, scanners and scripts, and are left out. Still includes other people’s CI. Green: flat or up, or down less than 10%. Amber: down 10 to 30%. Red: down more than 30%.'],
+'latest':['Latest release','The newest final release and its installer downloads so far, without our own workflows. They keep growing for a few weeks after it ships. Below: its downloads on each of the last two days, and its best day since it shipped if that was earlier. A day runs from one nightly collection (03:17 UTC) to the next and is named for the day it mostly covers; a missed collection leaves that day out. Coloured by days since it shipped, for a monthly release cadence. Green: within 35 days. Amber: 35 to 60. Red: more than 60.'],
 'rels':['Releases','Final releases and release candidates published in the selected range, on the main product line (agent packages excluded). Coloured by release candidates per final release that had any, counting only candidates for a version released in the range: many means stabilising late. Green: 3 or fewer. Amber: 4 to 6. Red: 7 or more. A proposed default; no published benchmark exists.'],
-'per-release':['Downloads per release','One bar per release or release candidate at its publish date; its height is every download it has had so far, so older releases have had longer to accumulate. Files are grouped by OS and product from their names; unknown files show as Unclassified. Click a legend entry to hide or show it.'],
-'share':['Install share','Each OS or product’s share of install-file downloads, for releases published in the selected range.'],
-'daily':['Downloads per day','GitHub only reports running totals, so this is the change between nightly snapshots. History starts with the first snapshot; a missed night is a gap, not a zero.'],
-'by-date':['Installs by release date','Every release’s installs so far, placed in the period the release came out. It shows how much each period’s releases have been downloaded since, not when the downloads happened; for that, see downloads per day.'],
-'packages':['Package downloads over time','PyPI and npm downloads per period, from the registries. PyPI keeps about 180 days of daily history and npm about a year; periods before that have no bar.']};
+'per-release':['Downloads per release','One bar per release or release candidate at its publish date; its height is its installer downloads so far, without our own workflows, so older releases have had longer to accumulate. Files are grouped by OS and product from their names; unknown files show as Unclassified. Click a legend entry to hide or show it.'],
+'share':['Download share','Each OS or product’s share of install-file downloads, for releases published in the selected range.'],
+'daily':['Installer downloads per day','GitHub only reports running totals, so this is the change between nightly snapshots (03:17 UTC). Our workflows, bot sweeps, release candidates and GAIA’s own components are left out. History starts with the first snapshot; a missed night is a gap, not a zero.'],
+'packages':['Package downloads over time','PyPI downloads that name an operating system, and npm downloads, per period. PyPI keeps about 180 days of daily history and npm about a year; periods before that have no bar.']};
 var OS=['Windows','Linux','macOS','Cross-platform','Unclassified'],PROD=['Installer','Agent UI','CLI / TUI','Python package','Agents','Unclassified'];
 var COL={Release:'var(--s1)','Release candidate':'var(--s2)',Windows:'var(--s1)',Linux:'var(--s2)',macOS:'var(--s3)','Cross-platform':'var(--s4)',
-Installer:'var(--s1)','Agent UI':'var(--s2)','CLI / TUI':'var(--s3)','Python package':'var(--s4)',Agents:'var(--s5)',Unclassified:'var(--neutral)','Update checks':'var(--mute)'};
-var P={mode:qs.get('mode')||'os',install:qs.get('install')!=='0',rc:qs.get('rc')!=='0'};
+Installer:'var(--s1)','Agent UI':'var(--s2)','CLI / TUI':'var(--s3)','Python package':'var(--s4)',Agents:'var(--s5)',Unclassified:'var(--neutral)','GAIA components':'var(--s5)','Update checks':'var(--mute)'};
+var P={mode:qs.get('mode')||'os',install:qs.get('install')!=='0',rc:qs.get('rc')==='1',tr:pick(qs.get('tr'),['views','clones'],'views')};
 var DL_TREND=TH.packageTrend;
-function relSeries(r){if(P.mode==='os')return OS.map(function(k){return [k,r.byOs[k]||0];}).concat(P.install?[]:[['Update checks',r.meta]]);
-  if(P.mode==='product')return PROD.map(function(k){return [k,r.byProduct[k]||0];}).concat(P.install?[]:[['Update checks',r.meta]]);
-  return [[r.rc?'Release candidate':'Release',P.install?r.install:r.install+r.meta]];}
+function relSeries(r){if(P.mode==='os')return OS.map(function(k){return [k,r.byOs[k]||0];}).concat(P.install?[]:[['GAIA components',r.component],['Update checks',r.meta]]);
+  if(P.mode==='product')return PROD.map(function(k){return [k,r.byProduct[k]||0];}).concat(P.install?[]:[['GAIA components',r.component],['Update checks',r.meta]]);
+  return [[r.rc?'Release candidate':'Release',P.install?r.install:r.install+r.component+r.meta]];}
 function relInRange(r){return r.main&&Date.parse(r.publishedAt)>=sinceMs()&&(P.rc||!r.rc);}
 function ago(iso){var d=Math.round((Date.now()-Date.parse(iso))/864e5);return d<=0?'today':d===1?'yesterday':d+' days ago';}
 /* Sum a daily field over [from, to] (inclusive day strings). */
@@ -416,13 +444,10 @@ function sumDays(rows,f,from,to){return rows.reduce(function(s,r){return r.day>=
 function shift(day,n){return new Date(Date.parse(day+'T00:00:00Z')+n*864e5).toISOString().slice(0,10);}
 
 function drawOverview(){var d=D.downloads,t=D.traction,h='';
-  if(!d||d.empty){el('ov').innerHTML='<div class="card empty">'+esc(d?d.reason:'Could not load downloads.')+'</div>';return;}
-  var all=0,ins=0,byOs={};d.releases.forEach(function(r){all+=r.install+r.meta;ins+=r.install;OS.forEach(function(k){byOs[k]=(byOs[k]||0)+(r.byOs[k]||0);});});
-  var fin=d.releases.filter(function(r){return r.main&&!r.rc;}),last=fin[fin.length-1],ks=OS.filter(function(k){return byOs[k]>0;});
-  h+='<div class="hero"><div class="card big"><div class="kl">Installs to date'+info('installs')+'</div><div class="bigval num">'+fmt(ins)+'</div>'
-   +'<div class="ks">Plus '+fmt(all-ins)+' update feeds, checksums and signatures, not counted.'+info('polls')+'</div>'
-   +'<div class="kl" style="margin-top:16px">By OS, all releases</div><div class="bar2" style="margin-top:8px">'+ks.map(function(k){return '<span style="width:'+(byOs[k]/ins*100)+'%;background:'+COL[k]+'"></span>';}).join('')+'</div>'
-   +'<div class="ks">'+ks.map(function(k){return '<span style="margin-right:14px;white-space:nowrap"><i style="display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:5px;background:'+COL[k]+'"></i>'+k+' '+Math.round(byOs[k]/ins*100)+'%</span>';}).join('')+'</div></div><div class="grid4">';
+  if(!d||d.empty){el('ov').innerHTML='<div class="empty">'+esc(d?d.reason:'Could not load downloads.')+'</div>';el('ov-k').innerHTML='';return;}
+  var ins=0;
+  var fin=d.releases.filter(function(r){return r.main&&!r.rc;}),last=fin[fin.length-1];fin.forEach(function(r){ins+=r.install;});
+  el('ov').innerHTML=heroHtml(d,ins);
   var n=S.range==='all'?null:Math.max(2,Number(S.range)),from=sinceDay(),to=today();
   if(t&&t.packages.length){var lastDay=t.packages.filter(function(r){return r.pypi!=null;}).map(function(r){return r.day;}).pop()||to,
       pf=n?shift(lastDay,-(n-1)):'0000',cur2=sumDays(t.packages,'pypi',pf,lastDay)+sumDays(t.packages,'npm',pf,lastDay),
@@ -435,14 +460,29 @@ function drawOverview(){var d=D.downloads,t=D.traction,h='';
   var ld=last&&d.latestDaily&&d.latestDaily.tag===last.tag?d.latestDaily.daily:[],lbest=ld.reduce(function(b,p){return !b||p.install>b.install?p:b;},null),
       wd=function(p){var k=shift(p.day,-1);return ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][new Date(k+'T00:00:00Z').getUTCDay()]+' '+shortLab(k,'day')+': <b class="num">'+fmt(p.install)+'</b>';},
       lsub=ld.length?'<br>'+ld.slice(-2).reverse().map(wd).join(' · ')+(ld.length>2&&ld.slice(-2).indexOf(lbest)<0?' · best '+wd(lbest):''):'';
-  h+=kpi('latest','Latest release',last?esc(last.tag):'—',last?'<b class="num">'+fmt(last.install)+'</b> installs · '+ago(last.publishedAt)+lsub:'',level(age,TH.releaseAgeDays),age==null?'':Math.round(age)+' days since the last final release');
+  h+=kpi('latest','Latest release',last?esc(last.tag):'—',last?'<b class="num">'+fmt(last.install)+'</b> downloads · '+ago(last.publishedAt)+lsub:'',level(age,TH.releaseAgeDays),age==null?'':Math.round(age)+' days since the last final release');
   var rr2=d.releases.filter(function(r){return r.main&&Date.parse(r.publishedAt)>=sinceMs();});
   var fin=rr2.filter(function(r){return !r.rc;}).map(function(r){return r.tag;}),rcs=rr2.filter(function(r){return r.rc;}),shipped=rcs.filter(function(r){return fin.indexOf(r.tag.replace(/-rc\.?\d+$/i,''))>=0;}).length;
   var base=function(r){return r.tag.replace(/-rc\.?\d+$/i,'');},withRc=fin.filter(function(t){return rcs.some(function(r){return base(r)===t;});}).length;
   var nf=fin.length,nrc=rcs.length,open=nrc-shipped,rcp=withRc?shipped/withRc:null;
-  h+=kpi('rels','Releases',fmt(nf),'plus '+plural(nrc,'release candidate')+(rcp!=null?' (<b>'+(Math.round(rcp*10)/10)+' per release</b>'+(withRc<nf?' across the '+plural(withRc,'release')+' that used them':'')+(open?', '+open+' for a version not yet released':'')+')':'')+' · '+rangeText(),level(rcp,TH.rcPerRelease),rcp==null?'':(Math.round(rcp*10)/10)+' release candidates per final release');
+  h+=kpi('rels','Releases',fmt(nf),'plus '+plural(nrc,'release candidate')+(rcp!=null?' (<b>'+(Math.round(rcp*10)/10)+' per release</b>'+(withRc<nf?' across the '+plural(withRc,'release')+' that used them':'')+(open?', '+open+' for a version not yet released':'')+')':''),level(rcp,TH.rcPerRelease),rcp==null?'':(Math.round(rcp*10)/10)+' release candidates per final release');
   if(rcp!=null)attnValue('rels',(Math.round(rcp*10)/10)+' RCs per release'+(withRc<nf?' (the '+withRc+' that used them)':''));
-  el('ov').innerHTML=h+'</div></div>';}
+  el('ov-k').innerHTML=strip(h);}
+
+/* The traction headline: installer downloads in the range, against the window before when it was recorded. */
+function heroHtml(d,ins){var n=S.range==='all'?null:Math.max(1,Number(S.range)),days=d.daily,last=d.snapshotDay,from=n?shift(last,-(n-1)):'0000',cur=0,off={ci:0,sweep:0,rc:0,component:0},got=0,prev=0,pgot=0;
+  days.forEach(function(p){if(p.day>=from){cur+=p.install;got++;for(var k in off)off[k]+=p.sources[k];}else if(n&&p.day>=shift(from,-n)){prev+=p.install;pgot++;}});
+  var full=n&&got===n&&pgot===n,r=full&&prev>=20?cur/prev:null,lv=n>=7?level(r,DL_TREND):'',ch=r==null?'':(r>=1?'up ':'down ')+Math.abs(Math.round((r-1)*100))+'% on the '+(n===1?'day':n+' days')+' before ('+fmt(prev)+')';
+  if(lv)ATTN.push({key:'installs',label:'Installer downloads',value:fmt(cur),lv:lv,why:ch});
+  var out=[['our workflows',off.ci],['bot sweeps',off.sweep],['release candidates',off.rc],['GAIA’s own components',off.component]].filter(function(x){return x[1]>0;});
+  return '<div class="kl">'+(lv?'<span class="lvdot" style="background:'+LVC[lv]+'"></span>':'')+'Installer downloads, '+rangeText()+info('installs')+'</div><div class="bigval num">'+(got?fmt(cur):'—')+'</div>'
+   +'<div class="ks">'+(ch?'<b>'+ch.charAt(0).toUpperCase()+ch.slice(1)+'</b>':!got?'No nightly counts in this range yet.':n&&got<n?'Only '+plural(got,'nightly count')+' in this range.':n?'The window before was not fully recorded, so there is no comparison.':'Since daily counts began on '+longLab(d.firstSnapshotDay,'day')+'.')+'</div>'
+   +'<div class="ks mute">'+fmt(ins)+' to date from final releases.</div>'
+   +(out.length?'<details class="lo"><summary>'+fmt(out.reduce(function(a,x){return a+x[1];},0))+' automated or test downloads left out'+info('left-out')+'</summary><ul>'+out.map(function(x){return '<li><span>'+x[0].charAt(0).toUpperCase()+x[0].slice(1)+'</span><b class="num">'+fmt(x[1])+'</b></li>';}).join('')+'</ul></details>':'');}
+function drawFirstWeek(){var d=D.downloads;if(!d||d.empty){emptyBox('first-week',d?esc(d.reason):'Could not load downloads.');return;}
+  var w=(d.firstWeeks||[]).filter(function(x){return Date.parse(x.publishedAt)>=sinceMs();}),m=Math.max.apply(null,w.map(function(x){return x.installs;}).concat([1]));
+  if(!w.length){emptyBox('first-week','No final release in the '+rangeText()+' has a recorded first week. Pick a longer range.');return;}
+  el('first-week').innerHTML='<div class="fw">'+w.map(function(x){return '<div class="srow" title="Published '+longLab(x.publishedAt.slice(0,10),'day')+'"><span>'+esc(x.tag)+'</span><span class="b"><i style="width:'+(x.installs/m*100)+'%;background:var(--s1)'+(x.days<7?';opacity:.5':'')+'"></i></span><span class="p num">'+fmt(x.installs)+(x.days<7?' <span class="mute">('+plural(x.days,'day')+')</span>':'')+'</span></div>';}).join('')+'</div>';}
 
 DRAW.rel=drawReleases;
 function drawReleases(){var d=D.downloads,box=el('rel');
@@ -450,7 +490,7 @@ function drawReleases(){var d=D.downloads,box=el('rel');
   if(!d||d.empty){box.innerHTML='<div class="empty">'+esc(d?d.reason:'Could not load downloads.')+'</div>';el('share').innerHTML='';el('rel-table').innerHTML='';return;}
   var rel=d.releases.filter(relInRange);
   if(!rel.length){box.innerHTML='<div class="empty">No releases were published in the '+rangeText()+'. Pick a longer range.</div>';el('share').innerHTML='';el('rel-table').innerHTML='';return;}
-  var hid=HID.rel||{},W=Math.max(320,Math.round(box.clientWidth-24)),H=360,L=52,R=12,T=20,B=30;
+  var hid=HID.rel||{},W=Math.max(320,Math.round(box.clientWidth-24)),H=410,L=54,R=12,T=20,B=30;
   // The axis spans the selected range (to now), so the chart moves with the range even when releases are sparse.
   var dom0=S.range==='all'?Date.parse(rel[0].publishedAt)-5*864e5:sinceMs(),dom1=Date.now()+(Date.now()-(S.range==='all'?Date.parse(rel[0].publishedAt):sinceMs()))*.02,z=Z.rel,t0=z?z[0]:dom0,t1=z?z[1]:dom1;
   var vis=rel.filter(function(r){var t=Date.parse(r.publishedAt);return t>=t0&&t<=t1;});
@@ -478,7 +518,7 @@ function drawReleases(){var d=D.downloads,box=el('rel');
     s+='<rect class="hit" x="'+(x-3).toFixed(1)+'" y="'+T+'" width="'+(bw+6).toFixed(1)+'" height="'+(H-T-B)+'" data-i="'+i+'"/>';
     if(S.labels)labels.push({x:x+bw/2,y:Y(row.tot)-6,v:row.tot,text:row.r.tag+' · '+cmp(row.tot)});});
   s+=placeLabels(labels,L-30,W-R+30);
-  var order=OS.concat(PROD,['Release','Release candidate','Update checks']),keys=Object.keys(used).sort(function(a,b){return order.indexOf(a)-order.indexOf(b);});
+  var order=OS.concat(PROD,['Release','Release candidate','GAIA components','Update checks']),keys=Object.keys(used).sort(function(a,b){return order.indexOf(a)-order.indexOf(b);});
   box.innerHTML=zoomBar('rel',!!z)+'<div class="legend">'+(keys.length>1?keys.map(function(k){return '<span role="button" tabindex="0" aria-pressed="'+!hid[k]+'" data-leg="'+esc(k)+'" title="Click to '+(hid[k]?'show':'hide')+' '+esc(k)+'"'+(hid[k]?' class="off"':'')+'><i style="background:'+COL[k]+'"></i>'+esc(k)+'</span>';}).join(''):'')+'</div><svg class="c" viewBox="0 0 '+W+' '+H+'" role="img" aria-label="Downloads per release">'+s+'</svg>';
   box.querySelectorAll('[data-leg]').forEach(function(sp){var tg=function(){var nm=sp.getAttribute('data-leg'),h=HID.rel||(HID.rel={});if(h[nm])delete h[nm];else if(keys.filter(function(k){return !h[k];}).length>1)h[nm]=1;drawReleases();};
     sp.addEventListener('click',tg);sp.addEventListener('keydown',function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();tg();}});});
@@ -491,36 +531,54 @@ function drawReleases(){var d=D.downloads,box=el('rel');
   var os={},pr={},ti=0;vis.forEach(function(r){ti+=r.install;OS.forEach(function(k){os[k]=(os[k]||0)+(r.byOs[k]||0);});PROD.forEach(function(k){pr[k]=(pr[k]||0)+(r.byProduct[k]||0);});});
   function lst(title,keys2,map){return '<h4>'+title+'</h4>'+keys2.filter(function(k){return map[k]>0;}).sort(function(a,b){return map[b]-map[a];}).map(function(k){var p=map[k]/ti;
     return '<div class="srow"><span>'+esc(k)+'</span><span class="b"><i style="width:'+(p*100)+'%;background:'+COL[k]+'"></i></span><span class="p num">'+(p<.01?'<1':Math.round(p*100))+'%</span></div>';}).join('');}
-  el('share').innerHTML=ti?'<div class="kl">Install share'+info('share')+'</div><div class="ks" style="margin:2px 0 12px">Releases published in the '+(Z.rel?'zoomed window':rangeText())+'</div>'+lst('By OS',OS,os)+lst('By product',PROD,pr)+'<div class="ks" style="margin-top:14px">'+fmt(ti)+' installs from '+vis.length+' release'+(vis.length===1?'':'s')+'</div>':'';
-  el('rel-table').innerHTML=tableView(['Release','Published','Installs','Update checks'].concat(OS.slice(0,4)),vis.slice().reverse().map(function(r){return [esc(r.tag)+(r.rc?' <span class="mono" style="color:var(--s2);font-size:10px">RC</span>':''),esc(r.publishedAt.slice(0,10)),fmt(r.install),fmt(r.meta)].concat(OS.slice(0,4).map(function(o){return fmt(r.byOs[o]||0);}));}));}
-
-function drawByDate(){var d=D.downloads;if(!d||d.empty){emptyBox('by-date',d?esc(d.reason):'Could not load downloads.');return;}
-  var rows=d.releases.filter(function(r){return r.main&&(P.rc||!r.rc);}).map(function(r){var o={day:r.publishedAt.slice(0,10)};OS.forEach(function(k){o[k]=r.byOs[k]||0;});o.meta=r.meta;return o;});
-  var merged={};rows.forEach(function(r){var m=merged[r.day]||(merged[r.day]={day:r.day,meta:0});OS.forEach(function(k){m[k]=(m[k]||0)+r[k];});m.meta+=r.meta;});
-  var list=Object.keys(merged).sort().map(function(k){return merged[k];}),how={meta:'sum'};OS.forEach(function(k){how[k]='sum';});
-  var x=series(list,how),K=x.b.map(function(r){return r.key;});
-  var se=OS.filter(function(k){return list.some(function(r){return r[k]>0;});}).map(function(k){return {name:k,color:COL[k],vals:x.b.map(function(r){return r[k];})};});
-  if(!P.install)se.push({name:'Update checks',color:'var(--mute)',vals:x.b.map(function(r){return r.meta;})});
-  chart('by-date',{keys:K,gran:x.g,type:'bar',stacked:true,title:'Installs by release date',h:220,series:se,empty:'No releases in this range.'});}
+  el('share').innerHTML=ti?'<div class="kl">Download share'+info('share')+'</div><div class="ks" style="margin:2px 0 12px">Releases published in the '+(Z.rel?'zoomed window':rangeText())+'</div>'+lst('By OS',OS,os)+lst('By product',PROD,pr)+'<div class="ks" style="margin-top:14px">'+fmt(ti)+' downloads from '+vis.length+' release'+(vis.length===1?'':'s')+'</div>':'';
+  el('rel-table').innerHTML=tableView(['Release','Published','Installs','Update checks'].concat(OS.slice(0,4)),vis.slice().reverse().map(function(r){return [esc(r.tag)+(r.rc?' <span class="mono" style="color:var(--s2);font-size:12.5px">RC</span>':''),esc(r.publishedAt.slice(0,10)),fmt(r.install),fmt(r.meta)].concat(OS.slice(0,4).map(function(o){return fmt(r.byOs[o]||0);}));}));}
 
 function drawDaily(){var d=D.downloads;if(!d||d.empty){emptyBox('daily',d?esc(d.reason):'Could not load downloads.');return;}
   if((d.daily||[]).length<1){emptyBox('daily','First day of counts arrives after tomorrow’s snapshot (collection began '+esc(longLab(d.firstSnapshotDay,'day'))+').');return;}
   var x=series(d.daily,{install:'sum',meta:'sum'});
-  var se=[{name:'Installs',color:'var(--s1)',vals:x.b.map(function(r){return r.install;})}];if(!P.install)se.push({name:'Update checks',color:'var(--mute)',vals:x.b.map(function(r){return r.meta;})});
-  chart('daily',{keys:x.b.map(function(r){return r.key;}),gran:x.g,series:se,type:'bar',stacked:true,title:'Downloads per day',h:200,cover:coverNote(x,'daily counts'),
+  var se=[{name:'Installer downloads',color:'var(--s1)',vals:x.b.map(function(r){return r.install;})}];if(!P.install)se.push({name:'Update checks',color:'var(--mute)',vals:x.b.map(function(r){return r.meta;})});
+  chart('daily',{keys:x.b.map(function(r){return r.key;}),gran:x.g,series:se,type:'bar',stacked:true,title:'Installer downloads per day',h:250,cover:coverNote(x,'daily counts'),
     note:d.negativeDays.length?'Counts fell on '+d.negativeDays.map(esc).join(', ')+' because a file or release was deleted; those days leave the drop out.':''});}
 
 function drawPackages(){var t=D.traction;if(!t||!t.packages.length){emptyBox('packages','No package history collected yet.');return;}
   var p=series(t.packages,{pypi:'sum',npm:'sum'},t.packages.filter(function(r){return r.pypi!=null;}).map(function(r){return r.day;}).pop());
   chart('packages',{keys:p.b.map(function(r){return r.key;}),gran:p.g,type:'bar',stacked:true,title:'Package downloads',h:220,cover:(function(){var fp=t.packages.filter(function(r){return r.pypi!=null;}).map(function(r){return r.day;})[0];return fp&&fp>p.start?'No PyPI data before '+longLab(fp,'day')+': PyPI keeps about 180 days, so earlier bars are npm only.':'';})(),
-    series:[{name:'PyPI',color:'var(--s1)',vals:p.b.map(function(r){return r.pypi;})},{name:'npm',color:'var(--s2)',vals:p.b.map(function(r){return r.npm;})}],empty:'No package downloads in this range yet.'});}
+    series:[{name:'PyPI',color:'var(--s1)',vals:p.b.map(function(r){return r.pypi;})},{name:'npm',color:'var(--s2)',vals:p.b.map(function(r){return r.npm;})}],note:(function(){var n=(t.pypiUnnamed||[]).reduce(function(a,r){return r.day>=p.start?a+r.downloads:a;},0);return n?'Left out: '+fmt(n)+' PyPI downloads that name no operating system (mirrors, scanners and scripts).':'';})(),empty:'No package downloads in this range yet.'});}
 
-function render(){ATTN=[];setUrl({mode:P.mode!=='os'?P.mode:'',install:P.install?'':'0',rc:P.rc?'':'0'});
-  syncShell();drawOverview();drawReleases();drawByDate();drawDaily();drawPackages();drawAttention();drawStatus();}
+function drawUsage(){var u=D.usage;if(!u){emptyBox('usage','Could not load usage counts.');return;}
+  if(!u.connected){emptyBox('usage','Not connected yet. Downloads cannot show how many installs are in use; this fills in once a release ships the usage-count question and the counting database is set up (workers/agent-hub/README.md).');return;}
+  var g=S.range==='all'?'month':granFor(Number(S.range)),from=new Date(sinceMs()).toISOString().slice(0,10),w=u[g+'s'].filter(function(x){return S.range==='all'||x.start>=bucketStart(from,g);});
+  chart('usage',{keys:w.map(function(x){return x.start;}),gran:g,type:'bar',stacked:true,title:'Installs in use',h:240,
+    series:[{name:'First week',color:'var(--s1)',vals:w.map(function(x){return x.new;})},{name:'8 to 35 days',color:'var(--s2)',vals:w.map(function(x){return x.month;})},{name:'Over 35 days',color:'var(--s3)',vals:w.map(function(x){return x.older;})}],
+    note:w.length&&!w[w.length-1].complete?'The last bar is the current '+g+' so far.':'',empty:'No install has been counted in this range.'});}
+
+function topTable(head,rows){return '<table><tr>'+head.map(function(h,i){return '<th'+(i?' class="n"':'')+'>'+esc(h)+'</th>';}).join('')+'</tr>'+rows.join('')+'</table>';}
+function drawTraffic(){var t=D.traffic,top=el('traffic-top'),sum=el('traffic-sum');
+  document.querySelectorAll('[data-tr]').forEach(function(b){b.setAttribute('aria-pressed',String(b.dataset.tr===P.tr));});
+  if(!t||t.empty){emptyBox('traffic',t?esc(t.reason):'Could not load traffic.');top.innerHTML='';sum.textContent='Views and clones of the repository on GitHub.';return;}
+  var w=t.window;sum.textContent=fmt(w.views)+' views and '+fmt(w.clones)+' clones in the '+rangeText()+' ('+plural(w.days,'day')+' with data, through '+longLab(w.to,'day')+'). These count visits, not people; clones include CI checkouts.';
+  var f=P.tr,u=f==='views'?'view_uniques':'clone_uniques',how={};how[f]='sum';how[u]='sum';
+  var x=series(t.daily,how,t.lastDay),se=[{name:f==='views'?'Views':'Clones',color:'var(--s1)',vals:x.b.map(function(r){return r[f];})}];
+  /* GitHub's uniques are per day: a week's or month's sum would count returning people again. */
+  if(x.g==='day')se.push({name:f==='views'?'Unique visitors that day':'Unique cloners that day',color:'var(--s3)',vals:x.b.map(function(r){return r[u];})});
+  chart('traffic',{keys:x.b.map(function(r){return r.key;}),gran:x.g,type:'bar',title:f==='views'?'Repository views':'Repository clones',h:220,series:se,cover:coverNote(x,'traffic'),
+    note:x.g==='day'?'':'GitHub counts unique '+(f==='views'?'visitors':'cloners')+' per day, and those cannot be added across days, so they show only when grouped by day.',empty:'No traffic in this range yet.'});
+  var asOf=function(day){return day?'GitHub’s 14 days before '+esc(longLab(day,'day')):'Not collected yet.';};
+  var ref=t.referrers.rows.map(function(r){return '<tr><td class="trunc">'+esc(r.referrer)+'</td><td class="n">'+fmt(r.count)+'</td><td class="n">'+fmt(r.uniques)+'</td></tr>';});
+  var pth=t.paths.rows.map(function(r){return '<tr><td class="trunc" title="'+esc(r.title)+'">'+esc(r.path)+'</td><td class="n">'+fmt(r.count)+'</td><td class="n">'+fmt(r.uniques)+'</td></tr>';});
+  top.innerHTML='<div class="grid2" style="padding:4px 18px 16px"><div><div class="kl">Top referrers'+info('referrers')+'</div><div class="ks" style="margin:2px 0 8px">'+asOf(t.referrers.day)+(t.referrers.day?'; unique visitors are GitHub’s own count and can exceed views':'')+'</div>'
+    +(ref.length?topTable(['Referrer','Views','Unique visitors'],ref):'<div class="empty">No referrers in that list.</div>')+'</div>'
+    +'<div><div class="kl">Top pages</div><div class="ks" style="margin:2px 0 8px">'+asOf(t.paths.day)+'</div>'
+    +(pth.length?topTable(['Page','Views','Unique visitors'],pth):'<div class="empty">No pages in that list.</div>')+'</div></div>';}
+
+function render(){ATTN=[];setUrl({tr:P.tr!=='views'?P.tr:'',mode:P.mode!=='os'?P.mode:'',install:P.install?'':'0',rc:P.rc?'1':''});
+  syncShell();drawOverview();drawReleases();drawDaily();drawFirstWeek();drawUsage();drawPackages();drawTraffic();drawAttention();drawStatus();}
 document.querySelectorAll('[data-mode]').forEach(function(b){b.addEventListener('click',function(){P.mode=b.dataset.mode;delete HID.rel;render();});});
 el('o-install').addEventListener('change',function(e){P.install=e.target.checked;render();});
 el('o-rc').addEventListener('change',function(e){P.rc=e.target.checked;delete Z.rel;render();});
-boot(function(){return [['downloads','/api/downloads'],['traction','/api/traction'],['status','/api/status']];},render);
+document.querySelectorAll('[data-tr]').forEach(function(b){b.addEventListener('click',function(){P.tr=b.dataset.tr;delete Z.traffic;render();});});
+boot(function(){return [['downloads','/api/downloads'],['traction','/api/traction'],['status','/api/status'],['usage','/api/usage'],['traffic','/api/traffic']];},render);
 `;
 
 const DEV_JS = String.raw`
@@ -564,16 +622,16 @@ var PACE=TH.mergePace,MERGE_MED=TH.mergeMedianDays,MERGE_P90=TH.mergeP90Days;
 function p90Led(key,lm,lp,p90){var o={'':0,good:1,warn:2,bad:3};if(o[lp]<=o[lm])return;var e=ATTN.filter(function(x){return x.key===key;})[0];if(e)e.value='P90 '+ddur(p90);}
 function drawKpis(){var m=D.momentum;if(!m){el('ov').innerHTML='';return;}var s=m.summary,p=m.previous,rt=rangeText(),h='';
   var mr=s.prsOpened?s.prsMerged/s.prsOpened:null,mp=p&&p.prsMerged>=20?pace(s.prsMerged,p.prsMerged):null;
-  h+=kpi('k-merged','PRs merged',fmt(s.prsMerged),(wk(s.prsMerged)?wk(s.prsMerged)+(p?' (was '+wk(p.prsMerged).replace(' a week','')+')':'')+' · ':'')+fmt(s.prsOpened)+' opened · '+rt,worst(level(mr,TH.mergedVsOpened),level(mp,PACE)),(mr==null?'':Math.round(mr*100)+'% as many merged as opened')+(mp==null?'':', pace '+(mp>=0?'up ':'down ')+Math.abs(Math.round(mp*100))+'%'));
+  h+=kpi('k-merged','PRs merged',fmt(s.prsMerged),(wk(s.prsMerged)?wk(s.prsMerged)+(p?' (was '+wk(p.prsMerged).replace(' a week','')+')':'')+' · ':'')+fmt(s.prsOpened)+' opened',worst(level(mr,TH.mergedVsOpened),level(mp,PACE)),(mr==null?'':Math.round(mr*100)+'% as many merged as opened')+(mp==null?'':', pace '+(mp>=0?'up ':'down ')+Math.abs(Math.round(mp*100))+'%'));
   (function(){var o={'':0,good:1,warn:2,bad:3},lr=level(mr,TH.mergedVsOpened),lp=level(mp,PACE);if(o[lp]>o[lr])attnValue('k-merged','pace '+(mp>=0?'+':'')+Math.round(mp*100)+'%');else if(o[lr]>1)attnValue('k-merged',Math.round(mr*100)+'% of opened merged');})();
   var cr=s.issuesOpened?s.issuesClosed/s.issuesOpened:null;
-  h+=kpi('k-closed','Issues closed',fmt(s.issuesClosed),(wk(s.issuesClosed)?wk(s.issuesClosed)+(p?' (was '+wk(p.issuesClosed).replace(' a week','')+')':'')+' · ':'')+fmt(s.issuesOpened)+' opened · '+(cr==null?'':Math.round(cr*100)+'% closure · ')+rt,level(cr,TH.issuesClosedVsOpened),cr==null?'':'closed '+Math.round(cr*100)+'% of the issues opened');
+  h+=kpi('k-closed','Issues closed',fmt(s.issuesClosed),(wk(s.issuesClosed)?wk(s.issuesClosed)+(p?' (was '+wk(p.issuesClosed).replace(' a week','')+')':'')+' · ':'')+fmt(s.issuesOpened)+' opened · '+(cr==null?'':Math.round(cr*100)+'% closure'),level(cr,TH.issuesClosedVsOpened),cr==null?'':'closed '+Math.round(cr*100)+'% of the issues opened');
   var start=p?p.openIssues:null,gr=start?(s.openIssues-start)/start:null;
   h+=kpi('k-open','Open issues',fmt(s.openIssues),(start==null?'now':(s.openIssues>=start?'+':'')+fmt(s.openIssues-start)+' over '+rt)+(m.botOpenIssues&&P.bots?' · '+fmt(m.botOpenIssues)+' filed by bots':''),level(gr!=null&&Math.abs(gr)<.01?0:gr,TH.backlogGrowth),gr==null?'':Math.abs(gr)<.01?'backlog flat over the window':'backlog '+(gr>=0?'grew ':'shrank ')+Math.abs(Math.round(gr*100))+'% over the window');
   var stale=s.openPrs?s.staleOpenPrs/s.openPrs:null;
   h+=kpi('k-prs','Open PRs',fmt(s.openPrs),fmt(s.staleOpenPrs)+' open more than 14 days',level(stale,TH.stalePrShare),stale==null?'':Math.round(stale*100)+'% of open PRs are older than 14 days');
   var ac=p&&p.contributors?s.contributors/p.contributors:null;
-  h+=kpi('k-commits','Commits',fmt(s.commits),fmt(s.contributors)+' commit authors'+(p?' (were '+fmt(p.contributors)+')':'')+' · '+rt,level(ac,TH.commitAuthors),ac==null?'':fmt(s.contributors)+' commit authors against '+fmt(p.contributors)+' in the window before');
+  h+=kpi('k-commits','Commits',fmt(s.commits),fmt(s.contributors)+' commit authors'+(p?' (were '+fmt(p.contributors)+')':''),level(ac,TH.commitAuthors),ac==null?'':fmt(s.contributors)+' commit authors against '+fmt(p.contributors)+' in the window before');
   var lm=worst(level(s.medianDaysToMerge,MERGE_MED),level(s.p90DaysToMerge,MERGE_P90));
   h+=kpi('k-ttm','Time to merge',ddur(s.medianDaysToMerge),'P90 '+ddur(s.p90DaysToMerge)+' · '+fmt(s.prsMerged)+' merged PRs',lm,'median '+ddur(s.medianDaysToMerge)+', 90th percentile '+ddur(s.p90DaysToMerge));
   p90Led('k-ttm',level(s.medianDaysToMerge,MERGE_MED),level(s.p90DaysToMerge,MERGE_P90),s.p90DaysToMerge);
@@ -584,7 +642,7 @@ function drawKpis(){var m=D.momentum;if(!m){el('ov').innerHTML='';return;}var s=
   var pd=m.pending;if(pd){var out=pd.people.filter(function(r){return !r.core;}),wp=out.filter(function(r){return r.openPrs;}),old=wp.filter(function(r){return ageDays(r.oldestPr)>14;}).length,sh=wp.length?old/wp.length:null,at=sinceDay(),was=null;
     pd.daily.forEach(function(r){if(r.day<at)was=r.outsidePr+r.outsideIssue;});
     h+=kpi('k-pending','Pending contributors',fmt(out.length),fmt(wp.length)+' with an open PR · '+fmt(out.length-wp.length)+' with issues only'+(was==null?'':' · '+(out.length>=was?'+':'')+fmt(out.length-was)+' over '+rt),level(sh,TH.pendingWaitShare),sh==null?'':old+' of '+wp.length+' outside people with an open PR have waited more than 14 days');}
-  el('ov').innerHTML='<div class="strip">'+h+'</div>';drawSplit();}
+  el('ov').innerHTML=strip(h);drawSplit();}
 var WAITB=[[0,1,'<1d'],[1,3,'1–3d'],[3,7,'3–7d'],[7,14,'1–2w'],[14,30,'2–4w'],[30,90,'1–3mo'],[90,1e9,'3mo+']],PR_WAIT={good:3,warn:14,higher:false};
 function ageDays(iso){return iso?Math.max(0,(asOfMs()-Date.parse(iso))/864e5):null;}
 /* People with an issue or pull request still open: over time, by how long they have waited, and by name. */
@@ -603,7 +661,7 @@ function drawPending(){var m=D.momentum,pd=m&&m.pending,all=P.pw==='all';
   var repo=REPO.split('/').map(encodeURIComponent).join('/');
   var link=function(n,kind,r){return n&&REPO&&r.accounts.length===1?'<a href="https://github.com/'+repo+'/'+(kind==='pr'?'pulls':'issues')+'?q='+encodeURIComponent('is:open is:'+kind+' author:'+r.accounts[0])+'" target="_blank" rel="noopener">'+fmt(n)+'</a>':fmt(n);};
   el('pend-who').innerHTML='<div class="scroll" style="max-height:420px"><table><tr><th>Person</th>'+(all?'<th>Group</th>':'')+'<th class="n">Open PRs</th><th class="n">Open issues</th><th class="n">Oldest open PR</th><th class="n">Oldest open issue</th><th>Waiting since</th></tr>'
-   +rows.map(function(r){var ap=ageDays(r.oldestPr);return '<tr><td class="trunc mono" style="max-width:220px;font-size:12px"'+(r.accounts.length>1?' title="'+esc(r.accounts.join(', '))+'"':'')+'><a href="https://github.com/'+encodeURIComponent(r.author)+'" target="_blank" rel="noopener">'+esc(r.author)+'</a></td>'+(all?'<td>'+(r.core?'Core team':'Outside')+'</td>':'')
+   +rows.map(function(r){var ap=ageDays(r.oldestPr);return '<tr><td class="trunc mono" style="max-width:220px;font-size:13px"'+(r.accounts.length>1?' title="'+esc(r.accounts.join(', '))+'"':'')+'><a href="https://github.com/'+encodeURIComponent(r.author)+'" target="_blank" rel="noopener">'+esc(r.author)+'</a></td>'+(all?'<td>'+(r.core?'Core team':'Outside')+'</td>':'')
      +'<td class="n">'+link(r.openPrs,'pr',r)+'</td><td class="n">'+link(r.openIssues,'issue',r)+'</td><td'+cellLv(ap,PR_WAIT)+'>'+ddur(ap)+'</td><td class="n">'+ddur(ageDays(r.oldestIssue))+'</td><td>'+esc((r.oldestPr||r.oldestIssue).slice(0,10))+'</td></tr>';}).join('')+'</table></div>';}
 function drawSplit(){var m=D.momentum,box=el('split');if(!box)return;if(!m||!m.split){box.innerHTML='';return;}var x=m.split;
   var row=function(name,c,pv,ratio){var mp=pv&&pv.prsMerged>=20?pace(c.prsMerged,pv.prsMerged):null;
@@ -640,7 +698,7 @@ function drawPeople(){var m=D.momentum;
   var ex={};P.exclude.forEach(function(x){ex[x.toLowerCase()]=1;});
   var rows=m.contributors.filter(function(r){return r.commits||r.prsOpened||r.issuesOpened;});
   el('who').innerHTML=rows.length?'<div class="scroll" style="max-height:420px"><table><tr><th>Show</th><th>Person</th><th class="n">Commits</th><th class="n">PRs opened</th><th class="n">PRs merged</th><th class="n">Issues opened</th><th class="n">Lines +</th><th class="n">Lines −</th><th>First commit</th></tr>'
-   +rows.map(function(r){var off=ex[r.author.toLowerCase()]||(r.bot&&!P.bots);return '<tr'+(off?' style="opacity:.5"':'')+'><td><input type="checkbox" data-person="'+esc(r.author)+'"'+(off?'':' checked')+(r.bot&&!P.bots?' disabled title="Bots are hidden"':'')+' aria-label="Include '+esc(r.author)+'"></td><td class="trunc mono" style="max-width:220px;font-size:12px">'+(/^[A-Za-z0-9]/.test(r.author)?'<a href="https://github.com/'+encodeURIComponent(r.author.replace(/\[bot\]$/,''))+'" target="_blank" rel="noopener">'+esc(r.author)+'</a>':esc(r.author))+(r.bot?' <span class="badge">bot</span>':'')+'</td>'
+   +rows.map(function(r){var off=ex[r.author.toLowerCase()]||(r.bot&&!P.bots);return '<tr'+(off?' style="opacity:.5"':'')+'><td><input type="checkbox" data-person="'+esc(r.author)+'"'+(off?'':' checked')+(r.bot&&!P.bots?' disabled title="Bots are hidden"':'')+' aria-label="Include '+esc(r.author)+'"></td><td class="trunc mono" style="max-width:220px;font-size:13px">'+(/^[A-Za-z0-9]/.test(r.author)?'<a href="https://github.com/'+encodeURIComponent(r.author.replace(/\[bot\]$/,''))+'" target="_blank" rel="noopener">'+esc(r.author)+'</a>':esc(r.author))+(r.bot?' <span class="badge">bot</span>':'')+'</td>'
      +'<td class="n">'+fmt(r.commits)+'</td><td class="n">'+fmt(r.prsOpened)+'</td><td class="n">'+fmt(r.prsMerged)+'</td><td class="n">'+fmt(r.issuesOpened)+'</td><td class="n good">'+(r.additions?'+'+cmp(r.additions):'')+'</td><td class="n bad">'+(r.deletions?'−'+cmp(r.deletions):'')+'</td><td>'+(r.firstCommit?esc(r.firstCommit):'—')+'</td></tr>';}).join('')+'</table></div>'
    :'<div class="empty">Nobody contributed in this range.</div>';
   el('who').querySelectorAll('[data-person]').forEach(function(cb){cb.onchange=function(){var x=cb.getAttribute('data-person');P.exclude=cb.checked?P.exclude.filter(function(y){return y.toLowerCase()!==x.toLowerCase();}):P.exclude.concat([x]);savePeople();reload();};});}
@@ -707,7 +765,7 @@ function drawKpis(){var ci=D.ci,t=D.tests,ct=D.citime,h='';if(!ci||!ci.coverage|
   var w=ci.main.workflows,ok=0,tot=0,fl=0,below=0,shas=0;w.forEach(function(x){ok+=x.passed;tot+=x.passed+x.failed;fl+=x.flaky;if(x.passRate!=null&&x.passed+x.failed>=5&&x.passRate<.9)below++;});
   var pr=tot?ok/tot:null;
   h+=kpi('k-pass','Pass rate on main',pct(pr),fmt(ok)+' of '+fmt(tot)+' runs passed · '+covText(ci),level(pr,TH.passRate),pct(pr)+' of push and nightly runs passed');
-  h+=kpi('k-below','Workflows below 90%',fmt(below),'of '+w.length+' that ran on main',level(below,TH.workflowsBelow),below+' workflows pass less than 90% of the time');
+  h+=kpi('k-below','Workflows below 90%',fmt(below),'of '+w.length+' that ran on main',w.length?level(below,TH.workflowsBelow):'',below+' workflows pass less than 90% of the time');
   var fc=ci.main.flakyCommits,fr=ci.main.commits?fc/ci.main.commits:null;
   h+=kpi('k-flaky','Flaky commits',fmt(fc),(fr==null?'':pct(fr,1)+' of '+fmt(ci.main.commits)+' commits · ')+'failed, then passed',level(fr,TH.flakyShare),plural(fc,'commit')+' had a workflow fail and then pass');
   var tr=t&&t.rows.length?t.rows:null,tl=tr?tr[tr.length-1]:null,tf=tr?tr[0]:null;
@@ -715,7 +773,7 @@ function drawKpis(){var ci=D.ci,t=D.tests,ct=D.citime,h='';if(!ci||!ci.coverage|
   h+=kpi('k-tests','Unit tests',tl?fmt(tl.total):'—',tl?(tr.length>1?(tl.total-tf.total>=0?'+':'')+fmt(tl.total-tf.total)+' since '+shortLab(tf.day,'day'):'latest run '+shortLab(tl.day,'day'))+(tl.failed+tl.errors?' · '+fmt(tl.failed+tl.errors)+' failing':''):'not collected yet',tlv,tl?(tl.failed+tl.errors?fmt(tl.failed+tl.errors)+' unit tests failing on main':tl.total<tf.total?'the unit-test count went down':''):'');
   if(ct){var cs=0,ps=0,lr=0;ct.current.forEach(function(r){cs+=r.seconds;lr+=r.long;});(ct.previous||[]).forEach(function(r){ps+=r.seconds;});var g=ct.previous&&ps?(cs-ps)/ps:null;
     h+=kpi('k-time','CI time',fmt(Math.round(cs/3600))+' h',(g==null?'':(g>=0?'+':'')+Math.round(g*100)+'% vs the window before · ')+'all runs'+(lr?' · '+plural(lr,'waiting run')+' left out':''),level(g,TH.ciTimeGrowth),g==null?'':'CI time '+(g>=0?'up ':'down ')+Math.abs(Math.round(g*100))+'% against the window before');}
-  el('ov').innerHTML='<div class="strip">'+h+'</div>';}
+  el('ov').innerHTML=strip(h);}
 function drawOutcomes(){var t=D.citrend;
   document.querySelectorAll('[data-om]').forEach(function(b){b.setAttribute('aria-pressed',String(b.dataset.om===P.om));});
   var sel=el('wf'),key=t?t.workflows.join('\n'):'';if(t&&sel.getAttribute('data-opts')!==key){sel.length=1;t.workflows.forEach(function(w){var o=document.createElement('option');o.value=w;o.textContent=w.length>46?w.slice(0,45)+'…':w;o.title=w;sel.appendChild(o);});sel.setAttribute('data-opts',key);if(P.wf&&t.workflows.indexOf(P.wf)<0)P.wf='';}
@@ -803,7 +861,7 @@ boot(jobs,render);
 `;
 
 const THEME_BOOT = `(function(){var t=null;try{t=localStorage.getItem('gaia-admin-theme');}catch(e){}
-if(!t)t=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';document.documentElement.dataset.theme=t;})();`;
+if(!t)t='dark';document.documentElement.dataset.theme=t;})();`;
 
 const GLYPH =
   '<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.6" fill="none" stroke="currentColor" stroke-width="1.3"/><rect x="7.3" y="7" width="1.4" height="4.6" rx=".7" fill="currentColor"/><circle cx="8" cy="4.9" r=".9" fill="currentColor"/></svg>';
@@ -826,15 +884,23 @@ const TABS: [PageId, string, string][] = [
   ["alerts", "Alerts", "/admin/alerts"],
 ];
 
-export function shell(active: PageId, title: string, lede: string, body: string, js: string): string {
+const slug = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+
+export function shell(active: PageId, title: string, lede: string, rawBody: string, js: string): string {
+  const heads: string[] = [];
+  const body = rawBody.replace(/<section([^>]*)>(<div class="head"><h2>([^<]+)<\/h2>)/g, (_m, attrs: string, head: string, name: string) => {
+    heads.push(name);
+    return `<section${attrs} id="s-${slug(name)}">${head}`;
+  });
+  const jump = heads.length > 1 ? `<nav class="jump" aria-label="On this page">${heads.map((n) => `<a href="#s-${slug(n)}">${n}</a>`).join("")}</nav>` : "";
   const ranges: [string, string][] = [["1", "24h"], ["7", "7d"], ["30", "30d"], ["90", "90d"], ["365", "1y"], ["all", "All"]];
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow"><title>${title} · GAIA admin</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Antonio:wght@500;600;700&family=Titillium+Web:wght@300;400;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
 <script>${THEME_BOOT}</script><style>${CSS}</style></head><body>
 <div class="top">
-<div class="row row1"><a class="brand" href="/admin"><span class="wm">GAIA</span><span class="sm">/ ADMIN</span><span class="badge">Private</span></a>
+<div class="row row1"><a class="brand" href="/admin"><span class="wm">GAIA</span><span class="sm">/ ADMIN</span></a>
 <nav class="tabs" aria-label="Dashboards">${TABS.map(([id, label, href]) => `<a href="${href}"${id === active ? ' aria-current="page"' : ""}>${label}${id === "alerts" ? '<span class="bell-n" id="bell-n" aria-live="polite"></span>' : ""}</a>`).join("")}</nav>
 <span class="spacer"></span><span class="sm" id="fresh"></span>
 <button type="button" class="icon" id="theme" aria-label="Toggle light and dark theme" title="Toggle theme">&#9680;</button></div>
@@ -844,32 +910,37 @@ ${active === "evals" || active === "growth" ? "" : `<div class="ctl"><span>Group
 <span class="spacer"></span>
 <button type="button" class="toggle" id="labels" aria-pressed="false" title="Show values on the charts; otherwise hover to see them">Value labels</button>
 </div>`}</div>
-<main><h1>${title}</h1><p class="lede">${lede}</p><div id="errors"></div>${active === "alerts" ? "" : '<div id="alerts-here"></div><div id="attn"></div>'}${body}
+<main><h1>${title}</h1><p class="lede">${lede}</p>${jump}<div id="errors"></div>${active === "alerts" ? "" : '<div id="alerts-here"></div><div id="attn"></div>'}${body}
 ${active === "alerts" ? "" : '<footer id="status">Loading&hellip;</footer>'}
 </main><div id="tip" role="tooltip"></div><script>var TH=${JSON.stringify(TH)},PAGE=${JSON.stringify(active)};${CORE_JS.replace("__GLYPH__", GLYPH)}${js}</script></body></html>`;
 }
 
 export function renderUsersPage(): string {
   const body = `
-<div id="ov"><div class="skel"></div></div>
-<section><div class="card">
+<div class="card big" id="k-installs"><div class="fig" id="ov"><div class="skel"></div></div>
+<div class="figc"><div class="ch"><span class="t">Per day${infoBtn("daily", "Installer downloads per day")}</span></div><div class="cb" id="daily"><div class="skel"></div></div></div></div>
+<div id="ov-k" style="margin-top:12px"></div>
+<section class="stack"><div class="head"><h2>Releases</h2></div><div class="card">
 <div class="ch"><span class="t">Downloads per release${infoBtn("per-release", "Downloads per release")}</span><span class="spacer"></span>
 ${seg("mode", [["total", "Release vs RC"], ["os", "By OS"], ["product", "By product"]], "Split by")}
-<label class="chk"><input type="checkbox" id="o-install"> Installs only</label><label class="chk"><input type="checkbox" id="o-rc"> Release candidates</label>
-<span class="d">Each bar is a release at its publish date; its height is every download it has had so far.</span></div>
-<div class="split"><div class="cb" id="rel"><div class="skel"></div></div><aside class="side share" id="share" aria-label="Install share"></aside></div>
-<div id="rel-table"></div></div></section>
-<section class="stack"><div class="head"><h2>Over time</h2></div>
-<div class="grid2">
-${card("by-date", "Installs by release date", "Each period’s releases and the installs they have had since.")}
-${card("daily", "Downloads per day", "Day-to-day change in GitHub’s running totals.")}
-</div>
-${card("packages", "Package downloads", "PyPI and npm, from the registries.")}
+<label class="chk"><input type="checkbox" id="o-install"> Installers only</label><label class="chk"><input type="checkbox" id="o-rc"> Release candidates</label>
+<span class="d">Each bar is a release at its publish date; its height is its installer downloads so far, without our workflows.</span></div>
+<div class="split"><div class="cb" id="rel"><div class="skel"></div></div><aside class="side share" id="share" aria-label="Download share"></aside></div>
+<div id="rel-table"></div></div>
+${card("first-week", "First 7 days of each release", "Installer downloads in each final release’s first week.")}
+</section>
+<section class="stack"><div class="head"><h2>In use</h2></div>
+${card("usage", "Installs in use", "Desktop apps opened in each period, from people who said yes to being counted.")}
+</section>
+<section class="stack"><div class="head"><h2>Packages and visitors</h2></div>
+${card("packages", "Package downloads", "PyPI downloads that name an operating system, and npm.")}
+<div class="card"><div class="ch"><span class="t">Repository traffic${infoBtn("traffic", "Repository traffic")}</span><span class="spacer"></span>${seg("tr", [["views", "Views"], ["clones", "Clones"]], "Traffic measure")}<span class="d" id="traffic-sum">Views and clones of the repository on GitHub.</span></div>
+<div class="cb" id="traffic"><div class="skel"></div></div><div id="traffic-top"></div></div>
 </section>`;
   return shell(
     "users",
     "Users",
-    "Who is getting GAIA. Public data only: GitHub release downloads, PyPI and npm. Stars and forks are on the Developers and Growth pages.",
+    "Who is getting GAIA, with our own workflows and bots left out.",
     body,
     USERS_JS,
   );
@@ -901,7 +972,7 @@ export function renderDevelopersPage(
 ): string {
   const maintainers = team.people.flat();
   const body = `
-<div class="card chips" id="people-bar" style="padding:10px 16px;margin-bottom:14px"></div>
+<div class="card chips" id="people-bar" style="padding:10px 18px;margin-bottom:12px"></div>
 <div class="card team" id="team" hidden></div>
 <div id="ov"><div class="skel"></div></div>
 <section class="stack"><div class="card"><div class="ch"><span class="t">Core team and outside contributors${infoBtn("split", "Core team and outside contributors")}</span><span class="d">The same pull-request numbers for each group, bots left out.</span></div><div id="split"></div></div></section>
@@ -925,7 +996,7 @@ ${card("community", "Stars and forks", "Growth of the GitHub community.", seg("c
   return shell(
     "developers",
     "Developers",
-    "How fast the project moves and who moves it: issues, pull requests, commits, lines of code, contributors and the GitHub community.",
+    "How fast the project moves, and who moves it.",
     body,
     DEV_JS.replace("__MAINTAINERS__", () => JSON.stringify(maintainers)).replace("__REPO__", () => JSON.stringify(repo).replace(/</g, "\\u003c")).replace(
       "__TEAM__",
@@ -959,5 +1030,5 @@ ${card("time", "CI time by workflow", "Run time per period, all branches and tri
 ${card("coverage", "Line coverage by area", "From main-branch CI runs; CI holds each area at its baseline.", seg("cl", [["python", "Python"], ["go", "TUI"], ["jest", "Electron"], ["vitest", "Agent UI"]], "Language"))}
 <div class="card"><div class="ch"><span class="t">Against the baseline${infoBtn("cov-table", "Coverage against the baseline")}</span><span class="d">Latest measurement per area.</span></div><div id="cov-table"><div class="skel"></div></div></div>
 </section>`;
-  return shell("ci", "CI", "Whether the build is healthy and getting better: run outcomes, test counts, where CI time goes, the workflows that fail most and test coverage.", body, CI_JS);
+  return shell("ci", "CI", "Whether the build is healthy and getting better.", body, CI_JS);
 }

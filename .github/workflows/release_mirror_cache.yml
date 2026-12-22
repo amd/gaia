@@ -1,0 +1,84 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+#
+# Keeps main's copy of the release files CI installs, so a new pull request or
+# tag restores them instead of adding to GAIA's public download counts. A cache
+# saved by one pull request or tag is invisible to the others; main's is not.
+#
+# Once a day, not more: GitHub evicts a cache nobody has read for a while once
+# the repository is over its 10 GB, and each refill is itself ~20 downloads.
+# test_installers_headless.yml refills for its own pull request when it must.
+
+name: Release file cache
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'tests/fixtures/github/releases.json'
+      - 'installer/headless/release_mirror.py'
+      - '.github/actions/release-mirror/**'
+      - '.github/workflows/release_mirror_cache.yml'
+  schedule:
+    - cron: '47 10 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-mirror-cache-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  installers:
+    name: Files the installer journeys use on pull requests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: ./.github/actions/release-mirror
+
+  # eval_flagship.yml's gaiacpp-release-compare restores this on release tags.
+  gaiacpp:
+    name: The last final release's gaiacpp
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Find the last final release
+        id: last
+        run: |
+          set -euo pipefail
+          tag="$(gh release list -R "${GITHUB_REPOSITORY}" --exclude-pre-releases --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName // ""')"
+          [ -n "${tag}" ] || { echo "::error::${GITHUB_REPOSITORY} has no final release"; exit 1; }
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+      - id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: last-release-gaiacpp
+          key: gaiacpp-windows-x64-${{ steps.last.outputs.tag }}
+          enableCrossOsArchive: true
+      - name: Download and verify it
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          TAG: ${{ steps.last.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release download "${TAG}" -R "${GITHUB_REPOSITORY}" -p gaiacpp-windows-x64.exe -p gaiacpp-SHA256SUMS.txt -D last-release-gaiacpp
+          cd last-release-gaiacpp
+          grep -E ' \*?gaiacpp-windows-x64\.exe$' gaiacpp-SHA256SUMS.txt | sha256sum -c -
+      - uses: actions/cache/save@v6
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: last-release-gaiacpp
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+          enableCrossOsArchive: true

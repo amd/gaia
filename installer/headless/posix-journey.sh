@@ -20,6 +20,8 @@
 #   PKG_DIR       (rebuilt packages) where this run's rebuilt packages are
 #   PREV_PKG_DIR  (tui-deb-upgrade) where the previous version's package is
 #   TUI_PLATFORM  (tui-pkg) darwin-arm64 | darwin-x64
+#   RELEASE_MIRROR (pull requests) this run's verified copies of the release's
+#                 files (release_mirror.py), used instead of downloading them
 #   SETUP_JOURNEY 1 when the row runs the setup phase: the app starts against
 #                 a fake Lemonade with nothing downloaded
 #
@@ -71,7 +73,24 @@ PEP440="$(rel "d['pep440']")"
 VERSION="$(rel "d['version']")"
 TUI_VERSION="$(rel "d['tui_version']")"
 
+RELEASES_PAGE=https://github.com/amd/gaia/releases
+if [ -n "${RELEASE_MIRROR:-}" ]; then
+  export GAIA_RELEASES_URL="file://${RELEASE_MIRROR}"
+  # Where the installed release candidate's own setup gets its agent.
+  if [ -f "${RELEASE_MIRROR}/download/$(rel "d['tag']")/gaia-agent-release.json" ]; then
+    GAIA_RC_FLAGSHIP_URL="${GAIA_RELEASES_URL}/download/$(rel "d['tag']")"
+    export GAIA_RC_FLAGSHIP_URL
+  fi
+fi
+
 fetch() {  # fetch <url> <dest>
+  local copy="${RELEASE_MIRROR:-}/${1#"${RELEASES_PAGE}/"}"
+  if [ -n "${RELEASE_MIRROR:-}" ] && [ -f "${copy}" ]; then
+    echo "using this run's copy of $1"
+    cp "${copy}" "$2"
+    ls -l "$2"
+    return 0
+  fi
   echo "GET $1"
   curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -sS -o "$2" "$1"
   [ -s "$2" ] || die "downloaded nothing from $1"
@@ -432,7 +451,13 @@ fedora_engine() {
   docker exec gaia-fedora dnf install -y --setopt=install_weak_deps=False \
     $(grep -v '^#' "${REPO}/installer/core/fedora-engine-packages.txt") >/dev/null \
     || die "could not prepare the Fedora container"
-  docker exec -e HOME=/root -e GAIA_RELEASE_TAG="${tag}" gaia-fedora sh /work/install.sh \
+  local from=()
+  if [ -n "${RELEASE_MIRROR:-}" ]; then
+    # The container sees only WORK.
+    cp -R "${RELEASE_MIRROR}" "${WORK}/release-mirror"
+    from=(-e GAIA_RELEASES_URL=file:///work/release-mirror)
+  fi
+  docker exec -e HOME=/root -e GAIA_RELEASE_TAG="${tag}" ${from[@]+"${from[@]}"} gaia-fedora sh /work/install.sh \
     || die "install.sh failed in the Fedora container"
   docker exec -e HOME=/root gaia-fedora /root/.gaia/bin/gaia lemonade embedded start --timeout 180 || rc=$?
   if [ "${rc}" -ne 0 ]; then

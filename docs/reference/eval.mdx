@@ -223,7 +223,8 @@ failed scenarios and compares against the first pass, repeating until
 The evals on the self-hosted AMD runners (`eval_flagship.yml`, `eval_retrieval.yml`,
 `eval_code_retrieval.yml`) run on release and release-candidate tags (`v0.24.1`,
 `v0.25.0-rc14`) and on manual dispatch, never on pull requests. The flagship eval also
-runs one weekly backlog lane and the memory benchmark (below). The offline retrieval `pr` suite is the exception:
+runs one weekly backlog lane and the memory benchmark (below), and
+[AI PC evals](#ai-pc-evals-in-ci) runs weekly. The offline retrieval `pr` suite is the exception:
 it is part of the RAG tests in `test_rag.yml`. None of them blocks publishing. A flagship
 tag run compares with the committed baseline in report mode. It files an `eval-failure`
 issue only when it measured a regression: a scenario in the stable smoke set (each passed
@@ -1019,6 +1020,52 @@ An abridged, illustrative file:
 <Warning>
   The run step never holds the judge's credentials: `run` removes `ANTHROPIC_API_KEY` and the `CLAUDE_CODE_OAUTH_TOKEN*` tokens from its own environment before the agent starts, because the agent runs shell commands. In CI they exist only in the judge step. The CI artifact is public and holds each task's transcript and diffs as well as the scores; every file is scanned for the CI credentials and redacted before upload, but that catches credentials only.
 </Warning>
+
+## AI PC evals in CI
+
+`eval_pc_evals.yml` runs [ai-pc-evals](https://github.com/amd/ai-pc-evals), a public
+benchmark of everyday PC tasks, against gaiacpp on Qwen4-35B-A3B. It runs every
+Saturday at 18:23 UTC on one Strix Halo machine, and on dispatch, never on a pull
+request. It reports: a failed task never fails the run, while a crash, an ungraded
+suite or a time limit does.
+
+```bash
+gh workflow run eval_pc_evals.yml --repo amd/gaia --ref <branch>                     # every suite
+gh workflow run eval_pc_evals.yml --repo amd/gaia --ref <branch> \
+  -f tasks=everyday -f repetitions=3                                                 # one suite, three times
+```
+
+| Input | Meaning |
+|---|---|
+| `model` | Lemonade model id. Default `Qwen4-35B-A3B-GGUF` |
+| `tasks` | Comma-separated suites (`smoke`, `everyday`, `developer`, `portable`, `knowledgework`), task ids or globs. Blank runs all five |
+| `repetitions` | 1 to 5. More than one needs `tasks` |
+
+A full run is roughly 7 hours of agent time, most of it the `knowledgework` suite, plus
+setup and grading. The agent stops at 10 hours, and the suites that finished are still
+graded. The job summary shows tasks passed, quality (1-5) and time for each suite. With
+repetitions, the published result is the first one and the summary lists each task's
+passes over all of them.
+
+**Setup.** The repository secret `PC_EVALS_ANSWERS_PASSPHRASE` must hold the benchmark's
+answers passphrase. The run fails in its first minute, naming the secret, when it is
+missing, and checks that it opens the pinned release before a lab machine starts. The
+judge uses the same Claude secrets as the flagship eval.
+
+**What is published.** The answers are secret, so the graded results and the grading log
+are deleted on the machine. Only these files upload, and a step refuses anything else:
+
+| Artifact | Files |
+|---|---|
+| `pc-evals-summary` | `pc-evals-summary.json`: each task's status and time, or why the run measured nothing |
+| `pc-evals-record` | `pc-evals-stability.json` and `pc-evals-verdict.json`, on full runs: each task's record over `main`'s earlier full runs on the same agent, model and tasks. The verdict is not enforced |
+
+A scheduled run is skipped, with the reason in its summary, when a flagship eval that
+was not scheduled holds the pool (`POOL_BUSY`) or the judge has no Claude quota left
+(`NO_JUDGE_QUOTA`).
+
+**A new benchmark release.** Change `BENCH_SHA` in the workflow to the release's full
+commit. If its tasks changed, each task's record starts again.
 
 ## Code Retrieval Benchmark
 

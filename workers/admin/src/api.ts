@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { RUNNING } from "./collectlog";
 import {
   contributors,
   cumulativeDaily,
@@ -42,7 +43,8 @@ import {
 import { activity, isExternal, downloadPeriods, downloadWindows, growthPeriods, growthWindow, newcomerRetention, per30, RETURN_DAYS, type DownloadDay } from "./growth";
 import { pendingContributors } from "./pending";
 import { contributorFunnel, firstResponses, outsideConcentration, responsePeriods, responseWindow, type NumberedItem, type ResponseRow } from "./community";
-import { ciStats, dailyDeltas, releaseDownloads, type AssetRow, type ReleaseRow, type RunRow } from "./stats";
+import { automatedTotals, dailyDownloads, firstWeeks, readAutomation, readDeletedDays, readGains, shiftDay } from "./downloads";
+import { ciStats, releaseDownloads, type AssetRow, type ReleaseRow, type RunRow } from "./stats";
 
 const json = (body: unknown, status = 200): Response =>
   new Response(JSON.stringify(body), {
@@ -101,41 +103,35 @@ export async function handleApi(db: D1Database, path: string, url: URL): Promise
     if (!latest?.day) return json({ empty: true, reason: "No snapshots yet. Run the collector (see README)." });
     const releases = await all<ReleaseRow>("SELECT * FROM releases");
     const assets = await all<AssetRow>("SELECT tag, asset, downloads FROM asset_snapshots WHERE day = ?", latest.day);
-    const hist = await all<{ day: string; tag: string; asset: string; downloads: number }>(
-      "SELECT day, tag, asset, downloads FROM asset_snapshots WHERE day >= ?",
-      // From the start of the first whole week or month the page will show, plus the day before it.
-      sinceDay(days + 32),
-    );
-    const firstDay = (await db.prepare("SELECT MIN(day) AS day FROM asset_snapshots").first<{ day: string }>())?.day;
-    const { points, negativeDays } = dailyDeltas(hist);
-    const perRelease = releaseDownloads(releases, assets);
-    // Daily installs of the newest final release since it shipped, from the snapshot before it on.
+    const firstDay = (await db.prepare("SELECT MIN(day) AS day FROM asset_snapshots").first<{ day: string }>())!.day;
+    const snapshotDays = (await all<{ day: string }>("SELECT DISTINCT day FROM asset_snapshots")).map((r) => r.day);
+    const auto = await readAutomation(db);
+    const gains = await readGains(db, firstDay);
+    const { points, negativeDays } = dailyDownloads(gains, snapshotDays, auto, await readDeletedDays(db, firstDay));
+    const perRelease = releaseDownloads(releases, assets, automatedTotals(gains, auto));
+    // Daily installs of the newest final release since it shipped.
     const last = perRelease.filter((r) => r.main && !r.rc).at(-1);
     let latestDaily: { tag: string; daily: { day: string; install: number }[] } | null = null;
     if (last) {
-      const from = new Date(Date.parse(last.publishedAt.slice(0, 10)) - 86_400_000).toISOString().slice(0, 10);
-      const rows = await all<{ day: string; tag: string; asset: string; downloads: number }>(
-        "SELECT day, tag, asset, downloads FROM asset_snapshots WHERE tag = ? AND day >= ?",
-        last.tag,
-        from,
-      );
-      // Only days before the release's first snapshot count from zero. A later day that lacks it is a gap:
-      // counting it as zero would turn the next day into its whole total.
-      const firstSeen = rows.reduce((m, r) => (r.day < m ? r.day : m), "9999-12-31");
-      const snapDays = (await all<{ day: string }>("SELECT DISTINCT day FROM asset_snapshots WHERE day >= ? AND day < ?", from, firstSeen)).map((r) => r.day);
-      const rel = dailyDeltas(rows, snapDays);
+      const own = (await all<{ day: string }>("SELECT DISTINCT day FROM asset_snapshots WHERE tag = ?", last.tag)).map((r) => r.day).sort();
+      // The night before its first snapshot too, so that first count starts from zero. A later night without it is a gap.
+      const days1 = own.length ? own.concat(snapshotDays.filter((d) => d === shiftDay(own[0]!, -1))) : [];
+      const rel = dailyDownloads(gains.filter((g) => g.tag === last.tag), days1, auto);
       latestDaily = {
         tag: last.tag,
         daily: rel.points.filter((p) => !rel.negativeDays.includes(p.day)).map((p) => ({ day: p.day, install: p.install })),
       };
     }
+    // From the start of the first whole week or month the page will show, and the window before it.
+    const from = sinceDay(days * 2 + 32);
     return json({
       snapshotDay: latest.day,
       firstSnapshotDay: firstDay,
       releases: perRelease,
-      daily: points,
-      negativeDays,
+      daily: points.filter((p) => p.day >= from),
+      negativeDays: negativeDays.filter((d) => d >= from),
       latestDaily,
+      firstWeeks: firstWeeks(releases, gains, snapshotDays, auto),
     });
   }
 
@@ -143,7 +139,7 @@ export async function handleApi(db: D1Database, path: string, url: URL): Promise
     const stars = await all<DailyRow>("SELECT day, n FROM star_daily ORDER BY day");
     const forks = await all<DailyRow>("SELECT day, n FROM fork_daily ORDER BY day");
     const pkgs = await all<{ source: string; day: string; downloads: number }>(
-      "SELECT source, day, downloads FROM package_daily ORDER BY day",
+      "SELECT CASE source WHEN 'pypi-os' THEN 'pypi' ELSE source END AS source, day, downloads FROM package_daily WHERE source IN ('npm', 'pypi-os') ORDER BY day",
     );
     const repo = await db.prepare("SELECT stars, forks FROM repo_snapshots ORDER BY day DESC LIMIT 1").first<{ stars: number; forks: number }>();
     return json({
@@ -152,6 +148,38 @@ export async function handleApi(db: D1Database, path: string, url: URL): Promise
       stars: cumulativeDaily(stars, today),
       forks: cumulativeDaily(forks, today),
       packages: packageDaily(pkgs, today),
+      pypiUnnamed: await all<{ day: string; downloads: number }>("SELECT day, downloads FROM package_daily WHERE source = 'pypi-none' ORDER BY day"),
+    });
+  }
+
+  if (path === "/api/traffic") {
+    base = (await collectedAt("traffic")) ?? base;
+    const span = await db.prepare("SELECT MIN(day) AS first, MAX(day) AS last FROM traffic_daily").first<{ first: string | null; last: string | null }>();
+    if (!span?.last) {
+      return json({ empty: true, reason: "No traffic collected yet. GitHub keeps only the last 14 days, so this history starts 14 days before the first collection; run the collector (see README)." });
+    }
+    // Exactly `days` whole days, ending at the last complete day stored.
+    const from = new Date(Date.parse(span.last) - (Math.min(days, 36500) - 1) * 86_400_000).toISOString().slice(0, 10);
+    const daily = await all<{ day: string; views: number; view_uniques: number; clones: number; clone_uniques: number }>(
+      "SELECT day, views, view_uniques, clones, clone_uniques FROM traffic_daily WHERE day >= ? ORDER BY day",
+      // From the start of the first whole week or month the page will show.
+      sinceDay(days + 31),
+    );
+    const inWindow = daily.filter((d) => d.day >= from);
+    const top = async <T>(table: "traffic_referrers" | "traffic_paths", cols: string) => {
+      const day = (await db.prepare(`SELECT MAX(day) AS day FROM ${table}`).first<{ day: string | null }>())?.day ?? null;
+      return { day, rows: day ? await all<T>(`SELECT ${cols} FROM ${table} WHERE day = ? ORDER BY count DESC, uniques DESC`, day) : [] };
+    };
+    const referrers = await top<{ referrer: string; count: number; uniques: number }>("traffic_referrers", "referrer, count, uniques");
+    const paths = await top<{ path: string; title: string; count: number; uniques: number }>("traffic_paths", "path, title, count, uniques");
+    return json({
+      firstDay: span.first,
+      lastDay: span.last,
+      // Visits, not people: GitHub's uniques are per day and do not add up across days.
+      window: { from, to: span.last, days: inWindow.length, views: inWindow.reduce((s, d) => s + d.views, 0), clones: inWindow.reduce((s, d) => s + d.clones, 0) },
+      daily,
+      referrers,
+      paths,
     });
   }
 
@@ -182,20 +210,19 @@ export async function handleApi(db: D1Database, path: string, url: URL): Promise
     // Periods start four before the range, so the page can compare the first ones with a recent pace.
     const baseFrom = shift(from, gran === "week" ? -28 : -124);
     // Daily downloads: GitHub installs from consecutive snapshots, registries as reported.
-    const hist = await all<{ day: string; tag: string; asset: string; downloads: number }>(
-      "SELECT day, tag, asset, downloads FROM asset_snapshots WHERE day >= ?",
-      // A week of slack: registries report late, so their windows end, and start, a few days early.
-      allTime ? "0000" : shift(prevFrom < baseFrom ? prevFrom : baseFrom, -8),
-    );
-    const pkgs = await all<{ source: string; day: string; downloads: number }>("SELECT source, day, downloads FROM package_daily WHERE day >= ?", allTime ? "0000" : shift(prevFrom < baseFrom ? prevFrom : baseFrom, -7));
+    // A week of slack: registries report late, so their windows end, and start, a few days early.
+    const histFrom = allTime ? "0001-01-01" : shift(prevFrom < baseFrom ? prevFrom : baseFrom, -8);
+    const snapshotDays = (await all<{ day: string }>("SELECT DISTINCT day FROM asset_snapshots WHERE day >= ?", histFrom)).map((r) => r.day);
+    const installDays = dailyDownloads(await readGains(db, histFrom), snapshotDays, await readAutomation(db)).points;
+    const pkgs = await all<{ source: string; day: string; downloads: number }>("SELECT CASE source WHEN 'pypi-os' THEN 'pypi' ELSE source END AS source, day, downloads FROM package_daily WHERE source IN ('npm', 'pypi-os') AND day >= ?", allTime ? "0000" : shift(prevFrom < baseFrom ? prevFrom : baseFrom, -7));
     const firsts = Object.fromEntries(
-      (await all<{ source: string; day: string }>("SELECT source, MIN(day) AS day FROM package_daily GROUP BY source UNION ALL SELECT 'installs', MIN(day) FROM asset_snapshots")).map((r) => [r.source, r.day]),
+      (await all<{ source: string; day: string }>("SELECT CASE source WHEN 'pypi-os' THEN 'pypi' ELSE source END AS source, MIN(day) AS day FROM package_daily WHERE source IN ('npm', 'pypi-os') GROUP BY source UNION ALL SELECT 'installs', MIN(day) FROM asset_snapshots")).map((r) => [r.source, r.day]),
     );
     // Installs are differences between snapshots, so the first one counts from the day after.
     if (firsts.installs) firsts.installs = shift(firsts.installs, 1);
     const dl = new Map<string, DownloadDay>();
     const at = (day: string) => dl.get(day) ?? dl.set(day, { day, installs: null, pypi: null, npm: null }).get(day)!;
-    for (const p of dailyDeltas(hist).points) at(p.day).installs = p.install;
+    for (const p of installDays) at(p.day).installs = p.install;
     for (const r of pkgs) if (r.source === "pypi" || r.source === "npm") at(r.day)[r.source] = (at(r.day)[r.source] ?? 0) + r.downloads;
     const dlDays = [...dl.values()].sort((a, b) => a.day.localeCompare(b.day));
     // Comments arrive from their own source; until it has run once, nobody would look answered except by a close.
@@ -523,7 +550,7 @@ export async function handleApi(db: D1Database, path: string, url: URL): Promise
   }
 
   if (path === "/api/status") {
-    const log = await all("SELECT finished_at, source, ok, detail FROM collect_log ORDER BY id DESC LIMIT 40");
+    const log = await all(`SELECT finished_at, source, ok, detail FROM collect_log WHERE NOT ${RUNNING} ORDER BY id DESC LIMIT 40`);
     return json({ log });
   }
 

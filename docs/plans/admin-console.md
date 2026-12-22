@@ -4,7 +4,8 @@ Plan for [#1821](https://github.com/amd/gaia/issues/1821).
 
 > **Status:** the dashboard on public data is built in
 > [`workers/admin`](../../workers/admin/README.md), with alerts across every page.
-> Release-quality signals and a weekly digest are next. App telemetry is out of scope for now.
+> Release-quality signals and a weekly digest are next. Installs in use, from people
+> who agree to be counted, are shown once that is connected.
 
 ## Goal
 
@@ -14,9 +15,10 @@ evals, with history, so we see trends rather than snapshots.
 
 ## Principles
 
-- **Public data only.** GitHub releases, Actions, issues, pull requests, commits,
-  stargazers and forks; npm and PyPI download counts; eval artifacts from CI. No client
-  telemetry.
+- **Public data, and only what people agree to.** GitHub releases, Actions, issues, pull requests, commits,
+  stargazers and forks; npm and PyPI download counts; eval artifacts from CI. The
+  one thing GAIA itself sends is an anonymous count of installs in use, only from people who
+  said yes, with no identifier.
 - **Keep what GitHub drops.** A nightly snapshot in D1 preserves what GitHub discards or
   never records: eval artifacts (14 days), Actions history (~90 days), and per-day
   download counts (GitHub only reports running totals).
@@ -30,7 +32,7 @@ evals, with history, so we see trends rather than snapshots.
 
 | Page | Answers |
 |------|---------|
-| Users | Installs per release by OS and product (update-feed polling separated from installs), installs over time, PyPI and npm |
+| Users | Installer downloads without our own workflows, bot sweeps, release candidates and the components GAIA fetches itself: per release by OS and product, over time, and in each release's first week; PyPI and npm; installs in use, once connected |
 | Growth | Monthly growth rate of stars and forks, active and new contributors, retention, outside share of merged PRs, bus factor, time to first response on outside issues and PRs, outside concentration, and a contributor funnel, each scored against a target |
 | Developers | Issue and PR flow, backlog, time to merge and close (median and P90), pending contributors, commits, lines of code, contributors, stars and forks |
 | CI | Run outcomes, unit-test counts, where CI time goes, per-workflow health and runtime |

@@ -100,3 +100,48 @@ describe("page scripts", () => {
     expect(html).toContain('id="bell-n"');
   });
 });
+
+describe("page layout", () => {
+  it("names the problems and folds the healthy numbers into a count", () => {
+    const p = runPage(renderCiPage(), "?range=30");
+    p("ATTN=[{key:'a',label:'Slow',value:'9 h',lv:'bad',why:''},{key:'b',label:'Fine',value:'1',lv:'good',why:''}];drawAttention()");
+    const bar = p.el("attn").innerHTML;
+    expect(bar).toContain("Needs attention");
+    expect(bar.indexOf("Slow")).toBeLessThan(bar.indexOf("<details"));
+    expect(bar).toContain("<summary>1 going well</summary>");
+  });
+
+  it("says nothing about health when no number could be scored", () => {
+    const p = runPage(renderCiPage(), "?range=30");
+    p("ATTN=[];drawAttention()");
+    expect(p.el("attn").innerHTML).toBe("");
+  });
+
+  it("folds a long collector message, escaped, and leaves a short one alone", () => {
+    const p = runPage(renderCiPage(), "?range=30");
+    expect(p<string>("folded('ok <b>')")).toBe("ok &lt;b&gt;");
+    const long = p<string>("folded('37 runs could not be read by the nightly collection of results: '+'<i>HTTP 403</i> '.repeat(40))");
+    expect(long).toContain("Show full message");
+    expect(long).not.toContain("<i>");
+    expect(long.indexOf("HTTP 403")).toBeGreaterThan(long.indexOf("</summary>"));
+  });
+
+  it("puts one fact on each line and leaves release names as written", () => {
+    const p = runPage(renderCiPage(), "?range=30");
+    expect(p<string>("facts('v0.28.1 · full')")).toBe('<div class="l">v0.28.1</div><div class="l">Full</div>');
+  });
+
+  it("shows a message, not empty axes, when every bar is zero", () => {
+    const p = runPage(renderCiPage(), "?range=30");
+    p("chart('outcomes',{keys:['2026-12-01'],gran:'day',type:'bar',series:[{name:'Passed',color:'red',vals:[0]}]})");
+    expect(p.el("outcomes").innerHTML).toContain("Nothing in this range.");
+  });
+
+  it("links every section from the top of the page", () => {
+    for (const html of [renderUsersPage(), renderGrowthPage([]), renderCiPage(), renderEvalsPage("amd/gaia")]) {
+      const links = [...html.matchAll(/href="#(s-[^"]+)"/g)].map((m) => m[1]);
+      expect(links.length).toBeGreaterThan(1);
+      for (const id of links) expect(html).toContain(`id="${id}"`);
+    }
+  });
+});

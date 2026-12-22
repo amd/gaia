@@ -27,9 +27,22 @@ database_name = "gaia-admin"
 database_id = "00000000-0000-0000-0000-000000000000"
 migrations_dir = "migrations"
 
-# Nightly snapshot, 03:17 UTC (off the :00 mark on purpose).
+# Installs in use, counted by the download server for people who said yes to it.
+# Uncomment once that database exists (workers/agent-hub/README.md); until then the
+# Users page says it is not connected. This Worker only reads it.
+# [[d1_databases]]
+# binding = "USAGE_DB"
+# database_name = "gaia-usage"
+# database_id = "00000000-0000-0000-0000-000000000000"
+
+# Nightly collection from 03:17 UTC (off the :00 mark on purpose), in five runs.
+# What each one collects is NIGHTLY in src/collector.ts.
 [triggers]
-crons = ["17 3 * * *"]
+crons = ["17 3 * * *", "27 3 * * *", "37 3 * * *", "57 3 * * *", "17 4 * * *"]
+
+# A busy night is thousands of CI runs; the default 30 s of processing is not enough.
+[limits]
+cpu_ms = 300000
 
 [vars]
 GITHUB_REPO = "amd/gaia"
@@ -38,8 +51,8 @@ PYPI_PACKAGE = "amd-gaia"
 # Workflow whose pytest summary line gives the test count over time.
 TEST_WORKFLOW = "Unit Tests"
 # Extra workflow files whose artifacts hold eval results, comma-separated, on top
-# of the built-in ones. For an AI PC evals workflow of its own, e.g. "pc_evals.yml".
-EXTRA_EVAL_WORKFLOWS = ""
+# of the built-in ones.
+EXTRA_EVAL_WORKFLOWS = "eval_pc_evals.yml"
 # Optional: send red alerts to a chat webhook. Store the address with
 #   wrangler secret put ALERT_WEBHOOK_URL
 # then set the format (slack | discord | json) and the dashboard's address.

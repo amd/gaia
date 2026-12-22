@@ -2,7 +2,9 @@
 
 The GAIA admin dashboard at `amd-gaia.ai/admin`, in six pages:
 
-- **Users** (`/admin`): installs per release by OS and product, installs over time, PyPI and npm.
+- **Users** (`/admin`): installer downloads with our own automation taken out, per release by
+  OS and product, over time, and in each release's first week; PyPI and npm; repository
+  visitors and referrers; and installs in use, from people who agreed to be counted, once that is connected.
 - **Growth** (`/admin/growth`): how fast stars, forks, contributors and downloads grow,
   newcomers, retention, the share of merged PRs from outside the core team, and bus factor;
   how fast the core team first answers outside issues and PRs, how far outside newcomers go
@@ -31,7 +33,7 @@ live in one table (`src/thresholds.ts`, and `TARGETS` in `src/growthpage.ts`) th
 cards and the alert rules both read, so the two cannot disagree.
 
 Plan: [`docs/plans/admin-console.md`](../../docs/plans/admin-console.md); issue:
-[#1821](https://github.com/amd/gaia/issues/1821). No client telemetry: everything comes
+[#1821](https://github.com/amd/gaia/issues/1821). Everything except installs in use comes
 from public APIs (GitHub Releases, Actions, issues, commits, stargazers; npm; PyPI).
 
 ## Run it locally
@@ -75,7 +77,9 @@ misconfigured policy still cannot expose data.
   nightly collection exceeds the free plan's 50 subrequests and 10 ms CPU per run).
 - Zero Trust enabled on that account (free for up to 50 users).
 - A GitHub fine-grained token with **read** access to `amd/gaia`: Contents, Actions,
-  Issues, Pull requests, Metadata. Actions read is needed for job logs and eval artifacts.
+  Issues, Pull requests, Metadata, and Administration. Actions read is needed for job logs and
+  eval artifacts: without it the Evals page and test counts stay empty. Administration read is
+  needed for repository visitors, which GitHub shows only to people with push access.
 - Node 22+ and this repo checked out: `cd workers/admin && npm ci`.
 
 ### 1. Log in to Cloudflare from the CLI
@@ -338,8 +342,8 @@ python util/pc_evals_summary.py verdict --history history/ --current out/ --enfo
   public.
 - The tool and the collector are tested against the same files
   (`test/fixtures/pc-evals/`), so a change to the contract on one side fails the other.
-- The workflow that runs the benchmark on the eval machines and calls this tool is not
-  written yet; until it is, the suite stays empty.
+- `.github/workflows/eval_pc_evals.yml` runs the benchmark weekly on the eval machines and
+  calls this tool (see `docs/reference/eval.mdx`). Until its first run, the suite stays empty.
 
 ## Things to know
 
@@ -350,6 +354,24 @@ python util/pc_evals_summary.py verdict --history history/ --current out/ --enfo
 - `latest*.yml`, `.blockmap`, signatures and checksums are counted as *update
   checks*, not installs. Desktop apps from v0.17 to v0.22 fetch `latest.yml` from
   GitHub on every start; current versions check `hub.amd-gaia.ai/updates` instead.
+- **Installer downloads leave out what people did not download** (`src/downloads.ts`). GitHub
+  names no client, so automation is recognised by what it is known to fetch:
+  - *Our workflows.* Every file of the release our pull-request installer tests use, and the
+    known number of downloads per file for each run on a release tag. When
+    `tests/fixtures/github/releases.json` moves to another release, add an entry to
+    `CI_FIXTURES` and keep the old ones, which past days still need; a test fails until the
+    newest entry matches.
+  - *Sweeps.* A bot sometimes fetches every file of every release once. A day counts as one
+    when more than half of the files older than 14 days gain a download (a normal day is
+    under 5%), and one download per file is taken off.
+  - *Release candidates*, which are mostly our own testing, and *GAIA's own components*
+    (`gaiacpp`, `gaia-agent`, `gaia-core`), which the app fetches itself during setup and
+    updates, so one install would count twice.
+
+  What was left out is stated under the headline. What remains still includes updates of
+  existing installs and repeat downloads: it counts downloads, not people.
+- PyPI downloads count only when they name an operating system. pip and uv always do; the
+  rest are mirrors, scanners and scripts, and are most of the raw number.
 - Files the classifier does not recognise show as **Unclassified**, not guessed. Add
   a rule in `src/classify.ts` and a case in `test/classify.test.ts`.
 - Developer and CI headline numbers count the selected window by exact timestamp, ending at
@@ -366,6 +388,11 @@ python util/pc_evals_summary.py verdict --history history/ --current out/ --enfo
   from the stored issues and pull requests, so its history goes back to the first one.
 - "Pass rate on main" counts push and nightly runs only: issue- and comment-triggered
   automation and manual dispatches on `main` are not build health.
+- The night's collection is five runs a few minutes apart (`NIGHTLY` in `src/collector.ts`,
+  `crons` in `wrangler.toml`; a test keeps them equal), so a busy day of CI runs cannot stop
+  the evals from being read. The fourth retries whatever has not succeeded that night; the
+  last checks the alerts, on its own so a killed source cannot silence the alert about it. A source is logged as unfinished before it starts, so one that Cloudflare
+  kills shows as failing instead of vanishing.
 - Writes that must be all-or-nothing (a day's release snapshot, a day of workflow runs,
   an eval run, the star, fork and line-count histories) are single D1 batches, which run as
   one transaction. Rows are bound as one JSON array per statement and expanded with

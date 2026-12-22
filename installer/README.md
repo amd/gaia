@@ -173,6 +173,7 @@ PRs that touch installers, install scripts or the download page, and on demand
 | `posix-journey.sh`, `windows-journey.ps1` | One phase of one row. They refuse to run outside GitHub Actions: they install and remove system packages |
 | `fake_model_server.py` | A stand-in Lemonade, so the terminal can complete one real turn through the installed `gaia-agent` without a model |
 | `resolve_release.py` | Picks the release under test and waits for its assets |
+| `release_mirror.py` | On pull requests, fetches each shared release file once and checks its SHA-256, so CI doesn't inflate the public download counts |
 | `known_failures.json` | Filed installer bugs the journeys hit; each shows as `known #N` instead of failing, and fails again once it stops reproducing or its issue's release milestone ships |
 | `propose_thresholds.py` | Re-measures install times from recent runs and proposes new thresholds |
 
@@ -186,7 +187,8 @@ median, p95, runner images and source run ids, and sets
 `threshold = ceil(max(p95 × 1.5, p95 + 60 s))`. A row with no threshold yet
 warns rather than passes.
 
-Refresh it from data, never by hand:
+Refresh it from data, never by hand. It reads tag and dispatch runs only: a pull
+request installs from local copies, so its times are shorter than a user's.
 
 ```bash
 python installer/headless/propose_thresholds.py --runs 5            # show proposed vs current

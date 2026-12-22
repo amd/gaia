@@ -60,6 +60,8 @@ at ranges 24h, 7d, 30d, 90d, 1y and All, and around UTC midnight.
 ## Source semantics
 
 - [ ] Release downloads exclude update feeds, checksums, signatures, SBOMs; unknown files are Unclassified.
+- [ ] The project's own CI is out of the download numbers. Workflows that install published releases on every pull request can outnumber people: compare each release file's daily gain with that day's run count.
+- [ ] One-off sweeps are recognised: a day when most files of old releases gain a download is a bot, not interest.
 - [ ] Release candidates are detected from the tag (`-rc1`, `-beta.2`), not GitHub's prerelease flag.
 - [ ] Pass rate counts `BUILD_EVENTS` runs (push, schedule, merge queue on `gh-readonly-queue/<branch>/…`) on the default
       branch only; workflows meant to fail, and housekeeping crons, are in `CI_EXCLUDE_WORKFLOWS`.

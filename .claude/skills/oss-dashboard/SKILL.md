@@ -130,7 +130,7 @@ API limits and quirks for each source: `references/data-sources.md`. UI conventi
 
 | Path | What |
 |------|------|
-| `template/` | The Worker: `template/src/config.ts` (all project settings), `src/thresholds.ts` (card and alert bands), collectors, API, pages, alerts, migrations, ~430 tests on real SQLite |
+| `template/` | The Worker: `template/src/config.ts` (all project settings), `template/src/thresholds.ts` (card and alert bands), collectors, API, pages, alerts, migrations, ~430 tests on real SQLite |
 | `<skill>/scripts/probe_repo.py` | Sizes the repo, checks token access, finds the test workflow and the CI events on the default branch, packages, every release file and tag |
 | `<skill>/scripts/scaffold.py` | Template + probe → configured project (`--route` with optional `--zone`, or `--workers-dev`): config, release-file and tag tests, and the two scripts below copied in |
 | `<skill>/scripts/audit_numbers.py` | Re-counts headline numbers from GitHub over the dashboard's exact windows |

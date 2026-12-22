@@ -15,7 +15,7 @@
  *  - `gaia eval tasks` (SWE-bench and other task suites): {suite, tasks[]}.
  */
 
-import { githubDownload, githubPages, insertMany, writeAtomic, type CollectEnv, type Fetcher } from "./collector";
+import { githubDownload, githubPages, insertMany, refusal, writeAtomic, type CollectEnv, type Fetcher } from "./collector";
 import { isPcFile, mergePcRun, parsePcStability, parsePcSummary, parsePcVerdict, type PcRun, type PcStabilityTask, type PcSummary, type PcVerdict } from "./pcevals";
 import { listZip, readText, type ZipEntry } from "./zip";
 
@@ -389,7 +389,7 @@ export async function collectEvals(env: CollectEnv, f: Fetcher, days: number, to
       const parsed: ParsedArtifact[] = [];
       for (const a of arts.artifacts) {
         const res = await githubDownload(env, f, `https://api.github.com/repos/${env.GITHUB_REPO}/actions/artifacts/${a.id}/zip`);
-        if (!res.ok) throw new Error(`Downloading artifact "${a.name}" of run ${run.id} returned HTTP ${res.status}.`);
+        if (!res.ok) throw new Error(`Downloading artifact "${a.name}" of run ${run.id} returned HTTP ${res.status}. ${refusal(res, `https://api.github.com/repos/${env.GITHUB_REPO}/actions/artifacts/${a.id}/zip`)}`);
         try {
           parsed.push(await parseArtifact(new Uint8Array(await res.arrayBuffer())));
         } catch (e) {

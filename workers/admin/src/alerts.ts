@@ -15,6 +15,7 @@
  * alerts stay open and the failure is recorded in `alert_checks`.
  */
 
+import { RUNNING } from "./collectlog";
 import { handleApi } from "./api";
 import { INFRA } from "./evalstats";
 import { TARGETS } from "./growthpage";
@@ -64,7 +65,7 @@ export const RULES: RuleDef[] = [
   { id: "growth.forks", page: "growth", title: "Fork growth below target", what: "Monthly fork growth against the Growth page's target.", card: true },
   { id: "growth.active", page: "growth", title: "Fewer active contributors", what: "Active contributors over 30 days against the 30 before.", card: true },
   { id: "growth.newcomers", page: "growth", title: "Few newcomers", what: "First-time contributors a month against the target.", card: true },
-  { id: "growth.downloads", page: "growth", title: "Downloads falling", what: "PyPI downloads and installs over 30 days against the 30 before.", card: true },
+  { id: "growth.downloads", page: "growth", title: "Downloads falling", what: "PyPI and installer downloads over 30 days against the 30 before.", card: true },
   { id: "growth.retention", page: "growth", title: "Newcomers not returning", what: "Share of newcomers who open another PR within 90 days.", card: true },
   { id: "growth.external", page: "growth", title: "Few outside pull requests", what: "Share of merged PRs from outside the core team.", card: true },
   { id: "growth.bus-factor", page: "growth", title: "Low bus factor", what: "People who made half the commits.", card: true },
@@ -146,7 +147,7 @@ interface LogRow {
 async function latestLog(db: D1Database): Promise<{ last: Map<string, LogRow>; lastOk: Map<string, string> }> {
   const rows = (
     await db
-      .prepare("SELECT finished_at, source, ok, detail FROM collect_log WHERE id IN (SELECT MAX(id) FROM collect_log GROUP BY source)")
+      .prepare(`SELECT finished_at, source, ok, detail FROM collect_log WHERE id IN (SELECT MAX(id) FROM collect_log WHERE NOT ${RUNNING} GROUP BY source)`)
       .all<LogRow>()
   ).results;
   const oks = (await db.prepare("SELECT source, MAX(finished_at) AS at FROM collect_log WHERE ok = 1 GROUP BY source").all<{ source: string; at: string }>()).results;
@@ -252,7 +253,7 @@ async function growthRules(db: D1Database, core: string): Promise<Finding[]> {
   }
   const n30 = (c.newContributors * 30) / g.days;
   if (g.hasItems) add("growth.newcomers", level(n30, grow(TARGETS.newPer30)), `${Math.round(n30)} newcomers a month`, `${c.newContributors} first-time contributors in ${W}; the target is ${TARGETS.newPer30.good} a month.`, "g-new");
-  for (const [k, label, card] of [["pypi", "PyPI downloads", "g-pypi"], ["installs", "Installs", "g-inst"]] as const) {
+  for (const [k, label, card] of [["pypi", "PyPI downloads", "g-pypi"], ["installs", "Installer downloads", "g-inst"]] as const) {
     const w = g.downloads?.[k];
     if (w?.growth != null) add("growth.downloads", level(w.growth, grow(TARGETS.downloads)), `${label} ${signed(w.growth)}`, `${w.total.toLocaleString("en-US")} against ${w.previous.toLocaleString("en-US")} in the window before, to ${w.through}.`, card, `growth.downloads:${k}`);
   }
@@ -709,7 +710,7 @@ export async function alertsPayload(env: AlertEnv, now = Date.now()): Promise<Re
     staleHours: STALE_HOURS,
     windowDays: ALERT_WINDOW_DAYS,
     webhook,
-    sources: (await db.prepare("SELECT finished_at, source, ok, detail FROM collect_log WHERE id IN (SELECT MAX(id) FROM collect_log GROUP BY source) ORDER BY source").all()).results,
+    sources: (await db.prepare(`SELECT finished_at, source, ok, detail FROM collect_log WHERE id IN (SELECT MAX(id) FROM collect_log WHERE NOT ${RUNNING} GROUP BY source) ORDER BY source`).all()).results,
   };
 }
 

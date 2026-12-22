@@ -25,6 +25,10 @@ migrations_dir = "migrations"
 [triggers]
 crons = ["17 3 * * *"]
 
+# A busy night is thousands of CI runs; the default 30 s of processing is not enough.
+[limits]
+cpu_ms = 300000
+
 [vars]
 # The Access team domain (<team>.cloudflareaccess.com) and the application's
 # AUD tag. Left empty so an unconfigured deploy refuses to serve rather than

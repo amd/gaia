@@ -9,6 +9,9 @@
 
 import { checkAlerts, type AlertEnv } from "./alerts";
 import { collectCoverage } from "./coverage";
+import { RUNNING, UNFINISHED } from "./collectlog";
+import { fillCover } from "./downloads";
+import { collectTraffic } from "./traffic";
 import { collectEvalBaselines } from "./evalbaselines";
 import { collectEvalIssues } from "./evalissues";
 import { collectEvals, EVAL_ARTIFACT_DAYS } from "./evals";
@@ -90,15 +93,21 @@ export async function githubDownload(env: CollectEnv, f: Fetcher, url: string): 
   return res;
 }
 
+/** What a refusal means and what to do, by who refused. */
+export function refusal(res: Response, url: string): string {
+  const github = new URL(url).hostname === "api.github.com";
+  if (!github) return res.status === 429 ? "That registry is limiting requests; the last run of the night tries again." : "Check the package name and that the registry is up.";
+  if (res.status === 429 || (res.status === 403 && res.headers.get("x-ratelimit-remaining") === "0")) {
+    return "The GitHub rate limit is used up: set the GITHUB_TOKEN secret, or wait an hour (see workers/admin/README.md).";
+  }
+  if (res.status === 403) return "GITHUB_TOKEN lacks a permission this needs: see the token's permissions in workers/admin/README.md.";
+  return "Check the URL and the token's permissions.";
+}
+
 async function getOk(f: Fetcher, url: string, init?: RequestInit): Promise<Response> {
   const res = await f(url, init);
   if (!res.ok) {
-    throw new Error(
-      `GET ${url} returned HTTP ${res.status}. ` +
-        (res.status === 403 || res.status === 429
-          ? "This is usually the GitHub rate limit: set the GITHUB_TOKEN secret (see workers/admin/README.md)."
-          : "Check the URL and the token's permissions."),
-    );
+    throw new Error(`GET ${url} returned HTTP ${res.status}. ${refusal(res, url)}`);
   }
   return res;
 }
@@ -182,18 +191,18 @@ export async function sinceLastSuccess(db: D1Database, source: string): Promise<
   return r?.at ? utcDay(new Date(Date.parse(r.at) - 86_400_000)) : undefined;
 }
 
-async function log(db: D1Database, source: string, ok: boolean, detail: string): Promise<void> {
-  await db
-    .prepare("INSERT INTO collect_log (finished_at, source, ok, detail) VALUES (?, ?, ?, ?)")
-    .bind(new Date().toISOString(), source, ok ? 1 : 0, detail)
-    .run();
-}
-
+/** Logged as unfinished first, so a run the platform kills leaves a failure behind instead of nothing. */
 async function step(db: D1Database, source: string, fn: () => Promise<string>): Promise<void> {
+  const begun = await db
+    .prepare("INSERT INTO collect_log (finished_at, source, ok, detail) VALUES (?, ?, 0, ?) RETURNING id")
+    .bind(new Date().toISOString(), source, `${UNFINISHED}: still running, or stopped by Cloudflare's time or memory limit.`)
+    .first<{ id: number }>();
+  const log = (ok: boolean, detail: string) =>
+    db.prepare("UPDATE collect_log SET finished_at = ?, ok = ?, detail = ? WHERE id = ?").bind(new Date().toISOString(), ok ? 1 : 0, detail, begun!.id).run();
   try {
-    await log(db, source, true, await fn());
+    await log(true, await fn());
   } catch (e) {
-    await log(db, source, false, (e as Error).message);
+    await log(false, (e as Error).message);
     throw new Error(`[collector:${source}] ${(e as Error).message}`, { cause: e });
   }
 }
@@ -210,9 +219,11 @@ export async function collectReleases(env: CollectEnv, f: Fetcher, day: string):
   // One transaction: a half-written day would show up as a false spike the next day.
   await writeAtomic(env.DB, [
     env.DB.prepare("DELETE FROM asset_snapshots WHERE day = ?").bind(day),
+    env.DB.prepare("DELETE FROM download_cover WHERE day = ?").bind(day),
     ...insertMany(env.DB, "releases", ["tag", "published_at", "prerelease", "html_url"], live.map((r) => [r.tag_name, r.published_at, r.prerelease ? 1 : 0, r.html_url])),
     ...insertMany(env.DB, "asset_snapshots", ["day", "tag", "asset", "downloads"], assets),
   ]);
+  await fillCover(env.DB);
   return `${live.length} releases, ${assets.length} assets`;
 }
 
@@ -286,7 +297,31 @@ export async function collectRuns(
   return `${total} runs over ${days} day(s)`;
 }
 
-export const SOURCES = ["releases", "repo", "stars", "forks", "issues", "comments", "commits", "code stats", "package history", "runs", "tests", "evals", "eval baselines", "eval issues", "coverage", "alerts"] as const;
+export const SOURCES = ["releases", "repo", "stars", "forks", "issues", "comments", "commits", "code stats", "package history", "traffic", "runs", "tests", "evals", "eval baselines", "eval issues", "coverage", "alerts"] as const;
+
+/**
+ * The night's runs (wrangler.toml), a few minutes apart. Each gets its own time
+ * and memory, so thousands of CI runs cannot stop the evals from being read.
+ */
+export const NIGHTLY: Record<string, readonly (typeof SOURCES)[number][] | "retry" | "alerts"> = {
+  "17 3 * * *": ["releases", "repo", "stars", "forks", "issues", "comments", "commits", "code stats", "package history", "traffic"],
+  "27 3 * * *": ["runs"],
+  "37 3 * * *": ["tests", "evals", "eval baselines", "eval issues", "coverage"],
+  // Whatever did not succeed tonight. GitHub's line counts are usually ready by now.
+  "57 3 * * *": "retry",
+  // On their own, so a source that gets its run killed cannot silence the alert about it.
+  "17 4 * * *": "alerts",
+};
+
+export async function collectNightly(env: CollectEnv, cron: string, opts: { fetcher?: Fetcher; now?: Date } = {}): Promise<void> {
+  const plan = NIGHTLY[cron];
+  if (!plan) throw new Error(`No sources are planned for the schedule "${cron}": add it to NIGHTLY in src/collector.ts.`);
+  if (plan === "alerts") return collectAll(env, { runDays: 3, only: [], ...opts });
+  if (plan !== "retry") return collectAll(env, { runDays: 3, only: [...plan], alerts: false, ...opts });
+  const since = new Date((opts.now ?? new Date()).getTime() - 3 * 3_600_000).toISOString();
+  const done = (await env.DB.prepare(`SELECT DISTINCT source FROM collect_log WHERE (ok = 1 AND finished_at >= ?) OR ${RUNNING}`).bind(since).all<{ source: string }>()).results.map((r) => r.source);
+  return collectAll(env, { runDays: 3, only: SOURCES.filter((s) => s !== "alerts" && !done.includes(s)), alerts: false, ...opts });
+}
 
 /** Names in `only` that are not a known source; the caller should reject them before collecting. */
 export function unknownSources(only: string[] | undefined): string[] {
@@ -295,7 +330,7 @@ export function unknownSources(only: string[] | undefined): string[] {
 
 export async function collectAll(
   env: CollectEnv,
-  opts: { runDays: number; skipDays?: number; fullHistory?: boolean; only?: string[]; fetcher?: Fetcher; now?: Date } = { runDays: 3 },
+  opts: { runDays: number; skipDays?: number; fullHistory?: boolean; only?: string[]; alerts?: boolean; fetcher?: Fetcher; now?: Date } = { runDays: 3 },
 ): Promise<void> {
   const f = opts.fetcher ?? ((u, i) => fetch(u, i));
   const now = opts.now ?? new Date();
@@ -311,6 +346,7 @@ export async function collectAll(
     ["commits", async () => collectCommits(env, f, opts.fullHistory ? undefined : await sinceLastSuccess(env.DB, "commits"))],
     ["code stats", () => collectCodeStats(env, f)],
     ["package history", () => collectPackageHistory(env, f, now)],
+    ["traffic", () => collectTraffic(env, f, day)],
     ["runs", () => collectRuns(env, f, opts.runDays, now, opts.skipDays ?? 0)],
     ["tests", () => collectTests(env, f, opts.runDays, now, opts.skipDays ?? 0, opts.fullHistory ?? false)],
     // Eval artifacts expire after 14 days; reading the last 14 every night keeps a missed night recoverable.
@@ -327,7 +363,7 @@ export async function collectAll(
   const unknown = unknownSources(opts.only);
   if (unknown.length) throw new Error(`Unknown source(s): ${unknown.join(", ")}. Known: ${SOURCES.join(", ")}.`);
   for (const [name, fn] of steps) {
-    if (opts.only && name !== "alerts" && !opts.only.includes(name)) continue;
+    if (name === "alerts" ? opts.alerts === false : opts.only && !opts.only.includes(name)) continue;
     try {
       await step(env.DB, name, fn);
     } catch (e) {

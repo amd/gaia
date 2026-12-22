@@ -15,6 +15,8 @@
 #   COMPONENTS    (win-setup) ui | tui | ui,tui
 #   WORK          a fresh directory under $env:RUNNER_TEMP
 #   RELEASE_JSON  resolve_release.py's output for the release under test
+#   RELEASE_MIRROR (pull requests) this run's verified copies of the release's
+#                 files (release_mirror.py), used instead of downloading them
 #   SETUP_JOURNEY 1 when the row runs the setup phase: the app starts against
 #                 a fake Lemonade with nothing downloaded
 #
@@ -104,7 +106,23 @@ function Asset-Url([string]$Name, [switch]$Previous) {
     $urls = if ($Previous) { $rel.prev_urls } else { $rel.urls }
     return $urls.$Name
 }
+$releasesPage = 'https://github.com/amd/gaia/releases'
+if ($env:RELEASE_MIRROR) {
+    $env:GAIA_RELEASES_URL = ([uri]$env:RELEASE_MIRROR).AbsoluteUri
+    # Where the installed release candidate's own setup gets its agent.
+    if (Test-Path "$env:RELEASE_MIRROR\download\$($rel.tag)\gaia-agent-release.json") {
+        $env:GAIA_RC_FLAGSHIP_URL = "$env:GAIA_RELEASES_URL/download/$($rel.tag)"
+    }
+}
 function Fetch([string]$Url, [string]$Dest) {
+    if ($env:RELEASE_MIRROR) {
+        $copy = Join-Path $env:RELEASE_MIRROR $Url.Replace("$releasesPage/", '')
+        if (Test-Path $copy) {
+            Write-Host "using this run's copy of $Url"
+            Copy-Item -LiteralPath $copy -Destination $Dest
+            return
+        }
+    }
     Write-Host "GET $Url"
     & curl.exe -fL --retry 3 --retry-delay 5 --connect-timeout 30 -sS -o $Dest $Url
     if ($LASTEXITCODE -ne 0) { Fail "download failed (curl exit $LASTEXITCODE): $Url" }

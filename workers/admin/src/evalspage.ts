@@ -62,11 +62,15 @@ function drawFilters(){var e=D.evals;if(!e)return;
   function fill(id,vals,cur,allLabel){var s=el(id),opts='<option value="">'+allLabel+'</option>'+Object.keys(vals).sort().map(function(v){return '<option value="'+esc(v)+'">'+esc(v)+'</option>';}).join('');if(s.getAttribute('data-opts')!==opts){s.innerHTML=opts;s.setAttribute('data-opts',opts);}s.value=cur;}
   fill('f-tier',tiers,P.tier,'All tiers');fill('f-harness',harnesses,P.harness,'All harnesses');fill('f-model',models,P.model,'All models');
   var cats=e.categoriesAvailable||[];
-  el('cat-bar').innerHTML=P.suite==='swebench'||!cats.length?'':'<span class="kl" style="margin-right:4px">Category</span><button type="button" class="chip" data-cat="" aria-pressed="'+(!P.cat)+'">All</button>'+cats.map(function(c){return '<button type="button" class="chip mono" style="font-size:11.5px" data-cat="'+esc(c)+'" aria-pressed="'+(P.cat===c)+'">'+esc(c)+'</button>';}).join('');
+  el('cat-bar').hidden=P.suite==='swebench'||!cats.length;
+  el('cat-bar').innerHTML=P.suite==='swebench'||!cats.length?'':'<span class="kl" style="margin-right:4px">Category</span><button type="button" class="chip" data-cat="" aria-pressed="'+(!P.cat)+'">All</button>'+cats.map(function(c){return '<button type="button" class="chip mono" style="font-size:13px" data-cat="'+esc(c)+'" aria-pressed="'+(P.cat===c)+'">'+esc(c)+'</button>';}).join('');
   el('cat-bar').querySelectorAll('[data-cat]').forEach(function(b){b.onclick=function(){P.cat=b.getAttribute('data-cat');Z={};refetch();};});}
 
+/* An empty page says whether nothing ran or the results could not be read. */
+function whyEmpty(quiet){var l=((D.status||{}).log||[]).filter(function(x){return x.source==='evals';})[0];
+  return l&&!l.ok?'<b class="bad">Eval results could not be collected.</b> '+(/HTTP 403/.test(l.detail)?'GitHub refused access: the dashboard’s token needs read access to Actions.':'')+'<div class="ks" style="margin-top:10px">'+folded(l.detail)+'</div>':quiet;}
 function drawKpis(all){var e=D.evals,h='';
-  if(!e||!e.allRuns.length){el('ov').innerHTML='<div class="card empty">'+(PC()?'No AI PC evals results in this range. They arrive once the eval workflow uploads its summary files (see README).':'No eval runs collected yet. Eval artifacts are kept 14 days; run the collector (see README).')+'</div>';return;}
+  if(!e||!e.allRuns.length){el('ov').innerHTML='<div class="card empty">'+(PC()?whyEmpty('No AI PC evals results in this range. They come from the weekly AI PC evals workflow.'):whyEmpty('No eval runs in this range. GitHub keeps eval results for 14 days, so what was not collected in time is gone.'))+'</div>';return;}
   // Headline numbers cover one harness and model: the newest shown run's.
   var F=e.focus,runs=F?all.filter(function(r){return cfgKey(r)===cfgKey(F);}):all;
   var scope=P.cat?' · '+esc(P.cat):'';
@@ -92,7 +96,7 @@ function drawKpis(all){var e=D.evals,h='';
   h+=kpi('e-infra','Infrastructure errors',fmt(inf),'of '+plural(runs.length,'run')+' had scenarios with no answer',level(ir,TH.evalInfraShare),inf+' of '+runs.length+' runs lost scenarios to infrastructure errors');
   var iss=e.issues||[],io=iss.filter(function(i){return i.state==='OPEN';}),fixing=io.filter(function(i){return i.prs.some(function(p){return p.state==='OPEN';});}).length;
   if(!PC())h+=kpi('e-issues','Eval issues open',fmt(io.length),fmt(iss.length-io.length)+' closed'+(fixing?' · '+fmt(fixing)+' with a fix in review':''),'');
-  el('ov').innerHTML=(F?'<div class="cover" style="padding:0 2px 8px">Headline numbers: <b>'+esc(cfgName(F))+'</b>, the harness and model of the newest run shown</div>':'')+'<div class="strip">'+h+'</div>';}
+  el('ov').innerHTML=(F?'<div class="cover" style="padding:0 2px 8px">Headline numbers: <b>'+esc(cfgName(F))+'</b>, the harness and model of the newest run shown</div>':'')+strip(h);}
 
 function drawCharts(runs){
   if(!runs.length){['trend','outcomes','perf'].forEach(function(i){delete SPECS[i];el(i).innerHTML='<div class="empty">No runs match these filters in this range.</div>';});return;}
@@ -126,7 +130,7 @@ function drawRun(runs){var e=D.evals,r=runs.find(function(x){return x.run_id===P
      .map(function(x){return '<div style="min-width:0"><div class="kl">'+x[0]+'</div><div class="ks trunc" style="margin-top:3px;color:var(--ink);max-width:none">'+x[1]+'</div></div>';}).join('')+'</div>';
   var c=e.categories||[];
   el('cats').innerHTML=c.length?c.map(function(x){var d=x.prevPassRate==null?null:x.passRate-x.prevPassRate;
-    return '<div class="srow" style="grid-template-columns:minmax(120px,1fr) 90px 48px 64px;margin:4px 0"><span class="mono trunc" style="font-size:11.5px" title="'+esc(x.category)+'">'+esc(x.category)+'</span><span class="b"><i style="width:'+(x.passRate*100)+'%;background:'+(x.passRate>=.8?'var(--good)':x.passRate>=.6?'var(--warn)':'var(--bad)')+'"></i></span><span class="p num" title="'+x.passed+' of '+x.scenarios+' passed">'+x.passed+'/'+x.scenarios+'</span><span class="p num '+(d==null?'':d>0?'good':d<0?'bad':'')+'" title="Change from the previous run that measured this category">'+(d==null?'new':d===0?'±0':(d>0?'+':'')+Math.round(d*100)+' pts')+'</span></div>';}).join(''):'<div class="empty">No categories.</div>';
+    return '<div class="srow" style="grid-template-columns:minmax(120px,1fr) 90px 48px 64px;margin:4px 0"><span class="mono trunc" style="font-size:13px" title="'+esc(x.category)+'">'+esc(x.category)+'</span><span class="b"><i style="width:'+(x.passRate*100)+'%;background:'+(x.passRate>=.8?'var(--good)':x.passRate>=.6?'var(--warn)':'var(--bad)')+'"></i></span><span class="p num" title="'+x.passed+' of '+x.scenarios+' passed">'+x.passed+'/'+x.scenarios+'</span><span class="p num '+(d==null?'':d>0?'good':d<0?'bad':'')+'" title="Change from the previous run that measured this category">'+(d==null?'new':d===0?'±0':(d>0?'+':'')+Math.round(d*100)+' pts')+'</span></div>';}).join(''):'<div class="empty">No categories.</div>';
   document.querySelectorAll('[data-sf]').forEach(function(b){b.setAttribute('aria-pressed',String(b.dataset.sf===P.sf));});
   var skip=function(st){return /^SKIPPED/.test(st||'');},all=e.scenarios||[],rows=all.filter(function(s){if(P.sf==='fail')return s.status!=='PASS';if(P.sf==='changed')return s.previous!=null&&!skip(s.status)&&(s.previous==='PASS')!==(s.status==='PASS');return true;});
    // Regressions first, then other failures, newly fixed, passing, skipped; by category within each.
@@ -138,13 +142,13 @@ function drawRun(runs){var e=D.evals,r=runs.find(function(x){return x.run_id===P
   el('scen-sum').innerHTML='<span class="bad">'+fmt(reg)+' regressed</span> · <span class="good">'+fmt(fix)+' fixed</span> against each scenario’s previous run';
   el('scen').innerHTML=rows.length?'<div class="scroll" style="max-height:520px"><table><tr><th>Scenario</th><th>Category</th><th>Result</th><th>Before</th><th class="n">Score</th><th class="n">Time</th><th class="n">Tokens in / out</th><th class="n">Tools</th><th class="n">Tok/s</th><th class="n">Cost</th><th>Root cause</th></tr>'
    +rows.map(function(s){var chg=s.previous==null||skip(s.status)?'':s.previous==='PASS'&&s.status!=='PASS'?(s.previousSha&&s.previousSha!==r.sha?' <a class="bad" style="text-decoration:none" target="_blank" rel="noopener" href="'+GH+'/compare/'+encodeURIComponent(s.previousSha)+'...'+encodeURIComponent(r.sha)+'" title="Passed in the previous run. Open the commits between the two runs.">▼</a>':' <span class="bad" title="Passed in the previous run, on the same commit">▼</span>'):s.previous!=='PASS'&&s.status==='PASS'?' <span class="good" title="Did not pass in the previous run">▲</span>':'';
-     return '<tr><td class="trunc mono" style="max-width:250px;font-size:12px" title="'+esc(s.scenario_id)+'">'+esc(s.scenario_id)+tag(s)+'</td><td class="trunc mono" style="max-width:150px;font-size:12px" title="'+esc(s.category)+'">'+esc(s.category)+(s.kind==='task'?' <span class="badge" title="Task-suite result, not counted in the scenario pass rate">task</span>':'')+'</td><td>'+stBadge(s.status)+chg+'</td><td>'+stBadge(s.previous)+'</td>'
+     return '<tr><td class="trunc mono" style="max-width:250px;font-size:13px" title="'+esc(s.scenario_id)+'">'+esc(s.scenario_id)+tag(s)+'</td><td class="trunc mono" style="max-width:150px;font-size:13px" title="'+esc(s.category)+'">'+esc(s.category)+(s.kind==='task'?' <span class="badge" title="Task-suite result, not counted in the scenario pass rate">task</span>':'')+'</td><td>'+stBadge(s.status)+chg+'</td><td>'+stBadge(s.previous)+'</td>'
       +'<td class="n">'+(s.score==null?'—':s.score.toFixed(1))+'</td><td class="n"'+(s.cap_s?' title="Time cap '+dur(Math.round(s.cap_s))+'"':'')+'>'+(s.elapsed_s==null?'—':dur(Math.round(s.elapsed_s)))+'</td><td class="n">'+(s.input_tokens==null?'—':cmp(s.input_tokens)+' / '+cmp(s.output_tokens))+'</td><td class="n">'+(s.tool_calls==null?'—':s.tool_calls)+'</td><td class="n">'+(s.tps==null?'—':s.tps.toFixed(1))+'</td><td class="n">'+(s.cost_usd==null?'—':'$'+s.cost_usd.toFixed(2))+'</td>'
       +'<td class="trunc" style="max-width:220px" title="'+esc(s.root_cause||'')+'">'+esc(s.root_cause||'')+'</td></tr>';}).join('')+'</table></div>':'<div class="empty">No scenarios match this filter.</div>';}
 
 function drawRunsTable(runs){var box=el('runs');if(!runs.length){box.innerHTML='<div class="empty">No runs match these filters.</div>';return;}
   box.innerHTML='<div class="scroll" style="max-height:420px"><table><tr><th>When (UTC)</th><th>Trigger</th><th>Ref</th><th>Commit</th><th>Tier</th><th>Harness</th><th>Agent model</th><th>Baseline</th><th class="n">Scenarios</th><th class="n">Pass rate</th><th class="n">Judged</th><th class="n">Score</th><th class="n">Infra</th><th class="n">Cost</th><th class="n">Minutes</th><th></th></tr>'
-   +runs.slice().reverse().map(function(r){var on=r.run_id===P.run;return '<tr data-run="'+Number(r.run_id)+'" tabindex="0" aria-label="Open run '+esc(short(r))+'" style="cursor:pointer'+(on?';background:var(--accent-soft)':'')+'"><td>'+esc(r.created_at.slice(0,16).replace('T',' '))+'</td><td>'+esc(r.kind)+'</td><td class="trunc" style="max-width:190px">'+refLink(r)+'</td><td>'+shaLink(r.sha)+'</td><td>'+esc(r.tierLabel)+'</td><td>'+esc(r.harness||'—')+'</td><td class="trunc" style="max-width:170px" title="'+esc(r.agent_model||'')+'">'+esc(r.agent_model||'—')+'</td><td>'+(r.baselineScorecards===0?'<span class="warnc">none</span>':r.baselineScorecards==null?'—':'yes')+'</td>'
+   +runs.slice().reverse().map(function(r){var on=r.run_id===P.run;return '<tr data-run="'+Number(r.run_id)+'" tabindex="0" aria-label="Open run '+esc(short(r))+'" style="cursor:pointer'+(on?';background:var(--surface2)':'')+'"><td>'+esc(r.created_at.slice(0,16).replace('T',' '))+'</td><td>'+esc(r.kind)+'</td><td class="trunc" style="max-width:190px">'+refLink(r)+'</td><td>'+shaLink(r.sha)+'</td><td>'+esc(r.tierLabel)+'</td><td>'+esc(r.harness||'—')+'</td><td class="trunc" style="max-width:170px" title="'+esc(r.agent_model||'')+'">'+esc(r.agent_model||'—')+'</td><td>'+(r.baselineScorecards===0?'<span class="warnc">none</span>':r.baselineScorecards==null?'—':'yes')+'</td>'
      +'<td class="n">'+fmt(r.scenarios)+'</td><td class="n"><b class="'+prc(r.passRate)+'">'+pct(r.passRate)+'</b></td><td class="n">'+pct(r.judgedPassRate)+'</td><td class="n">'+(r.avgScore==null?'—':r.avgScore.toFixed(2))+'</td><td class="n">'+(r.infra||'')+'</td><td class="n">'+(r.costUsd==null?'—':'$'+r.costUsd.toFixed(2))+'</td><td class="n">'+(r.minutes?Math.round(r.minutes):'—')+'</td><td><a href="'+esc(r.html_url)+'" target="_blank" rel="noopener" title="Open the run on GitHub">↗</a></td></tr>';}).join('')+'</table></div>';
   box.querySelectorAll('tr[data-run]').forEach(function(tr){var go=function(){selectRun(Number(tr.getAttribute('data-run')));};
     tr.addEventListener('click',function(ev){if(ev.target.closest('a')||ev.target.closest('td.trunc.clipped,td.trunc.wide'))return;go();});
@@ -153,7 +157,7 @@ function drawRunsTable(runs){var box=el('runs');if(!runs.length){box.innerHTML='
 function drawReliability(){var e=D.evals,box=el('rel');
   var rows=(e&&e.reliability||[]).filter(function(x){return x.runs>=2&&(x.passed+x.failed)>0;}).slice(0,25),multi=configs(rows).length>1;
   box.innerHTML=rows.length?'<div class="scroll" style="max-height:420px"><table><tr><th>Scenario</th><th>Category</th>'+(multi?'<th>Harness · model</th>':'')+'<th class="n">Runs</th><th class="n">Pass rate</th><th class="n">No answer</th><th>Flaky</th><th>Last result</th><th class="n">Avg score</th><th class="n">Avg time</th></tr>'
-   +rows.map(function(x){return '<tr><td class="trunc mono" style="max-width:300px;font-size:12px" title="'+esc(x.scenario_id)+'">'+esc(x.scenario_id)+'</td><td class="mono" style="font-size:12px">'+esc(x.category)+'</td>'+(multi?'<td>'+esc(cfgName(x))+'</td>':'')+'<td class="n">'+x.runs+'</td><td class="n"><span class="pb"><i style="width:'+((x.passRate||0)*100)+'%;background:'+(x.passRate>=.8?'var(--good)':x.passRate>=.5?'var(--warn)':'var(--bad)')+'"></i></span>'+pct(x.passRate,0)+' <span style="color:var(--mute)">('+x.passed+'/'+(x.passed+x.failed)+')</span></td><td class="n">'+(x.notJudged||'')+'</td><td>'+(x.flaky?'<span class="badge" style="color:var(--warn);border-color:var(--warn)">flaky</span>':'')+'</td><td>'+stBadge(x.lastStatus)+'</td><td class="n">'+(x.avgScore==null?'—':x.avgScore.toFixed(1))+'</td><td class="n">'+(x.avgSeconds==null?'—':dur(Math.round(x.avgSeconds)))+'</td></tr>';}).join('')+'</table></div>'
+   +rows.map(function(x){return '<tr><td class="trunc mono" style="max-width:300px;font-size:13px" title="'+esc(x.scenario_id)+'">'+esc(x.scenario_id)+'</td><td class="mono" style="font-size:13px">'+esc(x.category)+'</td>'+(multi?'<td>'+esc(cfgName(x))+'</td>':'')+'<td class="n">'+x.runs+'</td><td class="n"><span class="pb"><i style="width:'+((x.passRate||0)*100)+'%;background:'+(x.passRate>=.8?'var(--good)':x.passRate>=.5?'var(--warn)':'var(--bad)')+'"></i></span>'+pct(x.passRate,0)+' <span style="color:var(--mute)">('+x.passed+'/'+(x.passed+x.failed)+')</span></td><td class="n">'+(x.notJudged||'')+'</td><td>'+(x.flaky?'<span class="badge" style="color:var(--warn);border-color:var(--warn)">flaky</span>':'')+'</td><td>'+stBadge(x.lastStatus)+'</td><td class="n">'+(x.avgScore==null?'—':x.avgScore.toFixed(1))+'</td><td class="n">'+(x.avgSeconds==null?'—':dur(Math.round(x.avgSeconds)))+'</td></tr>';}).join('')+'</table></div>'
    :'<div class="empty">Needs at least two judged runs of the same scenario in this view.</div>';}
 
 function drawBaselines(runs){var e=D.evals,box=el('base'),b=(e&&e.baselines)||[];
@@ -199,7 +203,7 @@ function drawHistory(){var e=D.evals,box=el('hist'),g=e&&e.history;
     if(c==='C')return '<td class="hc" title="'+t+'"><i style="box-shadow:inset 0 0 0 2px var(--bad)"></i></td>';
     return '<td class="hc" title="'+t+'"><i style="background:'+CC[c]+'"></i></td>';};
   box.innerHTML='<div class="scroll" style="max-height:520px"><table class="hgrid"><tr><th>'+(P.suite==='agent'?'Scenario':'Task')+'</th><th>Category</th><th class="n">Failed</th>'+g.runs.map(function(r){return '<th class="hc mono" data-grun="'+Number(r.run_id)+'" title="Open the run of '+esc(r.created_at.slice(0,16).replace('T',' '))+' UTC'+(r.bench?' · benchmark '+esc(r.bench):'')+'">'+esc(r.label)+'</th>';}).join('')+'</tr>'
-   +g.rows.map(function(x){return '<tr><td class="trunc mono" style="max-width:260px;font-size:12px" title="'+esc(x.scenario_id)+'">'+esc(x.scenario_id)+'</td><td class="mono" style="font-size:12px">'+esc(x.category)+'</td><td class="n">'+(x.fails||'')+'</td>'+x.cells.split('').map(function(c,i){return cell(c,g.runs[i].label);}).join('')+'</tr>';}).join('')+'</table></div>'
+   +g.rows.map(function(x){return '<tr><td class="trunc mono" style="max-width:260px;font-size:13px" title="'+esc(x.scenario_id)+'">'+esc(x.scenario_id)+'</td><td class="mono" style="font-size:13px">'+esc(x.category)+'</td><td class="n">'+(x.fails||'')+'</td>'+x.cells.split('').map(function(c,i){return cell(c,g.runs[i].label);}).join('')+'</tr>';}).join('')+'</table></div>'
    +(g.hidden?'<div class="ks" style="padding:6px 18px 10px">'+fmt(g.hidden)+' more that passed every time are not listed.</div>':'');
   box.querySelectorAll('[data-grun]').forEach(function(th){th.addEventListener('click',function(ev){ev.stopPropagation();selectRun(Number(th.getAttribute('data-grun')));},true);});}
 
@@ -209,12 +213,12 @@ function drawGate(){var e=D.evals,card=el('gate-card'),box=el('gate');card.hidde
   var vb=function(x){var c=x.verdict==='PASS'?'var(--good)':x.verdict==='FAIL'&&x.enforced?'var(--bad)':'var(--warn)';return '<span class="st"><span class="dot" style="background:'+c+'"></span>'+esc(x.verdict.toLowerCase())+'</span>';};
   box.innerHTML=(shadow.length?'<div class="ks" style="padding:8px 18px 2px">Reporting only: it would have blocked <b>'+fmt(blocked)+' of '+plural(shadow.length,'run')+'</b> in this range.</div>':'')
    +'<div class="scroll"><table><tr><th>When (UTC)</th><th>Ref</th><th>Commit</th><th>Verdict</th><th>Mode</th><th>Reasons</th><th>Waived by</th><th>Benchmark</th><th></th></tr>'
-   +g.map(function(x){return '<tr><td>'+esc(x.created_at.slice(0,16).replace('T',' '))+'</td><td>'+esc(x.ref||'—')+'</td><td>'+shaLink(x.sha)+'</td><td>'+vb(x)+'</td><td>'+(x.enforced?'enforced':'reporting only')+'</td><td class="trunc mono" style="max-width:420px;font-size:12px">'+esc(x.reasons.map(function(q){return q.code+(q.task?' '+q.task:'');}).join(', '))+'</td><td>'+esc(x.waiverBy||'')+'</td><td>'+esc(x.bench||'—')+'</td><td><a href="'+esc(x.html_url)+'" target="_blank" rel="noopener" title="Open the run on GitHub">↗</a></td></tr>';}).join('')+'</table></div>';}
+   +g.map(function(x){return '<tr><td>'+esc(x.created_at.slice(0,16).replace('T',' '))+'</td><td>'+esc(x.ref||'—')+'</td><td>'+shaLink(x.sha)+'</td><td>'+vb(x)+'</td><td>'+(x.enforced?'enforced':'reporting only')+'</td><td class="trunc mono" style="max-width:420px;font-size:13px">'+esc(x.reasons.map(function(q){return q.code+(q.task?' '+q.task:'');}).join(', '))+'</td><td>'+esc(x.waiverBy||'')+'</td><td>'+esc(x.bench||'—')+'</td><td><a href="'+esc(x.html_url)+'" target="_blank" rel="noopener" title="Open the run on GitHub">↗</a></td></tr>';}).join('')+'</table></div>';}
 
 function render(){var runs=filtered();
   // The server already resolved the selected run (the one asked for, or the newest shown) and sent its scenarios.
   if(D.evals&&!runs.some(function(r){return r.run_id===P.run;}))P.run=D.evals.selected;
-  ATTN=[];
+  ATTN=[];document.body.classList.toggle('nodata',!D.evals||!D.evals.allRuns.length);
   setUrl({trig:P.trig!=='main'?P.trig:'',tier:P.tier,harness:P.harness,model:P.model,suite:P.suite!=='agent'?P.suite:'',run:P.run?String(P.run):'',pm:P.pm!=='tps'?P.pm:'',sf:P.sf!=='all'?P.sf:'',tr:P.tr!=='pass'?P.tr:'',cat:P.cat});
   syncShell();drawFilters();drawKpis(runs);drawCharts(runs);drawRun(runs);drawRunsTable(runs);drawReliability();drawHealth();drawHistory();drawGate();drawBaselines(runs);drawIssues();drawAttention();drawPageAlerts();drawStatus();}
 document.querySelectorAll('[data-trig]').forEach(function(b){b.addEventListener('click',function(){P.trig=b.dataset.trig;Z={};refetch();});});
@@ -233,24 +237,24 @@ export function renderEvalsPage(repo: string): string {
   // The page links runs to their commits; a repo that is not owner/name would make every link wrong.
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) throw new Error(`GITHUB_REPO must be "owner/name"; got "${repo}". Set it in wrangler.toml.`);
   const body = `
-<div class="card" style="padding:12px 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:14px">
+<div class="card flt" style="padding:12px 18px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px">
 ${seg("suite", [["agent", "Agent scenarios"], ["swebench", "SWE-bench"], ["pcevals", "AI PC evals"]], "Suite")}
-${seg("trig", [["main", "Nightly + releases"], ["nightly", "Nightly"], ["release", "Releases"], ["pr", "Pull requests"], ["manual", "Manual"], ["all", "All"]], "Trigger")}
+${seg("trig", [["main", "Nightly + releases"], ["nightly", "Nightly"], ["release", "Releases"], ["pr", "PRs"], ["manual", "Manual"], ["all", "All"]], "Trigger")}
 <select id="f-tier" aria-label="Tier"></select><select id="f-harness" aria-label="Harness"></select><select id="f-model" aria-label="Agent model"></select></div>
 <div class="card chips" id="cat-bar" style="padding:10px 16px;margin-bottom:14px"></div>
 <div id="ov"><div class="skel"></div></div>
-<section class="stack">
+<section class="stack needs">
 ${card("health", "Did every run measure something?", "One block per run, oldest first, including runs that produced no results.")}
 <div class="card" id="gate-card" hidden><div class="ch"><span class="t">Release gate${infoBtn("gate", "Release gate verdicts")}</span><span class="d">The workflow's verdict for each release, newest first.</span></div><div id="gate"></div></div>
 ${card("trend", "Pass rate over time", "One point per run, one line per harness, model and tier: compare runs of the same agent and size. Click a point to open that run.", seg("tr", [["pass", "Pass rate"], ["judged", "Judged"]], "Metric"))}
 <div class="grid2">${card("outcomes", "Outcomes per run", "How every scenario ended.")}${card("perf", "Speed and cost", "Per run.", seg("pm", [["tps", "Tok/s"], ["ttft", "First token"], ["cost", "Cost"], ["time", "Time"]], "Metric"))}</div>
 </section>
-<section class="stack"><div class="head"><h2>Selected run</h2></div>
+<section class="stack needs"><div class="head"><h2>Selected run</h2></div>
 <div class="card" style="padding:16px 18px" id="run-head"></div>
 <div class="card"><div class="ch"><span class="t">By category${infoBtn("cats", "By category")}</span><span class="d">Passed out of attempted, weakest first, with the change since the previous run.</span></div><div id="cats" style="padding:6px 18px 14px;columns:3 300px;column-gap:28px"></div></div>
 <div class="card"><div class="ch"><span class="t">Scenarios${infoBtn("scen", "Scenarios")}</span><span class="spacer"></span>${seg("sf", [["all", "All"], ["fail", "Not passing"], ["changed", "Changed"]], "Show")}<span class="d" id="scen-sum"></span></div><div id="scen"></div></div>
 </section>
-<section class="stack"><div class="head"><h2>History</h2></div>
+<section class="stack needs"><div class="head"><h2>History</h2></div>
 <div class="card"><div class="ch"><span class="t">Runs${infoBtn("runs", "Runs")}</span><span class="d">Newest first. Click a row to open it; click a column title to sort.</span></div><div id="runs"></div></div>
 ${card("hist", "History per task", "One row per scenario or task, one block per run. Most failures first.")}
 <div class="card"><div class="ch"><span class="t">Least reliable scenarios${infoBtn("rel", "Least reliable scenarios")}</span><span class="d">Across the runs shown, lowest pass rate first.</span></div><div id="rel"></div></div>
@@ -262,7 +266,7 @@ ${card("hist", "History per task", "One row per scenario or task, one block per 
   return shell(
     "evals",
     "Evals",
-    "How the flagship agent scores on the CI eval suites, run by run, which commit or release each result measured, and whether every run measured anything. GitHub keeps eval artifacts for 14 days, so history starts when collection began.",
+    "How the GAIA agent scores in CI, run by run.",
     body,
     EVALS_JS.replace("__REPO__", JSON.stringify(repo)),
   );

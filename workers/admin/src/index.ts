@@ -5,13 +5,14 @@ import { ALERT_WINDOW_DAYS, alertsPayload, checkAlerts, saveMute, saveRuleOption
 import { renderAlertsPage } from "./alertspage";
 import { handleApi } from "./api";
 import { authenticate, AuthError, type AuthEnv } from "./auth";
-import { collectAll, SOURCES, unknownSources, type CollectEnv } from "./collector";
+import { usagePayload, type UsageEnv } from "./usage";
+import { collectAll, collectNightly, SOURCES, unknownSources, type CollectEnv } from "./collector";
 import { renderEvalsPage } from "./evalspage";
 import { renderGrowthPage } from "./growthpage";
 import { renderCiPage, renderDevelopersPage, renderUsersPage } from "./page";
 import { coreTeam, formatPeople, parseCoreTeam, saveCoreTeam } from "./settings";
 
-type Env = CollectEnv & AuthEnv & { MAINTAINER_LOGINS?: string };
+type Env = CollectEnv & AuthEnv & UsageEnv & { MAINTAINER_LOGINS?: string };
 
 const PAGES: Record<string, (env: Env) => string | Promise<string>> = {
   "/": renderUsersPage,
@@ -154,11 +155,13 @@ export default {
       return text("ok", 200);
     }
 
+    if (path === "/api/usage" && req.method === "GET") return text(JSON.stringify(await usagePayload(env)), 200, "application/json");
+
     if (req.method === "GET" && path.startsWith("/api/")) return handleApi(env.DB, path, url);
     return text("Not found", 404);
   },
 
-  async scheduled(_event: ScheduledEvent, env: Env): Promise<void> {
-    await collectAll(env, { runDays: 3 });
+  async scheduled(event: ScheduledEvent, env: Env): Promise<void> {
+    await collectNightly(env, event.cron);
   },
 };
