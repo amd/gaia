@@ -569,7 +569,7 @@ export const stepTitle = (page: Page) => page.locator('#setup-title');
 
 const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** Exactly one of these texts, where `{name}` stands for any model. */
-export const oneOf = (texts: string[]) => new RegExp(`^(${texts.map((text) => literal(text).replace('\\{name\\}', '\\S.*')).join('|')})$`);
+export const oneOf = (texts: string[]) => new RegExp(`^(${texts.map((text) => literal(text).replaceAll('\\{name\\}', '\\S.*')).join('|')})$`);
 /** Your setup's title names the model it recommends, or the one the user picked. */
 const planTitle = (say: Say) => oneOf([say('setup.plan.title'), say('setup.plan.titleBest', { name: '{name}' }), say('setup.plan.titleYours', { name: '{name}' })]);
 
