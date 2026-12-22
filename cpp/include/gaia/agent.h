@@ -534,7 +534,7 @@ protected:
     void advanceClockForTest(std::chrono::steady_clock::duration d) { clockSkew_ += d; }
 
     /// This agent holds a chat: its turns go to the model's conversation slot
-    /// (LemonadeClient::conversationSlot); side questions and summaries never do.
+    /// (LemonadeClient::conversationSlot); side questions and summaries go to its side slot.
     /// A helper running beside it leaves this off.
     void setPinsConversationSlot(bool pins) { pinsConversationSlot_ = pins; }
 
@@ -790,6 +790,11 @@ private:
 
     /// Say, once per conversation, that the oldest turns no longer reach the model.
     void tellHistoryDropped(int turns, long tokens);
+
+    /// One summary side call: no tools, thinking off, the side slot, bounded in time, its tokens
+    /// charged to the budget. `replyTokens` is the reply's own budget, before reasoning headroom.
+    LlmResult callSummarizer(const std::string& system, const std::string& prompt, const AgentConfig& cfg,
+                             int replyTokens);
 
     /// One summarizer call: the notes it wrote, cut to `notesCap` tokens.
     std::string writeSummaryNotes(const std::string& prompt, const AgentConfig& cfg, int notesCap);

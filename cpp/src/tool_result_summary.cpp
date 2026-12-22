@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <set>
@@ -65,16 +66,24 @@ json viewOpening(const json& result, const std::string& text) {
 
 }  // namespace
 
-Thresholds Thresholds::forWindow(int windowTokens) {
+Thresholds Thresholds::forWindow(int windowTokens, double tokensPerByte) {
     if (windowTokens < 1) {
         throw std::invalid_argument("Tool result summaries need the model's loaded context window in tokens, got " +
                                     std::to_string(windowTokens) + ". Set " + kEnvVar + "=off to keep results clipped.");
     }
+    if (!(tokensPerByte > 0) || !std::isfinite(tokensPerByte)) {
+        throw std::invalid_argument("Tool result summaries need a positive tokens-per-byte rate, got " +
+                                    std::to_string(tokensPerByte) + ". Set " + kEnvVar +
+                                    "=off to keep results clipped.");
+    }
     Thresholds t;
     t.summarizeTokens = (std::max)(kSummarizeFloorTokens, static_cast<long>(windowTokens * kSummarizeWindowFraction));
     const long spill = (std::max)(kSpillFloorTokens, static_cast<long>(windowTokens * kSpillWindowFraction));
-    // One summary call has to fit the loaded window, or it overflows every time.
-    const long readable = static_cast<long>(windowTokens) - kSummaryRequestOverheadTokens;
+    // One summary call has to fit the loaded window, or it overflows every time. Sizes here are
+    // estimates (characters / 3.6), and dense text such as CJK or base64 costs more real tokens.
+    const double realPerEstimated = tokensPerByte * kEstimateCharsPerToken;
+    const long readable = static_cast<long>(
+        std::floor(static_cast<double>(windowTokens - kSummaryRequestOverheadTokens) / realPerEstimated));
     t.spillTokens = (std::max)(t.summarizeTokens, (std::min)(spill, readable));
     return t;
 }

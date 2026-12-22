@@ -40,6 +40,8 @@ inline constexpr int kSummaryReplyHeadroom = 2048;
 inline constexpr size_t kSummaryMaxChars = 3000;
 /// What the summary request needs beside the result: instructions, framing and the reply.
 inline constexpr long kSummaryRequestOverheadTokens = 512 + kSummaryMaxTokens + kSummaryReplyHeadroom;
+/// Characters per token in a result's size estimate (estimateTokens); dense text costs more tokens.
+inline constexpr double kEstimateCharsPerToken = 3.6;
 
 /// Characters of a saved result shown in its notice.
 inline constexpr size_t kSpillPreviewChars = 2000;
@@ -56,9 +58,10 @@ struct GAIA_API Thresholds {
     long spillTokens = 0;
 
     /// Sized from `windowTokens`, the window the model is loaded with. The spill size never
-    /// passes what one summary request can read in that window, so the summary call can't
-    /// overflow it. Throws std::invalid_argument when the window is not a positive count.
-    static Thresholds forWindow(int windowTokens);
+    /// passes what one summary request can read in that window when the text costs
+    /// `tokensPerByte` tokens a byte, so the summary call can't overflow it. Throws
+    /// std::invalid_argument when the window or the rate is not a positive number.
+    static Thresholds forWindow(int windowTokens, double tokensPerByte);
 
     /// The tier a result of `text` falls in (tokens estimated as characters / 3.6).
     Tier tier(const std::string& text) const;
