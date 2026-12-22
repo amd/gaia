@@ -1586,16 +1586,16 @@
 }
 .mem-goals-stat-pill::before {
     content: ''; width: 8px; height: 8px; border-radius: 50%;
-    background: var(--goal-status, var(--text-muted));
+    background: var(--text-muted);
 }
 .mem-goals-stat-n { font-size: 16px; font-weight: 500; }
 .mem-goals-stat-label { opacity: 0.7; text-transform: capitalize; }
 
 /* Status colors */
-.mem-goal-status-queued      { --goal-status: var(--accent-blue); }
-.mem-goal-status-in-progress { --goal-status: var(--accent-yellow); }
-.mem-goal-status-completed   { --goal-status: var(--accent-green); }
-.mem-goal-status-failed      { --goal-status: var(--danger); }
+.mem-goal-status-queued::before      { background: var(--accent-blue); }
+.mem-goal-status-in-progress::before { background: var(--accent-yellow); }
+.mem-goal-status-completed::before   { background: var(--accent-green); }
+.mem-goal-status-failed::before      { background: var(--danger); }
 .mem-goal-status-cancelled   { opacity: 0.6; }
 
 /* Pending approval banner */
