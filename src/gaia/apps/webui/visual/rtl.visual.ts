@@ -11640,9 +11640,9 @@ for (const locale of ['ar', 'en']) {
     test(`a queued chat with unsent messages shows both notes in full at 800x500 (${locale})`, async ({ page }) => {
         await page.setViewportSize({ width: 800, height: 500 });
         await open(page, `#${ANSWER_SESSION}`, locale, withQueuedChatAndUnsent);
-        const notes = page.locator('.sb-row-note');
+        const notes = page.locator('.sb-row-status .sb-row-detail, .sb-row-note');
         await expect(notes).toHaveCount(2);
-        await expect(notes.first()).toContainText(locale === 'ar' ? 'رقم 1 في الدور' : '1st in line');
+        await expect(notes.first()).toContainText(locale === 'ar' ? 'التالي في الدور' : 'Next in line');
         await expect(notes.last()).toContainText('2');
         const cut = await notes.evaluateAll((els) => els.flatMap((el) => {
             const row = el.closest('.sb-row-main')!.getBoundingClientRect();
