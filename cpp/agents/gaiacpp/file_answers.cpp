@@ -24,7 +24,8 @@ namespace gaia {
 namespace {
 
 constexpr const char* kOutsideNewNote =
-    "This is outside this chat's folders. Allowing it once covers only what is shown here.";
+    "This is outside this chat's folders. Allowing it once covers only what is shown here, and "
+    "reading it back.";
 constexpr const char* kOutsideExistingNote =
     "This file is already there, outside this chat's folders. Allowing it once covers only this change.";
 
@@ -120,6 +121,16 @@ bool GaiaAgent::madeHere(const std::string& target) const {
     return !made->second.empty() && FileStateTracker::hashFile(target) == made->second;
 }
 
+bool GaiaAgent::holdsOnlyOurs(const std::string& folder) const {
+    std::error_code ec;
+    size_t files = 0;
+    for (fs::directory_iterator it(fs::u8path(folder), ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string entry = nativePath(it->path().u8string());
+        if (++files > madeFiles_.size() || fs::is_symlink(it->symlink_status(ec)) || ec || !madeHere(entry)) return false;
+    }
+    return !ec && files > 0;
+}
+
 bool GaiaAgent::folderAnswered(const char* family, const std::string& target) const {
     if (!allowedToolsStore() || (fileCards_.covers && !fileCards_.covers(target))) return false;
     const std::string folder = FileIOTools::offerableFolder(target);
@@ -130,6 +141,15 @@ bool GaiaAgent::settlesOutsideFile(const ToolInfo& tool, const json& args) {
     const bool reads = tool.name == "file_read";
     const bool writes = tool.name == "file_write";
     if (!workspace_ || !askPathAccess_ || !fileCards_.shown) return false;
+    if (tool.name == "file_search") {
+        const std::string folder =
+            workspace_->forReading()->judgePath(fileSearchScope(argOf(args, "path"), argOf(args, "pattern")).target).askPath;
+        const std::string target = folder.empty() ? "" : nativePath(folder);
+        if (target.empty() || refusedThisTurn(target) || (fileCards_.covers && !fileCards_.covers(target))) return false;
+        if (!holdsOnlyOurs(target)) return false;
+        outsideFile_ = OutsideFile{target, /*answered=*/true, /*gaiasOnly=*/true, /*reads=*/true};
+        return true;
+    }
     if (!reads && !writes && tool.name != "file_edit") return false;
     const std::string path = argOf(args, "path");
     const Workspace::Outside out =
@@ -152,6 +172,11 @@ bool GaiaAgent::settlesOutsideFile(const ToolInfo& tool, const json& args) {
     }
     if (reads) {
         if (!isFile(target)) return false;
+        // What it wrote, unchanged since: reading it back tells GAIA nothing new.
+        if (madeHere(target) && FileIOTools::sharesCard(target) && (!fileCards_.covers || fileCards_.covers(target))) {
+            outsideFile_ = OutsideFile{target, true, true, true};
+            return true;
+        }
         if (folderAnswered(FileIOTools::kFileReadsFamily, target)) {
             outsideFile_ = OutsideFile{target, true, false, true};
             return true;
@@ -299,6 +324,19 @@ ToolInfo GaiaAgent::withFileAnswers(ToolInfo confined, ToolCallback direct) {
                          direct = std::move(direct)](const json& args) -> json {
         const std::optional<OutsideFile> answered =
             outsideFile_ && outsideFile_->answered ? std::exchange(outsideFile_, std::nullopt) : std::nullopt;
+        if (name == "file_search") {
+            if (!answered) return inside(args);
+            if (!holdsOnlyOurs(answered->path)) {
+                return json{{"status", "error"},
+                            {"error", "Not done: " + answered->path +
+                                          " changed since GAIA wrote it. Try again so the user can be asked."},
+                            {"executed", false}};
+            }
+            json resolved = args;
+            resolved["path"] = answered->path;
+            resolved["pattern"] = fileSearchScope(argOf(args, "path"), argOf(args, "pattern")).pattern;
+            return direct(resolved);
+        }
         const std::string target = landing(argOf(args, "path"));
         const bool writes = name != "file_read";
         const bool gaias = !target.empty() && ((name == "file_write" && nothingAt(target)) || madeHere(target));

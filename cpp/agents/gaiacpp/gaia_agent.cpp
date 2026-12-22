@@ -692,7 +692,8 @@ void GaiaAgent::registerTools() {
                                          FileIOTools::fileWrite().callback));
         reg.registerTool(withFileAnswers(Workspace::confine(FileIOTools::fileEdit(), ws, {"path"}),
                                          FileIOTools::fileEdit().callback));
-        reg.registerTool(Workspace::confineRead(FileIOTools::fileSearch(), ws, {"path"}));
+        reg.registerTool(withFileAnswers(Workspace::confineRead(FileIOTools::fileSearch(), ws, {"path"}),
+                                         FileIOTools::fileSearch().callback));
         reg.registerTool(Workspace::confine(GitTools::gitStatus(), ws, {"path"}));
         reg.registerTool(Workspace::confine(GitTools::gitDiff(), ws, {"path"}));
         reg.registerTool(Workspace::confine(GitTools::gitLog(), ws, {"path"}));
@@ -1153,7 +1154,9 @@ void GaiaAgent::registerTools() {
                 }
             }
         } else if (searchScope.absolutePattern) {
-            why = openOutside([&] { return ws->forReading()->judgePath(searchScope.target); });
+            if (!settlesOutsideFile(tool, args)) {
+                why = openOutside([&] { return ws->forReading()->judgePath(searchScope.target); });
+            }
         } else if (args.contains("path") && args["path"].is_string()) {
             const bool reads = tool.name == "file_read" || tool.name == "file_search";
             if (!settlesOutsideFile(tool, args)) why = openOutside([&] {

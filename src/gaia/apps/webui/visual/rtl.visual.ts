@@ -9795,7 +9795,7 @@ for (const locale of ['ar', 'en'] as const) {
 }
 
 const TABS = 'C:\\Harbour\\reports';
-const OUTSIDE_NEW = "This is outside this chat's folders. Allowing it once covers only what is shown here.";
+const OUTSIDE_NEW = "This is outside this chat's folders. Allowing it once covers only what is shown here, and reading it back.";
 const NEW_FILES = ['summary', 'budget', 'risks', 'timeline', 'people', 'sources', 'questions', 'next-steps'].map((name) => ({
     path: `${TABS}\\${name}.md`, content: `# ${name}\n\nWritten from the harbour notes.\n`,
 }));

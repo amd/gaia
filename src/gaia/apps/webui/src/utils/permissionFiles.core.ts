@@ -14,7 +14,7 @@ export const WRITE_FILES_TOOL = 'write_files';
 export const FILES_SHOWN = 3;
 
 /** gaiacpp's notes on a write outside the chat's folders (cpp `kOutsideNewNote`, `kOutsideExistingNote`). */
-const OUTSIDE_NEW = "This is outside this chat's folders. Allowing it once covers only what is shown here.";
+const OUTSIDE_NEW = "This is outside this chat's folders. Allowing it once covers only what is shown here, and reading it back.";
 const OUTSIDE_EXISTING = "This file is already there, outside this chat's folders. Allowing it once covers only this change.";
 
 export interface AskedFile {

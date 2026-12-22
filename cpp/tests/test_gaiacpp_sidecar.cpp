@@ -3341,9 +3341,45 @@ TEST_F(FewerCards, AllowOnceCoversExactlyThatWrite) {
     oneByOne({{"file_write", writeArgs(numbered(tabs_, 1), "again")}});
     ASSERT_NO_FATAL_FAILURE(startSidecar());
     EXPECT_EQ(run("r1", kAllowOnce).size(), 1u);
-    EXPECT_EQ(run("r2", kDeny).size(), 1u) << "the yes was to one write, not to reading";
-    EXPECT_EQ(run("r3", kDeny).size(), 1u);
+    EXPECT_EQ(run("r2", kDeny).size(), 0u) << "reading back what it just wrote";
+    EXPECT_EQ(run("r3", kDeny).size(), 1u) << "the yes was to one write";
     EXPECT_EQ(made(tabs_, 1), 1);
+}
+
+// The job as the app ran it: write eight files, list the folder, read two of them back.
+TEST_F(FewerCards, WritingListingAndReadingBackEightFilesIsOneCard) {
+    const auto check = [&](const std::string& pattern, const json& path) {
+        json search = {{"pattern", pattern}};
+        if (!path.is_null()) search["path"] = path;
+        return std::vector<std::pair<std::string, json>>{
+            {"file_search", search},
+            {"file_read", {{"path", numbered(tabs_, 1).string()}}},
+            {"file_read", {{"path", numbered(tabs_, 8).string()}}}};
+    };
+    const auto job = [&](const std::vector<std::pair<std::string, json>>& after) {
+        mock().pushResponse(nativeBatchReply(writes(tabs_, 8)));
+        oneByOne(after);
+    };
+    job(check("*.md", tabs_.string()));
+    oneByOne({check((tabs_ / "*").generic_string(), nullptr)[0]});
+    oneByOne({check("*", tabs_.string())[0]});
+    oneByOne({check("*", tabs_.string())[0]});
+    oneByOne({{"file_read", {{"path", numbered(tabs_, 1).string()}}}});
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const auto cards = run("r1", kAllowOnce);
+    ASSERT_EQ(cards.size(), 1u) << cardList(cards);
+    EXPECT_EQ(cards[0]["args"]["files"].size(), 8u);
+    EXPECT_EQ(made(tabs_, 8), 8);
+    const auto fullPath = run("r2", kDeny);
+    EXPECT_EQ(fullPath.size(), 0u) << cardList(fullPath);
+    // Anything GAIA didn't put there is a question again.
+    fs::create_directories(tabs_ / "private");
+    EXPECT_EQ(run("r3", kDeny).size(), 1u) << "a folder of the user's";
+    fs::remove(tabs_ / "private");
+    std::ofstream(tabs_ / "diary.txt") << "mine";
+    EXPECT_EQ(run("r4", kDeny).size(), 1u) << "a file of the user's";
+    std::ofstream(numbered(tabs_, 1)) << "the user's own words";
+    EXPECT_EQ(run("r5", kDeny).size(), 1u) << "the file is the user's now";
 }
 
 // The folder grant covers what GAIA made, until someone else changes it.

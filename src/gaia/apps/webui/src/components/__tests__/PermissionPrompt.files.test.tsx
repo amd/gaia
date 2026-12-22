@@ -13,7 +13,7 @@ import type { GaiaNotification } from '../../types/agent';
 vi.mock('../../services/api', async (load) => ({ ...(await load<object>()), confirmTool: vi.fn().mockResolvedValue({}) }));
 
 const FOLDER = 'C:\\Harbour\\reports';
-const NEW = "This is outside this chat's folders. Allowing it once covers only what is shown here.";
+const NEW = "This is outside this chat's folders. Allowing it once covers only what is shown here, and reading it back.";
 const THERE = "This file is already there, outside this chat's folders. Allowing it once covers only this change.";
 const files = (n: number) => Array.from({ length: n }, (_, i) => ({ path: `${FOLDER}\\note${i + 1}.md`, content: `text ${i + 1}` }));
 
@@ -44,7 +44,7 @@ describe('one card for several new files', () => {
         show();
         expect(screen.getByRole('heading')).toHaveTextContent('Save 8 new files?');
         expect(screen.getByTestId('perm-files-folder')).toHaveTextContent(`In ${FOLDER}, outside this chat's folders`);
-        expect(screen.getByTestId('perm-files-covers')).toHaveTextContent('Covers these 8 files only, once.');
+        expect(screen.getByTestId('perm-files-covers')).toHaveTextContent('Covers these 8 files only, once. GAIA can read back what it wrote.');
         expect(screen.getByTestId('perm-files-covers')).toHaveTextContent('still asks about files that were already there, other folders and commands');
     });
 
@@ -106,7 +106,7 @@ describe('one write outside the folders', () => {
         show(write(NEW));
         expect(screen.getByRole('heading')).toHaveTextContent('Save a.md?');
         expect(screen.getByTestId('perm-write-preview')).toHaveTextContent('hello');
-        expect(screen.getByTestId('perm-files-covers')).toHaveTextContent('Covers this file only, once.');
+        expect(screen.getByTestId('perm-files-covers')).toHaveTextContent('Covers this file only, once. GAIA can read back what it wrote.');
         expect(button('Save file')).toBeInTheDocument();
         expect(button('Allow new files in reports for this chat')).toBeInTheDocument();
     });

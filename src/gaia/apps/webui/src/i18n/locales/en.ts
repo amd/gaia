@@ -2135,6 +2135,7 @@ export const enMessages = {
     'prompt.files.covers.other': 'Covers these {n} files only, once.',
     'prompt.files.exists': 'This file is already there. Saving replaces what it holds now.',
     'prompt.files.existsAdd': 'This file is already there. GAIA adds to its end; the rest stays.',
+    'prompt.files.readBack': 'GAIA can read back what it wrote.',
     'prompt.files.folderCovers': 'Or allow new files in {folder} for this chat: GAIA can also change and read the ones it makes there. It still asks about files that were already there, other folders and commands.',
     'prompt.files.readingCovers': 'Allowing reading in {folder} for this chat covers every file directly in it, except private ones. Changing a file there still asks.',
     'prompt.files.allowFolder': 'Allow new files in {folder} for this chat',

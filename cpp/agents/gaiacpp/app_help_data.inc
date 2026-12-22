@@ -2464,15 +2464,22 @@ constexpr SectionEntry kSections[] = {
          "| **More choices \342\206\222 Always allow changing files in reports in this chat** | The wider **Always allow** answer above, with **Keep for every chat** |\n"
          "| **Deny** | None of them is saved |\n"
          "\n"
+         "GAIA can read back the files it just wrote, and list their folder while it holds\n"
+         "nothing else, without asking again. Once a file is changed by someone else, or the\n"
+         "folder holds anything GAIA didn't put there, it asks.\n"
+         "\n"
          "If GAIA writes them one at a time, choose **Allow new files in reports for this\n"
          "chat** on the first card and the rest are saved without asking. GAIA still asks about:\n"
          "\n"
          "- a file that was already there (**Replace budget.md\?**), one card for each;\n"
          "- any other folder, subfolders included, judged by where a link really leads;\n"
          "- private files, programs and scripts, and files that run on their own;\n"
-         "- shell commands.\n"
-         "\n"
-         "Reading works the same way: several files GAIA wants to open in one step are\n"
+         "- shell commands.",
+     "",
+     ""},
+    {"agent_ui",
+     "Models, control and privacy \342\200\272 Permissions \342\200\272 Several files in one question",
+     "Reading works the same way: several files GAIA wants to open in one step are\n"
          "one card that lists them, and **Allow reading files in reports for this chat**\n"
          "covers the others directly in that folder, never private ones. It doesn't allow\n"
          "changing them. For a drive root, your home folder, Documents, Desktop or\n"

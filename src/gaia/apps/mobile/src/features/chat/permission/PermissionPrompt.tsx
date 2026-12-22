@@ -239,6 +239,7 @@ function FilesDetails({ asked, args, newIn }: { asked: AskedFiles; args: Record<
             ) : null}
             <Text role="caption" tone="secondary" testID="perm-files-covers">
                 {t.plural('prompt.files.covers', asked.files.length)}
+                {asked.outside && !asked.exists ? ` ${t('prompt.files.readBack')}` : ''}
                 {newIn ? ` ${t('prompt.files.folderCovers', { folder: mark(newIn) })}` : ''}
             </Text>
         </Stack>

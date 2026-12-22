@@ -2091,6 +2091,7 @@ const messages: Messages = {
     'prompt.files.covers.other': 'Vale solo para estos {n} archivos, una vez.',
     'prompt.files.exists': 'Este archivo ya existe. Al guardar se reemplaza lo que contiene ahora.',
     'prompt.files.existsAdd': 'Este archivo ya existe. GAIA agrega texto al final; el resto queda igual.',
+    'prompt.files.readBack': 'GAIA puede volver a leer lo que escribió.',
     'prompt.files.folderCovers': 'O permite archivos nuevos en {folder} en este chat: GAIA también podrá cambiar y leer los que cree ahí. Seguirá preguntando por los archivos que ya estaban, otras carpetas y los comandos.',
     'prompt.files.readingCovers': 'Permitir la lectura en {folder} en este chat vale para todos los archivos que están directamente ahí, salvo los privados. Cambiar un archivo ahí se sigue preguntando.',
     'prompt.files.allowFolder': 'Permitir archivos nuevos en {folder} en este chat',

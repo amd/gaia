@@ -757,6 +757,8 @@ private:
     bool cardsShown() const;
     bool refusedThisTurn(const std::string& path) const;
     bool madeHere(const std::string& target) const;
+    /// Whether every entry of `folder` is a file madeHere(): listing it tells GAIA nothing new.
+    bool holdsOnlyOurs(const std::string& folder) const;
     bool folderAnswered(const char* family, const std::string& target) const;
     /// True when this call's file outside the folders is allowed, or will be asked about on its own card.
     bool settlesOutsideFile(const ToolInfo& tool, const json& args);

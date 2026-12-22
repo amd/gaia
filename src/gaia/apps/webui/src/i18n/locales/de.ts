@@ -1904,6 +1904,7 @@ const messages: Messages = {
     'prompt.files.covers.other': 'Gilt nur für diese {n} Dateien, einmal.',
     'prompt.files.exists': 'Diese Datei gibt es schon. Beim Speichern wird ihr jetziger Inhalt ersetzt.',
     'prompt.files.existsAdd': 'Diese Datei gibt es schon. GAIA fügt am Ende etwas hinzu, der Rest bleibt.',
+    'prompt.files.readBack': 'GAIA kann das Geschriebene wieder lesen.',
     'prompt.files.folderCovers': 'Oder neue Dateien in {folder} für diesen Chat erlauben: GAIA kann dann auch die dort selbst erstellten ändern und lesen. Bei Dateien, die schon da waren, anderen Ordnern und Befehlen fragt GAIA weiter nach.',
     'prompt.files.readingCovers': 'Das Lesen in {folder} für diesen Chat zu erlauben gilt für alle Dateien direkt darin, außer privaten. Beim Ändern einer Datei dort fragt GAIA weiter nach.',
     'prompt.files.allowFolder': 'Neue Dateien in {folder} für diesen Chat erlauben',

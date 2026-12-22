@@ -53,6 +53,7 @@ export function FilesCover({ asked, folder }: { asked: AskedFiles | null; folder
     return (
         <p className="perm-card-detail perm-files-covers" data-testid="perm-files-covers">
             {asked && t.plural('prompt.files.covers', asked.files.length)}
+            {asked?.outside && !asked.exists && <>{' '}{t('prompt.files.readBack')}</>}
             {folder && <>{' '}<MarkedText text={t(asked ? 'prompt.files.folderCovers' : 'prompt.files.readingCovers', { folder: markLtr(folder) })} /></>}
         </p>
     );
