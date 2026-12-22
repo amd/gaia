@@ -1084,7 +1084,7 @@ void Agent::reportContext(const UsageStats& call, const std::vector<Message>& me
             measuredContextUsage(call, messages, systemPrompt, cfg.contextSize, cfg.maxTokens, cfg.modelId));
         return;
     }
-    if (call.promptTokens <= 0) return;
+    if (call.promptTokens <= 0 || call.estimated) return;
     // A local server's usage can leave out its cached tokens, and its real window isn't known.
     const bool hosted = runsOnHostedProvider(cfg) || !resolveCloudProvider(cfg).empty();
     if (!hosted && cloudServerName(cfg.baseUrl).empty()) return;
@@ -1327,6 +1327,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         const auto stoppedUsage = [&](UsageStats sent) {
             if (sent.totalTokens > 0 || sent.promptTokens > 0) return sent;
             UsageStats about;
+            about.estimated = true;
             about.promptTokens = static_cast<int>(requestBody.dump().size() / 4);
             about.completionTokens = static_cast<int>(reasonedBytes / 4);
             about.totalTokens = about.promptTokens + about.completionTokens;
