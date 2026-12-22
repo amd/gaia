@@ -12,7 +12,7 @@
 
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
-import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, answersLike, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
+import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, CHAT_PERFORMANCE, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, answersLike, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
 import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, WRAPPED_DOCUMENT_TEXT, declineDraft, holdOnDraft, withDocument } from './document-scenes';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, agentRow, expectSnugTags, scene, withSetup } from './setup-scenes';
 import { SETTINGS_GROUPS, groupOf, hasOwnPage } from '../src/components/settings/settingsGroups';
@@ -3290,6 +3290,33 @@ test('resource usage strip', async ({ page }) => {
     expect(await audit(page)).toEqual([]);
     await page.screenshot({ path: 'visual/test-results/resource-strip-ar.png' });
 });
+
+for (const { lang, kept } of [{ lang: 'en', kept: true }, { lang: 'en', kept: false }, { lang: 'ar', kept: true }] as const) {
+    test(`an answer too short to time shows ${kept ? 'the last speed' : 'a dash'} (${lang})`, async ({ page }, info) => {
+        const last = CHAT_PERFORMANCE.turns[CHAT_PERFORMANCE.turns.length - 1];
+        const short = {
+            ...last, tokens_out: 4, tokens_new: 40,
+            generation_tokens_per_second: null, generation_source: null, prefill_tokens_per_second: null, prefill_source: null,
+            unknown: {
+                generation_tokens_per_second: 'The reply was too short to time how fast it was written.',
+                prefill_tokens_per_second: 'Too few new tokens to give a reading speed; the rest came from the cache.',
+            },
+        };
+        await open(page, `#${ANSWER_SESSION}`, lang, async (p) => {
+            await withResourceStrip(p);
+            await p.route('**/api/chat/performance/**', (route) => route.fulfill({
+                json: { ...CHAT_PERFORMANCE, turns: kept ? [...CHAT_PERFORMANCE.turns.slice(0, -1), short] : [short] },
+            }));
+        });
+        const strip = page.locator('section.resource-strip');
+        await expect(strip.locator('.kind-speed .resource-value')).toHaveText(kept ? '38.9 tok/s' : '– tok/s');
+        await expect(strip.locator('.kind-reading .resource-value')).toHaveText(kept ? '715 tok/s' : '– tok/s');
+        await strip.locator('.kind-speed').hover();
+        await expect(strip.locator('.kind-speed .resource-tip')).toContainText(lang === 'ar' ? 'كانت الإجابة أقصر' : 'too short');
+        expect(await audit(page)).toEqual([]);
+        await page.screenshot({ path: `visual/test-results/speed-unmeasured-${lang}-${kept ? 'kept' : 'dash'}-${info.project.name}.png` });
+    });
+}
 
 for (const lang of ['en', 'de', 'es-419', 'ar'] as const) {
     test(`a network reading changing length moves no tile (${lang})`, async ({ page }) => {

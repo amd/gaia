@@ -337,6 +337,17 @@ def test_a_models_speed_is_weighted_by_the_tokens_it_wrote(db, chat):
     assert model["tokens_per_second"] == pytest.approx(round(1000 / 28, 1))
 
 
+def test_answers_too_short_to_time_are_left_out_of_every_speed(db, chat):
+    at(db, chat, 0, perf(rate=50.0, out=900))
+    before = usage.usage_report(db, 7, now=NOW)
+    for _ in range(3):
+        at(db, chat, 0, perf(rate=1581.0, out=4))
+    after = usage.usage_report(db, 7, now=NOW)
+    assert after["models"][0]["answers"] == 4
+    assert after["models"][0]["tokens_per_second"] == 50.0
+    assert after["speed_by_day"] == before["speed_by_day"]
+
+
 def test_time_split_separates_loading_from_the_models_work(db, chat):
     at(db, chat, 0, perf(loads=[4.0], wall=10.0, model_s=7.0, tools=2.0))
     [model] = usage.usage_report(db, 7, now=NOW)["models"]
