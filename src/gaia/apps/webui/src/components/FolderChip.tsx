@@ -74,7 +74,7 @@ export function useDraftFolder(folder: WorkingFolder | undefined, disabled?: boo
     };
 }
 
-/** The folder a chat started in, beside the model in its composer; opens the panel where it can be changed. */
+/** The folder a chat started in, beside the plus menu in its composer; opens the panel where it can be changed. */
 export function SessionFolderChip({ sessionId, onOpen }: { sessionId: string; onOpen: () => void }) {
     const { env } = useSessionEnvironment(sessionId);
     const folder = env?.folders.find((f) => f.source === 'working_folder');
