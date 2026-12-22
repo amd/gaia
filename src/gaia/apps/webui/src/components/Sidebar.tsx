@@ -9,6 +9,8 @@ import {
 import { useShallow } from 'zustand/react/shallow';
 import { useChatStore } from '../stores/chatStore';
 import { ModelStatusPill } from './ModelStatusPill';
+import { StatusRing, StatusWord, type RingStatus } from './StatusRing';
+import { toolRowText } from './AgentActivity';
 import { DownloadChip } from './setup/DownloadChip';
 import { useNotificationStore, selectUnreadCount, selectPromptingSessionIds } from '../stores/notificationStore';
 import { useDeviceStore } from '../stores/deviceStore';
@@ -26,13 +28,16 @@ import { requestErrorParam, requestErrorText } from '../utils/requestErrors';
 import { shownTitle as shownChatTitle } from '../utils/sessionTitle';
 import { CLAIMS_ESCAPE } from '../hooks/useEscapeToClose';
 import { useMediaQuery } from '../hooks/useMediaQuery';
+import { useOutOfView } from '../hooks/useOutOfView';
 import { useToday } from '../hooks/useToday';
+import { sameTitleTimes, shortAgo } from '../utils/rowTime';
+import { setVisibleInterval } from '../utils/visibleInterval';
 import { Popover } from './Popover';
 import { newChatShortcut } from './ShortcutsDialog';
 import { SessionContextMenu, SessionRowMenuItems } from './SessionRowMenu';
 import gaiaRobot from '../assets/gaia-robot.png';
 import { useSidebarWidth } from './SidebarResizer';
-import type { Session } from '../types';
+import type { AwaitingUser, Session } from '../types';
 import type { MessageKey } from '../i18n/registry';
 import { getT, useT } from '../i18n/useT';
 import type { SessionSearchResult } from '../types/api.gen';
@@ -51,8 +56,23 @@ const STATUS_LABEL: Record<RowStatus, MessageKey> = {
     queued: 'row.status.queued',
     waiting: 'row.status.waiting',
     done: 'row.status.done',
+    stopped: 'row.status.stopped',
     failed: 'row.status.failed',
 };
+
+const RING: Record<RowStatus, RingStatus> = {
+    running: 'working', queued: 'queued', waiting: 'needs', done: 'ready', stopped: 'stopped', failed: 'failed',
+};
+
+/** The step the open chat is on. Its own component, so a new step redraws this line and not the list. */
+function CurrentStep() {
+    const t = useT();
+    const text = useChatStore((s) => {
+        const step = s.agentSteps[s.agentSteps.length - 1];
+        return step?.type === 'tool' && step.active ? toolRowText(step, t, false) : '';
+    });
+    return text ? <span className="sb-row-detail" dir="auto">{text}</span> : null;
+}
 
 const GROUP_LABEL: Record<ListGroup['label'], MessageKey> = {
     'Needs you': 'sidebar.group.needsYou',
@@ -84,7 +104,7 @@ function readShowAutomated(): boolean {
 const resultRowId = (id: string) => `sb-result-${id}`;
 
 /** Memoised: a long list otherwise redraws every row when one chat opens or a dialog does. */
-const SessionRow = memo(function SessionRow({ session, active, phone, moved, focusPin, focusRow, contextOpen, startRename, status, queuePlace, unsent, failed, onSelect, onDelete, onPin, onRename, onCopyId, onCopyTitle, onContextMenu, rowId, kbdActive, titleMatch, snippet }: {
+const SessionRow = memo(function SessionRow({ session, active, phone, moved, focusPin, focusRow, contextOpen, startRename, status, asks, time, queuePlace, unsent, failed, onSelect, onDelete, onPin, onRename, onCopyId, onCopyTitle, onContextMenu, rowId, kbdActive, titleMatch, snippet }: {
     session: Session;
     active: boolean;
     /** Just pinned or unpinned from the phone menu: the row jumped groups, so scroll to it and mark it. */
@@ -106,6 +126,10 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
     titleMatch?: MatchParts | null;
     snippet?: MatchParts | null;
     status: RowStatus | null;
+    /** What a waiting chat wants from you. */
+    asks: AwaitingUser | null;
+    /** Shown at the end of the title: how long ago for a chat with a status, when for one of several with the same title. */
+    time: string;
     /** 1-based place in line for the GPU while queued; 0 otherwise. */
     queuePlace: number;
     /** Messages typed into this chat that have not gone out yet, and how many of them failed. */
@@ -156,6 +180,7 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
         if (focusRow) mainRef.current?.focus();
     }, [focusRow]);
     const rowRef = useRef<HTMLLIElement>(null);
+    const outOfView = useOutOfView(rowRef, status === 'running');
     useEffect(() => {
         if (moved) rowRef.current?.scrollIntoView?.({ block: 'nearest' });
     }, [moved]);
@@ -163,10 +188,14 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
     const keepFocus = (e: React.PointerEvent | React.MouseEvent) => e.preventDefault();
 
     const unread = !!session.unread && !active;
-    // Done is news only until read; failed stays until the next turn.
-    const dot = status === 'done' && !unread ? null : status;
+    // How a turn ended is news only until read; a failure keeps its ring until the next turn.
+    const ended = status === 'done' || status === 'stopped' || status === 'failed';
+    const dot = ended && status !== 'failed' && !unread ? null : status;
+    // A quiet chat stays one plain line; a queued one says its place in line instead.
+    const says = dot && dot !== 'queued' && (!ended || unread) ? dot : null;
+    const statusKey = dot === 'waiting' && asks === 'question' ? 'row.status.question' : dot && STATUS_LABEL[dot];
     const place = queuePlace > 0 ? placeInLine(t, 'row.queuePlace', queuePlace) : null;
-    const label = dot ? [t(STATUS_LABEL[dot]), place].filter(Boolean).join(', ') : undefined;
+    const label = statusKey ? [t(statusKey), place].filter(Boolean).join(', ') : undefined;
     const waiting = failed > 0 ? t.plural('row.notSent', failed) : unsent > 0 ? t.plural('row.toSend', unsent) : null;
     const note = [place, waiting].filter(Boolean).join(' · ');
     const snippetText = snippet ? `${snippet.before}${snippet.match}${snippet.after}` : null;
@@ -176,7 +205,7 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
     return (
         <li
             ref={rowRef}
-            className={`sb-row${active ? ' is-active' : ''}${unread ? ' is-unread' : ''}${moved ? ' is-moved' : ''}${kbdActive ? ' is-kbd-active' : ''}${contextOpen ? ' is-menu-open' : ''}`}
+            className={`sb-row${active ? ' is-active' : ''}${unread ? ' is-unread' : ''}${moved ? ' is-moved' : ''}${kbdActive ? ' is-kbd-active' : ''}${contextOpen ? ' is-menu-open' : ''}${outOfView ? ' is-out-of-view' : ''}`}
             data-status={dot ?? undefined}
             onContextMenu={!phone && !editing ? (e) => {
                 e.preventDefault();
@@ -217,24 +246,30 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
                     onClick={() => onSelect(session.id)}
                     onDoubleClick={startEdit}
                     aria-current={active ? 'page' : undefined}
-                    aria-label={[shownTitle, label, waiting, unread ? t('row.unread') : null, snippetText && markStrayDirection(snippetText)].filter(Boolean).join(', ')}
+                    aria-label={[shownTitle, label, time, waiting, unread ? t('row.unread') : null, snippetText && markStrayDirection(snippetText)].filter(Boolean).join(', ')}
                     title={shownTitle}
                 >
-                    {dot && <span className={`sb-dot is-${dot}`} aria-hidden="true" title={label} />}
-                    {session.private && <EyeOff size={12} className="sb-row-icon" aria-label={t('row.private')} />}
-                    {snippet || note ? (
-                        <span className="sb-row-text">
-                            {title}
-                            {snippet && <span className="sb-row-snippet" dir="auto"><Highlight parts={snippet} /></span>}
-                            {/* Its own line, so the notes never cut a long title short; the second wraps rather than clip. */}
-                            {note && (
-                                <span className={`sb-row-queue${failed > 0 ? ' is-failed' : ''}`} title={note}>
-                                    {place && <span className="sb-row-note">{place}</span>}
-                                    {waiting && <span className="sb-row-note">{waiting}</span>}
-                                </span>
-                            )}
-                        </span>
-                    ) : title}
+                    {/* The row's icon slot: its status while it has one. */}
+                    <span className="sb-row-lead" title={label}>{dot && <StatusRing status={RING[dot]} />}</span>
+                    <span className="sb-row-text">
+                        {session.private && <EyeOff size={12} className="sb-row-icon" aria-label={t('row.private')} />}
+                        {title}
+                        {time && <span className="sb-row-time" aria-hidden="true">{time}</span>}
+                        {snippet && <span className="sb-row-snippet" dir="auto"><Highlight parts={snippet} /></span>}
+                        {says && statusKey && (
+                            <span className="sb-row-status">
+                                <StatusWord status={RING[says]} word={t.bare(statusKey)} />
+                                {says === 'running' && active && <CurrentStep />}
+                            </span>
+                        )}
+                        {/* Its own line, so the notes never cut a long title short; the second wraps rather than clip. */}
+                        {note && (
+                            <span className={`sb-row-queue${failed > 0 ? ' is-failed' : ''}`} title={note}>
+                                {place && <span className="sb-row-note">{place}</span>}
+                                {waiting && <span className="sb-row-note">{waiting}</span>}
+                            </span>
+                        )}
+                    </span>
                 </button>
             )}
             {phone && editing && (
@@ -458,6 +493,10 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
             : shownSessions;
         return groupSessionsForList(list, live, { showAutomated, now: today });
     }, [shownSessions, q, contentHits, live, showAutomated, today]);
+    // Ticks once a minute, for the "6m" at the end of a row; the rows redraw only when their own text changes.
+    const [now, setNow] = useState(() => Date.now());
+    useEffect(() => setVisibleInterval(() => setNow(Date.now()), 60_000), []);
+    const twinTimes = useMemo(() => sameTitleTimes(shownSessions, today, t), [shownSessions, today, t]);
     const results = useMemo(() => (q ? groups.flatMap((g) => g.sessions) : []), [q, groups]);
     const picked = activeIdx >= 0 && results.length > 0 ? results[Math.min(activeIdx, results.length - 1)] : undefined;
 
@@ -692,12 +731,12 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
     const resizable = !phone && !isCollapsed;
 
     const nav = [
-        { key: 'memory', label: t('sidebar.memory'), icon: Brain, on: showMemory, onClick: () => { setShowMemoryDashboard(true); closeOnMobile(); } },
-        { key: 'usage', label: t('sidebar.usage'), icon: BarChart3, on: showUsage, onClick: () => { setShowUsageDashboard(true); closeOnMobile(); } },
-        { key: 'schedules', label: t('sidebar.schedules'), icon: Clock, on: showSchedules, onClick: () => { setShowSchedules(true); closeOnMobile(); } },
-        { key: 'connectors', label: t('settings.section.connectors'), icon: Plug, on: false, onClick: () => { openSettings('connectors'); closeOnMobile(); } },
-        { key: 'documents', label: t('sidebar.documents'), icon: FileText, on: false, onClick: () => { setShowDocLibrary(true); closeOnMobile(); } },
-        { key: 'skills', label: t('settings.section.skills'), icon: Sparkles, on: skillsOpen, onClick: () => { openSettings('skills'); closeOnMobile(); } },
+        { key: 'memory', hue: 'violet', label: t('sidebar.memory'), icon: Brain, on: showMemory, onClick: () => { setShowMemoryDashboard(true); closeOnMobile(); } },
+        { key: 'usage', hue: 'teal', label: t('sidebar.usage'), icon: BarChart3, on: showUsage, onClick: () => { setShowUsageDashboard(true); closeOnMobile(); } },
+        { key: 'schedules', hue: 'sky', label: t('sidebar.schedules'), icon: Clock, on: showSchedules, onClick: () => { setShowSchedules(true); closeOnMobile(); } },
+        { key: 'connectors', hue: 'moss', label: t('settings.section.connectors'), icon: Plug, on: false, onClick: () => { openSettings('connectors'); closeOnMobile(); } },
+        { key: 'documents', hue: 'coral', label: t('sidebar.documents'), icon: FileText, on: false, onClick: () => { setShowDocLibrary(true); closeOnMobile(); } },
+        { key: 'skills', hue: 'rose', label: t('settings.section.skills'), icon: Sparkles, on: skillsOpen, onClick: () => { openSettings('skills'); closeOnMobile(); } },
     ];
 
     return (
@@ -755,10 +794,10 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                         : ''}
                 </p>
                 <button type="button" className="sb-nav-item" onClick={() => { onNewChat(); closeOnMobile(); }} title={t.hint(t('sidebar.newChat'), formatShortcut(newChatShortcut()))}>
-                    <SquarePen size={16} aria-hidden="true" />
+                    <SquarePen size={18} className="duo" data-hue="accent" aria-hidden="true" />
                     {!isCollapsed && <span className="sb-nav-label">{t('sidebar.newChat')}</span>}
                 </button>
-                {nav.map(({ key, label, icon: Icon, on, onClick }) => (
+                {nav.map(({ key, hue, label, icon: Icon, on, onClick }) => (
                     <button
                         key={key}
                         type="button"
@@ -768,7 +807,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                         aria-label={label}
                         title={isCollapsed ? label : undefined}
                     >
-                        <Icon size={16} aria-hidden="true" />
+                        <Icon size={18} className="duo" data-hue={hue} aria-hidden="true" />
                         {!isCollapsed && <span>{label}</span>}
                     </button>
                 ))}
@@ -783,7 +822,11 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                         <section key={g.label} className={`sb-group${g.label === 'Needs you' ? ' is-needs-you' : ''}`}>
                             <h2 className="sb-group-label">{t(GROUP_LABEL[g.label])}</h2>
                             <ul>
-                                {g.sessions.map((s) => (
+                                {g.sessions.map((s) => {
+                                    const status = sessionRowStatus(s, live);
+                                    // A finished chat you have read needs no clock; one that shares its title does.
+                                    const timed = status === 'waiting' || (!!s.unread && s.id !== currentSessionId);
+                                    return (
                                     <SessionRow
                                         key={s.id}
                                         session={s}
@@ -795,7 +838,9 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                                         focusRow={s.id === restoreFocusId}
                                         contextOpen={contextSession?.id === s.id}
                                         startRename={renameTargetId === s.id}
-                                        status={sessionRowStatus(s, live)}
+                                        status={status}
+                                        asks={status === 'waiting' ? awaitingBySession[s.id] ?? 'permission' : null}
+                                        time={twinTimes.get(s.id) ?? (timed ? shortAgo(s.updated_at, now, t) : '')}
                                         queuePlace={queuedSessionIds.indexOf(s.id) + 1}
                                         unsent={messageQueues[s.id]?.length ?? 0}
                                         failed={messageQueues[s.id]?.filter((m) => m.state === 'failed').length ?? 0}
@@ -811,7 +856,8 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                                         titleMatch={q ? splitMatch(s.title, q) : null}
                                         snippet={contentHits.get(s.id)?.field === 'message' ? contentHits.get(s.id)!.snippet : null}
                                     />
-                                ))}
+                                    );
+                                })}
                             </ul>
                         </section>
                     ))}

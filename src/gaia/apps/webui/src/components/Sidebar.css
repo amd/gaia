@@ -8,7 +8,6 @@
     min-width: var(--sidebar-w);
     height: 100%;
     background: var(--bg-sidebar);
-    border-inline-end: 1px solid var(--border);
     transition: width var(--duration) var(--ease), min-width var(--duration) var(--ease), transform var(--duration) var(--ease);
     user-select: none;
     z-index: 30;
@@ -129,13 +128,13 @@
 .sb-nav-item {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 12px;
     width: 100%;
-    padding: 10px 12px;
+    padding: 9px 12px;
     border-radius: var(--radius-lg);
     color: var(--text-primary);
     font-size: var(--fs-body);
-    font-weight: 600;
+    font-weight: 500;
     line-height: 1.4;
     text-align: start;
 }
@@ -145,16 +144,19 @@
 }
 
 .sb-nav-item svg {
-    color: var(--text-secondary);
     flex-shrink: 0;
 }
 
+.sb-nav-item svg:not(.duo) {
+    color: var(--text-secondary);
+}
+
 .sb-nav-item:hover {
-    background: var(--bg-hover);
+    background: var(--tint-hover);
 }
 
 .sb-nav-item.is-active {
-    background: var(--accent-dim);
+    background: var(--bg-selected);
 }
 
 .sb-nav-label {
@@ -168,10 +170,10 @@
     gap: 8px;
     min-height: 34px;
     margin: 0 0 4px;
-    padding: 0 8px;
-    border: 1px solid var(--border-light);
-    border-radius: var(--radius-md);
-    background: var(--bg-primary);
+    padding: 0 12px;
+    border: 1px solid var(--border-control);
+    border-radius: var(--radius-full);
+    background: transparent;
     color: var(--text-muted);
 }
 
@@ -233,11 +235,11 @@
 .sb-row:hover,
 .sb-row:focus-within,
 .sb-row.is-menu-open {
-    background: var(--bg-hover);
+    background: var(--tint-hover);
 }
 
 .sb-row.is-active {
-    background: var(--accent-dim);
+    background: var(--bg-selected);
 }
 
 /* Hidden, they leave the title the whole row; shown, they take room from it rather
@@ -267,10 +269,10 @@
 .sb-row-main {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 12px;
     flex: 1;
     min-width: 0;
-    padding: 10px 12px;
+    padding: 9px 12px;
     color: var(--text-primary);
     font-size: var(--fs-body);
     line-height: 1.4;
@@ -289,7 +291,7 @@
     color: var(--text-primary);
     font: inherit;
     font-size: var(--fs-body);
-    font-weight: 600;
+    font-weight: 500;
     outline: none;
 }
 
@@ -305,7 +307,7 @@
 .sb-row-title {
     flex: 1;
     min-width: 0;
-    font-weight: 600;
+    font-weight: 500;
     overflow: hidden;
     white-space: nowrap;
     text-overflow: clip;
@@ -323,50 +325,80 @@
     text-align: left;
 }
 
-/* ── Status dots and unread (#5221) ── */
-.sb-dot {
+/* The icon slot at the start of a row, under the nav icons so the titles line up
+   with the nav labels. A status shows its ring here. */
+.sb-row-lead {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    align-self: flex-start;
     flex-shrink: 0;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--text-muted);
+    width: 18px;
+    height: 1.4em;
 }
 
-.sb-dot.is-running,
-.sb-dot.is-queued {
-    background: var(--accent-green);
+/* Title, then its time; every other line spans both. */
+.sb-row-text {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    row-gap: 2px;
+    flex: 1;
+    min-width: 0;
 }
 
-.sb-dot.is-running {
-    animation: sb-dot-pulse var(--duration-pulse) var(--ease-in-out) infinite;
+.sb-row-text > .sb-row-title {
+    grid-column: 2;
 }
 
-.sb-dot.is-queued {
-    background: transparent;
-    box-shadow: inset 0 0 0 1.5px var(--accent-green);
+.sb-row-text > .sb-row-icon {
+    grid-column: 1;
+    margin-inline-end: 6px;
 }
 
-.sb-dot.is-waiting {
-    background: var(--accent-yellow);
+.sb-row-time {
+    grid-column: 3;
+    margin-inline-start: 8px;
+    color: var(--text-muted);
+    font-size: var(--fs-label);
+    font-variant-numeric: tabular-nums;
 }
 
-/* Done shows only while unread. */
-.sb-dot.is-done {
-    background: var(--accent-orange);
+/* The row's buttons take the time's place. */
+.sb-row:hover .sb-row-time,
+.sb-row:focus-within .sb-row-time {
+    display: none;
 }
 
-.sb-dot.is-failed {
-    background: var(--danger);
+.sb-row-text > .sb-row-status,
+.sb-row-text > .sb-row-snippet,
+.sb-row-text > .sb-row-queue {
+    grid-column: 1 / -1;
 }
 
-@keyframes sb-dot-pulse {
-    50% { opacity: 0.35; }
+/* One coloured word, then what it is about, quietly. */
+.sb-row-status {
+    display: flex;
+    min-width: 0;
+    font-size: var(--fs-label);
+    line-height: 1.4;
 }
 
-@media (prefers-reduced-motion: reduce) {
-    .sb-dot.is-running { animation: none; }
+.sb-row-detail {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text-muted);
+    white-space: nowrap;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
 }
 
+.sb-row-status > .sb-row-detail::before {
+    content: '·';
+    margin-inline: 5px;
+}
 
 /* ── Search results ── */
 .sb-row.is-kbd-active {
@@ -374,11 +406,9 @@
     box-shadow: inset 0 0 0 1px var(--accent-ring);
 }
 
-.sb-row-text {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
+/* News carries more weight until it is read. */
+.sb-row.is-unread .sb-row-title {
+    font-weight: 600;
 }
 
 .sb-row-snippet {
@@ -431,10 +461,6 @@
 
 .sb-row-queue.is-failed .i18n-gloss.i18n-gloss {
     color: inherit;
-}
-
-.sb-group.is-needs-you .sb-group-label {
-    color: var(--accent-orange);
 }
 
 .sb-filter {

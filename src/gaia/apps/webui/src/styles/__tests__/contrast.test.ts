@@ -608,8 +608,8 @@ describe('the Electron windows mirror the dark theme rather than inventing one',
      * through.
      */
     const MIRRORED: Array<{ path: string; literal: string; token: string; why: string }> = [
-        { path: '/services/window-frame.cjs', literal: '#1A1917', token: '--bg-primary', why: 'titleBarOverlay colors are main-process options drawn by the OS, not CSS -- the window controls use these until the renderer sends the live tokens' },
-        { path: '/services/window-frame.cjs', literal: '#EFECE6', token: '--text-primary', why: 'titleBarOverlay colors are main-process options drawn by the OS, not CSS -- the window controls use these until the renderer sends the live tokens' },
+        { path: '/services/window-frame.cjs', literal: '#1D2024', token: '--bg-primary', why: 'titleBarOverlay colors are main-process options drawn by the OS, not CSS -- the window controls use these until the renderer sends the live tokens' },
+        { path: '/services/window-frame.cjs', literal: '#F0F1F3', token: '--text-primary', why: 'titleBarOverlay colors are main-process options drawn by the OS, not CSS -- the window controls use these until the renderer sends the live tokens' },
     ];
 
     it('reads the Electron sources, not an empty set', () => {
@@ -917,7 +917,7 @@ describe('status hues stay on status', () => {
      * decoration, which is a repaint across 18 stylesheets rather than a test
      * change; it is listed as a scheduled gap in the design-language spec.
      */
-    const STATUS_ROLE_NAMES = ['--danger'];
+    const STATUS_ROLE_NAMES = ['--danger', '--status-failed'];
     const STATUS_ROLES = new RegExp(
         String.raw`var\(\s*(${STATUS_ROLE_NAMES.join('|')})\s*\)`,
         'g',
@@ -942,6 +942,7 @@ describe('status hues stay on status', () => {
 
     /** Status by meaning, not by name. Each entry says which status. */
     const ALSO_STATUS: Record<string, string> = {
+        ':root': 'names --status-failed',
         '.btn-retry:hover': 'the retry inside an error banner',
         '.mem-cat-badge.reminder': 'a reminder is the attention category',
         '.mem-priority-high': 'highest priority, ranked against the other tints',

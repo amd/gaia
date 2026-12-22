@@ -33,7 +33,7 @@ function readabilityProblems(t: Tokens): string[] {
         const ratio = contrast(t[fg], t[bg]);
         if (ratio < floor) problems.push(`${fg} on ${bg}: ${ratio.toFixed(2)} < ${floor}`);
     };
-    const surfaces = ['--bg-primary', '--bg-secondary', '--bg-tertiary', '--bg-sidebar', '--bg-card', '--bg-hover', '--bg-active', '--bg-recessed'];
+    const surfaces = ['--bg-primary', '--bg-secondary', '--bg-tertiary', '--bg-sidebar', '--bg-card', '--bg-hover', '--bg-active', '--bg-selected', '--bg-recessed'];
     for (const bg of surfaces) {
         need('--text-primary', bg, 4.5);
         need('--text-secondary', bg, 4.5);
@@ -41,8 +41,12 @@ function readabilityProblems(t: Tokens): string[] {
     }
     for (const bg of ['--bg-primary', '--bg-card', '--bg-sidebar']) {
         need('--accent', bg, 4.5);
-        need('--border', bg, 1.5);
+        // The edge of what you type in or press.
+        need('--border-control', bg, 3);
     }
+    need('--border', '--bg-primary', 1.5);
+    need('--border-light', '--bg-card', 1.5);
+    need('--border-recessed', '--bg-recessed', 1.5);
     need('--accent-fill-text', '--accent-fill', 4.5);
     need('--accent-fill-text', '--accent-fill-hover', 4.5);
     need('--accent-solid', '--bg-primary', 3);
