@@ -301,7 +301,7 @@ class TestGoTuiContract:
         with pytest.raises(SystemExit) as exc:
             main()
         assert exc.value.code == 2
-        assert "only apply with --check" in capsys.readouterr().err
+        assert "--load only applies with --check" in capsys.readouterr().err
 
     @pytest.mark.parametrize(
         "error",
