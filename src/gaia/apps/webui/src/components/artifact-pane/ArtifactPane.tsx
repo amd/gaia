@@ -547,8 +547,16 @@ export function ArtifactPane() {
 
     const tabsRef = useRef<HTMLDivElement>(null);
     useEffect(() => {
-        if (!open) return;
-        tabsRef.current?.querySelector<HTMLElement>('.dp-tab.active')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+        const row = tabsRef.current;
+        if (!open || !row) return;
+        const reveal = () => row.querySelector<HTMLElement>('.dp-tab.active')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+        reveal();
+        // Tabs settle after fonts load and the pane takes its width; keep the open one in view through that.
+        if (typeof ResizeObserver === 'undefined') return;
+        const observer = new ResizeObserver(reveal);
+        observer.observe(row);
+        for (const tab of Array.from(row.children)) observer.observe(tab);
+        return () => observer.disconnect();
     }, [open, docs.active, docs.tabs.length]);
 
     if (!chat) return null;

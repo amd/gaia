@@ -11785,17 +11785,11 @@ for (const locale of ['en', 'ar'] as const) {
         await expect(pane.locator('.dp-tab.active .dp-tab-name span')).toHaveText('meeting-notes-sep-25-draft.md');
         await nextFrames(page);
         const layout = await pane.locator('.dp-tabs').evaluate((row) => {
-            const strip = row.getBoundingClientRect();
             const tabs = [...row.querySelectorAll<HTMLElement>('.dp-tab')].map((tab) => {
                 const name = tab.querySelector<HTMLElement>('.dp-tab-name span')!;
                 return { name: name.textContent, width: tab.getBoundingClientRect().width, whole: name.scrollWidth <= name.clientWidth + 1 };
             });
-            const active = row.querySelector('.dp-tab.active')!.getBoundingClientRect();
-            return {
-                scrolls: row.scrollWidth > row.clientWidth + 1,
-                tabs,
-                activeInView: active.left >= strip.left - 1 && active.right <= strip.right + 1,
-            };
+            return { scrolls: row.scrollWidth > row.clientWidth + 1, tabs };
         });
         expect(layout.scrolls, 'the tab row scrolls rather than squeezing its tabs').toBe(true);
         for (const tab of layout.tabs) {
@@ -11803,7 +11797,12 @@ for (const locale of ['en', 'ar'] as const) {
         }
         const short = layout.tabs.find((tab) => tab.name === 'a.md')!;
         expect(short.whole && short.width < 120, 'a short name is not padded out').toBe(true);
-        expect(layout.activeInView, 'the open document\'s tab is scrolled into view').toBe(true);
+        await expect.poll(() => pane.locator('.dp-tabs').evaluate((row) => {
+            const strip = row.getBoundingClientRect();
+            const active = row.querySelector('.dp-tab.active')!.getBoundingClientRect();
+            const inView = active.left >= strip.left - 1 && active.right <= strip.right + 1;
+            return inView ? 'in view' : `tab ${Math.round(active.left)}..${Math.round(active.right)} outside row ${Math.round(strip.left)}..${Math.round(strip.right)}, scrollLeft ${Math.round(row.scrollLeft)} of ${row.scrollWidth - row.clientWidth}`;
+        }), { message: 'the open document\'s tab is scrolled into view' }).toBe('in view');
         await shot(page, `document-many-tabs-${locale}`);
         expect(await audit(page)).toEqual([]);
     });
