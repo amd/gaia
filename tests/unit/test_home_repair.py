@@ -466,3 +466,14 @@ def test_the_desktop_app_reads_the_same_exit_code_and_marker():
     ).read_text(encoding="utf-8")
     assert f"const DAMAGED_EXIT = {hr.DAMAGED_EXIT};" in service
     assert f'const DAMAGED_MARKER = "{hr.DAMAGED_MARKER}";' in service
+
+
+def test_an_agent_names_damaged_memory_and_the_repair_command(memory):
+    from gaia.agents.base.memory import MemoryMixin
+
+    memory.write_bytes(memory.read_bytes()[:4096] + os.urandom(200_000))
+    with pytest.raises(hr.DamagedMemoryError) as refused:
+        MemoryMixin().init_memory()
+    said = str(refused.value)
+    assert str(memory) in said and "`gaia repair memory`" in said
+    assert "malformed" not in said

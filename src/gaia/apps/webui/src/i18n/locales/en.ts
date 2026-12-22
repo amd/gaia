@@ -497,6 +497,8 @@ export const enMessages = {
     'failedTurn.modelLoad.body': 'The model this chat is set to use didn\'t load. Try again, or choose another model.',
     'failedTurn.context.title': 'This conversation is too long for the model',
     'failedTurn.context.body': 'This conversation is longer than the model can read at once. Start a new chat, or ask about fewer documents, then ask again.',
+    'failedTurn.memoryDamaged.title': "GAIA's memory file is damaged",
+    'failedTurn.memoryDamaged.body': 'Open Memory and press Repair memory, then send your message again. GAIA keeps the memories it can still read.',
     'failedTurn.unknown.body': 'GAIA couldn\'t answer this message. Try again; Details has what was reported.',
     'failedTurn.details': 'Details',
     'failedTurn.openSettings': 'Open Settings › {tab}',

@@ -1579,6 +1579,30 @@ for (const locale of ['ar', 'en']) {
         await reply.screenshot({ path: info.outputPath(`failed-turn-open-${locale}.png`) });
     });
 
+    test(`a turn that failed on damaged memory offers Open Memory (${locale})`, async ({ page }) => {
+        const said = "GAIA's memory file is damaged: C:\\Users\\you\\.gaia\\memory.db. Nothing was changed. "
+            + 'Open Memory and press Repair memory to set it aside and keep the memories that can still be read.';
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await withMemory(p);
+            await p.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) => route.fulfill({ json: {
+                messages: [
+                    { id: 1, session_id: ANSWER_SESSION, role: 'user', content: 'Say hello.', created_at: NOW.toISOString(), rag_sources: null },
+                    {
+                        id: 2, session_id: ANSWER_SESSION, role: 'assistant', content: said, created_at: NOW.toISOString(), rag_sources: null,
+                        agent_steps: [{ id: 1, type: 'error', label: 'Error', detail: said, active: false, success: false }],
+                    },
+                ],
+                total: 2,
+            } }));
+        });
+        const reply = page.locator('.msg-error');
+        await expect(reply.locator('.msg-failed-lead')).toBeVisible();
+        await shot(page, `chat-memory-damaged-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        await reply.locator('.msg-try-again', { hasText: 'Open Memory' }).click();
+        await expect(page.locator('.memory-dashboard-page')).toBeVisible();
+    });
+
     test(`a failed turn's Settings button lands on the setting it names (${locale})`, async ({ page }) => {
         const worded = "There is no model called `no-such-model-xyz-123` to download: the model server doesn't list it. "
             + 'If you typed this model ID yourself, clear it under Settings > Advanced > Custom model ID.';

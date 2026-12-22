@@ -92,6 +92,18 @@ class RepairError(RuntimeError):
     """A repair could not finish; the damaged file is where it was."""
 
 
+class DamagedMemoryError(RuntimeError):
+    """An agent can't open its memory because the file is damaged."""
+
+    def __init__(self, path: object):
+        from gaia.llm.surface_hints import MEMORY_REPAIR_HINT
+
+        super().__init__(
+            f"GAIA's memory file is damaged: {path}. Nothing was changed. "
+            f"{MEMORY_REPAIR_HINT}"
+        )
+
+
 @dataclass(frozen=True)
 class DamagedFile:
     """One damaged file: which (``chats``, ``settings`` or ``memory``), where, and how it shows."""

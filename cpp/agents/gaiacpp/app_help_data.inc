@@ -3794,13 +3794,16 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "- **GAIA's chat list is damaged.** Press **Repair the chat list**. GAIA sets the damaged file aside, puts back every chat and message it can still read, and says how many came back. If it can read none, your chat list starts empty. The same file holds your document list and scheduled tasks, so check those too. Messages whose chat was lost come back in a private chat called \"Recovered chat\".\n"
          "- **GAIA's settings file is damaged.** Press **Start with default settings**. You may need to choose your model and preferences again. Your chats, documents and models aren't affected.\n"
-         "- **GAIA's memory file is damaged.** GAIA still opens, and the **Memory** page says so. Press **Repair memory**. GAIA keeps the memories it can still read and says how many came back. If a reply is running, wait for it to finish first.\n"
+         "- **GAIA's memory file is damaged.** GAIA still opens, but it can't answer in a chat until the file is repaired. Press **Open Memory** under the failed reply, or open **Memory** yourself, then press **Repair memory**. GAIA keeps the memories it can still read and says how many came back. If a reply is running, wait for it to finish first.\n"
          "\n"
          "The damaged file is never deleted. GAIA shows where it is kept: beside the new one, with the date in its name, such as `gaia_chat.damaged-20261221-131500.db`. It still holds your old chats or memories, so delete it yourself once you no longer need it.\n"
          "\n"
-         "If the repair doesn't finish, the screen says why. Close other GAIA windows and free some disk space, then press the button again.\n"
-         "\n"
-         "If you also use a terminal, close GAIA and run `gaia repair chats`, `gaia repair settings` or `gaia repair memory`.",
+         "If the repair doesn't finish, the screen says why. Close other GAIA windows and free some disk space, then press the button again.",
+     "",
+     ""},
+    {"agent_ui",
+     "Settings and troubleshooting \342\200\272 Troubleshooting \342\200\272 GAIA says its chat list, settings or memory file is damaged",
+     "If you also use a terminal, close GAIA and run `gaia repair chats`, `gaia repair settings` or `gaia repair memory`.",
      "",
      ""},
     {"agent_ui",

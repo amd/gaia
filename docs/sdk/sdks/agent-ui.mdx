@@ -2495,6 +2495,23 @@ The Memory endpoints expose the agent's persistent knowledge system. See the [Me
     | `supports.goals` | `true` for both agents: goals run on `gaiapy`, and on `gaiacpp` through its `set_loop_state` tool. |
   </Accordion>
 
+  <Accordion title="GET /api/memory/health">
+    `{"damaged": bool, "path": string | null, "reason": string | null}`.
+    `damaged` is true when `memory.db` fails SQLite's `quick_check`, so no retry
+    can load it; `path` names the file and `reason` is SQLite's own message. A
+    locked file is not damaged. Answers only on this PC, never to a paired phone.
+  </Accordion>
+
+  <Accordion title="POST /api/memory/repair">
+    Set a damaged `memory.db` aside and keep the memories it still holds. The
+    agent is stopped first, because it has the file open; the next message
+    starts it again. The damaged file is kept beside the new one as
+    `memory.damaged-<timestamp>.db`. The response is
+    `{"kept_at": "<its path>", "memories": <how many came back>}`. Answers `409`
+    when a reply is running or the file isn't damaged, and `503` when the file
+    is in use or the disk is full. Answers only on this PC.
+  </Accordion>
+
   <Accordion title="GET /api/memory/stats">
     Aggregate statistics across all memory tables.
 

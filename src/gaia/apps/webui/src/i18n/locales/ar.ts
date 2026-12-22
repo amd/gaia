@@ -496,6 +496,8 @@ const messages: Messages = {
     'failedTurn.modelLoad.body': 'لم يُحمَّل النموذج المحدد لهذه المحادثة. حاول مجددًا، أو اختر نموذجًا آخر.',
     'failedTurn.context.title': 'هذه المحادثة أطول مما يستطيع النموذج قراءته',
     'failedTurn.context.body': 'هذه المحادثة أطول مما يستطيع النموذج قراءته دفعة واحدة. ابدأ محادثة جديدة، أو اسأل عن مستندات أقل، ثم اسأل مجددًا.',
+    'failedTurn.memoryDamaged.title': 'ملف ذاكرة GAIA تالف',
+    'failedTurn.memoryDamaged.body': 'افتح الذاكرة واضغط على «إصلاح الذاكرة»، ثم أرسل رسالتك مرة أخرى. يحتفظ GAIA بالذكريات التي لا يزال قادرًا على قراءتها.',
     'failedTurn.unknown.body': 'تعذّر على GAIA الإجابة عن هذه الرسالة. حاول مجددًا؛ وتجد ما أُبلغ عنه في «التفاصيل».',
     'failedTurn.details': 'التفاصيل',
     'failedTurn.openSettings': 'افتح الإعدادات › {tab}',

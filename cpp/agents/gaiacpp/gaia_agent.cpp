@@ -51,6 +51,32 @@ namespace gaia {
 
 namespace fs = std::filesystem;
 
+namespace {
+
+// What to tell the user when `e` says the memory file itself is damaged, else "".
+std::string damagedMemoryNotice(const std::exception& e) {
+    constexpr int kCorrupt = 11, kNotADatabase = 26;  // SQLITE_CORRUPT, SQLITE_NOTADB
+    const auto* db = dynamic_cast<const DatabaseError*>(&e);
+    if (!db) return "";
+    const int code = db->code() & 0xff;
+    if (code != kCorrupt && code != kNotADatabase) return "";
+    // The desktop app swaps the second sentence for its Repair button: surface_hints.MEMORY_REPAIR_HINT.
+    return "GAIA's memory file is damaged: " + db->dbPath() + ". Nothing was changed. "
+           "Close GAIA, then run `gaia repair memory` to set it aside and keep the memories that can still be read.";
+}
+
+std::string memoryPrompt(MemoryStore& store) {
+    try {
+        return store.promptBlock();
+    } catch (const std::exception& e) {
+        const std::string notice = damagedMemoryNotice(e);
+        if (notice.empty()) throw;
+        throw std::runtime_error(notice);
+    }
+}
+
+}  // namespace
+
 GaiaAgent::GaiaAgent(const AgentConfig& config) : GaiaAgent(config, Options{}) {}
 
 GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
@@ -73,6 +99,7 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
         try {
             memory_ = std::make_unique<MemoryStore>(memoryPath);
         } catch (const std::exception& e) {
+            if (const std::string notice = damagedMemoryNotice(e); !notice.empty()) throw std::runtime_error(notice);
             throw std::runtime_error("The memory store at " + memoryPath + " could not be opened: " + e.what() +
                                      "\nNothing was changed. Move that file aside to start a new memory, or run "
                                      "with --no-memory to work without one.");
@@ -1683,7 +1710,7 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
            "\n\n" + gaiaVoicePrompt(tools().hasTool("list_skills") && tools().isEnabled("list_skills")) +
            turnResearchBrief_ +
            (skills_ ? "\n" + skills_->renderPrompt() : std::string()) +
-           (memory_ && !memoryOff() ? "\n" + memory_->promptBlock() : std::string());
+           (memory_ && !memoryOff() ? "\n" + memoryPrompt(*memory_) : std::string());
 }
 
 std::optional<json> GaiaAgent::switchRefusal(const ToolInfo& tool, const json& args) const {

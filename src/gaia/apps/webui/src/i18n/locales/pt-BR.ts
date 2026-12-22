@@ -469,6 +469,8 @@ const messages: Messages = {
     'failedTurn.modelLoad.body': 'O modelo definido para esta conversa não carregou. Tente novamente ou escolha outro modelo.',
     'failedTurn.context.title': 'Esta conversa é longa demais para o modelo',
     'failedTurn.context.body': 'Esta conversa é mais longa do que o modelo consegue ler de uma vez. Comece uma nova conversa ou pergunte sobre menos documentos e pergunte de novo.',
+    'failedTurn.memoryDamaged.title': 'O arquivo de memória do GAIA está danificado',
+    'failedTurn.memoryDamaged.body': 'Abra Memória e pressione Reparar a memória; depois envie sua mensagem de novo. O GAIA mantém as memórias que ainda consegue ler.',
     'failedTurn.unknown.body': 'O GAIA não conseguiu responder a esta mensagem. Tente novamente; Detalhes mostra o que foi relatado.',
     'failedTurn.details': 'Detalhes',
     'failedTurn.openSettings': 'Abrir Configurações › {tab}',
