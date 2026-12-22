@@ -175,61 +175,6 @@ Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
   agent now fits chats to the window the model is loaded with and never reloads your
   model at its own size.
 
-- **Cloud chats get the provider's window.** A chat on a cloud model used to fit
-  its history to GAIA's 64K local window; it now uses the window the provider
-  lists for the model, up to 256K.
-
-- **A web call carrying private text asks first.** After a request reads mail, memory,
-  past chats, the clipboard, documents, a connected service or a file outside the chat's
-  folders, a search, fetch, typed text or MCP call that holds text from that read (also
-  encoded or split across calls) asks, with the source in `risk_note`. Calls the user's
-  message asked for, text the user typed and Full access never ask; other web calls are
-  unchanged.
-- **Chats can expire.** `chat_retention_days` (off by default) deletes chats, TUI sessions
-  and messaging transcripts older than that many days.
-
-- **More calls ask before they start something that runs later.** The first
-  `browser_open` in a chat that would use a saved sign-in for a site asks once
-  for that site. `download_file` asks before saving a file that runs on its
-  own later (`conftest.py`, `.envrc`, git hooks, `.vscode/tasks.json`, shell
-  profiles). While a loaded skill grants `python` or `pytest`, Accept edits
-  asks before writing `.py` and pytest config files. A message that names the
-  file or address is the approval, and Full access never asks. Loading a skill
-  with command grants now says which programs it runs unasked
-  (`command_grants` in the `load_skill` result).
-- **Browser address checks fail closed.** A navigation whose safety check
-  itself fails is refused with an error instead of loading.
-  `GAIA_BROWSER_ALLOW_PRIVATE` now opens only loopback and private LAN
-  addresses; link-local, multicast and reserved addresses and blocked ports
-  stay refused, and GAIA logs once when it is set.
-- **Six more tools ask before they run.** `take_screenshot`, `read_clipboard`,
-  `write_clipboard`, `list_windows`, `open_url` and `search_documentation` now
-  need approval when GAIA starts them on its own, and are refused where nobody
-  can answer. A message that plainly asks for the action, or names the exact
-  address `open_url` opens, is the approval; "always" covers the tool for the
-  rest of the chat, and Full access never asks. `search_documentation`
-  runs a pinned Context7 release, and screenshots GAIA saves on its own are
-  removed after 7 days, keeping at most 50.
-
-- **Windows sidecar shutdown runs System32's `taskkill`.** The tree kill used
-  to launch `taskkill` by bare name, which Windows looks up in the working
-  folder first. It now runs `%SystemRoot%\System32\taskkill.exe` and says so
-  when that can't be found.
-- **SKILL.md names Qwen4-35B-A3B as the large default.** `gaia init` now picks
-  `Qwen4-35B-A3B-GGUF`, replacing Qwen3.6-35B-A3B, on a 64 GB+ Strix Halo or a
-  48 GB GPU (Lemonade 2026.50.3+).
-
-### Fixed
-
-- **Light mode summarizes long chats too.** It used to drop a long chat's
-  oldest turns, so the small PCs that pick it forgot early facts. Older turns
-  are now folded into a summary in every harness mode, at the cost of an
-  occasional summary call; `history_compaction` still turns it off.
-- **`GET /v1/gaia/init` no longer calls a running Lemonade "not reachable".**
-  A server that answers its model list with an error, such as a 401 from a
-  mismatched `LEMONADE_API_KEY`, is reported as running, with the HTTP status
-  and what to fix in `hint`.
-
 ## [0.3.11]
 ### Added
 
@@ -251,6 +196,16 @@ Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
   transport as before.
 
 ### Fixed
+- **`GET /v1/gaia/init` no longer calls a running Lemonade "not reachable".**
+  A server that answers its model list with an error, such as a 401 from a
+  mismatched `LEMONADE_API_KEY`, is reported as running, with the HTTP status
+  and what to fix in `hint`.
+
+- **Light mode summarizes long chats too.** It used to drop a long chat's
+  oldest turns, so the small PCs that pick it forgot early facts. Older turns
+  are now folded into a summary in every harness mode, at the cost of an
+  occasional summary call; `history_compaction` still turns it off.
+
 
 - **A "no" to a call outside the chat's folder no longer ends the task.** A
   chat working in a folder now keeps its helper scripts and downloads in
@@ -258,6 +213,56 @@ Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
   instead of the system temp folder, so using them asks nothing about a path
   outside the chat. When you decline a call that reached outside the folder,
   the agent is told to do that step inside it rather than stop.
+
+### Changed
+- **SKILL.md names Qwen4-35B-A3B as the large default.** `gaia init` now picks
+  `Qwen4-35B-A3B-GGUF`, replacing Qwen3.6-35B-A3B, on a 64 GB+ Strix Halo or a
+  48 GB GPU (Lemonade 2026.50.3+).
+
+- **Windows sidecar shutdown runs System32's `taskkill`.** The tree kill used
+  to launch `taskkill` by bare name, which Windows looks up in the working
+  folder first. It now runs `%SystemRoot%\System32\taskkill.exe` and says so
+  when that can't be found.
+
+- **Six more tools ask before they run.** `take_screenshot`, `read_clipboard`,
+  `write_clipboard`, `list_windows`, `open_url` and `search_documentation` now
+  need approval when GAIA starts them on its own, and are refused where nobody
+  can answer. A message that plainly asks for the action, or names the exact
+  address `open_url` opens, is the approval; "always" covers the tool for the
+  rest of the chat, and Full access never asks. `search_documentation`
+  runs a pinned Context7 release, and screenshots GAIA saves on its own are
+  removed after 7 days, keeping at most 50.
+
+- **Browser address checks fail closed.** A navigation whose safety check
+  itself fails is refused with an error instead of loading.
+  `GAIA_BROWSER_ALLOW_PRIVATE` now opens only loopback and private LAN
+  addresses; link-local, multicast and reserved addresses and blocked ports
+  stay refused, and GAIA logs once when it is set.
+
+- **More calls ask before they start something that runs later.** The first
+  `browser_open` in a chat that would use a saved sign-in for a site asks once
+  for that site. `download_file` asks before saving a file that runs on its
+  own later (`conftest.py`, `.envrc`, git hooks, `.vscode/tasks.json`, shell
+  profiles). While a loaded skill grants `python` or `pytest`, Accept edits
+  asks before writing `.py` and pytest config files. A message that names the
+  file or address is the approval, and Full access never asks. Loading a skill
+  with command grants now says which programs it runs unasked
+  (`command_grants` in the `load_skill` result).
+
+- **Chats can expire.** `chat_retention_days` (off by default) deletes chats, TUI sessions
+  and messaging transcripts older than that many days.
+
+- **A web call carrying private text asks first.** After a request reads mail, memory,
+  past chats, the clipboard, documents, a connected service or a file outside the chat's
+  folders, a search, fetch, typed text or MCP call that holds text from that read (also
+  encoded or split across calls) asks, with the source in `risk_note`. Calls the user's
+  message asked for, text the user typed and Full access never ask; other web calls are
+  unchanged.
+
+
+- **Cloud chats get the provider's window.** A chat on a cloud model used to fit
+  its history to GAIA's 64K local window; it now uses the window the provider
+  lists for the model, up to 256K.
 
 ## [0.3.10]
 
