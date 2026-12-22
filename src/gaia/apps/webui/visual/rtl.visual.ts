@@ -3995,9 +3995,9 @@ for (const locale of ['en', 'ar']) {
         await expect(modal.locator('.drop-hint, .doc-target-hint, .doc-path-hint, .path-hint')).toHaveCount(0);
         await expect(modal.locator('.path-subfolders input[type="checkbox"]')).not.toBeChecked();
         // The open chat's documents come first, under a heading; no per-row usage tag.
-        const titles = modal.locator('.doc-group-title');
+        const titles = modal.locator('.library-group-title');
         await expect(titles).toHaveCount(2);
-        await expect(modal.locator('.doc-group').first().locator('.doc-row')).toHaveCount(1);
+        await expect(modal.locator('.library-group').first().locator('.doc-row')).toHaveCount(1);
         // Rows: no border, a bolder name than the muted line under it, and its actions in view without a hover.
         const look = await modal.locator('.doc-row').first().evaluate((row) => {
             const name = getComputedStyle(row.querySelector('.doc-name')!);

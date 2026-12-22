@@ -1197,8 +1197,8 @@ export function DocumentLibrary() {
                             </div>
                         )}
                         {groups.map((group) => (
-                            <section key={group.key} className="doc-group" hidden={!group.docs.some(matchesFilter)} aria-label={group.title}>
-                                <h4 className="doc-group-title">{group.title}</h4>
+                            <section key={group.key} className="library-group" hidden={!group.docs.some(matchesFilter)} aria-label={group.title}>
+                                <h4 className="library-group-title">{group.title}</h4>
                                 {group.docs.map((doc) => (
                                     <div key={doc.id} hidden={!matchesFilter(doc)} className={`doc-row ${doc.indexing_status === 'indexing' ? 'doc-row-indexing' : ''}`}>
                                         <div className="doc-row-head">

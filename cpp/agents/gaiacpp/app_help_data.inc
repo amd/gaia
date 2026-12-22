@@ -1612,7 +1612,7 @@ constexpr SectionEntry kSections[] = {
          "  folder or a protected folder in `GAIA_WORKING_DIR` stops GAIA at startup with\n"
          "  a message saying what to change.\n"
          "\n"
-         "In a chat, the folder chip beside the model names the folder GAIA works in; click it to see and manage the chat's folders in the session panel.",
+         "In a chat, the folder chip beside **+** names the folder GAIA works in; click it to see and manage the chat's folders in the session panel.",
      "",
      ""},
     {"agent_ui",
@@ -2109,7 +2109,7 @@ constexpr SectionEntry kSections[] = {
      "settings.model"},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Choose where GAIA runs \342\200\272 Run mode settings and the terminal UI",
-     "The top of **Settings \342\206\222 Models \342\206\222 Model provider** (the sliders button beside the chip, or **Customize\342\200\246** in the menu) shows the modes side by side: the chat model each uses, what serves every other capability, and **Reset to defaults**. Reset puts Local back on the model setup chose for this PC, the gateway back on its first recommended model, and Cloud back on GAIA's first recommended Fireworks model.\n"
+     "The top of **Settings \342\206\222 Models \342\206\222 Model provider** (**Customize** beside the chip, or **Customize\342\200\246** in its menu) shows the modes side by side: the chat model each uses, what serves every other capability, and **Reset to defaults**. Reset puts Local back on the model setup chose for this PC, the gateway back on its first recommended model, and Cloud back on GAIA's first recommended Fireworks model.\n"
          "\n"
          "The mode follows the model. If you pick a gateway or cloud model under **Settings \342\206\222 Models \342\206\222 Model provider** or in the terminal UI, the chip names it the next time you look. The terminal UI has two modes, `/mode local` and `/mode cloud`, and counts the gateway as cloud; see the TUI guide. Local only blocks the gateway and Cloud entirely.",
      "",

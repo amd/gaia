@@ -183,9 +183,9 @@
 
 /* Document list: grouped rows told apart by a line */
 .doc-list { display: flex; flex-direction: column; gap: 20px; }
-.doc-group { display: flex; flex-direction: column; }
-.doc-group[hidden] { display: none; }
-.doc-group-title {
+.library-group { display: flex; flex-direction: column; }
+.library-group[hidden] { display: none; }
+.library-group-title {
     margin: 0 0 6px;
     font-size: var(--fs-label);
     font-weight: 600;
