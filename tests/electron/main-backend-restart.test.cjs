@@ -158,6 +158,7 @@ test("health probes accept only HTTP 200 and report request failures", async () 
     const { value: check } = runInMain(`${topLevelFunction("function checkBackendHealth(")}\ncheckBackendHealth`, {
       healthCheckUrl: "http://localhost:4200/api/health",
       BACKEND_HEALTH_CHECK_TIMEOUT: 1000,
+      HEALTH_TIMEOUT_CODE: "GAIA_HEALTH_TIMEOUT",
       require: () => http,
       setTimeout,
       clearTimeout,
@@ -176,6 +177,7 @@ test("health probes accept only HTTP 200 and report request failures", async () 
     {
       healthCheckUrl: "http://localhost:4200/api/health",
       BACKEND_HEALTH_CHECK_TIMEOUT: 1000,
+      HEALTH_TIMEOUT_CODE: "GAIA_HEALTH_TIMEOUT",
       require: () => failedHttp,
       setTimeout,
       clearTimeout,
@@ -191,11 +193,15 @@ test("health probes accept only HTTP 200 and report request failures", async () 
   const { value: check } = runInMain(`${topLevelFunction("function checkBackendHealth(")}\ncheckBackendHealth`, {
     healthCheckUrl: "http://localhost:4200/api/health",
     BACKEND_HEALTH_CHECK_TIMEOUT: 1,
+    HEALTH_TIMEOUT_CODE: "GAIA_HEALTH_TIMEOUT",
     require: () => http,
     setTimeout,
     clearTimeout,
   });
-  await expect(check()).rejects.toThrow(/did not answer within 2 s/);
+  await expect(check()).rejects.toMatchObject({
+    code: "GAIA_HEALTH_TIMEOUT",
+    message: expect.stringMatching(/did not answer within/),
+  });
   expect(req.destroy).toHaveBeenCalledTimes(1);
 });
 
@@ -220,6 +226,7 @@ test.each([
   const { value: check } = runInMain(`${topLevelFunction("function checkBackendHealth(")}\ncheckBackendHealth`, {
     healthCheckUrl: "http://localhost:4200/api/health",
     BACKEND_HEALTH_CHECK_TIMEOUT: 1000,
+    HEALTH_TIMEOUT_CODE: "GAIA_HEALTH_TIMEOUT",
     require: () => http,
     setTimeout,
     clearTimeout,
@@ -249,12 +256,16 @@ test("a 200 response that never ends times out and destroys the request", async 
   const { value: check } = runInMain(`${topLevelFunction("function checkBackendHealth(")}\ncheckBackendHealth`, {
     healthCheckUrl: "http://localhost:4200/api/health",
     BACKEND_HEALTH_CHECK_TIMEOUT: 10,
+    HEALTH_TIMEOUT_CODE: "GAIA_HEALTH_TIMEOUT",
     require: () => http,
     setTimeout,
     clearTimeout,
   });
 
-  await expect(check()).rejects.toThrow(/did not answer within 2 s/);
+  await expect(check()).rejects.toMatchObject({
+    code: "GAIA_HEALTH_TIMEOUT",
+    message: expect.stringMatching(/did not answer within/),
+  });
   expect(response.resume).toHaveBeenCalledTimes(1);
   expect(req.destroy).toHaveBeenCalledTimes(1);
 });
@@ -275,6 +286,7 @@ test("stopping a health probe after 200 headers aborts its unfinished response",
   const { value: check } = runInMain(`${topLevelFunction("function checkBackendHealth(")}\ncheckBackendHealth`, {
     healthCheckUrl: "http://localhost:4200/api/health",
     BACKEND_HEALTH_CHECK_TIMEOUT: 1000,
+    HEALTH_TIMEOUT_CODE: "GAIA_HEALTH_TIMEOUT",
     require: () => http,
     setTimeout,
     clearTimeout,
@@ -296,6 +308,7 @@ test("stopping a health probe aborts its outstanding local request", async () =>
   const { value: check } = runInMain(`${topLevelFunction("function checkBackendHealth(")}\ncheckBackendHealth`, {
     healthCheckUrl: "http://localhost:4200/api/health",
     BACKEND_HEALTH_CHECK_TIMEOUT: 1000,
+    HEALTH_TIMEOUT_CODE: "GAIA_HEALTH_TIMEOUT",
     require: () => http,
     setTimeout,
     clearTimeout,

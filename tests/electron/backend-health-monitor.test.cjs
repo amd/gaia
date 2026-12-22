@@ -3,7 +3,7 @@
 
 const { createBackendHealthMonitor } = require("../../src/gaia/apps/webui/services/backend-health-monitor.cjs");
 
-function harness({ check, failureThreshold = 3 } = {}) {
+function harness({ check, failureThreshold = 3, slowFailureThreshold, isSlow } = {}) {
   let timer;
   const onUnhealthy = jest.fn();
   const clearIntervalFn = jest.fn((handle) => {
@@ -14,6 +14,8 @@ function harness({ check, failureThreshold = 3 } = {}) {
     onUnhealthy,
     intervalMs: 25,
     failureThreshold,
+    ...(slowFailureThreshold === undefined ? {} : { slowFailureThreshold }),
+    ...(isSlow === undefined ? {} : { isSlow }),
     setIntervalFn: jest.fn((fn, intervalMs) => {
       timer = { fn, intervalMs, unref: jest.fn(), cleared: false };
       return timer;
@@ -94,4 +96,51 @@ test("start is idempotent and invalid monitor settings are rejected", () => {
   expect(() => createBackendHealthMonitor({ check: () => {}, onUnhealthy: () => {}, intervalMs: 0 })).toThrow(/intervalMs/);
   expect(() => createBackendHealthMonitor({ check: () => {}, onUnhealthy: () => {}, failureThreshold: 0 })).toThrow(/failureThreshold/);
   h.monitor.stop();
+});
+
+function timeoutError() {
+  const error = new Error("Health endpoint did not answer within 2 s.");
+  error.code = "TIMEOUT";
+  return error;
+}
+const isTimeout = (error) => error.code === "TIMEOUT";
+
+test("a live but slow backend gets the longer allowance before it is restarted", async () => {
+  const check = jest.fn().mockRejectedValue(timeoutError());
+  const h = harness({ check, failureThreshold: 3, slowFailureThreshold: 6, isSlow: isTimeout });
+  h.monitor.start();
+
+  for (let i = 0; i < 5; i += 1) await h.tick();
+  expect(h.onUnhealthy).not.toHaveBeenCalled();
+  await h.tick();
+
+  expect(h.onUnhealthy).toHaveBeenCalledTimes(1);
+  expect(h.onUnhealthy).toHaveBeenCalledWith(expect.objectContaining({ code: "TIMEOUT" }), 6);
+});
+
+test("a refused connection after slow probes still restarts at the short threshold", async () => {
+  const refused = Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" });
+  const check = jest
+    .fn()
+    .mockRejectedValueOnce(timeoutError())
+    .mockRejectedValueOnce(timeoutError())
+    .mockRejectedValue(refused);
+  const h = harness({ check, failureThreshold: 3, slowFailureThreshold: 6, isSlow: isTimeout });
+  h.monitor.start();
+
+  await h.tick();
+  await h.tick();
+  expect(h.onUnhealthy).not.toHaveBeenCalled();
+  await h.tick();
+
+  expect(h.onUnhealthy).toHaveBeenCalledWith(refused, 3);
+});
+
+test("the default monitor waits about two minutes of timeouts and rejects a slow threshold below the hard one", () => {
+  const { DEFAULTS } = require("../../src/gaia/apps/webui/services/backend-health-monitor.cjs");
+  expect(DEFAULTS.slowFailureThreshold * DEFAULTS.intervalMs).toBeGreaterThanOrEqual(120000);
+  expect(() =>
+    createBackendHealthMonitor({ check: () => {}, onUnhealthy: () => {}, failureThreshold: 3, slowFailureThreshold: 2 })
+  ).toThrow(/slowFailureThreshold/);
+  expect(() => createBackendHealthMonitor({ check: () => {}, onUnhealthy: () => {}, isSlow: "yes" })).toThrow(/isSlow/);
 });

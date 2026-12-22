@@ -246,6 +246,7 @@ const APP_NAME = "GAIA";
 const DEFAULT_BACKEND_PORT = 4200;
 const STARTUP_TIMEOUT = 30000;
 const BACKEND_HEALTH_CHECK_TIMEOUT = 2000;
+const HEALTH_TIMEOUT_CODE = "GAIA_HEALTH_TIMEOUT";
 // A restart must answer within this, or it counts as a failed try.
 const RESTART_TIMEOUT = 90000;
 
@@ -676,6 +677,7 @@ const backendSupervisor = createBackendSupervisor({
 
 backendHealthMonitor = createBackendHealthMonitor({
   check: checkBackendHealth,
+  isSlow: (error) => Boolean(error && error.code === HEALTH_TIMEOUT_CODE),
   onUnhealthy: (error, failures) => {
     const message = error && error.message ? error.message : String(error);
     const reason = new Error(`Health check failed ${failures} consecutive times: ${message}`);
@@ -812,7 +814,8 @@ function checkBackendHealth(signal) {
       res.resume();
     });
     deadline = setTimeout(() => {
-      const error = new Error("Health endpoint did not answer within 2 s.");
+      const error = new Error(`Health endpoint did not answer within ${BACKEND_HEALTH_CHECK_TIMEOUT / 1000} s.`);
+      error.code = HEALTH_TIMEOUT_CODE;
       finish(reject, error);
       req.destroy(error);
     }, BACKEND_HEALTH_CHECK_TIMEOUT);

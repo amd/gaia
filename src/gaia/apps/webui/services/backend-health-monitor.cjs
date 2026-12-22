@@ -6,6 +6,8 @@
 const DEFAULTS = Object.freeze({
   intervalMs: 5000,
   failureThreshold: 3,
+  // A live but busy backend (every core pegged) answers late, not never; ~2 min of timeouts.
+  slowFailureThreshold: 24,
 });
 
 function createBackendHealthMonitor({
@@ -13,6 +15,8 @@ function createBackendHealthMonitor({
   onUnhealthy,
   intervalMs = DEFAULTS.intervalMs,
   failureThreshold = DEFAULTS.failureThreshold,
+  slowFailureThreshold = DEFAULTS.slowFailureThreshold,
+  isSlow = () => false,
   setIntervalFn = setInterval,
   clearIntervalFn = clearInterval,
 }) {
@@ -27,6 +31,14 @@ function createBackendHealthMonitor({
   }
   if (!Number.isInteger(failureThreshold) || failureThreshold < 1) {
     throw new Error(`backend health monitor: failureThreshold must be a positive integer, got ${failureThreshold}`);
+  }
+  if (!Number.isInteger(slowFailureThreshold) || slowFailureThreshold < failureThreshold) {
+    throw new Error(
+      `backend health monitor: slowFailureThreshold must be an integer >= failureThreshold, got ${slowFailureThreshold}`
+    );
+  }
+  if (typeof isSlow !== "function") {
+    throw new Error("backend health monitor: isSlow must be a function");
   }
 
   let timer = null;
@@ -46,7 +58,8 @@ function createBackendHealthMonitor({
     } catch (error) {
       if (run !== generation) return;
       failures += 1;
-      if (failures >= failureThreshold) {
+      const threshold = isSlow(error) ? slowFailureThreshold : failureThreshold;
+      if (failures >= threshold) {
         const consecutiveFailures = failures;
         stop();
         onUnhealthy(error, consecutiveFailures);
