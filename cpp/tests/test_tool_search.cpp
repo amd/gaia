@@ -143,6 +143,22 @@ TEST(SearchToolsTest, ProjectionRanksRelevantToolsAndRespectsDisabledTools) {
     EXPECT_EQ(r.buildOpenAiToolSchemas().size(), 17u);
 }
 
+TEST(SearchToolsTest, ConfiguredConnectorsDoNotCompeteForRankedSlots) {
+    auto r = sampleRegistry();
+    r.registerTool(tool("call_tool", "Run a held-back tool"));
+    for (int i = 0; i < 8; ++i) r.registerTool(tool("mcp_calendar_" + std::to_string(i), "Meeting"));
+    r.setEnabled("mcp_calendar_7", false);
+    r.setListed("mcp_calendar_6", false);
+    const auto selected = selectTurnTools(r, "Capture a screenshot");
+    EXPECT_TRUE(selected.count("take_screenshot"));
+    EXPECT_TRUE(selected.count("call_tool"));
+    for (int i = 0; i < 6; ++i) EXPECT_TRUE(selected.count("mcp_calendar_" + std::to_string(i)));
+    EXPECT_FALSE(selected.count("mcp_calendar_6"));
+    EXPECT_FALSE(selected.count("mcp_calendar_7"));
+    const auto later = selectTurnTools(r, "Thanks", true);
+    EXPECT_TRUE(later.count("mcp_calendar_5"));
+}
+
 TEST(SearchToolsTest, FollowUpsRequireStrongMatchesOrNamedTools) {
     auto r = sampleRegistry();
     r.registerTool(tool("zebra_inventory", "Count animals at the zoo"));

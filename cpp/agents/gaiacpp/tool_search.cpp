@@ -83,7 +83,7 @@ std::set<std::string> selectTurnTools(const ToolRegistry& registry, const std::s
                                       bool expanding) {
     // Native equivalents of the Python flagship's FULL_CORE_TOOLS, plus desktop and planning.
     std::set<std::string> selected = {
-        "search_tools", "read_tool_output", "request_user_input", "set_loop_state", "update_plan",
+        "search_tools", "call_tool", "read_tool_output", "request_user_input", "set_loop_state", "update_plan",
         "file_read", "file_write", "file_edit", "file_search", "bash_execute", "query_documents",
         "web_search", "web_fetch", "remember", "recall", "list_skills", "load_skill", "app_help",
         "pc_app", "mcp_gaia-computer_pc_find",
@@ -93,6 +93,13 @@ std::set<std::string> selectTurnTools(const ToolRegistry& registry, const std::s
     std::vector<std::pair<std::string, int>> scores;
     for (const auto& [name, tool] : registry.allTools()) {
         if (!tool.enabled || selected.count(name)) continue;
+        // User-configured connectors must be discoverable even when the
+        // request doesn't repeat their tool descriptions. They don't use
+        // up a ranked slot. The registry still applies its policy at send.
+        if (tool.listed && name.rfind("mcp_", 0) == 0) {
+            selected.insert(name);
+            continue;
+        }
         const int relevance = score(wanted, name, tool.description);
         // Keep the cached tool prefix stable on follow-ups. Require evidence
         // equivalent to two name words, or a complete short tool name.
