@@ -492,6 +492,10 @@
 }
 
 /* Reserve the available space for the permission itself, including All access. */
+.composer-chip-permission:dir(rtl) {
+    flex-shrink: 0;
+}
+
 .composer-chip-permission .composer-chip-label:dir(rtl) .i18n-gloss.i18n-gloss {
     display: none;
 }
