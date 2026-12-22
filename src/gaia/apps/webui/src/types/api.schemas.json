@@ -6863,6 +6863,17 @@
         "title": "Documents",
         "type": "array"
       },
+      "error": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Error"
+      },
       "errors": {
         "items": {
           "type": "string"
@@ -6933,7 +6944,8 @@
         "enum": [
           "running",
           "done",
-          "cancelled"
+          "cancelled",
+          "failed"
         ],
         "title": "State",
         "type": "string"

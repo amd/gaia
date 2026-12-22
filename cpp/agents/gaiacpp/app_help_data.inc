@@ -1050,7 +1050,12 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Type while GAIA works \342\200\272 Stopped answers: Continue and Try again",
      "A stopped answer keeps what it wrote so far. **Continue** asks GAIA to carry on\n"
-         "from there, and **Try again** asks the question afresh.",
+         "from there, and **Try again** asks the question afresh.\n"
+         "\n"
+         "If the model server stops while GAIA is answering, the reply also keeps what it\n"
+         "wrote, with a line under it saying the model server stopped. Send your message\n"
+         "again, or press **Try again**. If the server is still down, press **Start the\n"
+         "model server** first.",
      "",
      ""},
     {"agent_ui",
@@ -1494,7 +1499,9 @@ constexpr SectionEntry kSections[] = {
          "dialog doesn't stop anything: reopen it and the list is still there. When the\n"
          "folder is done, a line sums up what was added, skipped and couldn't be read,\n"
          "and a file that failed keeps a row in the library with its reason, to retry\n"
-         "from.",
+         "from. If adding the folder fails as a whole (the embedding model won't load,\n"
+         "say), the dialog stops and says why, and the files it hadn't reached stay in\n"
+         "the library marked failed, each with **Retry**.",
      "",
      ""},
     {"agent_ui",

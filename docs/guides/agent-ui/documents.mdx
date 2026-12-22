@@ -117,7 +117,9 @@ added stay in the library, and the summary says how far it got. Closing the
 dialog doesn't stop anything: reopen it and the list is still there. When the
 folder is done, a line sums up what was added, skipped and couldn't be read,
 and a file that failed keeps a row in the library with its reason, to retry
-from.
+from. If adding the folder fails as a whole (the embedding model won't load,
+say), the dialog stops and says why, and the files it hadn't reached stay in
+the library marked failed, each with **Retry**.
 
 One folder is added at a time: adding another while one runs says so, and you
 can add it once the first is done or stopped. Quitting GAIA while a folder is

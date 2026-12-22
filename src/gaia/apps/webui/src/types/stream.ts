@@ -52,7 +52,7 @@ export interface StreamEvent {
     /** On `done`: a model failure ended this run. */
     failed?: boolean;
     /** On a failed `done`: a cause the UI offers a fix for. */
-    failure?: 'model_server_down' | string;
+    failure?: 'model_server_down' | 'reply_cut' | string;
     /** On a failed `done`: `gaiacpp` when the turn ran on the native agent. */
     agent_program?: string;
     /** On a failed `done`: whether asking again could succeed, when classified. */

@@ -543,7 +543,7 @@ error. To run the chat model in the cloud instead, see
   </Accordion>
 
   <Accordion title="Model download stuck or failed" icon="cloud-arrow-down">
-    Check your network connection and retry. For large models, ensure sufficient disk space (~25GB for chat profile).
+    When a download gets no data for 15 seconds, GAIA says so and keeps trying; it resumes where it stopped once the connection is back, so you can leave it running. If it failed instead, check your network connection and retry: what has downloaded is kept. For large models, ensure sufficient disk space (~25GB for chat profile).
 
     ```bash
     # Retry with verbose output

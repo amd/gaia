@@ -242,7 +242,7 @@ subcommand instead.
  "error_count": 0}
 ```
 
-**Streaming output.** `--output-format stream-json` prints one JSON line per step as the run happens, then the record above as the last line, so a caller can show progress and keep partial results if the run is cut short. Each step line carries `"schema": "gaiacpp.step/1"`, its `kind` (`tool` on the Python agent; `gaiacpp` also sends model-call and review steps), the tool's `name`, the call's `args` with credentials masked and clipped to 300 characters, its `wall_s`, whether it succeeded (`ok`), and `result_chars`, the size of what it returned; a failed step adds `error`, masked and clipped to 600 characters. The two agents number the lines differently: `gaiacpp` sends `step`, the agent-loop step the call ran in (several tool calls can share one step), and the Python agent sends `call`, the tool call's number in the turn counting from 1. Only the record has a `type`, so `select(.type == "result")` picks it out of the stream. With `--quiet` the stderr trace goes away entirely; a failed run still prints its one-line reason to stderr.
+**Streaming output.** `--output-format stream-json` prints one JSON line per step as the run happens, then the record above as the last line, so a caller can show progress and keep partial results if the run is cut short. Each step line carries `"schema": "gaiacpp.step/1"`, its `kind` (`tool` on the Python agent; `gaiacpp` also sends model-call and review steps), the tool's `name`, the call's `args` with credentials masked and clipped to 300 characters, its `wall_s`, whether it succeeded (`ok`), and `result_chars`, the size of what it returned; a failed step adds `error`, masked and clipped to 600 characters. On `gaiacpp`, a memory tool's `args` and `error` read `[not logged: memory tool]`. The two agents number the lines differently: `gaiacpp` sends `step`, the agent-loop step the call ran in (several tool calls can share one step), and the Python agent sends `call`, the tool call's number in the turn counting from 1. Only the record has a `type`, so `select(.type == "result")` picks it out of the stream. With `--quiet` the stderr trace goes away entirely; a failed run still prints its one-line reason to stderr.
 
 | Field | Meaning |
 |-------|---------|
@@ -545,7 +545,7 @@ gaia init [OPTIONS]
 | `--json` | flag | false | With `--check`: print the result as one JSON object — `ready`, `stage` (`setup` or `load`), `reasons`, `agent_missing` (setup still has to install the GAIA agent), `no_agent_build` (the hub has no GAIA agent build for this PC, so chat isn't available), `model_list_unread` (with `stage` `server`: the model server answers but its model list can't be read, so nothing is known about which models are downloaded), `warnings`, and per-model `id`, `role`, `size_gb`, `loaded`, `error`. With `--plan`: print the plan as one JSON object (see [Choosing models](#choosing-models)) |
 | `--progress-json` | flag | false | Also print setup steps and model download progress as one JSON object per line on stdout, for a tool that shows it (the desktop app's installer). Human output still prints around them. See [Progress events](#progress-events) |
 | `--plan` | flag | false | Print the models setup would download — size left to download, what each is for, whether it fits this PC, and the free space on the model drive — then exit. Downloads nothing |
-| `--use-model` | string | — | Use this chat model and save it as `default_model`: one GAIA knows, or any chat model already downloaded in Lemonade, FLM included. One that may not fit this PC exits `4` until you add `--acknowledge-no-fit` |
+| `--use-model` | string | — | Use this chat model and save it as `default_model`: one GAIA knows, or any chat model already downloaded in Lemonade, FLM included. On a PC with no model server yet, `gaia init` installs and starts it first, then checks the model. One that may not fit this PC exits `4` until you add `--acknowledge-no-fit` |
 | `--acknowledge-no-fit` | flag | false | With `--use-model`: save it even though it may not fit this PC |
 | `--server-only` | flag | false | Start the model server and stop. Fetches no models, packages or agent |
 | `--skip-model` | string | — | Don't download this model, now or in later runs; saved in `skipped_models`. Repeatable |
@@ -593,6 +593,15 @@ downloaded, so a retry asks only for the rest. When GAIA can't read that store (
 server), a shortfall is a warning and the download goes ahead.
 </Note>
 
+<Note>
+If a model download gets no data for 15 seconds, `gaia init` says the connection seems to
+have dropped. Leave it running: it keeps trying, and the download resumes where it stopped
+once the connection is back, which it also says. Lemonade waits longer between tries as an
+outage goes on, up to two minutes, so resuming can take that long. After ten failed tries
+(about ten minutes) the download stops with an error. Ctrl+C is safe too: after either, run
+`gaia init` again and it continues from what has downloaded.
+</Note>
+
 #### Choosing models
 
 The Agent UI and the terminal UI ask which models to download on first launch, and let
@@ -605,6 +614,9 @@ gaia init --plan --use-model gemma4-it-e2b-FLM # chat on the NPU model you alrea
 gaia init --skip-model Gemma-4-E4B-it-GGUF    # don't download the vision model
 gaia init --download-model Gemma-4-E4B-it-GGUF --yes   # changed your mind
 ```
+
+`--plan` changes nothing, so with `--use-model` it needs the model server already running;
+`gaia init --server-only` starts it.
 
 Choices are saved in `~/.gaia/config.json` — the chat model as `default_model`, the
 models you don't want as `skipped_models` — and every later `gaia init`, including

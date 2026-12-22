@@ -9,7 +9,7 @@ import { FileBrowser } from '../FileBrowser';
 import { useChatStore } from '../../stores/chatStore';
 import * as api from '../../services/api';
 import { resetUiLocale, setUiLocale } from '../../test/dates';
-import type { Document } from '../../types';
+import type { Document, IndexJob } from '../../types';
 
 vi.mock('../../services/api');
 vi.mock('../../stores/modelNeededStore', () => ({ ensureModel: vi.fn(async () => true) }));
@@ -81,5 +81,25 @@ describe('a folder whose file GAIA could not read', () => {
         expect(toast).toHaveTextContent('Unexpected indexer error');
         expect(toast).toHaveTextContent('notes.docx');
         expect(toast).not.toHaveTextContent(/is empty/i);
+    });
+
+    it('says why a folder failed as a whole, though no one file failed', async () => {
+        const broken: IndexJob = {
+            job_id: 'job-1', state: 'failed', error: 'embedder could not load', folder: '/home/user/docs/reports',
+            total: 2, indexed: 0, failed: 0, skipped: 0, documents: [], errors: [], failures: [],
+            files: [
+                { file: 'a.txt', state: 'failed', error: 'embedder could not load' },
+                { file: 'b.txt', state: 'failed', error: 'embedder could not load' },
+            ],
+        };
+        mockedApi.indexFolder.mockResolvedValue(broken);
+
+        await add('reports');
+
+        const toast = await screen.findByRole('alert');
+        expect(toast).toHaveTextContent('Failed to index "reports"');
+        expect(toast).toHaveTextContent(
+            "Adding the folder failed after 0 of 2 files: embedder could not load. The files it didn't reach are in the library with Retry.",
+        );
     });
 });

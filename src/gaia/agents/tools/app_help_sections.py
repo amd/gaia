@@ -538,7 +538,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › Type while GAIA works › Stopped answers: Continue and Try again",
-        "A stopped answer keeps what it wrote so far. **Continue** asks GAIA to carry on\nfrom there, and **Try again** asks the question afresh.",
+        "A stopped answer keeps what it wrote so far. **Continue** asks GAIA to carry on\nfrom there, and **Try again** asks the question afresh.\n\nIf the model server stops while GAIA is answering, the reply also keeps what it\nwrote, with a line under it saying the model server stopped. Send your message\nagain, or press **Try again**. If the server is still down, press **Start the\nmodel server** first.",
     ),
     (
         "agent_ui",
@@ -723,7 +723,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Ask about a document › Adding a whole folder",
-        'Type or paste a folder\'s path into the library\'s path box and GAIA adds the\ndocuments directly inside it, or in its subfolders too when **Include\nsubfolders** is ticked, one at a time, while you carry on. The dialog\nlists every file in the folder with what it is doing: **Waiting**, **Reading**,\n**Embedding 412 of 1,180**, **Added**, or **Couldn\'t add** with the reason\nbeside it ("looks damaged", "is empty", "needs a password to open"). Every\nfile shows in the library at once, waiting, and each is ready the moment it\nfinishes, so you can attach and ask about the first ones before the last one\nis done. Large spreadsheets and\ntext files are read in a helper process, so chat and the rest of the app keep\nanswering while a big CSV is cut into passages.\n\n**Stop adding** leaves the file it is on and the rest; the files already\nadded stay in the library, and the summary says how far it got. Closing the\ndialog doesn\'t stop anything: reopen it and the list is still there. When the\nfolder is done, a line sums up what was added, skipped and couldn\'t be read,\nand a file that failed keeps a row in the library with its reason, to retry\nfrom.',
+        "Type or paste a folder's path into the library's path box and GAIA adds the\ndocuments directly inside it, or in its subfolders too when **Include\nsubfolders** is ticked, one at a time, while you carry on. The dialog\nlists every file in the folder with what it is doing: **Waiting**, **Reading**,\n**Embedding 412 of 1,180**, **Added**, or **Couldn't add** with the reason\nbeside it (\"looks damaged\", \"is empty\", \"needs a password to open\"). Every\nfile shows in the library at once, waiting, and each is ready the moment it\nfinishes, so you can attach and ask about the first ones before the last one\nis done. Large spreadsheets and\ntext files are read in a helper process, so chat and the rest of the app keep\nanswering while a big CSV is cut into passages.\n\n**Stop adding** leaves the file it is on and the rest; the files already\nadded stay in the library, and the summary says how far it got. Closing the\ndialog doesn't stop anything: reopen it and the list is still there. When the\nfolder is done, a line sums up what was added, skipped and couldn't be read,\nand a file that failed keeps a row in the library with its reason, to retry\nfrom. If adding the folder fails as a whole (the embedding model won't load,\nsay), the dialog stops and says why, and the files it hadn't reached stay in\nthe library marked failed, each with **Retry**.",
     ),
     (
         "agent_ui",

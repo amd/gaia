@@ -714,6 +714,17 @@ ModelCapacity LemonadeClient::modelCapacity(const std::string& modelId) {
     return cap;
 }
 
+int LemonadeClient::conversationSlot(const std::string& modelId) {
+    if (modelId.empty() || baseUrl_.size() < 7 || baseUrl_.substr(baseUrl_.size() - 7) != "/api/v1") return -1;
+    if (slotModel_ == modelId) return slotForModel_;
+    const ModelCapacity cap = modelCapacity(modelId);
+    // The server did not say: ask again next turn rather than leave the whole chat unpinned.
+    if (cap.recipe.empty()) return -1;
+    slotModel_ = modelId;
+    slotForModel_ = cap.recipe == "llamacpp" && cap.slots > 1 ? 0 : -1;
+    return slotForModel_;
+}
+
 LemonadeStatus LemonadeClient::getStatus() {
     LemonadeStatus status;
     status.url = displayUrl();

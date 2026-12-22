@@ -2146,6 +2146,7 @@ export interface ImageSettingsUpdate {
  */
 export interface IndexFolderJobResponse {
   documents?: DocumentResponse[];
+  error?: string | null;
   errors?: string[];
   failed?: number;
   failures?: FolderFailure[];
@@ -2158,7 +2159,7 @@ export interface IndexFolderJobResponse {
   skipped_files?: SkippedFile[];
   skipped_files_truncated?: boolean;
   skipped_images?: number;
-  state: "running" | "done" | "cancelled";
+  state: "running" | "done" | "cancelled" | "failed";
   total?: number;
 }
 /**

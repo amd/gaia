@@ -81,6 +81,7 @@ enum class TransportFailure {
     BadAddress,     // the URL could not be parsed, or its address family is unsupported
     ConnectFailed,  // no connection: refused, unresolved host, no route, or connect timeout
     Timeout,        // no complete response: a read/write timeout or a mid-request reset
+    Dropped,        // a streamed reply whose connection closed before it was complete
 };
 
 /// Thrown for every HTTP failure: connection refused, timeout, TLS
