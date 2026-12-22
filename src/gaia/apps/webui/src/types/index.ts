@@ -309,7 +309,8 @@ export interface AgentMcpServer {
 }
 
 export interface InferenceStats {
-    tokens_per_second: number;
+    /** Absent when the answer was too short to time. */
+    tokens_per_second?: number;
     time_to_first_token: number;
     input_tokens: number;
     output_tokens: number;

@@ -40,6 +40,7 @@ describe('ChatRetentionSettings', () => {
         expect(screen.getByText(/Off by default/)).toBeInTheDocument();
         expect(screen.getByText(/Pinned chats .* are kept/)).toBeInTheDocument();
         expect(screen.getByText(/can't be recovered/)).toBeInTheDocument();
+        expect(screen.getByText(/Nothing changes until you press Save/)).toBeInTheDocument();
     });
 
     it('loads a saved value as on, with that many days', async () => {

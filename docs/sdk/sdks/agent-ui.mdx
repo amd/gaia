@@ -759,7 +759,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     }
     ```
 
-    **Response (400):** the model cannot be pulled — it is hosted on a gateway (no weights to download), it is a `user.` model GAIA has no checkpoint and recipe for and Lemonade doesn't list either, or Lemonade's model list couldn't be read to check such a model (`detail` asks the user to try again). A `user.` model Lemonade already lists is pulled by name instead. `detail` says which case applies, and for an unknown model tells the user to add it from its Hugging Face link: **Settings > Model provider > Add a model from Hugging Face** in the Agent UI, or `/provider` → **Local** → `ctrl+a` in the terminal app. The Agent UI shows `detail` next to the Download button that was pressed.
+    **Response (400):** the model cannot be pulled — it is hosted on a gateway (no weights to download), it is a `user.` model GAIA has no checkpoint and recipe for and Lemonade doesn't list either, or Lemonade's model list couldn't be read to check such a model (`detail` asks the user to try again). A `user.` model Lemonade already lists is pulled by name instead. `detail` says which case applies, and for an unknown model tells the user to add it from its Hugging Face link: **Settings > Models > Model provider > Add a model from Hugging Face** in the Agent UI, or `/provider` → **Local** → `ctrl+a` in the terminal app. The Agent UI shows `detail` next to the Download button that was pressed.
   </Accordion>
 
   <Accordion title="POST /api/system/download-progress/dismiss">
@@ -1570,7 +1570,10 @@ Deleting a chat deletes its copies.
     `kv_cache_gb` and `free_gb`. `latest_message_id` is the newest answer, so
     a client can tell when it has no record. A value nobody measured is
     `null`, never 0: token totals are `null` unless every model call reported
-    them. Turns answered before
+    them. A writing speed needs a model call that wrote at least 16 tokens over at
+    least 0.25 seconds, and a reading speed one that read at least 256 new
+    tokens; otherwise the speed is `null` and `unknown` holds the reason under
+    its name. Turns answered before
     this existed have no entry.
   </Accordion>
 
@@ -2281,7 +2284,7 @@ one else's:
   <Accordion title="GET /api/chat/permissions">
     Every chat in this backend run that is in `auto`, `workspace` or
     `full_access`, or has at least one "always allow" grant, for the Settings →
-    Permissions pane.
+    Safety and privacy → Permissions pane.
 
     **Response:** `{"default_mode", "sessions": [{"session_id", "mode", "grants": [{"key", "label"}]}], "saved": [{"key", "label", "at"}]}`
     — `default_mode` is the mode a new chat starts in: `full_access` when it is
@@ -3054,7 +3057,7 @@ OAuth and MCP-server connections for the Settings page and per-agent grants
 
 ### Messaging
 
-Settings → Messaging: connect, pair and run the Discord bridge
+Settings → Connectors → Messaging: connect, pair and run the Discord bridge
 ([Discord guide](/guides/discord)). The routes call the same functions as
 `gaia discord`. **Every route is local-PC only, reads included:** the status
 carries the pairing code, so a request over mobile access or from another
@@ -3110,7 +3113,7 @@ computer gets a 403. Mutating routes also require the `X-Gaia-UI: 1` header.
 
 ### Automations
 
-Settings → Automations: list, pause, resume and remove the reminders,
+Settings → Abilities → Automations: list, pause, resume and remove the reminders,
 summaries, alerts and triggers GAIA runs on its own
 ([Automations guide](/guides/automations)). The routes read and write the same
 store as `gaia automation`. **Every route is local-PC only, reads included:** a
@@ -4154,7 +4157,7 @@ input or output count is counted in `uncounted` rather than as zero.
     model: `local`, `place`, tokens, `tokens_per_second` weighted by tokens
     written, median `first_token_seconds`, `usd` for a cloud model, and `time`,
     the average seconds per answer spent `loading`, in the `model`, in `tools`
-    and `other`, never time spent waiting for the user's approval), `speed_by_day` (each local model's median writing speed per
+    and `other`, never time spent waiting for the user's approval; answers too short to time count toward no speed), `speed_by_day` (each local model's median writing speed per
     day within its most common `prompt_band`, with `slower` set on a day more
     than 15% below the 14 days before it), `rate_cards` (cloud list prices per
     million tokens, cheapest input first) and `price_source`. Savings aren't

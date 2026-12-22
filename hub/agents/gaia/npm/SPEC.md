@@ -620,7 +620,7 @@ model is loaded — `/v1/gaia/init` answers that.
 `/memory` view: `{ "available", "reason", "stats", "contexts", "shown",
 "total", "items" }`. `available: false` means the session has no live memory
 store (Lemonade down, embedding model not pulled, disabled via env, or turned
-off under Settings › Features) — `reason`
+off under Settings › Abilities › Features) — `reason`
 names why, so an outage never renders as "you have no memories". This is the
 daemon-transport counterpart of the stdio `MEMORY_DUMP_QUERY` sentinel; both
 paths call the same `build_memory_dump()` and return the identical shape.
