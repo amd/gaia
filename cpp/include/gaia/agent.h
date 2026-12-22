@@ -534,9 +534,13 @@ protected:
     void advanceClockForTest(std::chrono::steady_clock::duration d) { clockSkew_ += d; }
 
     /// This agent holds a chat: its turns go to the model's conversation slot
-    /// (LemonadeClient::conversationSlot); side questions and summaries never do.
+    /// (LemonadeClient::conversationSlot); side questions and summaries go to its side slot.
     /// A helper running beside it leaves this off.
     void setPinsConversationSlot(bool pins) { pinsConversationSlot_ = pins; }
+
+    /// The private folder a very large tool result is saved to (AgentConfig::toolResultSummaries);
+    /// "" (the default) sends such a result clipped, with a notice saying why.
+    void setToolResultFolder(std::string dir) { toolResultFolder_ = std::move(dir); }
 
     /// Initialize the agent after construction.
     /// Call this at the end of subclass constructors to register tools.
@@ -787,6 +791,11 @@ private:
     /// Say, once per conversation, that the oldest turns no longer reach the model.
     void tellHistoryDropped(int turns, long tokens);
 
+    /// One summary side call: no tools, thinking off, the side slot, bounded in time, its tokens
+    /// charged to the budget. `replyTokens` is the reply's own budget, before reasoning headroom.
+    LlmResult callSummarizer(const std::string& system, const std::string& prompt, const AgentConfig& cfg,
+                             int replyTokens);
+
     /// One summarizer call: the notes it wrote, cut to `notesCap` tokens.
     std::string writeSummaryNotes(const std::string& prompt, const AgentConfig& cfg, int notesCap);
 
@@ -798,6 +807,19 @@ private:
     /// Serialize a tool result for the conversation, keeping the full text in
     /// the output store when it has to be clipped.
     std::string recordToolOutput(const json& toolResult, int maxChars);
+
+    /// `full`, stored as output `id`, cut to its head and tail with a marker naming the id.
+    static std::string clippedOutput(const std::string& full, int maxChars, int id);
+
+    /// `toolResult` as the model sees it: recordToolOutput(), or, for a result too large for the
+    /// window, a summary or a saved-file notice (tool_result_summary.h). A tier that fails is
+    /// logged, shown as a warning, and sent clipped with a notice naming why.
+    std::string toolResultForModel(const std::string& tool, const json& toolArgs, const json& toolResult,
+                                   const AgentConfig& cfg);
+
+    /// One side call, thinking off and off the conversation's slot: a short summary of `text`.
+    std::string summarizeToolText(const std::string& tool, const json& toolArgs, const std::string& text,
+                                  const AgentConfig& cfg);
 
     /// The most characters of `tool`'s result that go into the conversation.
     int resultCharLimit(const std::string& tool, const AgentConfig& cfg) const;
@@ -1032,6 +1054,7 @@ private:
     // A summary call is running: thinking off, and at most this many seconds.
     int sideCallTimeoutSec_ = 0;
     bool pinsConversationSlot_ = false;
+    std::string toolResultFolder_;  // where a very large tool result is saved; "" for none
     // callLlmResilient is sending the chat's own history: the one call that may take its slot.
     bool chatCall_ = false;
 

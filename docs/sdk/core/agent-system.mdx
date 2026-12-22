@@ -529,16 +529,24 @@ per-result character budgets, not measured remaining tokens.
 ### Summarized and saved results
 
 A chunk index still costs a large share of a small window, so the largest
-results are handled in two further tiers, sized against the same context window
-(tokens estimated as characters / 3.6):
+results are handled in two further tiers, sized against the window the model is
+actually loaded with rather than the device-profile window the budgets above use
+(tokens estimated as the larger of characters and UTF-8 bytes, divided by 3.6):
 
 | Result size | What the model sees |
 |-------------|---------------------|
 | Up to a quarter of the window (at least 4,096 tokens) | The result, or its chunk index as above |
 | Over a quarter of the window | A summary written by the agent's own model, plus the `artifact` handle and index of the whole text |
-| Over half the window (at least 16,384 tokens) | Saved whole to a file in the agent's scratch folder; the model gets the path, size, the first 2,000 characters, and the `search_file_content` / `read_file` calls that search and page it |
+| Over half the window (at least 16,384 tokens, but never more than one summary call can read in the window) | Saved whole to a file in the agent's scratch folder; the model gets the path, size, the first 2,000 characters, and the `search_file_content` / `read_file` calls that search and page it |
 
-On a 32K window the two cut-offs are 8K and 16K tokens; on a 256K window, 64K and 128K. A
+On a 32K window the two cut-offs are 8K and 16K tokens; on a 256K window, 64K and 128K. A GPU
+model loaded at the 32K floor gets the 32K cut-offs, not the 64K profile's. A summary
+request needs 3,072 tokens beside the result, and dense text such as base64 or CJK
+can cost a token every three bytes, so on a smaller window a result is saved once one
+summary call could no longer read it at that rate: on 8K and 16K windows a result is
+saved past 4,266 and 11,093 tokens, and on a 4K window everything past 4,096 is saved.
+The rate applies to every result, not only dense ones, so on a 16K window English
+results over 11,093 estimated tokens are now saved where they used to be summarized. A
 summarized result carries `summarized: true`, `summary`, a `note` saying it is a
 summary and how to read the exact text, plus `artifact`, `index` and `fetch`.
 The summary call has no tools, thinking off, a 512-token reply, and the result
@@ -564,6 +572,13 @@ readable through `read_tool_output`.
 Summaries are **on by default**. Pass `tool_result_summaries=False` to the
 agent, or set `GAIA_TOOL_RESULT_SUMMARIES=off` (`on` forces them on; any other
 value is an error at construction), to keep the chunk index for every result.
+
+gaiacpp applies the same tiers, exclusions, notices and switch, with three
+differences: it sizes them from the window the model is actually loaded with,
+and saves a result to the file once one summary call could no longer read it in
+that window; it never summarizes a result that fits its clip limit; and the
+handle it gives is `output_id`, with no index. See
+[Keeping the conversation in the window](/cpp/gaiacpp-architecture#keeping-the-conversation-in-the-window).
 
 ## Evicting stale tool results
 

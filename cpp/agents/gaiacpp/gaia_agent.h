@@ -713,6 +713,7 @@ private:
     std::function<bool(const std::string& path)> openGrantedPath_;
     std::function<bool()> goalRunCheck_;
     std::function<bool()> unattendedCheck_;
+    bool canAskForPaths() const;  // whether a tool call outside the folders asks the user, rather than being refused
     std::function<bool(const std::string&)> shellReadStaysInside_;  // unset with full access
     std::function<bool()> preApproved_;  // GAIA_AUTO_APPROVE_TOOLS is answering approvals now
     bool preApprovalActive() const { return preApproved_ && preApproved_(); }

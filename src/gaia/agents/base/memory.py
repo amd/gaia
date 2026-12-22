@@ -2090,12 +2090,19 @@ class MemoryMixin(ProceduralMemoryMixin):
             self._reminder_last_turn_at = None
             return
 
-        from gaia.agents.base.memory_store import MemoryStore
+        from gaia.agents.base.memory_store import MemoryStore, resolve_memory_db_path
 
         # Step 1: Open/create DB, apply schema migrations
-        self._memory_store = MemoryStore(db_path)
-        # An erase from another chat or window shows up as a higher count.
-        self._seen_erase_count: Optional[int] = self._memory_store.erase_count()
+        try:
+            self._memory_store = MemoryStore(db_path)
+            # An erase from another chat or window shows up as a higher count.
+            self._seen_erase_count: Optional[int] = self._memory_store.erase_count()
+        except sqlite3.Error as e:
+            from gaia.home_repair import DamagedMemoryError, is_sqlite_damage
+
+            if not is_sqlite_damage(e):
+                raise
+            raise DamagedMemoryError(db_path or resolve_memory_db_path()) from e
 
         self._memory_context = context
         self._auto_extract_enabled = True

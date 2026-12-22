@@ -44,7 +44,7 @@ def patch_lemonade(monkeypatch, fixture_file: str):
     def fake_get_status(self):
         return make_status()
 
-    def fake_get_system_info(self):
+    def fake_get_system_info(self, **_kwargs):
         return data
 
     monkeypatch.setattr(LemonadeClient, "get_status", fake_get_status, raising=False)

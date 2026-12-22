@@ -146,12 +146,19 @@ test('content growing above a reader 40px from the bottom holds them', async ({ 
 for (const locale of ['en', 'ar']) {
     test(`dragging the scrollbar up mid-stream holds the reader (${locale})`, async ({ page }) => {
         await streamingChat(page, locale);
-        // A point on the list's own scrollbar that nothing else (a resize handle) covers.
+        // Follow runs every 100ms, so mid-stream the thumb floats above the track's end
+        // and a press can land on the track below it. Press with the thumb at the end.
+        await page.evaluate(() => { (window as unknown as { __pauseStream: boolean }).__pauseStream = true; });
+        await expect.poll(() => distFromBottom(page), { timeout: 3_000 }).toBeLessThan(2);
+        // The middle of the thumb, on a column of the list's own scrollbar that nothing else covers.
         const grip = await list(page).evaluate((el) => {
             const box = el.getBoundingClientRect();
             const gutter = el.offsetWidth - el.clientWidth;
             const rtl = getComputedStyle(el).direction === 'rtl';
-            const y = box.bottom - 30;
+            // Arrow buttons are as long as the bar is wide; the thumb's length follows the visible share.
+            const track = el.clientHeight - 2 * gutter;
+            const thumb = Math.max(gutter, (track * el.clientHeight) / el.scrollHeight);
+            const y = box.bottom - gutter - thumb / 2;
             for (let i = 0; i < gutter; i++) {
                 const x = rtl ? box.left + 0.5 + i : box.right - 0.5 - i;
                 if (document.elementFromPoint(x, y) === el) return { x, y, gutter };
@@ -161,14 +168,17 @@ for (const locale of ['en', 'ar']) {
         expect(grip.gutter, 'no classic scrollbar to drag').toBeGreaterThan(0);
         expect(grip.x, 'the scrollbar is covered by another element').toBeGreaterThan(0);
         const { x, y } = grip;
+        const start = await scrollTop(page);
         await page.mouse.move(x, y);
         await page.mouse.down();
+        await page.evaluate(() => { (window as unknown as { __pauseStream: boolean }).__pauseStream = false; });
         for (let step = 1; step <= 10; step++) {
             await page.mouse.move(x, y - 15 * step);
             await page.waitForTimeout(30);
         }
         await page.waitForTimeout(300);
         const held = await scrollTop(page);
+        expect(start - held, 'the drag did not move the view up; the press missed the thumb').toBeGreaterThan(100);
         await page.waitForTimeout(1000);
         // A held thumb keeps its pixel spot as the reply grows, which nudges scrollTop a few px.
         expect(Math.abs((await scrollTop(page)) - held), 'the view snapped back during the drag').toBeLessThan(20);

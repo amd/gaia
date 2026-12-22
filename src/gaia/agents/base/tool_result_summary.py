@@ -24,13 +24,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from gaia.agents.base.context_eviction import estimate_tokens
+from gaia.agents.base.context_eviction import CHARS_PER_TOKEN, estimate_tokens
 from gaia.agents.base.planted_instructions import (
     PLANTED_INSTRUCTIONS_GUIDANCE,
     PLANTED_INSTRUCTIONS_KEY,
@@ -51,8 +52,15 @@ SUMMARIZE_FLOOR_TOKENS = 4096
 SPILL_WINDOW_FRACTION = 0.5
 SPILL_FLOOR_TOKENS = 16384
 
+#: Tokens a byte of text is guessed to cost when no measured rate is known: a
+#: third, as gaiacpp guesses, because one result can be denser than the chat.
+GUESSED_TOKENS_PER_BYTE = 1.0 / 3
+
 #: Reply budget of the summary call.
 SUMMARY_MAX_TOKENS = 512
+#: What a summary request needs beside the result: instructions, framing, the
+#: reply and reasoning headroom. Matches gaiacpp's ``kSummaryRequestOverheadTokens``.
+SUMMARY_REQUEST_OVERHEAD_TOKENS = 512 + SUMMARY_MAX_TOKENS + 2048
 SUMMARY_MAX_CHARS = 3000
 #: Characters of a saved result shown in its notice.
 SPILL_PREVIEW_CHARS = 2000
@@ -125,20 +133,47 @@ class Thresholds:
     spill_tokens: int
 
     @classmethod
-    def for_window(cls, window_tokens: int) -> "Thresholds":
+    def for_window(
+        cls,
+        window_tokens: int,
+        tokens_per_byte: float = GUESSED_TOKENS_PER_BYTE,
+    ) -> "Thresholds":
         if not isinstance(window_tokens, int) or window_tokens < 1:
             raise ValueError(
                 f"context window must be a positive token count, got {window_tokens!r}"
+            )
+        if (
+            isinstance(tokens_per_byte, bool)
+            or not isinstance(tokens_per_byte, (int, float))
+            or not math.isfinite(tokens_per_byte)
+            or tokens_per_byte <= 0
+        ):
+            raise ValueError(
+                f"tokens per byte must be a positive number, got {tokens_per_byte!r}"
             )
         summarize = max(
             SUMMARIZE_FLOOR_TOKENS, int(window_tokens * SUMMARIZE_WINDOW_FRACTION)
         )
         spill = max(SPILL_FLOOR_TOKENS, int(window_tokens * SPILL_WINDOW_FRACTION))
-        return cls(summarize, max(spill, summarize + 1))
+        # One summary call has to fit the loaded window, or it overflows every
+        # time. Sizes here are estimates (characters or UTF-8 bytes / 3.6), and
+        # dense text such as CJK or base64 costs more real tokens: scale the
+        # room by how much denser it is.
+        real_per_estimated = tokens_per_byte * CHARS_PER_TOKEN
+        readable = math.floor(
+            (window_tokens - SUMMARY_REQUEST_OVERHEAD_TOKENS) / real_per_estimated
+        )
+        return cls(summarize, max(summarize, min(spill, readable)))
 
     def tier(self, text: str) -> str:
         """``"verbatim"``, ``"summarize"`` or ``"spill"`` for a result of *text*."""
-        tokens = estimate_tokens(text)
+        # Characters / 3.6, but never less than UTF-8 bytes / 3.6: a CJK
+        # character is three bytes and can be a token itself, so counting it as
+        # one character would size dense text as if it were English.
+        tokens = max(
+            estimate_tokens(text),
+            math.ceil(len(text.encode("utf-8", "surrogatepass")) / CHARS_PER_TOKEN),
+        )
         if tokens > self.spill_tokens:
             return "spill"
         if tokens > self.summarize_tokens:
