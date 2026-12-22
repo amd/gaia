@@ -48,6 +48,7 @@ TEST(NullRedirectTest, ARedirectToNulGoesToDevNull) {
         {"v=$(git describe 2>nul)", "v=$(git describe 2>/dev/null)"},
         {"echo \"v $(git describe 2>nul) $(a $(b 2>nul))\"", "echo \"v $(git describe 2>/dev/null) $(a $(b 2>/dev/null))\""},
         {"v=`git describe 2>nul`", "v=`git describe 2>/dev/null`"},
+        {"[[ -n $(git describe 2>nul) && a > nul ]] 2>nul", "[[ -n $(git describe 2>/dev/null) && a > nul ]] 2>/dev/null"},
         {"diff <(ls a 2>nul) b", "diff <(ls a 2>/dev/null) b"},
         // The words around a heredoc change; its lines do not.
         {"cat <<EOF >nul\nls 2>nul\nEOF\nls 2>nul", "cat <<EOF >/dev/null\nls 2>nul\nEOF\nls 2>/dev/null"},
@@ -138,5 +139,12 @@ TEST(NullRedirectTest, GitBashLeavesNoFileNamedNul) {
         EXPECT_EQ(entries(), std::vector<std::string>{"nul.txt"});
     }
     fs::remove_all(dir);
+}
+#else
+// Off Windows nul is a file like any other, so writing it asks.
+TEST(NullRedirectTest, NulIsAnOrdinaryFileOffWindows) {
+    EXPECT_EQ(bashCommandAsRun("ls 2>nul"), "ls 2>nul");
+    EXPECT_FALSE(isReadOnlyShellCommand("ls 2>nul"));
+    EXPECT_TRUE(isReadOnlyShellCommand("ls 2>/dev/null"));
 }
 #endif

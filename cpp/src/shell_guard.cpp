@@ -2965,8 +2965,12 @@ void findNulTargets(const std::string& text, size_t offset, int depth, std::vect
     std::vector<Token> tokens;
     if (depth > kMaxDepth || !Lexer(text).run(tokens)) return;
     static const std::set<std::string> toFile = {">", ">>", ">|", ">&", "&>", "&>>", "<", "<>"};
+    size_t compared = 0;  // tokens before this one sit in a comparison
     for (size_t t = 0; t < tokens.size(); ++t) {
-        t = comparisonEnd(tokens, t);
+        if (t >= compared) {
+            const size_t end = comparisonEnd(tokens, t);
+            if (end != t) compared = end + 1;
+        }
         const Token& token = tokens[t];
         if (token.kind != Token::WordT) continue;
         for (const Part& part : token.word.parts) {
@@ -2974,7 +2978,7 @@ void findNulTargets(const std::string& text, size_t offset, int depth, std::vect
                 findNulTargets(part.text, offset + part.at, depth + 1, found);
             }
         }
-        if (t == 0 || tokens[t - 1].kind != Token::Redir || !toFile.count(tokens[t - 1].text)) continue;
+        if (t == 0 || t < compared || tokens[t - 1].kind != Token::Redir || !toFile.count(tokens[t - 1].text)) continue;
         const size_t length = token.end - token.begin;
         if (isNulWord(text.substr(token.begin, length))) found.emplace_back(offset + token.begin, length);
     }
