@@ -118,7 +118,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Getting started › First-time setup › Download",
-        "GAIA downloads everything it listed, with the size, speed and time left for each part. You can leave it running; **Cancel** keeps what finished.",
+        "GAIA downloads everything it listed, with one bar for the whole download, its speed and the time left. You can close the window and GAIA carries on in the background, unless you turned off **Keep running when the window closes** in Settings; the line under the title says which applies. **Cancel** keeps what finished.",
     ),
     (
         "agent_ui",
@@ -128,12 +128,12 @@ SECTIONS = (
     (
         "agent_ui",
         "Getting started › First-time setup › Ready",
-        "When setup says **GAIA is ready**, press **Start chatting**.",
+        "GAIA says hello and offers a few first jobs that suit the model and agent you chose.\nPick one, or press **Start chatting**.",
     ),
     (
         "agent_ui",
         "Getting started › First-time setup",
-        "Something went wrong? Open **Having trouble?** at the bottom of any setup screen, or see Setup in detail.",
+        "Something went wrong? Open **Logs and report** beside the steps on any setup screen, or see Setup in detail.",
     ),
     (
         "agent_ui",
@@ -233,7 +233,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Getting started › Setup in detail › Download › Progress, dropped connections and optional extras",
-        "**Download** lists everything that comes to this PC, with its size and\nwhere it comes from: the model server, the model runtime, Python packages,\nthe GAIA agent and each model. Models show per-model and overall progress\nwith speed and time left. Before the models start, the line under the list\nnames the part being set up and how far its download is. **Cancel** sits in\nthe bottom bar while setup works, including while GAIA's model server\nstarts on Check this PC. Cancel keeps what finished, and **Retry** or\n**Resume** continues from there. A dropped connection is waited out for up\nto two minutes before a download fails; to fail straight away instead,\nuntick **Keep trying if the connection drops** on Customize. While setup\nruns, a failed model's **Retry** appears once the other downloads finish. Optional\nextras can be added here too: they download once the rest is ready, so\nsetup doesn't wait for them, and the Ready screen names any still coming.\nExtras you add are remembered if you quit setup. If you stop with only\nextras left, **Finish without the extras** checks the rest and finishes.",
+        "**Download** lists everything that comes to this PC, with its size and\nwhere it comes from: the model server, the model runtime, Python packages,\nthe GAIA agent and each model. Models show per-model and overall progress\nwith speed and time left. Before the models start, the line above the list\nnames the part being set up and how far its download is. **Cancel** sits in\nthe bottom bar while setup works, including while GAIA's model server\nstarts on Check this PC. Cancel keeps what finished, and **Retry** or\n**Resume** continues from there. A dropped connection is waited out for up\nto two minutes before a download fails; to fail straight away instead,\nuntick **Keep trying if the connection drops** on Customize. While setup\nruns, a failed model's **Retry** appears once the other downloads finish. Optional\nextras can be added here too: they download once the rest is ready, so\nsetup doesn't wait for them, and the Ready screen names any still coming.\nExtras you add are remembered if you quit setup. If you stop with only\nextras left, **Finish without the extras** checks the rest and finishes.",
     ),
     (
         "agent_ui",
@@ -243,7 +243,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Getting started › Setup in detail › Test › What is tested, and what a failure offers",
-        "**Test** runs what you downloaded, because a download doesn't prove it\nworks: the server answers, the chat model loads and answers, the vision\nmodel names the colour of a test image, the embedding model makes an\nembedding, each extra does its job, and GAIA answers one real message,\non the cloud model when you chose one.\nSetup says it's ready only when the required tests pass. A failed test\nshows the error with **Test again**, **Choose another model** and, for a\nbroken model, an option to download it again. **Choose another model**\ngoes back to **Your setup**, where you can switch to a cloud model or\n**Customize** the local ones. A model that failed for\nany other reason, such as too little free memory or an empty answer,\nkeeps its file: its **Retry** tests it again without downloading it. When\nthe model server stops partway through a test, or can't get the graphics\nmemory it needs, setup says the file is fine and that another program may be\nusing the PC's graphics memory: close it and choose **Test again**, or choose\na smaller model. A\ntest that doesn't finish in time stops with an error instead of hanging. Running `gaia init`\nyourself beforehand also works.",
+        "**Test** runs what you downloaded, because a download doesn't prove it\nworks: the server answers, the chat model loads and answers, the vision\nmodel names the colour of a test image, the embedding model makes an\nembedding, each extra does its job, and GAIA answers one real message,\non the cloud model when you chose one.\nSetup says it's ready only when the required tests pass. When one fails, the\ntitle says what went wrong and that your downloads are kept. A failed test\nshows the error with **Test again**, **Choose another model** and, for a\nbroken model, an option to download it again. **Choose another model**\ngoes back to **Your setup**, where you can switch to a cloud model or\n**Customize** the local ones. A model that failed for\nany other reason, such as too little free memory or an empty answer,\nkeeps its file: its **Retry** tests it again without downloading it. When\nthe model server stops partway through a test, or can't get the graphics\nmemory it needs, setup says the file is fine and that another program may be\nusing the PC's graphics memory: close it and choose **Test again**, or choose\na smaller model. A\ntest that doesn't finish in time stops with an error instead of hanging. Running `gaia init`\nyourself beforehand also works.",
     ),
     (
         "agent_ui",
@@ -253,12 +253,12 @@ SECTIONS = (
     (
         "agent_ui",
         "Getting started › Setup in detail › If setup has trouble",
-        "Open **Having trouble?** at the bottom of any step for its log and **Save a troubleshooting report**.",
+        "Open **Logs and report**, beside the steps on every screen (at the top in a narrow window), for each step's log and **Save a troubleshooting report**.",
     ),
     (
         "agent_ui",
         "Getting started › Setup in detail › If setup has trouble › Logs, the troubleshooting report and a failed first run",
-        "Each step keeps a log. The logs and **Save a troubleshooting report** sit\nunder **Having trouble?** at the bottom of every step, which opens by\nitself when a step fails. A redrawn progress bar shows only its last line.\n**Save a troubleshooting report** saves setup's logs, GAIA's logs and\nthis PC's details in one file. API keys and other secrets are removed from\nthe logs, but a log can quote your chats, so look it over before you share\nit. A copy stays in `~/.gaia`.\n\nIf that first-launch setup fails (for example, too little free memory to\nload the model), the new-chat screen shows GAIA's error and a **Choose a\nmodel** button, so you can switch to a cloud model or a smaller one before\nyour first message. Setup runs again on the next launch.",
+        "Each step keeps a log. The logs and **Save a troubleshooting report** sit\nunder **Logs and report**, beside the steps on every screen. They open by\nthemselves, right under the message, when a step fails. A redrawn progress bar shows only its last line.\n**Save a troubleshooting report** saves setup's logs, GAIA's logs and\nthis PC's details in one file. API keys and other secrets are removed from\nthe logs, but a log can quote your chats, so look it over before you share\nit. A copy stays in `~/.gaia`.\n\nIf that first-launch setup fails (for example, too little free memory to\nload the model), the new-chat screen shows GAIA's error and a **Choose a\nmodel** button, so you can switch to a cloud model or a smaller one before\nyour first message. Setup runs again on the next launch.",
     ),
     (
         "agent_ui",
@@ -364,6 +364,11 @@ SECTIONS = (
         "agent_ui",
         "What you can do › Work with your files › Undo",
         "**Undo this turn** puts back the files GAIA edited, even after a restart. It tells you when a command changed something it couldn't track.\n\n**Good for:** letting GAIA try things without worrying. · Undo a turn",
+    ),
+    (
+        "agent_ui",
+        "What you can do › Work with your files › Chats with their own icons",
+        "GAIA gives each chat a colored icon when it names it, so you can spot the right one at a glance. Pick another icon or color whenever you like.\n\n**Good for:** finding the trip, the recipe or the bug in a long list. · Your chats",
     ),
     (
         "agent_ui",
@@ -863,7 +868,17 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Your chats › The sidebar",
-        "- **Sidebar:** search, New chat, **Memory**, **Scheduled**, **Connectors**,\n  **Documents** and **Skills**, then your chats. Memory opens as a page;\n  Scheduled and Documents open as dialogs over your chat; Connectors and\n  Skills open their tabs in Settings.\n  **Needs you** at the top holds chats waiting on a permission or a question;\n  **Pinned** comes next, then Today, Yesterday, Previous 7 days\n  and older. A dot on each chat says whether it is running, waiting for you, done\n  or failed; a finished chat keeps its dot until you open it. Eval and\n  scheduled runs are hidden behind **Show background runs** at the end of\n  the list. To rename a chat, double-click it or click the pencil on its row;\n  Enter saves, Escape cancels. Right-click any chat in the sidebar to open its\n  menu with **Rename**, **Pin**, **Copy session ID**, **Copy title** and\n  **Delete**. Deleting a chat hides it at once and shows a toast with **Undo**\n  for 10 seconds; Undo brings it back where it was. On a phone, each chat has one\n  **⋯** button instead of the pencil, pin and delete icons; it opens the same\n  menu, and Delete acts at once the same way. At the bottom: where answers are generated\n  right now (the place, such as Local or Fireworks AI, above the model's name;\n  hover for the full text),\n  notifications, mobile access and Settings. Collapse it with `Ctrl+B` (`⌘B` on macOS).",
+        "- **Sidebar:** search, New chat, **Memory**, **Usage**, **Scheduled**, **Connectors**,\n  **Documents** and **Skills**, then your chats. Memory opens as a page;\n  Scheduled and Documents open as dialogs over your chat; Connectors and\n  Skills open their tabs in Settings.\n  **Needs you** at the top holds chats waiting on a permission or a question;\n  **Pinned** comes next, then Today, Yesterday, Previous 7 days\n  and older. A ring and a word on each chat say how it stands: **Working**,\n  **Needs your OK**, **Has a question**, **Ready**, **Stopped** or **Failed**. A finished chat keeps\n  its ring and word until you open it, then goes back to a plain line; a failed\n  one keeps its ring until your next message. The chat you have open also says\n  which step it is on. Chats with the same title show when each was last used,\n  so you can tell them apart. Eval and\n  scheduled runs are hidden behind **Show background runs** at the end of\n  the list. To rename a chat, double-click it or click the pencil on its row;\n  Enter saves, Escape cancels. Right-click any chat in the sidebar to open its\n  menu with **Rename**, **Change icon**, **Pin**, **Copy session ID**, **Copy title** and\n  **Delete**. Deleting a chat hides it at once and shows a toast with **Undo**\n  for 10 seconds; Undo brings it back where it was. On a phone, each chat has one\n  **⋯** button instead of the pencil, pin and delete icons; it opens the same\n  menu, and Delete acts at once the same way.",
+    ),
+    (
+        "agent_ui",
+        "Documents, files and history › Your chats › The bottom of the sidebar",
+        "Here you see where answers are generated right now (the place, such as Local or\nFireworks AI, above the model's name; hover for the full text), then notifications,\nmobile access and Settings. Collapse the sidebar with `Ctrl+B` (`⌘B` on macOS).",
+    ),
+    (
+        "agent_ui",
+        "Documents, files and history › Your chats › Chat icons",
+        "- When GAIA names a chat, it also gives it a small colored icon, such as a plane for\n  a trip or a bug for a code problem. It comes with the title, in the same request, so nothing\n  extra is sent. If the model names no icon, GAIA picks one from the words in the title. Older chats\n  get theirs that way too, and a chat with no clear topic keeps a plain speech bubble.\n- While a chat works, waits for you or has failed, that status shows in the icon's place.\n- To change one, right-click the chat (on a phone, tap **⋯**) and choose **Change icon**,\n  then pick an icon and a color. GAIA never replaces an icon you picked; **Let GAIA pick**\n  hands it back. Renaming a chat changes its icon only when the new name clearly fits another.\n- To turn them off, switch off **Chat icons** in **Settings → General**. Only the icons you\n  picked yourself still show.",
     ),
     (
         "agent_ui",
@@ -1503,7 +1518,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Settings and troubleshooting › Settings",
-        "| Group | Section | What's there | Where it's explained |\n|---|---|---|---|\n| **General** | **General** | Language, appearance, colors, resource stats, shortcuts; in the desktop app the tray switches and updates | The tray, updates |\n|  | **About** | The version with **Copy version**; links to what's new, the documentation, the issue tracker and the license | Below |\n| **Models** | **Agent** | The agent program, the model in use, context size and thinking level | The model in use |\n|  | **Model provider** | Where chat runs (Local, AMD LLM Gateway, Cloud), models on this PC, cloud providers and keys, this month's cloud spend | Choose where GAIA runs, Choose a model |\n|  | **Image creation** | The model, size and steps GAIA uses to make pictures | Below |\n|  | **Read aloud** | The voice, the speed, and whether every reply is read | Read aloud |\n|  | **Setup** | What setup chose, and **Run setup again** | Setup in detail |\n| **Abilities** | **Features** | How much of GAIA runs: Automatic, Light, Balanced or Full | Features |\n|  | **Skills** | What GAIA can load and where each skill came from | Skills |\n|  | **Automations** | Reminders, summaries, alerts and triggers | Automations |\n|  | **Browser** | Logins and history imported from your browser, and **Clear browsing data** | Browser pane |\n| **Connectors** | **Connectors** | Your accounts and services | Connectors |\n|  | **Messaging** | Discord | Discord |\n|  | **Phones and tablets** | Phones paired with the GAIA phone app; shown only when phone pairing is on | Phone App |",
+        "| Group | Section | What's there | Where it's explained |\n|---|---|---|---|\n| **General** | **General** | Language, appearance, colors, chat icons, resource stats, shortcuts; in the desktop app the tray switches and updates | The tray, updates |\n|  | **About** | The version with **Copy version**; links to what's new, the documentation, the issue tracker and the license | Below |\n| **Models** | **Agent** | The agent program, the model in use, context size and thinking level | The model in use |\n|  | **Model provider** | Where chat runs (Local, AMD LLM Gateway, Cloud), models on this PC, cloud providers and keys, this month's cloud spend | Choose where GAIA runs, Choose a model |\n|  | **Image creation** | The model, size and steps GAIA uses to make pictures | Below |\n|  | **Read aloud** | The voice, the speed, and whether every reply is read | Read aloud |\n|  | **Setup** | What setup chose, and **Run setup again** | Setup in detail |\n| **Abilities** | **Features** | How much of GAIA runs: Automatic, Light, Balanced or Full | Features |\n|  | **Skills** | What GAIA can load and where each skill came from | Skills |\n|  | **Automations** | Reminders, summaries, alerts and triggers | Automations |\n|  | **Browser** | Logins and history imported from your browser, and **Clear browsing data** | Browser pane |\n| **Connectors** | **Connectors** | Your accounts and services | Connectors |\n|  | **Messaging** | Discord | Discord |\n|  | **Phones and tablets** | Phones paired with the GAIA phone app; shown only when phone pairing is on | Phone App |",
     ),
     (
         "agent_ui",
@@ -1513,12 +1528,12 @@ SECTIONS = (
     (
         "agent_ui",
         "Settings and troubleshooting › Settings › General",
-        "Language, appearance (Light, Dark, Match system), colors, **Show resource usage in chats** and **Choose stats** (which stats the strip shows, and °C or °F), shortcuts, and in the desktop app the tray switches and updates. Going back to an earlier version is under **General → Updates** (**Install a specific version…**, or **Go back to GAIA** a version).\n\n**Language** switches the app's labels between **English**, **العربية\n(Arabic)**, **Português do Brasil**, **Español Latino Americano** and\n**Deutsch**. On first launch GAIA picks the PC's language when it has it, so any\nSpanish system (es-MX, es-AR, es-ES and so on) starts in Latin American Spanish,\nand any German one (de-DE, de-AT, de-CH) in German. In Arabic the\nwhole layout reads right to left, with the sidebar on the right, and each label\nkeeps its English in brackets, such as \"محادثة جديدة (New chat)\", set smaller\nand lighter so the Arabic leads. It changes the app, not the language GAIA\nanswers in, and this device remembers it. In every language, each paragraph of an answer runs in\nits own direction, so an answer mixing Arabic and English shows each part the\nright way round, and code always reads left to right.\n\n**Appearance** switches the app between **Light** and **Dark**, or **Match\nsystem** to follow your computer's setting. It is the dark mode switch; the\npalettes below change the colors within it.",
+        "Language, appearance (Light, Dark, Match system), colors, **Chat icons** (whether chats show the icon GAIA picked), **Show resource usage in chats** and **Choose stats** (which stats the strip shows, and °C or °F), shortcuts, and in the desktop app the tray switches and updates. Going back to an earlier version is under **General → Updates** (**Install a specific version…**, or **Go back to GAIA** a version).\n\n**Language** switches the app's labels between **English**, **العربية\n(Arabic)**, **Português do Brasil**, **Español Latino Americano** and\n**Deutsch**. On first launch GAIA picks the PC's language when it has it, so any\nSpanish system (es-MX, es-AR, es-ES and so on) starts in Latin American Spanish,\nand any German one (de-DE, de-AT, de-CH) in German. In Arabic the\nwhole layout reads right to left, with the sidebar on the right, and each label\nkeeps its English in brackets, such as \"محادثة جديدة (New chat)\", set smaller\nand lighter so the Arabic leads. It changes the app, not the language GAIA\nanswers in, and this device remembers it. In every language, each paragraph of an answer runs in\nits own direction, so an answer mixing Arabic and English shows each part the\nright way round, and code always reads left to right.\n\n**Appearance** switches the app between **Light** and **Dark**, or **Match\nsystem** to follow your computer's setting. It is the dark mode switch; the\npalettes below change the colors within it.",
     ),
     (
         "agent_ui",
         "Settings and troubleshooting › Settings › General",
-        "**Colors** keeps the warm gray look by default. Pick one of eight palettes\ninstead (Stone and ink, Blue marble, Glacier, Forest floor, Sage and mist,\nBasalt and lichen, Graphite and gold, Dusk), or **Custom** to choose your own\naccent and background tint. Each works in light and dark, and with custom\ncolors the text shades adjust on their own so everything stays readable.",
+        "**Colors** uses Slate, a neutral gray, by default. Pick one of eight palettes\ninstead (Stone and ink, Blue marble, Glacier, Forest floor, Sage and mist,\nBasalt and lichen, Graphite and gold, Dusk), or **Custom** to choose your own\naccent and background tint. Each works in light and dark, and with custom\ncolors the text shades adjust on their own so everything stays readable.",
     ),
     (
         "agent_ui",
