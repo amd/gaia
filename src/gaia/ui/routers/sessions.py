@@ -26,7 +26,7 @@ from gaia.llm.hybrid import is_hybrid_model
 from gaia.llm.lemonade_client import cloud_model_provider
 from gaia.llm.surface_hints import AGENT_UI_SETUP_HINT
 
-from .. import answer_retry, followups
+from .. import answer_retry, chat_icons, followups
 from .. import permissions as session_permissions
 from .. import session_environment
 from .._chat_helpers import (
@@ -489,6 +489,23 @@ async def get_session(session_id: str, db: ChatDatabase = Depends(get_db)):
     return await _session_response(db, session)
 
 
+def _check_icon(request: UpdateSessionRequest) -> None:
+    """400 for an icon or hue the chat list can't draw."""
+    if request.icon_hue is not None and request.icon in (None, "auto"):
+        raise HTTPException(
+            status_code=400, detail="icon_hue needs the icon it colours: send icon too."
+        )
+    for value, field, known in (
+        (request.icon, "icon", ("auto", *chat_icons.ICONS)),
+        (request.icon_hue, "icon_hue", chat_icons.HUES),
+    ):
+        if value is not None and value not in known:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unknown {field} '{value}'. Use one of: {', '.join(known)}.",
+            )
+
+
 @router.put("/api/sessions/{session_id}", response_model=SessionResponse)
 async def update_session(
     session_id: str,
@@ -498,6 +515,7 @@ async def update_session(
 ):
     """Update session title, system prompt, or linked documents."""
     _reject_unknown_agent_type(request.agent_type)
+    _check_icon(request)
     if (
         request.agent_type is not None
         or request.device is not None
@@ -551,6 +569,8 @@ async def update_session(
         session_id,
         title=request.title,
         title_is_custom=title_is_custom,
+        icon=request.icon,
+        icon_hue=request.icon_hue,
         system_prompt=request.system_prompt,
         document_ids=request.document_ids,
         private=request.private,
@@ -939,8 +959,14 @@ async def export_session(
 
         content = "\n".join(lines)
         return {"content": content, "format": "markdown"}
+    icon = chat_icons.icon_of(session)
     return {
-        "session": {**session, "effective_model": effective_model},
+        "session": {
+            **session,
+            "effective_model": effective_model,
+            "icon": icon.name,
+            "icon_hue": icon.hue,
+        },
         "messages": messages,
         "format": "json",
     }

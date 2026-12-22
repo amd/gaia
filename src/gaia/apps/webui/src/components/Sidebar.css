@@ -337,6 +337,18 @@
     height: 1.4em;
 }
 
+.sb-group.is-old .sb-row:not(.is-active, :hover, :focus-within) .chat-icon {
+    opacity: 0.6;
+}
+
+/* The title settles with its icon. */
+.sb-row.is-arriving .sb-row-title {
+    animation: fade-cut-inline both, sb-title-in var(--duration-slow) var(--ease-in-out);
+    animation-timeline: scroll(self inline), auto;
+}
+
+@keyframes sb-title-in { from { opacity: 0.2; } to { opacity: 1; } }
+
 /* Title, then its time; every other line spans both. */
 .sb-row-text {
     display: grid;

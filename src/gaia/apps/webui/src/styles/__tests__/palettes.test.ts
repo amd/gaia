@@ -53,6 +53,21 @@ function readabilityProblems(t: Tokens): string[] {
     return problems;
 }
 
+/** A chat's icon and the nav icons: an outline needs 3:1 on every place a row can sit. */
+describe('icon hues', () => {
+    const HUES = ['coral', 'rose', 'violet', 'sky', 'teal', 'moss'].map((h) => `--hue-${h}`);
+    const themes = { light: block(INDEX_CSS, ':root'), dark: block(INDEX_CSS, '[data-theme="dark"]') };
+
+    it.each(PALETTES.flatMap((p) => [[p.id, 'light'], [p.id, 'dark']] as const))('shows every hue on %s in %s', (id, theme) => {
+        const palette = id === 'default' ? {} : block(PALETTES_CSS, `:root[data-palette="${id}"]${theme === 'dark' ? '[data-theme="dark"]' : ''}`);
+        const t: Tokens = { ...themes[theme], ...palette };
+        const faint = [...HUES, '--text-muted'].flatMap((hue) => ['--bg-sidebar', '--bg-hover', '--bg-selected', '--bg-card']
+            .filter((bg) => contrast(t[hue], t[bg]) < 3)
+            .map((bg) => `${hue} on ${bg}: ${contrast(t[hue], t[bg]).toFixed(2)}`));
+        expect(faint).toEqual([]);
+    });
+});
+
 const PALETTE_IDS = PALETTES.map((p) => p.id).filter((id) => id !== 'default');
 
 describe('built-in palettes', () => {

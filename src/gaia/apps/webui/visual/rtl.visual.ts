@@ -15,6 +15,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, answersLike, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
 import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, WRAPPED_DOCUMENT_TEXT, declineDraft, holdOnDraft, withDocument } from './document-scenes';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, agentRow, expectSnugTags, scene, withSetup } from './setup-scenes';
+import { CHAT_ICONS, type ChatIconName } from '../src/utils/chatIcons';
 import { stripIsolates, translateBare } from '../src/i18n/registry';
 
 test.use({ viewport: { width: 1400, height: 900 } });
@@ -1120,7 +1121,7 @@ for (const locale of ['en', 'ar']) {
         const menu = page.getByRole('menu');
         await expect(menu).toBeVisible();
         await expect(menu).toHaveCSS('opacity', '1');
-        await expect(menu.getByRole('menuitem')).toHaveCount(5);
+        await expect(menu.getByRole('menuitem')).toHaveCount(6);
         const idEl = menu.locator('.sb-row-menu-id');
         await expect(idEl).toHaveAttribute('dir', 'ltr');
         await expect(idEl).toHaveCSS('direction', 'ltr');
@@ -1131,6 +1132,41 @@ for (const locale of ['en', 'ar']) {
         expect(box.x + box.width).toBeLessThanOrEqual(vp.width);
         expect(box.y + box.height).toBeLessThanOrEqual(vp.height);
         await shot(page, `sidebar-context-menu-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+
+    test(`twenty chats of every kind keep their icons and marks in line, and the icon picker fits (${locale})`, async ({ page }) => {
+        const chats = [
+            ['Weekend in Lisbon', 'travel', { pinned: true }], ['Why the login test fails', 'bug', { last_run_status: 'done', unread: true }],
+            ['Rename my scanned receipts', 'tasks', { last_run_status: 'failed' }], ['Sleep and headaches', 'health', { private: true }],
+            ['Hello there', 'chat'], ['وصفة حساء العدس', 'food'], ['رحلة إلى عمّان', 'travel', { private: true }], ['Reply to the landlord', 'mail'],
+            ['Python script to rename files', 'code'], ['Monthly household budget', 'money'], ['Birthday plan for Maya', 'party'],
+            ['Lease agreement questions', 'legal'], ['Quantum tunnelling explained from the very beginning', 'science'], ['New laptop comparison', 'computer'],
+            ['Tomato plants turning yellow', 'nature'], ['Team offsite agenda', 'calendar'], ['Guitar practice chords', 'music'],
+            ['Investor pitch deck', 'presentation'], ['Half marathon plan', 'sport'], ['An icon from a newer version', 'hologram'],
+        ].map(([title, icon, over], i) => ({
+            ...SESSIONS[1], id: `icon-${i}`, title, icon, icon_hue: CHAT_ICONS[icon as ChatIconName]?.hue ?? 'gold', icon_is_custom: i === 0,
+            updated_at: new Date(NOW.getTime() - i * 9 * 3_600_000).toISOString(), ...(over as object),
+        }));
+        await open(page, '', locale, (p) => p.route((url) => url.pathname === '/api/sessions',
+            (route) => route.fulfill({ json: { sessions: chats, total: chats.length } })));
+        await expect(page.locator('.sb-row')).toHaveCount(20);
+        await expect(page.locator('.sb-row .chat-icon')).toHaveCount(18);
+        await expect(page.locator('.sb-row .status-ring')).toHaveCount(2);
+        const starts = await page.locator('.sb-row-lead').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().left)));
+        expect(new Set(starts).size, 'the icon column is ragged').toBe(1);
+        await shot(page, `sidebar-chat-icons-${locale}`);
+        expect(await audit(page)).toEqual([]);
+
+        await page.locator('.sb-row').first().click({ button: 'right' });
+        await page.getByRole('menuitem').nth(1).click();
+        const picker = page.locator('.icon-picker');
+        await expect(picker.getByRole('radio', { checked: true })).toHaveCount(2);
+        await expect(picker.locator('.icon-picker-auto')).toBeVisible();
+        const box = (await picker.boundingBox())!;
+        expect(box.x).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+        await shot(page, `sidebar-icon-picker-${locale}`);
         expect(await audit(page)).toEqual([]);
     });
 

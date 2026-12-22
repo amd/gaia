@@ -1416,7 +1416,9 @@ class TestMaybeUpdateSessionTitleHonorsPin:
     def test_placeholder_session_is_retitled(self):
         db, gen = self._run({"id": "auto-1", "title": "New Task", "title_is_custom": 0})
         gen.assert_awaited_once()
-        db.replace_auto_title.assert_called_once_with("auto-1", "New Task", "LLM Title")
+        db.replace_auto_title.assert_called_once_with(
+            "auto-1", "New Task", "LLM Title", None
+        )
 
     def test_stopped_first_turn_still_names_the_chat(self):
         """A first turn stopped before any reply still supplies the title."""
@@ -1827,7 +1829,7 @@ class TestSessionTitleRequest:
         """Gemma 4 reasoned through all 24 tokens on "hi" (measured)."""
         sent = self._sent_kwargs("Gemma-4-E4B-it-GGUF")
         assert sent["chat_template_kwargs"] == {"enable_thinking": False}
-        assert sent["max_tokens"] == 24
+        assert sent["max_tokens"] == 32
 
     def test_a_model_off_llama_cpp_gets_no_template_switch(self):
         sent = self._sent_kwargs("gemma4-it-e2b-FLM", recipe="flm")
@@ -1850,7 +1852,7 @@ class TestSessionTitleRequest:
 
         sent = self._sent_kwargs(GPT_OSS_20B_MODEL_NAME)
         assert sent["chat_template_kwargs"] == {"reasoning_effort": "low"}
-        assert sent["max_tokens"] > 24
+        assert sent["max_tokens"] > 32
 
     def test_a_model_that_grades_reasoning_its_own_way_gets_room_too(self):
         """Muse Glimmer still reasons at its lowest strength, so a 24-token
@@ -1979,7 +1981,7 @@ class TestGuardModelTitles:
                 )
             )
         db.replace_auto_title.assert_called_once_with(
-            sid, "New Chat", "Router Password Reset"
+            sid, "New Chat", "Router Password Reset", None
         )
         return gen.await_args.kwargs["model_id"]
 
