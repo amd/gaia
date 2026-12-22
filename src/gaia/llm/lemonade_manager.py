@@ -623,7 +623,7 @@ class LemonadeManager:
         unchanged so the caller can treat it as "not reachable yet" rather than
         mislabelling a down server as missing hardware.
         """
-        sys_info = client.get_system_info()
+        sys_info = client.get_hardware_info(first_wait=15)
         devices = sys_info.get("devices", {})
         detected = set()
         # devices may be a dict or a list; handle both. A device only counts as

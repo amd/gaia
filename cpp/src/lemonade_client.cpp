@@ -28,6 +28,8 @@ namespace gaia {
 
 namespace {
 
+constexpr int kLoadSystemInfoTimeoutSec = 4;
+
 const json* findObject(const json& parent, const char* key) {
     if (!parent.is_object()) return nullptr;
     const auto it = parent.find(key);
@@ -1090,7 +1092,9 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
         (configuredBackend.empty() || configuredBackend == "vulkan") && !isCpuTokenEmbdModel(modelName) &&
         !usersServer_ && !isUsersServerUrl(baseUrl_, gaiaCfg) && isLocalServerUrl(baseUrl_)) {
         try {
-            const json info = getSystemInfo();
+            // A short wait: with no internet Lemonade takes a minute to answer this,
+            // and the model loads fine without the answer.
+            const json info = parseBoundedJson(httpGet("/system-info", kLoadSystemInfoTimeoutSec));
             std::string effectiveBackend = configuredBackend;
             if (effectiveBackend.empty()) {
                 if (const json* recipes = findObject(info, "recipes")) {
@@ -1110,15 +1114,11 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
             }
         } catch (const HttpError& e) {
             if (e.status() == 401 || e.status() == 403) throw;
-            if (debug_) {
-                std::cerr << "[Lemonade] Could not read /system-info for Vulkan check: "
-                          << e.what() << std::endl;
-            }
+            std::cerr << "[Lemonade] Loading without the token tables on the GPU: could not read /system-info: "
+                      << e.what() << std::endl;
         } catch (const std::exception& e) {
-            if (debug_) {
-                std::cerr << "[Lemonade] Could not read /system-info for Vulkan check: "
-                          << e.what() << std::endl;
-            }
+            std::cerr << "[Lemonade] Loading without the token tables on the GPU: could not read /system-info: "
+                      << e.what() << std::endl;
         }
     }
 

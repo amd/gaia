@@ -135,8 +135,9 @@ def _fixed_machine_memory(request, monkeypatch):
     pass on a workstation and fail on a 16 GB CI runner. Opt out with
     ``@pytest.mark.real_free_memory``.
     """
-    from gaia.llm import lemonade_client, model_fit
+    from gaia.llm import hardware_facts, lemonade_client, model_fit
 
+    monkeypatch.setattr(hardware_facts, "_REQUESTS", {})
     monkeypatch.setattr(lemonade_client, "_FITTED_CTX_CACHE", {})
     monkeypatch.setattr(lemonade_client, "_KEPT_RESIDENT_KEYS", set())
     monkeypatch.setattr(lemonade_client, "_SYSTEM_INFO_CACHE", {})

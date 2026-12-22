@@ -404,11 +404,16 @@ def _serve(host: str) -> None:
 
     # GAIA's own private, self-contained Lemonade instance (#3121), which the
     # daemon starts at boot and stops at shutdown.
-    from gaia.daemon.lemonade import EmbeddedLemonadeOwner, restore_cloud_keys
+    from gaia.daemon.lemonade import (
+        EmbeddedLemonadeOwner,
+        restore_cloud_keys_without_blocking,
+    )
     from gaia.utils.end_with_me import end_with_me
 
     lemonade_owner = EmbeddedLemonadeOwner(
-        owner_pid=pid, restore_keys=restore_cloud_keys, tie=end_with_me
+        owner_pid=pid,
+        restore_keys=restore_cloud_keys_without_blocking,
+        tie=end_with_me,
     )
 
     # The front ends using it: unload its models when the last app closes, and

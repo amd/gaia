@@ -1278,6 +1278,7 @@ struct LoadParityMockServer {
     json                      systemInfo = {{"recipes", {{"llamacpp", {{"default_backend", "metal"}}}}},
                                             {"devices", {{"metal", {{"available", true}}}}}};
     int                       systemInfoStatus = 200;
+    std::chrono::seconds      systemInfoDelay{0};
     json                      loadReply = {{"status", "ok"}};
     int                       loadStatus = 200;
     int                       unloadStatus = 200;
@@ -1306,6 +1307,7 @@ struct LoadParityMockServer {
             res.set_content(models.dump(), "application/json");
         });
         srv.Get("/api/v1/system-info", [this](const httplib::Request&, httplib::Response& res) {
+            std::this_thread::sleep_for(systemInfoDelay);
             std::lock_guard<std::mutex> lk(mu);
             res.status = systemInfoStatus;
             res.set_content(systemInfo.dump(), "application/json");
@@ -1397,6 +1399,22 @@ TEST(LemonadeClientLoadParity, AddsGpuTokenEmbdOnlyOnVulkanWithGpuAndNeverForQwe
     c.loadModel("Gemma-4-E4B-it-GGUF", 65536);
     ASSERT_EQ(srv.loadBodies.size(), 4u);
     EXPECT_EQ(srv.loadBodies[3].value("llamacpp_args", ""), LEMONADE_CHAT_LLAMACPP_ARGS);
+}
+
+// With no internet Lemonade takes a minute to answer /system-info; the load must not wait for it.
+TEST(LemonadeClientLoadParity, LoadGoesAheadWhileSystemInfoHangs) {
+    LoadParityMockServer srv;
+    srv.models = {{"data", json::array({{{"id", "Gemma-4-E4B-it-GGUF"}, {"recipe", "llamacpp"}}})}};
+    srv.systemInfoDelay = std::chrono::seconds(6);
+    TempGaiaConfig cfg(json::object());
+
+    LemonadeClient c(LemonadeClientConfig{srv.baseUrl()});
+    const auto started = std::chrono::steady_clock::now();
+    c.loadModel("Gemma-4-E4B-it-GGUF", 65536);
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(6));
+
+    ASSERT_EQ(srv.loadBodies.size(), 1u);
+    EXPECT_EQ(srv.loadBodies[0].value("llamacpp_args", ""), LEMONADE_CHAT_LLAMACPP_ARGS);
 }
 
 TEST(LemonadeClientLoadParity, NoGpuTokenEmbdOnTheUsersOwnServer) {
