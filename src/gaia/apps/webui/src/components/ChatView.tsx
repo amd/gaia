@@ -177,6 +177,14 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const answeringId = useChatStore((s) => waitingQuestionId(s.liveQuestions, sessionId));
     // An unanswered prompt means GAIA is waiting on the user, whatever event arrived last.
     const hasOpenPrompt = useNotificationStore((s) => selectSessionPermissionPrompt(sessionId)(s) !== null);
+    const waitingOnUser = isStreaming && (awaitingUser || hasLiveQuestion || hasOpenPrompt);
+    /** How long this turn has waited for the user, which is no part of how long the job took. */
+    const waitedMsRef = useRef(0);
+    useEffect(() => {
+        if (!waitingOnUser) return;
+        const from = Date.now();
+        return () => { waitedMsRef.current += Date.now() - from; };
+    }, [waitingOnUser]);
 
     const session = sessions.find((s) => s.id === sessionId);
     const sessionKnown = session !== undefined;
@@ -710,6 +718,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             optimisticUser = userMsg;
             sentRef.current += 1;
             useChatStore.getState().setTurnStart(sessionId, Date.now());
+            waitedMsRef.current = 0;
         } else {
             log.chat.info(`Re-attaching to background run for session=${sessionId}${reconnect ? ` (reconnect ${reconnect})` : ''}`);
         }
@@ -1188,7 +1197,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     if (!event.failed) {
                         const began = useChatStore.getState().turnStarts[sessionId];
                         // A stopped job was not finished, so it earns no thank-you.
-                        const tookMs = began && !stopState ? Date.now() - began : 0;
+                        const tookMs = began && !stopState ? Date.now() - began - waitedMsRef.current : 0;
                         useChatStore.getState().setGaiaMood(endingMood(cleanToolCallContent(content), tookMs));
                     }
                     addMessage(assistantMsg);
@@ -1972,7 +1981,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                                 cards={isStreaming ? cards : NO_CARDS}
                                 liveStatus={isStreaming ? liveStatus : null}
                                 toolStatus={isStreaming ? toolStatus : null}
-                                awaitingUser={isStreaming && (awaitingUser || hasLiveQuestion || hasOpenPrompt)}
+                                awaitingUser={waitingOnUser}
                                 turnStartedAt={turnStartedAt}
                             />
                         </div>
