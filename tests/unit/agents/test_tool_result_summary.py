@@ -17,7 +17,7 @@ import pytest
 
 from gaia.agents.base import tool_result_summary as trs
 from gaia.agents.base.agent import Agent
-from gaia.agents.base.context_eviction import CHARS_PER_TOKEN
+from gaia.agents.base.context_eviction import CHARS_PER_TOKEN, estimate_tokens
 from gaia.agents.base.tools import _TOOL_REGISTRY
 from gaia.agents.tools.file_tools import FileSearchToolsMixin
 from gaia.chat.sdk import LLMCallCancelled
@@ -146,25 +146,61 @@ class TestThresholds:
         # No summary call fits a 4K window, so everything over the floor is saved.
         assert tiny.spill_tokens == tiny.summarize_tokens
 
-    @pytest.mark.parametrize("window", [4096, 8192, 16384, 32768, 262144])
-    def test_a_summary_request_always_fits_the_window(self, window):
-        t = trs.Thresholds.for_window(window)
+    @pytest.mark.parametrize("tokens_per_byte", [trs.GUESSED_TOKENS_PER_BYTE, 0.5, 1.0])
+    @pytest.mark.parametrize("window", [4096, 8192, 16384, 24576, 32768, 262144])
+    def test_a_summary_request_always_fits_the_window(self, window, tokens_per_byte):
+        t = trs.Thresholds.for_window(window, tokens_per_byte)
         assert t.spill_tokens >= t.summarize_tokens
         if t.spill_tokens > t.summarize_tokens:
-            assert t.spill_tokens + trs.SUMMARY_REQUEST_OVERHEAD_TOKENS <= window
+            # The largest summarized result, in bytes, at its real cost.
+            text_bytes = t.spill_tokens * CHARS_PER_TOKEN
+            assert (
+                text_bytes * tokens_per_byte + trs.SUMMARY_REQUEST_OVERHEAD_TOKENS
+                <= window
+            )
 
     def test_small_windows_save_what_a_summary_call_cannot_read(self):
         assert trs.SUMMARY_REQUEST_OVERHEAD_TOKENS == 3072
-        assert trs.Thresholds.for_window(8192).spill_tokens == 8192 - 3072
-        assert trs.Thresholds.for_window(16384).spill_tokens == 16384 - 3072
+        assert trs.Thresholds.for_window(8192).spill_tokens == 4266
+        assert trs.Thresholds.for_window(16384).spill_tokens == 11093
         text = log_text(14000)
         assert trs.Thresholds.for_window(16384).tier(text) == "spill"
         assert trs.Thresholds.for_window(32768).tier(text) == "summarize"
+
+    def test_dense_text_at_16k_is_saved_not_summarized_past_the_window(self):
+        window = 16384
+        t = trs.Thresholds.for_window(window, trs.GUESSED_TOKENS_PER_BYTE)
+        # 45,000 bytes of base64: 12,500 tokens by the 3.6-chars estimate, which
+        # once passed as summarizable at 16K, but about 15,000 real tokens, so
+        # the request would have been 18K in a 16K window.
+        b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        dense = "".join(b64[(i * 37 + i // 64) % 64] for i in range(45000))
+        assert estimate_tokens(dense) < window - trs.SUMMARY_REQUEST_OVERHEAD_TOKENS
+        assert (
+            len(dense) * trs.GUESSED_TOKENS_PER_BYTE
+            + trs.SUMMARY_REQUEST_OVERHEAD_TOKENS
+            > window
+        )
+        assert t.tier(dense) == "spill"
+
+        # CJK in a chat the server measured at half a token a byte: 10,000
+        # characters are 30,000 bytes, so the measured rate lowers the cap.
+        cjk = "文字" * 5000
+        assert t.tier(cjk) == "summarize"
+        assert trs.Thresholds.for_window(window, 0.5).tier(cjk) == "spill"
+
+        # Plain text the same size as the guessed cap still gets its summary.
+        assert t.tier("x" * 20000) == "summarize"
 
     def test_a_bad_window_fails_loudly(self):
         for bad in (0, -1, None, 1.5):
             with pytest.raises(ValueError, match="context window"):
                 trs.Thresholds.for_window(bad)
+
+    def test_a_bad_rate_fails_loudly(self):
+        for bad in (0, -0.5, float("nan"), float("inf"), None, "0.3", True):
+            with pytest.raises(ValueError, match="tokens per byte"):
+                trs.Thresholds.for_window(16384, bad)
 
     def test_the_same_result_is_summarized_on_a_small_window_only(self):
         text = log_text(10000)
@@ -336,6 +372,17 @@ class TestSpill:
         # Inside the folders this agent may read.
         assert path.parent == scratch.resolve()
         assert agent.path_validator.is_path_allowed(str(path), prompt_user=False)
+
+    def test_dense_text_at_16k_is_saved_not_summarized(self, tmp_path):
+        agent = make_agent(window=16384)
+        with_scratch(agent, tmp_path)
+        # 45,000 bytes of base64: under the old cap by its 3.6-chars estimate,
+        # but ~15K real tokens, so no summary call could fit a 16K window.
+        b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        dense = "".join(b64[(i * 37 + i // 64) % 64] for i in range(45000))
+        shown = handle(agent, "run_shell_command", dense)
+        assert agent.fake_chat.calls == []
+        assert Path(shown["saved_to_file"]).read_text(encoding="utf-8") == dense
 
     def test_a_search_on_the_file_finds_a_needle_from_the_middle(
         self, tmp_path, search_tool
