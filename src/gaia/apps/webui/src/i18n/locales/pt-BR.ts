@@ -3233,6 +3233,7 @@ const messages: Messages = {
     'setup.models.warn.tooBigNoNumbers': 'Pode não rodar neste PC: pode precisar de mais memória do que este PC tem para modelos.',
     'setup.models.warn.tight': 'Deixa pouca memória para seus outros apps, então seu PC pode ficar lento enquanto ele roda.',
     'setup.blocked': 'Este PC não consegue rodar os modelos do GAIA do jeito que está. Detalhes explica o motivo; um modelo na nuvem ainda funciona.',
+    'setup.blockedDisk': 'Não há espaço livre suficiente em disco. A configuração precisa de {need} em {drive} e só há {free} livres. Libere {freeUp} ali e verifique de novo. Um modelo na nuvem ainda funciona.',
     'setup.download.working': 'Configurando as coisas…',
     'setup.download.now': 'Agora: {name}',
     'setup.download.partsReady': '{done} de {total} partes prontas',

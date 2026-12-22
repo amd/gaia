@@ -1103,6 +1103,45 @@ def _is_downloaded(model_id: str) -> bool:
     )
 
 
+def model_disk_state(model_id: str) -> Dict[str, Any]:
+    """Whether *model_id* is on this PC, GB of it already here, and its drive.
+
+    ``downloaded`` is None when nothing could say: the server setup uses isn't
+    running yet, or couldn't list its models. ``disk`` is the drive the plan
+    measures (:func:`model_choice.model_store`).
+    """
+    from gaia.config import GaiaConfigError
+    from gaia.installer.init_command import bytes_already_on_disk
+    from gaia.llm.lemonade_client import LemonadeClientError
+
+    lemonade = _lemonade()
+    client = _client(lemonade["url"])
+    system_info = None
+    downloaded: Optional[bool] = None
+    on_disk_gb = 0.0
+    if client is not None:
+        try:
+            system_info = client.get_system_info(timeout=15)
+        except LemonadeClientError as e:
+            logger.warning("Model disk check: /system-info failed: %s", e)
+    try:
+        disk = model_choice.model_store(system_info, local=_is_local(lemonade))
+    except GaiaConfigError as e:
+        raise SetupPlanError(str(e)) from e
+    if client is not None:
+        try:
+            downloaded = any(
+                e.get("downloaded") and model_choice.ids_match(e.get("id"), model_id)
+                for e in client.list_models(show_all=True).get("data", [])
+            )
+            if not downloaded and disk["source"] == "lemonade":
+                found = bytes_already_on_disk(client, [model_id], disk["path"])
+                on_disk_gb = (found.get(model_id) or 0) / 1e9
+        except LemonadeClientError as e:
+            logger.warning("Model disk check: could not list models: %s", e)
+    return {"downloaded": downloaded, "on_disk_gb": on_disk_gb, "disk": disk}
+
+
 def model_need(job: str) -> Dict[str, Any]:
     """Whether *job* needs a model that isn't here, and which: the prompt's facts.
 
