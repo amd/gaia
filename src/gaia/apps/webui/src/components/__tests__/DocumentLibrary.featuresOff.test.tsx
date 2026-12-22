@@ -15,7 +15,7 @@ vi.mock('../../services/api');
 vi.mock('../../stores/modelNeededStore', () => ({ ensureModel: vi.fn(async () => true) }));
 
 const mockedApi = vi.mocked(api);
-const NOTICE = 'The document library is turned off under Settings › Features.';
+const NOTICE = 'The document library is turned off under Settings › Abilities › Features.';
 
 const features = (documentSearch: boolean) =>
     ({ parts: { document_search: documentSearch } }) as unknown as HarnessView;

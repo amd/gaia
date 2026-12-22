@@ -100,7 +100,7 @@ so setup never picks it, and if chat stops you switch back to Qwen4 35B A3B. Qwe
 llama.cpp loads it. It must also fit the memory free when setup
 runs (about 41 GB at its smallest window): on a 64 GB Mac with other apps holding
 memory, setup picks Gemma and says how much Qwen4 needs and how much is free.
-GAIA keeps that pick; to use Qwen4 later, close those apps and choose it in **Settings → Model provider**. GAIA runs Qwen4 with thinking on, so each step
+GAIA keeps that pick; to use Qwen4 later, close those apps and choose it in **Settings → Models → Model provider**. GAIA runs Qwen4 with thinking on, so each step
 reasons before it answers or calls a tool. Qwen4 replaced Qwen3.6 35B A3B: a PC that
 setup put on Qwen3.6 moves to Qwen4 on its next `gaia init` where Qwen4 fits, and keeps
 Qwen3.6 where it does not. It records the pick as `default_model` in `~/.gaia/config.json`,
@@ -215,7 +215,7 @@ its own, if smaller): GAIA doesn't know its memory use per token, so it doesn't
 grow the window the way it does for its own models. Removing it deletes its download too, and
 if it was your saved model the next launch uses the default.
 
-- **Agent UI:** Settings › Model provider › Local, open **Add a model from Hugging Face**.
+- **Agent UI:** Settings › Models › Model provider › Local, open **Add a model from Hugging Face**.
   Added models have a **Remove** button.
 - **TUI:** in `/provider` › Local, press **Ctrl+A**, paste the link, and press
   **Enter** to check it, **Tab** for another quantization, **Enter** again to add.
@@ -253,7 +253,7 @@ model sends its full size again.
 Every other chat model grows the same way, up to its own native window: Gemma 4
 E4B to 131,072 tokens, and Qwen3.5 4B and 2B to 262,144. A PC that can't hold
 the full window gets the largest one that fits, never below the model's smallest.
-To use less memory, set a **Context cap** in Settings › Model provider, or run
+To use less memory, set a **Context cap** in Settings › Models › Model provider, or run
 `gaia config set max_context_tokens <tokens>`; it lowers the window GAIA picks
 for every model, and `0` removes it.
 
@@ -314,7 +314,7 @@ still sends conversation history to Fireworks and incurs usage charges — see
 ## Add another provider
 
 The Agent UI can add any cloud service with an OpenAI-compatible API, such as
-Venice, OpenRouter or Together AI. Open **Settings → Model provider**, choose
+Venice, OpenRouter or Together AI. Open **Settings → Models → Model provider**, choose
 **Add provider**, and enter. Setup's cloud card can add one too: choose **Venice**
 or **Another OpenAI-compatible API** in its list.
 
@@ -346,7 +346,7 @@ Providers you add are saved in `~/.gaia/config.json` under `cloud_providers`
 ## Keep every AI request off the cloud
 
 To guarantee that no AI request reaches a cloud model, turn on **Local only**. In the Agent UI,
-use **Settings → Privacy → Local only**. From the terminal:
+use **Settings → Safety and privacy → Privacy → Local only**. From the terminal:
 
 ```bash
 gaia config set network_policy local_ai_only
