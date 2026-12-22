@@ -16,7 +16,9 @@
 `start` points USERPROFILE, HOME, APPDATA and LOCALAPPDATA at HOME, gives the app
 its own --user-data-dir, turns off auto-update, opens a DevTools port (CDP) for
 fallback driving, and records the PID. An empty HOME is a true first run: setup
-installs the backend and runs `gaia init`, which is itself worth testing. Keep
+installs the backend and runs `gaia init`, which is itself worth testing. A new HOME uses
+the shared models folder, so it downloads nothing twice; `--own-models` gives it an empty
+one (25 GB or more) for the cold-download test, and `stop --delete` removes it all. Keep
 TEST_ROOT short (e.g. C:\\gaia-test): long paths break model downloads on Windows.
 
 Windows only (the packaged-app pass is a Windows pass). Unpacking needs 7-Zip on
@@ -37,6 +39,9 @@ import sys
 import time
 import urllib.request
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from disk_use import LOW_GB, default_shared  # noqa: E402
 
 REPO = "amd/gaia"
 REAL_HOME = Path(os.environ.get("USERPROFILE") or Path.home())
@@ -111,7 +116,9 @@ def cmd_fetch(a) -> None:
     unpack(setup, app)
     exe = app_exe(app)
     if not exe:
-        sys.exit(f"Unpacked {setup.name} but found no {' or '.join(APP_EXES)} in {app}.")
+        sys.exit(
+            f"Unpacked {setup.name} but found no {' or '.join(APP_EXES)} in {app}."
+        )
     wheel = next(dl.rglob("amd_gaia-*.whl"), None)
     print(f"app   {exe}\nwheel {wheel or '-'}")
 
@@ -199,6 +206,16 @@ def state_path(home: Path) -> Path:
     return home / "isolated-run.json"
 
 
+def share_models(home: Path, shared: Path) -> bool:
+    """Point a new home at the shared models folder; a home with a config keeps its own."""
+    config = home / ".gaia" / "config.json"
+    if config.exists() or not shared.is_dir():
+        return False
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(json.dumps({"lemonade_models_dir": str(shared)}), "utf-8")
+    return True
+
+
 def cmd_start(a) -> None:
     home = Path(a.home).resolve()
     exe = Path(a.app).resolve()
@@ -257,6 +274,11 @@ def cmd_start(a) -> None:
         env["GAIA_LOCAL_WHEEL"] = str(Path(a.wheel).resolve())
     if a.skip_init:
         env["GAIA_SKIP_GAIA_INIT"] = "1"
+    free = shutil.disk_usage(home).free / 1e9
+    if free < LOW_GB:
+        print(f"Only {free:.0f} GB free: run disk_use.py on your test folder first.")
+    if not a.own_models and share_models(home, default_shared()):
+        print(f"Models come from {default_shared()}")
     log = open(home / "app.log", "ab")
     app_dir = [str(Path(a.electron_app).resolve())] if a.electron_app else []
     args = [
@@ -389,7 +411,13 @@ def cmd_stop(a) -> None:
             ["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=60
         )
         print(f"stopped {pid} ({exe})")
-    cmd_isolation(a)
+    try:
+        cmd_isolation(a)
+    finally:
+        if a.delete:
+            # `start` wrote this file, so the folder is a test home and nothing else.
+            shutil.rmtree("\\\\?\\" + str(home.resolve()))
+            print(f"deleted {home}")
 
 
 def processes_under(root: Path) -> list[tuple[int, str]]:
@@ -484,6 +512,11 @@ def main() -> None:
         action="store_true",
         help="GAIA_SKIP_GAIA_INIT=1: skip model setup",
     )
+    sp.add_argument(
+        "--own-models",
+        action="store_true",
+        help="an empty models folder, to test a cold download (25 GB or more)",
+    )
     sp.set_defaults(fn=cmd_start)
     sp = sub.add_parser("port")
     sp.add_argument("--home", required=True)
@@ -492,6 +525,10 @@ def main() -> None:
     for name, fn in (("stop", cmd_stop), ("isolation", cmd_isolation)):
         sp = sub.add_parser(name)
         sp.add_argument("--home", required=True)
+        if name == "stop":
+            sp.add_argument(
+                "--delete", action="store_true", help="delete the home once stopped"
+            )
         sp.set_defaults(fn=fn)
     a = ap.parse_args()
     a.fn(a)

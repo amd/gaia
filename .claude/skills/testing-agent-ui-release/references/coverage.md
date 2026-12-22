@@ -15,8 +15,8 @@ This page says how to run each group, and which false passes to avoid.
   batch, then list what in `~/.gaia` is newer. Skip `models` and `venv`, which take minutes.
 - **Before `git worktree add` or a build, check that the path doesn't exist**, and stop the
   script when it does. A failed `add` followed by `cd` runs in someone else's checkout.
-- Watch free disk. Point test homes at the existing model folder, and delete each home
-  when its cells are recorded.
+- Write down the free disk space, and run `disk_use.py TEST_ROOT`. Delete each home when its cells
+  are recorded (`stop --delete`). Under 30 GB free, clean up before you test.
 - **Write config copies without a BOM.** PowerShell 5.1's `-Encoding utf8` adds one.
 - `GAIA_LEMONADE_EMBEDDED=1` makes gaiacpp ignore `LEMONADE_BASE_URL`. Clear it when you
   point a CLI run at another server.
@@ -122,6 +122,49 @@ a power cut would; a tray quit doesn't test that.
   model server's log: turn 2 should evaluate a few hundred tokens, not the whole prompt.
 - Record numbers with `--metric`, then run `test_report.py compare RUN PREVIOUS`. Measure
   with no other model user on the machine, or the number is noise.
+
+- **Prompt size (PERF-4)**: compare with the last **final** release, not the last RC, or 5% per RC
+  adds up unseen. `prompt_weight.py --new NEW --old LAST_FINAL --max-chars 52000` names the
+  section or tool that grew. From v0.27.0 to v0.28.1 it went from 24K to 58K characters.
+- **Speed (PERF-5)**: `python util/compare_gaiacpp_release.py --new NEW --old LAST_FINAL --models M
+  --runs 3 --out F` on an idle machine. The first word and the writing speed are separate numbers.
+
+## Long jobs in a small window (CTX)
+
+- gaiacpp drops old tool results once half the window is used, and keeps a note saying how to read
+  them again. `context_trim.py` runs a job that can't fit without it. Read `trimmed` in the output:
+  a right answer with nothing trimmed means the job was too small and proves nothing.
+- It loads the model at 32K. Load it at its normal size before the next app test.
+
+## Answer quality (EVAL)
+
+- Run at least the `everyday` suite of [ai-pc-evals](https://ai-pc-evals.com) on every release, with
+  the newest package and the release's own gaiacpp binary. Scores come only from its grader.
+- Compare with the last run on the **same package version and model**, task by task. A task that
+  passed last time and fails now is run three times. Two failures out of three is a regression:
+  file it. A total that didn't move can hide one task lost and one won.
+- Keep the scores out of public issues and PRs; say which behaviour broke.
+
+## Features and models (FEAT, MODEL, TUI-3, CLI-4, CLI-5)
+
+- Each cell names the headings of `docs/guides/agent-ui/features.mdx` it covers. A new heading there
+  fails `test_every_documented_feature_has_a_release_check` until a cell covers it.
+- For a feature, check what it did, not what the answer says: the file, the schedule entry, the
+  picture. Then use it once wrongly (cancel it, give it an empty input) and once after a restart.
+- `feature_matrix.py --models M1 M2 --sizes light balanced full --runs 3`. **FAILS** means the job
+  wasn't done and the user wasn't told. Read those answers yourself before you file: a refusal in
+  unusual words counts as a failure here.
+- Take the command list from `gaia --help`, `gaiacpp --help` and `/help` in the build you test. A
+  list written down here would go stale.
+
+## Design (UX)
+
+- Load the `frontend-design` plugin skill first, and update it from its marketplace
+  (`claude plugin marketplace update claude-plugins-official`). Then load `reviewing-agent-ui`.
+- Read every screenshot the pass took, and ask of each one: what is this screen for, what should I
+  do next, and would someone new understand every word? Look for errors that blame the wrong thing.
+  "This PC can't run GAIA's models" was really a full disk.
+- Fix what is clearly wrong in a PR with before and after pictures. Ask first about matters of taste.
 
 ## Durability (DUR)
 

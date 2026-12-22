@@ -24,6 +24,10 @@ permission checks don't apply to them. All are standard-library Python and print
 | `test_report.py` | The live report: items, findings, rounds, benchmark, `cover`, `compare`, `gate` |
 | `coverage.json` | The cells every pass must cover; `init` plans them and `gate` refuses a pass without them |
 | `launch_isolated.py` | Download an RC, unpack it without installing, run it on a throwaway profile, stop it, check for leaks |
+| `disk_use.py` | Find and delete the model copies and half downloads a pass leaves behind |
+| `prompt_weight.py` | Prompt and tool-list size against another build, with no model needed |
+| `context_trim.py` | A job bigger than a 32K window, finished by trimming old tool results |
+| `feature_matrix.py` | Every feature on each model at each size: works, says so, or fails silently |
 | `capture_window.py` | Save the window to disk for evidence (`--cdp` = a fresh frame) |
 | `cdp.py` | Drive the page over DevTools: `shot`, `click "<text>"`, `eval`, `text` (the fallback driver) |
 | `app_state.py` | Read the backend behind the window: answer text, tool steps, idle/busy |
@@ -53,6 +57,16 @@ These come from earlier passes that went wrong:
   already has Fireworks registered (`GET /api/v1/models` lists `fireworks.*` ids). Cloud
   models don't take the GPU slot, but RAG indexing of PDFs and images still loads a local
   vision model, so skip document tests while someone else's eval runs.
+- **Mostly test on Qwen4 with Loom** (`Qwen4-35B-A3B-UD-Q4_K_XL-Loom` or the build GAIA offers),
+  where this PC runs it: it is the fastest full-featured setup. Then repeat the core journey and
+  `feature_matrix.py` on Qwen4 with Vulkan, Gemma 4 E4B, Qwen3.5 2B and a DeepSeek cloud model.
+- **A feature that fails on a small model gets switched off for that model, with a message.** The
+  limits live in one table, `src/gaia/harness_modes.json`. Qwen4 is meant to have every feature:
+  when one fails there, write it down and tell the person, and don't switch it off yourself.
+- **Never download a model twice.** `launch_isolated.py start` gives a new home the shared models
+  folder. Use `--own-models` for one cold-download test per pass, on the smallest model, and
+  `stop --delete` that home the same day. One month of forgotten homes held 200 GB of copies and
+  filled the disk, which then blocked setup and failed tests for the wrong reason.
 - **Look before you pass.** Read every screenshot before you mark an item passed. A
   pass needs what you saw (`--note`) and, for anything visual, a saved image
   (`--evidence`).
@@ -390,5 +404,6 @@ for "just the table in chat", do that instead. The report must say:
 Keep tables tight, and drop anything that wasn't measured.
 
 Finally, `launch_isolated.py stop` every home you started, confirm `isolation` reports
-the real profile untouched, and delete the throwaway homes unless the person wants
-them.
+the real profile untouched, and delete the throwaway homes (`stop --delete`) unless the person
+wants them. Then run `disk_use.py TEST_ROOT --delete`, remove build folders and worktrees this pass
+made, and record DISK-1. Say in the report how much space is free now and at the start.

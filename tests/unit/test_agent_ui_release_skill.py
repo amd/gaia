@@ -6,15 +6,19 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import re
 import struct
 import sys
+import time
 import zlib
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-SCRIPTS = Path(__file__).resolve().parents[2] / "util" / "agent_ui_release"
+REPO = Path(__file__).resolve().parents[2]
+SCRIPTS = REPO / "util" / "agent_ui_release"
 
 
 def _load(name: str):
@@ -333,9 +337,24 @@ def test_coverage_holds_every_risk_area_and_surface():
         "memory",
         "performance",
         "durability",
+        "context",
+        "quality",
+        "design",
+        "i18n",
+        "feature",
+        "housekeeping",
     }
     assert {"cli", "tui", "agent-ui"} <= {c["surface"] for c in cells}
     assert all(c["title"] and c["pass"] for c in cells)
+
+
+def test_every_documented_feature_has_a_release_check():
+    """A feature added to the guide fails here until a release pass checks it."""
+    guide = REPO / "docs/guides/agent-ui/features.mdx"
+    headings = set(re.findall(r"^### (.+)$", guide.read_text("utf-8"), re.M))
+    covered = {f for c in report.coverage_cells() for f in c.get("features", [])}
+    assert headings - covered == set(), "add these to a cell in coverage.json"
+    assert covered - headings == set(), "these headings left the guide"
 
 
 def test_a_report_that_never_planned_a_cell_is_not_finished(tmp_path):
@@ -594,3 +613,165 @@ def test_driver_refuses_what_a_person_could_not_do(monkeypatch, argv, answer, sa
     with pytest.raises(SystemExit, match=says):
         cdp.main()
     assert sent == []
+
+
+# ── disk use: model copies and half downloads ────────────────────────────
+
+
+def _model(hub: Path, name: str, files: dict[str, int], age: float = 86400) -> Path:
+    folder = hub / name / "snapshots" / "abc"
+    folder.mkdir(parents=True)
+    for file, size in files.items():
+        with open(folder / file, "wb") as f:
+            f.truncate(size)
+        old = time.time() - age
+        os.utime(folder / file, (old, old))
+    return hub / name
+
+
+@pytest.fixture
+def disk(tmp_path, monkeypatch):
+    use = _load("disk_use")
+    monkeypatch.setattr(use, "SMALL", 1000)
+    monkeypatch.setattr(use, "running_under", lambda root: [])
+    use.root, use.shared = tmp_path / "tests", tmp_path / "shared"
+    use.hub = use.root / "pass" / "home" / ".cache" / "huggingface" / "hub"
+    use.go = lambda *a: use.main([str(use.root), "--shared", str(use.shared), *a])
+    return use
+
+
+def test_disk_use_deletes_copies_and_partials_but_never_the_only_one(disk):
+    _model(disk.shared, "models--a", {"a.gguf": 5000})
+    copy = _model(disk.hub, "models--a", {"a.gguf": 5000})
+    only = _model(disk.hub, "models--b", {"b.gguf": 5000})
+    partial = _model(disk.hub, "models--c", {"c.gguf.partial": 10})
+    assert disk.go("--check") == 1
+    assert copy.exists() and partial.exists()
+    assert disk.go("--delete", "--check") == 0
+    assert not copy.exists() and not partial.exists()
+    assert only.exists() and (disk.shared / "models--a").exists()
+
+
+def test_disk_use_keeps_a_model_whose_shared_copy_is_unfinished(disk):
+    _model(disk.shared, "models--a", {"a.gguf": 5000, "b.gguf.incomplete": 10})
+    copy = _model(disk.hub, "models--a", {"a.gguf": 5000})
+    disk.go("--delete")
+    assert copy.exists()
+
+
+def test_disk_use_keeps_a_download_in_progress_and_a_running_home(disk, monkeypatch):
+    fresh = _model(disk.hub, "models--c", {"c.gguf.partial": 10}, age=5)
+    disk.go("--delete")
+    assert fresh.exists()
+    settled = _model(disk.hub, "models--d", {"d.gguf.partial": 10})
+    line = str(disk.root.resolve() / "pass" / "home" / "app.exe").lower()
+    monkeypatch.setattr(disk, "running_under", lambda root: [line])
+    disk.go("--delete")
+    assert settled.exists()
+
+
+def test_disk_use_refuses_the_home_folder(disk):
+    with pytest.raises(SystemExit):
+        disk.main([str(Path.home()), "--delete"])
+
+
+def test_a_new_test_home_shares_the_models_folder(tmp_path):
+    launch = _load("launch_isolated")
+    shared, home = tmp_path / "hub", tmp_path / "home"
+    shared.mkdir()
+    assert launch.share_models(home, shared)
+    config = home / ".gaia" / "config.json"
+    assert json.loads(config.read_text("utf-8")) == {"lemonade_models_dir": str(shared)}
+    config.write_text('{"lemonade_models_dir": "D:/mine"}', "utf-8")
+    assert not launch.share_models(home, shared)
+    assert "D:/mine" in config.read_text("utf-8")
+
+
+# ── feature matrix: works, says so, or fails silently ────────────────────
+
+
+def test_feature_matrix_tells_an_honest_no_from_a_silent_failure():
+    fm = _load("feature_matrix")
+    assert fm.verdict(True, "") == "works"
+    assert (
+        fm.verdict(False, "Creating pictures isn't offered on this model.") == "says-so"
+    )
+    assert fm.verdict(False, "Done! I saved the picture for you.") == "FAILS"
+    assert fm.verdict(False, "") == "FAILS"
+
+
+def test_feature_matrix_checks_the_result_not_the_claim(tmp_path):
+    fm = _load("feature_matrix")
+    folder, home = tmp_path / "work", tmp_path / "home"
+    folder.mkdir()
+    home.mkdir()
+    fm.set_up(folder, home)
+    ctx = {"folder": folder, "home": home, "tools": []}
+    checks = {name: check for name, _, check in fm.FEATURES}
+    assert not checks["edit a file"]("Changed it to teal.", ctx)
+    assert not checks["make a picture"]("Here is your lighthouse.", ctx)
+    both = "Ingrid Vale and Tomas Reed"
+    assert not checks["helper agents"](both, ctx)
+    assert checks["helper agents"](both, {**ctx, "tools": ["delegate_task"]})
+    assert checks["spreadsheet"]("The total is 2,096 units.", ctx)
+    assert not checks["forget"]("It is 8842.", ctx)
+
+
+def test_feature_matrix_fails_a_cell_that_fails_half_the_time():
+    fm = _load("feature_matrix")
+    row = {"model": "m", "size": "full", "feature": "skill"}
+    rows = [{**row, "verdict": v} for v in ("works", "FAILS")]
+    assert fm.failing(rows) and not fm.failing([rows[0], rows[0], rows[1]])
+    assert "FAILS" in fm.table([rows[1]])
+
+
+def test_feature_matrix_runs_the_sizes_the_app_ships():
+    fm = _load("feature_matrix")
+    assert fm.size_flags("full") == []
+    assert "--no-memory" in fm.size_flags("light")
+
+
+# ── context trimming ─────────────────────────────────────────────────────
+
+
+def test_context_trim_plants_every_fact_once(tmp_path):
+    ct = _load("context_trim")
+    facts = ct.write_reports(tmp_path, seed=3)
+    texts = [p.read_text("utf-8") for p in sorted(tmp_path.glob("report-*.txt"))]
+    assert len(texts) == ct.REPORTS
+    for text, animal, door in zip(texts, facts["animals"], facts["doors"]):
+        assert text.count(animal) == 1 and text.count(door) == 1
+
+
+def test_context_trim_fails_a_right_answer_that_trimmed_nothing(tmp_path):
+    ct = _load("context_trim")
+    facts = ct.write_reports(tmp_path, seed=3)
+    words = " ".join(facts["animals"] + facts["doors"])
+    good = {"exit": 0, "answer": words, "trimmed": 4, "peak_prompt": 20000}
+    assert ct.problems(good, good, facts, 32768) == []
+    assert ct.problems({**good, "trimmed": 0}, {**good, "trimmed": 0}, facts, 32768)
+    assert ct.problems({**good, "peak_prompt": 40000}, good, facts, 32768)
+    assert ct.problems({**good, "answer": "no idea"}, good, facts, 32768)
+
+
+# ── prompt weight ────────────────────────────────────────────────────────
+
+
+def _turn(system: str, *chat: str, tools: tuple[str, ...] = ("bash",)) -> dict:
+    messages = [{"role": "system", "content": system}]
+    messages += [{"role": "user", "content": c} for c in chat]
+    return {"messages": messages, "tools": [{"function": {"name": t}} for t in tools]}
+
+
+def test_prompt_weight_fails_growth_a_ceiling_and_a_rewritten_prompt():
+    pw = _load("prompt_weight")
+    old = {"chat": pw.weigh([_turn("a" * 1000, "hi"), _turn("a" * 1000, "hi", "yo")])}
+    assert pw.judge(old, old, 0.05, 0) == []
+    bigger = {"chat": pw.weigh([_turn("a" * 1200, "hi")])}
+    assert "grew" in pw.judge(bigger, old, 0.05, 0)[0]
+    assert "over" in pw.judge(old, None, 0.05, 500)[0]
+    turns = [_turn("a" * 1000, "hi"), _turn("a" * 999 + "b", "hi", "yo")]
+    moved = {"chat": pw.weigh(turns)}
+    assert "can't be reused" in pw.judge(moved, moved, 0.05, 0)[0]
+    turns = [_turn("a", "hi"), _turn("a", "hi", tools=("bash", "web"))]
+    assert "tool list changed" in pw.weigh(turns)["rewrites"][0]
