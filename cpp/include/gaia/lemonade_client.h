@@ -213,6 +213,11 @@ public:
     /// Lemonade loaded with more than one slot, else -1 (send none). Read once per model.
     int conversationSlot(const std::string& modelId);
 
+    /// kSideSlot when modelId's turns are pinned and /health says it is loaded with more than one
+    /// slot right now, else -1 (send none). Read on every call, as Python does: a reload can drop
+    /// to one slot, and llama.cpp holds a request pinned to a missing slot indefinitely.
+    int sideSlot(const std::string& modelId);
+
     /// GET /props beside /v1 on a bare llama.cpp server. Null for a Lemonade URL, which has no /props.
     /// @throws HttpError or json::parse_error when the server cannot answer.
     json serverProps();

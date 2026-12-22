@@ -414,6 +414,34 @@ TEST(ConversationSlot, ASideQuestionToTheModelLeavesTheChatsSlotAlone) {
     EXPECT_GE(turns, 1);
 }
 
+TEST(ConversationSlot, ASideCallAfterAReloadToOneSlotSendsNoSlot) {
+    Workdir w;
+    RoutedServer* srv = nullptr;
+    RoutedServer server([&srv](const json& body) {
+        if (has(text(body), "The user asked GAIA to remember something")) {
+            return RoutedServer::Reply{answer("my dog is called Pixel")};
+        }
+        // The model is evicted and auto-loaded with Lemonade's defaults: one slot.
+        srv->setHealth(R"({"status":"ok","all_models_loaded":[{"model_name":"mock-model","recipe":"llamacpp",)"
+                       R"("recipe_options":{"ctx_size":65536}}]})");
+        return RoutedServer::Reply{answer("I have saved that your dog is called Pixel.")};
+    });
+    srv = &server;
+    server.setHealth(R"({"status":"ok","all_models_loaded":[{"model_name":"mock-model","recipe":"llamacpp",)"
+                     R"("recipe_options":{"ctx_size":65536,"llamacpp_args":"--parallel 3"}}]})");
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+    agent.processQuery("Remember that my dog is called Pixel.", 4);
+    int asides = 0;
+    for (const auto& b : server.bodies()) {
+        if (!has(text(b), "The user asked GAIA to remember something")) continue;
+        ++asides;
+        EXPECT_FALSE(b.contains("id_slot")) << "llama.cpp would hold a request pinned to a slot it no longer has";
+    }
+    EXPECT_GE(asides, 1);
+    ASSERT_FALSE(server.bodies().empty());
+    EXPECT_EQ(server.bodies().front().value("id_slot", -1), 0) << "the turn before the reload was pinned";
+}
+
 TEST(ConversationSlot, OneSlotOrAnotherRecipeSendsNoSlot) {
     for (const char* entry : {R"({"model_name":"mock-model","recipe":"llamacpp","recipe_options":{"ctx_size":65536}})",
                               R"({"model_name":"mock-model","recipe":"llamacpp","recipe_options":)"

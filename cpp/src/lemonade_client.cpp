@@ -725,6 +725,15 @@ int LemonadeClient::conversationSlot(const std::string& modelId) {
     return slotForModel_;
 }
 
+int LemonadeClient::sideSlot(const std::string& modelId) {
+    if (conversationSlot(modelId) != kConversationSlot) return -1;
+    // Read fresh: llama.cpp holds a request pinned to a slot it lacks forever, and a reload can drop it.
+    const ModelCapacity cap = modelCapacity(modelId);
+    if (cap.recipe == "llamacpp" && cap.slots > kSideSlot) return kSideSlot;
+    slotModel_.clear();
+    return -1;
+}
+
 LemonadeStatus LemonadeClient::getStatus() {
     LemonadeStatus status;
     status.url = displayUrl();

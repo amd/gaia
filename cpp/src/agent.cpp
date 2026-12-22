@@ -1185,11 +1185,9 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     requestBody["messages"] = msgArray;
     if (pinsConversationSlot_) {
         // Everything but the chat's own turns goes to the side slot, so its cached prompt survives.
-        const int slot = lemonade_.conversationSlot(cfg.modelId);
-        if (slot == LemonadeClient::kConversationSlot) {
-            requestBody["id_slot"] =
-                chatCall_ && sideCallTimeoutSec_ == 0 ? LemonadeClient::kConversationSlot : LemonadeClient::kSideSlot;
-        }
+        const bool ownTurn = chatCall_ && sideCallTimeoutSec_ == 0;
+        const int slot = ownTurn ? lemonade_.conversationSlot(cfg.modelId) : lemonade_.sideSlot(cfg.modelId);
+        if (slot >= 0) requestBody["id_slot"] = slot;
     }
 
     // Native OpenAI tool calling — the request keeps exactly its legacy shape
