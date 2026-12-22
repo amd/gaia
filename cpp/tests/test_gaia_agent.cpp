@@ -3325,6 +3325,124 @@ TEST(GaiaAgentTest, FilesAShellWildcardOrSearchReadCountAsOpened) {
     EXPECT_FALSE(GaiaAgent::unopenedFilesNote(absent, {w.path}, {shell("grep -E \"retry|limit\" *.log logs/*.log")}));
 }
 
+namespace {
+GaiaAgent::CallSeen shellCall(const std::string& command, int exitCode, const std::string& out,
+                              const std::string& err = "") {
+    const json result = {{"command", command}, {"exit_code", exitCode}, {"stdout", out}, {"stderr", err},
+                         {"timed_out", false}};
+    return {"bash_execute", {{"command", command}}, result.dump(), exitCode == 0};
+}
+const std::string kFerryAnswer =
+    "No, it didn't work: exit code 128, `fatal: cannot change to 'C:/no/such/dir': No such file or directory` "
+    "\xE2\x80\x94 that directory doesn't exist.";
+}  // namespace
+
+// #11222: whether a path or program exists is settled by the call that looked for it, not by other files.
+TEST(GaiaAgentTest, AnAbsenceAToolResultShowedNeedsNoOtherFileOpened) {
+    Workdir w;
+    std::ofstream(w.path / "blank.csv") << "region,rep\n";
+    std::ofstream(w.path / "oneline.txt") << "xxxx";
+    const auto sentBack = [&w](const std::string& text, const std::vector<GaiaAgent::CallSeen>& calls) {
+        return GaiaAgent::unopenedFilesNote(text, {w.path}, calls).has_value();
+    };
+    const std::vector<GaiaAgent::CallSeen> git = {
+        shellCall("git -C C:/no/such/dir status", 128, "",
+                  "fatal: cannot change to 'C:/no/such/dir': No such file or directory\n")};
+    EXPECT_FALSE(sentBack(kFerryAnswer, git));
+    EXPECT_FALSE(sentBack("It failed: the path `C:\\no\\such\\dir` does not exist.", git));
+    EXPECT_FALSE(sentBack("It failed because C:/no/such/dir was not found.", git));
+    EXPECT_FALSE(sentBack("The command failed. Git could not find the directory.", git));
+
+    const std::vector<GaiaAgent::CallSeen> tidy = {
+        {"file_write", {{"path", "greet.txt"}, {"content", "heron-77"}}, "{\"status\":\"success\"}"},
+        {"file_search", {{"pattern", "old.tmp"}, {"path", w.path.string()}}, "{\"matches\":[],\"total\":0}"},
+        shellCall("test -f old.tmp && rm old.tmp && echo \"deleted\" || echo \"not present\"", 0, "not present\n")};
+    for (const std::string text :
+         {"Done. I created `greet.txt`. `old.tmp` did not exist anywhere in the working directory, so there was "
+          "nothing to delete.",
+          "`old.tmp` was not deleted because it doesn't exist.", "I could not find old.tmp, so nothing was deleted.",
+          "| Step | Result |\n|---|---|\n| old.tmp | not found |", "- old.tmp \xE2\x80\x94 not found, nothing to delete",
+          "`old.tmp`\xE2\x80\x94not found.", "I looked for old.tmp, but it does not exist.",
+          "The folder does not contain old.tmp."}) {
+        EXPECT_FALSE(sentBack(text, tidy)) << text;
+        EXPECT_FALSE(sentBack(text, {tidy[1]})) << "the name search alone shows it: " << text;
+        EXPECT_FALSE(sentBack(text, {tidy[2]})) << "the shell test alone shows it: " << text;
+    }
+
+    EXPECT_FALSE(sentBack("`frobnicate` was not found, so the command did not run.",
+                          {shellCall("frobnicate --version", 127, "", "bash: line 1: frobnicate: command not found\n")}));
+    EXPECT_FALSE(sentBack("The clone failed: remote repository 'acme/x' not found.",
+                          {shellCall("git clone acme/x 2>&1", 128, "ERROR: remote: Repository 'acme/x' not found.\n")}));
+    EXPECT_FALSE(sentBack(kFerryAnswer,
+                          {shellCall("git -C C:/no/such/dir status 2>&1; echo \"exit $?\"", 0,
+                                     "fatal: cannot change to 'C:/no/such/dir': No such file or directory\nexit 128\n")}));
+    EXPECT_FALSE(sentBack("The share `\\\\nas\\old` does not exist.",
+                          {shellCall("ls //nas/old", 2, "", "ls: cannot access '//nas/old': No such file or directory\n")}));
+    const json readError = {{"error", "Cannot open file: missing.md. It does not exist."}};
+    EXPECT_FALSE(sentBack("missing.md does not exist.",
+                          {{"file_read", {{"path", "missing.md"}}, readError.dump(), false}}));
+}
+
+TEST(GaiaAgentTest, AMissingPathDoesNotExcuseAnUnlookedFact) {
+    Workdir w;
+    std::ofstream(w.path / "policy.md") << "The warranty period is 36 months.";
+    std::ofstream(w.path / "faq.md") << "travel";
+    const auto sentBack = [&w](const std::string& text, const std::vector<GaiaAgent::CallSeen>& calls) {
+        return GaiaAgent::unopenedFilesNote(text, {w.path}, calls).has_value();
+    };
+    const std::vector<GaiaAgent::CallSeen> guessed = {
+        shellCall("cat warranty.txt", 1, "", "cat: warranty.txt: No such file or directory\n")};
+    for (const std::string text :
+         {"The warranty period is not stated in your files.", "I could not find the warranty period.",
+          "The warranty was not found.", "The warranty period in warranty.txt was not found.",
+          "I could not find the warranty period in warranty.txt.",
+          "warranty.txt does not exist, and the warranty period is not mentioned anywhere.",
+          "I tried warranty.txt. Warranty period: not found.", "The warranty file is missing.",
+          "I could not find a file with the warranty period.", "faq.md does not mention the warranty.",
+          "I could not find warranty.txt or any warranty period.",
+          "After checking warranty.txt the warranty period was not found.",
+          "I looked for the warranty period, starting with warranty.txt, but it was not found.",
+          "I searched warranty.txt for the warranty period, but it was not found.",
+          "policy.md does not exist.", "contract.md does not exist."}) {
+        EXPECT_TRUE(sentBack(text, guessed)) << text;
+    }
+    EXPECT_TRUE(sentBack("The warranty section of the policy file was not found.",
+                         {shellCall("cat policy", 1, "", "cat: policy: No such file or directory\n")}));
+    // A failed command says nothing about a fact, and a name search for a word is not a look inside files.
+    EXPECT_TRUE(sentBack("The warranty period is not stated.", {shellCall("npm test", 1, "", "1 failing\n")}));
+    const std::vector<GaiaAgent::CallSeen> byName = {
+        {"file_search", {{"pattern", "warranty"}}, "{\"matches\":[],\"total\":0}"}};
+    EXPECT_TRUE(sentBack("The `warranty` was not found.", byName));
+    // Words a successful command printed are not a failure's own.
+    EXPECT_TRUE(sentBack("Warranty not found.", {shellCall("grep -rni warranty . 2>&1 || echo \"warranty not found\"", 0,
+                                                           "warranty not found\n")}));
+    // Missing here, but present deeper in.
+    fs::create_directories(w.path / "docs");
+    std::ofstream(w.path / "docs" / "terms.md") << "x";
+    EXPECT_TRUE(sentBack("terms.md does not exist.",
+                         {shellCall("cat terms.md", 1, "", "cat: terms.md: No such file or directory\n")}));
+    // Naming something in a content search is not a check of whether a file of that name exists.
+    EXPECT_TRUE(sentBack("I could not find `net.timeout`.", {shellCall("grep -rn net.timeout .", 1, "")}));
+    EXPECT_TRUE(sentBack("`policy.md` does not exist.", {shellCall("ls policy.md", 0, "policy.md\n")}));
+}
+
+TEST(GaiaAgentTest, ACorrectNotThereAnswerIsAcceptedThroughTheAgent) {
+    Workdir w;
+    std::ofstream(w.path / "blank.csv") << "region,rep\n";
+    bench::MockLlmServer mock;
+    const json fn = {{"name", "file_search"}, {"arguments", json{{"pattern", "old.tmp"}}.dump()}};
+    const json call = {{"id", "c1"}, {"type", "function"}, {"function", fn}};
+    const json msg = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", json::array({call})}};
+    mock.pushResponse(json{{"choices", json::array({{{"message", msg}}})}}.dump());
+    mock.pushResponse(answer("`old.tmp` does not exist, so there was nothing to delete."));
+    AgentConfig c = cfgFor(mock);
+    c.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(c, optionsFor(w));
+    json r = agent.processQuery("Delete old.tmp if it exists.");
+    EXPECT_EQ(r["result"], "`old.tmp` does not exist, so there was nothing to delete.");
+    EXPECT_EQ(mock.receivedBodies().size(), 2u);
+}
+
 // #10700: "no tests were run" needs a task with code in it, not a log read or a folder tidied.
 TEST(GaiaAgentTest, OnlyATaskWithCodeInItNeedsATestRun) {
     Workdir logs;
