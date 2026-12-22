@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { ChevronLeft, Loader2, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Loader2, X } from 'lucide-react';
 import { useChatStore } from '../../stores/chatStore';
 import { CLAIMS_ESCAPE, useEscapeToClose } from '../../hooks/useEscapeToClose';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { useDialogFocus } from '../../hooks/useDialogFocus';
+import { useMediaQuery } from '../../hooks/useMediaQuery';
+import { MOBILE_MAX_PX } from '../../utils/constants';
 import { GeneralSettings } from './GeneralSettings';
 import { ModelSettings } from './ModelSettings';
 import { ImageSettings } from './ImageSettings';
@@ -36,7 +38,7 @@ const AdvancedPane = lazy(() => import('./AdvancedSettings').then((m) => ({ defa
 const DevicesPane = lazy(() => import('./DevicesSettings').then((m) => ({ default: m.DevicesSettings })));
 const DeveloperPane = lazy(() => import('./DeveloperSettings').then((m) => ({ default: m.DeveloperSettings })));
 
-/** One settings window with a section list on the left. */
+/** One settings window with a section list on the left. On a phone the list and a section take turns. */
 export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => void }) {
     const t = useT();
     const section = useChatStore((s) => s.settingsSection);
@@ -47,6 +49,9 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
     const devicesAvailable = useDeviceStore((s) => s.available === true);
     const sections = devicesAvailable ? SECTIONS : SECTIONS.filter((id) => id !== 'devices');
     const jumpToSetting = useChatStore((s) => s.jumpToSetting);
+    const showList = useChatStore((s) => s.showSettingsList);
+    const phone = useMediaQuery(`(max-width: ${MOBILE_MAX_PX}px)`);
+    const listOnly = useChatStore((s) => s.settingsList) && phone;
     const [query, setQuery] = useState('');
     const panel = useRef<HTMLDivElement>(null);
     const scroller = useRef<HTMLDivElement>(null);
@@ -58,10 +63,21 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
     useEffect(() => { if (!isOpen) setQuery(''); }, [isOpen]);
     useEscapeToClose(isOpen, close);
     useFocusTrap(panel, isOpen);
-    // Focus starts on the active section's nav item and returns on close.
+    // Focus starts on the active section's nav item and returns on close. A phone starts on the
+    // list's title, since focusing the search box would raise the keyboard, or on the way back.
     useDialogFocus(panel, isOpen, () =>
-        panel.current?.querySelector<HTMLElement>('.settings-nav-item.is-active'),
+        panel.current?.querySelector<HTMLElement>(phone ? '.settings-nav-title, .settings-back' : '.settings-nav-item.is-active'),
     );
+
+    // On a phone the control just used leaves with its view; hand its focus to the view that replaced it.
+    const view = isOpen ? `${phone}:${listOnly}:${section}` : null;
+    const lastView = useRef<string | null>(null);
+    useEffect(() => {
+        const changed = lastView.current !== null && view !== null && lastView.current !== view;
+        lastView.current = view;
+        if (!changed || !phone || panel.current?.contains(document.activeElement)) return;
+        panel.current?.querySelector<HTMLElement>(listOnly ? `[data-section="${section}"]` : '.settings-back')?.focus();
+    }, [view, phone, listOnly, section]);
 
     // One scroller serves every tab, so a new tab would open at the last one's offset.
     useLayoutEffect(() => {
@@ -126,7 +142,9 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
     const moveInNav = (e: KeyboardEvent<HTMLElement>) => {
         // The arrow keys belong to the search field and its results while they are in use.
         if (searching || e.target instanceof HTMLInputElement) return;
-        const at = sections.indexOf(section);
+        // Moving through a phone's list only moves focus: opening a section would replace the list.
+        const at = listOnly ? sections.findIndex((id) => id === (e.target as HTMLElement).dataset.section) : sections.indexOf(section);
+        if (at < 0) return;
         const to = e.key === 'ArrowDown' ? (at + 1) % sections.length
             : e.key === 'ArrowUp' ? (at - 1 + sections.length) % sections.length
                 : e.key === 'Home' ? 0
@@ -134,7 +152,7 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
                         : null;
         if (to === null) return;
         e.preventDefault();
-        open(sections[to]);
+        if (!listOnly) open(sections[to]);
         panel.current?.querySelector<HTMLElement>(`[data-section="${sections[to]}"]`)?.focus();
     };
 
@@ -163,21 +181,30 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
         }
     })();
 
+    const closeButton = (
+        <button type="button" className="settings-close" onClick={close} aria-label={t('settings.close')}>
+            <X size={18} />
+        </button>
+    );
+
     return (
         <div className="settings-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) close(); }}>
             <div ref={panel} className="settings-dialog" role="dialog" aria-modal="true" aria-label={t('settings.title')}>
-                <nav className="settings-nav" aria-label={t('settings.sections')} onKeyDown={moveInNav}>
-                    <h1 className="settings-nav-title">{t('settings.title')}</h1>
-                    <input
-                        className="settings-input settings-nav-search"
-                        type="search"
-                        value={query}
-                        onChange={(e) => setQuery(e.target.value)}
-                        onKeyDown={(e) => { if (e.key === 'Escape' && query) { e.preventDefault(); setQuery(''); } }}
-                        {...CLAIMS_ESCAPE}
-                        placeholder={t('settings.search.placeholder')}
-                        aria-label={t('settings.search')}
-                    />
+                {(!phone || listOnly) && <nav className="settings-nav" aria-label={t('settings.sections')} onKeyDown={moveInNav}>
+                    <div className="settings-nav-head">
+                        <h1 className="settings-nav-title" tabIndex={phone ? -1 : undefined}>{t('settings.title')}</h1>
+                        {phone && closeButton}
+                        <input
+                            className="settings-input settings-nav-search"
+                            type="search"
+                            value={query}
+                            onChange={(e) => setQuery(e.target.value)}
+                            onKeyDown={(e) => { if (e.key === 'Escape' && query) { e.preventDefault(); setQuery(''); } }}
+                            {...CLAIMS_ESCAPE}
+                            placeholder={t('settings.search.placeholder')}
+                            aria-label={t('settings.search')}
+                        />
+                    </div>
                     {searching && hits.map((hit) => (
                         <button
                             key={`${hit.section}:${hit.label}`}
@@ -199,33 +226,33 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
                             key={id}
                             type="button"
                             data-section={id}
-                            className={`settings-nav-item${section === id ? ' is-active' : ''}`}
-                            aria-current={section === id ? 'page' : undefined}
+                            className={`settings-nav-item${section === id && !phone ? ' is-active' : ''}`}
+                            aria-current={section === id && !phone ? 'page' : undefined}
                             // One Tab stop for the whole list; the arrow keys move within it.
                             tabIndex={section === id ? 0 : -1}
                             // The focus ring follows the selection instead of staying on the tab focused at open.
                             onClick={(e) => { e.currentTarget.focus(); open(id); }}
                         >
                             {t(`settings.section.${id}`)}
+                            {phone && <ChevronRight size={16} className="settings-nav-chevron" aria-hidden="true" />}
                         </button>
                     ))}
-                </nav>
-                <div className="settings-body">
-                    <button type="button" className="settings-close" onClick={close} aria-label={t('settings.close')}>
-                        <X size={18} />
-                    </button>
+                </nav>}
+                {!listOnly && <div className="settings-body" role={phone ? 'region' : undefined} aria-label={phone ? t(`settings.section.${section}`) : undefined}>
+                    {closeButton}
                     {/* Outside the scroller: a sticky tab title must not cover the way back. */}
-                    {backTo && (
+                    {(backTo || phone) && (
                         <button
                             type="button"
                             className="settings-back"
                             onClick={() => {
+                                if (!backTo) { showList(); return; }
                                 open(backTo);
                                 panel.current?.querySelector<HTMLElement>(`[data-section="${backTo}"]`)?.focus();
                             }}
                         >
                             <ChevronLeft size={14} aria-hidden="true" />
-                            {t.compose((say) => say('settings.backTo', { section: say(`settings.section.${backTo}`) }))}
+                            {t.compose((say) => say('settings.backTo', { section: say(backTo ? `settings.section.${backTo}` : 'settings.title') }))}
                         </button>
                     )}
                     <div ref={scroller} className="settings-scroll">
@@ -236,7 +263,7 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
                             </Suspense>
                         </ErrorBoundary>
                     </div>
-                </div>
+                </div>}
             </div>
         </div>
     );

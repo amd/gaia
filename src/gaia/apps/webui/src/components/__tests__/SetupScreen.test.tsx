@@ -216,7 +216,7 @@ describe('SetupScreen: checking this PC', () => {
     });
 
     it('says how much space is short and where, and reads it again once freed', async () => {
-        const disk_short = { need_gb: 39.1, free_gb: 14, free_up_gb: 25.1, path: 'D:\\models' };
+        const disk_short = { need_gb: 39.1, free_gb: 14, free_up_gb: 25.1, path: 'D:\\models', model: null };
         mockedApi.getOnboardingPreflight.mockResolvedValue({ ...HARDWARE, compatible: false, blockers: ['Not enough disk space.'], disk_short });
         await open();
         const alert = screen.getByText(/Not enough free disk space/).closest('[role="alert"]') as HTMLElement;
@@ -2719,6 +2719,42 @@ describe('SetupScreen: a new plan before the person has chosen anything', () => 
         expect(screen.queryByText(/Needs 39 GB of disk/)).not.toBeInTheDocument();
         clickStart();
         await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledTimes(1));
+    });
+
+    describe('when the disk has no room for the saved chat model', () => {
+        const SHORT_FOR = (model: string | null) => ({
+            ...HARDWARE, compatible: false, blockers: ['Not enough disk space.'],
+            disk_short: { need_gb: 39.1, free_gb: 11.7, free_up_gb: 27.4, path: 'C:\\hub', model },
+        });
+        const QWEN4_SAVED = () => plan([
+            QWEN4, { ...GEMMA_CHAT, recommended: false, planned: false, selected: false }, EMBED, WHISPER,
+        ], { ...LOW_DISK, ...picks(QWEN4.id) });
+        const start = () => screen.getByRole('button', { name: /^ ?(Download and start|Test and start)$/ });
+        async function pickGemma() {
+            await toModels();
+            fireEvent.click(chatRadio(/Gemma-4-E4B-it/));
+            fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+            await waitFor(start);
+        }
+
+        beforeEach(() => mockedApi.getSetupPlan.mockResolvedValue(QWEN4_SAVED()));
+
+        it('can start with a smaller chat model picked under Customize', async () => {
+            mockedApi.getOnboardingPreflight.mockResolvedValue(SHORT_FOR(QWEN4.id));
+            await open();
+            expect(start()).toBeDisabled();
+            await pickGemma();
+            expect(screen.queryByText(/Not enough free disk space/)).not.toBeInTheDocument();
+            expect(start()).toBeEnabled();
+        });
+
+        it("stays blocked when GAIA's own drive is the full one", async () => {
+            mockedApi.getOnboardingPreflight.mockResolvedValue(SHORT_FOR(null));
+            await open();
+            await pickGemma();
+            expect(screen.getByText(/Not enough free disk space/)).toBeInTheDocument();
+            expect(start()).toBeDisabled();
+        });
     });
 
     it('goes back to the smaller pick when the folder is changed back', async () => {
