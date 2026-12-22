@@ -357,7 +357,7 @@ TEST(SkillUnavailableReasonTest, PromptNamesWhatThisSetupCantDo) {
     EXPECT_NE(full.find("Settings > Skills > Add skills"), std::string::npos) << full;
     const std::string compact = unavailableFeaturesPrompt("Qwen3.5-2B-GGUF", {"pictures", "helpers", "email"});
     EXPECT_NE(compact.find("Qwen3.5-2B-GGUF, isn't offered creating pictures:"), std::string::npos) << compact;
-    EXPECT_NE(compact.find("no helper agents on this model; a larger model has them. Asked to use them, say so"),
+    EXPECT_NE(compact.find("no helper agents on this model; a larger model has them. Asked to use them, do the"),
               std::string::npos)
         << compact;
     EXPECT_NE(compact.find("larger model"), std::string::npos) << compact;

@@ -396,7 +396,7 @@ std::string unavailableFeaturesPrompt(const std::string& modelId, const std::vec
     } else if (helpersOff) {
         helpers = " Helper agents are turned off: the user turns them" + turnOn("helpers");
     }
-    if (!helpers.empty()) helpers += " Asked to use them, say so in a sentence, then do the work yourself.";
+    if (!helpers.empty()) helpers += " Asked to use them, do the work yourself and say in your answer that you had no helpers.";
     return block + " Asked for one of these, say so in a sentence and stop: don't work around it with the shell, "
                    "scripts or connector setup, and never make up a result." + helpers;
 }

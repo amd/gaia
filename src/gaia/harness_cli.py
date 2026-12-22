@@ -29,6 +29,7 @@ PYTHON_PRINT_HINT = "`gaiapy -p` or `gaia -p --harness gaiapy`"
 #: a value. A switch gaia's own parser defines is gaia's and is not listed.
 GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
     "--accept-edits": False,
+    "--all-features": False,
     "--allow-dir": True,
     "--api-key-header": True,
     "--bare": False,
@@ -36,7 +37,6 @@ GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
     "--debug": False,
     "--effort": True,
     "--embedding-model": True,
-    "--feature-tier": True,
     "--image-model": True,
     "--max-helpers": True,
     "--max-tokens": True,
@@ -46,6 +46,7 @@ GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
     "--no-full-model-server": False,
     "--no-learned-skills": False,
     "--no-memory": False,
+    "--no-pictures": False,
     "--no-resend-reasoning": False,
     "--no-vision": False,
     "--provider": True,
@@ -74,6 +75,12 @@ GAIACPP_SWITCHES_NOT_FOR_PRINT: Dict[str, str] = {
     "--use-claude": "gaiacpp names it only to refuse it",
     "--claude-model": "gaiacpp names it only to refuse it",
     "--max-minutes": "for benchmark harnesses; gaia -p takes --time-limit",
+}
+
+#: Switches gaiacpp names only to say they were removed, and what to do instead.
+GAIACPP_RETIRED_SWITCHES: Dict[str, str] = {
+    "--feature-tier": "what a small model goes without now follows the model. "
+    "Pass --all-features to leave nothing out.",
 }
 
 
@@ -127,6 +134,10 @@ def split_print_passthrough(argv: Sequence[str], parser) -> Tuple[List[str], Lis
             break
         i += 1
         name, has_value, value = word.partition("=")
+        if name in GAIACPP_RETIRED_SWITCHES:
+            raise PassthroughUsageError(
+                f"{name} was removed: {GAIACPP_RETIRED_SWITCHES[name]}"
+            )
         if name not in own and name in GAIACPP_SWITCHES_NOT_FOR_PRINT:
             raise PassthroughUsageError(
                 f"{name} is a gaiacpp switch that `gaia -p` doesn't take "

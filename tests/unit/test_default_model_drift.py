@@ -32,7 +32,7 @@ MODEL_COPIES = [
         "src/gaia/apps/webui/src/utils/constants.ts",
         r"export const DEFAULT_MODEL_NAME = '([^']+)';",
     ),
-    ("tui/internal/lemonade/serverinfo.go", r'const DefaultChatModel = "([^"]+)"'),
+    ("tui/internal/catalog/harnessmodes.go", r'const DefaultChatModel = "([^"]+)"'),
     (
         "cpp/agents/gaiacpp/gaia_setup.h",
         r'constexpr const char\* kGaiaFallbackModel = "([^"]+)";',

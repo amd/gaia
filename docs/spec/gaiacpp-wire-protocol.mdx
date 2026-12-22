@@ -204,7 +204,7 @@ When the GAIA daemon starts `gaiacpp --host 127.0.0.1 --port <P>` with `GAIA_GAI
 | Route | What it does |
 |---|---|
 | `GET /health` | `{"status": "ok", "service": "gaia-agent-gaia", "active_runs": 0}`; `active_runs` counts turns running or waiting on an answer. No token |
-| `GET /version`, `GET /v1/gaia/version` | `apiVersion` (`2.27`), the agent version, `capabilities` (with `one_shot_fields`, `turns_complete: true` and `end_session: true`) and `harness_settings`: `memory`, `web`, `skills`, `documents`, `vision`, `max_helpers`, `ctx_size`. No token |
+| `GET /version`, `GET /v1/gaia/version` | `apiVersion` (`2.27`), the agent version, `capabilities` (with `one_shot_fields`, `turns_complete: true` and `end_session: true`) and `harness_settings`: `memory`, `web`, `skills`, `documents`, `vision`, `pictures`, `all_features`, `max_helpers`, `ctx_size`. No token |
 | `GET /v1/gaia/init` | Whether the model server answers and the model is there: 200 when ready, 503 with a `hint` otherwise |
 | `POST /v1/gaia/query` | Runs a turn; the reply is an SSE stream (below) |
 | `POST /v1/gaia/query/{run_id}/cancel` | Stops the run. An id not seen yet is remembered, so a cancel that races the query still lands |

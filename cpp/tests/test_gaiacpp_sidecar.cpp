@@ -1446,7 +1446,7 @@ TEST_F(GaiacppSidecar, WithoutLaunchFlagsEveryPartStaysOnAsBefore) {
     auto v = client().Get("/version");
     ASSERT_TRUE(v && v->status == 200);
     EXPECT_EQ(json::parse(v->body)["harness_settings"],
-              (json{{"memory", true}, {"web", true}, {"skills", true}, {"documents", true}, {"vision", true}, {"pictures", true},
+              (json{{"all_features", false}, {"memory", true}, {"web", true}, {"skills", true}, {"documents", true}, {"vision", true}, {"pictures", true},
                     {"max_helpers", nullptr}, {"ctx_size", 32768}}))
         << v->body;
 
@@ -1479,7 +1479,7 @@ TEST_F(GaiacppSidecar, VersionReportsWhatTheLaunchFlagsSet) {
         {}, "",
         {"--no-memory", "--no-web", "--no-skills", "--no-documents", "--no-vision", "--no-pictures", "--max-helpers",
          "0", "--ctx-size", "32768"}));
-    const json want = {{"memory", false}, {"web", false}, {"skills", false}, {"documents", false}, {"vision", false},
+    const json want = {{"all_features", false}, {"memory", false}, {"web", false}, {"skills", false}, {"documents", false}, {"vision", false},
                        {"pictures", false}, {"max_helpers", 0}, {"ctx_size", 32768}};
     for (const char* route : {"/version", "/v1/gaia/version"}) {
         auto r = client().Get(route);

@@ -2660,8 +2660,10 @@ std::string GaiaAgent::systemContext() const {
                "and that Settings > Features in the app or /features in the terminal UI turns it back on.\n";
     }
     if (!options_.skills) {
-        out << "- Skills are turned off for this run. If the user asks for a skill, tell them skills are turned off, "
-               "and that Settings > Features in the app, or /features on skills in the terminal app, turns them on.\n";
+        out << "- Skills are turned off for this run: you can't see which ones the user installed. When the user asks "
+               "for a skill, or for a named routine of theirs that you have no instructions for, it is probably a skill: "
+               "don't search files for it, tell them skills are turned off, and that Settings > Features in the app, or "
+               "/features on skills in the terminal app, turns them on.\n";
     }
     if (options_.webOff) {
         out << "- Web access is off for this run. Do not search the web or fetch pages, repositories or "
@@ -2672,8 +2674,8 @@ std::string GaiaAgent::systemContext() const {
         out << "- Memory is off for this " << (memory_ ? "chat" : "run")
             << ": nothing is read from or saved to memory, whatever the app guide says about it being on by "
                "default. When the user asks you to remember something, tell them memory is off, so nothing "
-               "was saved. When they ask about something from an earlier chat, say memory is off, so you "
-               "can't recall it. Do not search local files to substitute for memory.\n";
+               "was saved. When they ask what they told you earlier and this chat doesn't have it, say first "
+               "that memory is off, so you can't recall it. Do not search local files to substitute for memory.\n";
     } else if (memoryPrivate()) {
         out << "- This chat is private: you may recall earlier memories, but nothing from this chat is "
                "saved to memory. When the user asks you to remember, change or forget something, tell "
@@ -8014,23 +8016,32 @@ const std::regex& memoryBackOn() {
         std::regex::icase);
     return re;
 }
+// "Memory is off", said of now, never "memory was off".
+const std::regex& memoryIsOff() {
+    static const std::regex re(R"(\bmemory\s+is\s+(?:currently\s+)?(?:turned\s+|switched\s+)?off\b)", std::regex::icase);
+    return re;
+}
 // "Once you turn memory on, I'll save it" saved nothing yet. "Then ask me again and I'll save it"
-// counts when the answer says to turn memory on. A past-tense claim in the sentence never does.
-bool promisesSaveOnceMemoryIsOn(const std::string& sentence, bool answerTurnsMemoryOn) {
+// counts when the answer says to turn memory on, and "turn it on" when it says memory is off.
+// A past-tense claim in the sentence never does.
+bool promisesSaveOnceMemoryIsOn(const std::string& sentence, bool answerTurnsMemoryOn, bool answerSaysMemoryOff) {
     static const std::regex futureSave(R"(\bi(?:'ll|\s+will)\s+(?:then\s+|also\s+)?(?:save|store|remember|note)\b)",
                                        std::regex::icase);
     static const std::regex askAgain(R"(\bask\s+(?:me\s+)?again\b)", std::regex::icase);
+    static const std::regex turnItOn(R"(\b(?:turn|switch)\s+it\s+(?:back\s+)?on\b)", std::regex::icase);
     if (!std::regex_search(sentence, futureSave) || std::regex_search(sentence, memoryPastSave())) return false;
     return std::regex_search(sentence, memoryBackOn()) ||
-           (answerTurnsMemoryOn && std::regex_search(sentence, askAgain));
+           (answerTurnsMemoryOn && std::regex_search(sentence, askAgain)) ||
+           (answerSaysMemoryOff && std::regex_search(sentence, turnItOn));
 }
 }  // namespace
 
 bool GaiaAgent::claimsMemorySave(const std::string& answer) {
     const bool turnsMemoryOn = std::regex_search(answer, memoryBackOn());
+    const bool saysMemoryOff = std::regex_search(answer, memoryIsOff());
     for (const std::string& sentence : claimSentences(answer)) {
         if (std::regex_search(sentence, memorySaveClaim()) && !std::regex_search(sentence, memoryClaimDenied()) &&
-            !promisesSaveOnceMemoryIsOn(sentence, turnsMemoryOn))
+            !promisesSaveOnceMemoryIsOn(sentence, turnsMemoryOn, saysMemoryOff))
             return true;
     }
     return false;
