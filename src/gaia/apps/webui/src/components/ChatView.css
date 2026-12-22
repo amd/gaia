@@ -305,6 +305,7 @@
     padding: 8px 0 24px;
     overflow-anchor: auto;
 }
+.messages-scroll[data-toggling] { overflow-anchor: none; }
 
 /* A chat with no messages: the new-chat greeting's look, smaller. */
 .chat-empty {

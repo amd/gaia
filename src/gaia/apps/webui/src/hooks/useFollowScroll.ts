@@ -147,7 +147,12 @@ export function useFollowScroll(
         const onToggle = (e: Event) => {
             const phase = (e as CustomEvent<TogglePhase>).detail;
             if (phase === 'opening') followRef.current = false;
-            if (phase === 'opening' || phase === 'closing') return;
+            if (phase === 'opening' || phase === 'closing') {
+                // The browser may anchor to something below, and push what was pressed off the top.
+                el.dataset.toggling = '';
+                return;
+            }
+            requestAnimationFrame(() => { delete el.dataset.toggling; });
             const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
             if (dist <= (phase === 'closed' ? NEAR_BOTTOM_PX : AT_BOTTOM_PX)) followRef.current = true;
             onDistance(dist);
