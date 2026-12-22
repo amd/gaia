@@ -87,6 +87,8 @@
 .popover {
     --popover-from: 4px;
     animation: popoverIn var(--duration) var(--ease);
+    /* The reduced-motion reset gives every property a duration, so a menu moved into the window lagged a frame outside it. */
+    transition: none;
 }
 .popover-above {
     --popover-from: 4px;
