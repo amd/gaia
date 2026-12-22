@@ -637,7 +637,7 @@
 
 /* ── Narrow windows and 200% zoom ──────────────────────────────── */
 @media (max-width: 480px) {
-    .setup { --setup-pad-block: 24px; padding: var(--setup-pad-block) 12px; }
+    .setup { --setup-pad-block: 16px; }
     /* On a phone a sticky footer with a disk warning would cover half the screen:
        it sits at the end of the list instead, compact. */
     .setup-models-footer { position: static; margin-inline: 0; padding-inline: 0; gap: 6px; }
@@ -674,7 +674,7 @@
 .mc-chip.is-untested-backend { background: var(--accent-orange-dim); color: var(--accent-orange); }
 .mc-chip.is-experimental { background: var(--accent-orange-dim); color: var(--accent-orange); }
 .mc-job { display: flex; flex-direction: column; gap: 8px; }
-.mc-job-title { color: var(--text-primary); font-size: 14px; font-weight: 500; }
+.mc-job-title { display: flex; align-items: center; gap: 8px; color: var(--text-primary); font-size: 14px; font-weight: 600; }
 .mc-job-line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; color: var(--text-primary); font-size: 14px; }
 .mc-row.is-off { opacity: 0.7; }
 
@@ -691,10 +691,11 @@
     gap: 6px;
     color: inherit;
 }
-.setup-checks-toggle svg:last-child { color: var(--text-secondary); transition: transform var(--duration-fast) var(--ease); }
-.setup-checks-toggle svg.is-open { transform: rotate(90deg); }
-[dir="rtl"] .setup-checks-toggle svg:last-child:not(.is-open) { transform: scaleX(-1); }
-.setup-checks-done .setup-rows { margin-block-start: 8px; }
+.setup-checks-toggle > svg:last-child { color: var(--text-secondary); transition: transform var(--duration-fast) var(--ease); }
+.setup-checks-toggle > svg.is-open { transform: rotate(90deg); }
+[dir="rtl"] .setup-checks-toggle > svg:last-child:not(.is-open) { transform: scaleX(-1); }
+.setup-checks-done.setup-card { padding: 0; background: none; }
+.setup-checks-done .setup-rows { margin-block-start: 4px; }
 
 .setup-backend {
     display: grid;
@@ -766,4 +767,42 @@
 .setup-model-pick {
     max-inline-size: 360px;
     margin-block-end: 12px;
+}
+
+/* ── Setup's own look; Settings keeps its boxes ────────────────── */
+.setup .mc { gap: 26px; }
+.setup .mc-list {
+    gap: 0;
+    overflow: hidden;
+    border-radius: var(--radius-xl);
+    background: var(--bg-card);
+}
+.setup .mc-row { border: 0; border-radius: 0; background: none; }
+.setup .mc-row + .mc-row { border-block-start: 1px solid var(--border-light); }
+.setup .mc-row.is-ticked { background: var(--bg-selected); }
+.setup .mc-row-main { padding: 12px 16px; }
+.setup .mc-input { inset-inline-start: 16px; inset-block-start: 14px; }
+.setup .mc-more { padding-block-start: 0; border: 0; }
+
+.setup .dl { gap: 14px; }
+.setup .dl-overall { gap: 10px; }
+.setup .dl-overall-line { font-size: 14px; }
+.setup .dl-list { gap: 0; }
+.setup .setup-parts + .dl-list { border-block-start: 1px solid var(--border-light); margin-block-start: -14px; }
+.setup .dl-row { padding: 11px 0; border: 0; border-radius: 0; background: none; opacity: 1; }
+.setup .dl-row + .dl-row { border-block-start: 1px solid var(--border-light); }
+.setup .dl-row-head { gap: 12px; }
+.setup .dl-row > :not(.dl-row-head) { margin-inline-start: 30px; }
+.setup .dl-fill { background: var(--status-working); }
+.setup .dl-row.is-failed .dl-fill { background: var(--status-failed); }
+.setup .dl-row.is-cancelled .dl-fill { background: var(--text-muted); }
+/* A finished or waiting row needs no bar on screen; its state is still read out. */
+.setup .dl-row:is(.is-ready, .is-unchecked, .is-queued) .dl-track { block-size: 1px; margin-block-start: -6px; opacity: 0; }
+.setup .dl-row:is(.is-ready, .is-unchecked, .is-queued) .dl-name { color: var(--text-secondary); }
+.setup .mc-text > .mc-warn { margin: 0; }
+.setup .setup-choice { border-radius: var(--radius-xl); }
+.setup .setup-choice.is-active { border-color: var(--border-control); background: var(--bg-selected); }
+@media (max-width: 520px) {
+    .setup .dl-state { margin-inline-start: 30px; }
+    .setup .dl-row-head { row-gap: 2px; }
 }
