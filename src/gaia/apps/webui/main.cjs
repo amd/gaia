@@ -1285,7 +1285,12 @@ app.whenReady().then(async () => {
   // Every start-up step writes to ~/.gaia, so an unwritable one is a crash loop.
   const gaiaDirError = gaiaDirWriteError();
   if (gaiaDirError) {
-    showGaiaDirNotWritable({ error: gaiaDirError, dialogModule: dialog, appModule: app });
+    showGaiaDirNotWritable({
+      error: gaiaDirError,
+      dialogModule: dialog,
+      appModule: app,
+      locale: app.getLocale(),
+    });
     return;
   }
 

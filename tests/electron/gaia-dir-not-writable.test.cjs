@@ -46,15 +46,68 @@ describe("showGaiaDirNotWritable", () => {
     const appModule = { exit: jest.fn() };
     const error = Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
 
-    showGaiaDirNotWritable({ error, dialogModule, appModule, homedirFn: () => tmpDir });
+    showGaiaDirNotWritable({ error, dialogModule, appModule, locale: "en-US", homedirFn: () => tmpDir });
 
     const opts = dialogModule.showMessageBoxSync.mock.calls[0][0];
-    expect(opts.title).not.toMatch(/crashed/i);
+    expect(opts.title).toBe("GAIA can't start");
     expect(opts.message).toContain(path.join(tmpDir, ".gaia"));
     expect(opts.detail).toMatch(/permission/i);
     expect(opts.detail).toMatch(/start GAIA again/);
     expect(opts.detail).toContain("EPERM");
+    expect(opts.buttons).toEqual(["Quit"]);
     expect(appModule.exit).toHaveBeenCalledWith(1);
+  });
+
+  test("a German OS gets the dialog in German, with the folder and error kept", () => {
+    const { showGaiaDirNotWritable } = require(SAFETY_NET_PATH);
+    const dialogModule = { showMessageBoxSync: jest.fn(() => 0) };
+    const appModule = { exit: jest.fn() };
+    const error = Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+
+    showGaiaDirNotWritable({ error, dialogModule, appModule, locale: "de-DE", homedirFn: () => tmpDir });
+
+    const opts = dialogModule.showMessageBoxSync.mock.calls[0][0];
+    expect(opts.title).toBe("GAIA kann nicht starten");
+    expect(opts.message).toContain(path.join(tmpDir, ".gaia"));
+    expect(opts.detail).toMatch(/Berechtigung/);
+    expect(opts.detail).toContain("EPERM");
+    expect(opts.buttons).toEqual(["Beenden"]);
+  });
+
+  test("an Arabic OS keeps the folder and error left-to-right", () => {
+    const { showGaiaDirNotWritable } = require(SAFETY_NET_PATH);
+    const dialogModule = { showMessageBoxSync: jest.fn(() => 0) };
+    const appModule = { exit: jest.fn() };
+
+    showGaiaDirNotWritable({ error: new Error("EPERM"), dialogModule, appModule, locale: "ar-EG", homedirFn: () => tmpDir });
+
+    const opts = dialogModule.showMessageBoxSync.mock.calls[0][0];
+    expect(opts.title).toBe("تعذّر تشغيل GAIA");
+    expect(opts.message).toContain(`⁨${path.join(tmpDir, ".gaia")}⁩`);
+    expect(opts.detail).toContain("⁨EPERM⁩");
+  });
+
+  test.each([
+    ["es-419", "GAIA no puede iniciarse"],
+    ["pt-BR", "O GAIA não pode iniciar"],
+    ["fr-FR", "GAIA can't start"],
+    [undefined, "GAIA can't start"],
+  ])("%s gets the title %s", (locale, title) => {
+    const { gaiaDirNoticeText } = require(SAFETY_NET_PATH);
+    expect(gaiaDirNoticeText(locale).title).toBe(title);
+  });
+
+  test("every language has every string the English table has", () => {
+    const { gaiaDirNoticeText } = require(SAFETY_NET_PATH);
+    const en = gaiaDirNoticeText("en");
+    for (const code of ["de", "es", "pt", "ar"]) {
+      const other = gaiaDirNoticeText(code);
+      expect(other).not.toBe(en);
+      expect(Object.keys(other).sort()).toEqual(Object.keys(en).sort());
+      for (const key of Object.keys(en)) expect(typeof other[key]).toBe(typeof en[key]);
+      expect(other.message("/x/.gaia")).toContain("/x/.gaia");
+      expect(other.detail("EACCES")).toContain("EACCES");
+    }
   });
 
   test("still exits when the dialog itself fails", () => {
@@ -78,6 +131,7 @@ describe("main.cjs checks ~/.gaia before any other start-up work", () => {
     expect(check).toBeGreaterThan(-1);
     expect(check).toBeLessThan(body.indexOf("if (_inSafeMode)"));
     expect(check).toBeLessThan(body.indexOf("createWindow()"));
+    expect(body.slice(check, body.indexOf("if (_inSafeMode)"))).toMatch(/locale: app\.getLocale\(\)/);
   });
 });
 
