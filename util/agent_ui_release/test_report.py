@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -58,6 +59,8 @@ SEVERITIES = ("critical", "high", "medium", "low")
 COVERAGE = Path(__file__).with_name("coverage.json")
 # A number at least this many times worse than the last pass needs a finding or a reason.
 REGRESSION = 1.5
+# Measured to show how far a test went, not how well: compare skips them.
+TEST_SIZE = {"turns"}
 
 
 def now() -> str:
@@ -140,7 +143,7 @@ def parse_metrics(pairs: list[str] | None) -> dict[str, float]:
             out[name] = float(value)
         except ValueError:
             sep = ""
-        if not sep or not name:
+        if not sep or not name or not math.isfinite(out[name]):
             sys.exit(f"--metric wants NAME=NUMBER, got {pair!r}.")
     return out
 
@@ -239,6 +242,7 @@ def cmd_compare(a) -> None:
             (it["id"], k): v
             for it in load(run)["items"]
             for k, v in it.get("metrics", {}).items()
+            if k not in TEST_SIZE
         }
         for run in (a.run, a.previous)
     )
@@ -264,14 +268,19 @@ def cmd_set(a) -> None:
         sys.exit(f"Say why it is {a.status}: --note is required.")
     if a.status == "passed" and not a.evidence and not a.note:
         sys.exit("A pass needs what you saw: --note and/or --evidence.")
-    metrics = {**it.get("metrics", {}), **parse_metrics(a.metric)}
+    # Numbers from an earlier round don't count for this one.
+    this_round = it.get("metrics_round", 1) == cur_round(rep)
+    metrics = {
+        **(it.get("metrics", {}) if this_round else {}),
+        **parse_metrics(a.metric),
+    }
     missing = [m for m in it.get("measure") or [] if m not in metrics]
     if a.status == "passed" and missing:
         sys.exit(
             f"{it['id']} passes on numbers: add --metric for {', '.join(missing)}."
         )
     if metrics:
-        it["metrics"] = metrics
+        it["metrics"], it["metrics_round"] = metrics, cur_round(rep)
     it["status"] = a.status
     it["round"] = cur_round(rep)
     it["history"].append(

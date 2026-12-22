@@ -107,4 +107,4 @@ whenever a person finds a bug the pass missed.
 
 - Time to first token and total answer time against the previous release on the same
   machine. "It can't take 4x longer" was a release blocker. Record the numbers in the
-  report, and flag anything about 2x slower.
+  report, and flag anything 1.5x slower.

@@ -7,7 +7,16 @@ This page says how to run each group, and which false passes to avoid.
 
 - **Isolate everything**: `GAIA_HOME`, `GAIA_MEMORY_DB`, `GAIA_AGENT_LOG`, `GAIA_TUI_HOME`,
   `GAIA_DAEMON_HOME` and `GAIA_CONFIG_DIR` all under the run directory. Without
-  `GAIA_HOME`, each `gaia -p` leaves a session file in the person's own profile.
+  `GAIA_HOME`, each `gaia -p` leaves a session file in the person's own profile, and a
+  CLI or Go test run can install, start and configure their real Lemonade.
+- **The OS credential store is shared.** An isolated home still reads the person's saved
+  provider keys. Use a fake provider when a test needs a cloud model.
+- **Check the real profile as you go, not at the end.** `touch` a stamp file before each
+  batch, then list what in `~/.gaia` is newer. Skip `models` and `venv`, which take minutes.
+- **Before `git worktree add` or a build, check that the path doesn't exist**, and stop the
+  script when it does. A failed `add` followed by `cd` runs in someone else's checkout.
+- Watch free disk. Point test homes at the existing model folder, and delete each home
+  when its cells are recorded.
 - **Write config copies without a BOM.** PowerShell 5.1's `-Encoding utf8` adds one.
 - `GAIA_LEMONADE_EMBEDDED=1` makes gaiacpp ignore `LEMONADE_BASE_URL`. Clear it when you
   point a CLI run at another server.
@@ -23,7 +32,8 @@ This page says how to run each group, and which false passes to avoid.
 Kill while text is arriving, not while the model loads: the first turn after a restart
 can spend a minute on "Loading … into memory". Then check four things: the partial
 text, the message, the status dot, and **the next turn in the same chat**. A good error
-message followed by a dead chat is a failure. For CRASH-6, end the whole tree at once, as
+message followed by a dead chat is a failure. Wait until a few hundred characters of the
+answer are on screen before the kill, or there is no partial text to lose. For CRASH-6, end the whole tree at once, as
 a power cut would; a tray quit doesn't test that.
 
 ## Stress (STRESS)
@@ -35,6 +45,8 @@ a power cut would; a tray quit doesn't test that.
 - Check the size the chat reached against the window. A `max_context_tokens` below the
   model's smallest window is ignored, so a 50-turn chat can end with no compaction at all.
   Paste long text until it compacts, then ask for the planted fact.
+- **Paste a very long message and ask for its last word**, in the TUI and in the Agent UI.
+  A message can be cut with no sign on screen; only the model's answer shows it.
 - Answer permission prompts inside their countdown: a timeout is a denial, so the turn
   after it tests something else.
 
@@ -65,13 +77,14 @@ a power cut would; a tray quit doesn't test that.
 
 ## Privacy (PRIV)
 
-- PRIV-1: sample `Get-NetTCPConnection` for the whole process tree every second through a
+- PRIV-1: sample `Get-NetTCPConnection` for the app's own process tree every second through a
   local chat and a document question. Name every remote address you see.
 - PRIV-2: search logs, traces, session files, the database and the `gaia diagnostics`
   bundle for the planted marker. Plant one fake key of every shape GAIA
   handles, bare in a log line, not only as `api_key=…`: the two are masked by different rules.
 - PRIV-3: after deleting, search the files on disk too. A row hidden in the window can
-  still be in the database, the index or a temp copy.
+  still be in the database, the index, a log or a temp copy. Logs outlive the row: search
+  every file under the test home for the planted word.
 
 ## Memory and performance (MEM, PERF)
 
@@ -87,11 +100,25 @@ a power cut would; a tray quit doesn't test that.
 
 - Damage a **copy** of the home: cut `config.json` mid-line, truncate the database, mark
   the folder read-only. Starting over silently with empty data is the worst result.
-- Damage each store in turn: the chat database, `memory.db` and `config.json`. Wait three
+- **Damage a file that holds the data.** Recent rows live in the `-wal` file, so deleting
+  that and cutting the main file only tests an empty database. Stop the app, run
+  `PRAGMA wal_checkpoint(TRUNCATE)`, confirm the rows are in the main file, then cut it.
+- Damage each store in turn: the chat database, `memory.db` and `config.json`, then **send
+  a chat message** as well as opening the page that owns the file. Wait three
   minutes before judging: the app retries first, and the message it ends on is the result.
   Then follow that message's advice. Advice that can't work is a finding.
-- Test a full disk on a small virtual disk, never on the real one.
-- For DUR-3, make one request to a cloud provider time out. The message must not blame a
+- Test a full disk on a small virtual disk, never on the real one. Without admin rights,
+  make the backend's writes raise "database or disk is full", and say it was simulated.
+- For an upgrade, export chats, documents, memories and settings before and after, and
+  compare them. Then ask an old chat for one of its own facts, and check that the agent's
+  own version moved too.
+- Drop the network with a small CONNECT proxy you can switch off (`HTTPS_PROXY`), started
+  for this one process. Never touch the machine's own network. Time how long the screen
+  stays silent: a frozen progress bar with an old speed is a finding, even when the
+  download later resumes.
+- Cut a cloud reply before the first word and in the middle, with a fake provider
+  registered on a throwaway Lemonade. The next message must work.
+- For DUR-3, also make one request to a cloud provider time out. The message must not blame a
   key that works, and there must be a way to retry without restarting the app.
 
 ## Carrying a result over

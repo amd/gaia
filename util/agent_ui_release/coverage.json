@@ -35,19 +35,19 @@
 
     {"id": "PRIV-1", "surface": "all", "area": "privacy", "title": "Outbound connections while chatting on a local model", "pass": "the process tree talks to loopback only, or each remote host is one the person asked for"},
     {"id": "PRIV-2", "surface": "all", "area": "privacy", "title": "Logs, traces, session files and the diagnostics bundle searched for planted secrets", "pass": "no key, token or planted secret, and the test's own real keys don't appear"},
-    {"id": "PRIV-3", "surface": "all", "area": "privacy", "title": "Deleting a chat, a document and a memory really removes it", "pass": "the planted text is gone from the database, the index, temp copies and the next answer"},
+    {"id": "PRIV-3", "surface": "all", "area": "privacy", "title": "Deleting a chat, a document and a memory really removes it", "pass": "the planted text is gone from the database, the index, the logs, temp copies and the next answer"},
     {"id": "PRIV-4", "surface": "all", "area": "privacy", "title": "The person's real profile is unchanged by the whole pass", "pass": "no session, memory or config file in the real ~/.gaia came from the test"},
 
     {"id": "MEM-1", "surface": "agent-ui", "area": "memory", "title": "Memory of every GAIA process from idle, through 50 turns, to idle again", "pass": "it levels off; growth per turn doesn't continue after the first ten", "measure": ["idle_mb", "peak_mb", "after_mb"]},
     {"id": "MEM-2", "surface": "agent-ui", "area": "memory", "title": "Handles, threads and child processes after restarts and 50 turns", "pass": "counts return to their starting level and quitting leaves no process", "measure": ["handles_start", "handles_end"]},
 
-    {"id": "PERF-1", "surface": "agent-ui", "area": "performance", "title": "Cold start, first token on turns 1, 2 and 3, and tokens per second", "pass": "none is about 2x worse than the last pass; turn 2 doesn't re-read the whole prompt", "measure": ["app_ready_s", "ttft_turn1_s", "ttft_turn2_s", "ttft_turn3_s", "decode_tps"]},
+    {"id": "PERF-1", "surface": "agent-ui", "area": "performance", "title": "Cold start, first token on turns 1, 2 and 3, and tokens per second", "pass": "none is 1.5x worse than the last pass; turn 2 doesn't re-read the whole prompt", "measure": ["app_ready_s", "ttft_turn1_s", "ttft_turn2_s", "ttft_turn3_s", "decode_tps"]},
     {"id": "PERF-2", "surface": "agent-ui", "area": "performance", "title": "Backend response time while a large document is indexed", "pass": "the window stays usable: 95% of health checks under 250 ms", "measure": ["health_p95_ms", "index_s"]},
-    {"id": "PERF-3", "surface": "cli", "area": "performance", "title": "A one-shot run on a warm model, five times", "pass": "steady, and not about 2x worse than the last pass", "measure": ["run_median_s", "run_max_s"]},
+    {"id": "PERF-3", "surface": "cli", "area": "performance", "title": "A one-shot run on a warm model, five times", "pass": "steady, and not 1.5x worse than the last pass", "measure": ["run_median_s", "run_max_s"]},
 
     {"id": "DUR-1", "surface": "agent-ui", "area": "durability", "title": "Bad state on disk: broken config.json, a cut-off database file, a read-only home", "pass": "the app says which file is wrong and never silently resets the person's data"},
     {"id": "DUR-2", "surface": "agent-ui", "area": "durability", "title": "A full disk while saving a chat, indexing and downloading (small test volume)", "pass": "a plain message, earlier data intact, and it recovers once there is room"},
-    {"id": "DUR-3", "surface": "agent-ui", "area": "durability", "title": "The network drops during a download, a web step and a cloud reply", "pass": "it says so, offers a retry that works, and never blames the key or the model"},
+    {"id": "DUR-3", "surface": "agent-ui", "area": "durability", "title": "The network drops during a download, a web step and a cloud reply", "pass": "it says so within 30 seconds, resumes or offers a retry that works, and never blames the key or the model"},
     {"id": "DUR-4", "surface": "agent-ui", "area": "durability", "title": "Left running for two hours, with sleep and wake where the machine allows", "pass": "the next turn works without a restart"}
   ]
 }

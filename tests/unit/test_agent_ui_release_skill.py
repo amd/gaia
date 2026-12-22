@@ -398,6 +398,31 @@ def test_compare_flags_what_got_worse_in_the_right_direction(tmp_path, capsys):
     _run(old, "compare", previous=new)
 
 
+def test_a_longer_chat_is_not_a_regression(tmp_path, capsys):
+    old, new = tmp_path / "old", tmp_path / "new"
+    for run, turns in ((old, 50), (new, 100)):
+        _init(run)
+        numbers = [f"turns={turns}", "ttft_first_s=1", "ttft_last_s=2"]
+        _set(run, "STRESS-2", "passed", metric=numbers)
+    _run(new, "compare", previous=old)
+    assert "turns" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf"])
+def test_a_number_that_was_never_measured_is_refused(tmp_path, value):
+    _init(tmp_path)
+    with pytest.raises(SystemExit, match="NAME=NUMBER"):
+        _set(tmp_path, "PERF-2", "in-progress", metric=[f"index_s={value}"])
+
+
+def test_a_new_round_needs_its_own_numbers(tmp_path):
+    _init(tmp_path)
+    _set(tmp_path, "PERF-2", "passed", metric=["health_p95_ms=27", "index_s=222"])
+    _run(tmp_path, "round", label="retest")
+    with pytest.raises(SystemExit, match="index_s"):
+        _set(tmp_path, "PERF-2", "passed", metric=["health_p95_ms=30"])
+
+
 # ── capture_window: the PNG it writes is valid ──────────────────────────
 
 
