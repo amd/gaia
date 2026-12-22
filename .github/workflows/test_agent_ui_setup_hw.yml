@@ -192,11 +192,18 @@ jobs:
           $code = $LASTEXITCODE
           Pop-Location
 
-          # Only what this step started: the backend, then GAIA's own Lemonade.
+          # Only what this step started: the backend, the daemon setup started,
+          # then GAIA's own Lemonade. The daemon owns that Lemonade, which
+          # refuses to stop while it runs.
           Stop-Process -Id $backend.Id -Force -ErrorAction SilentlyContinue
+          $teardown = @()
+          & gaia daemon stop
+          if ($LASTEXITCODE -ne 0) { $teardown += "gaia daemon stop exited $LASTEXITCODE" }
           & gaia lemonade embedded stop
+          if ($LASTEXITCODE -ne 0) { $teardown += "gaia lemonade embedded stop exited $LASTEXITCODE" }
           Remove-Item -Recurse -Force $env:HF_HOME -ErrorAction SilentlyContinue
           if ($code -ne 0) { throw "Setup did not finish through the Agent UI on real hardware; the Playwright output above names the screen, and the screenshots, trace and backend log are uploaded." }
+          if ($teardown) { throw "Setup passed, but teardown left GAIA running on this runner: $($teardown -join '; '). The command output above says why." }
 
       # A pass or fail means little without the configuration behind it: Loom
       # on this pool faults where a default-carve-out Halo passes (#10981).
