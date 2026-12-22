@@ -932,24 +932,26 @@ constexpr SectionEntry kSections[] = {
          "  which model (**Local** or **Cloud**), **Customize** for the run modes, GAIA's\n"
          "  size, and, once the chat has answered, **Context**: how full the model's\n"
          "  view of the chat is. A priced cloud model adds what the chat has cost beside it. A\n"
-         "  narrow window puts them on two lines.\n"
+         "  narrow window puts them on two lines. A new chat also says there whether it will\n"
+         "  be remembered (**Remember across chats: on**); click it to choose **Private\n"
+         "  chat**, or, when memory is off, to open the setting.\n"
          "- **GAIA's size** names the agent that answers, **Fast and light** (`gaiacpp`)\n"
          "  or **Full-featured** (`gaiapy`), and how much of it runs: Light, Balanced or\n"
-         "  Full. Click it to switch agents, or for the way to **Settings \342\200\272 Abilities \342\200\272\n"
-         "  Features** and **Settings \342\200\272 Models \342\200\272 Agent**.\n"
-         "- **Research:** in the **+** menu. While it is on,\n"
-         "  each message in that chat is researched: GAIA searches the web, reads the",
+         "  Full. Click it to switch agents, or for the way to **Settings \342\200\272 Abilities \342\200\272",
      "",
-     "settings.features|settings.agent"},
+     "settings.features"},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 The message box \342\200\272 What each control in the message box does",
-     "  sources and writes a report that cites each page it read. Turned on before a\n"
+     "  Features** and **Settings \342\200\272 Models \342\200\272 Agent**.\n"
+         "- **Research:** in the **+** menu. While it is on,\n"
+         "  each message in that chat is researched: GAIA searches the web, reads the\n"
+         "  sources and writes a report that cites each page it read. Turned on before a\n"
          "  new chat's first message, it stays on in the chat that starts; other chats\n"
          "  are not affected. Typing `/research <topic>` does the same for one message. See Deep research.\n"
          "\n"
          "`Enter` sends and `Shift+Enter` starts a new line. The rest are under Shortcuts.",
      "",
-     ""},
+     "settings.agent"},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 The message box \342\200\272 Run a skill with /name",
      "Type `/` at the start of the box or after a space, anywhere in your message,\n"

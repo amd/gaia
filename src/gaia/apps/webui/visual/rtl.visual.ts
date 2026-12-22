@@ -9525,6 +9525,29 @@ test('the agent notice and the private-chat switch are in Arabic', async ({ page
     await expect(item.locator('.popover-item-note')).toContainText(/\p{Script=Arabic}/u);
 });
 
+for (const [state, label] of [['on', 'composer.memoryOn'], ['off', 'composer.memoryOff'], ['unknown', 'composer.memoryUnknown']] as const) {
+    for (const width of [1440, 390]) {
+        for (const locale of width === 390 ? ['en', 'ar', 'de', 'es-419', 'pt-BR'] : ['en', 'ar']) {
+            test(`a new chat says whether it will be remembered: ${state} (${locale}, ${width}px)`, async ({ page }) => {
+                await page.setViewportSize({ width, height: 844 });
+                await open(page, '', locale, (p) => p.route('**/api/memory/settings', (route) => (state === 'unknown'
+                    ? route.fulfill({ status: 500, json: { detail: 'unreadable' } })
+                    : route.fulfill({ json: { memory_enabled: state === 'on', mcp_memory_enabled: false, system_discovery_consent: false } }))));
+                const chip = page.locator('.composer-status .composer-chip-memory');
+                const words = chip.locator('.composer-chip-label');
+                await expect(words).toBeVisible();
+                expect(stripIsolates((await words.textContent())!)).toContain(stripIsolates(translateBare(locale, label)));
+                expect(await words.evaluate((e) => e.scrollWidth - e.clientWidth), 'the words are cut').toBeLessThanOrEqual(1);
+                await shot(page, `new-chat-memory-${state}-${width}-${locale}`);
+                // The closed sidebar waits off a phone's screen, so check the box itself there.
+                if (width > 700) expect(await audit(page)).toEqual([]);
+                const box = (await chip.boundingBox())!;
+                expect(box.x >= 0 && box.x + box.width <= width, 'the item leaves the window').toBe(true);
+            });
+        }
+    }
+}
+
 /** POST /api/chat/send streams `events`, then stays open, as a turn waiting on the user does. */
 function streamThenWait(events: unknown[]): void {
     const realFetch = window.fetch.bind(window);

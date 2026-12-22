@@ -12,7 +12,7 @@ import { InternetChip, useDraftInternetItem } from './InternetChip';
 import { RunModeChip } from './RunModeChip';
 import { NpuBackdrop } from './NpuBackdrop';
 import { PermissionModeChip } from './PermissionModeChip';
-import { PrivateChip, useDraftPrivateItem } from './PrivateChip';
+import { DraftMemoryChip, PrivateChip, useDraftPrivateItem } from './PrivateChip';
 import { readSkillsForResearch, researchNeedsSkills, ResearchChip, useResearchItem, useResearchMode, withResearch } from './ResearchChip';
 import { hasGaiaBrowserCommand } from '../utils/builtinCommands';
 import { browserPaneApi, useBrowserPaneStore } from '../stores/browserPaneStore';
@@ -444,7 +444,7 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
                                 <PrivateChip on={draftPrivate} onOff={() => setDraftPrivate(false)} disabled={sending} />
                             </>
                         )}
-                        status={<><PermissionModeChip sessionId={null} /><RunModeChip /><AgentChip /></>}
+                        status={<><PermissionModeChip sessionId={null} /><RunModeChip /><AgentChip /><DraftMemoryChip memory={privacy.memory} disabled={sending} /></>}
                     />
                 </div>
                 {folder.error && <p className="new-chat-error" role="alert">{folder.error}</p>}
