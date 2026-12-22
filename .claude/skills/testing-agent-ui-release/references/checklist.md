@@ -26,6 +26,9 @@ whenever a person finds a bug the pass missed.
   window in `/models`, once made the local model's window read wrong (#6575).
 - The hardware row in setup is right once GAIA's model server is up. Setup read it while
   the server was still starting, and "didn't report" then stayed on screen (#11169).
+- Point setup at a folder that already holds models, with less free disk than the bigger one
+  needs. The recommendation has to follow the folder: the pick made for the empty folder once
+  stayed, and the smaller model was saved as the default (#11238).
 
 ## Window, tray, quit and restart
 

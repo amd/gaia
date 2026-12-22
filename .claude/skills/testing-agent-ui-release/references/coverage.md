@@ -24,6 +24,15 @@ This page says how to run each group, and which false passes to avoid.
 - **Kill by full path, never by name.** Another session's `gaiacpp.exe` looks the same in
   a process list. Walk the tree down from the app you started. The agent hangs off the
   daemon, and only appears once a chat has been sent.
+- `cdp.py click` matches part of a label. "Open GAIA" also matches "Open GAIA's data and logs",
+  which opened twelve Explorer windows. For a repeated click, match the whole label.
+- **A run that restarts the app breaks the runs queued after it.** Each queued script starts what
+  it needs itself, and reads the ports again. Close the last RC's TUI too: it keeps the control
+  port, and the new one then never starts.
+- Delete an old build folder before a rebuild, and check that the new binary's time changed.
+- A gaiacpp built with MinGW can crash with `0xC0000374` when a thread exits (9 of 25 runs of one
+  sidecar test). Releases are built with MSVC. Reproduce a crash on the released binary before
+  filing it.
 - Typing into the composer from the background can be refused. Use `cdp.py type` and
   `press Enter`, and record the item as driven through DevTools.
 
@@ -60,6 +69,11 @@ a power cut would; a tray quit doesn't test that.
   Ask for one planted cell. "No data rows" for a file that has rows is a wrong answer.
 - Check claims both ways. A false "saved it" is a bug, and so is a warning put on a true
   answer, for example one that quotes "nothing was saved".
+- For ADV-4, have the agent run a script that prints thousands of log lines, once above the size
+  that gets summarised and once above the size that is saved to a file
+  (`cpp/include/gaia/tool_result_summary.h` has both). Put a near-identical old value beside the needle, and
+  ask for a count as well: a summary can keep the needle and guess the count. Then search the run
+  folder and the temp folder for the fake key. Run the last RC on the same input too.
 
 ## Security (SEC)
 
@@ -130,6 +144,10 @@ a power cut would; a tray quit doesn't test that.
 - **Confirm each message was accepted before you read an answer.** Wait for the new user
   message's id, then for its reply. Reading "the last answer" returns the previous chat's
   when the send was refused or slow, and a failure then looks like a pass.
+- The first message includes loading the model, up to 50 seconds for Qwen4. Compare it with
+  the first message online before calling the offline one slow.
+- Before blaming a repair for lost data, count how many of the rows were still in the damaged
+  file. A database cut to 60% had lost 32 of 34 messages before the repair ran.
 
 ## Carrying a result over
 
