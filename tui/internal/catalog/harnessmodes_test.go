@@ -48,7 +48,7 @@ func TestParseHarnessModesRefusesBrokenAutoAndTwins(t *testing.T) {
 		"size":         `{"auto":{"rows":[{"size":"huge"}]},`,
 		"plus":         `{"auto":{"rows":[{"size":"light","plus":["paint"]},{"size":"full"}]},`,
 		"no catch-all": `{"auto":{"rows":[{"max_ram_gb":16,"size":"light"}]},`,
-		"registration":     `{` + validAuto + `"text_twins":{"models":{"A":"user.A-Text"}},`,
+		"registration": `{` + validAuto + `"text_twins":{"models":{"A":"user.A-Text"}},`,
 	} {
 		if _, err := parseHarnessModes([]byte(head + modes)); err == nil {
 			t.Errorf("%s: a broken table parsed", name)

@@ -33,11 +33,18 @@ SKILLS_ON_WITHHELD_TOOLS = (
     "send-email",
 )
 
+# Registered only with ``enable_edit_tools``, which the flagship leaves off.
+OPT_IN_TOOLS = {"create_image_variation", "edit_image", "upscale_image"}
+
+
+def _skill_withheld():
+    return {name for name in withheld_tools(GEMMA) if "/" in name}
+
 
 def _core_withheld():
     """Withheld tools the agent registers itself; a skill's own (``x/y``) join
     only when it loads, and a compact model can't load that skill."""
-    return {name for name in withheld_tools(GEMMA) if "/" not in name}
+    return withheld_tools(GEMMA) - _skill_withheld() - OPT_IN_TOOLS
 
 
 @contextlib.contextmanager
@@ -77,7 +84,7 @@ def test_gemma_loses_exactly_the_compact_features_tools(gemma, full_tools):
     # Every name in the table is a real tool, or the table is guarding nothing.
     assert withheld <= full_tools, sorted(withheld - full_tools)
     assert full_tools - set(gemma._tools_registry) == withheld
-    skill_tools = withheld_tools(GEMMA) - withheld
+    skill_tools = _skill_withheld()
     assert skill_tools and all(
         t.split("/")[0] in {"calendar", "send-email"} for t in skill_tools
     )
