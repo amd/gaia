@@ -302,6 +302,26 @@ TEST_F(GaiaSetup, GaiasOwnExportFollowsTheLiveState) {
     EXPECT_TRUE(runningGaiaServer().envKeyForeign);
 }
 
+TEST_F(GaiaSetup, AnExportFromAnotherGaiaHomeSaysWhyItsUrlWasSetAside) {
+    env_.set("LEMONADE_BASE_URL", "http://127.0.0.1:1/api/v1");
+    env_.set("GAIA_LEMONADE_EMBEDDED", "1");
+    const GaiaServer s = resolveGaiaServer();
+    EXPECT_EQ(s.origin.source, ServerSource::Default);
+    EXPECT_TRUE(s.origin.envUrlOverridden);
+    LemonadeClient client("http://127.0.0.1:1/api/v1");
+    const std::string reason = serverDownReason(client, s.origin, Surface::Terminal);
+    EXPECT_NE(reason.find("LEMONADE_BASE_URL was not used"), std::string::npos) << reason;
+    EXPECT_NE(reason.find("Unset GAIA_LEMONADE_EMBEDDED"), std::string::npos) << reason;
+    EXPECT_EQ(reason.find("or set LEMONADE_BASE_URL"), std::string::npos) << "it is already set: " << reason;
+
+    env_.set("GAIA_LEMONADE_EMBEDDED", std::nullopt);
+    env_.set("LEMONADE_BASE_URL", std::nullopt);
+    const GaiaServer plain = resolveGaiaServer();
+    EXPECT_FALSE(plain.origin.envUrlOverridden);
+    const std::string generic = serverDownReason(client, plain.origin, Surface::Terminal);
+    EXPECT_NE(generic.find("or set LEMONADE_BASE_URL"), std::string::npos) << generic;
+}
+
 TEST_F(GaiaSetup, AForeignEnvKeyIsDroppedAndAUsersKeyIsKept) {
     env_.set("LEMONADE_API_KEY", "some-key");
     GaiaServer s = runningGaiaServer();
