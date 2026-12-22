@@ -19,6 +19,11 @@ export interface Session {
     /** True when the title was explicitly set (rename/API) and is pinned
      *  against auto-retitling (#2165). */
     title_is_custom?: boolean;
+    /** What the list draws beside the title: a name and hue from utils/chatIcons.ts. */
+    icon?: string;
+    icon_hue?: string;
+    /** The user picked it, so GAIA leaves it alone. */
+    icon_is_custom?: boolean;
     created_at: string;
     updated_at: string;
     model: string;

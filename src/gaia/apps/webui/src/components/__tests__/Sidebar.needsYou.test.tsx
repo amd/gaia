@@ -119,9 +119,9 @@ describe('row status', () => {
         // A turn the user stopped is not a finished answer.
         expect(ring('Stopped one')).toBe('status-ring is-stopped');
         expect(line('Stopped one')).toMatch(/^Stopped/);
-        // Finished and read: one plain line, its icon slot free.
+        // Finished and read: one plain line, its slot back to the chat's icon.
         expect([ring('Old reply'), line('Old reply')]).toEqual([null, null]);
-        expect(row('Old reply').querySelector('.sb-row-lead')).toBeEmptyDOMElement();
+        expect(row('Old reply').querySelector('.sb-row-lead > .chat-icon')).toBeInTheDocument();
         expect(row('Old reply').querySelector('.sb-row-time')).toBeNull();
     });
 
