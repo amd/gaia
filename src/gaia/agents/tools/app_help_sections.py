@@ -223,7 +223,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Getting started › Setup in detail › Customize › Every choice on Customize",
-        "**What you'll get** shows the result of those choices. A chat model you\nalready chose that is too big for this PC's memory, or a selection too big for\nthe disk, gets a warning with the numbers, and you can still go ahead.",
+        "**What you'll get** shows the result of those choices. A chat model you\nalready chose that is too big for this PC's memory, or a selection too big for\nthe disk, gets a warning with the numbers, and you can still go ahead.\n\nIf the disk is too full for the chat model or for GAIA itself, **Download and\nstart** stays off. The screen says which drive is short and how much to free;\nfree it, then press **Check again**, or pick a smaller chat model under\n**Customize**. A chat model already on this PC needs no\nroom for its download.",
     ),
     (
         "agent_ui",
