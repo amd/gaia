@@ -29,6 +29,13 @@ SLOWEST_STEPS = 3
 
 _ROUND = 4
 
+#: Below this much writing time or this many timed tokens a step's output rate
+#: is unknown: a short reply lands in one burst, so a few milliseconds of
+#: network delivery would read as thousands of tokens a second. gaiacpp's
+#: ``turnRecord`` in ``cpp/agents/gaiacpp/sidecar.cpp`` uses the same floor.
+MIN_TIMED_DECODE_SECONDS = 0.25
+MIN_TIMED_TOKENS = 5
+
 
 def _num(value: Any) -> Optional[float]:
     """A real non-negative number, or ``None`` for anything else (bools too)."""
@@ -51,6 +58,8 @@ def _output_tok_per_s(calls: List[Dict[str, Any]]) -> Optional[float]:
     first (``seconds - ttft_seconds``): pure decode. A non-streamed call has no
     first-token mark, so it counts all its tokens over its whole wall time —
     prefill and network included, which makes the rate a lower bound.
+
+    ``None`` when the step wrote too little, too fast, to time.
     """
     tokens = 0.0
     seconds = 0.0
@@ -67,7 +76,7 @@ def _output_tok_per_s(calls: List[Dict[str, Any]]) -> Optional[float]:
             continue
         tokens += gen_tokens
         seconds += gen
-    if tokens <= 0 or seconds <= 0:
+    if tokens < MIN_TIMED_TOKENS or seconds < MIN_TIMED_DECODE_SECONDS:
         return None
     return round(tokens / seconds, 2)
 

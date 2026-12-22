@@ -658,7 +658,9 @@ def _speeds(steps: List[Dict[str, Any]], calls: List[Dict[str, Any]]) -> Dict[st
         generation_source = "client" if generation else None
     if generation is None:
         unknown["generation_tokens_per_second"] = (
-            "No output token count and timing were reported together."
+            "The reply was too short to time how fast it was written."
+            if first and any(c["output"] for c in calls)
+            else "No output token count and timing were reported together."
         )
     return {
         "first_token_seconds": first,

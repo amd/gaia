@@ -948,6 +948,18 @@ def test_unknown_values_carry_the_reason():
     assert perf["unknown"]["tokens_cached"]
 
 
+def test_a_reply_too_short_to_time_says_so_instead_of_a_speed():
+    result = {
+        "timing_summary": {"llm_seconds": 1.2, "tool_seconds": 0.0},
+        "conversation": [
+            _step(1, {"prompt_tokens": 900, "completion_tokens": 3}, ttft_seconds=1.2)
+        ],
+    }
+    perf = turn_insights.summarize_turn(result, wall_seconds=1.3, model_id=CLOUD)
+    assert perf["generation_tokens_per_second"] is None
+    assert "too short" in perf["unknown"]["generation_tokens_per_second"]
+
+
 def test_tool_time_outside_a_recorded_step_is_shown_not_dropped():
     result = {
         **CLOUD_RESULT,

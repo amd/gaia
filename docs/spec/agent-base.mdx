@@ -512,7 +512,9 @@ too.
 For a streamed request, `output_tok_per_s` counts the tokens after the first over
 the time after the first token: pure decode. A non-streamed request has no
 first-token mark, so it divides all its tokens by the whole request, which makes
-the figure a lower bound.
+the figure a lower bound. A step that wrote fewer than 5 timed tokens or for under
+0.25 s gets `null`: a short reply arrives in one burst, so its rate would measure
+network delivery, not the model.
 
 `timing_summary` in the result totals the run: `wall_seconds`, `llm_seconds`,
 `tool_seconds`, `overhead_seconds`, `llm_calls`, `output_tokens`, and

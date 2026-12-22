@@ -84,6 +84,11 @@ constexpr const char* kNoContextMeasure = "Not available yet: gaiacpp doesn't re
 
 // A turn's timings in the shape the Agent UI measures turns from (turn_insights.turn_record),
 // so its answer time leaves out the time spent waiting on the user, as Full-featured's does.
+// Below these a step's output rate is unknown: a short reply lands in one burst, so a few
+// milliseconds of delivery would read as thousands of tokens a second. Same as gaiapy's step_timing.py.
+constexpr double kMinTimedDecodeSeconds = 0.25;
+constexpr double kMinTimedTokens = 5;
+
 json turnRecord(const json& telemetry) {
     std::map<int, json> steps;
     auto stepStatsOf = [&steps](int step) -> json& {
@@ -122,6 +127,7 @@ json turnRecord(const json& telemetry) {
         }
     }
     for (const auto& [step, seconds] : decodeSeconds) {
+        if (seconds < kMinTimedDecodeSeconds || decodeTokens[step] < kMinTimedTokens) continue;
         stepStatsOf(step)["output_tok_per_s"] = std::round(decodeTokens[step] / seconds * 100) / 100;
     }
     for (const auto& call : telemetry.value("tool_calls", json::array())) {

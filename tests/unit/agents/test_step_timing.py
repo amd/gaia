@@ -132,6 +132,51 @@ class TestStepRecord:
         assert record["output_tok_per_s"] is None
         assert record["finish_reason"] is None
 
+    @pytest.mark.parametrize(
+        "call",
+        [
+            # A one-word cloud reply landing in one burst: 3 tokens in 2 ms.
+            _call(1.202, ttft=1.2, completion=4),
+            # Long enough in tokens, but written too fast to time.
+            _call(0.6, ttft=0.5, completion=40),
+            # Long enough in time, but too few tokens to make a rate.
+            _call(2.0, ttft=0.5, completion=3),
+        ],
+    )
+    def test_a_reply_too_short_to_time_has_no_rate(self, call):
+        timer = StepTimer(clock=FakeClock())
+        timer.begin_step(1)
+        timer.record_llm_call(call)
+        record = _record(1)
+        timer.attach(record)
+        timer.finish()
+        assert record["output_tok_per_s"] is None
+
+    def test_short_calls_in_one_step_are_timed_together(self):
+        timer = StepTimer(clock=FakeClock())
+        timer.begin_step(1)
+        timer.record_llm_call(_call(0.65, ttft=0.5, completion=4))
+        timer.record_llm_call(_call(0.65, ttft=0.5, completion=4))
+        record = _record(1)
+        timer.attach(record)
+        timer.finish()
+        assert record["output_tok_per_s"] == pytest.approx(6 / 0.3, abs=0.01)
+
+    def test_gaiacpp_uses_the_same_floor(self):
+        import re
+        from pathlib import Path
+
+        from gaia.agents.base import step_timing
+
+        src = (
+            Path(__file__).resolve().parents[3] / "cpp/agents/gaiacpp/sidecar.cpp"
+        ).read_text(encoding="utf-8")
+        seconds = re.search(r"kMinTimedDecodeSeconds = ([\d.]+);", src)
+        tokens = re.search(r"kMinTimedTokens = ([\d.]+);", src)
+        assert seconds and tokens, "gaiacpp's output-rate floor is missing"
+        assert float(seconds.group(1)) == step_timing.MIN_TIMED_DECODE_SECONDS
+        assert float(tokens.group(1)) == step_timing.MIN_TIMED_TOKENS
+
     def test_approval_wait_is_inside_tool_time_and_named(self):
         clock = FakeClock()
         timer = StepTimer(clock=clock)
