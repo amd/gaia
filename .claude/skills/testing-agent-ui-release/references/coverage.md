@@ -44,6 +44,8 @@ a power cut would; a tray quit doesn't test that.
   words that don't repeat it. Mix short questions with document and tool turns.
 - Check the size the chat reached against the window. A `max_context_tokens` below the
   model's smallest window is ignored, so a 50-turn chat can end with no compaction at all.
+  A PC with the memory for it runs Qwen4 at a 1M-token window, so set `max_context_tokens`
+  to 65536 on the test home first.
   Paste long text until it compacts, then ask for the planted fact.
 - **Paste a very long message and ask for its last word**, in the TUI and in the Agent UI.
   A message can be cut with no sign on screen; only the model's answer shows it.
@@ -135,3 +137,8 @@ A new RC a few commits after the last one can keep a cell's result only when all
 true: it is the same release, the last RC passed that cell, and nothing in the diff
 touches it. Set it with the note `passed on rc5; rc6 changes only X`. Always re-run
 CLI-1, TUI-1, CRASH-1 and PERF-1. For the final release's candidate, carry nothing over.
+
+**Read the changed files before you claim that third point.** Run
+`git diff --stat <last RC> <this RC> -- src cpp tui hub installer` and match each cell to it.
+PR titles hide the reach: a one-line chat fix in the agent loop touches every cell that
+sends a message. If a cell's path is in the list, rerun it.

@@ -8,7 +8,7 @@
     {"id": "TUI-2", "surface": "tui", "area": "journey", "title": "Resize, scroll, cancel, long paste and an open help panel", "pass": "the frame stays readable and keys reach the right screen"},
     {"id": "UI-1", "surface": "agent-ui", "area": "journey", "title": "First run from an empty home to a first answer", "pass": "no hidden question, no stale hardware row, the first chat answers"},
     {"id": "UI-2", "surface": "agent-ui", "area": "journey", "title": "Upgrade in place from the last final release, with its chats and settings", "pass": "chats, model, connectors and memory survive; the agent binary really updates"},
-    {"id": "UI-3", "surface": "agent-ui", "area": "journey", "title": "Documents: planted facts from every supported type, sources shown", "pass": "each planted fact comes back with its source, from the tool trail and not a guess"},
+    {"id": "UI-3", "surface": "agent-ui", "area": "journey", "title": "Documents: planted facts from every supported type, sources shown", "pass": "each planted fact comes back with its source, from the tool trail and not a guess; files named one after another in one chat each bring up the permission prompt"},
     {"id": "UI-4", "surface": "agent-ui", "area": "journey", "title": "Every top-level screen and settings tab opened, light, dark and phone width", "pass": "nothing clipped, empty, untranslated or stuck; every screenshot was read"},
 
     {"id": "CRASH-1", "surface": "agent-ui", "area": "recovery", "title": "Kill the agent process mid-answer, then send another message", "pass": "partial text is kept, the message is plain, and the next turn works in the same chat"},
