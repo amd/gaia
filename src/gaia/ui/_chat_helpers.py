@@ -3399,8 +3399,12 @@ def _refuse_internet_off(
 #: working key, or a local model that isn't downloaded. Not the agent's fault.
 MODEL_UNAVAILABLE = "model_unavailable"
 
+#: A failed turn's cause when the reply broke off after part of it was shown.
+#: The model server's doing; the answer keeps what was written.
+REPLY_CUT = "reply_cut"
+
 #: Causes that switching to the other agent would not fix.
-_NOT_THE_AGENTS_FAULT = frozenset({MODEL_SERVER_DOWN, MODEL_UNAVAILABLE})
+_NOT_THE_AGENTS_FAULT = frozenset({MODEL_SERVER_DOWN, MODEL_UNAVAILABLE, REPLY_CUT})
 
 
 class ModelServerDownError(RuntimeError):

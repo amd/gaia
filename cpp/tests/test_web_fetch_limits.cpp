@@ -406,6 +406,33 @@ TEST(WebSearchRateLimit, ALimitThatStaysEndsWithOneClearErrorAfterOneRetry) {
     EXPECT_TRUE(has(error, "web_fetch")) << error;
 }
 
+// A failure that only says "search failed" ends in "I can't answer" for facts the model knows.
+TEST(WebSearchFailure, EveryFailureSaysToAnswerSettledFactsAndKeepCurrentFiguresOut) {
+    WebTools::resetSearchCooldownsForTests();
+    AllowPrivateFetch allow;
+    auto advises = [](const json& r) {
+        const std::string error = r.value("error", "");
+        return r.value("status", "") == "error" && has(error, "If you know the answer and it is a settled fact") &&
+               has(error, "Never give current figures");
+    };
+    RateLimitedSearch limited(100, "0");
+    const json first = search("http" + limited.at("/s"));
+    EXPECT_TRUE(advises(first)) << first.dump();
+    const json coolingDown = search("http" + limited.at("/s"));
+    EXPECT_TRUE(advises(coolingDown)) << coolingDown.dump();
+    RateLimitedSearch broken(100, "", 500);
+    const json serverError = search("http" + broken.at("/s"));
+    EXPECT_TRUE(advises(serverError)) << serverError.dump();
+    const json offline = search("http://no..such..host/s");
+    EXPECT_TRUE(advises(offline)) << offline.dump();
+
+    CommandCancelScope scope([] { return true; });
+    const json stopped = search("http" + broken.at("/s"));
+    EXPECT_EQ(stopped.value("status", ""), "error") << stopped.dump();
+    EXPECT_FALSE(advises(stopped)) << "a call the user stopped needs no answer: " << stopped.dump();
+    WebTools::resetSearchCooldownsForTests();
+}
+
 TEST(WebSearchRateLimit, ALongRetryAfterIsNotWaitedForOrRetried) {
     RateLimitedSearch s(100, "120");
     AllowPrivateFetch allow;

@@ -49,7 +49,7 @@ export interface TranscriptRowProps {
 }
 
 /** Failure causes (`done.failure`) that are not the agent's doing. */
-const NOT_THE_AGENTS_FAULT = new Set(['model_server_down', 'model_unavailable', DISK_FULL]);
+const NOT_THE_AGENTS_FAULT = new Set(['model_server_down', 'model_unavailable', 'reply_cut', DISK_FULL]);
 /** The agent couldn't start, crashed or its stream ended (`done.failure`). */
 const AGENT_FAILED = 'agent_failed';
 

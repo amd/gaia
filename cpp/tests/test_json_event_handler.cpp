@@ -857,6 +857,22 @@ TEST(JsonEventStdio, AStepErrorIsAStatusAndTheRunEndsInOneTerminalEvent) {
     EXPECT_THROW(h.emitRunResult("not an object"), std::invalid_argument);
 }
 
+// A `final` replaces the streamed text in the terminal UI; an `error` leaves it on screen.
+TEST(JsonEventHandlerTest, AReplyCutOffPartWayKeepsItsTextAndEndsInAPlainError) {
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOutputHandler h(stdioOptions(out));
+    const std::string note = "The model server stopped before it finished this answer. "
+                             "What was already written is kept above. Send your message again.";
+    h.printStreamToken("Once upon a time");
+    h.emitRunResult({{"status", "error"}, {"result", note}, {"reply_cut", {{"text", "Once upon a time"}, {"detail", "POST failed"}}}});
+    const auto ev = sink.events();
+    expectStdioContract(sink.lines());
+    ASSERT_EQ(ev.size(), 2u);
+    EXPECT_EQ(ev[0], json({{"type", "token"}, {"delta", "Once upon a time"}}));
+    EXPECT_EQ(ev[1], json({{"type", "error"}, {"detail", note}}));
+}
+
 // The terminal UI keeps a line in the chat only when it carries history_cut.
 TEST(JsonEventStdio, TheLineSayingOlderTurnsWereSummarizedIsMarkedToKeep) {
     LineSink sink;

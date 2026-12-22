@@ -9,6 +9,7 @@
 #include "gaia/ignore.h"
 #include "gaia/json_utils.h"
 #include "gaia/local_only.h"
+#include "gaia/memory_store.h"
 #include "gaia/model_registry.h"
 #include "gaia/process.h"
 #include "gaia/secrets.h"
@@ -878,8 +879,35 @@ std::string reasoningOnlyHint(const AgentConfig& cfg) {
 /// A stream that failed after part of the reply was shown. Sending the request
 /// again would show that text twice, so it is never retried.
 struct PartialStreamError : std::runtime_error {
-    using std::runtime_error::runtime_error;
+    PartialStreamError(const std::string& what, std::string partial, std::string cause)
+        : std::runtime_error(what), partial(std::move(partial)), cause(std::move(cause)) {}
+    std::string partial;  // the text already shown
+    std::string cause;    // what ended the reply, in one plain sentence
 };
+
+// The Agent UI finds these sentences in a saved reply and shows them in the user's language
+// (webui/src/utils/replyCut.core.ts): change both together.
+constexpr const char* kReplyServerStopped = "The model server stopped before it finished this answer.";
+constexpr const char* kReplyConnectionLost = "The connection to the model server was lost before this answer was finished.";
+constexpr const char* kReplyCutOff = "This answer was cut off before it was finished.";
+constexpr const char* kReplyTextKept = "What was already written is kept above.";
+constexpr const char* kReplySendAgain = "Send your message again.";
+
+/// Why a reply broke off, for the user. The address and socket error belong in the log.
+std::string replyCutCause(const std::exception& e, const std::string& baseUrl) {
+    const auto* http = dynamic_cast<const HttpError*>(&e);
+    if (!http) {
+        std::string said = detail::trim(e.what());
+        const std::string lower = detail::lowerAscii(said);
+        // Lemonade's words for its engine dying, and for a broken socket.
+        if (lower.find("backend watchdog") != std::string::npos || lower.find("llama-server") != std::string::npos) return kReplyServerStopped;
+        if (lower.find("curl error") != std::string::npos) return kReplyCutOff;
+        if (!said.empty() && std::string(".!?").find(said.back()) == std::string::npos) said += ".";
+        return std::string(kReplyCutOff) + " The model server said: " + said;
+    }
+    if (http->transport() != TransportFailure::Dropped) return kReplyCutOff;
+    return isLoopbackUrl(baseUrl) ? kReplyServerStopped : kReplyConnectionLost;
+}
 
 /// An id for a tool call the server sent without one. The id only has to match
 /// between the call echoed back and its result, and the agent writes both.
@@ -1138,6 +1166,9 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     }
 
     requestBody["messages"] = msgArray;
+    if (pinsConversationSlot_ && chatCall_ && sideCallTimeoutSec_ == 0) {
+        if (const int slot = lemonade_.conversationSlot(cfg.modelId); slot >= 0) requestBody["id_slot"] = slot;
+    }
 
     // Native OpenAI tool calling — the request keeps exactly its legacy shape
     // when this is off, so non-tool-calling models see a byte-identical body.
@@ -1310,7 +1341,8 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             throw PartialStreamError(
                 std::string("The model's reply was cut off after part of it was already shown (") + e.what() +
                 "). The request was not sent again, because the text already shown would repeat. "
-                "Check the connection to the model server, then send your message again.");
+                "Check the connection to the model server, then send your message again.",
+                accumulated, replyCutCause(e, cfg.baseUrl));
         }
 
         // The whole stream may arrive before the stop is seen. Past the budget with no answer and no
@@ -1878,6 +1910,12 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                                          const std::string& sysPrompt, const AgentConfig& cfg,
                                          bool allowTools, std::optional<bool> thinkingOverride) {
     (void)resolveApiKey(cfg);  // throws the actionable message when the key's variable is unset
+    struct ChatCall {
+        bool& on;
+        bool was;
+        explicit ChatCall(bool& flag) : on(flag), was(flag) { on = true; }
+        ~ChatCall() { on = was; }
+    } chatCall{chatCall_};
     int shrinkStage = 0;
     int attempt = 0;
     // The reasoning taken out of the history to see whether it was what the server refused.
@@ -2788,6 +2826,8 @@ private:
 } // namespace
 
 namespace {
+constexpr const char* kMemoryNotLogged = "[not logged: memory tool]";
+
 // A tool call's arguments for the step log: enough to see what was asked, not a whole file body.
 std::string clippedArgs(const json& args) {
     constexpr size_t kMax = 300;
@@ -2959,14 +2999,17 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
     onToolCallRecorded(turnToolCalls_.back());
     if (stepLogger_) {
         const ToolCallRecord& call = turnToolCalls_.back();
+        const bool memory = MemoryStore::isMemoryCall(call.name, call.args);
         json line = {{"kind", "tool"},
                      {"step", call.step},
                      {"name", call.name},
-                     {"args", clippedArgs(call.args)},
+                     {"args", memory ? kMemoryNotLogged : clippedArgs(call.args)},
                      {"wall_s", std::round(wall * 1000) / 1000},
                      {"ok", call.ok()},
                      {"result_chars", call.output.size()}};
-        if (!call.ok()) line["error"] = call.output.substr(0, utf8Boundary(call.output, 600));
+        if (!call.ok()) {
+            line["error"] = memory ? kMemoryNotLogged : call.output.substr(0, utf8Boundary(call.output, 600));
+        }
         stepLogger_(line);
     }
     return result;
@@ -4518,6 +4561,21 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     const auto llmFailure = [&] {
         return atReplyLimit || modelNotListed ? llmError : "Unable to complete task due to LLM error: " + llmError;
     };
+    // A reply that broke off with someone watching: the text they saw stands, and the turn says why it ends there.
+    json replyCut;
+    const auto cutReply = [&](const PartialStreamError& e) {
+        std::string shown = detail::trim(stripReasoning(e.partial));
+        // A model with no native tool calls writes its calls as text: part of one is not an answer.
+        if (!cfg.useNativeToolCalls() && !shown.empty() && std::string("{`<").find(shown[0]) != std::string::npos) {
+            shown.clear();
+        }
+        llmError = e.what();
+        const std::string note = shown.empty() ? e.cause : e.cause + " " + kReplyTextKept;
+        failed = true;
+        finalAnswer = note + " " + kReplySendAgain;
+        // `text` and `note` let a host that shows one final answer keep the text and give its own remedy.
+        replyCut = {{"text", shown}, {"note", note}, {"told", finalAnswer}, {"detail", llmError}};
+    };
     int malformedStreak = 0;
     std::string stopReason;  // why the loop ended without an answer: loop | empty | tool_call_format
     std::string malformedReport;  // why the turn gave up, when a closing answer is asked for instead
@@ -5002,7 +5060,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                  "without extended reasoning). " +
                                  raiseLimit(cfg) + " or ask for a shorter answer."
                            : std::string(e.what());
-            console_->printError("LLM error: " + llmError);
+            const auto* cut = cfg.headless ? nullptr : dynamic_cast<const PartialStreamError*>(&e);
+            if (cut) cutReply(*cut);
+            console_->printError(cut ? finalAnswer : "LLM error: " + llmError);
             llmErrorKind = errorKindOf(e);
             atReplyLimit = limit != nullptr;
             modelNotListed = dynamic_cast<const ModelNotListed*>(&e) != nullptr;
@@ -5024,7 +5084,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 stopReason = "error";
                 break;
             }
-            finalAnswer = llmFailure();
+            if (!cut) finalAnswer = llmFailure();
             failed = true;
             break;
         }
@@ -5718,7 +5778,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     console_->printError(std::string("Closing answer failed: ") + e.what());
                 }
             } catch (const std::exception& e) {
-                console_->printError(std::string("Closing answer failed: ") + e.what());
+                const auto* cut = cfg.headless ? nullptr : dynamic_cast<const PartialStreamError*>(&e);
+                if (cut) cutReply(*cut);
+                console_->printError(cut ? finalAnswer : std::string("Closing answer failed: ") + e.what());
             }
         }
         // The check ran out of room: the answer it checked stands, and the turn finished with it.
@@ -5962,11 +6024,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     if (!stopReason.empty()) result["stop_reason"] = stopReason == "cap" ? "step_limit" : stopReason;
     if (failed && atReplyLimit) result["stop_reason"] = "reply_limit";
     if (failed && !llmErrorKind.empty()) result["error_kind"] = llmErrorKind;
+    if (failed && replyCut.is_object()) result["reply_cut"] = replyCut;
     if (budgetStopped) result["stop_reason"] = RunBudget::reason(budgetStop);
     json toolCallLog = json::array();
     for (const auto& call : turnToolCalls_) {
         // Arguments are what make a trace readable; capped so one huge write can't bloat the log.
-        std::string args = maskedArgsText(call.args);
+        std::string args = MemoryStore::isMemoryCall(call.name, call.args) ? kMemoryNotLogged : maskedArgsText(call.args);
         constexpr size_t kMaxLoggedArgs = 2000;
         if (args.size() > kMaxLoggedArgs) {
             // The size of the arguments as sent: masking clipped long strings already.

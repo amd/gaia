@@ -149,7 +149,7 @@ std::string unreachable(const std::string& url, const ServerOrigin& origin, std:
             if (surface == Surface::App) {
                 // The app's banner already names the problem; the address and socket error are for the log.
                 std::cerr << "[gaiacpp] model server at " << url << " did not answer: " << why << std::endl;
-                return "GAIA's model server stopped, so this message wasn't answered. " + startGaia(surface);
+                return kServerStoppedUnanswered + startGaia(surface);
             }
             return "GAIA's model server at " + url + " did not answer (" + why + "). " + startGaia(surface);
         case ServerSource::GaiaStopped:
