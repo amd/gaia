@@ -537,10 +537,13 @@ actually loaded with rather than the device-profile window the budgets above use
 |-------------|---------------------|
 | Up to a quarter of the window (at least 4,096 tokens) | The result, or its chunk index as above |
 | Over a quarter of the window | A summary written by the agent's own model, plus the `artifact` handle and index of the whole text |
-| Over half the window (at least 16,384 tokens) | Saved whole to a file in the agent's scratch folder; the model gets the path, size, the first 2,000 characters, and the `search_file_content` / `read_file` calls that search and page it |
+| Over half the window (at least 16,384 tokens, but never more than one summary call can read in the window) | Saved whole to a file in the agent's scratch folder; the model gets the path, size, the first 2,000 characters, and the `search_file_content` / `read_file` calls that search and page it |
 
 On a 32K window the two cut-offs are 8K and 16K tokens; on a 256K window, 64K and 128K. A GPU
-model loaded at the 32K floor gets the 32K cut-offs, not the 64K profile's. A
+model loaded at the 32K floor gets the 32K cut-offs, not the 64K profile's. A summary
+request needs 3,072 tokens beside the result, so on a smaller window anything bigger
+than the window less that is saved instead: on 8K and 16K windows a result is saved
+past 5,120 and 13,312 tokens, and on a 4K window everything past 4,096 is saved. A
 summarized result carries `summarized: true`, `summary`, a `note` saying it is a
 summary and how to read the exact text, plus `artifact`, `index` and `fetch`.
 The summary call has no tools, thinking off, a 512-token reply, and the result

@@ -143,7 +143,23 @@ class TestThresholds:
     def test_floors_hold_for_a_tiny_window(self):
         tiny = trs.Thresholds.for_window(4096)
         assert tiny.summarize_tokens == trs.SUMMARIZE_FLOOR_TOKENS
-        assert tiny.spill_tokens == trs.SPILL_FLOOR_TOKENS > tiny.summarize_tokens
+        # No summary call fits a 4K window, so everything over the floor is saved.
+        assert tiny.spill_tokens == tiny.summarize_tokens
+
+    @pytest.mark.parametrize("window", [4096, 8192, 16384, 32768, 262144])
+    def test_a_summary_request_always_fits_the_window(self, window):
+        t = trs.Thresholds.for_window(window)
+        assert t.spill_tokens >= t.summarize_tokens
+        if t.spill_tokens > t.summarize_tokens:
+            assert t.spill_tokens + trs.SUMMARY_REQUEST_OVERHEAD_TOKENS <= window
+
+    def test_small_windows_save_what_a_summary_call_cannot_read(self):
+        assert trs.SUMMARY_REQUEST_OVERHEAD_TOKENS == 3072
+        assert trs.Thresholds.for_window(8192).spill_tokens == 8192 - 3072
+        assert trs.Thresholds.for_window(16384).spill_tokens == 16384 - 3072
+        text = log_text(14000)
+        assert trs.Thresholds.for_window(16384).tier(text) == "spill"
+        assert trs.Thresholds.for_window(32768).tier(text) == "summarize"
 
     def test_a_bad_window_fails_loudly(self):
         for bad in (0, -1, None, 1.5):
