@@ -13,22 +13,13 @@
 .connectors-list {
     display: flex;
     flex-direction: column;
-    gap: 6px;
 }
 
 /* ── Connector tile ───────────────────────────────────────────── */
 
-.connector-tile {
-    border: 1px solid var(--border-light);
-    border-radius: var(--radius-md);
-    background: var(--bg-secondary);
-    overflow: hidden;
-    transition: border-color var(--duration) var(--ease);
-}
-.connector-tile:hover,
-.connector-tile--open {
-    border-color: var(--border);
-}
+/* Rows of the group's own card, told apart by a line. */
+.connector-tile { overflow: hidden; }
+.connector-tile + .connector-tile { border-top: 1px solid var(--border-light); }
 
 @media (max-width: 768px) {
     .connector-tile-header {

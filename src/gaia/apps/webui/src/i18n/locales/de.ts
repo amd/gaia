@@ -2171,6 +2171,8 @@ const messages: Messages = {
     'chat.dismissError': 'Fehler schließen',
     'chat.dismissExportError': 'Exportfehler schließen',
     'chat.label': 'Chat',
+    'chat.more': 'Mehr zu diesem Chat',
+    'chat.privateIsOff': 'Privat: aus',
     'chat.titleLabel': 'Chat-Titel',
     'chat.retiredReadOnly': 'Dieser Chat nutzte den eingestellten Agenten „{agent}“ und ist schreibgeschützt. Starte einen neuen Chat.',
     'chat.unknownError': 'Unbekannter Fehler',

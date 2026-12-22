@@ -2463,6 +2463,8 @@ export const enMessages = {
     'chat.dismissError': 'Dismiss error',
     'chat.dismissExportError': 'Dismiss export error',
     'chat.label': 'Chat',
+    'chat.more': 'More for this chat',
+    'chat.privateIsOff': 'Private: off',
     'chat.titleLabel': 'Chat title',
     'chat.retiredReadOnly': 'This chat used the retired "{agent}" agent and is read-only. Start a new chat.',
     'chat.unknownError': 'Unknown error',

@@ -88,7 +88,7 @@
 
 /* Windows draws minimize, maximize and close over the top right, as in .task-header. */
 :root[data-titlebar="overlay"]:not([dir="rtl"]) .document-pane.is-docked .dp-header {
-    padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 8px);
+    padding-right: calc(var(--titlebar-controls-w) + 8px);
 }
 /* Right to left the pane sits at the window's left, under the macOS buttons. */
 :root[data-titlebar="mac"][dir="rtl"] .document-pane.is-docked .dp-header {
@@ -102,7 +102,33 @@
     flex: 1;
     min-width: 0;
     overflow-x: auto;
-    scrollbar-width: thin;
+    /* No bar: an end fades while more tabs lie past it, and the wheel moves the row. */
+    scrollbar-width: none;
+    /* The open tab stops short of the fade. */
+    scroll-padding-inline: 36px;
+    --tabs-fade-left: 0px;
+    --tabs-fade-right: 0px;
+    mask-image: linear-gradient(to right, transparent, black var(--tabs-fade-left), black calc(100% - var(--tabs-fade-right)), transparent);
+}
+@property --tabs-fade-left { syntax: '<length>'; inherits: false; initial-value: 0px; }
+@property --tabs-fade-right { syntax: '<length>'; inherits: false; initial-value: 0px; }
+/* Without scroll timelines the fade would run on the clock, so the row ends sharp there. */
+@supports (animation-timeline: scroll()) {
+    .dp-tabs {
+        animation: dp-tabs-fade var(--ease-linear) both;
+        animation-timeline: scroll(self x);
+    }
+    .dp-tabs:dir(rtl) { animation-name: dp-tabs-fade-rtl; }
+}
+@keyframes dp-tabs-fade {
+    0% { --tabs-fade-left: 0px; --tabs-fade-right: 32px; }
+    6%, 94% { --tabs-fade-left: 32px; --tabs-fade-right: 32px; }
+    100% { --tabs-fade-left: 32px; --tabs-fade-right: 0px; }
+}
+@keyframes dp-tabs-fade-rtl {
+    0% { --tabs-fade-left: 32px; --tabs-fade-right: 0px; }
+    6%, 94% { --tabs-fade-left: 32px; --tabs-fade-right: 32px; }
+    100% { --tabs-fade-left: 0px; --tabs-fade-right: 32px; }
 }
 
 /* A tab keeps its name's width up to the cap and never shrinks; the row scrolls instead. */

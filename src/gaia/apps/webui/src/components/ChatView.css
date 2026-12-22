@@ -58,6 +58,13 @@
 
 .task-header-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .task-header-right { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.task-header-private.has-label {
+    gap: 6px;
+    width: auto;
+    padding-inline: 8px;
+    font-size: 12px;
+    white-space: nowrap;
+}
 .task-header-right .task-header-private[data-private="true"] {
     background: var(--accent-fill);
     color: var(--accent-fill-text);

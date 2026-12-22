@@ -146,6 +146,7 @@ export function AdvancedSettings() {
                                     : needsLocalSetup(status) ? t('settings.advanced.notInstalled')
                                     : status.lemonade_error ? t('settings.advanced.unavailable') : t('settings.advanced.notRunning')}
                                 ok={status.lemonade_running}
+                                live
                                 hint={!status.lemonade_running
                                     ? (needsLocalSetup(status) ? t('settings.advanced.notInstalledHint')
                                         : status.lemonade_error ? t('settings.advanced.queryFailed', { reason: status.lemonade_error })
@@ -378,12 +379,13 @@ function capabilitiesText(t: Translate, labels: string[]): string {
     return t.compose((say) => labels.map((l) => (CAPABILITIES[l] ? say(CAPABILITIES[l]) : l)).join(say('mem.listSeparator')));
 }
 
-function StatusRow({ label, value, ok, hint }: { label: string; value: ReactNode; ok: boolean; hint?: string }) {
+/** *live* marks a state, which is green when good; a plain fact takes a colour only when it needs a look. */
+function StatusRow({ label, value, ok, hint, live = false }: { label: string; value: ReactNode; ok: boolean; hint?: string; live?: boolean }) {
     return (
         <div className={`status-row${hint ? ' status-row--has-hint' : ''}`}>
             <span className="status-label">{label}</span>
             <div className="status-value-wrap">
-                <span className={`status-value ${ok ? 'ok' : 'warn'}`}>{value}</span>
+                <span className={`status-value${ok ? (live ? ' ok' : '') : ' warn'}`}>{value}</span>
                 {hint && <span className="status-hint">{hint}</span>}
             </div>
         </div>

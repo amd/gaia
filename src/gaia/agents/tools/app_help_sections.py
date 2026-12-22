@@ -603,7 +603,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › Private chat › What the eye shows, and keeping the first message private",
-        "- **Private chat:** the eye button in a chat's header. An open eye means the\n  chat is remembered as usual, and a click makes it private. While the chat is\n  private the button is filled and shows a crossed-out eye, the same eye that\n  marks the chat in the sidebar, and a click turns private off. A private chat\n  isn't saved to memory and can't change or erase what is already there. To\n  keep a new chat's first message out too, open the **Remember across chats: on** chip next to\n  the message box and choose **Private chat** before you send it.",
+        "- **Private chat:** the eye button in a chat's header. An open eye means the\n  chat is remembered as usual, and a click makes it private. While the chat is\n  private the button is filled and shows a crossed-out eye, the same eye that\n  marks the chat in the sidebar, and a click turns private off. Where the header\n  has room, words beside the eye say it too: **Private: off** or **Private\n  chat**. A private chat\n  isn't saved to memory and can't change or erase what is already there. To\n  keep a new chat's first message out too, open the **Remember across chats: on** chip next to\n  the message box and choose **Private chat** before you send it.",
     ),
     (
         "agent_ui",
@@ -873,7 +873,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Your chats › Export a chat",
-        "Use **Export chat** to save a chat as a Markdown file.",
+        "Use the download button in the chat's header to save a chat as a Markdown file. When the header is too narrow to show the chat's whole title, **Browse files on this PC** and **Export as Markdown** move into its **…** menu.",
     ),
     (
         "agent_ui",
@@ -1033,7 +1033,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Watch your PC's resources › When the strip appears",
-        "The strip is off on a new install and opens once, the first time a model on this PC answers. Turn it on or off with the pulse button in the chat's header.",
+        "The strip is off on a new install and opens once, the first time a model on this PC answers. Turn it on or off with the pulse button in the chat's header. The stats sit on one row when there is room and wrap when there isn't; a narrow window drops the small graphs but never a reading.",
     ),
     (
         "agent_ui",

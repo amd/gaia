@@ -2459,6 +2459,8 @@ const messages: Messages = {
     'chat.dismissError': 'إغلاق الخطأ',
     'chat.dismissExportError': 'إغلاق خطأ التصدير',
     'chat.label': 'محادثة',
+    'chat.more': 'المزيد لهذه المحادثة',
+    'chat.privateIsOff': 'خاصة: لا',
     'chat.titleLabel': 'عنوان المحادثة',
     'chat.retiredReadOnly': 'استخدمت هذه المحادثة الوكيل «{agent}» الذي أُوقف، وهي للقراءة فقط. ابدأ محادثة جديدة.',
     'chat.unknownError': 'خطأ غير معروف',

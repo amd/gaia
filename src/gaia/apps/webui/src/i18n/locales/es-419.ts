@@ -2417,6 +2417,8 @@ const messages: Messages = {
     'chat.dismissError': 'Descartar el error',
     'chat.dismissExportError': 'Descartar el error de exportación',
     'chat.label': 'Chat',
+    'chat.more': 'Más para este chat',
+    'chat.privateIsOff': 'Privado: no',
     'chat.titleLabel': 'Título del chat',
     'chat.retiredReadOnly': 'Este chat usaba el agente retirado "{agent}" y es de solo lectura. Inicia un chat nuevo.',
     'chat.unknownError': 'Error desconocido',

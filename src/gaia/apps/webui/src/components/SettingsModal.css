@@ -17,23 +17,18 @@
     margin-bottom: 14px;
 }
 
-.status-grid { display: flex; flex-direction: column; gap: 8px; }
+.status-grid { display: flex; flex-direction: column; }
 .status-grid > button { align-self: flex-start; }
 
 .status-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 10px 14px;
-    border-radius: var(--radius-md);
-    background: var(--bg-secondary);
-    border: 1px solid var(--border-light);
-    transition: border-color var(--duration) var(--ease);
+    padding: 10px 0;
     gap: 8px;
 }
-.status-row:hover {
-    border-color: var(--border);
-}
+/* Rows of one card are told apart by a line, not by a box each. */
+.status-row + .status-row { border-top: 1px solid var(--border-light); }
 .status-row--has-hint { align-items: flex-start; }
 .status-label { font-size: 13px; font-family: var(--font-sans); flex-shrink: 0; padding-top: 1px; }
 .status-value-wrap { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; min-width: 0; text-align: end; overflow-wrap: anywhere; }
