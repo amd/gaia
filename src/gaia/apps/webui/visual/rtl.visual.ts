@@ -15,6 +15,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, answersLike, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
 import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, WRAPPED_DOCUMENT_TEXT, declineDraft, holdOnDraft, withDocument } from './document-scenes';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, agentRow, expectSnugTags, scene, withSetup } from './setup-scenes';
+import * as R from './reading-scenes';
 import { stripIsolates, translateBare } from '../src/i18n/registry';
 
 test.use({ viewport: { width: 1400, height: 900 } });
@@ -384,6 +385,37 @@ const audit = async (page: Page): Promise<string[]> => {
             const rtl = getComputedStyle(reply).direction === 'rtl';
             const gap = rtl ? box.right - inner.right : inner.left - box.left;
             if (gap < 8) problems.push(`failed reply's text touches its bar (${Math.round(gap)}px): ${label(reply)}`);
+        }
+
+        // An answer is read, not scanned: its text stays a comfortable size, and its lines short enough
+        // to find the next one. A narrow letter mix runs a little past the 74 characters aimed for.
+        for (const block of document.querySelectorAll('.msg:not(.msg-error) .msg-body > .md-content :is(.md-p, .md-li), .dp-page .md-content :is(.md-p, .md-li)')) {
+            if (!shown(block) || block.querySelector(':scope > .md-p')) continue;
+            const size = parseFloat(getComputedStyle(block).fontSize);
+            if (size < 16) problems.push(`answer text is ${size}px: ${label(block)}`);
+            let longest = 0;
+            let count = 0;
+            let bottom = -Infinity;
+            const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+            for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+                if (node.parentElement?.closest('.md-p, .md-li') !== block || node.parentElement.closest('math')) continue;
+                for (let i = 0; i < (node.textContent ?? '').length; i++) {
+                    const range = document.createRange();
+                    range.setStart(node, i);
+                    range.setEnd(node, i + 1);
+                    const r = range.getBoundingClientRect();
+                    if (!r.width) continue;
+                    if (r.top > bottom - 4) count = 0;
+                    bottom = Math.max(bottom, r.bottom);
+                    longest = Math.max(longest, ++count);
+                }
+            }
+            if (longest > 84) problems.push(`a line of ${longest} characters: ${label(block)}`);
+        }
+        for (const text of document.querySelectorAll('.msg-body > .md-content *')) {
+            if (!shown(text) || text.closest('math, svg, .i18n-gloss') || ![...text.childNodes].some((n) => n.nodeType === 3 && n.textContent?.trim())) continue;
+            const size = parseFloat(getComputedStyle(text).fontSize);
+            if (size < 12) problems.push(`text of ${size}px in an answer: ${label(text)}`);
         }
 
         // An amount with its unit or sign reads as one token; split over two lines it reads as two.
@@ -2275,6 +2307,44 @@ async function withArabicTable(page: Page): Promise<void> {
             },
         }),
     );
+}
+
+for (const [name, answer] of [['mixed', R.MIXED], ['tables', R.TABLES], ['code', R.CODE], ['every element', R.RANGE], ['Arabic', R.ARABIC]] as const) {
+    for (const locale of ['en', 'ar']) {
+        test(`a formatted answer reads easily: ${name} (${locale})`, async ({ page }, info) => {
+            await open(page, `#${ANSWER_SESSION}`, locale, (p) => R.withAnswer(p, answer));
+            const content = page.locator('.msg-assistant .md-content');
+            await expect(content).toBeVisible();
+            await info.attach('answer', { body: await page.screenshot(), contentType: 'image/png' });
+            expect(await audit(page)).toEqual([]);
+
+            // A path or code word is one box, never one per line.
+            const split = await content.locator('.inline-code, .file-path-link').evaluateAll((chips) =>
+                chips.filter((c) => c.getClientRects().length > 1).map((c) => c.textContent));
+            expect(split, 'a chip broke into several boxes').toEqual([]);
+
+            // A table is as wide as the text or as the whole column, with no third edge between.
+            const edges = await content.evaluate((el) => {
+                const full = el.clientWidth;
+                const text = Math.min(full, el.querySelector('.md-p')!.getBoundingClientRect().width);
+                return [...el.querySelectorAll('.md-table-wrap')].map((w) => w.getBoundingClientRect().width)
+                    .filter((w) => Math.abs(w - full) > 2 && Math.abs(w - text) > 2);
+            });
+            expect(edges, 'a table stops at an edge of its own').toEqual([]);
+        });
+
+        test(`a formatted answer fits a phone: ${name} (${locale})`, async ({ page }, info) => {
+            await page.setViewportSize({ width: 390, height: 844 });
+            await open(page, `#${ANSWER_SESSION}`, locale, (p) => R.withAnswer(p, answer));
+            const content = page.locator('.msg-assistant .md-content');
+            await expect(content).toBeVisible();
+            await info.attach('answer', { body: await page.screenshot(), contentType: 'image/png' });
+            // Only a table, code block or formula may scroll sideways, each in its own box.
+            const wide = await content.evaluate((el) => [...el.children].filter((c) => c.getBoundingClientRect().width > el.clientWidth + 1).map((c) => c.className));
+            expect(wide, 'wider than the phone').toEqual([]);
+            expect(await content.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+        });
+    }
 }
 
 test('an Arabic answer table reads right to left', async ({ page }) => {

@@ -857,6 +857,11 @@ function inlineCodePath(children: React.ReactNode): string | null {
     return WIN_PATH_ONLY_RE.test(text) ? text : null;
 }
 
+/** The path with a line break allowed after each folder, so a long one wraps between names. */
+function breakableAtFolders(text: string): React.ReactNode {
+    return text.split(/(?<=[\\/])/).map((part, i) => <React.Fragment key={i}>{i > 0 && <wbr />}{part}</React.Fragment>);
+}
+
 function FilePathLink({ path, label }: { path: string; label?: string }) {
     const t = useT();
     const handleClick = (e: React.MouseEvent) => {
@@ -876,7 +881,7 @@ function FilePathLink({ path, label }: { path: string; label?: string }) {
             onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleClick(e as unknown as React.MouseEvent); } }}
         >
             <FolderOpen size={12} className="file-path-icon" />
-            {visibleName(label ?? path)}
+            {breakableAtFolders(visibleName(label ?? path))}
         </span>
     );
 }
@@ -1179,7 +1184,13 @@ const MARKDOWN_COMPONENTS: Components = {
         return <h4 className="md-h4" dir="auto"><Linkified>{children}</Linkified></h4>;
     },
     h4({ children }) {
-        return <h5 className="md-h4" dir="auto"><Linkified>{children}</Linkified></h5>;
+        return <h5 className="md-h5" dir="auto"><Linkified>{children}</Linkified></h5>;
+    },
+    h5({ children }) {
+        return <h6 className="md-h5" dir="auto"><Linkified>{children}</Linkified></h6>;
+    },
+    h6({ children }) {
+        return <h6 className="md-h5" dir="auto"><Linkified>{children}</Linkified></h6>;
     },
     // Lists
     ul({ children }) {
@@ -1201,8 +1212,8 @@ const MARKDOWN_COMPONENTS: Components = {
     },
     // Table cells set no dir: the table's dir="auto" skips any cell that has its own.
     // The markdown's own alignment arrives as `style`, a numbers column as `className`.
-    td({ children, className, style }) {
-        return <td className={className} style={style}><Linkified>{children}</Linkified></td>;
+    td({ children, className, style, node }) {
+        return <td className={className} style={style} data-short={node?.properties?.dataShort as string | undefined}><Linkified>{children}</Linkified></td>;
     },
     th({ children, className, style }) {
         return <th className={className} style={style}><Linkified>{children}</Linkified></th>;
