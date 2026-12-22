@@ -347,6 +347,9 @@ python util/pc_evals_summary.py verdict --history history/ --current out/ --enfo
 
 ## Things to know
 
+- **Installs in use** needs a second database, `gaia-usage`, which the download server fills with daily totals
+  from people who said yes to being counted. It is bound as `USAGE_DB`, commented out in `wrangler.toml`; until
+  it is connected the Users page says so, and this Worker only ever reads it.
 - GitHub only reports **running totals** per release file. Downloads per day come
   from consecutive nightly snapshots, so that history starts with the first
   snapshot; a missed day is a gap, never a zero. Stars, forks, issues, pull requests
