@@ -7,6 +7,7 @@ import type { SettingsSection } from '../../stores/chatStore';
 import { useDeviceStore } from '../../stores/deviceStore';
 import type { ProviderId } from '../../types';
 import { isMacPlatform } from '../../utils/platform';
+import { ADD_PROVIDER_TARGET, pageLabel, sectionLabel } from './settingsGroups';
 
 export interface SearchEntry {
     label: MessageKey;
@@ -76,7 +77,7 @@ const SETTINGS: SearchEntry[] = [
     { label: 'settings.think.label', section: 'agent', target: '#thinking-level', words: 'settings.search.words.thinking' },
     { label: 'runMode.settings.title', section: 'model', target: '.run-mode-settings', also: ['runMode.local', 'runMode.gateway', 'runMode.cloud'], words: 'settings.search.words.switchModel' },
     { label: 'settings.key.title', section: 'model', target: pick('cloud-key'), provider: 'fireworks', also: ['settings.setup.cloudKeys'], words: 'settings.search.words.apiKey' },
-    { label: 'settings.providers.addTitle', section: 'model', target: pick('add-provider'), also: ['settings.providers.addHint', 'settings.providers.baseUrl'], words: 'settings.search.words.provider' },
+    { label: 'settings.providers.addTitle', section: 'model', target: ADD_PROVIDER_TARGET, provider: 'local', also: ['settings.providers.addHint', 'settings.providers.baseUrl'], words: 'settings.search.words.provider' },
     { label: 'settings.spend.title', section: 'model', target: '#spend-limit', provider: 'fireworks', also: ['settings.spend.limit', 'settings.model.prices'], words: 'settings.search.words.spending' },
     { label: 'settings.models.manage', section: 'model', target: pick('manage-models'), provider: 'local', also: ['settings.models.manageHint', 'settings.models.title', 'settings.models.downloads'], words: 'settings.search.words.downloads' },
     { label: 'gpu.settingsTitle', section: 'model', target: '#settings-gpu-title', provider: 'local', words: 'settings.search.words.gpu' },
@@ -137,11 +138,14 @@ const SETTINGS: SearchEntry[] = [
     { label: 'settings.about.license', section: 'about' },
 ];
 
-const sectionLabel = (section: SettingsSection) => `settings.section.${section}` as MessageKey;
-
 export const SEARCH_ENTRIES: SearchEntry[] = [
     ...SETTINGS_SECTIONS.map((section) => ({
-        label: sectionLabel(section), section, ...SECTION_EXTRA[section], ...(section === 'devices' ? { shown: devicesAvailable } : {}),
+        label: sectionLabel(section),
+        section,
+        ...SECTION_EXTRA[section],
+        // Found by the name of the page it is on, too.
+        also: [...(SECTION_EXTRA[section]?.also ?? []), ...(pageLabel(section) === sectionLabel(section) ? [] : [pageLabel(section)])],
+        ...(section === 'devices' ? { shown: devicesAvailable } : {}),
     })),
     ...SETTINGS,
 ];

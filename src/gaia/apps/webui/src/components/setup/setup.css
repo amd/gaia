@@ -63,18 +63,15 @@
 .mc-list {
     display: flex;
     flex-direction: column;
-    gap: 6px;
     list-style: none;
 }
 
+/* Rows told apart by a line; the tick and a wash mark the chosen ones. */
 .mc-row {
-    border: 1px solid var(--border-light);
-    border-radius: var(--radius-lg);
-    background: var(--bg-card);
-    transition: background var(--duration-fast) var(--ease), border-color var(--duration-fast) var(--ease);
+    border-block-start: 1px solid var(--border-light);
+    transition: background var(--duration-fast) var(--ease);
 }
-.mc-row.is-ticked { background: var(--accent-dim); border-color: var(--accent-light); }
-.mc-row.has-warning:not(.is-ticked) { border-color: var(--border); }
+.mc-row.is-ticked { background: var(--accent-dim2); }
 
 .mc-row-top { display: flex; align-items: flex-start; gap: 8px; }
 
@@ -300,17 +297,15 @@
 .dl-overall { display: flex; flex-direction: column; gap: 6px; }
 .dl-overall-line { color: var(--text-primary); font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; }
 
-.dl-list { display: flex; flex-direction: column; gap: 10px; list-style: none; }
+.dl-list { display: flex; flex-direction: column; list-style: none; }
 
 .dl-row {
     display: flex;
     flex-direction: column;
     gap: 5px;
-    padding: 10px 12px;
-    border: 1px solid var(--border-light);
-    border-radius: var(--radius-lg);
-    background: var(--bg-card);
-    transition: opacity var(--duration) var(--ease), border-color var(--duration) var(--ease);
+    padding-block: 12px;
+    border-block-start: 1px solid var(--border-light);
+    transition: opacity var(--duration) var(--ease);
 }
 
 .dl-row-head { display: flex; align-items: center; gap: 8px; min-inline-size: 0; }
@@ -403,8 +398,8 @@
 .dl-row.is-ready .dl-name { color: var(--text-secondary); }
 @keyframes dlPop { from { transform: scale(0.8); } to { transform: scale(1); } }
 
-/* Failed: one short shake; the red outline stays. */
-.dl-row.is-failed { border-color: var(--danger); animation: dlShake var(--duration) var(--ease); }
+/* Failed: one short shake; the icon, bar and reason stay red. */
+.dl-row.is-failed { animation: dlShake var(--duration) var(--ease); }
 .dl-row.is-failed .dl-icon { color: var(--danger); }
 .dl-row.is-failed .dl-fill { background: var(--danger); }
 @keyframes dlShake {

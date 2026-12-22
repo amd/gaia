@@ -4,6 +4,7 @@
 #include "gaia/process.h"
 #include "gaia/types.h"
 #include "gaia/utf8.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <array>
@@ -1240,6 +1241,126 @@ std::string genericPath(const std::string& path) {
 
 const char* kEnvMarker = "---GAIA-ENV---";
 
+bool isCmdNullName(const std::string& name) {
+    const std::string word = detail::lowerAscii(name);
+    return word == "nul" || word == "nul:" || word == "\\\\.\\nul";
+}
+
+} // namespace
+
+std::string rewriteCmdNullRedirects(const std::string& command) {
+    std::string out;
+    out.reserve(command.size());
+    const size_t n = command.size();
+    char quote = 0;
+    bool heredoc = false;
+    size_t i = 0;
+    while (i < n) {
+        const char c = command[i];
+        // A heredoc body is data (often a .bat being written), so nothing after it is touched.
+        if (heredoc) {
+            out.append(command, i, std::string::npos);
+            break;
+        }
+        if (quote) {
+            out += c;
+            if (c == quote) quote = 0;
+            else if (quote == '"' && c == '\\' && i + 1 < n) out += command[++i];
+            ++i;
+            continue;
+        }
+        if (c == '\'' || c == '"') {
+            quote = c;
+            out += c;
+            ++i;
+            continue;
+        }
+        if (c == '\\' && i + 1 < n) {
+            out += c;
+            out += command[i + 1];
+            i += 2;
+            continue;
+        }
+        if (c == '<' && i + 1 < n && command[i + 1] == '<') {
+            const size_t len = (i + 2 < n && command[i + 2] == '<') ? 3 : 2;
+            out.append(command, i, len);
+            i += len;
+            if (len == 2) {
+                const size_t eol = command.find('\n', i);
+                if (eol == std::string::npos) {
+                    out.append(command, i, std::string::npos);
+                    break;
+                }
+                out.append(command, i, eol + 1 - i);
+                i = eol + 1;
+                heredoc = true;
+            }
+            continue;
+        }
+        size_t opEnd = i;
+        if (c == '>') {
+            opEnd = i + 1;
+            if (opEnd < n && (command[opEnd] == '>' || command[opEnd] == '|')) ++opEnd;
+        } else if (c == '<') {
+            opEnd = i + 1;
+        } else if (c == '&' && i + 1 < n && command[i + 1] == '>') {
+            opEnd = i + 2;
+            if (opEnd < n && command[opEnd] == '>') ++opEnd;
+        }
+        if (opEnd == i) {
+            out += c;
+            ++i;
+            continue;
+        }
+        size_t start = opEnd;
+        while (start < n && (command[start] == ' ' || command[start] == '\t')) ++start;
+        size_t end = start;
+        while (end < n && std::strchr(" \t\r\n;&|()<>'\"", command[end]) == nullptr) ++end;
+        out.append(command, i, start - i);
+        if (end > start && isCmdNullName(command.substr(start, end - start))) {
+            out += "/dev/null";
+        } else {
+            out.append(command, start, end - start);
+        }
+        i = end;
+    }
+    return out;
+}
+
+namespace {
+
+#ifdef _WIN32
+/// The Windows form of a session folder, or "" for a Git Bash path with none (/tmp, /home).
+std::wstring nativeSessionDir(const std::string& cwd) {
+    std::string native = cwd;
+    if (!native.empty() && native[0] == '/') {
+        if (native.size() < 3 || !std::isalpha(static_cast<unsigned char>(native[1])) || native[2] != '/') return L"";
+        native = std::string(1, native[1]) + ":" + native.substr(2);
+    }
+    std::error_code ec;
+    const sfs::path abs = sfs::absolute(sfs::u8path(native), ec);
+    if (ec || abs.empty()) return L"";
+    std::wstring dir = abs.lexically_normal().wstring();
+    for (wchar_t& ch : dir) {
+        if (ch == L'/') ch = L'\\';
+    }
+    if (dir.rfind(L"\\\\?\\", 0) == 0) dir = dir.substr(4);
+    if (dir.rfind(L"\\\\", 0) == 0) return L"\\\\?\\UNC\\" + dir.substr(2);
+    return L"\\\\?\\" + dir;
+}
+
+/// A real file named `nul` in `dir`, which only the \\?\ path form can see or remove.
+std::wstring reservedNulFile(const std::wstring& dir) {
+    if (dir.empty()) return L"";
+    std::wstring file = dir;
+    if (file.back() != L'\\') file += L'\\';
+    file += L"nul";
+    const DWORD attrs = GetFileAttributesW(file.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY)) return L"";
+    return file;
+}
+#endif
+
 } // namespace
 
 struct ShellSession::Impl {
@@ -1565,7 +1686,14 @@ ProcessResult ShellSession::run(const std::string& command,
     // The first command also reports the shell's own environment, read before the session's changes go on.
     std::string state;
     std::string baseline;
-    result = runSessionScript(build, impl_->posixScript, impl_->shell, command, timeoutMs, maxOutputBytes,
+    std::string script = command;
+#ifdef _WIN32
+    // To bash `2>nul` names a file, and Windows won't let anyone delete one called nul.
+    const std::wstring dirBefore = impl_->posixScript ? nativeSessionDir(impl_->cwd) : std::wstring();
+    const bool nulBefore = !reservedNulFile(dirBefore).empty();
+    if (impl_->posixScript) script = rewriteCmdNullRedirects(command);
+#endif
+    result = runSessionScript(build, impl_->posixScript, impl_->shell, script, timeoutMs, maxOutputBytes,
                               maxTailBytes, state, impl_->baselineFromShell ? nullptr : &baseline);
     if (!impl_->baselineFromShell) {
         auto own = impl_->posixScript ? parseEnvRecordsNul(baseline) : parseEnvLines(baseline);
@@ -1576,6 +1704,22 @@ ProcessResult ShellSession::run(const std::string& command,
         }
     }
     impl_->absorbState(state);
+
+#ifdef _WIN32
+    if (impl_->posixScript) {
+        const std::wstring dirAfter = nativeSessionDir(impl_->cwd);
+        for (const std::wstring& dir : {dirBefore, dirAfter}) {
+            if (dir == dirBefore && nulBefore) continue;
+            const std::wstring stray = reservedNulFile(dir);
+            if (stray.empty() || DeleteFileW(stray.c_str())) continue;
+            const DWORD err = GetLastError();
+            result.stderr_output += std::string(result.stderr_output.empty() ? "" : "\n") +
+                                    "ShellSession: the command left a file named nul that could not be removed "
+                                    "(error " + std::to_string(err) + "). Delete it with: del \"" +
+                                    sfs::path(stray).u8string() + "\"";
+        }
+    }
+#endif
 
     if (!movedNote.empty()) {
         result.stderr_output += std::string(result.stderr_output.empty() ? "" : "\n") + movedNote;

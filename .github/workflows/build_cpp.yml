@@ -29,6 +29,7 @@ on:
       # Other repo files the C++ tests open; a PR touching only these must still run them.
       - 'tests/fixtures/security/escape_corpus.json'
       - 'tests/fixtures/stdio/gaia_stdio_wire.json'
+      - 'tests/fixtures/acp/gaiacpp_acp_wire.json'
       - 'tests/fixtures/gaiacpp_tools.json'
       - 'tests/fixtures/app_help_cases.json'
       - 'tests/fixtures/offline_commands.json'
@@ -68,6 +69,7 @@ on:
       - 'tests/fixtures/skill_overlay_cases.json'
       - 'tests/fixtures/security/escape_corpus.json'
       - 'tests/fixtures/stdio/gaia_stdio_wire.json'
+      - 'tests/fixtures/acp/gaiacpp_acp_wire.json'
       - 'tests/fixtures/gaiacpp_tools.json'
       - 'tests/fixtures/app_help_cases.json'
       - 'tests/fixtures/offline_commands.json'

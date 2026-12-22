@@ -3,9 +3,10 @@
 
 /**
  * Restarts GAIA's backend when it exits or stops answering: after a growing wait,
- * at most `maxRestarts` times in `windowMs`, then it stops and waits for the
- * user's Restart GAIA (restartNow), which also restarts a backend still
- * reported running but hung. No Electron imports, so it unit-tests.
+ * at most `maxRestarts` times in `windowMs` (or in one outage, however long),
+ * then it stops and waits for the user's Restart GAIA (restartNow), which also
+ * restarts a backend still reported running but hung. No Electron imports, so
+ * it unit-tests.
  *
  * State, as sent to the renderer:
  *   status        "running" | "restarting" | "stopped"
@@ -96,7 +97,9 @@ function createBackendSupervisor({
 
   function schedule(extra) {
     const t = now();
-    history = history.filter((at) => t - at < windowMs);
+    // Tries age out only once the backend has answered again: slow failures
+    // would otherwise outlast the window and retry forever.
+    if (state.status === "running") history = history.filter((at) => t - at < windowMs);
     const outage = state.status === "running" ? { since: t, attempt: 0 } : {};
     if (history.length >= maxRestarts) {
       const wasStopped = state.status === "stopped";

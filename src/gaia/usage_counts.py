@@ -107,7 +107,7 @@ def _load_state() -> Dict[str, Any]:
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise UsageCountsError(
             f"Can't read {path}: {e!r}. Turn usage counts off and on again in "
-            "Settings › Privacy to start it afresh."
+            "Settings › Safety and privacy › Privacy to start it afresh."
         ) from e
     return state
 

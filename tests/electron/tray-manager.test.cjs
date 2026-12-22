@@ -758,6 +758,15 @@ describe("live state on the tray", () => {
     expect(mgr._reopenWindow).toHaveBeenCalledTimes(1);
   });
 
+  test("it knows whether an answer is being written", () => {
+    const { mgr } = liveTray();
+    expect(mgr.answerRunning).toBe(false);
+    mgr.setActivity(activity({ running: [{ id: "a", title: "A" }] }));
+    expect(mgr.answerRunning).toBe(true);
+    mgr.setActivity(activity());
+    expect(mgr.answerRunning).toBe(false);
+  });
+
   test("a closed window's last report no longer shows", () => {
     const { mgr } = liveTray();
     mgr.setActivity(activity({ running: [{ id: "a", title: "A" }] }));

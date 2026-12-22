@@ -8,13 +8,13 @@ Connectors give GAIA access to your accounts, and skills teach it new jobs. Sche
 
 ## Skills
 
-A skill is a set of instructions GAIA picks up when a request needs it. Open **Skills** in the sidebar (**Settings → Skills**) to see them, or type `/name` in a chat to run one. **Try it** tries a skill, **Add skills** adds them from a link, and **Remove** deletes one you added.
+A skill is a set of instructions GAIA picks up when a request needs it. Open **Skills** in the sidebar (**Settings → Abilities → Skills**) to see them, or type `/name` in a chat to run one. **Try it** tries a skill, **Add skills** adds them from a link, and **Remove** deletes one you added.
 
 <Accordion title="Where skills come from, plugins and changes to open chats">
 
 You don't turn a skill on. GAIA loads one when it fits, and the chat shows a highlighted line when it does. Skills cover summarizing, coding, working with files and more.
 
-**Settings → Skills** lists what GAIA can load, grouped by where each came from: built into GAIA, your `~/.gaia/skills` folder, the `.claude/skills` folder of the project GAIA is working in (chat uses those only once you trust the folder), or your other Claude Code skill folders and enabled Claude Code plugins. Type `/` anywhere in a message to run any of them; a plugin's skill is `/<plugin>:<skill>`, as in Claude Code. **Remove** deletes a skill you added to `~/.gaia/skills`. A skill added or removed reaches chats already open with their next message.
+**Settings → Abilities → Skills** lists what GAIA can load, grouped by where each came from: built into GAIA, your `~/.gaia/skills` folder, the `.claude/skills` folder of the project GAIA is working in (chat uses those only once you trust the folder), or your other Claude Code skill folders and enabled Claude Code plugins. Type `/` anywhere in a message to run any of them; a plugin's skill is `/<plugin>:<skill>`, as in Claude Code. **Remove** deletes a skill you added to `~/.gaia/skills`. A skill added or removed reaches chats already open with their next message.
 
 A skill that needs a feature the model or agent program doesn't have won't load, and GAIA says what's missing instead of trying the task another way: image-gen on a smaller model, for example, or transcribe-meeting on the Fast and light agent. See [What each model can do](/guides/agent-ui/control#what-each-model-can-do).
 
@@ -129,11 +129,11 @@ The REST API lives at `/api/schedules` (create/list/get), `/api/schedules/{name}
 
 ## Automations
 
-Automations are reminders, summaries, alerts and triggers that GAIA runs on its own and sends to your Discord DM. Ask GAIA in chat to add one or change it, and manage them in **Settings → Automations**. They need [Discord](#discord) connected first. See [Automations](/guides/automations).
+Automations are reminders, summaries, alerts and triggers that GAIA runs on its own and sends to your Discord DM. Ask GAIA in chat to add one or change it, and manage them in **Settings → Abilities → Automations**. They need [Discord](#discord) connected first. See [Automations](/guides/automations).
 
 ## Discord
 
-Message GAIA from Discord on your phone, and it answers from this PC. Set it up in **Settings → Messaging**; see [Discord](/guides/discord) for the steps.
+Message GAIA from Discord on your phone, and it answers from this PC. Set it up in **Settings → Connectors → Messaging**; see [Discord](/guides/discord) for the steps.
 
 <Accordion title="Who can use it">
 
