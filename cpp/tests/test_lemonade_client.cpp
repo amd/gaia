@@ -6,8 +6,11 @@
 #include <gtest/gtest.h>
 #include <gaia/lemonade_client.h>
 
+#include "hardware_facts.h"
+
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -1236,6 +1239,36 @@ TEST(LemonadeClientReplyLimits, TheSameTokenCountsWithKeysReorderedEndAtTheTimeL
 
 namespace {
 
+// Hardware facts a test keeps go to a file of its own, never the real ~/.gaia.
+struct TempFactsFile {
+    std::filesystem::path path;
+
+    TempFactsFile() {
+        static std::atomic<int> n{0};
+        path = std::filesystem::temp_directory_path() /
+               testsupport::perProcess("gaia_hardware_facts_" + std::to_string(++n));
+        std::filesystem::remove_all(path);
+        hardware_facts::testing::setFactsFile(path / "lemonade-hardware.json");
+    }
+
+    ~TempFactsFile() {
+        hardware_facts::testing::setFactsFile(sharedFile());
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+    }
+
+    static std::filesystem::path sharedFile() {
+        return std::filesystem::temp_directory_path() / testsupport::perProcess("gaia_hardware_facts") /
+               "lemonade-hardware.json";
+    }
+};
+
+class FactsOutsideTheRealHome : public ::testing::Environment {
+public:
+    void SetUp() override { hardware_facts::testing::setFactsFile(TempFactsFile::sharedFile()); }
+};
+const auto* const kFactsOutsideTheRealHome = ::testing::AddGlobalTestEnvironment(new FactsOutsideTheRealHome);
+
 struct TempGaiaConfig {
     testsupport::EnvGuard configFile{"GAIA_CONFIG_FILE"};
     testsupport::EnvGuard configDir{"GAIA_CONFIG_DIR"};
@@ -1279,6 +1312,9 @@ struct LoadParityMockServer {
                                             {"devices", {{"metal", {{"available", true}}}}}};
     int                       systemInfoStatus = 200;
     std::chrono::seconds      systemInfoDelay{0};
+    int                       systemInfoCalls = 0;
+    bool                      stopping = false;
+    std::condition_variable   released;
     json                      loadReply = {{"status", "ok"}};
     int                       loadStatus = 200;
     int                       unloadStatus = 200;
@@ -1307,8 +1343,9 @@ struct LoadParityMockServer {
             res.set_content(models.dump(), "application/json");
         });
         srv.Get("/api/v1/system-info", [this](const httplib::Request&, httplib::Response& res) {
-            std::this_thread::sleep_for(systemInfoDelay);
-            std::lock_guard<std::mutex> lk(mu);
+            std::unique_lock<std::mutex> lk(mu);
+            ++systemInfoCalls;
+            released.wait_for(lk, systemInfoDelay, [this] { return stopping; });
             res.status = systemInfoStatus;
             res.set_content(systemInfo.dump(), "application/json");
         });
@@ -1332,6 +1369,11 @@ struct LoadParityMockServer {
     }
 
     ~LoadParityMockServer() {
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            stopping = true;
+        }
+        released.notify_all();
         srv.stop();
         if (thread.joinable()) thread.join();
     }
@@ -1403,6 +1445,7 @@ TEST(LemonadeClientLoadParity, AddsGpuTokenEmbdOnlyOnVulkanWithGpuAndNeverForQwe
 
 // With no internet Lemonade takes a minute to answer /system-info; the load must not wait for it.
 TEST(LemonadeClientLoadParity, LoadGoesAheadWhileSystemInfoHangs) {
+    TempFactsFile facts;
     LoadParityMockServer srv;
     srv.models = {{"data", json::array({{{"id", "Gemma-4-E4B-it-GGUF"}, {"recipe", "llamacpp"}}})}};
     srv.systemInfoDelay = std::chrono::seconds(6);
@@ -1415,6 +1458,70 @@ TEST(LemonadeClientLoadParity, LoadGoesAheadWhileSystemInfoHangs) {
 
     ASSERT_EQ(srv.loadBodies.size(), 1u);
     EXPECT_EQ(srv.loadBodies[0].value("llamacpp_args", ""), LEMONADE_CHAT_LLAMACPP_ARGS);
+}
+
+// Offline, a load still places the token tables with the hardware Lemonade reported last time.
+TEST(LemonadeClientLoadParity, LoadUsesKeptHardwareWhileSystemInfoHangs) {
+    TempFactsFile facts;
+    TempGaiaConfig cfg;
+    LoadParityMockServer srv;
+    srv.models = {{"data", json::array({{{"id", "Gemma-4-E4B-it-GGUF"}, {"recipe", "llamacpp"}}})}};
+    srv.systemInfo = {
+        {"recipes", {{"llamacpp", {{"default_backend", "vulkan"}}}}},
+        {"devices", {{"amd_igpu", {{"name", "Radeon 8060S"}, {"available", true}}}}},
+    };
+    const std::string withTables = std::string(LEMONADE_CHAT_LLAMACPP_ARGS) + " " + LEMONADE_GPU_TOKEN_EMBD_ARGS;
+
+    LemonadeClient(LemonadeClientConfig{srv.baseUrl()}).loadModel("Gemma-4-E4B-it-GGUF", 65536);
+    ASSERT_TRUE(testsupport::waitUntil([&] { return hardware_facts::keptFacts(srv.baseUrl()).has_value(); },
+                                       "the hardware facts to be kept"));
+
+    {
+        std::lock_guard<std::mutex> lk(srv.mu);
+        srv.systemInfoDelay = std::chrono::seconds(60);
+    }
+    const auto started = std::chrono::steady_clock::now();
+    LemonadeClient(LemonadeClientConfig{srv.baseUrl()}).loadModel("Gemma-4-E4B-it-GGUF", 65536);
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(6));
+
+    ASSERT_EQ(srv.loadBodies.size(), 2u);
+    EXPECT_EQ(srv.loadBodies[0].value("llamacpp_args", ""), withTables);
+    EXPECT_EQ(srv.loadBodies[1].value("llamacpp_args", ""), withTables);
+}
+
+// A server that takes /system-info and never answers is asked once, and no caller waits on it twice.
+TEST(LemonadeClientLoadParity, HangingSystemInfoIsAskedOnceAndStallsNoCall) {
+    TempFactsFile facts;
+    TempGaiaConfig cfg;
+    LoadParityMockServer srv;
+    hardware_facts::keep(srv.baseUrl(), {{"devices", {{"amd_igpu", {{"available", true}}}}}});
+    srv.systemInfoDelay = std::chrono::seconds(60);
+
+    LemonadeClient c(LemonadeClientConfig{srv.baseUrl()});
+    const auto started = std::chrono::steady_clock::now();
+    for (int call = 0; call < 3; ++call) {
+        EXPECT_TRUE(c.getHardwareInfo().contains("devices"));
+    }
+    // The first call waits its few seconds; the others join that request's clock.
+    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(6));
+    std::lock_guard<std::mutex> lk(srv.mu);
+    EXPECT_EQ(srv.systemInfoCalls, 1);
+}
+
+TEST(LemonadeClientLoadParity, HardwareInfoErrorsStayLoud) {
+    TempFactsFile facts;
+    TempGaiaConfig cfg;
+    LoadParityMockServer srv;
+    hardware_facts::keep(srv.baseUrl(), {{"devices", {{"amd_igpu", {{"available", true}}}}}});
+    srv.systemInfoStatus = 401;
+
+    LemonadeClient c(LemonadeClientConfig{srv.baseUrl()});
+    try {
+        c.getHardwareInfo();
+        FAIL() << "a refused /system-info must not be answered with kept facts";
+    } catch (const HttpError& e) {
+        EXPECT_EQ(e.status(), 401);
+    }
 }
 
 TEST(LemonadeClientLoadParity, NoGpuTokenEmbdOnTheUsersOwnServer) {

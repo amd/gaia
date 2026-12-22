@@ -156,6 +156,7 @@ struct GAIA_API ToolCallFlood : std::runtime_error {
 ///   - checkModelLoaded()       → whether /health lists the model as in memory
 ///   - getStats()               → GET /stats
 ///   - getSystemInfo()          → GET /system-info
+///   - getHardwareInfo()        → /system-info, or the hardware it reported last
 ///   - setParams()              → POST /params
 ///   - loadModel()              → POST /load {"model_name":…, "ctx_size":…}
 ///   - ensureModelLoaded()      → load only when necessary
@@ -247,6 +248,17 @@ public:
     /// @param verbose  Include detailed hardware info
     /// Mirrors Python get_system_info().
     json getSystemInfo(bool verbose = false);
+
+    /// This PC's devices, memory and default llama.cpp backend, within seconds.
+    /// Like getSystemInfo(), but when Lemonade does not answer (it can take a
+    /// minute with no internet) this returns the hardware it last reported, kept
+    /// while the PC's memory and GPUs are unchanged. Use it for anything a chat
+    /// waits on; use getSystemInfo() for install, disk or cloud state.
+    /// @param firstWaitSec  Caps the wait when nothing was reported before.
+    /// @throws HttpError as getSystemInfo() does, except for a server that took the
+    ///         request and has not answered; then, with nothing kept, std::runtime_error.
+    /// Mirrors Python get_hardware_info().
+    json getHardwareInfo(std::optional<double> firstWaitSec = std::nullopt);
 
     /// Set server-side parameters.
     json setParams(const json& params);
@@ -446,6 +458,8 @@ private:
     bool debug_ = false;
     bool hasApiKey_ = false;
     std::string apiKeyHeaderName_;  // the header setApiKey last set, removed on the next call
+    std::string apiKeyHeaderValue_;
+    bool urlSignIn_ = true;
     size_t maxReplyBytes_ = LEMONADE_MAX_REPLY_BYTES;
     size_t maxToolCalls_ = 0;
     std::function<bool()> abortCheck_;
