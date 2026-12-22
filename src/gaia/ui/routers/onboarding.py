@@ -95,12 +95,19 @@ def _model_download_check(model: str, full_gb: float) -> Dict[str, Any]:
         result["warning"] = f"Could not check whether {model} is downloaded: {exc}"
         return result
     free = result["free_gb"] = state["disk"]["free_gb"]
+    where = state["disk"]["path"] or "the models drive"
     if state["downloaded"]:
         # The plan warns about anything smaller still to download.
         result["required_gb"] = _DOWNLOAD_HEADROOM_GB
+        if free is not None and free < _DOWNLOAD_HEADROOM_GB:
+            result["short"] = _disk_short(_DOWNLOAD_HEADROOM_GB, free, where)
+            result["blocker"] = (
+                f"Not enough disk space: {model} is downloaded, but setup still "
+                f"needs about {_DOWNLOAD_HEADROOM_GB:.1f} GB, and only {free:.1f} GB "
+                f"is free on {where}."
+            )
         return result
     known = state["downloaded"] is not None
-    where = state["disk"]["path"] or "the models drive"
     need = max(_DOWNLOAD_HEADROOM_GB, full_gb - state["on_disk_gb"])
     result["required_gb"] = round(need, 1)
     if free is None:
