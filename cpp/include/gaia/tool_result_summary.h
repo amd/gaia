@@ -5,8 +5,9 @@
 // The Python harness's twin is gaia/agents/base/tool_result_summary.py: the same
 // shares of the window, the same keep-exact tools, notices and on/off switch.
 //
-// * Large (over a quarter of the window): the full text goes to the read_tool_output
-//   store and the model gets a short summary from its own model plus the output_id.
+// * Large (over a quarter of the window): on a hosted model the full text goes to the
+//   read_tool_output store and the model gets a short summary from its own model plus
+//   the output_id. A local model reads too slowly for that, so it gets the file below.
 // * Very large (over half the window, or more than one summary call could read in the
 //   window the model is loaded with): the text, credentials masked, is saved to a file
 //   in the agent's private scratch folder; the model gets its path, a head preview and
@@ -40,6 +41,8 @@ inline constexpr int kSummaryReplyHeadroom = 2048;
 inline constexpr size_t kSummaryMaxChars = 3000;
 /// What the summary request needs beside the result: instructions, framing and the reply.
 inline constexpr long kSummaryRequestOverheadTokens = 512 + kSummaryMaxTokens + kSummaryReplyHeadroom;
+/// Characters per token in a result's size estimate (estimateTokens); dense text costs more tokens.
+inline constexpr double kEstimateCharsPerToken = 3.6;
 
 /// Characters of a saved result shown in its notice.
 inline constexpr size_t kSpillPreviewChars = 2000;
@@ -56,9 +59,10 @@ struct GAIA_API Thresholds {
     long spillTokens = 0;
 
     /// Sized from `windowTokens`, the window the model is loaded with. The spill size never
-    /// passes what one summary request can read in that window, so the summary call can't
-    /// overflow it. Throws std::invalid_argument when the window is not a positive count.
-    static Thresholds forWindow(int windowTokens);
+    /// passes what one summary request can read in that window when the text costs
+    /// `tokensPerByte` tokens a byte, so the summary call can't overflow it. Throws
+    /// std::invalid_argument when the window or the rate is not a positive number.
+    static Thresholds forWindow(int windowTokens, double tokensPerByte);
 
     /// The tier a result of `text` falls in (tokens estimated as characters / 3.6).
     Tier tier(const std::string& text) const;

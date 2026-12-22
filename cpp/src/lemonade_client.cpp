@@ -650,8 +650,17 @@ int LemonadeClient::conversationSlot(const std::string& modelId) {
     // The server did not say: ask again next turn rather than leave the whole chat unpinned.
     if (cap.recipe.empty()) return -1;
     slotModel_ = modelId;
-    slotForModel_ = cap.recipe == "llamacpp" && cap.slots > 1 ? 0 : -1;
+    slotForModel_ = cap.recipe == "llamacpp" && cap.slots > 1 ? kConversationSlot : -1;
     return slotForModel_;
+}
+
+int LemonadeClient::sideSlot(const std::string& modelId) {
+    if (conversationSlot(modelId) != kConversationSlot) return -1;
+    // Read fresh: llama.cpp holds a request pinned to a slot it lacks forever, and a reload can drop it.
+    const ModelCapacity cap = modelCapacity(modelId);
+    if (cap.recipe == "llamacpp" && cap.slots > kSideSlot) return kSideSlot;
+    slotModel_.clear();
+    return -1;
 }
 
 LemonadeStatus LemonadeClient::getStatus() {

@@ -3295,7 +3295,12 @@ First-run hardware scan (issues #1726, #1727).
     whether this machine can run the first-run model, with a coarse tier
     recommendation. `recommended_model` is the model chat will load on this
     machine (the `default_model` `gaia init` chose, else Gemma-4-E4B), and
-    `required_disk_gb` is sized for that model's download.
+    `required_disk_gb` is what is still to download: the whole model, or a small
+    amount when it is already on this PC. `disk_free_gb` is the free space where
+    models are downloaded. Too little space there, or for GAIA itself, is a
+    blocker, and `disk_short` (`{need_gb, free_gb, free_up_gb, path}`) names the
+    drive and how much to free. Until the model server can say whether the model is downloaded, a
+    drive too small for the whole model is a warning.
   </Accordion>
 
   <Accordion title="GET /api/onboarding/start">
