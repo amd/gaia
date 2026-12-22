@@ -1503,7 +1503,9 @@ constexpr SectionEntry kSections[] = {
          "dialog doesn't stop anything: reopen it and the list is still there. When the\n"
          "folder is done, a line sums up what was added, skipped and couldn't be read,\n"
          "and a file that failed keeps a row in the library with its reason, to retry\n"
-         "from.",
+         "from. If adding the folder fails as a whole (the embedding model won't load,\n"
+         "say), the dialog stops and says why, and the files it hadn't reached stay in\n"
+         "the library marked failed, each with **Retry**.",
      "",
      ""},
     {"agent_ui",

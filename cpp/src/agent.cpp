@@ -9,6 +9,7 @@
 #include "gaia/ignore.h"
 #include "gaia/json_utils.h"
 #include "gaia/local_only.h"
+#include "gaia/memory_store.h"
 #include "gaia/model_registry.h"
 #include "gaia/process.h"
 #include "gaia/secrets.h"
@@ -1181,6 +1182,9 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     }
 
     requestBody["messages"] = msgArray;
+    if (pinsConversationSlot_ && chatCall_ && sideCallTimeoutSec_ == 0) {
+        if (const int slot = lemonade_.conversationSlot(cfg.modelId); slot >= 0) requestBody["id_slot"] = slot;
+    }
 
     // Native OpenAI tool calling — the request keeps exactly its legacy shape
     // when this is off, so non-tool-calling models see a byte-identical body.
@@ -1923,6 +1927,12 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                                          const std::string& sysPrompt, const AgentConfig& cfg,
                                          bool allowTools, std::optional<bool> thinkingOverride) {
     (void)resolveApiKey(cfg);  // throws the actionable message when the key's variable is unset
+    struct ChatCall {
+        bool& on;
+        bool was;
+        explicit ChatCall(bool& flag) : on(flag), was(flag) { on = true; }
+        ~ChatCall() { on = was; }
+    } chatCall{chatCall_};
     int shrinkStage = 0;
     int attempt = 0;
     // The reasoning taken out of the history to see whether it was what the server refused.
@@ -2841,6 +2851,8 @@ private:
 } // namespace
 
 namespace {
+constexpr const char* kMemoryNotLogged = "[not logged: memory tool]";
+
 // A tool call's arguments for the step log: enough to see what was asked, not a whole file body.
 std::string clippedArgs(const json& args) {
     constexpr size_t kMax = 300;
@@ -3012,14 +3024,17 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
     onToolCallRecorded(turnToolCalls_.back());
     if (stepLogger_) {
         const ToolCallRecord& call = turnToolCalls_.back();
+        const bool memory = MemoryStore::isMemoryCall(call.name, call.args);
         json line = {{"kind", "tool"},
                      {"step", call.step},
                      {"name", call.name},
-                     {"args", clippedArgs(call.args)},
+                     {"args", memory ? kMemoryNotLogged : clippedArgs(call.args)},
                      {"wall_s", std::round(wall * 1000) / 1000},
                      {"ok", call.ok()},
                      {"result_chars", call.output.size()}};
-        if (!call.ok()) line["error"] = call.output.substr(0, utf8Boundary(call.output, 600));
+        if (!call.ok()) {
+            line["error"] = memory ? kMemoryNotLogged : call.output.substr(0, utf8Boundary(call.output, 600));
+        }
         stepLogger_(line);
     }
     return result;
@@ -6070,7 +6085,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     json toolCallLog = json::array();
     for (const auto& call : turnToolCalls_) {
         // Arguments are what make a trace readable; capped so one huge write can't bloat the log.
-        std::string args = maskedArgsText(call.args);
+        std::string args = MemoryStore::isMemoryCall(call.name, call.args) ? kMemoryNotLogged : maskedArgsText(call.args);
         constexpr size_t kMaxLoggedArgs = 2000;
         if (args.size() > kMaxLoggedArgs) {
             // The size of the arguments as sent: masking clipped long strings already.

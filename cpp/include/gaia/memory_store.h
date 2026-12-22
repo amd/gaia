@@ -195,6 +195,11 @@ public:
     /// after saving it as a fact instead (an unknown label, or a profile category).
     static std::string chatCategoryNote(const std::string& label);
 
+    /// Whether a call is to one of the tools registerTools() adds, in any letter case, or is a
+    /// call_tool call that names one. Its arguments and result hold the user's memories, so no
+    /// log keeps them.
+    static bool isMemoryCall(const std::string& tool, const json& args);
+
     /// Whether the user's message asks to forget something ("forget my old address").
     static bool asksToForget(const std::string& userText);
     /// Whether the user's message asks to wipe all of memory ("forget everything about me",

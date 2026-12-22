@@ -2406,7 +2406,10 @@ one else's:
   <Accordion title="POST /api/documents/index-folder">
     Start adding the supported files in a folder (`recursive`, default `true`,
     also takes subfolders) and answer at once with a job: `job_id`, `state`
-    (`running`, `done` or `cancelled`), `folder`, `total`, and `files`, one
+    (`running`, `done`, `cancelled`, or `failed` when the job broke outside any
+    one file, with the reason in `error`; the files it hadn't reached are
+    `failed` in `files` and in the library with that reason, but not counted in
+    `failed` or `errors`), `folder`, `total`, and `files`, one
     entry per file with its `file` path inside the folder and its `state`
     (`queued`, `extracting` with `pages_done`/`pages_total` for a PDF,
     `embedding` with `chunks_done`/`chunks_total`, `done` with `doc_id` and
