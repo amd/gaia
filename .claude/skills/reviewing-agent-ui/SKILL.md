@@ -1,6 +1,6 @@
 ---
 name: reviewing-agent-ui
-description: Review the Agent UI by looking at it, in English first, on the real desktop app when it matters. Use before calling any change to src/gaia/apps/webui, the Electron shell, or user-facing backend strings done, and when asked to test, polish or check the UI. Covers which screens to open, what to look for in each UI language, the automated checks, and the false passes that let visible bugs ship.
+description: Review and improve the Agent UI by looking at it, in English first, on the real desktop app when it matters: bugs, clutter, colour, motion and small automatic delights. Use before calling any change to src/gaia/apps/webui, the Electron shell, or user-facing backend strings done, and when asked to test, polish, design or check the UI. Covers which screens to open, what to look for in each UI language, the automated checks, and the false passes that let visible bugs ship.
 ---
 
 # Reviewing the Agent UI
@@ -74,6 +74,33 @@ A screen with no bugs can still be tiring. For every screen you open, ask:
 - **Can two rows be told apart?** Same-named chats or files need something that differs.
 - **Does movement explain something?** Items fan out from the group they came from, in
   under about 300 ms, and not at all with reduced motion. Movement for show is clutter.
+
+### Colour that means something
+
+- **Status is a shape, a colour and a word:** blue working, amber needs you, green ready,
+  red failed. Colour is never the only signal, and a finished, read item goes quiet.
+- **Each place has its own hue**, as a two-tone icon: outline in the hue, the same hue
+  faint inside. People find things by colour and shape before they read.
+- **Show the thing, not a picture of a file:** a small real preview, joined to what made
+  it by a thin line. Two-line rows: a strong title, then a quiet line saying what is
+  going on.
+- Take hues from the shared tokens, at 4.5:1 for text and 3:1 for icons on every palette.
+
+### Look for the next delight, every time
+
+GAIA already writes a chat's title by itself. That is the bar: small work the app does
+for people, shown with a gentle movement. On every review ask three questions, and build
+or file at least one answer:
+
+1. **What does a person name, sort, pick or tidy here that GAIA could do?** Examples: an
+   icon and colour for a chat, a sensible file name, a group for things made together.
+2. **What appears with a jump that could arrive?** A title fades in, a stack fans out, a
+   ring closes when the work is done. Once, short, and never in the way.
+3. **What would make someone smile the first time and still not annoy them the hundredth?**
+
+An automatic choice must be free (reuse a request that already runs, never make the first
+word later), changeable by hand, never overwrite a person's own choice, and fall back to
+something plain when the model answers badly. Judge movement from a recording, not a still.
 
 ## 3. Other languages, when the change calls for it
 
