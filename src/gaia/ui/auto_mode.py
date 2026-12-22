@@ -39,6 +39,7 @@ from gaia.agents.base.tool_grants import (
 )
 from gaia.llm.reasoning import strip_reasoning
 from gaia.logger import get_logger
+from gaia.ui.sidecar.native_tools import WRITE_FILES_PROMPT
 
 logger = get_logger(__name__)
 
@@ -207,6 +208,12 @@ class AutoReviewer:
             target = edit_target(args)
             if target and edit_is_inside(target, self._folders):
                 return Verdict(True)
+        if tool == WRITE_FILES_PROMPT and not truncated:
+            files = args.get("files")
+            if isinstance(files, list) and files:
+                targets = [edit_target(f) if isinstance(f, dict) else "" for f in files]
+                if all(t and edit_is_inside(t, self._folders) for t in targets):
+                    return Verdict(True)
         if truncated or len(_args_text(args)) > _ACTION_CHARS:
             # Whatever the check can't see could be the dangerous part.
             return Verdict(

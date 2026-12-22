@@ -608,7 +608,10 @@ file is not opened. A file that changes after the
 prompt was built is not run; the call returns an error and the agent asks
 again. A prompt
 the agent raises on its own, such as `allow_path_access`, has the path it asks
-about in `args`.
+about in `args`, or `args.paths` when `gaiacpp` asks about several files at once.
+`gaiacpp` asks about new files written in one step outside the folders as one
+`write_files` prompt, with every file in `args.files`. Its prompt may also carry
+`changes_scope`, a second standing answer given with the decision `always_changes`.
 
 `/health` is liveness only. It says nothing about whether Lemonade is up or a
 model is loaded — `/v1/gaia/init` answers that.

@@ -218,8 +218,13 @@ class TestInProcessTurns:
 
 
 class _Proxy:
+    agent_id = "gaia"
+
     def __init__(self):
         self.decisions = []
+
+    def list_grants(self, session_id):
+        return {"grants": []}
 
     def tool_decision(self, run_id, decision, confirm_id):
         self.decisions.append((run_id, decision, confirm_id))
@@ -532,6 +537,92 @@ class TestConfirmEverywhereRelayed:
         (row,) = saved_grants.saved()
         assert (row["tool"], row["scope"]) == ("run_shell_command", "gh issue list")
         assert row["label"] == "running gh issue list"
+
+    def _files_card(self, relayed, **extra):
+        relay._dispatch_one(
+            relayed.handler,
+            {
+                "type": "needs_confirmation",
+                "action": "write_files",
+                "summary": "2 new files in /out",
+                "confirm_id": "c-files",
+                "args": {
+                    "folder": "/out",
+                    "files": [
+                        {"path": "/out/a.md", "content": "a"},
+                        {"path": "/out/b.md", "content": "b"},
+                    ],
+                },
+                "always_scope": "new files in /out",
+                "changes_scope": "changes to files in /out",
+                "prompt_context": {"risk_note": "outside"},
+                **extra,
+            },
+            GAIA_PROFILE,
+            answers_confirmations=True,
+            offers_always=True,
+        )
+        return [
+            e for e in _emitted(relayed.handler) if e["type"] == "permission_request"
+        ][-1]
+
+    def _answer(self, client, relayed, **answer):
+        return client.post(
+            "/api/chat/confirm-tool",
+            json={
+                "session_id": relayed.session_id,
+                "approved": True,
+                "always": True,
+                "confirm_id": "c-files",
+                **answer,
+            },
+        )
+
+    def test_new_files_outside_are_never_kept_for_every_chat(self, client, relayed):
+        card = self._files_card(relayed)
+        assert card["always_scope"] == "new files in /out"
+        assert [f["path"] for f in card["args"]["files"]] == ["/out/a.md", "/out/b.md"]
+        assert self._answer(client, relayed, everywhere=True).status_code == 409
+        assert saved_grants.saved() == []
+        assert relayed.proxy.decisions == [], "the card is still waiting"
+
+    def test_changes_in_the_folder_can_be_kept_for_every_chat(self, client, relayed):
+        self._files_card(relayed)
+        resp = self._answer(client, relayed, everywhere=True, changes=True)
+        assert resp.status_code == 200
+        assert relayed.proxy.decisions == [("run-1", "allow", "c-files")]
+        (row,) = saved_grants.saved()
+        assert (row["tool"], row["scope"]) == ("file_write", "changes to files in /out")
+        assert row["label"] == "changing files in /out"
+
+    def test_changes_for_this_chat_is_its_own_answer(self, client, relayed):
+        self._files_card(relayed)
+        assert self._answer(client, relayed, changes=True).status_code == 200
+        assert relayed.proxy.decisions == [("run-1", "always_changes", "c-files")]
+
+    def test_changes_is_refused_where_it_was_not_offered(self, client, relayed):
+        self._files_card(relayed, changes_scope=None)
+        assert self._answer(client, relayed, changes=True).status_code == 409
+        assert relayed.proxy.decisions == []
+
+    def test_a_folder_card_offers_only_reading_its_files(self, client, relayed):
+        reads = {"kind": "files", "paths": ["/out/a.md", "/out/b.md"]}
+        card = self._files_card(
+            relayed, action="allow_path_access", args=reads, always_scope="anything"
+        )
+        assert "always_scope" not in card
+        card = self._files_card(
+            relayed,
+            action="allow_path_access",
+            args=reads,
+            always_scope="reading files in /out",
+            changes_scope=None,
+        )
+        assert card["always_scope"] == "reading files in /out"
+        assert relayed.handler.relay_path_access("c-files") == reads["paths"]
+        assert self._answer(client, relayed, everywhere=True).status_code == 409
+        assert self._answer(client, relayed).status_code == 200
+        assert relayed.proxy.decisions == [("run-1", "always", "c-files")]
 
     def test_a_stale_relayed_click_saves_nothing(self, client, relayed):
         resp = client.post(

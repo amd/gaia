@@ -7,7 +7,7 @@
     gap: 10px;
     padding: 12px 14px;
     background: var(--bg-card);
-    border: 1px solid var(--accent-light);
+    border: 1px solid var(--border-light);
     border-radius: var(--radius-lg);
     /* A long command scrolls inside the card, so its buttons and the composer stay on screen. */
     max-height: 50vh;

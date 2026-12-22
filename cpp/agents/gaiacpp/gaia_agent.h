@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -106,6 +107,34 @@ public:
     /// Consulted before that prompt for a new file in a folder the user already answered "always
     /// allow changing files in" for: `open` returns true to let it in with no second question.
     void setGrantedPathOpener(std::function<bool(const std::string& path)> open);
+
+    /// How a host that shows approval cards puts files to the user, so that one card can list every
+    /// file a step puts in (or reads from) one folder and its answer can cover that folder for the chat.
+    struct FileCards {
+        /// Whether tool cards go to a person now: false with full access on, or in a run nobody watches.
+        std::function<bool()> shown;
+        /// False for a place the user refused this turn or took off the chat: no folder answer opens it.
+        std::function<bool(const std::string& path)> covers;
+        /// Asks to read `files`; ALWAYS_ALLOW covers `grant` ("" when no folder is offered).
+        std::function<ToolConfirmResult(const std::vector<std::string>& files, const std::string& grant)> askReads;
+    };
+    /// Never set, each file outside the folders is asked about on its own, place first.
+    void setFileCards(FileCards cards);
+
+    /// What the host is being asked about while its confirm callback runs for a file write.
+    struct FileCard {
+        bool outside = false;  // the card also opens a place outside the folders, so a person must answer it
+        std::string grant;     // what "always" covers; "" when it isn't offered
+        std::string changes;   // the wider "always", changes to files in the folder, when `grant` is new files only
+    };
+    const FileCard& fileCard() const { return fileCard_; }
+    /// The user chose the card's wider "always"; call it on the turn's thread before returning ALWAYS_ALLOW.
+    void coverChanges() {
+        if (!fileCard_.changes.empty()) fileCard_.grant = fileCard_.changes;
+    }
+
+    /// `path` as refusals are matched: links followed, one spelling per place.
+    static std::string refusedPathKey(const std::string& path);
 
     /// GAIA_AUTO_APPROVE_TOOLS: while `active` returns true, a
     /// gated call runs without the confirm callback, except installs and learned-skill changes
@@ -711,6 +740,31 @@ private:
     std::shared_ptr<WebPageCache> webPages_ = std::make_shared<WebPageCache>();  // cleared each turn
     std::function<bool(const std::string& path)> askPathAccess_;
     std::function<bool(const std::string& path)> openGrantedPath_;
+    FileCards fileCards_;
+    FileCard fileCard_;
+    struct OutsideFile {
+        std::string path;        // where the call lands, links followed
+        bool answered = false;   // the user's answer covers this call
+        bool gaiasOnly = false;  // the answer is about a new file, or one GAIA made and nobody changed since
+        bool reads = false;
+    };
+    std::optional<OutsideFile> outsideFile_;         // the running call's file outside the folders
+    std::set<std::string> changeable_;               // files "changes to files in" was answered on
+    std::map<std::string, std::string> madeFiles_;   // files GAIA created in this chat -> hash as it left them
+    unsigned long long cardStep_ = 0;                // the step the two lists below belong to
+    std::vector<json> listedYes_;                    // on a card the user allowed, not written yet
+    std::vector<json> listedUnanswered_;             // on a card nobody answered
+    bool cardsShown() const;
+    bool refusedThisTurn(const std::string& path) const;
+    bool madeHere(const std::string& target) const;
+    bool folderAnswered(const char* family, const std::string& target) const;
+    /// True when this call's file outside the folders is allowed, or will be asked about on its own card.
+    bool settlesOutsideFile(const ToolInfo& tool, const json& args);
+    std::string outsideFileNote(const std::string& tool) const;
+    bool opensReads(const std::string& target);
+    ToolConfirmResult putFileCard(const ToolInfo& tool, const json& args, const ToolConfirmCallback& ask);
+    /// `confined`, but a call the user's answer covers runs `direct` on the place they answered about.
+    ToolInfo withFileAnswers(ToolInfo confined, ToolCallback direct);
     std::function<bool()> goalRunCheck_;
     std::function<bool()> unattendedCheck_;
     bool canAskForPaths() const;  // whether a tool call outside the folders asks the user, rather than being refused

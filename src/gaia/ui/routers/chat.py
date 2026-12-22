@@ -379,14 +379,16 @@ class ToolConfirmRequest(BaseModel):
     ``always`` answers "allow" and grants this exact invocation for the rest of
     the chat (see ``gaia.agents.base.tool_grants``); with ``everywhere`` the
     grant is kept for every chat, across restarts, instead
-    (``gaia.ui.saved_grants``). ``confirm_id`` echoes the prompt being
-    answered, so a late click cannot approve a newer prompt.
+    (``gaia.ui.saved_grants``). ``changes`` picks the wider "changes to files
+    in the folder" where a prompt also offers it. ``confirm_id`` echoes the
+    prompt being answered, so a late click cannot approve a newer prompt.
     """
 
     session_id: str
     approved: bool
     always: bool = False
     everywhere: bool = False
+    changes: bool = False
     confirm_id: Optional[str] = None
 
 
@@ -433,6 +435,14 @@ async def _answer_tool_prompt(request: ToolConfirmRequest, http_request: Request
         require_local_pc(http_request)
     if handler.relay_confirmation_pending():
         return await _confirm_relayed_tool(handler, request, stale)
+    if request.changes:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "This prompt doesn't offer allowing every change in the folder; "
+                "answer it with allow once, always or deny."
+            ),
+        )
     always = request.always and request.approved
     with handler._confirm_lock:
         live_id = handler._confirm_id
@@ -554,9 +564,11 @@ async def _confirm_relayed_tool(
 
     from gaia.daemon.sidecars.errors import SidecarError
     from gaia.ui.sidecar import grants as relayed_grants
+    from gaia.ui.sidecar.native_tools import is_chat_only_scope
 
     always = request.always and request.approved
-    scope = handler.relay_always_scope(request.confirm_id)
+    changes = always and request.changes
+    scope = handler.relay_always_scope(request.confirm_id, changes)
     if always and scope is None:
         if not handler.relay_confirmation_pending(request.confirm_id or ""):
             raise stale
@@ -570,9 +582,17 @@ async def _confirm_relayed_tool(
     proxy = handler.active_relay_proxy
     path_access = handler.relay_path_access(request.confirm_id)
     everywhere = always and request.everywhere
+    if everywhere and is_chat_only_scope(scope):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "This answer opens a folder outside the chat's own, so it can be "
+                "allowed for this chat but not kept for every chat."
+            ),
+        )
     undo_id = None
     if everywhere:
-        call = handler.relay_saved_grant(request.confirm_id)
+        call = handler.relay_saved_grant(request.confirm_id, changes)
         if call is None:
             raise stale
         # Saved here, not in the agent's session, so this chat answers once
@@ -586,6 +606,7 @@ async def _confirm_relayed_tool(
             request.approved,
             request.confirm_id,
             always,
+            changes=changes and always,
         )
     except SidecarError as exc:
         if undo_id is not None:
@@ -605,8 +626,10 @@ async def _confirm_relayed_tool(
     run = run_manager.get(request.session_id)
     if run is not None:
         run.resolve_permission(request.confirm_id, approved=request.approved)
-    if request.approved and path_access:
-        session_environment.note_approved_path(request.session_id, path_access)
+    # A lasting read answer is a grant the agent keeps; it opens no path of its own.
+    if request.approved and not always:
+        for path in path_access:
+            session_environment.note_approved_path(request.session_id, path)
     if always:
         try:
             await run_in_threadpool(relayed_grants.refresh, proxy, request.session_id)

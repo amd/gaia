@@ -32,6 +32,7 @@
 #include "gaia/process.h"
 #include "gaia/secrets.h"
 #include "text_util.h"
+#include "user_folders.h"
 #include "utf8_encode.h"
 
 namespace fs = std::filesystem;
@@ -1734,7 +1735,38 @@ bool programFile(const fs::path& target) {
     return ext == ".com" || ext == ".exe" || ext == ".bat" || ext == ".cmd";
 }
 #endif
+
+// Whether the file itself needs its own question, whatever folder it is in.
+bool asksAlone(const fs::path& p) {
+#ifdef _WIN32
+    if (programFile(p)) return true;
+#endif
+    return hiddenPart(p) || landsWhereCodeRuns(p);
+}
 }  // namespace
+
+bool FileIOTools::sharesCard(const std::string& path) {
+    if (path.empty() || !protectedWriteReason(path).empty() || !credentialFileReason(path).empty()) return false;
+    std::error_code ec;
+    const fs::path target = fs::absolute(fs::u8path(paths::expandUser(path)), ec).lexically_normal();
+    if (ec || !target.has_filename() || fs::is_symlink(fs::symlink_status(target, ec))) return false;
+    const fs::path real = fs::weakly_canonical(target, ec);
+    return !ec && !asksAlone(target) && !asksAlone(real);
+}
+
+std::string FileIOTools::offerableFolder(const std::string& path) {
+    const std::string scope = changeScope(path);
+    if (scope.empty()) return "";
+    std::error_code ec;
+    const fs::path folder = fs::weakly_canonical(fs::u8path(scope.substr(0, scope.size() - 2)), ec);
+    if (ec) return "";
+    const std::string named = folder.u8string();
+    if (detail::isBroadFolder(folder) || !protectedFolderOf(named).empty() || !credentialFolderOf(named).empty() ||
+        !credentialFileReason(path).empty()) {
+        return "";
+    }
+    return folder.generic_u8string() + "/*";
+}
 
 std::string FileIOTools::changeScope(const std::string& path) {
     if (path.empty()) return "";
@@ -1755,10 +1787,7 @@ std::string FileIOTools::changeScope(const std::string& path) {
         if (!home.empty() && pathKey(folder) == pathKey(home)) return "";
     }
     for (const fs::path& p : {target, realTarget}) {
-        if (hiddenPart(p) || landsWhereCodeRuns(p)) return "";
-#ifdef _WIN32
-        if (programFile(p)) return "";
-#endif
+        if (asksAlone(p)) return "";
     }
     // Writes go into the file in place, so another name for it would change too.
     std::error_code linkEc;

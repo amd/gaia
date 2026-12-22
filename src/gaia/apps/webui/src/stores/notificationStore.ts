@@ -13,7 +13,7 @@ import { create } from 'zustand';
 import type { GaiaNotification, NotificationType } from '../types/agent';
 import { confirmTool } from '../services/api';
 import { useChatStore } from './chatStore';
-import { requiresFreshConsent } from '../utils/permissionPrompts.core';
+import { offeredScope, requiresFreshConsent } from '../utils/permissionPrompts.core';
 import {
   ALERT_SETTINGS_KEY,
   DEFAULT_ALERT_SETTINGS,
@@ -65,8 +65,8 @@ export function purgeLegacyAlwaysAllow(): void {
 }
 
 /** How the user answered a permission prompt. */
-/** `always_everywhere` keeps the grant for every chat, across restarts. */
-export type PermissionDecision = 'allow' | 'always' | 'always_everywhere' | 'deny';
+/** `_everywhere` keeps the grant for every chat, across restarts; `_changes` is the wider grant a card also offers. */
+export type PermissionDecision = 'allow' | 'always' | 'always_everywhere' | 'always_changes' | 'always_changes_everywhere' | 'deny';
 
 
 // ── State Interface ──────────────────────────────────────────────────────
@@ -158,11 +158,12 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
     const notification = get().notifications.find((n) => n.id === id);
     if (!notification) throw new Error('That permission request is no longer pending.');
     const allow = decision !== 'deny';
-    const always = (decision === 'always' || decision === 'always_everywhere') && !requiresFreshConsent(notification.tool);
-    const everywhere = always && decision === 'always_everywhere';
+    const always = decision.startsWith('always') && (!requiresFreshConsent(notification.tool) || !!offeredScope(notification));
+    const everywhere = always && decision.endsWith('_everywhere');
+    const changes = always && decision.startsWith('always_changes');
     const electronApi = window.gaiaAPI;
     if (notification.sessionId) {
-      await confirmTool(notification.sessionId, allow, { always, confirmId: notification.confirmId, ...(everywhere ? { everywhere } : {}) });
+      await confirmTool(notification.sessionId, allow, { always, confirmId: notification.confirmId, ...(everywhere ? { everywhere } : {}), ...(changes ? { changes } : {}) });
     } else if (everywhere) {
       throw new Error("This prompt can't be allowed in every chat. Allow it for this chat or once.");
     } else if (electronApi?.notification?.respondPermission) {

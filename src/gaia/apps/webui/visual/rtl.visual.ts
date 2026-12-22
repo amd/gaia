@@ -9733,6 +9733,30 @@ for (const locale of ['ar', 'en'] as const) {
     });
 }
 
+// Inline code of many lines: the card shows it, so the button says "this exact command" instead of a cut of it.
+const INLINE_CODE = 'python -c "\nimport csv\nrows=[]\nwith open(\'co2.csv\') as f:\n    rows=list(csv.DictReader(f))\nfor x in rows[:6]: print(x)\n"';
+
+for (const [locale, theme] of [['en', 'light'], ['en', 'dark'], ['ar', 'light']] as const) {
+    test(`a permission card for inline code says its always button in words (${theme}, ${locale})`, async ({ page }) => {
+        await page.addInitScript(streamThenWait, [{
+            type: 'permission_request', tool: 'run_shell_command', tool_label: 'Running a shell command', confirm_id: 'c-inline',
+            timeout_seconds: 600, args: { command: INLINE_CODE },
+            always_scope: `bash_execute:exact:${INLINE_CODE}`, always_label: `Run \`${INLINE_CODE}\``,
+        }]);
+        await open(page, `#${ANSWER_SESSION}`, locale, undefined, theme);
+        await page.locator('textarea').first().fill('which country is highest');
+        await page.keyboard.press('Enter');
+        const always = page.getByTestId('perm-always');
+        await expect(always).toContainText('Always allow running this exact command in this chat');
+        await expect(always).not.toContainText('import csv');
+        await expect(page.locator('.perm-card-command')).toContainText('import csv');
+        await expect(page.getByTestId('perm-everywhere')).toBeVisible();
+        await expect(page.locator('.perm-card-timer')).toBeVisible();
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `permission-inline-code-${theme}-${locale}`);
+    });
+}
+
 const FOLDER = 'C:\\Users\\you\\Documents\\uxa';
 const STEPS_THEN_PROMPT = [
     ...['expenses_oct.csv', 'expenses_nov.csv', 'notes.txt', 'draft_old.txt', 'a.txt', 'b.txt', 'c.txt', 'd.txt'].flatMap((f) => [
@@ -9768,6 +9792,66 @@ for (const locale of ['ar', 'en'] as const) {
         expect(await audit(page)).toEqual([]);
         await shot(page, `permission-folder-${locale}`);
     });
+}
+
+const TABS = 'C:\\Harbour\\reports';
+const OUTSIDE_NEW = "This is outside this chat's folders. Allowing it once covers only what is shown here.";
+const NEW_FILES = ['summary', 'budget', 'risks', 'timeline', 'people', 'sources', 'questions', 'next-steps'].map((name) => ({
+    path: `${TABS}\\${name}.md`, content: `# ${name}\n\nWritten from the harbour notes.\n`,
+}));
+const FILE_CARDS = {
+    list: {
+        tool: 'write_files', tool_label: 'Writing files', args: { folder: TABS, files: NEW_FILES, _risk_note: OUTSIDE_NEW },
+        always_scope: `new files in ${TABS}`, changes_scope: `changes to files in ${TABS}`,
+    },
+    new: {
+        tool: 'write_file', tool_label: 'writing file', args: { file_path: NEW_FILES[0].path, content: NEW_FILES[0].content, _risk_note: OUTSIDE_NEW },
+        always_scope: `new files in ${TABS}`, changes_scope: `changes to files in ${TABS}`,
+    },
+    replace: {
+        tool: 'write_file', tool_label: 'writing file',
+        args: {
+            file_path: NEW_FILES[1].path, content: NEW_FILES[1].content,
+            _risk_note: "This file is already there, outside this chat's folders. Allowing it once covers only this change.",
+        },
+        always_scope: `changes to files in ${TABS}`, always_label: `changing files in ${TABS}`,
+    },
+    read: {
+        tool: 'allow_path_access', tool_label: 'allowing path access', args: { kind: 'files', paths: NEW_FILES.map((f) => f.path) },
+        always_scope: `reading files in ${TABS}`,
+    },
+} as const;
+
+for (const theme of ['light', 'dark'] as const) {
+    for (const [kind, event] of Object.entries(FILE_CARDS)) {
+        for (const locale of theme === 'light' ? ['en', 'ar'] : ['en']) {
+            test(`one permission card for files, ${kind} (${theme}, ${locale})`, async ({ page }) => {
+                await page.setViewportSize({ width: 1200, height: 820 });
+                await page.addInitScript(streamThenWait, [{ type: 'permission_request', confirm_id: `c-${kind}`, risk: 'write', ...event }]);
+                await open(page, `#${ANSWER_SESSION}`, locale, undefined, theme);
+                await page.locator('textarea').first().fill('write the reports');
+                await page.keyboard.press('Enter');
+                const card = page.locator('.perm-card');
+                await expect(card).toBeVisible();
+                await expect(card.locator('.perm-card-actions .perm-btn')).toHaveCount(3);
+                expect(await audit(page)).toEqual([]);
+                await shot(page, `permission-files-${kind}-${theme}-${locale}`);
+                if (kind === 'list') {
+                    // Every file and its text is reachable, and the buttons stay on screen.
+                    await card.locator('.perm-files + .perm-card-args-toggle').click();
+                    await expect(card.locator('.perm-file')).toHaveCount(8);
+                    await card.locator('.perm-file').nth(1).click();
+                    await expect(card.getByTestId('perm-file-content')).toContainText('Written from the harbour notes.');
+                    await card.locator('.perm-card-more > .perm-card-args-toggle').click();
+                    await expect(card.getByTestId('perm-always-changes')).toBeInViewport();
+                    await expect(card.locator('.perm-card-actions .perm-btn').last()).toBeInViewport();
+                    expect(await audit(page)).toEqual([]);
+                    await shot(page, `permission-files-list-open-${theme}-${locale}`);
+                }
+                if (locale === 'ar') expect(await untranslated(page, '.perm-card', 'bdi, pre, code')).toEqual([]);
+            });
+        }
+    }
 }
 
 const LIST_THEN_TABLE = [

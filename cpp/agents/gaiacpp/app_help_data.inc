@@ -2408,9 +2408,13 @@ constexpr SectionEntry kSections[] = {
          "  editing, and a plain rename that keeps the file in the folder. Unresolved or\n"
          "  safety-sensitive paths stay exact and continue to prompt (e.g. *writing\n"
          "  notes.md*), and so do a subfolder, a file whose real location is outside the\n"
-         "  folder, and a move out of it. For a folder this chat can't use yet, a new file\n"
-         "  there then doesn't ask about the location again; opening one already there does\n"
+         "  folder, and a move out of it. For a folder this chat can't use yet, it covers\n"
+         "  new files there and the files you gave this answer on; opening or changing any\n"
+         "  other file already there still asks\n"
          "- **Deny**\n"
+         "\n"
+         "For files outside the chat's folders, the buttons say what they do instead (see\n"
+         "**Several files in one question** below).\n"
          "\n"
          "Tick **Keep for every chat, even after GAIA restarts** above the buttons, and\n"
          "**Always allow** reads \"\342\200\246in every chat\": that answer then covers the same\n"
@@ -2419,20 +2423,20 @@ constexpr SectionEntry kSections[] = {
          "what the button names (`gh issue list`, changes to files in one folder), never\n"
          "a whole tool, and is never offered where **Always allow** isn't. GAIA still\n"
          "asks when it warns about a call, or when it asks again about one you declined.\n"
-         "Answers for every chat are made on the PC running GAIA, not over mobile access.\n"
-         "\n"
-         "When the same question comes back after you allowed it once, the prompt says\n"
-         "so and highlights **Always allow**. It never answers for you, and a different\n"
-         "tool or a riskier call gets no hint.\n"
-         "\n"
-         "Some questions have no **Always allow**, on purpose, because a standing yes\n"
-         "would defeat the reason for asking. Each of these asks every time:",
+         "Answers for every chat are made on the PC running GAIA, not over mobile access.",
      "",
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Permissions \342\200\272 The three answers",
-     "- letting the chat use a folder it can't reach yet (a yes covers this chat\n"
-         "  only);\n"
+     "When the same question comes back after you allowed it once, the prompt says\n"
+         "so and highlights **Always allow**. It never answers for you, and a different\n"
+         "tool or a riskier call gets no hint.\n"
+         "\n"
+         "Some questions have no **Always allow**, on purpose, because a standing yes\n"
+         "would defeat the reason for asking. Each of these asks every time:\n"
+         "\n"
+         "- letting the chat use a folder it can't reach yet (a yes covers this chat\n"
+         "  only). For a file, you can also allow reading the files beside it in this chat;\n"
          "- a call GAIA warns about (one that could delete, overwrite or reach outside\n"
          "  what you asked);\n"
          "- a shell line GAIA can't split into the programs it runs, or one that chains\n"
@@ -2440,9 +2444,40 @@ constexpr SectionEntry kSections[] = {
          "- sharing context with a coding app in developer mode.\n"
          "\n"
          "A line of several commands (`mkdir out && cp a out`) does get **Always allow**,\n"
-         "for the programs it names (*Always allow running mkdir, cp commands*).\n"
+         "for the programs it names (*Always allow running mkdir, cp commands*). For code\n"
+         "of several lines the button reads *Always allow running this exact command in\n"
+         "this chat*: it covers the command shown on the card, word for word, and nothing else.\n"
          "Trusting a project folder asks once per folder: GAIA saves the answer, and\n"
          "`gaia trust list` and `gaia trust forget` show and undo it.",
+     "",
+     ""},
+    {"agent_ui",
+     "Models, control and privacy \342\200\272 Permissions \342\200\272 Several files in one question",
+     "When GAIA saves files in a folder this chat can't use yet, one question covers\n"
+         "them. If it writes them in one step, the card lists every file: open a name to\n"
+         "read what will be saved, and **Show all 8 files** to see the whole list.\n"
+         "\n"
+         "| Button | What it covers |\n"
+         "|---|---|\n"
+         "| **Save 8 files** | Exactly the files listed, once |\n"
+         "| **Allow new files in reports for this chat** | Every new file directly in that folder, and changing or reading the ones GAIA made there |\n"
+         "| **More choices \342\206\222 Always allow changing files in reports in this chat** | The wider **Always allow** answer above, with **Keep for every chat** |\n"
+         "| **Deny** | None of them is saved |\n"
+         "\n"
+         "If GAIA writes them one at a time, choose **Allow new files in reports for this\n"
+         "chat** on the first card and the rest are saved without asking. GAIA still asks about:\n"
+         "\n"
+         "- a file that was already there (**Replace budget.md\?**), one card for each;\n"
+         "- any other folder, subfolders included, judged by where a link really leads;\n"
+         "- private files, programs and scripts, and files that run on their own;\n"
+         "- shell commands.\n"
+         "\n"
+         "Reading works the same way: several files GAIA wants to open in one step are\n"
+         "one card that lists them, and **Allow reading files in reports for this chat**\n"
+         "covers the others directly in that folder, never private ones. It doesn't allow\n"
+         "changing them. For a drive root, your home folder, Documents, Desktop or\n"
+         "Downloads themselves, and system folders, the card offers only this once and\n"
+         "**Deny**: pick a folder inside them.",
      "",
      ""},
     {"agent_ui",
@@ -2620,7 +2655,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Permissions \342\200\272 Answering from the keyboard \342\200\272 Keyboard details",
-     "When GAIA asks permission, the prompt takes focus and `Enter` does nothing, so a message you were typing can't approve it. `Escape` denies (it takes priority over stopping the reply); `Tab` to **Allow once** or **Always allow** and press `Enter` or `Space` to approve. The prompt counts down the time the agent will wait in its top corner (for example \"9:40 left\"), and GAIA denies when it runs out.",
+     "When GAIA asks permission, the prompt takes focus and `Enter` does nothing, so a message you were typing can't approve it. `Escape` denies (it takes priority over stopping the reply); `Tab` to **Allow once** or **Always allow** and press `Enter` or `Space` to approve. On a card that lists files, `Tab` also reaches each file name, **Show all** and **More choices**, and `Enter` or `Space` opens them. The prompt counts down the time the agent will wait in its top corner (for example \"9:40 left\"), and GAIA denies when it runs out.",
      "",
      ""},
     {"agent_ui",
@@ -5339,7 +5374,9 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "The first line is a risk badge \342\200\224 `READ`, `WRITE`, `RUNS CODE` or\n"
          "`DESTRUCTIVE` \342\200\224 and the question. A prompt to let GAIA into a file or folder\n"
-         "outside the chat's folders is headed `ACCESS`. Tools GAIA knows get a plain question (`Run\n"
+         "outside the chat's folders is headed `ACCESS`. Saving files there is one `WRITE`\n"
+         "prompt for the files of one step, listing each one; **a** then covers new files\n"
+         "directly in that folder for the session, and a file already there still asks. Tools GAIA knows get a plain question (`Run\n"
          "this command\?`, `Write this file\?`, `Install this skill\?`); any other tool reads\n"
          "`Allow <tool>\?`. A `DESTRUCTIVE` prompt adds a warning line under the call.",
      "",

@@ -8,6 +8,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
 
+### Changed
+
+- **One question for several files outside the chat's folders.** `gaiacpp` asks
+  once for the new files of one step (`write_files`, listed in `args.files`), and
+  "always" covers new files in that folder for the chat. Reading several files is
+  one `allow_path_access` with `args.paths`. The optional `changes_scope` is a
+  second standing answer, given with the decision `always_changes`. A host that
+  matched on `file_write` for these prompts should match `write_files` too.
+
 ### Fixed
 
 - **A reply cut off part-way keeps its text.** When the model server stops while

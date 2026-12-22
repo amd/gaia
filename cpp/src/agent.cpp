@@ -3011,6 +3011,14 @@ std::string Agent::askModelPlain(const std::vector<Message>& messages, const std
     return callLlm(messages, systemPrompt, config(), /*allowTools=*/false, /*thinkingOverride=*/false).content;
 }
 
+std::vector<std::pair<std::string, json>> Agent::stepCallsLeft() const {
+    std::vector<std::pair<std::string, json>> left;
+    for (size_t i = step_.at + 1; step_.calls && i < step_.calls->size(); ++i) {
+        left.emplace_back((*step_.calls)[i].name, (*step_.args)[i]);
+    }
+    return left;
+}
+
 json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, const std::string& callId) {
     // Too deep to copy or print: the registry refuses the call, and the record keeps no arguments.
     const bool deepArgs = !jsonDepthWithin(rawToolArgs);
@@ -5409,8 +5417,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             bool batchHadRealToolSuccess = false;
             loopCycleCap = std::max(loopCycleCap, std::min(static_cast<int>(llmResult.toolCalls.size()),
                                                            kMaxBatchLoopPeriod));
+            struct StepScope {
+                StepCalls& step;
+                ~StepScope() { step.calls = nullptr; }
+            } stepScope{step_};
+            step_ = {&llmResult.toolCalls, &decodedArgs, 0, step_.serial + 1};
             for (size_t i = 0; i < llmResult.toolCalls.size(); ++i) {
                 const auto& tc = llmResult.toolCalls[i];
+                step_.at = i;
                 if (cancelRequested()) break;
 
                 const json& toolArgs = decodedArgs[i];

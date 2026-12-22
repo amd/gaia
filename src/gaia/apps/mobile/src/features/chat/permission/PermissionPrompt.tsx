@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { AccessibilityInfo, Keyboard, useWindowDimensions, View } from 'react-native';
 import { useKeyboardState } from 'react-native-keyboard-controller';
 import Animated, { FadeInDown, FadeOut, FadeOutDown, useReducedMotion } from 'react-native-reanimated';
@@ -10,15 +10,17 @@ import { isolate, pluralKey, type Say } from '@webui/i18n/registry';
 import type { GaiaNotification } from '@webui/types/agent';
 import {
     alwaysScopeWith,
+    chatOnlyScope,
+    exactCommandRef,
     COMMAND_SUMMARY_TOOLS,
     EXACT_SUMMARY_TOOLS,
     formatCountdown,
+    offeredScope,
     outsideFolderPath,
     PATH_ACCESS_TOOL,
     permissionPromptText,
     PROJECT_TRUST_TOOL,
     PROMPT_CODE_PREVIEW_LINES,
-    requiresFreshConsent,
     shortScope,
     splitCommandSummary,
     summarize,
@@ -26,13 +28,15 @@ import {
 import { calendarFacts, CALENDAR_WRITE_TOOLS } from '@webui/utils/calendarApproval.core';
 import { CHANGE_PREVIEW_LINES, fileChange, fileText, fileUnseen } from '@webui/utils/permissionChange.core';
 
+import { askedFiles, askedFilesText, askedFilesUnseen, askedPaths, FILES_SHOWN, type AskedFile, type AskedFiles } from '@webui/utils/permissionFiles.core';
+
 import { useT } from '@/i18n/useT';
 import { Button, Disclosure, HScroll, Icon, Notice, Pressable, Row, ScrollBox, Stack, Surface, Text } from '@/ui';
 import { ShieldQuestion } from '@/ui/icons';
 
 import { useCountdown } from './useCountdown';
 
-export type PermissionChoice = 'once' | 'always' | 'deny';
+export type PermissionChoice = 'once' | 'always' | 'always_changes' | 'deny';
 
 export interface PermissionPromptProps {
     prompt: GaiaNotification;
@@ -177,13 +181,80 @@ function CalendarDetails({ tool, args }: { tool: string; args: Record<string, un
     );
 }
 
+/** One file of a list, its content behind its name. */
+function FileRow({ file }: { file: AskedFile }) {
+    const t = useT();
+    const [open, setOpen] = useState(false);
+    return (
+        <Disclosure title={mark(file.name)} open={open} onToggle={() => setOpen((v) => !v)} testID="perm-file">
+            {file.append ? (
+                <Text role="caption" tone="secondary">
+                    {t('prompt.files.added')}
+                </Text>
+            ) : null}
+            {file.content ? (
+                <Collapsible text={fileText(file.content, true)} limit={CHANGE_PREVIEW_LINES} />
+            ) : (
+                <Text role="caption" tone="secondary">
+                    {t('prompt.emptyFile')}
+                </Text>
+            )}
+        </Disclosure>
+    );
+}
+
+/** A list whose first few rows show, with the rest one tap away and counted. */
+function FoldedList<T>({ items, row, testID }: { items: T[]; row: (item: T, i: number) => ReactNode; testID: string }) {
+    const t = useT();
+    const [all, setAll] = useState(false);
+    const long = items.length > FILES_SHOWN;
+    const label = all ? t('prompt.showLess') : t('prompt.files.showAll', { n: items.length });
+    return (
+        <Stack gap="xs" testID={testID}>
+            {(long && !all ? items.slice(0, FILES_SHOWN) : items).map(row)}
+            {long ? <Button variant="secondary" size="sm" label={label} onPress={() => setAll((v) => !v)} testID="perm-files-all" /> : null}
+        </Stack>
+    );
+}
+
+/** Where the files go, what they hold, and exactly what saving them covers. */
+function FilesDetails({ asked, args, newIn }: { asked: AskedFiles; args: Record<string, unknown>; newIn?: string }) {
+    const t = useT();
+    const many = asked.files.length > 1;
+    return (
+        <Stack gap="sm" testID="perm-files">
+            <Text role="caption" tone="secondary">
+                {t(asked.outside ? 'prompt.files.inOutside' : 'prompt.files.in', { folder: mark(asked.folder) })}
+            </Text>
+            {asked.exists ? (
+                <Text role="caption" tone="warning" testID="perm-files-exists">
+                    {t(asked.files[0].append ? 'prompt.files.existsAdd' : 'prompt.files.exists')}
+                </Text>
+            ) : null}
+            {many ? <FoldedList items={asked.files} row={(file, i) => <FileRow key={i} file={file} />} testID="perm-file-list" /> : <ChangePreview args={args} />}
+            {many && askedFilesUnseen(asked) ? (
+                <Text role="caption" tone="warning" testID="perm-change-unseen">
+                    {t('prompt.unseenChars')}
+                </Text>
+            ) : null}
+            <Text role="caption" tone="secondary" testID="perm-files-covers">
+                {t.plural('prompt.files.covers', asked.files.length)}
+                {newIn ? ` ${t('prompt.files.folderCovers', { folder: mark(newIn) })}` : ''}
+            </Text>
+        </Stack>
+    );
+}
+
 /** What the call does, in the order the web card shows it. */
 function CallDetails({ prompt }: { prompt: GaiaNotification }) {
     const t = useT();
     const tool = prompt.tool ?? '';
     const args = prompt.toolArgs ?? {};
-    const detail = summarize(prompt).text;
-    const riskNote = typeof args._risk_note === 'string' ? args._risk_note : '';
+    const asked = askedFiles(prompt);
+    const paths = askedPaths(args);
+    const chatOnly = chatOnlyScope(offeredScope(prompt));
+    const detail = asked ? '' : summarize(prompt).text;
+    const riskNote = typeof args._risk_note === 'string' && !asked ? args._risk_note : '';
     const outsidePath = outsideFolderPath(riskNote);
     const folder = riskNote && typeof args.working_directory === 'string' ? args.working_directory : '';
     const code = typeof args.code === 'string' && args.code.trim() ? args.code : '';
@@ -238,15 +309,35 @@ function CallDetails({ prompt }: { prompt: GaiaNotification }) {
             ) : null}
             {calendar && hasArgs ? <CalendarDetails tool={tool} args={args} /> : null}
             {calendar && !hasArgs && prompt.summary ? <Collapsible text={prompt.summary} /> : null}
-            {!detail && !code && !exactText && !relayed && !calendar && prompt.summary ? (
+            {!detail && !asked && !paths.length && !code && !exactText && !relayed && !calendar && prompt.summary ? (
                 <Text role="caption" tone="secondary">
                     {prompt.summary}
                 </Text>
             ) : null}
-            <ChangePreview args={args} />
+            {paths.length ? (
+                <FoldedList
+                    items={paths}
+                    row={(path) => (
+                        <Text key={path} role="caption" mono dir="ltr">
+                            {path}
+                        </Text>
+                    )}
+                    testID="perm-paths"
+                />
+            ) : null}
+            {chatOnly?.kind === 'reading' ? (
+                <Text role="caption" tone="secondary" testID="perm-files-covers">
+                    {t('prompt.files.readingCovers', { folder: mark(shortScope(` ${chatOnly.folder}`).trim()) })}
+                </Text>
+            ) : null}
+            {asked ? (
+                <FilesDetails asked={asked} args={args} newIn={chatOnly ? shortScope(` ${chatOnly.folder}`).trim() : undefined} />
+            ) : (
+                <ChangePreview args={args} />
+            )}
             {hasArgs && !exactText ? (
                 <Disclosure
-                    title={t(fileChange(args) ? 'prompt.technicalDetails' : 'prompt.details')}
+                    title={t(fileChange(args) || asked ? 'prompt.technicalDetails' : 'prompt.details')}
                     open={showArgs}
                     onToggle={() => setShowArgs((v) => !v)}
                     testID="perm-details"
@@ -296,11 +387,16 @@ export function PermissionPrompt({
         AccessibilityInfo.announceForAccessibility(heading);
     }, [heading]);
 
-    const scope = requiresFreshConsent(prompt.tool) ? undefined : prompt.alwaysScope;
+    const scope = offeredScope(prompt);
+    const chatOnly = chatOnlyScope(scope);
+    const asked = askedFiles(prompt);
+    const changes = prompt.changesScope ? { ...prompt, alwaysScope: prompt.changesScope } : null;
+    const [showMore, setShowMore] = useState(false);
     // Isolate the file or folder name so an LTR name can't reorder the Arabic around it.
-    const scopeIn = (say: Say) => alwaysScopeWith(prompt, say, (name) => `\u2068${shortScope(` ${name}`).trim()}\u2069`) ?? prompt.alwaysLabel ?? scope ?? '';
+    const scopeOf = (n: GaiaNotification) => (say: Say) => (exactCommandRef(n) ? say('prompt.always.exactCommand') : null) ?? alwaysScopeWith(n, say, (name) => `\u2068${shortScope(` ${name}`).trim()}\u2069`) ?? n.alwaysLabel ?? n.alwaysScope ?? '';
+    const scopeIn = scopeOf(prompt);
     const suggestAlways = !!scope && repeats > 0;
-    const allowLabel = t(
+    const allowLabel = asked ? askedFilesText(asked, t, mark).save : t(
         prompt.tool === PROJECT_TRUST_TOOL ? 'prompt.trust.allow' : prompt.tool === PATH_ACCESS_TOOL ? 'prompt.allowForChat' : 'prompt.allowOnce',
     );
     const wide = width >= SIDE_BY_SIDE_MIN_WIDTH;
@@ -319,7 +415,9 @@ export function PermissionPrompt({
             />
             {scope ? (
                 <Button
-                    label={t.compose((say) => say('prompt.alwaysAllow', { scope: shortScope(scopeIn(say)) }))}
+                    label={chatOnly
+                        ? t(chatOnly.kind === 'new' ? 'prompt.files.allowFolder' : 'prompt.files.allowReading', { folder: mark(shortScope(` ${chatOnly.folder}`).trim()) })
+                        : t.compose((say) => say('prompt.alwaysAllow', { scope: shortScope(scopeIn(say)) }))}
                     variant={suggestAlways ? 'primary' : 'secondary'}
                     full={!wide}
                     wrap
@@ -343,9 +441,11 @@ export function PermissionPrompt({
                             <Text role="ui" weight="semibold" accessibilityRole="header">
                                 {heading}
                             </Text>
-                            <Text role="label" tone="secondary">
-                                {question}
-                            </Text>
+                            {question ? (
+                                <Text role="label" tone="secondary">
+                                    {question}
+                                </Text>
+                            ) : null}
                         </Stack>
                     </Row>
                     {typing ? null : (
@@ -353,7 +453,7 @@ export function PermissionPrompt({
                             <Stack gap="md">
                                 <CallDetails prompt={prompt} />
                                 {fullAccessPending ? <Notice tone="info" message={t('perm.fullPendingNote')} testID="perm-full-pending" /> : null}
-                                {suggestAlways && !expired ? (
+                                {suggestAlways && !chatOnly && !expired ? (
                                     <Text role="caption" tone="secondary">
                                         {t.compose(
                                             (say) =>
@@ -377,6 +477,19 @@ export function PermissionPrompt({
                             ) : (
                                 <Stack gap="sm">{buttons}</Stack>
                             )}
+                            {changes && !typing ? (
+                                <Disclosure title={t('prompt.files.more')} open={showMore} onToggle={() => setShowMore((v) => !v)} testID="perm-more">
+                                    <Button
+                                        label={t.compose((say) => say('prompt.alwaysAllow', { scope: shortScope(scopeOf(changes)(say)) }))}
+                                        variant="secondary"
+                                        full
+                                        wrap
+                                        disabled={busy}
+                                        onPress={() => onAnswer('always_changes')}
+                                        testID="perm-always-changes"
+                                    />
+                                </Disclosure>
+                            ) : null}
                             {left !== null && !typing ? (
                                 <Text role="caption" tone="muted" testID="perm-timer">
                                     {isolate(formatCountdown(left), 'ltr')} {'·'} {t('prompt.timer')}
