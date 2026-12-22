@@ -1055,7 +1055,10 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     // Memory and privacy lines describe the PC the model runs on, which may be another one.
     const remoteServer = !!plan?.lemonade.remote;
 
-    const blocked = !!hardware && !hardware.compatible && hardware.blockers.length > 0;
+    // Room for one chat model stops nothing once another is picked; `short` judges that pick.
+    const shortFor = hardware?.disk_short?.model;
+    const pickedAnother = !!shortFor && !!selection?.defaultChat && selection.defaultChat !== shortFor;
+    const blocked = !!hardware && !hardware.compatible && hardware.blockers.length > 0 && !pickedAnother;
 
     // The piece that failed is on the Download step, so its row and the way past it show there.
     const liveStage: Stage = canFinish ? 'ready' : phase === 'download' && testing && localLeft.length === 0 ? 'test' : phase;

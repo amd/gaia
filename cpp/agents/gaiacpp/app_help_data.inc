@@ -418,7 +418,8 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "If the disk is too full for the chat model or for GAIA itself, **Download and\n"
          "start** stays off. The screen says which drive is short and how much to free;\n"
-         "free it, then press **Check again**. A chat model already on this PC needs no\n"
+         "free it, then press **Check again**, or pick a smaller chat model under\n"
+         "**Customize**. A chat model already on this PC needs no\n"
          "room for its download.",
      "",
      ""},
