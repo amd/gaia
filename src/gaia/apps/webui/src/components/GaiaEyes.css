@@ -3,8 +3,10 @@
 
 /* GAIA's pixel eyes: one frame of the sprite sheet, shown through a mask so the
    colour follows the theme. GaiaEyes.tsx moves the mask from frame to frame. */
-.gaia-eyes {
+.gaia-eyes,
+.status-eyes {
     display: block;
+    flex: none;
     inline-size: 16px;
     block-size: 16px;
     background-color: var(--accent-cyan);
@@ -20,7 +22,8 @@
    text runs, and the question mark becomes the Arabic one. Nothing on the sheet
    is a letter, so every state survives the flip. `scale`, not `transform`, so the
    motion below never undoes it. */
-:root[dir="rtl"] .gaia-eyes {
+:root[dir="rtl"] .gaia-eyes,
+:root[dir="rtl"] .status-eyes {
     scale: -1 1;
 }
 
@@ -41,6 +44,20 @@
 }
 :root[dir="rtl"] .start-eyes .gaia-eyes {
     scale: -3 3;
+}
+
+/* The small eyes in a list (StatusEyes.tsx) take their row's status colour. */
+.status-eyes {
+    display: inline-block;
+    vertical-align: -0.2em;
+    margin-inline-end: 4px;
+    background-color: var(--status-working);
+}
+.status-eyes.is-sleepy {
+    background-color: var(--status-idle);
+}
+.status-eyes.is-happy {
+    background-color: var(--status-ready);
 }
 
 /* Another pair of eyes is on screen: this one keeps its spot, unseen. */

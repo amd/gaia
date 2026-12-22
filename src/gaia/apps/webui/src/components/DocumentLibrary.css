@@ -105,16 +105,6 @@
 }
 .drop-zone-compact .drop-zone-target { flex-direction: row; gap: 10px; min-width: 0; }
 .drop-zone-compact .drop-zone-target svg { width: 18px; height: 18px; flex-shrink: 0; }
-.drop-zone-compact .upload-spinner { width: 16px; height: 16px; border-width: 2px; }
-
-.upload-spinner {
-    width: 28px; height: 28px;
-    border: 3px solid var(--border);
-    border-top-color: var(--accent);
-    border-radius: 50%;
-    animation: spin var(--duration-spin) var(--ease-linear) infinite;
-}
-/* @keyframes spin defined in global index.css */
 
 /* Path input: the secondary way in */
 .path-input-form {

@@ -28,6 +28,7 @@ const STATUS_LABEL: Record<Schedule['status'], MessageKey> = {
 
 import { describeSchedule, formatClock, formatNextRun, formatTime, formatTimeOfDay, isCountdownRange } from '../utils/scheduleText';
 import { setVisibleInterval } from '../utils/visibleInterval';
+import { StatusEyes } from './StatusEyes';
 
 // The session panel words a schedule the same way, without loading this dialog.
 export { describeSchedule, formatNextRun };
@@ -149,6 +150,7 @@ function ScheduleCard({ schedule, onEdit, onDelete }: { schedule: Schedule; onEd
             onClick={() => selectSchedule(isSelected ? null : schedule.name)}
         >
             <div className="schedule-card-header">
+                {schedule.running && <StatusEyes act="tool" />}
                 <span className="schedule-card-name" dir="auto" title={schedule.name}>{schedule.name}</span>
                 <span className={`schedule-card-status ${schedule.status}`}>{t(STATUS_LABEL[schedule.status])}</span>
             </div>

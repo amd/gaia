@@ -3,7 +3,7 @@
 
 import { ensureSearchModel } from '../utils/ensureSearchModel';
 import { useEffect, useState, useCallback, useId, useRef } from 'react';
-import { X, Upload, Trash2, FileText, FolderOpen, Search, StopCircle, CheckCircle, AlertCircle, Loader, MessageSquarePlus, RefreshCcw, Undo2 } from 'lucide-react';
+import { X, Upload, Trash2, FileText, FolderOpen, Search, StopCircle, CheckCircle, AlertCircle, MessageSquarePlus, RefreshCcw, Undo2 } from 'lucide-react';
 import { useChatStore } from '../stores/chatStore';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
 import { useFocusTrap } from '../hooks/useFocusTrap';
@@ -30,6 +30,7 @@ import { needsRetry, serverFailureText, serverNotAddedText, waitsForServerReturn
 import { setVisibleInterval } from '../utils/visibleInterval';
 import './DocumentLibrary.css';
 import { visibleName } from './CalendarApproval';
+import { StatusEyes } from './StatusEyes';
 
 /** A folder's first indexing error as one sentence: "empty.txt: File is empty." */
 function folderErrorSentence(error: string): string {
@@ -838,7 +839,7 @@ export function DocumentLibrary() {
                     return (
                         <div className="doc-indexing-status">
                             <span className="doc-indexing-label">
-                                <Loader size={12} className="doc-spin" />
+                                <StatusEyes act="read" />
                                 {folderFileState(t, jobFile)}
                             </span>
                         </div>
@@ -853,7 +854,7 @@ export function DocumentLibrary() {
                                 <div className="doc-indexing-bar-fill" />
                             </div>
                             <span className="doc-indexing-label">
-                                <Loader size={12} className="doc-spin" />
+                                <StatusEyes act="read" />
                                 {startTime ? t.hint(t('docs.indexingLabel'), elapsed(startTime)) : t('docs.indexing')}
                             </span>
                         </div>
@@ -1037,7 +1038,7 @@ export function DocumentLibrary() {
                         >
                             {isUploading ? (
                                 <>
-                                    <div className="upload-spinner" />
+                                    <StatusEyes act="read" />
                                     <p>{uploadStatus}</p>
                                 </>
                             ) : (

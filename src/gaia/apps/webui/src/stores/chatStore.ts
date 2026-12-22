@@ -4,9 +4,10 @@
 /** Zustand store for GAIA Agent UI state. */
 
 import { isResearchMessage } from '../utils/research';
+import { nextActivity } from '../utils/runActivity';
 import { create } from 'zustand';
 import * as api from '../services/api';
-import type { ActiveRuns, AwaitingUser, Session, Message, Document, AgentStep, SystemStatus, AgentInfo, RenderCardData, PermissionMode, ProviderId, FoundItem } from '../types';
+import type { ActiveRuns, AwaitingUser, RunActivity, Session, Message, Document, AgentStep, SystemStatus, AgentInfo, RenderCardData, PermissionMode, ProviderId, FoundItem } from '../types';
 import { applyTheme, resolveTheme, syncTitleBar, type ThemePreference } from '../utils/theme';
 import { DEFAULT_CUSTOM, PALETTE_IDS, applyPalette, isHexColor, type CustomColors, type PaletteId } from '../utils/palette';
 import { log } from '../utils/logger';
@@ -231,6 +232,8 @@ interface ChatState {
     queuedSessionIds: string[];
     /** Chats whose running turn is paused on a permission prompt or a question (#5221). */
     awaitingBySession: Record<string, AwaitingUser>;
+    /** What each running chat is doing (#5221's poll carries it). An entry keeps its identity until it changes. */
+    activityBySession: Record<string, RunActivity>;
     /** When the last applied GET /api/chat/active was sent (ms); 0 before the first, or while GAIA is unreachable. */
     activeRunsAt: number;
     /** Apply one GET /api/chat/active poll, sent at `requestedAt`. */
@@ -509,6 +512,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         }),
     queuedSessionIds: [],
     awaitingBySession: {},
+    activityBySession: {},
     activeRunsAt: 0,
     setActiveRuns: (runs, requestedAt) =>
         set((state) => {
@@ -518,6 +522,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
             if (JSON.stringify(state.awaitingBySession) !== JSON.stringify(runs.awaiting_user)) {
                 next.awaitingBySession = runs.awaiting_user;
             }
+            const activity = nextActivity(state.activityBySession, runs.activity ?? {}, requestedAt);
+            if (activity !== state.activityBySession) next.activityBySession = activity;
             return next;
         }),
     loseActiveRuns: () =>

@@ -188,10 +188,224 @@
     "title": "ActiveModelResponse",
     "type": "object"
   },
+  "ActiveRunActivity": {
+    "additionalProperties": true,
+    "description": "How long a turn has run, and its step when known.",
+    "properties": {
+      "ask": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/ActiveRunAsk"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "elapsed_ms": {
+        "title": "Elapsed Ms",
+        "type": "integer"
+      },
+      "step": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/ActiveRunStep"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "elapsed_ms"
+    ],
+    "title": "ActiveRunActivity",
+    "type": "object"
+  },
+  "ActiveRunAsk": {
+    "additionalProperties": true,
+    "description": "What a paused turn wants from the user.",
+    "properties": {
+      "model_title": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Model Title"
+      },
+      "narration": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Narration"
+      },
+      "path_kind": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Path Kind"
+      },
+      "question": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Question"
+      },
+      "tool": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Tool"
+      }
+    },
+    "title": "ActiveRunAsk",
+    "type": "object"
+  },
+  "ActiveRunStep": {
+    "additionalProperties": true,
+    "description": "The step a turn is on, with what the chat's own live line needs to word it.",
+    "properties": {
+      "detail": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Detail"
+      },
+      "kind": {
+        "enum": [
+          "thinking",
+          "writing",
+          "tool",
+          "status"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "mcp_server": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Mcp Server"
+      },
+      "mcp_server_label": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Mcp Server Label"
+      },
+      "mcp_tool": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Mcp Tool"
+      },
+      "model_title": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Model Title"
+      },
+      "narration": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Narration"
+      },
+      "status": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Status"
+      },
+      "tool": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Tool"
+      }
+    },
+    "required": [
+      "kind"
+    ],
+    "title": "ActiveRunStep",
+    "type": "object"
+  },
   "ActiveRunsResponse": {
     "additionalProperties": true,
     "description": "Chats with a turn in flight, those waiting in line, and those paused on the user.",
     "properties": {
+      "activity": {
+        "additionalProperties": {
+          "$ref": "#/components/schemas/ActiveRunActivity"
+        },
+        "title": "Activity",
+        "type": "object"
+      },
       "awaiting_user": {
         "additionalProperties": {
           "enum": [
@@ -221,7 +435,8 @@
     "required": [
       "session_ids",
       "queued",
-      "awaiting_user"
+      "awaiting_user",
+      "activity"
     ],
     "title": "ActiveRunsResponse",
     "type": "object"

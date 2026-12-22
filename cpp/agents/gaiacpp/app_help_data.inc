@@ -678,6 +678,13 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "What you can do \342\200\272 Ask and get answers \342\200\272 See what every chat is doing",
+     "Leave a chat and its row in the list keeps you posted: GAIA's eyes act out the step it is on, beside what that is and how long it has run. A chat that needs you moves to the top and says what it asks.\n"
+         "\n"
+         "**Good for:** running a few jobs at once without opening each one. \302\267 Several chats at once",
+     "",
+     ""},
+    {"agent_ui",
      "What you can do \342\200\272 Ask and get answers \342\200\272 Keep typing while it works",
      "Thought of something else\? Send it. Messages queue up and go out in order, or join the reply already running. Changed your mind\? **Edit** takes one back.\n"
          "\n"
@@ -1254,14 +1261,34 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Several chats at once",
-     "The model runs one chat at a time. A second chat sent while another is working waits its turn and says so; **Stop** takes it out of the line. Chats on a cloud model don't wait.",
+     "You can leave a chat while it works: its row in the chat list shows GAIA's eyes acting out the step it is on, what that step is and how long it has run. The model runs one chat at a time. A second chat sent while another is working waits its turn and says so; **Stop** takes it out of the line. Chats on a cloud model don't wait.",
+     "",
+     ""},
+    {"agent_ui",
+     "Chatting with GAIA \342\200\272 Several chats at once \342\200\272 What a working chat's row says",
+     "The chat's icon gives way to GAIA's eyes, and a line under the title says the rest:\n"
+         "\n"
+         "| The row shows | What it means |\n"
+         "|---|---|\n"
+         "| Eyes scanning, \"Reading \302\267 quotes.pdf \302\267 20 sec\" | It is reading a file or a page |\n"
+         "| Eyes at work, \"Writing file \302\267 notes.txt \302\267 1 min\" | It is using a tool |\n"
+         "| Eyes looking up, \"Thinking \302\267 8 sec\" or \"Writing \302\267 8 sec\" | It is thinking, or writing the reply |\n"
+         "| \"Working \302\267 5 sec\" | It is at work and has not said on what |\n"
+         "| Gray sleeping eyes, \"Waiting \302\267 Next in line\" | It waits for the model |\n"
+         "| Amber ring, \"Needs your OK\" or \"Has a question\", and what it asks | It waits for you, at the top of the list |\n"
+         "| The eyes smile once, then a green check, \"Ready\" | It finished; the chat's icon returns once you open it |\n"
+         "| Red ring, \"Failed\" | The turn failed |\n"
+         "\n"
+         "The time counts from when you sent the message, so it includes any wait in line.\n"
+         "Collapse the sidebar and one button counts the chats at work or waiting for you;\n"
+         "click it to open the list. With reduced motion on, the eyes hold still.",
      "",
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Several chats at once \342\200\272 How waiting chats are ordered",
      "**One chat at a time on the model.** A second chat sent while another is\n"
-         "working waits its turn and says so (\"Waiting for the GPU \342\200\224 1st in line\", also\n"
-         "on its row in the sidebar), then runs when the first finishes. **Stop** takes a\n"
+         "working waits its turn and says so (\"Waiting for the GPU \342\200\224 1st in line\"; its row in\n"
+         "the sidebar says \"Waiting \302\267 Next in line\"), then runs when the first finishes. **Stop** takes a\n"
          "waiting chat out of the line. A chat waiting on you (a permission prompt or a\n"
          "question) steps out of the line until you answer, then goes ahead of chats that\n"
          "arrived meanwhile. Chats on a cloud model don't wait for the line at all.",
@@ -1970,11 +1997,12 @@ constexpr SectionEntry kSections[] = {
          "  Skills open their tabs in Settings.\n"
          "  **Needs you** at the top holds chats waiting on a permission or a question;\n"
          "  **Pinned** comes next, then Today, Yesterday, Previous 7 days\n"
-         "  and older. A ring and a word on each chat say how it stands: **Working**,\n"
+         "  and older. A mark and a word on each chat say how it stands: **Working**,\n"
          "  **Needs your OK**, **Has a question**, **Ready**, **Stopped** or **Failed**. A finished chat keeps\n"
          "  its ring and word until you open it, then goes back to a plain line; a failed\n"
-         "  one keeps its ring until your next message. The chat you have open also says\n"
-         "  which step it is on. Chats with the same title show when each was last used,\n"
+         "  one keeps its ring until your next message. A working chat shows GAIA's eyes and\n"
+         "  says its step and how long it has run\n"
+         "  (every state). Chats with the same title show when each was last used,\n"
          "  so you can tell them apart. Eval and\n"
          "  scheduled runs are hidden behind **Show background runs** at the end of\n"
          "  the list. To rename a chat, double-click it or click the pencil on its row;\n"
