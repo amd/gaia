@@ -2349,7 +2349,7 @@ class TestTitlesHideSecrets:
     ORDINARY = [
         "Plan a 3-day trip to Kyoto in May 2025",
         "Upgrade from v0.27.1 to 0.27.2",
-        "password reset steps for Gmail",
+        "Password reset steps for Gmail",
         "Fix the code in main.py",
         "What does HTTP 404 mean",
         "What does error code 404 mean",
