@@ -88,6 +88,12 @@ A screen with no bugs can still be tiring. For every screen you open, ask:
 
 ### Taste: minimal, not bland
 
+**Never remove or bury a control to make a screen calmer.** GAIA earns trust by showing
+what it does, leaving the person in charge, and working every time. Put a before and
+after table of every control in the PR. Group rare ones under a menu that names them;
+keep the model, Light / Balanced / Full, permissions and context readings in view. The
+animated eyes stay: improve them, don't replace them.
+
 v0.28.2 was minimal and still looked flat: the sidebar differed from the page by 1.04:1
 and cards by 1.12:1, every surface was the same brown, and one accent did all the work.
 

@@ -66,6 +66,11 @@ whenever a person finds a bug the pass missed.
   "Stopped" after a restart (#6537).
 - A path with a space links as one path (#6536).
 - The Context meter uses the model's real window. Cloud models have up to 1M tokens (#6538).
+- The Context meter shows for an online model too, in the app and in the terminal app's
+  `/context`. It was missing there while every local model had it (#11286).
+- No dollar amounts while a local model answers.
+- An online model's connection drops once mid-answer: the task goes on, and the person is
+  not left to ask again (#11283).
 - An empty answer doesn't blame Lemonade when Lemonade is fine.
 - A triple Enter makes one chat, not three.
 - Pasted line breaks and Windows backslashes survive. A long paste is seen in full by
@@ -93,9 +98,16 @@ whenever a person finds a bug the pass missed.
 - Document Q&A answers from the document. Check with a planted fact and
   `app_state.py grep`.
 - The Context meter matches what was sent.
+- A wrong number in an answer: read the tool's output in the chat before filing. If the
+  output was right and the model picked the wrong column, it is a model miss; count it as
+  one, don't file it as a GAIA bug.
 
 ## Visual and language
 
+- **No control went missing.** List every button, menu item, reading and setting on the
+  screen in the last final release, and find each one now. Moving one into a named menu
+  is fine; losing one fails the pass, whatever it did for the looks. Model controls,
+  Light / Balanced / Full, and context readings stay in view.
 - **Look for clutter, not only for bugs.** On each screen count what repeats, what is
   always shown but rarely used, and what competes with the answer. Three or more alike
   belong in one group that opens on click, with a short movement that shows where the
@@ -118,6 +130,23 @@ whenever a person finds a bug the pass missed.
 
 ## Performance
 
+- **A slow PC is a user's PC.** Load every core (a build will do) and use the app for ten
+  minutes. A backend that is only slow must not be restarted: that once lost the question
+  being answered (#11279). One that never answers must end in the "all tries failed"
+  dialog, not in endless restarts.
+- Take timings only on a quiet PC, and write down the CPU load beside each number.
+- A model server that accepts the connection and never replies: `gaia -p` says so in
+  under a minute (#11230).
 - Time to first token and total answer time against the previous release on the same
   machine. "It can't take 4x longer" was a release blocker. Record the numbers in the
   report, and flag anything 1.5x slower.
+
+## Terminal app and servers
+
+- Run every command `/help` lists, and close each panel with Esc. `/connectors` and
+  `/automations` can show the person's real account even from an isolated home (the
+  sign-in store is shared), so keep those screens out of evidence.
+- API and MCP servers: a good request, broken JSON, an unknown model and a request from
+  another site. Then `stop`, and check that the port is free.
+- Point every GAIA folder variable at the same test home. A daemon started with one set
+  and queried with another reports "already running" and "not running" at once.
