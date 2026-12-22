@@ -290,6 +290,16 @@ def test_sending_does_not_ask_for_hardware_when_the_model_is_here(
     assert lemonade.reads == 0
 
 
+def test_the_image_model_list_opens_offline(lemonade, tmp_path, monkeypatch):
+    from gaia.ui.routers import images
+
+    monkeypatch.setenv("LEMONADE_BASE_URL", lemonade.url)
+    _go_offline(lemonade, tmp_path)
+    started = time.monotonic()
+    images._choices()
+    assert time.monotonic() - started < 5
+
+
 @pytest.fixture
 def key_replay(lemonade, monkeypatch):
     """The daemon's key replay, which waits for ``/system-info`` as the real one does."""
