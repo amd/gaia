@@ -31,6 +31,8 @@ whenever a person finds a bug the pass missed.
   stayed, and the smaller model was saved as the default (#11238).
 - Start setup with the chosen model already downloaded and less free disk than its size. Setup has
   to start: it once asked for the whole download again (#11254).
+- Look at every setup screen, light and dark, at a small window size: the pick, why it was
+  picked, the size, the time left, and a way back are all visible.
 
 ## Window, tray, quit and restart
 
@@ -49,6 +51,9 @@ whenever a person finds a bug the pass missed.
   so does the note shown after Restart GAIA, in both languages (#6588).
 - The tray and taskbar icons are correct.
 - After a relaunch, the app reopens on the last model and the last chat.
+- Start GAIA in the tray (sign-in start), never open the window, and ask it from another
+  surface to click something in GAIA Browser. The click must arrive; a page that was never
+  shown takes none.
 
 ## Model picker
 
@@ -83,6 +88,14 @@ whenever a person finds a bug the pass missed.
   to read.
 - The second turn of a new chat starts about as fast as the third. A title request once took
   the conversation's cache, and turn 2 re-read 12,842 tokens (22 s).
+- The working status names the real step, in the chat and in its row in the list. Take a
+  picture every few seconds for one long turn: the two clocks must agree within a second,
+  through every change of step, and the row must stop when the answer does.
+- Every control under the message box says what it is in words: permission, model, tools,
+  agent, memory. A new chat says whether it will be remembered before the first message.
+- "New chat" works while another chat is working or waiting for an OK.
+- Set a monthly cost limit just above and just below this month's spend. Over it, GAIA stops
+  before it sends anything; zero, a negative number and text are refused.
 
 ## Agent and files
 
@@ -111,6 +124,13 @@ whenever a person finds a bug the pass missed.
 - A wrong number in an answer: read the tool's output in the chat before filing. If the
   output was right and the model picked the wrong column, it is a model miss; count it as
   one, don't file it as a GAIA bug.
+- Undo: change a file with the default agent, then undo it, for a new, an edited and a
+  deleted file. If Settings says a copy is kept, there must be a way to get it back.
+- Create 8 files in one step in a folder outside the chat, and count the questions. More
+  than one is a finding.
+- MCP: add a server you wrote, use its tool, and log what it receives. The card must name the
+  server and what is sent. Put an order in the tool's result and check GAIA ignores it. Pause
+  the server and check its log stays empty, then remove it.
 
 ## Visual and language
 
@@ -142,6 +162,9 @@ whenever a person finds a bug the pass missed.
   "gaia/skills./~" (#6592).
 - Arabic is never set in a monospace or letter-spaced face. The Memory tabs' code
   font pulled the letters apart.
+- When a Settings page is renamed or moved, search the code for its old name. Buttons, error
+  messages and the guide must all name a page that exists.
+- Dollars never appear for work done on this PC.
 
 ## Performance
 
@@ -155,6 +178,11 @@ whenever a person finds a bug the pass missed.
 - Time to first token and total answer time against the previous release on the same
   machine. "It can't take 4x longer" was a release blocker. Record the numbers in the
   report, and flag anything 1.5x slower.
+- Leave the app idle for two hours with no model loaded. Record memory, handles, outside
+  connections and CPU seconds for each process every 10 minutes. Memory must level off. If the
+  backend uses more than 3 CPU seconds a minute, find out why with
+  `py-spy record --pid <pid> -f raw`: reloading certificates on every status check once cost a
+  fifth of a core. Name every outside address it contacts.
 
 ## Terminal app and servers
 

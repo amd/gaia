@@ -147,10 +147,15 @@ CLICK_JS = """(() => {
   const want = %s.toLowerCase();
   // A person can't click past an open dialog, so look only inside the topmost one.
   const dialogs = [...document.querySelectorAll('[role=dialog], [role=alertdialog], [aria-modal=true]')];
-  const scope = dialogs.length ? dialogs[dialogs.length - 1] : document;
-  const els = [...scope.querySelectorAll('button, a, [role=button], [role=menuitem], [role=tab], label')];
-  const hit = els.filter(e => (e.innerText || e.getAttribute('aria-label') || '').trim().toLowerCase() === want)
+  const top = dialogs[dialogs.length - 1];
+  const find = scope => {
+    const els = [...scope.querySelectorAll('button, a, [role=button], [role=menuitem], [role=tab], label')];
+    return els.filter(e => (e.innerText || e.getAttribute('aria-label') || '').trim().toLowerCase() === want)
            .concat(els.filter(e => (e.innerText || e.getAttribute('aria-label') || '').toLowerCase().includes(want)));
+  };
+  let hit = find(top || document);
+  // A permission card sits in the chat and blocks nothing, so the rest of the page still counts.
+  if (!hit.length && dialogs.every(d => d.matches('.perm-card'))) hit = find(document);
   if (!hit.length) return null;
   if (hit[0].disabled || hit[0].getAttribute('aria-disabled') === 'true') return false;
   hit[0].click();

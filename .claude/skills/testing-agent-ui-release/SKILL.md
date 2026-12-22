@@ -192,6 +192,7 @@ granted by its exe name. The Claude app itself is never grantable.
 | Crop full-desktop screenshots to the app before they go anywhere public | They show the person's other windows: file names, folders, chats |
 | Keep Settings › Model out of evidence | It shows the tail of the person's cloud API key |
 | Press a native dialog's default button through UI Automation, or `SetForegroundWindow` then Enter, when computer use can't reach it | The crash dialog's buttons are panes with no invoke pattern; say in the report that it was driven this way |
+| Keep the window open or minimised, never closed to the tray, while you capture | A window hidden in the tray gives no picture, and `capture_window.py` saves nothing |
 | To simulate a crash, end the process listening on the UI port | Killing the `gaia.exe` launcher leaves its Python child answering, so "may still finish" is then true and the test proves nothing |
 
 **Check every chat result twice: the pixels and the backend.**
