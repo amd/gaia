@@ -12773,13 +12773,13 @@ for (const locale of ['en', 'ar']) {
         test(`GAIA's eyes greet on the start screen and read along (${locale}, ${width}px)`, async ({ page }) => {
             await page.setViewportSize({ width, height: 844 });
             await open(page, '', locale);
-            expect(await eyesOnScreen(page)).toEqual(['happy']);
+            await expect.poll(() => eyesOnScreen(page)).toEqual(['happy']);
             await shot(page, `start-eyes-${width}-${locale}`);
             const [eyes, title] = [(await page.locator('.start-eyes .gaia-eyes').boundingBox())!, (await page.locator('.new-chat-greeting').boundingBox())!];
             expect(Math.abs(eyes.width - 48), 'three times their usual size').toBeLessThan(1);
             expect(Math.abs(eyes.x + eyes.width / 2 - title.x - title.width / 2), 'off centre').toBeLessThan(2);
             await page.locator('.composer-input').fill('Plan the trip');
-            expect(await eyesOnScreen(page)).toEqual(['read']);
+            await expect.poll(() => eyesOnScreen(page)).toEqual(['read']);
         });
     }
 }
@@ -12798,6 +12798,6 @@ test("GAIA's eyes turn amber while GAIA waits for an answer", async ({ page }) =
         return getComputedStyle(probe).color;
     });
     await expect(waiting).toHaveCSS('background-color', amber);
-    expect(await eyesOnScreen(page)).toEqual(['wait']);
+    await expect.poll(() => eyesOnScreen(page)).toEqual(['wait']);
     await shot(page, 'eyes-waiting');
 });
