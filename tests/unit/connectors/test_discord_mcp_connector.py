@@ -75,7 +75,7 @@ def test_spec_is_registered_as_mcp_server():
     assert spec.docs_url == "https://amd-gaia.ai/docs/connectors/discord"
 
 
-def test_launch_is_pinned_and_reads_its_token_from_env():
+def test_launch_is_pinned():
     assert package_spec_problem(_DISCORD.mcp_command, _DISCORD.mcp_args) is None
 
 

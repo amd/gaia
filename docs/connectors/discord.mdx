@@ -20,18 +20,18 @@ The connector is an **MCP server**. GAIA starts
 [`@pasympa/discord-mcp`](https://github.com/PaSympa/discord-mcp) through `npx`
 (pinned to `@pasympa/discord-mcp@2.8.0`) when an agent needs it, and the agents
 you grant it to can list channels, read messages, and send messages in every
-Discord server your bot has joined.
+Discord server your bot has joined. It needs Node 22+.
 
 It needs one secret: a **Discord bot token**. It lives in your OS keyring,
 and the server gets it through a `$keyring` reference when it starts.
 
 <Warning>
-  GAIA loads only the server's discovery and message tools. None of them manages
-  channels, webhooks, roles or members, but some edit or delete messages. The
-  bot can delete its own messages, and other people's if it has **Manage
-  Messages**. Invite the bot with only the permissions in Step 1, not
-  **Administrator**, and grant the connector only to agents you trust to post
-  for you.
+  GAIA loads only the server's discovery and message tools. None of them creates
+  or deletes channels, or manages webhooks, roles or server members. Some create
+  threads, add or remove thread members, and edit or delete messages. The bot can
+  delete its own messages, and other people's if it has **Manage Messages**.
+  Invite the bot with only the permissions in Step 1, not **Administrator**, and
+  grant the connector only to agents you trust to post for you.
 </Warning>
 
 ## Step 1 — Create a bot and copy its token
