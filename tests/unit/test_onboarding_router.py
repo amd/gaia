@@ -276,3 +276,69 @@ def test_detected_npu_flows_into_shared_checker():
         Requirements(npu=True), detected_npu=False
     )
     assert any("none was detected" in w for w in report.warnings)
+
+
+@pytest.mark.allow_network
+def test_preflight_allows_setup_when_recommended_model_is_already_downloaded(
+    client, monkeypatch, default_model
+):
+    """#11254: a cached model only needs headroom, not its full download size again."""
+    default_model["model"] = "Qwen4-35B-A3B-GGUF"
+    monkeypatch.setattr(
+        onboarding_mod,
+        "_probe_lemonade_devices",
+        _stub_devices(downloaded_models=["Qwen4-35B-A3B-GGUF"]),
+    )
+    monkeypatch.setattr(compatibility, "detect_total_memory_gb", lambda: 64.0)
+    monkeypatch.setattr(compatibility, "detect_free_disk_gb", lambda _p: 12.0)
+
+    body = client.get("/api/onboarding/preflight").json()
+
+    assert body["compatible"] is True
+    assert body["blockers"] == []
+    assert body["required_disk_gb"] == onboarding_mod._DOWNLOAD_HEADROOM_GB
+
+
+@pytest.mark.allow_network
+def test_preflight_still_blocks_when_different_model_is_downloaded(
+    client, monkeypatch, default_model
+):
+    default_model["model"] = "Qwen4-35B-A3B-GGUF"
+    monkeypatch.setattr(
+        onboarding_mod,
+        "_probe_lemonade_devices",
+        _stub_devices(downloaded_models=["Gemma-4-E4B-it-GGUF"]),
+    )
+    monkeypatch.setattr(compatibility, "detect_total_memory_gb", lambda: 64.0)
+    monkeypatch.setattr(compatibility, "detect_free_disk_gb", lambda _p: 12.0)
+
+    body = client.get("/api/onboarding/preflight").json()
+
+    assert body["compatible"] is False
+    assert body["blockers"]
+    assert body["required_disk_gb"] > 23.3
+
+
+@pytest.mark.allow_network
+def test_preflight_checks_disk_at_configured_models_folder(
+    client, tmp_path, monkeypatch
+):
+    """#11254: free space is measured on the configured models folder drive."""
+    models_dir = tmp_path / "models-drive"
+    models_dir.mkdir()
+    monkeypatch.setattr(onboarding_mod, "_probe_lemonade_devices", _stub_devices())
+    monkeypatch.setattr(
+        onboarding_mod.GaiaConfig,
+        "load",
+        classmethod(lambda cls: cls(lemonade_models_dir=str(models_dir))),
+    )
+    real_check = onboarding_mod.check_compatibility
+    seen = {}
+
+    def _spy(reqs, **kwargs):
+        seen["install_dir"] = kwargs["install_dir"]
+        return real_check(reqs, **kwargs)
+
+    monkeypatch.setattr(onboarding_mod, "check_compatibility", _spy)
+    assert client.get("/api/onboarding/preflight").status_code == 200
+    assert seen["install_dir"] == models_dir

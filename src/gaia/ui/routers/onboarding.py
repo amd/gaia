@@ -16,17 +16,20 @@ figures; anything we cannot probe becomes a named warning, never a silent pass.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from gaia.config import gaia_home
+from gaia.config import GaiaConfig, GaiaConfigError, gaia_home
 from gaia.hub.compatibility import check_compatibility
 from gaia.hub.manifest import Requirements
 from gaia.llm.lemonade_client import (
     DEFAULT_MODEL_NAME,
+    _model_ids_match,
     find_model_requirement,
+    is_cloud_model_entry,
     lemonade_auth_headers,
     resolve_default_chat_model,
     resolve_lemonade_api_key,
@@ -34,6 +37,7 @@ from gaia.llm.lemonade_client import (
     runs_on_npu,
 )
 from gaia.llm.lemonade_manager import gpu_display_info, gpu_names
+from gaia.llm.model_fit import model_store_free_gb
 from gaia.logger import get_logger
 
 from ..database import ChatDatabase
@@ -54,19 +58,37 @@ _RECOMMENDED_MEMORY_GB = 8.0
 _DOWNLOAD_HEADROOM_GB = 2.0
 
 
-def _recommended_download() -> tuple[str, float]:
+def _recommended_download(
+    downloaded_models: Optional[List[str]] = None,
+) -> tuple[str, float]:
     """The model chat will load here, and the disk its download needs.
 
     The same ``resolve_default_chat_model`` every agent uses, so setup pulls the
     model the first chat asks for — on a 64 GB machine that is not the floor.
+    When that model is already downloaded on disk, only headroom is needed.
     Memory stays at the floor: ``gaia init`` fit-checked this model against the
     pool that holds it (GPU memory), which system RAM here does not measure.
     """
     model = resolve_default_chat_model()
+    if downloaded_models and any(_model_ids_match(m, model) for m in downloaded_models):
+        return model, _DOWNLOAD_HEADROOM_GB
     requirement = find_model_requirement(model)
     if requirement is None or not requirement.size_gb:
         return model, _RECOMMENDED_DISK_GB
     return model, max(_RECOMMENDED_DISK_GB, requirement.size_gb + _DOWNLOAD_HEADROOM_GB)
+
+
+def _models_disk_dir(lemonade_store_path: Optional[str] = None) -> Path:
+    """Directory whose drive holds downloaded models, falling back to GAIA home."""
+    try:
+        configured = GaiaConfig.load().lemonade_models_dir
+    except GaiaConfigError:
+        configured = None
+    if configured:
+        return Path(configured)
+    if lemonade_store_path:
+        return Path(lemonade_store_path)
+    return gaia_home()
 
 
 _LEMONADE_SYSTEM_INFO_ERROR = "Lemonade system-info query failed"
@@ -96,6 +118,8 @@ async def _probe_lemonade_devices() -> Dict[str, Any]:
         "gpu_vram_gb": None,
         "gpu_names": [],
         "lemonade_error": None,
+        "downloaded_models": [],
+        "model_store_path": None,
     }
     try:
         import httpx  # pylint: disable=import-outside-toplevel
@@ -108,7 +132,10 @@ async def _probe_lemonade_devices() -> Dict[str, Any]:
                 result["lemonade_error"] = _LEMONADE_SYSTEM_INFO_ERROR
                 return result
             result["lemonade_running"] = True
-            devices = resp.json().get("devices", {})
+            payload = resp.json()
+            devices = payload.get("devices", {})
+            _, store_path = model_store_free_gb(payload)
+            result["model_store_path"] = store_path
             # Once Lemonade reports its device table we *do* know whether an NPU
             # is present — so absence becomes a definite False, not None.
             npu_seen = False
@@ -123,6 +150,23 @@ async def _probe_lemonade_devices() -> Dict[str, Any]:
                         result["npu_detected"] = True
             if result["npu_detected"] is None and npu_seen:
                 result["npu_detected"] = False
+            try:
+                models_resp = await client.get(
+                    f"{base_url}/models",
+                    params={"show_all": "true"},
+                    headers=auth,
+                )
+                if models_resp.status_code == 200:
+                    result["downloaded_models"] = [
+                        entry["id"]
+                        for entry in models_resp.json().get("data", [])
+                        if isinstance(entry, dict)
+                        and entry.get("id")
+                        and entry.get("downloaded")
+                        and not is_cloud_model_entry(entry)
+                    ]
+            except Exception as exc:  # pylint: disable=broad-except
+                logger.debug("onboarding: lemonade models probe failed: %s", exc)
     except httpx.ConnectError as exc:
         # A refused connection is a confirmed "not running" result, not an
         # ambiguous probe failure. Keep the existing not-running/unknown copy.
@@ -194,7 +238,8 @@ async def onboarding_preflight() -> PreflightReport:
     # The report carries the detected RAM/disk, so we surface those values from
     # the *same* scan that produced the blockers/warnings — one detection, no
     # drift between what we display and what we gate on.
-    model, disk_gb = _recommended_download()
+    model, disk_gb = _recommended_download(devices.get("downloaded_models"))
+    install_dir = _models_disk_dir(devices.get("model_store_path"))
     reqs = Requirements(
         min_memory_gb=_RECOMMENDED_MEMORY_GB,
         min_disk_gb=disk_gb,
@@ -203,7 +248,7 @@ async def onboarding_preflight() -> PreflightReport:
     )
     report = check_compatibility(
         reqs,
-        install_dir=gaia_home(),
+        install_dir=install_dir,
         detected_npu=npu_detected,
         detected_gpu_vram_gb=gpu_vram,
         npu_probe_error=devices.get("lemonade_error"),
