@@ -113,12 +113,12 @@ gaiacpp's own text (`GaiaAgent::getSystemPrompt`) is these parts, in order:
 | How to write the final answer | Always |
 | How to use helpers | When `delegate_task` is on |
 | Automations and reminders | When the automation tools are on |
-| The environment: working folder and a two-level listing of it (60 names at most; none for the home folder or a drive root), how much text it holds, the date and time zone, the allowed folders, indexed documents (20 at most), what is switched off, the OS, shell and Python command | Always; each line when it applies |
+| The environment: working folder and a two-level listing of it (60 names at most; none for the home folder or a drive root), how much text it holds, the allowed folders, indexed documents (20 at most), what is switched off, the OS, shell and Python command | Always; each line when it applies |
 | The research brief | On a `/research` turn |
 | Installed skills (descriptions cut to 480 characters) and the full text of each loaded skill, including a [configured skill set](/cpp/gaiacpp-reference#giving-the-agent-a-role) | The catalog with skills on; a configured set always |
 | Up to 10 profile facts and 10 preferences, or a pointer to `recall` | With memory on |
 
-**What is kept out of it.** A local model server skips re-reading the part of a request that matches the last one, so anything that changes every turn stays out of the system prompt: the current time goes in a note after the user's message (so the message reads the same when the app resends it without the note next turn), and follow-ups and host events are added as new messages, never by rewriting earlier ones. The prompt still changes when the folder listing, the indexed documents, the skills or the remembered facts change.
+**What is kept out of it.** A local model server skips re-reading the part of a request that matches the last one, so anything that changes every turn stays out of the system prompt: the date, time and time zone go in a note after the user's message (so the message reads the same when the app resends it without the note next turn), and follow-ups and host events are added as new messages, never by rewriting earlier ones. The prompt still changes when the folder listing, the indexed documents, the skills or the remembered facts change.
 
 **What makes it grow:** each loaded skill's full text, about 250 characters per installed skill in the catalog, and every tool, built-in or from an MCP server, which adds a line and a definition. `--disallowed-tools` trims tools; the compact tier and `--bare` leave out whole groups.
 
@@ -139,7 +139,7 @@ The window is the one the server says the model is loaded with, when that is lar
 
 - **Folders.** File, git and shell tools are confined to the working folder and `--allow-dir` folders. A link that leads outside counts as outside. See [Where the agent may work](/cpp/gaia-agent#where-the-agent-may-work).
 - **The shell check reads a command before it runs** and refuses one that names a place outside the folders, or goes online with `--no-web`. **It is not a sandbox.** A command whose effect can't be read from its words (`python`, a script, `make`, most `git`) is unchecked: it asks a person, and once approved it can do anything the user can. Headless modes refuse it unless `--full-access` is given.
-- **Secrets** in tool output are masked before the model or a log sees them, and credential files are refused by name. This is a backstop: a shell command that prints a credential file is not refused.
+- **Secrets** in tool output are masked before the model or a log sees them, and credential files are refused by name: a shell command that reads one, or takes one in through a wildcard or a search down a folder, is refused before any card. Masking is the backstop for what a script or another unchecked command prints.
 - **`alwaysAllow` trusts the server** to name its tools honestly. A saved "always" for an MCP tool is kept under its server and the tool's own name (`mcpGrantKey`), so a second server can't inherit it through a colliding `mcp_<server>_<tool>` name.
 - **Outside JSON is depth-limited.** Model replies, tool arguments, MCP messages, requests to `serve`, `--mcp` and `--stdio`, session files, the automations outbox and stored skill corrections are refused past 256 levels of nesting (config files past 64) before anything recurses into them, so a hostile payload can't overflow the stack.
 - **`serve` runs every tool unasked,** so it requires a key, binds loopback and refuses other origins and hosts.

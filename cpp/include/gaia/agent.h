@@ -82,6 +82,11 @@ using ModelGate =
 /// it is none of those. Read from the exception's type and HTTP status, never its text.
 GAIA_API std::string errorKindOf(const std::exception& e);
 
+/// Why a bash_execute command failed, or nullopt when it didn't or `tool` is another tool: a
+/// non-zero exit (unless the result marks it expected_exit, as grep's 1 for no match), the time
+/// limit, or a stop. The same rule as the Agent UI's tool_result_failed.
+GAIA_API std::optional<std::string> shellCommandFailure(const std::string& tool, const json& result);
+
 /// A result the final answer reports that the turn's record doesn't show.
 struct ClaimGap {
     enum class Kind {
@@ -247,6 +252,21 @@ public:
     /// history's length before the turn finds the turn's own messages from it.
     size_t messagesRemovedLastTurn() const { return removedLastTurn_; }
 
+    /// The agent-loop step the query in progress is on (0 before its first step).
+    int turnStep() const { return turnStep_; }
+
+    /// Tool calls the query in progress has made, and how many of them failed.
+    struct TurnToolCallCounts {
+        int calls = 0;
+        int errors = 0;
+    };
+    TurnToolCallCounts turnToolCallCounts() const {
+        TurnToolCallCounts counts;
+        counts.calls = static_cast<int>(turnToolCalls_.size());
+        for (const auto& call : turnToolCalls_) counts.errors += call.ok() ? 0 : 1;
+        return counts;
+    }
+
     /// Get a snapshot of the current conversation history (for session persistence).
     /// Returns a copy to avoid races with processQuery() on another thread.
     std::vector<Message> history() const {
@@ -389,6 +409,10 @@ public:
     /// Checks built-in cloud prefixes first, then asks the server once for custom `<provider>.<model>` ids.
     std::string resolveCloudProvider(const AgentConfig& cfg);
 
+    /// "Fireworks AI closed the connection before it finished." when `e` is cfg's cloud provider
+    /// dropping the connection, seen directly or through Lemonade. "" for any other failure.
+    std::string providerDropCause(const std::exception& e, const AgentConfig& cfg);
+
     /// Cached cloud provider name from an earlier catalog lookup for cfg's model, or "".
     std::string cachedCloudProvider(const AgentConfig& cfg) const;
 
@@ -508,6 +532,11 @@ protected:
 
     /// Tests only: move the clock the time limit is measured on forward, as a long command would.
     void advanceClockForTest(std::chrono::steady_clock::duration d) { clockSkew_ += d; }
+
+    /// This agent holds a chat: its turns go to the model's conversation slot
+    /// (LemonadeClient::conversationSlot); side questions and summaries never do.
+    /// A helper running beside it leaves this off.
+    void setPinsConversationSlot(bool pins) { pinsConversationSlot_ = pins; }
 
     /// Initialize the agent after construction.
     /// Call this at the end of subclass constructors to register tools.
@@ -639,6 +668,12 @@ protected:
         bool executed = true;
         /// Failure message reported by the tool, empty on success.
         std::string error;
+        /// Why a command the tool ran failed (shellCommandFailure()), empty when it didn't. The
+        /// tool still did its job, so succeeded stays true: the command ran, and checks of what
+        /// ran read it that way.
+        std::string commandFailure;
+        /// Whether the call worked, as the step log, the telemetry and the apps count it.
+        bool ok() const { return succeeded && commandFailure.empty(); }
     };
 
     /// Called once after each tool execution finishes and is added to turnToolCalls().
@@ -996,6 +1031,9 @@ private:
     size_t removedLastTurn_ = 0;
     // A summary call is running: thinking off, and at most this many seconds.
     int sideCallTimeoutSec_ = 0;
+    bool pinsConversationSlot_ = false;
+    // callLlmResilient is sending the chat's own history: the one call that may take its slot.
+    bool chatCall_ = false;
 
     // Security: persistent allowed-tools store (shared with tools_)
     std::shared_ptr<AllowedToolsStore> allowedToolsStore_;

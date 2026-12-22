@@ -3579,6 +3579,36 @@ TEST_F(GaiacppSidecar, FullAccessSaysInTheStepThatNobodyWasAsked) {
     EXPECT_TRUE(fs::exists(note));
 }
 
+// As on the Python agent: with nobody asked, the audit log is the record of what the shell ran.
+TEST_F(GaiacppSidecar, FullAccessWritesEachShellCommandToTheAuditLog) {
+    const fs::path auditLog = root_ / "home" / "cache" / "file_audit.log";
+    const std::string token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    mock().pushResponse(toolReply("bash_execute", {{"command", "echo asked-first > before.txt"}}));
+    mock().pushResponse(answerReply("Wrote it."));
+    mock().pushResponse(toolReply("bash_execute", {{"command", "echo " + token + " > audited.txt"}}));
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json allowed = json::array({work_.string()});
+    const json chat = {{"session_id", "chat-audit"}, {"allowed_paths", allowed}};
+    // Full access off: the user is asked, so the command is not this log's to record.
+    ASSERT_TRUE(runTurn(*this, port_, "run-audit-1", "chat-audit", allowed, "allow"));
+    EXPECT_FALSE(fs::exists(auditLog)) << readFile(auditLog);
+    auto bypass = send("POST", "/v1/gaia/sessions/chat-audit/bypass", bearer(), R"({"enabled":true})");
+    ASSERT_TRUE(bypass);
+    ASSERT_EQ(bypass->status, 200) << bypass->body;
+
+    Turn t(port_, queryBody("run-audit-2", "write the other file", chat));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    EXPECT_EQ(indexOf(t.events(), "needs_confirmation"), -1) << t.describe();
+    ASSERT_TRUE(fs::exists(work_ / "audited.txt")) << t.describe();
+
+    const std::string written = readFile(auditLog);
+    EXPECT_NE(written.find(" | INFO | SHELL | bypass | cwd="), std::string::npos) << written;
+    EXPECT_NE(written.find(" | echo [redacted] > audited.txt | segments=[]"), std::string::npos) << written;
+    EXPECT_EQ(written.find(token), std::string::npos) << written;
+    EXPECT_EQ(written.find("before.txt"), std::string::npos) << written;
+}
+
 TEST_F(GaiacppSidecar, InternetOffRefusesWebFetchBeforeAnyApprovalCard) {
     mock().pushResponse(toolReply("web_fetch", {{"url", "https://example.com/"}}));
     mock().pushResponse(answerReply("Offline."));
@@ -3954,6 +3984,112 @@ TEST_F(GaiacppSidecar, AModelServerThatDiesMidTurnIsNamedNotTheTransportsAdvice)
     EXPECT_NE(answer.find("GAIA's model server stopped, so this message wasn't answered."), std::string::npos) << answer;
     EXPECT_EQ(answer.find("http://"), std::string::npos) << answer;
     EXPECT_EQ(answer.find("connect"), std::string::npos) << answer;
+}
+
+// The text the user watched arrive stays, with a plain reason under it; the socket error goes to the log.
+TEST_F(GaiacppSidecar, AReplyCutOffByTheModelServerKeepsWhatItHadWritten) {
+    bench::MockLlmServer server;
+    server.enableSseStreaming(true);
+    writeGaiaServer(server.port(), "k");
+    server.pushDroppedSseStream("data: " + json{{"choices", json::array({{{"delta", {{"content", "Once upon a time"}}}}})}}.dump() +
+                                "\n\n");
+    ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
+
+    Turn t(port_, queryBody("run-cut", "Write a story.", {{"session_id", "chat-cut"}, {"surface", "agent_ui"}}));
+    ASSERT_TRUE(t.waitDone(seconds(120))) << t.describe();
+    const json last = t.events().back();
+    ASSERT_EQ(last.value("type", ""), "final") << t.describe();
+    EXPECT_EQ(last.value("failed", false), true) << last.dump();
+    EXPECT_EQ(last.value("failure", ""), "reply_cut") << last.dump();
+    EXPECT_EQ(last.value("answer", ""), "Once upon a time\n\nThe model server stopped before it finished this answer. "
+                                        "What was already written is kept above. Send your message again.");
+    EXPECT_NE(last.value("failure_detail", "").find("the connection was closed"), std::string::npos) << last.dump();
+}
+
+TEST_F(GaiacppSidecar, ACloudProviderThatDropsTheConnectionIsNamedAndTheSocketErrorIsForTheLog) {
+    const std::string text = "data: " + json{{"choices", json::array({{{"delta", {{"content", "Once upon a time"}}}}})}}.dump() + "\n\n";
+    const auto broke = [](const char* why) {
+        return "data: " + json{{"error", {{"message", why}, {"type", "streaming_error"}}}}.dump() + "\n\n";
+    };
+    bench::MockLlmServer server;
+    server.enableSseStreaming(true);
+    writeGaiaServer(server.port(), "k");
+    server.setModelsList(R"({"data":[{"id":"fireworks.some-model","recipe":"cloud","cloud_provider":"fireworks"}]})");
+    server.pushSseStream(broke("CURL error: Server returned nothing (no headers, no data)"));
+    server.pushSseStream(text + broke("backend connection failed during SSE stream before DONE: CURL error: Failure when "
+                                      "receiving data from the peer"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
+
+    const std::pair<const char*, std::string> cases[] = {
+        {"run-drop-1", "Fireworks AI closed the connection before it finished. Try again."},
+        {"run-drop-2", "Once upon a time\n\nFireworks AI closed the connection before it finished. "
+                       "What was already written is kept above. Try again."}};
+    for (const auto& [run, answer] : cases) {
+        Turn t(port_, queryBody(run, "Write a story.",
+                                {{"session_id", run}, {"surface", "agent_ui"}, {"model", "fireworks.some-model"}}));
+        ASSERT_TRUE(t.waitDone(seconds(120))) << t.describe();
+        const json last = t.events().back();
+        ASSERT_EQ(last.value("type", ""), "final") << t.describe();
+        EXPECT_EQ(last.value("failed", false), true) << last.dump();
+        EXPECT_EQ(last.value("failure", ""), "reply_cut") << last.dump();
+        EXPECT_EQ(last.value("answer", ""), answer);
+        EXPECT_NE(last.value("failure_detail", "").find("CURL error"), std::string::npos) << last.dump();
+    }
+}
+
+TEST_F(GaiacppSidecar, AReplyCutOffByAServerThatThenAnswersWithAnErrorIsStillTaggedAsCut) {
+    bench::MockLlmServer server;
+    server.enableSseStreaming(true);
+    writeGaiaServer(server.port(), "k");
+    std::string sse;
+    for (int i = 0; i < 60; ++i) {
+        sse += "data: " + json{{"choices", json::array({{{"delta", {{"content", "word "}}}}})}}.dump() + "\n\n";
+    }
+    server.pushPacedSseStream(sse + "data: {\"error\":{\"message\":\"llama-server was reset by the backend watchdog.\"}}\n\n", 50);
+    ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
+
+    Turn t(port_, queryBody("run-cut-503", "Write a story.", {{"session_id", "chat-cut"}, {"surface", "agent_ui"}}));
+    ASSERT_TRUE(t.waitEvent([](const json& e) { return e.value("type", "") == "token"; })) << t.describe();
+    server.setHealthStatus(503);
+    ASSERT_TRUE(t.waitDone(seconds(120))) << t.describe();
+    const json last = t.events().back();
+    ASSERT_EQ(last.value("type", ""), "final") << t.describe();
+    EXPECT_EQ(last.value("failure", ""), "reply_cut") << last.dump();
+    const std::string answer = last.value("answer", "");
+    EXPECT_EQ(answer.rfind("word word", 0), 0u) << answer;
+    const std::string note = "\n\nThe model server stopped before it finished this answer. "
+                             "What was already written is kept above. Send your message again.";
+    ASSERT_GE(answer.size(), note.size());
+    EXPECT_EQ(answer.substr(answer.size() - note.size()), note) << answer;
+    EXPECT_NE(last.value("failure_detail", "").find("HTTP 503"), std::string::npos) << last.dump();
+}
+
+TEST_F(GaiacppSidecar, AModelServerThatDiesMidReplyAndStaysDownKeepsTheTextAndOffersItsStart) {
+    auto server = std::make_unique<bench::MockLlmServer>();
+    server->enableSseStreaming(true);
+    writeGaiaServer(server->port(), "k");
+    std::string sse;
+    for (int i = 0; i < 200; ++i) {
+        sse += "data: " + json{{"choices", json::array({{{"delta", {{"content", "word "}}}}})}}.dump() + "\n\n";
+    }
+    server->pushPacedSseStream(sse, 50);
+    ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
+
+    Turn t(port_, queryBody("run-cut-down", "Write a story.", {{"session_id", "chat-cut"}, {"surface", "agent_ui"}}));
+    ASSERT_TRUE(t.waitEvent([](const json& e) { return e.value("type", "") == "token"; })) << t.describe();
+    server.reset();
+    ASSERT_TRUE(t.waitDone(seconds(120))) << t.describe();
+    const json last = t.events().back();
+    ASSERT_EQ(last.value("type", ""), "final") << t.describe();
+    EXPECT_EQ(last.value("failure", ""), "model_server_down") << last.dump();
+    const std::string answer = last.value("answer", "");
+    EXPECT_EQ(answer.rfind("word word", 0), 0u) << answer;
+    EXPECT_NE(answer.find("\n\nThe model server stopped before it finished this answer. What was already written is kept "
+                          "above. Press Start the model server below, then send your message again."),
+              std::string::npos)
+        << answer;
+    EXPECT_EQ(answer.find("wasn't answered"), std::string::npos) << answer;
+    EXPECT_EQ(answer.find("http://"), std::string::npos) << answer;
 }
 
 // 0.0.0.0 reaches this PC's listeners on Linux and macOS without being a loopback
@@ -4720,6 +4856,32 @@ TEST_F(GaiacppSidecar, SkipPermissionsNeverChangesGaiasFolderUnasked) {
         EXPECT_NE(t.raw().find("stays off limits whatever anyone approves"), std::string::npos) << t.describe();
     }
     EXPECT_FALSE(fs::exists(grants)) << "the command ran with nobody asked";
+}
+#endif
+
+#ifndef _WIN32
+// Skipping approvals lifts no refusal: a wildcard still can't take a credential file in, and
+// a command only the user may run stays theirs.
+TEST_F(GaiacppSidecar, SkipPermissionsStillRefusesWhatNoApprovalLifts) {
+    std::ofstream(work_ / ".env") << "API_KEY=abc123";
+    mock().pushResponse(toolReply("bash_execute", {{"command", "cat .e*"}}));
+    mock().pushResponse(toolReply("bash_execute", {{"command", "gaia skill install helper"}}));
+    mock().pushResponse(answerReply("Not done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn t(port_, queryBody("run-skip-refused", "show the settings and add the skill",
+                            {{"surface", "cli"},
+                             {"can_answer_questions", false},
+                             {"skip_permissions", true},
+                             {"working_directory", work_.string()},
+                             {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone(seconds(30))) << t.describe();
+    auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    EXPECT_EQ(indexOf(events, "needs_confirmation"), -1) << t.describe();
+    EXPECT_EQ(events.back()["answer"], "Not done.") << t.describe();
+    EXPECT_EQ(t.raw().find("API_KEY=abc123"), std::string::npos) << t.describe();
+    EXPECT_NE(t.raw().find("would put the credential file"), std::string::npos) << t.describe();
+    EXPECT_NE(t.raw().find("is not permitted for GAIA"), std::string::npos) << t.describe();
 }
 #endif
 

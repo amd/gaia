@@ -725,10 +725,13 @@ def test_the_broker_reports_how_long_the_slot_sat_unused():
     ids=["pending-job", "discord", "automation", "mixed-automations", "paused", "none"],
 )
 def test_startup_keeps_the_daemon_for_work_after_apps_close(
-    registered, monkeypatch, pending, discord_running, paused, keeps_alive
+    registered, monkeypatch, tmp_path, pending, discord_running, paused, keeps_alive
 ):
     """Exercise run()'s real apps-closed callback, without starting services."""
     from gaia.automations import store as automations
+
+    # run() locks the GAIA home first; keep that off the worker's shared one.
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia-home"))
     from gaia.daemon.constants import BROKER_URL_ENV_VAR
     from gaia.messaging.discord import state as discord
 
@@ -788,6 +791,7 @@ def test_startup_keeps_the_daemon_for_work_after_apps_close(
 
     monkeypatch.setattr(lifetime, "LifetimeWatch", capture_watch)
     daemon_server.run()
+    assert singleton._held is None
     assert len(watches) == 1
     probe = watches[0]._apps_closed
     assert probe is not None

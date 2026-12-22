@@ -339,6 +339,8 @@ def print_argv(binary: Path, args, vision: Sequence[str] = ()) -> List[str]:
         argv += ["--max-turn-tokens", str(args.print_max_turn_tokens)]
     if args.print_output_format:
         argv += ["--output-format", args.print_output_format]
+    if args.print_quiet:
+        argv.append("--quiet")
     if args.print_max_steps is not None:
         argv += ["--max-steps", str(args.print_max_steps)]
     if args.print_yes:

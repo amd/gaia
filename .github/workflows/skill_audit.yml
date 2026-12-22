@@ -148,10 +148,15 @@ jobs:
           fi
           echo "skills=$skills" >> "$GITHUB_OUTPUT"
 
+      - name: Install uv
+        if: steps.detect.outputs.skills != '[]'
+        uses: ./.github/actions/setup-venv
+        with:
+          uv-only: 'true'
+
       - name: Install GAIA
         if: steps.detect.outputs.skills != '[]'
         run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
           uv pip install --system -e .
 
       # `--show-snippets` is deliberately absent: the offending source text must

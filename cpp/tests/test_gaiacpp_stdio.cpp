@@ -522,6 +522,50 @@ protected:
 
 // ---- startup ----
 
+namespace {
+/// Asserts the reason is one the TUI knows, from the shared wire fixture.
+void expectKnownLemonadeStatus(const json& status) {
+    const json wire = wireFixture();
+    ASSERT_TRUE(status.contains("lemonade_status")) << status.dump();
+    bool known = false;
+    for (const auto& v : wire["lemonade_status_values"]) {
+        known = known || v == status["lemonade_status"];
+    }
+    EXPECT_TRUE(known) << status["lemonade_status"].dump();
+}
+}  // namespace
+
+TEST_F(GaiacppStdio, StartupStatusNamesARejectedKey) {
+    mock_.setHealthStatus(401);
+    start();
+    const json status = waitFor("status");
+    ASSERT_TRUE(status.is_object());
+    EXPECT_EQ(status["lemonade_reachable"], false);
+    EXPECT_EQ(status["lemonade_status"], "unauthorized");
+    expectKnownLemonadeStatus(status);
+}
+
+TEST_F(GaiacppStdio, StartupStatusNamesABusyServer) {
+    mock_.setHealthStatus(500);
+    start();
+    const json status = waitFor("status");
+    ASSERT_TRUE(status.is_object());
+    EXPECT_EQ(status["lemonade_reachable"], false);
+    EXPECT_EQ(status["lemonade_status"], "server-error");
+    expectKnownLemonadeStatus(status);
+}
+
+TEST_F(GaiacppStdio, StartupStatusNamesABadAddress) {
+    Start s;
+    s.baseUrl = "http://127.0.0.1:notaport/api/v1";
+    start(s);
+    const json status = waitFor("status");
+    ASSERT_TRUE(status.is_object());
+    EXPECT_EQ(status["lemonade_reachable"], false);
+    EXPECT_EQ(status["lemonade_status"], "bad-address");
+    expectKnownLemonadeStatus(status);
+}
+
 TEST_F(GaiacppStdio, StartupStatusCarriesTheModelPing) {
     start();
     const json status = waitFor("status");
@@ -552,6 +596,9 @@ TEST_F(GaiacppStdio, StartupStatusIsSentWhenNoModelServerAnswers) {
     EXPECT_EQ(status["lemonade_reachable"], false);
     EXPECT_EQ(status["model_id"], "mock-model");
     EXPECT_FALSE(status.contains("lemonade_version"));
+    // A failed connection is "unreachable": it can't tell a stopped server from a wrong host.
+    EXPECT_EQ(status["lemonade_status"], "unreachable");
+    expectKnownLemonadeStatus(status);
     EXPECT_TRUE(logBuf_.waitForText("did not answer"));
 
     ask("anyone there?");
@@ -3425,9 +3472,9 @@ TEST_F(GaiacppStdioBinary, AShellCommandThatReadsStdinCannotEatTheNextQuery) {
     expectCanonical(parseEvents(child->out.lines()));
 }
 
-// A credential file read through the shell by a pattern asks first. .netrc's "password VALUE"
-// has no separator, so once printed no text pattern would hide it.
-TEST_F(GaiacppStdioBinary, AShellReadOfACredentialFileByAPatternAsks) {
+// A credential file read through the shell by a pattern is refused with no card. .netrc's
+// "password VALUE" has no separator, so once printed no text pattern would hide it.
+TEST_F(GaiacppStdioBinary, AShellReadOfACredentialFileByAPatternIsRefused) {
     if (BashTools::detectShell().empty()) GTEST_SKIP() << "no POSIX shell on this machine";
     const std::string secret = "Zq7vXk2Lmw9PbR";
     for (const std::string command :
@@ -3445,10 +3492,11 @@ TEST_F(GaiacppStdioBinary, AShellReadOfACredentialFileByAPatternAsks) {
             return e.is_object() && (e.value("type", "") == "needs_confirmation" || e.value("type", "") == "tool_result");
         });
         ASSERT_TRUE(gate.is_object()) << seen(*child);
-        EXPECT_EQ(gate["type"], "needs_confirmation") << seen(*child);
+        EXPECT_EQ(gate["type"], "tool_result") << seen(*child);
+        EXPECT_NE(gate.dump().find("credential file"), std::string::npos) << seen(*child);
         if (gate["type"] == "needs_confirmation") {
             child->send(
-                json{{"gaia_control", "tool_decision"}, {"decision", "deny"}, {"confirm_id", gate["confirm_id"]}}.dump());
+                json{{"gaia_control", "tool_decision"}, {"decision", "allow"}, {"confirm_id", gate["confirm_id"]}}.dump());
         }
         ASSERT_TRUE(waitEvent(child->out, isTerminal).is_object()) << seen(*child);
         child->closeStdin();

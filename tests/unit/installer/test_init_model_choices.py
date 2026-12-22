@@ -1167,3 +1167,129 @@ def test_a_downloaded_loom_model_is_not_swapped_for_a_failed_install(
     assert cmd._chat_choice.model_id == LOOM_DEFAULT_MODEL_NAME
     assert LARGE_DEFAULT_MODEL_NAME not in _pulled(fake)
     assert ("install", "loom:hrx") not in events
+
+
+# ── --use-model before the server exists (#11199) ───────────────────────────
+
+
+@pytest.fixture
+def clean_pc(lemonade, monkeypatch):
+    """A PC whose server only answers once init has started it."""
+
+    def use(**kwargs):
+        fake = lemonade(**kwargs)
+        up = []
+        monkeypatch.setattr(sp, "_client", lambda url: fake if up else None)
+        monkeypatch.setattr(InitCommand, "_choose_lemonade", lambda self: True)
+        monkeypatch.setattr(
+            InitCommand, "_ensure_lemonade_ready", lambda self: up.append(1) or True
+        )
+        monkeypatch.setattr(
+            InitCommand, "_ensure_llamacpp_backend", lambda self: up == [1]
+        )
+        monkeypatch.setattr(InitCommand, "_enable_npu_if_present", lambda self: None)
+        monkeypatch.setattr(InitCommand, "_install_pip_extras", lambda self: True)
+        monkeypatch.setattr(InitCommand, "_verify_setup", lambda self: True)
+        monkeypatch.setattr(InitCommand, "_print_completion", lambda self: True)
+        monkeypatch.setattr(
+            InitCommand, "_ensure_hub_agent_installed", lambda self: None
+        )
+        return fake
+
+    return use
+
+
+def _gaia_init(monkeypatch, *flags):
+    from gaia import cli
+
+    monkeypatch.setattr(
+        "sys.argv", ["gaia", "init", "--yes", "--skip-webui-build", *flags]
+    )
+    with pytest.raises(SystemExit) as stop:
+        cli.main()
+    return stop.value.code
+
+
+def test_use_model_starts_the_server_before_checking_the_fit(
+    clean_pc, monkeypatch, home
+):
+    fake = clean_pc()
+    assert _gaia_init(monkeypatch, "--use-model", TINY_DEFAULT_MODEL_NAME) == 0
+    assert TINY_DEFAULT_MODEL_NAME in _pulled(fake)
+    assert DEFAULT_MODEL_NAME not in _pulled(fake)
+    assert _config(home)["default_model"] == TINY_DEFAULT_MODEL_NAME
+
+
+def test_use_model_that_does_not_fit_is_refused_once_the_server_is_up(
+    clean_pc, monkeypatch, home, capsys
+):
+    fake = clean_pc()
+    assert _gaia_init(monkeypatch, "--use-model", LARGE_DEFAULT_MODEL_NAME) == 4
+    err = capsys.readouterr().err
+    assert "may not run on this PC" in err and "--acknowledge-no-fit" in err
+    assert fake.pulls == []
+    assert "default_model" not in _config(home)
+
+
+def test_use_model_that_does_not_fit_is_saved_once_acknowledged(
+    clean_pc, monkeypatch, home
+):
+    clean_pc()
+    flags = ("--use-model", LARGE_DEFAULT_MODEL_NAME, "--acknowledge-no-fit")
+    assert _gaia_init(monkeypatch, "--server-only", *flags) == 0
+    assert _config(home)["default_model"] == LARGE_DEFAULT_MODEL_NAME
+
+
+def test_use_model_nobody_has_exits_2_and_downloads_nothing(
+    clean_pc, monkeypatch, capsys
+):
+    fake = clean_pc()
+    assert _gaia_init(monkeypatch, "--use-model", "no-such-model") == 2
+    assert "is not a chat model GAIA knows" in capsys.readouterr().err
+    assert fake.pulls == []
+
+
+def test_server_only_still_saves_the_model_choice(clean_pc, monkeypatch, home):
+    fake = clean_pc()
+    flags = ("--server-only", "--use-model", TINY_DEFAULT_MODEL_NAME)
+    assert _gaia_init(monkeypatch, *flags) == 0
+    assert fake.pulls == []
+    assert _config(home)["default_model"] == TINY_DEFAULT_MODEL_NAME
+
+
+def test_plan_with_use_model_names_the_command_that_starts_the_server(
+    clean_pc, monkeypatch, capsys
+):
+    """--plan changes nothing, so it can't start the server itself."""
+    clean_pc()
+    assert _gaia_init(monkeypatch, "--plan", "--use-model", DEFAULT_MODEL_NAME) == 2
+    assert "gaia init --server-only" in capsys.readouterr().err
+
+
+def test_ctrl_c_is_not_held_up_by_a_silent_download(lemonade, monkeypatch):
+    """Windows can't interrupt a blocked socket read, and Lemonade can send
+    nothing for two minutes, so the read must not run on the main thread."""
+    import threading
+    from types import SimpleNamespace
+
+    fake = lemonade(downloaded=[EMBEDDER])
+    readers = []
+
+    class Response(SimpleNamespace):
+        def iter_lines(self):
+            readers.append(threading.current_thread())
+            yield b"event: complete"
+            yield b'data: {"percent": 100}'
+
+    monkeypatch.setattr(
+        fake,
+        "pull_model_stream",
+        LemonadeClient.pull_model_stream.__get__(fake),
+    )
+    monkeypatch.setattr(
+        lemonade_client.requests,
+        "post",
+        lambda *a, **k: Response(status_code=200, close=lambda: None, raw=None),
+    )
+    assert _download(InitCommand(profile="gaia", yes=True))
+    assert readers and threading.main_thread() not in readers

@@ -276,20 +276,245 @@ def test_not_started_fails_every_caller_regardless_of_require_comment(
 
 
 @needs_shell
-@pytest.mark.parametrize(
-    "require_comment,expected_rc,marker",
-    [("true", 1, "::error"), ("false", 0, "::warning")],
-)
-def test_no_output_stays_gated_on_require_comment(
-    runner, tmp_path, require_comment, expected_rc, marker
-):
-    """No execution log stays caller-gated: only a mandatory review goes red."""
+@pytest.mark.parametrize("require_comment", ["true", "false"])
+def test_no_output_fails_every_lane(runner, tmp_path, require_comment):
+    """A re-review that never ran went green for 3.5 days of fork PRs (#8570)."""
     step = _step(runner, lambda n: "crashed before starting" in n)
     proc = _run_verdict_body(
         runner, step, tmp_path, {"REQUIRE_COMMENT": require_comment}
     )
-    assert proc.returncode == expected_rc, proc.stdout + proc.stderr
-    assert marker in proc.stdout
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "::error" in proc.stdout
+    assert "REQUIRE_COMMENT" not in step["run"]
+
+
+@needs_shell
+def test_no_output_names_a_spent_api_budget(runner, tmp_path):
+    step = _step(runner, lambda n: "crashed before starting" in n)
+    proc = _run_verdict_body(
+        runner, step, tmp_path, {"RATE_LIMITED": "true", "RESET": "14:05:00"}
+    )
+    assert proc.returncode == 1
+    assert "GitHub API budget was spent" in proc.stdout
+    assert "14:05:00" in proc.stdout
+    assert "ENOENT" not in proc.stdout
+
+
+# --- A GitHub API rate limit is waited out, not retried into (#8570) ---------------
+
+FAKE_GH_LIMITS = """#!/bin/sh
+echo "$*" >> "$GH_LOG"
+case "$1 $2" in
+  "api rate_limit") [ -n "$FAKE_RATE_FAIL" ] && exit 1; printf "%s" "$FAKE_RESET" ;;
+  "api repos/"*) printf "%s" "$FAKE_PERMISSION" ;;
+  "pr comment"|"issue comment")
+    n=$(cat "$TRIES" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$TRIES"
+    if [ "$n" -le "$FAKE_LIMITED_TRIES" ]; then
+      echo "$FAKE_POST_ERROR" >&2; exit 1
+    fi ;;
+esac
+"""
+
+
+def _run_with_fake_gh(step, tmp_path, extra_env):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    for name, body in (
+        ("gh", FAKE_GH_LIMITS),
+        ("sleep", '#!/bin/sh\necho "$1" >> "$SLEEPS"\n'),
+    ):
+        (bin_dir / name).write_text(body, encoding="utf-8", newline="\n")
+        (bin_dir / name).chmod(0o755)
+    script = tmp_path / "step.sh"
+    script.write_text(step["run"], encoding="utf-8", newline="\n")
+    out = tmp_path / "gh_output"
+    out.write_text("", encoding="utf-8")
+    step_env = {k: v for k, v in step.get("env", {}).items() if "${{" not in str(v)}
+    env = {
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "GH_LOG": str(tmp_path / "gh.log"),
+        "TRIES": str(tmp_path / "tries"),
+        "SLEEPS": str(tmp_path / "sleeps"),
+        "GITHUB_OUTPUT": str(out),
+        "FAKE_RESET": "",
+        "FAKE_RATE_FAIL": "",
+        "FAKE_LIMITED_TRIES": "0",
+        "FAKE_POST_ERROR": "HTTP 403: API rate limit exceeded for installation",
+        **step_env,
+        **extra_env,
+    }
+    proc = subprocess.run(
+        [BASH, script.as_posix()], env=env, capture_output=True, text=True, check=False
+    )
+    sleeps = tmp_path / "sleeps"
+    values = dict(
+        line.split("=", 1)
+        for line in out.read_text(encoding="utf-8").splitlines()
+        if "=" in line
+    )
+    return proc, values, sleeps.read_text().split() if sleeps.exists() else []
+
+
+def test_the_post_retry_reads_the_graphql_budget(runner):
+    post = _step(runner, lambda n: n == "Post Claude's comment")
+    assert "graphql" in post["run"]
+
+
+def test_attempt_2_waits_for_the_rate_limit_check(runner):
+    ids = [s.get("id") for s in runner["jobs"]["run"]["steps"]]
+    assert ids.index("a1") < ids.index("ratewait") < ids.index("a2")
+    wait, a2 = _by_id(runner, "ratewait"), _by_id(runner, "a2")
+    assert a2["if"] == wait["if"] + " && steps.ratewait.outputs.retry == 'true'"
+    assert "rate_limit" in wait["run"] and "graphql" in wait["run"]
+
+
+@needs_shell
+def test_a_spent_budget_is_waited_out_before_attempt_2(runner, tmp_path):
+    import time
+
+    reset = int(time.time()) + 600
+    proc, values, sleeps = _run_with_fake_gh(
+        _by_id(runner, "ratewait"), tmp_path, {"FAKE_RESET": str(reset)}
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert values["rate_limited"] == "true" and values["retry"] == "true"
+    assert 595 <= int(sleeps[0]) <= 606
+    assert "budget spent" in proc.stdout
+
+
+@needs_shell
+def test_a_full_hour_with_the_pad_still_allows_attempt_2(runner, tmp_path):
+    import time
+
+    proc, values, sleeps = _run_with_fake_gh(
+        _by_id(runner, "ratewait"),
+        tmp_path,
+        {"FAKE_RESET": str(int(time.time()) + 3600)},
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert values["retry"] == "true"
+    assert int(sleeps[0]) >= 3600
+
+
+@needs_shell
+def test_a_reset_past_the_bound_skips_attempt_2(runner, tmp_path):
+    import time
+
+    proc, values, sleeps = _run_with_fake_gh(
+        _by_id(runner, "ratewait"),
+        tmp_path,
+        {"FAKE_RESET": str(int(time.time()) + 600), "MAX_WAIT_SECONDS": "60"},
+    )
+    assert proc.returncode == 0
+    assert values["rate_limited"] == "true" and values["retry"] == "false"
+    assert not sleeps
+
+
+@needs_shell
+@pytest.mark.parametrize("rate_fail", ["", "1"], ids=["budget-left", "unreadable"])
+def test_no_spent_budget_still_backs_off_for_a_secondary_limit(
+    runner, tmp_path, rate_fail
+):
+    proc, values, sleeps = _run_with_fake_gh(
+        _by_id(runner, "ratewait"), tmp_path, {"FAKE_RATE_FAIL": rate_fail}
+    )
+    assert proc.returncode == 0
+    assert values == {"rate_limited": "false", "retry": "true"}
+    assert sleeps == ["60"]
+
+
+@needs_shell
+@pytest.mark.parametrize(
+    "permission,allowed", [("read", "false"), ("none", "false"), ("write", "true")]
+)
+def test_a_commenter_without_write_access_is_a_named_skip(
+    runner, tmp_path, permission, allowed
+):
+    """The action FAILS such a run with no log, which used to read as a crash."""
+    proc, values, _ = _run_with_fake_gh(
+        _by_id(runner, "actor"),
+        tmp_path,
+        {"FAKE_PERMISSION": permission, "ACTOR": "someone", "REPO": "amd/gaia"},
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert values["allowed"] == allowed
+
+
+def test_the_permission_skip_replaces_the_crash_verdict(runner):
+    check = _by_id(runner, "actor")
+    assert check["if"] == (
+        "inputs.allowed_non_write_users == '' && !endsWith(github.actor, '[bot]')"
+    )
+    assert _by_id(runner, "a1")["if"] == "steps.actor.outputs.allowed != 'false'"
+    skip = _step(runner, lambda n: "has no write access" in n)
+    assert "steps.actor.outputs.allowed == 'false'" in skip["if"]
+    assert "exit 1" not in skip["run"]
+    crash = _step(runner, lambda n: "crashed before starting" in n)
+    assert "steps.actor.outputs.allowed != 'false'" in crash["if"]
+
+
+@needs_shell
+def test_a_clean_skip_by_the_action_is_named_not_blamed_on_a_crash(runner, tmp_path):
+    step = _step(runner, lambda n: "crashed before starting" in n)
+    proc = _run_verdict_body(runner, step, tmp_path, {"A1_OUTCOME": "success"})
+    assert proc.returncode == 1
+    assert "skipped by the action" in proc.stdout
+    assert "allow_fork_prs" in proc.stdout
+    assert "ENOENT" not in proc.stdout and "budget was spent" not in proc.stdout
+
+
+def _post_env(tmp_path, **extra):
+    comment = tmp_path / "review.md"
+    comment.write_text("**Verdict: Approve**\n", encoding="utf-8")
+    return {
+        "COMMENT_FILE": comment.as_posix(),
+        "REQUIRE_COMMENT": "true",
+        "HARNESS_STATUS": "ok",
+        "REVIEWED_SHA": "abc123",
+        "IS_PR": "true",
+        "COMMENT_MARKER": "",
+        "NUMBER": "7",
+        "RUN_URL": "https://example.invalid/run",
+        **extra,
+    }
+
+
+@needs_shell
+def test_a_rate_limited_post_is_retried_until_it_lands(runner, tmp_path):
+    post = _step(runner, lambda n: n == "Post Claude's comment")
+    proc, _, sleeps = _run_with_fake_gh(
+        post, tmp_path, _post_env(tmp_path, FAKE_LIMITED_TRIES="2")
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert (tmp_path / "tries").read_text().strip() == "3"
+    assert sleeps == ["60", "120"]
+    assert "Posted" in proc.stdout
+
+
+@needs_shell
+def test_a_post_rate_limited_on_every_try_fails_loudly(runner, tmp_path):
+    post = _step(runner, lambda n: n == "Post Claude's comment")
+    proc, _, _ = _run_with_fake_gh(
+        post, tmp_path, _post_env(tmp_path, FAKE_LIMITED_TRIES="9")
+    )
+    assert proc.returncode == 1
+    assert (tmp_path / "tries").read_text().strip() == "4"
+    assert "::error title=Rate limited posting" in proc.stdout
+
+
+@needs_shell
+def test_a_post_that_fails_otherwise_is_not_retried(runner, tmp_path):
+    post = _step(runner, lambda n: n == "Post Claude's comment")
+    proc, _, sleeps = _run_with_fake_gh(
+        post,
+        tmp_path,
+        _post_env(
+            tmp_path, FAKE_LIMITED_TRIES="9", FAKE_POST_ERROR="HTTP 404: Not Found"
+        ),
+    )
+    assert proc.returncode == 1
+    assert (tmp_path / "tries").read_text().strip() == "1"
+    assert not sleeps
 
 
 @needs_shell

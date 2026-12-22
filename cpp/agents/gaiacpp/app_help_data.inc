@@ -382,7 +382,8 @@ constexpr SectionEntry kSections[] = {
      "**Compare the two** under the choice lists what changes on Fast and light: its\n"
          "file changes can't be undone from the\n"
          "chat, document search matches words and not meaning, it can't\n"
-         "transcribe audio or turn a document into speech, and the context meter shows\n"
+         "transcribe audio, turn a document into speech, make music, read your mail or\n"
+         "use pages in the browser pane, and the context meter shows\n"
          "how full the conversation is only on a Lemonade Server that counts each request. Your pick is saved when you press **Continue**, before\n"
          "setup's test chat, so that chat talks to the agent you chose. If gaiacpp isn't\n"
          "on the PC, the **Download** step gets it first, with its own progress bar,\n"
@@ -405,7 +406,7 @@ constexpr SectionEntry kSections[] = {
          "|---|---|\n"
          "| Chat | One model, from the ones that fit this PC. **Recommended** is what GAIA evaluated as the default for this PC, and **Verified** passed GAIA's evaluations. **Untested** models run at your own risk and wait behind **Show untested models**, which opens on its own when your chat model is one. **Experimental** marks a model GAIA offers but setup never picks, because it may crash mid-chat: Qwen4 35B A3B on Loom, on a PC where Lemonade runs Loom. Pick it and its warning says to switch to Qwen4 35B A3B if chat stops. A model too big for this PC isn't listed, unless it is already your chat model |\n"
          "| Reading images | Nothing, when the chat model reads images itself. Otherwise Gemma 4 E4B is preselected, and you can pick another or skip it. With **Experimental backends** on, a downloaded model Lemonade labels `vision` is listed too, marked **Untested**. On the NPU, Gemma 4 E4B NPU reads images itself and nothing else downloads. An NPU model that doesn't read images turns it off: setup says so and downloads nothing for it, and a chat with an image says the image won't be read. With **Experimental backends** on, you can still pick such an NPU model under **Reading images** in Settings if Lemonade labels it `vision` |\n"
-         "| Documents and memory | The embedding model |\n"
+         "| Documents and memory | The embedding model. Full-featured and the document library search with it; Fast and light chats search by words, and the Ready screen says so |\n"
          "| Optional extras | Speech to text, text to speech and creating images, off by default. Creating images isn't available with Gemma 4 E4B |",
      "",
      ""},
@@ -516,7 +517,11 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "**Settings \342\206\222 Setup** lists everything setup chose, each with a link to where\n"
          "you change it, and **Run setup again** goes through it once more. Your\n"
-         "models, keys and chats stay.\n"
+         "models, keys and chats stay. Its **Models on this PC** count is the\n"
+         "**Downloaded** group of the model list it opens. **Other downloads** names the\n"
+         "rest of setup's own models that are on this PC (search, speech and image models,\n"
+         "and any chat model this PC can't run); models setup doesn't know about aren't\n"
+         "listed there.\n"
          "\n"
          "Every choice can be changed later in **Settings \342\206\222 Model provider**: the default chat\n"
          "model and the models on this PC under **Manage downloads and disk space**\n"
@@ -750,9 +755,9 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "What you can do \342\200\272 Stay in control \342\200\272 Choose your model",
-     "Pick the model on this PC's graphics chip (GPU) or the AI chip in a Ryzen AI PC (NPU), or one of a cloud provider's models.\n"
+     "Pick the model on this PC's graphics chip (GPU) or the AI chip in a Ryzen AI PC (NPU), or one of a cloud provider's models. The smaller models leave out mail, calendar, creating pictures and a few other features, and say so when you ask.\n"
          "\n"
-         "**Good for:** matching the model to the task and the PC. \302\267 Choose a model",
+         "**Good for:** matching the model to the task and the PC. \302\267 Choose a model \302\267 What each model can do",
      "",
      ""},
     {"agent_ui",
@@ -1045,7 +1050,16 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Type while GAIA works \342\200\272 Stopped answers: Continue and Try again",
      "A stopped answer keeps what it wrote so far. **Continue** asks GAIA to carry on\n"
-         "from there, and **Try again** asks the question afresh.",
+         "from there, and **Try again** asks the question afresh.\n"
+         "\n"
+         "If the model server stops while GAIA is answering, the reply also keeps what it\n"
+         "wrote, with a line under it saying the model server stopped. Send your message\n"
+         "again, or press **Try again**. If the server is still down, press **Start the\n"
+         "model server** first.\n"
+         "\n"
+         "If a cloud provider drops the connection, the reply says which one, such as\n"
+         "\"Fireworks AI closed the connection before it finished.\" Your key is fine: press\n"
+         "**Try again**.",
      "",
      ""},
     {"agent_ui",
@@ -1468,6 +1482,40 @@ constexpr SectionEntry kSections[] = {
          "When two documents share a name, each link shows the folder that tells them\n"
          "apart (`2023/report.pdf`), and a bare shared name stays plain text rather than\n"
          "opening the wrong one.",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 Ask about a document \342\200\272 Adding a whole folder",
+     "Type or paste a folder's path into the library's path box and GAIA adds the\n"
+         "documents directly inside it, or in its subfolders too when **Include\n"
+         "subfolders** is ticked, one at a time, while you carry on. The dialog\n"
+         "lists every file in the folder with what it is doing: **Waiting**, **Reading**,\n"
+         "**Embedding 412 of 1,180**, **Added**, or **Couldn't add** with the reason\n"
+         "beside it (\"looks damaged\", \"is empty\", \"needs a password to open\"). Every\n"
+         "file shows in the library at once, waiting, and each is ready the moment it\n"
+         "finishes, so you can attach and ask about the first ones before the last one\n"
+         "is done. Large spreadsheets and\n"
+         "text files are read in a helper process, so chat and the rest of the app keep\n"
+         "answering while a big CSV is cut into passages.\n"
+         "\n"
+         "**Stop adding** leaves the file it is on and the rest; the files already\n"
+         "added stay in the library, and the summary says how far it got. Closing the\n"
+         "dialog doesn't stop anything: reopen it and the list is still there. When the\n"
+         "folder is done, a line sums up what was added, skipped and couldn't be read,\n"
+         "and a file that failed keeps a row in the library with its reason, to retry\n"
+         "from. If adding the folder fails as a whole (the embedding model won't load,\n"
+         "say), the dialog stops and says why, and the files it hadn't reached stay in\n"
+         "the library marked failed, each with **Retry**.",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 Ask about a document \342\200\272 Adding a whole folder",
+     "One folder is added at a time: adding another while one runs says so, and you\n"
+         "can add it once the first is done or stopped. Quitting GAIA while a folder is\n"
+         "being added asks first. If GAIA closes or stops partway through, the files it\n"
+         "hadn't added show in the library marked interrupted, each with **Retry**, and\n"
+         "adding the folder again picks them up. Removing a file that is still waiting\n"
+         "takes it out of the folder, and files with the same contents keep one row.",
      "",
      ""},
     {"agent_ui",
@@ -1960,6 +2008,7 @@ constexpr SectionEntry kSections[] = {
      "- **Each mode remembers its own chat model**, the gateway and Cloud included: going from one to the other and back reopens each on its model. Open a mode in the menu (the arrow beside it) to pick from its models; picking one under another mode switches to that mode too.\n"
          "- **Type in the menu's search box** to filter every mode by model or provider name. Matching modes open on their own, and the search also finds Fireworks models the short list hides.\n"
          "- **New cloud models show up on Refresh.** Click the refresh icon beside a connected cloud provider in the menu, or **Refresh** under **Settings \342\206\222 Agent & model**, to pull newly released models without restarting GAIA.\n"
+         "- **A key that found no models gets a retry.** If a provider's model list doesn't arrive, the menu says the key may be wrong or the provider didn't answer, since GAIA can't tell which. Click the refresh icon beside the provider to ask again; if it still finds nothing, check the key under **Check your key**.\n"
          "- **A switch that can't work is refused, and you stay where you were.** Cloud needs a working key, the gateway needs connecting, and Local needs its model downloaded. The menu says which, and what to do.\n"
          "- **GAIA never changes mode on its own.** If a cloud reply fails, it says so; it doesn't answer from a local model instead.\n"
          "- While GAIA is answering, a switch waits for your next message, and the chip shows what comes next.",
@@ -1988,6 +2037,23 @@ constexpr SectionEntry kSections[] = {
      "On this PC, GAIA offers the two ways to run a model it has tested: the graphics chip (GPU), and the AI chip in a Ryzen AI PC (NPU). See NPU Acceleration for the NPU.",
      "",
      ""},
+    {"agent_ui",
+     "Models, control and privacy \342\200\272 Choose a model \342\200\272 What each model can do",
+     "The smaller models GAIA picks for most PCs (Gemma 4 E4B, on the graphics chip or the NPU, and Qwen3.5 4B and 2B) leave out the features they haven't passed GAIA's tests with. Ask for one and GAIA says the model can't do it and that a larger model can; pick one in the model list.\n"
+         "\n"
+         "| Feature | Large model (Qwen4) or a cloud model | Gemma 4 E4B, Qwen3.5 4B and 2B |\n"
+         "|---|---|---|\n"
+         "| Chat, documents, files, web, memory, reading pictures, skills | Yes | Yes |\n"
+         "| Creating pictures | Yes | No |\n"
+         "| Mail and calendar | Yes | No |\n"
+         "| Tables you build up across a chat | Yes | No |\n"
+         "| Installing skills from the skill library | Yes | No |\n"
+         "\n"
+         "Qwen3.5 2B is the smallest: it mixes up tools more often than the others, so check its answers about your documents.\n"
+         "\n"
+         "Some features also depend on the agent program. The **Fast and light** agent (gaiacpp) doesn't transcribe recordings, save speech to a file, make music, read your mail or use pages in the browser pane on any model, and it can't find and install skills from the skill library for you (add them yourself in **Settings \342\206\222 Skills**); see Agent.",
+     "",
+     "settings.skills"},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Choose a model \342\200\272 The model in use",
      "**Settings \342\206\222 Agent** shows the model in use: what it runs on, and **Context size**. Pick another model in the composer's menu or under **Settings \342\206\222 Model provider**.",
@@ -2614,6 +2680,8 @@ constexpr SectionEntry kSections[] = {
      "You don't turn a skill on. GAIA loads one when it fits, and the chat shows a highlighted line when it does. Skills cover summarizing, coding, working with files and more.\n"
          "\n"
          "**Settings \342\206\222 Skills** lists what GAIA can load, grouped by where each came from: built into GAIA, your `~/.gaia/skills` folder, the `.claude/skills` folder of the project GAIA is working in (chat uses those only once you trust the folder), or your other Claude Code skill folders and enabled Claude Code plugins. Type `/` anywhere in a message to run any of them; a plugin's skill is `/<plugin>:<skill>`, as in Claude Code. **Remove** deletes a skill you added to `~/.gaia/skills`. A skill added or removed reaches chats already open with their next message.\n"
+         "\n"
+         "A skill that needs a feature the model or agent program doesn't have won't load, and GAIA says what's missing instead of trying the task another way: image-gen on a smaller model, for example, or transcribe-meeting on the Fast and light agent. See What each model can do.\n"
          "\n"
          "See Starter Skills and Add skills from a link.",
      "",
@@ -3395,7 +3463,9 @@ constexpr SectionEntry kSections[] = {
      "Settings and troubleshooting \342\200\272 Settings \342\200\272 Setup",
      "**Settings \342\206\222 Setup** lists everything setup chose, each with a link to where\n"
          "you change it, and **Run setup again** goes through it once more. Your\n"
-         "models, keys and chats stay. See Setup in detail.",
+         "models, keys and chats stay. **Models on this PC** counts the same chat models\n"
+         "as the **Downloaded** group in **Model provider**, and **Other downloads** names\n"
+         "the rest of setup's own models that are on this PC. See Setup in detail.",
      "settings.setup",
      "settings.setup"},
     {"agent_ui",
@@ -3409,7 +3479,7 @@ constexpr SectionEntry kSections[] = {
      "Settings and troubleshooting \342\200\272 Settings \342\200\272 Agent",
      "The agent program, the model in use, its context size and thinking level. Pick the model itself under **Model provider**.\n"
          "\n"
-         "**Agent**, at the top, picks the program that runs GAIA, each shown with its download size: **Fast and light** (the default where this PC has a gaiacpp build), or **Full-featured**, which has every tool and feature. Each row names its program after it in small type, `gaiapy` or `gaiacpp`, as the CLI and these docs call them. **Compare the two** opens their strengths and lists what changes on Fast and light: file changes can't be undone from the chat, document search matches words and not meaning, it can't transcribe audio or turn a document into speech, and the context meter shows how full the conversation is only on a Lemonade Server that counts each request. A gaiacpp that isn't on this PC has a **Download** button on its row; its row can't be picked until then. Download shows a progress bar in the card and switches to gaiacpp when it's in; a failed download says so in the card with **Retry**, and the agent stays as it was. A switch applies from the next message in every chat; GAIA restarts the agent for it. Where this release offers no gaiacpp, its row says **Not installed** and the reason is shown under it. A custom build of GAIA, run from source, never downloads one: a gaiacpp built from its `cpp/` is used and tagged **Built from this checkout**. While GAIA is answering in a chat, a switch waits: finish or stop the answer first.",
+         "**Agent**, at the top, picks the program that runs GAIA, each shown with its download size: **Fast and light** (the default where this PC has a gaiacpp build), or **Full-featured**, which has every tool and feature. Each row names its program after it in small type, `gaiapy` or `gaiacpp`, as the CLI and these docs call them. **Compare the two** opens their strengths and lists what changes on Fast and light: file changes can't be undone from the chat, document search matches words and not meaning, it can't transcribe audio, turn a document into speech, make music, read your mail or use pages in the browser pane, and the context meter shows how full the conversation is only on a Lemonade Server that counts each request. A gaiacpp that isn't on this PC has a **Download** button on its row; its row can't be picked until then. Download shows a progress bar in the card and switches to gaiacpp when it's in; a failed download says so in the card with **Retry**, and the agent stays as it was. A switch applies from the next message in every chat; GAIA restarts the agent for it. Where this release offers no gaiacpp, its row says **Not installed** and the reason is shown under it. A custom build of GAIA, run from source, never downloads one: a gaiacpp built from its `cpp/` is used and tagged **Built from this checkout**. While GAIA is answering in a chat, a switch waits: finish or stop the answer first.",
      "settings.agent",
      "settings.agent"},
     {"agent_ui",

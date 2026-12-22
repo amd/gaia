@@ -13,6 +13,7 @@ depend on Lemonade or any LLM backend.
 
 import logging
 import re
+import time
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -39,8 +40,24 @@ def app(isolated_gaia_home):
 
 @pytest.fixture
 def client(app):
-    """Create test client for the app."""
-    return TestClient(app)
+    """Create test client for the app; the context keeps its background jobs alive."""
+    with TestClient(app) as c:
+        yield c
+
+
+def _index_folder(client, payload):
+    """Start a folder job and return its final report."""
+    r = client.post("/api/documents/index-folder", json=payload)
+    assert r.status_code == 200, r.text
+    job_id = r.json()["job_id"]
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        r = client.get(f"/api/documents/index-jobs/{job_id}")
+        assert r.status_code == 200, r.text
+        if r.json()["state"] != "running":
+            return r
+        time.sleep(0.05)
+    raise AssertionError(f"folder job {job_id} did not finish: {r.text}")
 
 
 @pytest.fixture
@@ -635,12 +652,8 @@ def test_index_folder_skips_credential_files(client, mock_index_document, home_t
     (home_tmp_dir / "notes.txt").write_text("ordinary notes\n", encoding="utf-8")
     (home_tmp_dir / "secrets.json").write_text(f'"{_SECRET}"', encoding="utf-8")
 
-    r = client.post(
-        "/api/documents/index-folder",
-        json={"folder_path": str(home_tmp_dir), "recursive": False},
-    )
+    r = _index_folder(client, {"folder_path": str(home_tmp_dir), "recursive": False})
 
-    assert r.status_code == 200, r.text
     body = r.json()
     assert [d["filename"] for d in body["documents"]] == ["notes.txt"]
     assert body["skipped"] == 1
@@ -662,12 +675,8 @@ def test_index_folder_caps_named_skipped_files(
     for name in expected:
         (home_tmp_dir / name).write_bytes(b"not a document")
 
-    r = client.post(
-        "/api/documents/index-folder",
-        json={"folder_path": str(home_tmp_dir), "recursive": False},
-    )
+    r = _index_folder(client, {"folder_path": str(home_tmp_dir), "recursive": False})
 
-    assert r.status_code == 200, r.text
     body = r.json()
     assert body["skipped"] == 51
     assert len(body["skipped_files"]) == 50

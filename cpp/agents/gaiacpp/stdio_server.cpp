@@ -24,9 +24,12 @@
 #include <gaia/json_utils.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/memory_store.h>
+#include <gaia/secrets.h>
+#include <gaia/shell_audit.h>
 #include <gaia/shell_guard.h>
 #include <gaia/workspace.h>
 
+#include "bash_tools.h"
 #include "cli_setup.h"
 #include "delegation.h"
 #include "gaia_agent.h"
@@ -273,6 +276,29 @@ void StdioServer::watchHost() {
     }
 }
 
+namespace {
+/// The status ping's reason for an HttpError, in the vocabulary gaiapy shares
+/// (see #11159). Empty for a case it does not recognise, so no field is sent.
+std::string lemonadeStatusOf(const HttpError& e) {
+    switch (e.transport()) {
+        case TransportFailure::BadAddress:
+            return "bad-address";
+        case TransportFailure::ConnectFailed:
+            // A refused connection, an unresolved host and no route look alike,
+            // so this can't claim the server is stopped.
+            return "unreachable";
+        case TransportFailure::Timeout:
+            return "unresponsive";
+        case TransportFailure::Dropped:  // only a streamed reply, never a status ping
+        case TransportFailure::None:
+            break;
+    }
+    if (e.status() == 401 || e.status() == 403) return "unauthorized";
+    if (e.status() >= 500) return "server-error";
+    return "";
+}
+}  // namespace
+
 json StdioServer::statusEvent() {
     const AgentConfig cfg = agent_.config();
     const std::string provider = cloudProviderOf(cfg.modelId);
@@ -309,6 +335,7 @@ json StdioServer::statusEvent() {
         const bool lemonade = base.size() >= 7 && base.compare(base.size() - 7, 7, "/api/v1") == 0;
         const json health = parseBoundedJsonOrDiscarded(http.get(lemonade ? "/health" : "/models").body);
         event["lemonade_reachable"] = true;
+        event["lemonade_status"] = "ok";
         if (provider.empty()) {
             const std::string resolved = agent_.resolveCloudProvider(cfg);
             if (!resolved.empty()) {
@@ -319,6 +346,13 @@ json StdioServer::statusEvent() {
         if (health.is_object() && health.contains("version") && health["version"].is_string()) {
             event["lemonade_version"] = health["version"];
         }
+    } catch (const HttpError& e) {
+        // A typed reason, so the TUI can say a key was rejected or the server is
+        // busy instead of showing one down chip for everything (#11163).
+        const std::string status = lemonadeStatusOf(e);
+        if (!status.empty()) event["lemonade_status"] = status;
+        std::lock_guard<std::mutex> lock(logMutex_);
+        log() << "[gaiacpp] the model server at " << base << " did not answer: " << e.what() << std::endl;
     } catch (const std::exception& e) {
         std::lock_guard<std::mutex> lock(logMutex_);
         log() << "[gaiacpp] the model server at " << base << " did not answer: " << e.what() << std::endl;
@@ -812,6 +846,11 @@ void StdioServer::runQuery(const std::string& query, bool events) {
         waiting = waitingOwed_;
         waitingOwed_ = false;
     }
+    if (turn && turn->contains("reply_cut")) {
+        // The user reads a plain sentence; the transport's words are for whoever debugs it.
+        log() << "[gaiacpp] reply cut off: "
+              << redactCredentials(maskCredentials((*turn)["reply_cut"].value("detail", ""))) << std::endl;
+    }
     if (turn) events_->emitRunResult(*turn);
     else write(terminal);
     if (waiting && agent_.eventInbox()->hasPending()) eventsWaiting();
@@ -842,6 +881,13 @@ int StdioServer::run() {
         });
         agent_.setAllowedToolsStore(grants_);
         agent_.setPathAccessPrompt([this](const std::string& path) { return askForPath(path); });
+        // With nobody asked, the audit log is the only record of what the shell ran.
+        agent_.toolRegistry().setRunObserver(shellAuditObserver(
+            [this] {
+                std::lock_guard<std::mutex> lock(mutex_);
+                return fullAccess_;
+            },
+            [] { return BashTools::defaultSession().cwd(); }));
         agent_.setGrantedPathOpener([this](const std::string& path) { return !declinedThisTurn(path); });
         if (options_.preApproveTools) {
             agent_.setPreApproval([this] {

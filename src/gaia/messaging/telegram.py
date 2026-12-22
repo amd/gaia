@@ -308,6 +308,8 @@ class TelegramAdapter:
         self._loop_lock = threading.Lock()
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._poll_task: Optional[asyncio.Task] = None
+        #: Paces the progress edits; a test swaps in a fake clock.
+        self._clock: Callable[[], float] = time.monotonic
         log.info(
             "Telegram adapter configured with %d allowed user id(s)",
             len(self.allowed_users),
@@ -326,6 +328,13 @@ class TelegramAdapter:
         await update.message.reply_text(
             "Hello! I'm Gaia. Send a message and I'll respond (streaming)."
         )
+
+    async def _pause_unless_done(self, finished: asyncio.Event, seconds: float) -> None:
+        """Wait ``seconds`` before the next progress edit, or until the reply ends."""
+        try:
+            await asyncio.wait_for(finished.wait(), timeout=seconds)
+        except asyncio.TimeoutError:
+            pass
 
     async def _edit_preview(self, reply, text: str, user) -> tuple[EditOutcome, float]:
         """Show progress on the reply; also how long Telegram asks to wait.
@@ -556,12 +565,9 @@ class TelegramAdapter:
         while True:
             try:
                 # The model writes faster than Telegram allows edits.
-                pause = edit_at - time.monotonic()
+                pause = edit_at - self._clock()
                 if pause > 0:
-                    try:
-                        await asyncio.wait_for(finished.wait(), timeout=pause)
-                    except asyncio.TimeoutError:
-                        pass
+                    await self._pause_unless_done(finished, pause)
                 text_chunk, done = await asyncio.wait_for(
                     queue.get(), timeout=self._idle_limit
                 )
@@ -607,7 +613,7 @@ class TelegramAdapter:
             if not preview.strip() or preview == last_edited:
                 continue
             outcome, retry_after = await self._edit_preview(reply, preview, user)
-            edit_at = time.monotonic() + max(EDIT_INTERVAL, retry_after)
+            edit_at = self._clock() + max(EDIT_INTERVAL, retry_after)
             if outcome is EditOutcome.DELIVERED:
                 last_edited, rejected = preview, None
             elif outcome is EditOutcome.CONTENT_REJECTED:

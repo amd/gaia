@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -1334,6 +1335,180 @@ TEST(BrowserPaneCommandTest, PaneToolsAreSentOnlyWhereADesktopPaneCanAnswer) {
         EXPECT_NE(withPane.browserPane(), nullptr);
     }
     fs::remove(discFile, ec);
+}
+
+TEST(BrowserPaneCommandTest, EntryBrowserToolsStayListedAfterUnrelatedFirstTurn) {
+    httplib::Server bridge;
+    const std::string token = "tok-listed";
+    std::atomic<int> actCalls{0};
+    auto replyJson = [&](const std::string& path, std::function<gaia::json(const gaia::json&)> fn) {
+        bridge.Post(path, [token, fn](const httplib::Request& req, httplib::Response& res) {
+            if (req.get_header_value("Authorization") != "Bearer " + token) {
+                res.status = 401;
+                res.set_content(R"({"error":{"code":"unauthorized","message":"bad token"}})", "application/json");
+                return;
+            }
+            const gaia::json body = req.body.empty() ? gaia::json::object() : gaia::json::parse(req.body);
+            res.status = 200;
+            res.set_content(fn(body).dump(), "application/json");
+        });
+    };
+    replyJson("/v1/tabs", [](const gaia::json& b) -> gaia::json {
+        return {
+            {"activeTabId", "tab-1"},
+            {"tabs", gaia::json::array({
+                {{"id", "tab-1"}, {"url", "https://example.com"}, {"title", "Example"}, {"active", true},
+                 {"openedBy", b.value("sessionId", "")}, {"control", "shared"}},
+            })},
+        };
+    });
+    replyJson("/v1/origin", [](const gaia::json&) -> gaia::json {
+        return {{"tabId", "tab-1"}, {"url", "https://example.com"}, {"origin", "https://example.com"},
+                {"hasCookies", false}, {"frameOrigins", gaia::json::array()}};
+    });
+    replyJson("/v1/evaluate", [](const gaia::json&) -> gaia::json {
+        return {{"tabId", "tab-1"}, {"url", "https://example.com"},
+                {"frames", gaia::json::array({
+                    {{"frameId", nullptr}, {"url", "https://example.com"}, {"ok", true},
+                     {"value", {
+                         {"url", "https://example.com"},
+                         {"title", "Example"},
+                         {"elements", gaia::json::array({{{"ref", "g1e1"}, {"role", "link"}, {"name", "More"}}})},
+                         {"truncated", false},
+                         {"text", "Example body"},
+                         {"text_truncated", false},
+                     }}}
+                })}};
+    });
+    replyJson("/v1/act", [&](const gaia::json&) -> gaia::json {
+        ++actCalls;
+        return {{"ok", true}, {"url", "https://example.com"}};
+    });
+    replyJson("/v1/dialog", [](const gaia::json&) -> gaia::json {
+        return {{"released", true}};
+    });
+
+    const int port = bridge.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(port, 0);
+    std::thread bridgeThread([&] { bridge.listen_after_bind(); });
+    struct StopGuard {
+        httplib::Server& srv;
+        std::thread& t;
+        ~StopGuard() {
+            srv.stop();
+            if (t.joinable()) t.join();
+        }
+    } stopGuard{bridge, bridgeThread};
+
+    const fs::path discFile = fs::temp_directory_path() / ("gaia-bp-listed-" + std::to_string(gaia_getpid()) + ".json");
+    {
+        std::ofstream out(discFile);
+        out << gaia::json({{"port", port}, {"token", token}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
+    }
+    EnvGuard guard("GAIA_BROWSER_PANE_DISCOVERY", discFile.u8string());
+
+    struct TestAgent : gaia::GaiaAgent {
+        using gaia::GaiaAgent::GaiaAgent;
+        using gaia::GaiaAgent::prepareTurnMessages;
+        using gaia::GaiaAgent::onTurnStart;
+        using gaia::GaiaAgent::onTurnEnd;
+    };
+
+    gaia::AgentConfig cfg;
+    cfg.silentMode = true;
+    gaia::GaiaAgent::Options opts;
+    opts.sessionId = "chat-listed";
+    opts.memory = false;
+    opts.automations = false;
+    opts.documents = false;
+    opts.skills = false;
+
+    TestAgent withPane(cfg, opts);
+    ASSERT_NE(withPane.browserPane(), nullptr);
+    withPane.setAllowedToolsStore(std::make_shared<gaia::AllowedToolsStore>(""));
+    withPane.setToolConfirmCallback([](const std::string&, const gaia::json&) {
+        return gaia::ToolConfirmResult::ALLOW_ONCE;
+    });
+
+    auto listedNames = [](const gaia::ToolRegistry& reg) {
+        std::set<std::string> names;
+        for (const auto& schema : reg.buildOpenAiToolSchemas()) {
+            names.insert(schema["function"].value("name", ""));
+        }
+        return names;
+    };
+
+    // Unrelated first turn: starting-set search won't pick any browser tool.
+    std::vector<gaia::Message> turn1 = {gaia::Message::fromUser("what is the current price of BTC")};
+    withPane.prepareTurnMessages(turn1);
+    withPane.onTurnStart();
+
+    const std::set<std::string> schemas = listedNames(withPane.toolRegistry());
+    for (const char* entry : {"browser_open", "browser_browse", "browser_snapshot"}) {
+        EXPECT_TRUE(schemas.count(entry) > 0) << entry << " missing from OpenAI tool schemas after unrelated turn";
+        EXPECT_TRUE(withPane.toolRegistry().isListed(entry)) << entry << " should stay listed";
+    }
+    for (const char* secondary : {"browser_click", "browser_type", "browser_scroll", "browser_batch",
+                                  "browser_find", "browser_back", "browser_tabs", "browser_upload",
+                                  "browser_wait_for_login"}) {
+        EXPECT_EQ(schemas.count(secondary), 0u) << secondary << " should remain held back";
+        EXPECT_FALSE(withPane.toolRegistry().isListed(secondary)) << secondary << " should remain unlisted";
+    }
+
+    // Secondary held-back tools remain runnable via call_tool.
+    const gaia::json scrollRes = withPane.toolRegistry().executeTool(
+        "call_tool", {{"name", "browser_scroll"}, {"arguments", {{"direction", "down"}, {"pages", 0.5}}}});
+    EXPECT_EQ(scrollRes.value("status", ""), "ok") << scrollRes.dump();
+    EXPECT_EQ(actCalls.load(), 1);
+
+    // On turn 2, the exact same entry tools remain listed (and secondary tools stay held back).
+    withPane.onTurnEnd();
+    std::vector<gaia::Message> turn2 = {gaia::Message::fromUser("now open reddit and check threads")};
+    withPane.prepareTurnMessages(turn2);
+    withPane.onTurnStart();
+    const std::set<std::string> schemasTurn2 = listedNames(withPane.toolRegistry());
+    EXPECT_EQ(schemasTurn2, schemas);
+
+    std::error_code ec;
+    fs::remove(discFile, ec);
+}
+
+TEST(BrowserPaneCommandTest, EntryBrowserToolsAbsentWithoutBrowserPane) {
+    const fs::path discFile = fs::temp_directory_path() / ("gaia-bp-none-" + std::to_string(gaia_getpid()) + ".json");
+    std::error_code ec;
+    fs::remove(discFile, ec);
+    EnvGuard guard("GAIA_BROWSER_PANE_DISCOVERY", discFile.u8string());
+
+    struct TestAgent : gaia::GaiaAgent {
+        using gaia::GaiaAgent::GaiaAgent;
+        using gaia::GaiaAgent::prepareTurnMessages;
+        using gaia::GaiaAgent::onTurnStart;
+    };
+
+    gaia::AgentConfig cfg;
+    cfg.silentMode = true;
+    gaia::GaiaAgent::Options opts;
+    opts.sessionId = "chat-no-pane";
+    opts.memory = false;
+    opts.automations = false;
+    opts.documents = false;
+    opts.skills = false;
+
+    TestAgent noPane(cfg, opts);
+    ASSERT_EQ(noPane.browserPane(), nullptr);
+
+    std::vector<gaia::Message> msgs = {gaia::Message::fromUser("what is the current price of BTC")};
+    noPane.prepareTurnMessages(msgs);
+    noPane.onTurnStart();
+
+    std::set<std::string> names;
+    for (const auto& schema : noPane.toolRegistry().buildOpenAiToolSchemas()) {
+        names.insert(schema["function"].value("name", ""));
+    }
+    for (const char* entry : {"browser_open", "browser_browse", "browser_snapshot"}) {
+        EXPECT_EQ(names.count(entry), 0u) << entry << " must not appear without a browser pane";
+        EXPECT_FALSE(noPane.toolRegistry().hasTool(entry));
+    }
 }
 
 TEST(BrowserPaneCommandTest, AnnouncedStepNoteNudgesWebAndBrowserSteps) {

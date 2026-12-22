@@ -18,13 +18,13 @@
       }
     },
     "jest": {
-      "commit": "9cf0581129633db08638b637a80076bc80a5e3f2",
-      "run_id": 49083501833,
+      "commit": "b38070e69679877ff50cc452d8bf5b023da1e0b5",
+      "run_id": 50620260131,
       "areas": {
         "webui/electron": {
-          "percent": 68.91,
-          "lines": 5220,
-          "covered": 3597
+          "percent": 70.2,
+          "lines": 5251,
+          "covered": 3686
         }
       }
     },
@@ -70,13 +70,13 @@
       }
     },
     "vitest": {
-      "commit": "3b6fd3f8b3cba36d9454b7daa76f77bde17d1017",
-      "run_id": 50524740955,
+      "commit": "73cade311385ae85e0d4e6d8b1d39b71b2e68934",
+      "run_id": 50639042341,
       "areas": {
         "webui/renderer": {
-          "percent": 91.04,
-          "lines": 23738,
-          "covered": 21610
+          "percent": 91.28,
+          "lines": 24874,
+          "covered": 22704
         }
       }
     }
