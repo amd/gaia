@@ -261,7 +261,7 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "Getting started \342\200\272 Find your way around",
      "- **Left:** the sidebar, with **Memory**, **Usage**, **Scheduled**, **Connectors**, **Documents**, **Skills** and your chats.\n"
-         "- **Middle:** the chat. In the message box, **+** attaches files, the shield sets what GAIA may do (**Ask before acting**, **Auto**, **Workspace** or **Full access**), and the run-mode chip says whether chat runs **Local** or in the **Cloud** (switch).\n"
+         "- **Middle:** the chat. In the message box, **+** adds files, a folder or a skill. Under it, the shield sets what GAIA may do (**Ask before acting**, **Auto**, **Workspace** or **Full access**), and the run-mode chip says whether chat runs **Local** or in the **Cloud**, and on which model (switch).\n"
          "- **Right:** the session panel, with what the answer used and what the chat changed. It opens by itself the first time GAIA makes a file in a chat.\n"
          "- **Bottom left:** where answers run, notifications, phone access and **Settings**.\n"
          "- In the desktop app, the terminal button in the chat header opens a terminal.\n"
@@ -286,9 +286,10 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "Around the message box:\n"
          "\n"
-         "- **+** attaches files, or drag them in.\n"
-         "- The shield picks the permission mode: **Ask**, **Auto**, **Workspace** or **Full access**.\n"
-         "- The run-mode chip says where chat runs, **Local** or **Cloud**; hover it for the model. Click it to switch.\n"
+         "- **+** attaches files (or drag them in), adds a folder, runs a skill, and turns on Research, a private chat or no internet.\n"
+         "- The shield under the box picks the permission mode: **Ask**, **Auto**, **Workspace** or **Full access**.\n"
+         "- The run-mode chip says where chat runs, **Local** or **Cloud**, and names the model. Click it to switch.\n"
+         "- The chip after it says which size of GAIA answers: **Fast and light** or **Full-featured**.\n"
          "- The sidebar on the left holds **Memory**, **Scheduled**, **Connectors**, **Documents**, **Skills** and your chats.",
      "",
      ""},
@@ -663,7 +664,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "What you can do \342\200\272 Ask and get answers \342\200\272 Research a topic",
-     "Turn on **Research** in the message box, or start a message with `/research`. GAIA searches the web, reads the sources and writes a report that cites each page it read.\n"
+     "Turn on **Research** in the message box's **+** menu, or start a message with `/research`. GAIA searches the web, reads the sources and writes a report that cites each page it read.\n"
          "\n"
          "**Try:** `/research` *the best time of year to visit Iceland* \302\267 The message box",
      "",
@@ -677,7 +678,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "What you can do \342\200\272 Ask and get answers \342\200\272 Keep typing while it works",
-     "Thought of something else\? Send it. Messages queue up and go out in order, or join the reply already running.\n"
+     "Thought of something else\? Send it. Messages queue up and go out in order, or join the reply already running. Changed your mind\? **Edit** takes one back.\n"
          "\n"
          "**Good for:** long tasks, where waiting for each answer breaks your flow. \302\267 Type while GAIA works",
      "",
@@ -897,28 +898,43 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 The message box",
-     "Type your message and press `Enter` to send; `Shift+Enter` starts a new line. Use **+** to attach files (or drag them in). Type `/` to run one of your skills, or turn on **Research** for a cited report.",
+     "Type your message and press `Enter` to send; `Shift+Enter` starts a new line. Use **+** to attach files (or drag them in), work in a folder, run a skill, or turn on **Research** for a cited report. Under the box you always see what GAIA may do, which model answers and where, GAIA's size, and how full the chat is.",
      "",
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 The message box \342\200\272 What each control in the message box does",
-     "- **Message box:** **+** attaches files (or drag them in), the shield picks the\n"
-         "  permission mode, the run-mode chip picks where chat runs (Local or Cloud), and\n"
-         "  Send turns into Stop while GAIA is working. In a chat, the folder chip beside it names the\n"
-         "  folder GAIA works in; click it to see and manage the chat's folders in the\n"
-         "  session panel.\n"
-         "- **Fast and light:** shown beside the run-mode chip while the Fast and\n"
-         "  light agent (`gaiacpp`) answers, so you know which agent you're talking to.\n"
-         "  Click it to open **Settings \342\200\272 Agent**. Full-featured shows no chip.\n"
-         "- **Research:** the telescope chip next to the message box. While it is on,\n"
-         "  each message in that chat is researched: GAIA searches the web, reads the\n"
-         "  sources and writes a report that cites each page it read. Turned on before a\n"
+     "- **+** opens a menu: **Attach files** (or drag them in), **Add a folder** in a\n"
+         "  new chat or **This chat's folders** in an open one, **Use a skill**,\n"
+         "  **Research**, **Internet off for this chat** and **Private chat**. The arrow\n"
+         "  keys move through it, Enter picks and Escape closes it. Whatever is on shows\n"
+         "  as a chip beside **+**; click the chip to turn it off. The folder GAIA works in\n"
+         "  shows there too, and opens the chat's folders in the session panel. With the\n"
+         "  internet off, an open chat says so in a line above the box, with **Turn on**.\n"
+         "- **The one button** says what it will do: **Send**, **Queue** while GAIA is\n"
+         "  answering, **Answer** when it asked you something, or **Stop** when the box is\n"
+         "  empty. While you type during a reply, **Stop** stays beside **Queue**.\n"
+         "- **Under the box**, from the start: the permission mode, where chat runs and on\n"
+         "  which model (**Local** or **Cloud**), **Customize** for the run modes, GAIA's\n"
+         "  size, and, once the chat has answered, **Context**: how full the model's\n"
+         "  view of the chat is. A priced cloud model adds what the chat has cost beside it. A\n"
+         "  narrow window puts them on two lines.\n"
+         "- **GAIA's size** names the agent that answers, **Fast and light** (`gaiacpp`)\n"
+         "  or **Full-featured** (`gaiapy`), and how much of it runs: Light, Balanced or\n"
+         "  Full. Click it to switch agents, or for the way to **Settings \342\200\272 Features** and\n"
+         "  **Settings \342\200\272 Agent**.\n"
+         "- **Research:** in the **+** menu. While it is on,\n"
+         "  each message in that chat is researched: GAIA searches the web, reads the",
+     "",
+     "settings.features|settings.agent"},
+    {"agent_ui",
+     "Chatting with GAIA \342\200\272 The message box \342\200\272 What each control in the message box does",
+     "  sources and writes a report that cites each page it read. Turned on before a\n"
          "  new chat's first message, it stays on in the chat that starts; other chats\n"
          "  are not affected. Typing `/research <topic>` does the same for one message. See Deep research.\n"
          "\n"
          "`Enter` sends and `Shift+Enter` starts a new line. The rest are under Shortcuts.",
      "",
-     "settings.agent"},
+     ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 The message box \342\200\272 Run a skill with /name",
      "Type `/` at the start of the box or after a space, anywhere in your message,\n"
@@ -1029,7 +1045,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Type while GAIA works",
-     "You can keep typing while a reply runs. Press Enter and your message waits in a queue above the message box, then goes out when the reply ends. Press **Add to this reply** on a queued message to add a detail to the work already running.",
+     "You can keep typing while a reply runs. Press Enter and your message waits in a queue above the message box, then goes out when the reply ends. Press **Edit** on a queued message to change it before it goes, or **Add to this reply** to add a detail to the work already running.",
      "",
      ""},
     {"agent_ui",
@@ -1040,7 +1056,10 @@ constexpr SectionEntry kSections[] = {
          "**Add to this reply** on a queued message: GAIA reads it at its next step\n"
          "without starting over, though it may not answer it separately. If the reply\n"
          "ends before reading it, it goes back in the queue. If the reply can't take it,\n"
-         "the message says so and waits to go out when the reply ends. Press **Stop** and\n"
+         "the message says so and waits to go out when the reply ends. **Edit** takes a\n"
+         "queued message out of the line and puts it back in the message box, ahead of\n"
+         "anything you have typed there; the up arrow in an empty box does the same for the\n"
+         "last one. Press **Stop** and\n"
          "anything still queued goes back into that chat's message box, even if you switch\n"
          "chats before the reply finishes.\n"
          "\n"
@@ -1207,8 +1226,9 @@ constexpr SectionEntry kSections[] = {
          "  private the button is filled and shows a crossed-out eye, the same eye that\n"
          "  marks the chat in the sidebar, and a click turns private off. A private chat\n"
          "  isn't saved to memory and can't change or erase what is already there. To\n"
-         "  keep a new chat's first message out too, open the **Remember across chats: on** chip next to\n"
-         "  the message box and choose **Private chat** before you send it.",
+         "  keep a new chat's first message out too, choose **Private chat** in the\n"
+         "  message box's **+** menu before you send it. While a chat is private the box\n"
+         "  shows a **Private** chip; click it to turn private off.",
      "",
      ""},
     {"agent_ui",
@@ -1228,7 +1248,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Long chats",
-     "In a long chat, older turns can leave the model's view while they stay saved; ask GAIA to recall anything from before. Once the context window is more than half full, a meter beside the run-mode chip shows how full it is.",
+     "In a long chat, older turns can leave the model's view while they stay saved; ask GAIA to recall anything from before. **Context**, under the message box, shows how full its view is.",
      "",
      ""},
     {"agent_ui",
@@ -1325,10 +1345,10 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Long chats \342\200\272 See how full the context is \342\200\272 The meter and the note above the message box",
-     "Once the model's context window is more than half full, a meter beside the\n"
-         "run-mode chip shows how much of it the next message carries. Until then, and with\n"
-         "an agent that doesn't report it, the figure is only in the session panel's\n"
-         "**Context & performance** section. Click the meter for the breakdown: system prompt, tools,\n"
+     "**Context**, under the message box, shows how much of the model's context window\n"
+         "the next message carries, once the chat has answered. An agent that doesn't\n"
+         "report it shows none. The session panel's **Context & performance** section has\n"
+         "the same figure. Click the meter for the breakdown: system prompt, tools,\n"
          "documents, conversation, and the room kept free for the reply.\n"
          "\n"
          "On a Lemonade Server that counts each request, the meter shows what the model\n"
@@ -1544,20 +1564,20 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 The folder GAIA works in",
-     "A new chat names the project folder GAIA works in, under the message box, when you started it from one. Click **Add a folder** to give the chat another folder it may read and write.",
+     "A new chat names the project folder GAIA works in, in the message box, when you started it from one. Choose **Add a folder** in the **+** menu to give the chat another folder it may read and write.",
      "",
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 The folder GAIA works in \342\200\272 How adding a folder works",
-     "- **A new chat** greets you and, under the message box, names the project\n"
-         "  folder GAIA works in when you started it from one. **Add a folder** gives the\n"
+     "- **A new chat** greets you and, in the message box, names the project\n"
+         "  folder GAIA works in when you started it from one. **Add a folder** in the **+** menu gives the\n"
          "  chat another folder it may read and write from its first message, the same as\n"
          "  **Add folder** in the session panel; the picked folder shows as its own chip,\n"
          "  and its **\303\227** drops it again. The chat's agent is told which folder the chat is working\n"
          "  in, so \"this folder\" means the one you picked. This works when GAIA runs\n"
          "  its agent as its own process too,\n"
          "  as an installed GAIA does. Only an agent too old to be given folders shows\n"
-         "  no **Add a folder** button; update GAIA to pick one. In the desktop app this\n"
+         "  no **Add a folder**; update GAIA to pick one. In the desktop app this\n"
          "  opens your computer's own folder picker; in a browser GAIA shows its own,\n"
          "  where hidden folders (names starting with a dot) stay out of the list until\n"
          "  you tick **Show hidden**.\n"
@@ -1970,7 +1990,7 @@ constexpr SectionEntry kSections[] = {
          "| `Enter` | Send message |\n"
          "| `Shift+Enter` | New line |\n"
          "| `Escape` | Stop agent response |\n"
-         "| `\342\206\221` (empty message box) | Edit your last message |\n"
+         "| `\342\206\221` (empty message box) | Edit your last message, or the last one queued |\n"
          "| `Escape` (editing a message) | Put the message back as it was |\n"
          "| `Ctrl+K` | Search chats |\n"
          "| `Ctrl+N` (desktop app) or `Ctrl+Shift+O` | New chat |\n"
@@ -1991,7 +2011,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Choose where GAIA runs",
-     "The chip beside Send in the message box shows where chat runs; click it to switch. The menu has up to three choices:\n"
+     "The chip under the message box shows where chat runs and on which model; click it to switch. The menu has up to three choices:\n"
          "\n"
          "- **Local**: on this PC.\n"
          "- **AMD LLM Gateway**: AMD's network. Listed only when this PC reaches the gateway, or while chat runs on it.\n"
@@ -2395,7 +2415,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Permissions",
-     "GAIA asks before it changes files, runs commands or uses tools that act for you. Answer with **Allow once**, **Always allow** or **Deny**. To be asked less, pick a mode from the shield beside the message box: **Ask before acting** (the default), **Auto**, **Workspace** or **Full access**. In **Ask before acting**, GAIA refuses a delete and tells you what to run yourself.",
+     "GAIA asks before it changes files, runs commands or uses tools that act for you. Answer with **Allow once**, **Always allow** or **Deny**. To be asked less, pick a mode from the shield under the message box: **Ask before acting** (the default), **Auto**, **Workspace** or **Full access**. In **Ask before acting**, GAIA refuses a delete and tells you what to run yourself.",
      "",
      ""},
     {"agent_ui",
@@ -3496,7 +3516,7 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "The terminal UI shares the agent with the Agent UI, and a terminal session on Full-featured restarts it on gaiapy. When the program running differs from the one picked here, the card says which one is answering; picking your choice again switches back. A switch never cuts off an answer: while the terminal is answering, it is refused with a note saying so, and you can switch once that answer finishes.\n"
          "\n"
-         "While gaiacpp is the agent, the message box shows a **Fast and light** chip beside the run-mode chip; click it to come back here. Full-featured shows no chip. Once a chat has answered, its panel's **Agent info** names the agent that answered: **Runs on Full-featured (gaiapy)**, or **Runs on Fast and light (gaiacpp)**.",
+         "A chip under the message box names the agent in use, **Fast and light** or **Full-featured**; click it to switch, or to come back here. Once a chat has answered, its panel's **Agent info** names the agent that answered: **Runs on Full-featured (gaiapy)**, or **Runs on Fast and light (gaiacpp)**.",
      "settings.agent",
      "settings.agent"},
     {"agent_ui",

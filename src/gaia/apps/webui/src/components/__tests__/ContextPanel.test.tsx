@@ -405,11 +405,9 @@ describe('ContextPanel', () => {
 const full = (over: Partial<ContextUsage> = {}) => usage({ history: 29500, used: 40000, ...over });
 
 describe('ContextMeter entry point', () => {
-    it('stays out of the composer until the window is more than half full', () => {
-        const { container, rerender } = render(<ContextMeter usage={usage({ used: 13763 })} sessionId="s1" />);
-        expect(container).toBeEmptyDOMElement();
-        rerender(<ContextMeter usage={usage({ used: 32768 })} sessionId="s1" />);
-        expect(container).toBeEmptyDOMElement();
+    it('is in the composer however full the window is, with a word beside the number', () => {
+        const { rerender } = render(<ContextMeter usage={usage({ used: 13763 })} sessionId="s1" />);
+        expect(screen.getByRole('button', { name: /^Context 21% full/ })).toHaveTextContent('Context21%');
         rerender(<ContextMeter usage={usage({ used: 45875 })} sessionId="s1" />);
         expect(screen.getByRole('button', { name: /^Context 70% full/ })).toBeInTheDocument();
     });

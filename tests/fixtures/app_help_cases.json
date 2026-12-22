@@ -25,11 +25,9 @@
           },
           {
             "app": "GAIA desktop app",
-            "title": "Settings and troubleshooting",
-            "where": [
-              "Settings › Advanced"
-            ],
-            "text_bytes": 654
+            "title": "Models, control and privacy › Choose where GAIA runs › What each mode moves",
+            "where": [],
+            "text_bytes": 876
           }
         ],
         "app_card": {
@@ -817,7 +815,7 @@
             "app": "GAIA desktop app",
             "title": "Documents, files and history › Shortcuts",
             "where": [],
-            "text_bytes": 751
+            "text_bytes": 775
           },
           {
             "app": "GAIA desktop app",
@@ -883,7 +881,7 @@
             "app": "GAIA desktop app",
             "title": "Documents, files and history › Shortcuts",
             "where": [],
-            "text_bytes": 751
+            "text_bytes": 775
           },
           {
             "app": "GAIA desktop app",

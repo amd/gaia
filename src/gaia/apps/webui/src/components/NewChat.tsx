@@ -7,13 +7,13 @@ import { AgentChip } from './AgentChip';
 import { AgentRecovery } from './AgentRecovery';
 import { BrowserPaneToggle } from './browser-pane/BrowserPane';
 import { Composer } from './Composer';
-import { FolderChip } from './FolderChip';
-import { InternetChip } from './InternetChip';
+import { useDraftFolder } from './FolderChip';
+import { InternetChip, useDraftInternetItem } from './InternetChip';
 import { RunModeChip } from './RunModeChip';
 import { NpuBackdrop } from './NpuBackdrop';
 import { PermissionModeChip } from './PermissionModeChip';
-import { PrivateChip } from './PrivateChip';
-import { readSkillsForResearch, researchNeedsSkills, ResearchChip, useResearchMode, withResearch } from './ResearchChip';
+import { PrivateChip, useDraftPrivateItem } from './PrivateChip';
+import { readSkillsForResearch, researchNeedsSkills, ResearchChip, useResearchItem, useResearchMode, withResearch } from './ResearchChip';
 import { hasGaiaBrowserCommand } from '../utils/builtinCommands';
 import { browserPaneApi, useBrowserPaneStore } from '../stores/browserPaneStore';
 import { TryChips } from './TryChips';
@@ -380,7 +380,7 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
         if (!easing) throw new Error('Motion token --ease is not set; check styles/index.css.');
         el.animate(
             [{ transform: `translateY(${before.top - top}px)` }, { transform: 'none' }],
-            { duration: durationMs('--duration-spring'), easing },
+            { duration: durationMs('--duration-slow'), easing },
         );
     });
 
@@ -395,7 +395,12 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
 
     const downloading = download?.state === 'starting' || download?.state === 'downloading';
     const activity = sending ? 'sending' : downloading ? 'download' : starting || warming !== null ? 'loading' : 'idle';
-    const folder = start?.working_folder;
+    const draftPrivate = useChatStore((s) => s.draftPrivate);
+    const setDraftPrivate = useChatStore((s) => s.setDraftPrivate);
+    const folder = useDraftFolder(start?.working_folder, starting || sending);
+    const research = useResearchItem(null, sending);
+    const internet = useDraftInternetItem(sending);
+    const privacy = useDraftPrivateItem(sending);
 
     return (
         <main className={`new-chat${docked ? ' is-docked' : ''}`} aria-label={t('newChat.label')}>
@@ -424,15 +429,22 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
                         autoFocus
                         inputRef={inputRef}
                         placeholder={researchMode ? t('composer.researchPlaceholder') : undefined}
-                        leftControls={<><PermissionModeChip sessionId={null} /><PrivateChip disabled={sending} /><InternetChip disabled={sending} /><ResearchChip sessionId={null} disabled={sending} compact /></>}
-                        rightControls={<RunModeChip />}
+                        centredIn={innerRef}
+                        addItems={folder.item ? [folder.item] : undefined}
+                        addSwitches={[research, internet, privacy]}
+                        chips={(
+                            <>
+                                {folder.chips}
+                                <ResearchChip sessionId={null} disabled={sending} />
+                                <InternetChip disabled={sending} />
+                                <PrivateChip on={draftPrivate} onOff={() => setDraftPrivate(false)} disabled={sending} />
+                            </>
+                        )}
+                        status={<><PermissionModeChip sessionId={null} /><RunModeChip /><AgentChip /></>}
                     />
                 </div>
-                <div className="new-chat-meta">
-                    {folder && <FolderChip folder={folder} disabled={starting || sending} />}
-                    {/* Under the model chip: the box's own row has no room left beside it. */}
-                    <AgentChip />
-                </div>
+                {folder.error && <p className="new-chat-error" role="alert">{folder.error}</p>}
+                {folder.picker}
                 <LibraryDocuments />
                 {warming !== null && !starting && warming.seconds >= WARM_UP_SHOWN_AFTER_S && (
                     <p className="new-chat-warmup" role="status">{warmUpLine(warming, t)}</p>

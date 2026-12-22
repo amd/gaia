@@ -871,23 +871,22 @@ for (const locale of ['en', 'ar']) {
 }
 
 for (const locale of ['en', 'ar']) {
-    test(`research mode: the chip, the box's prompt, and a chat's compact chip (${locale})`, async ({ page }) => {
+    test(`research mode: from the plus menu, as a chip, and in the box's prompt (${locale})`, async ({ page }) => {
         await open(page, '', locale);
+        await pickFromAdd(page, 'research');
         const chip = page.locator('.new-chat .composer-chip-research');
-        await expect(chip).toBeVisible();
-        await chip.click();
         await expect(chip).toHaveAttribute('aria-pressed', 'true');
         await expect(page.locator('.new-chat textarea').first()).toHaveAttribute('placeholder', /research|يبحث/);
         await shot(page, `research-on-new-chat-${locale}`);
         expect(await audit(page)).toEqual([]);
-        if (locale === 'ar') expect(await untranslated(page, '.new-chat .composer-row')).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.new-chat .composer-chip-research')).toEqual([]);
 
-        // Another chat is not affected; its own chip is an icon in the crowded box.
+        // Another chat is not affected.
         await page.goto(`/#${ANSWER_SESSION}`);
+        await expect(page.locator('.task-view .composer-input')).toBeVisible();
         const inChat = page.locator('main .composer-chip-research').first();
-        await expect(inChat).toHaveAttribute('aria-pressed', 'false');
-        await expect(inChat.locator('.composer-chip-label')).toHaveCount(0);
-        await inChat.click();
+        await expect(inChat).toHaveCount(0);
+        await pickFromAdd(page, 'research');
         await expect(inChat).toHaveAttribute('aria-pressed', 'true');
         await expect(page.locator('main textarea').first()).toHaveAttribute('placeholder', /research|يبحث/);
         await shot(page, `research-on-chat-${locale}`);
@@ -900,9 +899,9 @@ for (const locale of ['en', 'ar']) {
         await open(page, '', locale, (p) => p.route('**/api/onboarding/start', (route) => route.fulfill({
             json: { cards: [], working_folder: { path: '/home/you/.gaia/documents', name: 'documents', gaia_folder: true, choosable: true } },
         })));
-        const add = page.locator('.new-chat-meta button.new-chat-folder');
-        await expect(add).toBeVisible();
-        await expect(page.locator('.new-chat-meta')).not.toContainText('documents');
+        await page.locator('.composer-add').click();
+        await expect(page.locator('[data-add="folder"]')).toBeVisible();
+        await expect(page.locator('.new-chat .composer')).not.toContainText('documents');
         await shot(page, `new-chat-add-folder-${locale}`);
         expect(await audit(page)).toEqual([]);
     });
@@ -971,7 +970,7 @@ for (const locale of ['en', 'ar']) {
             await expect(chip).toHaveAttribute('title', locale === 'ar' ? /سريع وخفيف/ : /^Fast and light is your agent/);
             // Under the box in a new chat it has room; in a busier chat row it fades before the model name does.
             if (!hash) expect(await chip.locator('.composer-chip-label').evaluate(uncut)).toBe(true);
-            const model = page.locator('main .composer-row-right .composer-chip-wrap .composer-chip-label').last();
+            const model = modeChip(page).locator('.composer-chip-label');
             if (width > 480) expect(await model.evaluate(uncut)).toBe(true);
             await shot(page, `${hash ? 'chat' : 'new-chat'}-agent-chip-${width}-${locale}`);
             // The closed sidebar drawer waits off screen on a phone; judge the rest there.
@@ -1151,14 +1150,27 @@ for (const locale of ['en', 'ar']) {
 }
 
 for (const locale of ['en', 'ar']) {
-    test(`the memory chip opens a menu that says what Private does (${locale})`, async ({ page }) => {
-        await open(page, '', locale);
-        await page.locator('.composer-chip-memory').click();
-        const menu = page.getByRole('dialog');
-        await expect(menu.locator('.popover-item')).toHaveCount(2);
-        await shot(page, `memory-menu-${locale}`);
-        expect(await audit(page)).toEqual([]);
-    });
+    for (const [where, hash] of [['new chat', ''], ['chat', `#${ANSWER_SESSION}`]] as const) {
+        for (const width of [1440, 390]) {
+            test(`the plus menu names everything a message can take, with what each does, in a ${where} (${locale}, ${width}px)`, async ({ page }) => {
+                await page.setViewportSize({ width, height: 844 });
+                await open(page, hash, locale);
+                await page.locator('.composer-add').click();
+                const menu = page.locator('.add-menu');
+                await expect(menu.locator('[data-add="files"]')).toBeFocused();
+                expect(await menu.locator('[data-add]').evaluateAll((rows) => rows.map((el) => el.getAttribute('data-add'))))
+                    .toEqual(expect.arrayContaining(['files', 'skill', 'research', 'private']));
+                if (locale === 'ar') expect(await untranslated(page, '.add-menu')).toEqual([]);
+                await shot(page, `add-menu-${hash ? 'chat' : 'new-chat'}-${width}-${locale}`);
+                const problems = await audit(page);
+                expect(width > 480 ? problems : problems.filter((p) => /composer|popover|scrolls sideways/.test(p))).toEqual([]);
+                const box = (await menu.boundingBox())!;
+                expect(box.x).toBeGreaterThanOrEqual(0);
+                expect(box.x + box.width).toBeLessThanOrEqual(width);
+                expect(box.y).toBeGreaterThanOrEqual(0);
+            });
+        }
+    }
 }
 
 for (const locale of ['en', 'ar']) {
@@ -2854,9 +2866,9 @@ for (const [locale, reading] of [['ar', 'جارٍ قراءة طلبك'], ['en', 
     });
 }
 
-for (const locale of ['ar', 'en']) {
-    test(`the queued-message strip and its buttons stay inside the message area at 800x500 (${locale})`, async ({ page }) => {
-        await page.setViewportSize({ width: 800, height: 500 });
+for (const locale of ['ar', 'en']) for (const [width, height] of [[800, 500], [390, 844]]) {
+    test(`the queued-message strip and its buttons stay inside the message area at ${width}x${height} (${locale})`, async ({ page }) => {
+        await page.setViewportSize({ width, height });
         await page.addInitScript(holdOnReading);
         await open(page, `#${ANSWER_SESSION}`, locale);
         const box = page.getByRole('textbox').first();
@@ -2867,7 +2879,7 @@ for (const locale of ['ar', 'en']) {
         await box.press('Enter');
         const strip = page.locator('.queued-message');
         await expect(strip).toHaveCount(1);
-        await expect(strip.locator('.queued-message-steer')).toBeVisible();
+        await expect(strip.locator('.queued-message-steer')).toHaveCount(2);
         await expect(strip.locator('.queued-message-text')).toHaveAttribute('dir', 'auto');
         const spills = await strip.evaluate((row) => {
             const box = row.getBoundingClientRect();
@@ -2881,8 +2893,11 @@ for (const locale of ['ar', 'en']) {
             return problems;
         });
         expect(spills).toEqual([]);
-        await shot(page, `queued-strip-800-${locale}`);
-        expect(await audit(page)).toEqual([]);
+        await shot(page, `queued-strip-${width}-${locale}`);
+        const hidden = await strip.locator('.queued-message-text').evaluate((el) => el.scrollWidth - el.clientWidth);
+        expect(hidden, 'the message is squeezed out by its buttons').toBeLessThanOrEqual(1);
+        const problems = await audit(page);
+        expect(width > 480 ? problems : problems.filter((p) => /queued|composer|scrolls sideways/.test(p))).toEqual([]);
     });
 }
 
@@ -10489,11 +10504,11 @@ for (const locale of ['en', 'ar']) {
         expect(await audit(page)).toEqual([]);
     });
 
-    test(`a chat under half full shows no context meter in the composer (${locale})`, async ({ page }) => {
+    test(`a chat under half full shows its context in the composer, in words (${locale})`, async ({ page }) => {
         const served = await serveContext(page, locale, { ...MEASURED_CONTEXT, history: 3250, used: 13750, history_used: 3250, at_risk: [], at_risk_tokens: 0 });
         await expect.poll(served).toBeGreaterThan(0);
         await nextFrames(page);
-        await expect(page.locator('.context-meter:not(.spend-meter)')).toHaveCount(0);
+        await expect(page.locator('.context-meter:not(.spend-meter)')).toContainText(locale === 'ar' ? 'السياق' : 'Context');
         await shot(page, `context-meter-under-half-${locale}`);
         expect(await audit(page)).toEqual([]);
     });
@@ -10541,30 +10556,85 @@ test('composer chips stay whole at phone width', async ({ page }) => {
     await expect(row).toBeVisible();
     const boxes = await page.locator('.composer-chip, .composer-send').evaluateAll((els) =>
         els.map((el) => {
-            const { left, right, width } = el.getBoundingClientRect();
-            return { left, right, width };
+            const { left, right, width, top } = el.getBoundingClientRect();
+            return { left, right, width, top };
         }).filter((box) => box.width > 0),
     );
     expect(boxes.filter((box) => box.width < 24)).toEqual([]);
-    const sorted = [...boxes].sort((x, y) => x.left - y.left);
-    expect(sorted.filter((box, i) => i > 0 && box.left < sorted[i - 1].right - 1)).toEqual([]);
+    // The row wraps at this width, so only chips on one line can collide.
+    const sorted = [...boxes].sort((x, y) => x.top - y.top || x.left - y.left);
+    expect(sorted.filter((box, i) => i > 0 && box.top === sorted[i - 1].top && box.left < sorted[i - 1].right - 1)).toEqual([]);
 });
+
+/** Pick a row of the message box's plus menu. */
+async function pickFromAdd(page: Page, key: string): Promise<void> {
+    await page.locator('.composer-add').click();
+    await page.locator(`.add-menu [data-add="${key}"]`).click();
+}
+
+for (const locale of ['en', 'ar']) {
+    for (const width of [1440, 1024, 390]) {
+        test(`permission, model, size, context and cost are all on screen under the box (${locale}, ${width}px)`, async ({ page }) => {
+            await page.setViewportSize({ width, height: 844 });
+            await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+                await withMeasuredContext(p);
+                await withCloudSpending(p);
+                await withAgentPrograms(p, { current: 'gaiacpp' });
+            });
+            const status = page.locator('.composer-status');
+            for (const part of ['.composer-chip-permission', '.run-mode-chip-wrap .composer-chip', '.composer-chip-agent', '.context-meter:not(.spend-meter)', '.spend-meter']) {
+                const control = status.locator(part).first();
+                await expect(control, part).toBeInViewport({ ratio: 1 });
+                expect((await control.innerText()).trim(), `${part} is a bare icon`).not.toBe('');
+            }
+            const [gauge, cost] = [(await status.locator('.context-meter:not(.spend-meter)').boundingBox())!, (await status.locator('.spend-meter').boundingBox())!];
+            expect(Math.abs(gauge.y - cost.y), 'the context gauge and the cost are apart').toBeLessThan(4);
+            await shot(page, `composer-status-${width}-${locale}`);
+            expect(await composerOverlaps(page)).toEqual([]);
+        });
+    }
+}
+
+// An online model reports its context and its cost separately; either may come alone.
+for (const [shown, missing, prep] of [
+    ['context', '.spend-meter', async (p: Page) => { await withCloudInUse(p); await withMeasuredContext(p); }],
+    ['cost', '.context-meter:not(.spend-meter)', withCloudSpending],
+] as const) {
+    for (const width of [1440, 390]) {
+        test(`with an online model, ${shown} keeps its place when it comes alone (${width}px)`, async ({ page }) => {
+            await page.setViewportSize({ width, height: 844 });
+            await open(page, `#${ANSWER_SESSION}`, 'en', prep);
+            const status = page.locator('.composer-status');
+            await expect(modeChip(page)).toContainText('Cloud');
+            const meter = status.locator('.context-meter');
+            await expect(meter).toHaveCount(1);
+            await expect(meter).toBeInViewport({ ratio: 1 });
+            await expect(status.locator(missing)).toHaveCount(0);
+            await shot(page, `composer-online-${shown}-${width}`);
+            if (width > 480) {
+                const [row, end] = [(await status.boundingBox())!, (await meter.boundingBox())!];
+                expect(row.x + row.width - (end.x + end.width), 'it left the end of the row').toBeLessThan(24);
+            }
+            expect(await composerOverlaps(page)).toEqual([]);
+        });
+    }
+}
 
 /** Composer controls that sit on top of one another, as readable lines. */
 async function composerOverlaps(page: Page): Promise<string[]> {
-    return page.locator('.composer-row-right > *, .composer-row-right .run-mode-customize, .composer-send').evaluateAll((els) => {
+    return page.locator('.composer-status > *, .composer-status .run-mode-customize').evaluateAll((els) => {
         const boxes = els
             .map((el) => ({ name: el.className.split(' ').pop() ?? '', box: el.getBoundingClientRect(), el }))
             .filter(({ box }) => box.width > 0)
-            .sort((a, b) => a.box.left - b.box.left);
+            .sort((a, b) => a.box.top - b.box.top || a.box.left - b.box.left);
         return boxes
-            .filter((b, i) => i > 0 && !boxes[i - 1].el.contains(b.el) && b.box.left < boxes[i - 1].box.right - 1)
+            .filter((b, i) => i > 0 && b.box.top < boxes[i - 1].box.bottom && !boxes[i - 1].el.contains(b.el) && b.box.left < boxes[i - 1].box.right - 1)
             .map((b) => `${b.name} starts at ${Math.round(b.box.left)}px, under the control before it`);
     });
 }
 
 for (const locale of ['en', 'ar']) {
-    test(`a cloud chat with the side panel open keeps the run mode whole and clear of Send (${locale})`, async ({ page }) => {
+    test(`a cloud chat with the side panel open keeps the run mode whole and clear of its neighbours (${locale})`, async ({ page }) => {
         // The row that cut "Cloud" to "Cl" and slid the customize button under Send.
         await page.setViewportSize({ width: 1280, height: 860 });
         await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
@@ -10580,10 +10650,10 @@ for (const locale of ['en', 'ar']) {
         expect(await audit(page)).toEqual([]);
     });
 
-    test(`a narrow new chat keeps the run mode readable beside the memory chip (${locale})`, async ({ page }) => {
+    test(`a narrow new chat keeps the run mode readable (${locale})`, async ({ page }) => {
         await page.setViewportSize({ width: 800, height: 600 });
         await open(page, '', locale);
-        const label = page.locator('.composer-row .composer-chip-label').last();
+        const label = modeChip(page).locator('.composer-chip-label');
         await expect(label).toBeVisible();
         const shown = await label.evaluate((el) => el.clientWidth);
         const full = await label.evaluate((el) => el.scrollWidth);
@@ -10597,25 +10667,24 @@ for (const locale of ['en', 'ar']) {
         await page.setViewportSize({ width: 820, height: 640 });
         await open(page, `#${ANSWER_SESSION}`, locale, withMeasuredContext);
         await expect(page.locator('button.context-meter')).toBeVisible();
-        const label = page.locator('.composer-row .composer-chip-label').last();
+        const label = modeChip(page).locator('.composer-chip-label');
         await expect(label).toBeVisible();
         await shot(page, `composer-narrow-${locale}`);
-        // The day's spend and the context bar give way before the run mode is cut.
         const shown = await label.evaluate((el) => el.clientWidth);
         const full = await label.evaluate((el) => el.scrollWidth);
         expect(shown, `run mode cut to ${shown}px of ${full}px`).toBeGreaterThanOrEqual(full);
         expect(await audit(page)).toEqual([]);
     });
 
-    test(`a narrow window hides the chat's spend before it cuts the run mode (${locale})`, async ({ page }) => {
+    test(`a narrow window keeps the chat's spend and the run mode, on two lines if need be (${locale})`, async ({ page }) => {
         await page.setViewportSize({ width: 820, height: 640 });
         await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
             await withMeasuredContext(p);
             await withCloudSpending(p);
         });
         await expect(page.locator('button.context-meter:not(.spend-meter)')).toBeVisible();
-        await expect(page.locator('.spend-meter')).toBeAttached();
-        const label = page.locator('.composer-row .composer-chip-label').last();
+        await expect(page.locator('.spend-meter')).toBeVisible();
+        const label = modeChip(page).locator('.composer-chip-label');
         await expect(label).toBeVisible();
         await shot(page, `composer-narrow-cloud-${locale}`);
         const shown = await label.evaluate((el) => el.clientWidth);

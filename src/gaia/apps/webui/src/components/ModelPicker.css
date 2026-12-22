@@ -346,7 +346,6 @@
 /* A mode's models sit under its name, set in from the edge the list starts on. */
 .run-mode-models { padding-inline-start: 14px; }
 .run-mode-chip-wrap { display: inline-flex; align-items: center; gap: 2px; }
-/* The customize button is a chip with only an icon. */
 .composer-chip.run-mode-customize { padding-inline: 6px; }
 
 .run-mode-search-wrap {
