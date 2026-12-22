@@ -2180,7 +2180,7 @@ TEST_F(GaiacppStdio, AcceptEditsDoesNotWriteThroughALinkOutOfTheFolder) {
     EXPECT_EQ(count("needs_confirmation"), 1u);
     bool refused = false;
     for (const auto& e : events()) {
-        refused |= e.is_object() && e.value("type", "") == "tool_result" && e.dump().find("Refused") != std::string::npos;
+        refused |= e.is_object() && e.value("type", "") == "tool_result" && e.dump().find("declined") != std::string::npos;
     }
     EXPECT_TRUE(refused) << "the write is refused, not run";
     EXPECT_FALSE(fs::exists(outside / "new.txt"));
