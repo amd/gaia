@@ -8,6 +8,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
 
+### Fixed
+
+- **A reply cut off part-way keeps its text.** When the model server stops while
+  `gaiacpp` is answering, `final.answer` is what was already written plus a plain
+  sentence, with `failure: "reply_cut"` (or `"model_server_down"` when the server
+  is still down). The technical reason is in the new `failure_detail`.
+
 ## [0.3.14]
 
 Requires the `gaia` Python CLI 0.28.1+ on `PATH`, released with GAIA 0.28.1.

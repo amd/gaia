@@ -389,6 +389,11 @@ void JsonEventOutputHandler::emitRunResult(const json& result) {
     }
     flushTokens();
     resetStream();
+    // The text already streamed stands: a `final` would replace it with the reason it ends there.
+    if (status == "error" && result.contains("reply_cut")) {
+        emit({{"type", "error"}, {"detail", answer}});
+        return;
+    }
     if (status == "error" && answer.rfind(kLlmFailure, 0) == 0) {
         std::string baseUrl;
         {

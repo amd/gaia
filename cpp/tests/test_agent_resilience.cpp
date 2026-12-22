@@ -2305,8 +2305,63 @@ TEST(AgentStreaming, AStreamThatFailsAfterTextWasShownIsNotSentAgain) {
     EXPECT_EQ(mock.requestCount(), 1) << "a second send would show the first words twice";
     EXPECT_EQ(r["status"], "error");
     const std::string why = r["result"].get<std::string>();
-    EXPECT_NE(why.find("already shown"), std::string::npos) << why;
-    EXPECT_NE(why.find("upstream overloaded"), std::string::npos) << why;
+    EXPECT_EQ(why, "This answer was cut off before it was finished. The model server said: upstream overloaded. "
+                   "What was already written is kept above. Send your message again.");
+    EXPECT_EQ(r["reply_cut"]["text"], "The answer is");
+}
+
+TEST(AgentStreaming, AModelServerThatDiesMidReplyIsSaidPlainlyAndTheTextIsKept) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushDroppedSseStream("data: " + delta({{"content", "Once upon a time"}}).dump() + "\n\n");
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("Write a long story.");
+    EXPECT_EQ(mock.requestCount(), 1);
+    EXPECT_EQ(r["status"], "error");
+    EXPECT_EQ(r["result"], "The model server stopped before it finished this answer. "
+                           "What was already written is kept above. Send your message again.");
+    EXPECT_EQ(r["reply_cut"]["text"], "Once upon a time");
+    EXPECT_NE(r["reply_cut"]["detail"].get<std::string>().find("the connection was closed"), std::string::npos) << r.dump();
+}
+
+TEST(AgentStreaming, AReplyTheModelServerBreaksOffNeverShowsItsInternalWords) {
+    const std::pair<const char*, const char*> cases[] = {
+        {"llama-server was unresponsive and has been reset by the backend watchdog. The model will be reloaded automatically on retry.",
+         "The model server stopped before it finished this answer. "},
+        {"SSE stream failed: CURL error: Failure when receiving data from the peer", "This answer was cut off before it was finished. "}};
+    for (const auto& [said, cause] : cases) {
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        mock.pushSseStream("data: " + delta({{"content", "Once upon a time"}}).dump() + "\n\ndata: " +
+                              json{{"error", {{"message", said}}}}.dump() + "\n\n");
+        AgentConfig cfg = cfgFor(mock);
+        cfg.streaming = true;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        json r = agent.processQuery("Write a long story.");
+        EXPECT_EQ(r["result"], std::string(cause) + "What was already written is kept above. Send your message again.");
+        EXPECT_EQ(r["reply_cut"]["text"], "Once upon a time");
+        EXPECT_NE(r["reply_cut"]["detail"].get<std::string>().find(said), std::string::npos) << r.dump();
+    }
+}
+
+TEST(AgentStreaming, AHeadlessRunWhoseReplyKeepsBreakingOffFailsWithTheCause) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushDroppedSseStream("data: " + delta({{"content", "Once upon"}}).dump() + "\n\n");
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.headless = true;
+    cfg.llmRetries = 0;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("Write a long story.");
+    EXPECT_EQ(r["status"], "error") << "gaiacpp -p exits non-zero on it";
+    EXPECT_NE(r["result"].get<std::string>().find("the connection was closed"), std::string::npos) << r.dump();
+    EXPECT_FALSE(r.contains("reply_cut"));
 }
 
 TEST(AgentStreaming, ARequestWhoseReplyFailedIsNotLeftOpenForTheNextTurn) {
