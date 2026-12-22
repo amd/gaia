@@ -14,6 +14,7 @@
 #include <vector>
 
 #include <gaia/agent.h>
+#include <gaia/context_eviction.h>
 #include <gaia/planted_instructions.h>
 #include <gaia/tool_result_summary.h>
 
@@ -141,16 +142,20 @@ bool isSummaryCall(const json& body) {
 
 // ---- Thresholds ----
 
+// gaiacpp's guess until the server has counted the chat: a third of a token per byte.
+constexpr double kGuess = 1.0 / 3;
+
 TEST(ToolResultSummaryTest, ThresholdsAreShareOfTheWindowWithPythonsFloors) {
-    const auto at32 = trs::Thresholds::forWindow(32768);
+    const auto at32 = trs::Thresholds::forWindow(32768, kGuess);
     EXPECT_EQ(at32.summarizeTokens, 8192);
     EXPECT_EQ(at32.spillTokens, 16384);
-    const auto at128 = trs::Thresholds::forWindow(131072);
+    const auto at128 = trs::Thresholds::forWindow(131072, kGuess);
     EXPECT_EQ(at128.summarizeTokens, 32768);
     EXPECT_EQ(at128.spillTokens, 65536);
-    const auto at8 = trs::Thresholds::forWindow(8192);
+    const auto at8 = trs::Thresholds::forWindow(8192, kGuess);
     EXPECT_EQ(at8.summarizeTokens, trs::kSummarizeFloorTokens) << "the floor holds on a small window";
-    EXPECT_THROW(trs::Thresholds::forWindow(0), std::invalid_argument);
+    EXPECT_THROW(trs::Thresholds::forWindow(0, kGuess), std::invalid_argument);
+    EXPECT_THROW(trs::Thresholds::forWindow(32768, 0), std::invalid_argument);
 
     EXPECT_EQ(at32.tier(std::string(20000, 'x')), trs::Tier::Verbatim);   // ~5.6K tokens
     EXPECT_EQ(at32.tier(std::string(40000, 'x')), trs::Tier::Summarize);  // ~11K
@@ -158,16 +163,42 @@ TEST(ToolResultSummaryTest, ThresholdsAreShareOfTheWindowWithPythonsFloors) {
 }
 
 TEST(ToolResultSummaryTest, ASummaryRequestAlwaysFitsTheLoadedWindow) {
-    for (const int window : {4096, 8192, 16384, 24576, 32768, 65536, 131072, 262144}) {
-        const auto t = trs::Thresholds::forWindow(window);
-        EXPECT_GE(t.spillTokens, t.summarizeTokens) << window;
-        if (t.spillTokens > t.summarizeTokens) {
-            EXPECT_LE(t.spillTokens + trs::kSummaryRequestOverheadTokens, window)
-                << "the largest summarized result plus the request must fit a " << window << "-token window";
+    for (const double perByte : {kGuess, 0.5, 1.0}) {
+        for (const int window : {4096, 8192, 16384, 24576, 32768, 65536, 131072, 262144}) {
+            const auto t = trs::Thresholds::forWindow(window, perByte);
+            EXPECT_GE(t.spillTokens, t.summarizeTokens) << window;
+            if (t.spillTokens > t.summarizeTokens) {
+                // The largest result summarized, in bytes, at its real cost.
+                const double bytes = static_cast<double>(t.spillTokens) * trs::kEstimateCharsPerToken;
+                EXPECT_LE(bytes * perByte + trs::kSummaryRequestOverheadTokens, window)
+                    << "the largest summarized result plus the request must fit a " << window << "-token window at "
+                    << perByte << " tokens a byte";
+            }
         }
     }
-    // Python's floor would send a 16K-token summary prompt to a 16K window; here it is saved instead.
-    EXPECT_EQ(trs::Thresholds::forWindow(16384).spillTokens, 16384 - trs::kSummaryRequestOverheadTokens);
+}
+
+TEST(ToolResultSummaryTest, DenseTextOnASmallWindowIsSavedNotSentToAnOverflowingSummary) {
+    const int window = 16384;
+    const auto t = trs::Thresholds::forWindow(window, kGuess);
+    // 45,000 base64 bytes: 12,500 tokens by the 3.6-chars estimate, which once passed as summarizable
+    // at 16K, but about 15,000 real tokens, so the request would have been 18K in a 16K window.
+    std::string dense;
+    const char* const kB64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    for (size_t i = 0; dense.size() < 45000; ++i) dense += kB64[(i * 37 + i / 64) % 64];
+    ASSERT_LT(estimateTokens(dense), window - trs::kSummaryRequestOverheadTokens) << "the old cap let it through";
+    ASSERT_GT(static_cast<double>(dense.size()) * kGuess + trs::kSummaryRequestOverheadTokens, window);
+    EXPECT_EQ(t.tier(dense), trs::Tier::Spill);
+
+    // CJK in a chat the server measured at half a token a byte: the measured rate sets the cap.
+    std::string cjk;
+    while (cjk.size() < 30000) cjk += "\xE6\x96\x87\xE5\xAD\x97";  // two CJK characters
+    ASSERT_LT(estimateTokens(cjk), t.spillTokens) << "summarized at the guessed rate";
+    EXPECT_EQ(trs::Thresholds::forWindow(window, 0.5).tier(cjk), trs::Tier::Spill)
+        << "a chat measured denser than the guess saves it instead";
+
+    // Plain text the same size as the guessed cap still gets its summary.
+    EXPECT_EQ(t.tier(std::string(20000, 'x')), trs::Tier::Summarize);
 }
 
 // ---- What is never summarized ----
@@ -428,6 +459,29 @@ TEST(ToolResultSummaryAgentTest, NoFolderMeansClippedWithANoticeNotSilence) {
                           0),
               0u);
     EXPECT_EQ(console->warnings().size(), 1u);
+}
+
+TEST(ToolResultSummaryAgentTest, DenseTextOnASmallWindowIsSavedNotSummarizedPastTheWindow) {
+    testsupport::EnvGuard guard(trs::kEnvVar);
+    testsupport::setEnv(trs::kEnvVar, "on");
+    const fs::path dir = freshDir("dense");
+    bench::MockLlmServer mock;
+    mock.setHealth(health(16384));
+    mock.pushResponse(call("c1", "big", "{}"));
+    mock.pushResponse(answer("done"));
+    BigResultAgent agent(cfgFor(mock, 16384));
+    agent.initForTest();
+    agent.setToolResultFolder(dir.u8string());
+    // 45,000 bytes of base64: under the old cap by its 3.6-chars estimate, but ~15K real tokens.
+    const char* const kB64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    for (size_t i = 0; agent.output.size() < 45000; ++i) agent.output += kB64[(i * 37 + i / 64) % 64];
+
+    agent.processQuery("go");
+    const auto bodies = mock.receivedBodies();
+    for (const auto& b : bodies) EXPECT_FALSE(isSummaryCall(json::parse(b))) << "a summary call that overflows";
+    const json notice = json::parse(toolMessage(bodies, "c1"));
+    EXPECT_TRUE(notice.contains("saved_to_file"));
+    fs::remove_all(dir);
 }
 
 TEST(ToolResultSummaryAgentTest, TheTierIsSizedFromTheLoadedWindowNotTheConfiguredOne) {
