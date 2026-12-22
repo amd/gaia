@@ -80,6 +80,42 @@ describe("trusted input", () => {
     expect(reply).toMatchObject({ tabId: host.activeTabId, url: "http://127.0.0.1:5000/form.html" });
   });
 
+  test("the page is watched for the press before it is sent, and asked after the release", async () => {
+    const { host, wc, cdp } = makeHost();
+    pageSays(wc, POINT);
+    await host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
+    const calls = wc.mainFrame.executeJavaScript.mock;
+    const armAt = calls.calls.findIndex(([code]) => code.includes('addEventListener("pointerdown"'));
+    const askAt = calls.calls.findIndex(([code]) => code.includes("typeof window[key]"));
+    const sends = cdp.send.mock;
+    const pressAt = sends.calls.findIndex(([m, p]) => m === "Input.dispatchMouseEvent" && p.type === "mousePressed");
+    const releaseAt = sends.calls.findIndex(([m, p]) => m === "Input.dispatchMouseEvent" && p.type === "mouseReleased");
+    expect(armAt).toBeGreaterThanOrEqual(0);
+    expect(calls.invocationCallOrder[armAt]).toBeLessThan(sends.invocationCallOrder[pressAt]);
+    expect(calls.invocationCallOrder[askAt]).toBeGreaterThan(sends.invocationCallOrder[releaseAt]);
+  });
+
+  test("a click the page never sees fails and says to open the GAIA window", async () => {
+    const { host, wc } = makeHost();
+    wc.mainFrame.executeJavaScript.mockImplementation((code) =>
+      Promise.resolve(code.includes("scrollIntoView") ? POINT : code.includes("typeof window[key]") ? false : true)
+    );
+    await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).rejects.toMatchObject({
+      code: "not_actionable",
+      message: expect.stringContaining("open the GAIA window once"),
+    });
+  });
+
+  test("a click that navigates the page away still counts as landed", async () => {
+    const { host, wc } = makeHost();
+    wc.mainFrame.executeJavaScript.mockImplementation((code) =>
+      code.includes("typeof window[key]")
+        ? Promise.reject(new Error("Render frame was disposed before WebFrameMain could be accessed"))
+        : Promise.resolve(code.includes("scrollIntoView") ? POINT : true)
+    );
+    await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).resolves.toMatchObject({ tabId: host.activeTabId });
+  });
+
   test("typing clicks into the field, selects what it held, and inserts the text", async () => {
     const { host, wc, cdp } = makeHost();
     pageSays(wc, { ...POINT, tag: "input", type: "email" });
