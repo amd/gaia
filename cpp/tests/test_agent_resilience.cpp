@@ -3140,6 +3140,30 @@ TEST(AgentReasoningBudget, AThinkPastTheBudgetIsStoppedAndTheModelAskedToAct) {
     EXPECT_LT(nudge.size(), 250u) << "the ask rides along with every later step: " << nudge;
 }
 
+TEST(AgentReasoningBudget, AStoppedThinkWithNoCountIsNotReportedAsTheProvidersCount) {
+    bench::MockLlmServer mock;
+    mock.setModelsList(R"({"data":[{"id":"venice.deep","recipe":"cloud","max_context_window":200000}]})");
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(reasoningThen(400 * 1024, "LEAKED"));
+    const json counted = {{"choices", json::array()},
+                          {"usage", {{"prompt_tokens", 58}, {"completion_tokens", 2}, {"total_tokens", 60}}}};
+    std::string acted = reasoningThen(0, "Acted.");
+    acted.insert(acted.rfind("data: [DONE]"), "data: " + counted.dump() + "\n\n");
+    mock.pushSseStream(acted);
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = "venice.deep";
+    cfg.streaming = true;
+    cfg.reasoningBudget = 1000;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    std::vector<json> reports;
+    agent.setContextCallback([&reports](const json& usage) { reports.push_back(usage); });
+    json r = agent.processQuery("go");
+    ASSERT_EQ(r["result"], "Acted.") << r.dump();
+    ASSERT_EQ(reports.size(), 1u) << "only the counted reply is reported";
+    EXPECT_EQ(reports[0]["measured"]["prompt_tokens"], 58) << reports[0].dump();
+}
+
 TEST(AgentReasoningBudget, AThinkUnderTheBudgetOrNoBudgetIsLeftAlone) {
     for (const int budget : {0, 100000}) {
         bench::MockLlmServer mock;
