@@ -216,7 +216,11 @@ def test_reply_server_stopped_opening_matches_the_agent_and_native_wording():
         encoding="utf-8"
     )
     native_head = "GAIA's model server stopped, so this message wasn't answered. "
-    assert f'"{native_head}" + startGaia(surface)' in native_source
+    native_header = (ROOT / "cpp/agents/gaiacpp/gaia_setup.h").read_text(
+        encoding="utf-8"
+    )
+    assert f'kServerStoppedUnanswered = "{native_head}"' in native_header
+    assert "kServerStoppedUnanswered + startGaia(surface)" in native_source
     assert (
         '"Press Start the model server below, then send your message again."'
         in native_source
@@ -224,3 +228,20 @@ def test_reply_server_stopped_opening_matches_the_agent_and_native_wording():
     assert _en_template("server.reply.nativeStopped") == (
         native_head + AGENT_UI_SERVER_RESTART_HINT
     )
+
+
+def test_cut_off_reply_sentences_match_the_native_wording():
+    native_source = (ROOT / "cpp/src/agent.cpp").read_text(encoding="utf-8")
+    for name, key in (
+        ("kReplyServerStopped", "server.cut.stopped"),
+        ("kReplyConnectionLost", "server.cut.lost"),
+        ("kReplyCutOff", "server.cut.other"),
+        ("kReplyTextKept", "server.cut.kept"),
+        ("kReplySendAgain", "server.cut.sendAgain"),
+        ("kReplyTryAgain", "server.cut.tryAgain"),
+    ):
+        assert f'{name} = "{_en_template(key)}";' in native_source
+    closed = _en_template("server.cut.provider").removeprefix("{provider}")
+    assert f'kReplyProviderClosed = "{closed}";' in native_source
+    assert _en_template("server.cut.cloud") == "The cloud provider" + closed
+    assert '"The cloud provider"' in native_source

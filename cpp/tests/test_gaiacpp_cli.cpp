@@ -213,6 +213,100 @@ TEST_F(GaiacppCli, ATraceReadByAPipeCarriesNoColourCodes) {
     EXPECT_EQ(r.stdout_output.find('\x1b'), std::string::npos) << r.stdout_output;
 }
 
+TEST_F(GaiacppCli, StreamJsonShowsEachStepThenTheFinalRecordOnStdout) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("file_read", R"({"path":"note.txt"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("all done"), 100, 0, 5));
+
+    const gaia::ProcessResult r = run(mock, "", " --no-final-check --output-format stream-json");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    std::vector<json> lines;
+    std::istringstream in(r.stdout_output);
+    for (std::string line; std::getline(in, line);) {
+        if (!line.empty()) lines.push_back(json::parse(line));
+    }
+    ASSERT_GE(lines.size(), 2u) << r.stdout_output;
+    EXPECT_EQ(lines[0]["schema"], "gaiacpp.step/1") << r.stdout_output;
+    bool sawTool = false;
+    for (const auto& line : lines) sawTool = sawTool || line.value("kind", "") == "tool";
+    EXPECT_TRUE(sawTool) << r.stdout_output;
+    EXPECT_EQ(lines.back()["result"], "all done") << "the final record comes last";
+    EXPECT_EQ(lines.back()["status"], "success");
+}
+
+// One reader takes both agents: select(.type == "result") finds the record, and only the record.
+TEST_F(GaiacppCli, TheRecordAloneIsTypedResultInJsonAndStreamJson) {
+    for (const std::string format : {"json", "stream-json"}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(withUsage(toolCall("file_read", R"({"path":"note.txt"})"), 100, 0, 5));
+        mock.pushResponse(withUsage(finalAnswer("all done"), 100, 0, 5));
+        const gaia::ProcessResult r = run(mock, "", " --no-final-check --output-format " + format);
+        ASSERT_EQ(r.exitCode, 0) << format << ": " << r.stderr_output;
+        std::vector<json> results;
+        std::istringstream in(r.stdout_output);
+        for (std::string line; std::getline(in, line);) {
+            if (line.empty()) continue;
+            const json parsed = json::parse(line);
+            if (parsed.value("type", "") == "result") results.push_back(parsed);
+        }
+        ASSERT_EQ(results.size(), 1u) << format << ": " << r.stdout_output;
+        EXPECT_EQ(results[0]["result"], "all done") << format;
+    }
+}
+
+TEST_F(GaiacppCli, QuietKeepsTheRecordAndDropsTheTrace) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("file_read", R"({"path":"note.txt"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("all done"), 100, 0, 5));
+
+    const gaia::ProcessResult r = run(mock, "", " --no-final-check --quiet");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_EQ(r.stderr_output.find("file_read"), std::string::npos) << "the step trace is dropped: " << r.stderr_output;
+    const json out = json::parse(r.stdout_output);
+    EXPECT_EQ(out["result"], "all done");
+}
+
+TEST_F(GaiacppCli, StreamJsonStillWritesTheStepLogFile) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("file_read", R"({"path":"note.txt"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("all done"), 100, 0, 5));
+    const fs::path steps = dir_ / "steps.jsonl";
+
+    const gaia::ProcessResult r = run(mock, "", " --no-final-check --output-format stream-json",
+                                      {{"GAIA_STEP_LOG", steps.string()}});
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    std::ifstream in(steps);
+    ASSERT_TRUE(in.good()) << "the step log file was not written under stream-json";
+    std::string first;
+    ASSERT_TRUE(static_cast<bool>(std::getline(in, first)));
+    EXPECT_EQ(json::parse(first)["schema"], "gaiacpp.step/1");
+}
+
+TEST_F(GaiacppCli, QuietStillPrintsTheRefusalInTextMode) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("bash_execute", R"({"command":"rm note.txt"})"), 100, 0, 5));
+
+    const gaia::ProcessResult r =
+        run(mock, "", " --output-format text --quiet --accept-edits --no-final-check");
+    ASSERT_EQ(r.exitCode, 1) << r.stderr_output;
+    EXPECT_NE(r.stderr_output.find("needs your approval"), std::string::npos)
+        << "quiet must keep the one-line failure: " << r.stderr_output;
+    EXPECT_EQ(r.stderr_output.find("] bash_execute"), std::string::npos) << r.stderr_output;
+}
+
+// Any failed run, not only a refusal: the trace that named the model error went to the null sink.
+TEST_F(GaiacppCli, QuietStillPrintsWhyAModelErrorFailedTheRun) {
+    bench::MockLlmServer mock;
+    for (const std::string format : {"text", "json"}) {
+        mock.pushResponse(R"({"error":{"message":"bad request"}})", 400);
+        const gaia::ProcessResult r = run(mock, "", " --output-format " + format + " --quiet --no-final-check");
+        ASSERT_EQ(r.exitCode, 1) << format << ": " << r.stderr_output;
+        EXPECT_NE(r.stderr_output.find("status error"), std::string::npos)
+            << format << ": quiet must keep the one-line failure: " << r.stderr_output;
+        EXPECT_NE(r.stderr_output.find("LLM error"), std::string::npos) << format << ": " << r.stderr_output;
+    }
+}
+
 TEST_F(GaiacppCli, RateLimitedRetriesAreReportedInTheJsonResult) {
     bench::MockLlmServer mock;
     mock.pushResponse(R"({"error":{"message":"slow down"}})", 429, "0");
@@ -571,6 +665,21 @@ void pushReads(bench::MockLlmServer& mock, const fs::path& work, int steps) {
         mock.pushResponse(withUsage(toolCall("file_read", json{{"path", name}}.dump()), 100, 0, 5));
     }
     mock.pushResponse(withUsage(finalAnswer("all read"), 100, 0, 5));
+}
+
+// The quiet failure line carries model text to a terminal: escape sequences in it are dropped.
+TEST_F(GaiacppCli, QuietFailureLineDropsEscapeSequencesFromTheReason) {
+    bench::MockLlmServer mock;
+    std::ofstream(dir_ / "work" / "f0.txt") << 0;
+    mock.pushResponse(withUsage(toolCall("file_read", json{{"path", "f0.txt"}}.dump()), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("\x1b]0;title\x07\x1b[2Jpartly read"), 100, 0, 5));
+
+    const gaia::ProcessResult r = run(mock, "", " --max-steps 1 --quiet --no-final-check");
+    ASSERT_EQ(r.exitCode, 1) << r.stderr_output;
+    EXPECT_NE(r.stderr_output.find("status incomplete (limit)"), std::string::npos) << r.stderr_output;
+    EXPECT_NE(r.stderr_output.find("partly read"), std::string::npos) << r.stderr_output;
+    EXPECT_EQ(r.stderr_output.find('\x1b'), std::string::npos) << "an escape sequence reached stderr";
+    EXPECT_EQ(r.stderr_output.find('\x07'), std::string::npos) << "a control byte reached stderr";
 }
 
 TEST_F(GaiacppCli, TheDefaultStepLimitIsABackstopNotABudget) {
@@ -1078,6 +1187,19 @@ TEST_F(GaiacppCli, ARunThatThrowsStillPrintsOneJsonRecord) {
     EXPECT_EQ(out["error_kind"], "setup") << out.dump();
     EXPECT_NE(out.value("result", "").find("GAIA_TURN_LOG"), std::string::npos) << out.dump();
     EXPECT_NE(r.stderr_output.find("GAIA_TURN_LOG"), std::string::npos) << r.stderr_output;
+}
+
+// A stream reader takes the last line as the record, so a run that never started still ends with one.
+TEST_F(GaiacppCli, AStreamJsonRunThatThrowsStillEndsWithTheRecord) {
+    bench::MockLlmServer mock;
+    const fs::path bad = dir_ / "missing-folder" / "turns.jsonl";
+    const gaia::ProcessResult r = run(mock, bad.string(), " --output-format stream-json");
+    EXPECT_EQ(r.exitCode, 1) << r.stderr_output;
+    const json out = json::parse(r.stdout_output, nullptr, false);
+    ASSERT_TRUE(out.is_object()) << "stdout is not one JSON record: " << r.stdout_output;
+    EXPECT_EQ(out["type"], "result") << out.dump();
+    EXPECT_EQ(out["status"], "error");
+    EXPECT_EQ(out["error_kind"], "setup") << out.dump();
 }
 
 TEST_F(GaiacppCli, BadNumericFlagsAndVariablesAreUsageErrors) {

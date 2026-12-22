@@ -419,6 +419,7 @@ type ChatModel struct {
 	// first must render nothing, the second must render a warning.
 	lemonadeKnown   bool
 	lemonadeUp      bool
+	lemonadeStatus  string
 	lemonadeVersion string
 	lemonadeBaseURL string
 	// lastImagePath is the newest image the agent created this session, for

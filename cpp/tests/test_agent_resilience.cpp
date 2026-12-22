@@ -2305,8 +2305,184 @@ TEST(AgentStreaming, AStreamThatFailsAfterTextWasShownIsNotSentAgain) {
     EXPECT_EQ(mock.requestCount(), 1) << "a second send would show the first words twice";
     EXPECT_EQ(r["status"], "error");
     const std::string why = r["result"].get<std::string>();
-    EXPECT_NE(why.find("already shown"), std::string::npos) << why;
-    EXPECT_NE(why.find("upstream overloaded"), std::string::npos) << why;
+    EXPECT_EQ(why, "This answer was cut off before it was finished. The model server said: upstream overloaded. "
+                   "What was already written is kept above. Send your message again.");
+    EXPECT_EQ(r["reply_cut"]["text"], "The answer is");
+}
+
+TEST(AgentStreaming, AModelServerThatDiesMidReplyIsSaidPlainlyAndTheTextIsKept) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushDroppedSseStream("data: " + delta({{"content", "Once upon a time"}}).dump() + "\n\n");
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("Write a long story.");
+    EXPECT_EQ(mock.requestCount(), 1);
+    EXPECT_EQ(r["status"], "error");
+    EXPECT_EQ(r["result"], "The model server stopped before it finished this answer. "
+                           "What was already written is kept above. Send your message again.");
+    EXPECT_EQ(r["reply_cut"]["text"], "Once upon a time");
+    EXPECT_NE(r["reply_cut"]["detail"].get<std::string>().find("the connection was closed"), std::string::npos) << r.dump();
+}
+
+TEST(AgentStreaming, AReplyTheModelServerBreaksOffNeverShowsItsInternalWords) {
+    const std::pair<const char*, const char*> cases[] = {
+        {"llama-server was unresponsive and has been reset by the backend watchdog. The model will be reloaded automatically on retry.",
+         "The model server stopped before it finished this answer. "},
+        {"SSE stream failed: CURL error: Failure when receiving data from the peer", "This answer was cut off before it was finished. "}};
+    for (const auto& [said, cause] : cases) {
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        mock.pushSseStream("data: " + delta({{"content", "Once upon a time"}}).dump() + "\n\ndata: " +
+                              json{{"error", {{"message", said}}}}.dump() + "\n\n");
+        AgentConfig cfg = cfgFor(mock);
+        cfg.streaming = true;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        json r = agent.processQuery("Write a long story.");
+        EXPECT_EQ(r["result"], std::string(cause) + "What was already written is kept above. Send your message again.");
+        EXPECT_EQ(r["reply_cut"]["text"], "Once upon a time");
+        EXPECT_NE(r["reply_cut"]["detail"].get<std::string>().find(said), std::string::npos) << r.dump();
+    }
+}
+
+TEST(AgentStreaming, AHeadlessRunWhoseReplyKeepsBreakingOffFailsWithTheCause) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushDroppedSseStream("data: " + delta({{"content", "Once upon"}}).dump() + "\n\n");
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.headless = true;
+    cfg.llmRetries = 0;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("Write a long story.");
+    EXPECT_EQ(r["status"], "error") << "gaiacpp -p exits non-zero on it";
+    EXPECT_NE(r["result"].get<std::string>().find("the connection was closed"), std::string::npos) << r.dump();
+    EXPECT_FALSE(r.contains("reply_cut"));
+}
+
+namespace {
+// Lemonade's error events when its connection to a cloud provider drops, before and during a reply.
+const std::string kProviderClosedBeforeReply =
+    "data: {\"error\":{\"message\":\"CURL error: Server returned nothing (no headers, no data)\",\"type\":\"streaming_error\"}}\n\n";
+const std::string kProviderClosedMidReply =
+    "data: " + delta({{"content", "Once upon a time"}}).dump() +
+    "\n\ndata: {\"error\":{\"message\":\"backend connection failed during SSE stream before DONE: CURL error: Failure when "
+    "receiving data from the peer\",\"type\":\"streaming_error\"}}\n\n";
+
+AgentConfig cloudCfg(const bench::MockLlmServer& mock, const std::string& model = "fireworks.some-model") {
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = model;
+    cfg.streaming = true;
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    return cfg;
+}
+}  // namespace
+
+TEST(AgentStreaming, ACloudProviderThatDropsTheConnectionIsNamedAndTheNextMessageWorks) {
+    const std::string closed = " closed the connection before it finished. ";
+    const std::string kept = "What was already written is kept above. ";
+    const struct { std::string sse, model, who, text; } cases[] = {
+        {kProviderClosedBeforeReply, "fireworks.some-model", "Fireworks AI", ""},
+        {kProviderClosedMidReply, "fireworks.some-model", "Fireworks AI", "Once upon a time"},
+        {kProviderClosedBeforeReply, "amd.some-model", "The AMD LLM Gateway", ""}};
+    for (const auto& c : cases) {
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        mock.pushSseStream(c.sse);
+        mock.pushSseStream(sse({delta({{"content", "81"}}, "stop")}));
+        ResilienceAgent agent(cloudCfg(mock, c.model));
+        agent.initForTest();
+        const json r = agent.processQuery("Write a long story.");
+        EXPECT_EQ(r["status"], "error");
+        EXPECT_EQ(r["result"], c.who + closed + (c.text.empty() ? "" : kept) + "Try again.");
+        ASSERT_TRUE(r.contains("reply_cut")) << r.dump();
+        EXPECT_EQ(r["reply_cut"]["text"], c.text);
+        EXPECT_NE(r["reply_cut"]["detail"].get<std::string>().find("CURL error"), std::string::npos) << "kept for the log";
+        EXPECT_EQ(agent.processQuery("What is 9 * 9?")["result"], "81");
+    }
+}
+
+TEST(AgentStreaming, AHeadlessRunNamesTheCloudProviderThatDroppedTheConnection) {
+    for (const std::string& dropped : {kProviderClosedBeforeReply, kProviderClosedMidReply}) {
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        mock.pushSseStream(dropped);
+        AgentConfig cfg = cloudCfg(mock);
+        cfg.headless = true;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("Write a long story.");
+        EXPECT_EQ(r["status"], "error") << "gaiacpp -p exits non-zero on it";
+        EXPECT_EQ(r["result"], "Fireworks AI closed the connection before it finished. Try again.");
+    }
+}
+
+// Six retries kept a headless run waiting almost two minutes, each try billed.
+TEST(AgentStreaming, AHeadlessRunTriesADroppingCloudProviderThreeTimesMore) {
+    struct StopAtFirstRetry : SilentConsole {
+        Agent* agent = nullptr;
+        std::string* said;
+        explicit StopAtFirstRetry(std::string* s) : said(s) {}
+        void printWarning(const std::string& m) override {
+            if (said->empty()) *said = m;
+            agent->requestCancel();
+        }
+    };
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(kProviderClosedMidReply);
+    AgentConfig cfg = cloudCfg(mock);
+    cfg.headless = true;
+    cfg.llmRetries = 6;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    std::string said;
+    auto console = std::make_unique<StopAtFirstRetry>(&said);
+    console->agent = &agent;
+    agent.setOutputHandler(std::move(console));
+    agent.processQuery("Write a long story.");
+    EXPECT_EQ(said.rfind("Fireworks AI closed the connection before it finished. Retry 1/3 in ", 0), 0u) << said;
+}
+
+TEST(AgentStreaming, ALocalModelsBrokenConnectionIsNeverBlamedOnAProvider) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(kProviderClosedMidReply);
+    ResilienceAgent agent(cloudCfg(mock, kModel));
+    agent.initForTest();
+    const std::string why = agent.processQuery("Write a long story.")["result"];
+    EXPECT_EQ(why, "This answer was cut off before it was finished. What was already written is kept above. "
+                   "Send your message again.");
+}
+
+// Work done before the drop gets its closing answer; if that drops too, the turn says who dropped it.
+TEST(AgentStreaming, AProviderThatDropsAfterAToolRanStillGetsAskedForAClosingAnswer) {
+    for (const bool answers : {true, false}) {
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        json fields = json::object();
+        fields["tool_calls"] = json::array({{{"index", 0}, {"id", "c1"}, {"type", "function"},
+                                             {"function", {{"name", "add"}, {"arguments", R"({"a":1,"b":2})"}}}}});
+        mock.pushSseStream(sse({delta(fields, "tool_calls")}));
+        mock.pushSseStream(kProviderClosedBeforeReply);
+        mock.pushSseStream(answers ? sse({delta({{"content", "The sum is 3."}}, "stop")}) : kProviderClosedBeforeReply);
+        ResilienceAgent agent(cloudCfg(mock));
+        agent.initForTest();
+        const json r = agent.processQuery("add 1 and 2");
+        const std::string result = r["result"];
+        EXPECT_EQ(mock.requestCount(), 3);
+        if (answers) {
+            EXPECT_EQ(result.rfind("The sum is 3.", 0), 0u) << result;
+            EXPECT_FALSE(r.contains("reply_cut")) << r.dump();
+        } else {
+            EXPECT_EQ(result.rfind("Fireworks AI closed the connection before it finished. Try again.", 0), 0u) << result;
+            EXPECT_TRUE(r.contains("reply_cut")) << r.dump();
+        }
+    }
 }
 
 TEST(AgentStreaming, ARequestWhoseReplyFailedIsNotLeftOpenForTheNextTurn) {

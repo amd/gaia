@@ -48,11 +48,15 @@ def test_an_existing_fix_stops_every_step_that_could_push(job):
             "Check that Claude followed no injection",
             "Check the auto-fix outcome",
             "Notify on auto-fix failure",
+            "Upload the execution transcript",
         ):
             continue
         if s["name"] in ("Package the fix", "Upload the fix"):
             # Only reachable through the outcome step, which needs Claude to have run.
-            assert s.get("if") == "steps.outcome.outputs.outcome == 'A'", s["name"]
+            assert (
+                s.get("if")
+                == "!cancelled() && steps.exfil.outcome == 'success' && steps.outcome.outputs.outcome == 'A'"
+            ), s["name"]
             continue
         assert s.get("if") == "steps.existing.outputs.fix == ''", s["name"]
 
@@ -63,8 +67,27 @@ def test_the_outcome_is_checked_before_the_failure_notice(job):
         "Notify on auto-fix failure"
     )
     check = step(job, "Check the auto-fix outcome")
-    assert check["if"] == "steps.claude.outcome == 'success'"
+    # A failed Claude step must still be read: it may have stated its outcome
+    # before it stopped. The execution file, not the step result, gates this.
+    assert "steps.claude.outputs.execution_file" in check["if"]
+    assert "steps.claude.outcome == 'success'" not in check["if"]
     assert check["env"]["OUTCOME_FILE"] in prompt(job)
+
+
+def test_the_transcript_is_uploaded_on_failed_runs(job):
+    upload = step(job, "Upload the execution transcript")
+    assert upload["uses"].startswith("actions/upload-artifact@")
+    assert upload["with"]["path"] == "${{ steps.claude.outputs.execution_file }}"
+    assert "!cancelled()" in upload["if"]
+    assert "steps.claude.outputs.execution_file" in upload["if"]
+    assert upload["with"]["retention-days"] == 7
+    assert upload["with"]["if-no-files-found"] == "warn"
+    names = [s["name"] for s in job["steps"]]
+    assert (
+        names.index("Check the auto-fix outcome")
+        < names.index("Upload the execution transcript")
+        < names.index("Notify on auto-fix failure")
+    )
 
 
 def test_the_prompt_runs_no_command_that_writes_git_config(job):
@@ -441,7 +464,14 @@ def run_notify(job, tmp_path):
     )
     (bin_dir / "gh").chmod(0o755)
 
-    def run(exec_file, outcome, label_fails=False):
+    def run(
+        exec_file,
+        outcome,
+        label_fails=False,
+        failure_kind="agent",
+        failure_subtype="success",
+        claude_outcome="success",
+    ):
         env = {
             **os.environ,
             "LABEL_EXIT": "1" if label_fails else "0",
@@ -451,6 +481,9 @@ def run_notify(job, tmp_path):
             "REPO": "amd/gaia",
             "EXEC_FILE": exec_file,
             "OUTCOME": outcome,
+            "CLAUDE_OUTCOME": claude_outcome,
+            "FAILURE_KIND": failure_kind,
+            "FAILURE_SUBTYPE": failure_subtype,
         }
         result = subprocess.run(
             ["bash", "-e", "-c", step(job, "Notify on auto-fix failure")["run"]],
@@ -490,6 +523,77 @@ def test_an_abort_before_claude_ran_stays_silent(run_notify):
     result, calls = run_notify("", "")
     assert result.returncode == 0
     assert calls == ""
+
+
+@needs_bash
+def test_an_infrastructure_stop_stays_silent_on_the_issue(run_notify):
+    result, calls = run_notify(
+        "/tmp/exec.json", "", failure_kind="infra", failure_subtype="error_max_turns"
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls == ""
+    assert "infrastructure" in result.stdout
+    assert "error_max_turns" in result.stdout
+
+
+@needs_bash
+@pytest.mark.parametrize("outcome", ["B", "C"])
+def test_a_recorded_decision_is_not_reported_as_a_failure(run_notify, outcome):
+    result, calls = run_notify(
+        "/tmp/exec.json",
+        outcome,
+        failure_kind="infra",
+        failure_subtype="error_max_turns",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert calls == ""
+    assert "Auto-fix failed" not in result.stdout
+
+
+@needs_bash
+def test_a_recorded_fix_still_gets_its_label_on_an_infrastructure_stop(run_notify):
+    # A is finished work stranded behind the stop: no comment, but the label
+    # stays so a maintainer picks the fix up instead of it vanishing.
+    result, calls = run_notify(
+        "/tmp/exec.json",
+        "A",
+        failure_kind="infra",
+        failure_subtype="error_during_execution",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "issue edit 42 --repo amd/gaia --add-label needs-human" in calls
+    assert "issue comment 42" not in calls
+    assert "infrastructure" in result.stdout
+
+
+@needs_bash
+def test_a_recorded_fix_with_a_failed_later_step_still_notifies(run_notify):
+    # The B|C early exit does not cover A: a packaging failure after a committed
+    # fix must still label and comment rather than vanish.
+    result, calls = run_notify("/tmp/exec.json", "A")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "issue edit 42 --repo amd/gaia --add-label needs-human" in calls
+    assert "issue comment 42" in calls
+
+
+@needs_bash
+@pytest.mark.parametrize("outcome", ["A", "B", "C"])
+def test_a_decision_is_silent_only_when_the_claude_step_succeeded(run_notify, outcome):
+    # A committed fix followed by a turn-limit stop never reaches publish, so
+    # the issue must still be labelled and told, not left with a quiet A.
+    result, calls = run_notify("/tmp/exec.json", outcome, claude_outcome="failure")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "issue edit 42 --repo amd/gaia --add-label needs-human" in calls
+    assert "issue comment 42" in calls
+
+
+def test_the_notice_reads_the_classification_from_the_outcome_step(job):
+    notify = step(job, "Notify on auto-fix failure")
+    assert notify["env"]["FAILURE_KIND"] == "${{ steps.outcome.outputs.failure_kind }}"
+    assert (
+        notify["env"]["FAILURE_SUBTYPE"]
+        == "${{ steps.outcome.outputs.failure_subtype }}"
+    )
 
 
 def test_a_second_start_queues_instead_of_cancelling(job):
@@ -588,6 +692,122 @@ def test_no_outcome_puts_the_last_reply_in_the_summary(tmp_path):
     rc = autofix_outcome.main(["x", str(exec_file), str(outcome), str(summary)])
     assert rc == 0 and not outcome.exists()
     assert "> I could not reproduce it." in summary.read_text(encoding="utf-8")
+
+
+def result_transcript(subtype, is_error, text="", usage=None):
+    msgs = [
+        {
+            "type": "assistant",
+            "message": {"content": [{"type": "text", "text": "working"}]},
+        }
+    ]
+    msgs.append(
+        {
+            "type": "result",
+            "subtype": subtype,
+            "is_error": is_error,
+            "result": text,
+            "modelUsage": usage or {},
+            "total_cost_usd": 0 if usage is None else 1.5,
+        }
+    )
+    return json.dumps(msgs)
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        (result_transcript("success", False, "Looked around."), ("agent", "success")),
+        # The agent ran out of road, not the harness: still the agent's stop.
+        (
+            result_transcript("error_max_turns", True, "", {"m": {}}),
+            ("agent", "error_max_turns"),
+        ),
+        (
+            result_transcript("error_during_execution", True, "", {"m": {}}),
+            ("infra", "error_during_execution"),
+        ),
+        # Refused before reaching a model: an error result with a success subtype.
+        (result_transcript("success", True, ""), ("infra", "success")),
+        # Cut off before the CLI wrote any result record.
+        (
+            json.dumps(
+                [
+                    {
+                        "type": "assistant",
+                        "message": {"content": [{"type": "text", "text": "working"}]},
+                    }
+                ]
+            ),
+            ("infra", "no_result"),
+        ),
+    ],
+)
+def test_the_final_result_classifies_the_stop(raw, expected):
+    assert autofix_outcome.classify_transcript(raw) == expected
+
+
+def test_the_classify_command_prints_only_the_classification(tmp_path, capsys):
+    exec_file = tmp_path / "exec.json"
+    exec_file.write_text(
+        result_transcript("error_during_execution", True, "", {"m": {}})
+    )
+    assert autofix_outcome.main(["x", "classify", str(exec_file)]) == 0
+    assert capsys.readouterr().out == "infra error_during_execution\n"
+
+
+@needs_bash
+def test_an_infrastructure_stop_is_classified_by_the_outcome_check(run_step, tmp_path):
+    exec_file = tmp_path / "exec.json"
+    exec_file.write_text(
+        result_transcript("error_during_execution", True, "still working", {"m": {}})
+    )
+    result, _, outputs = run_step(
+        "Check the auto-fix outcome", exec_file=str(exec_file)
+    )
+    assert result.returncode == 1
+    assert "failure_kind=infra" in outputs
+    assert "failure_subtype=error_during_execution" in outputs
+
+
+@needs_bash
+def test_a_clean_stop_with_no_outcome_is_classified_as_the_agents(run_step, tmp_path):
+    exec_file = tmp_path / "exec.json"
+    exec_file.write_text(result_transcript("success", False, "Nothing to do."))
+    result, _, outputs = run_step(
+        "Check the auto-fix outcome", exec_file=str(exec_file)
+    )
+    assert result.returncode == 1
+    assert "failure_kind=agent" in outputs
+    assert "failure_subtype=success" in outputs
+
+
+@needs_bash
+def test_a_decline_stated_before_the_turn_ceiling_is_recovered(run_step, tmp_path):
+    exec_file = tmp_path / "exec.json"
+    msgs = [
+        {
+            "type": "assistant",
+            "message": {
+                "content": [{"type": "text", "text": "Outcome: C\nA feature request."}]
+            },
+        },
+        {
+            "type": "result",
+            "subtype": "error_max_turns",
+            "is_error": True,
+            "result": "",
+            "modelUsage": {"m": {}},
+            "total_cost_usd": 1.5,
+        },
+    ]
+    exec_file.write_text(json.dumps(msgs))
+    result, summary, outputs = run_step(
+        "Check the auto-fix outcome", exec_file=str(exec_file)
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "outcome=C" in outputs
+    assert "A feature request." in summary
 
 
 def test_an_unreadable_transcript_writes_nothing(tmp_path):

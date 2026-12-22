@@ -1419,10 +1419,17 @@ def build_parser():
     parser.add_argument(
         "--output-format",
         dest="print_output_format",
-        choices=["text", "json"],
+        choices=["text", "json", "stream-json"],
         default=None,
         help="With -p: text (default) prints the answer; json prints one result object "
-        "with steps, tool calls and tokens",
+        "with steps, tool calls and tokens; stream-json prints one JSON line per step, "
+        "then the final record",
+    )
+    parser.add_argument(
+        "--quiet",
+        dest="print_quiet",
+        action="store_true",
+        help="With -p: no step trace on stderr, only the answer or record",
     )
     parser.add_argument(
         "--verbose",
@@ -5273,13 +5280,34 @@ def _init_model_choices(args, profile: str):
         if not args.json:
             for warning in setup_plan.extra_model_fit_warnings(args.download_model):
                 print(f"[!] {warning}", file=sys.stderr)
-        if args.use_model:
-            setup_plan.choose_chat_model(args.use_model, args.acknowledge_no_fit)
         if not args.plan:
             return None
+        if args.use_model:
+            refused = _init_use_model(args)
+            if refused is not None:
+                return refused
         plan = setup_plan.build_plan(
             profile, args.skip_chat_model, extra_models=args.download_model
         )
+    except setup_plan.SetupPlanError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(plan))
+    else:
+        _print_init_plan(plan)
+    return 0
+
+
+def _init_use_model(args):
+    """Save `gaia init --use-model`'s chat model. Needs the model server running.
+
+    Returns the exit code to stop with, or None once it is saved.
+    """
+    from gaia.ui import setup_plan
+
+    try:
+        setup_plan.choose_chat_model(args.use_model, args.acknowledge_no_fit)
     except setup_plan.NeedsAcknowledgement as e:
         if args.json:
             print(json.dumps({"needs_acknowledgement": e.detail}))
@@ -5290,14 +5318,18 @@ def _init_model_choices(args, profile: str):
                 file=sys.stderr,
             )
         return INIT_NEEDS_ACK_EXIT
+    except setup_plan.ServerNotRunning:
+        print(
+            "Error: the model server is not running, so GAIA can't check this "
+            f"PC's memory for {args.use_model}. Start it with "
+            "`gaia init --server-only`, then run this again.",
+            file=sys.stderr,
+        )
+        return 2
     except setup_plan.SetupPlanError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 2
-    if args.json:
-        print(json.dumps(plan))
-    else:
-        _print_init_plan(plan)
-    return 0
+    return None
 
 
 def main(argv=None):
@@ -5357,6 +5389,7 @@ def main(argv=None):
     print_only = {
         "--model": args.print_model is not None,
         "--output-format": args.print_output_format is not None,
+        "--quiet": args.print_quiet,
         "--verbose": args.print_verbose,
         "--max-steps": args.print_max_steps is not None,
         "--time-limit": args.print_time_limit is not None,
@@ -5475,6 +5508,7 @@ def main(argv=None):
                 no_web=args.print_no_web,
                 no_skills=args.print_no_skills,
                 yes=args.print_yes,
+                quiet=args.print_quiet,
             )
         )
 
@@ -6751,7 +6785,8 @@ Let me know your answer!
         ]
         if check_only and not args.check:
             print(
-                f"Error: {', '.join(check_only)} only apply with --check. "
+                f"Error: {', '.join(check_only)} only "
+                f"{'applies' if len(check_only) == 1 else 'apply'} with --check. "
                 "Run `gaia init --check " + " ".join(check_only) + "`.",
                 file=sys.stderr,
             )
@@ -6842,6 +6877,7 @@ Let me know your answer!
             keep_trying=args.keep_trying,
             extra_models=args.download_model,
             server_only=getattr(args, "server_only", False),
+            choose_model=(lambda: _init_use_model(args)) if args.use_model else None,
         )
         sys.exit(exit_code)
 
