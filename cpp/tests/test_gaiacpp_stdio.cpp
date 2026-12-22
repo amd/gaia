@@ -2784,6 +2784,48 @@ TEST_F(GaiacppStdio, ModelCommandResolvesHybrid) {
     finish();
 }
 
+TEST_F(GaiacppStdio, ModelSwitchTakesTheContextSizeAndCloudEffortTheUserChoseInGaia) {
+    const fs::path cfg = work_ / "gaia-config.json";
+    std::ofstream(cfg) << json{{"context_sizes", {{"other-model", 49152}, {"tiny-model", 1024}}},
+                               {"cloud_reasoning_effort", "low"}}.dump();
+    configGuard_.set(cfg.string());
+    testsupport::EnvGuard pin("GAIA_CTX_SIZE");
+    pin.clear();
+    mock_.setModelsList(R"({"data":[
+        {"id":"mock-model","downloaded":true},{"id":"other-model","downloaded":true},
+        {"id":"tiny-model","downloaded":true},{"id":"fireworks.fast","recipe":"cloud","downloaded":false}]})");
+    for (int i = 0; i < 2; ++i) mock_.pushResponse(answer("ok"));
+    Start s;
+    s.unsetWindow = 32768;
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+
+    ask("/model other-model");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(agent_->config().contextSize, 49152);
+
+    ask("/model tiny-model");
+    const json refused = waitTerminal(queries_);
+    EXPECT_EQ(refused["type"], "error");
+    EXPECT_NE(refused.value("detail", "").find("below its 32768-token minimum"), std::string::npos) << refused.dump();
+    EXPECT_EQ(agent_->config().modelId, "other-model") << "a refused switch changes nothing";
+
+    ask("/model fireworks.fast");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(agent_->config().contextSize, 131072);
+    ask("hello");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(json::parse(mock_.receivedBodies().back()).value("reasoning_effort", ""), "low");
+
+    ask("/model mock-model");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(agent_->config().contextSize, 32768) << "no size is saved for this model";
+    ask("hello");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_FALSE(json::parse(mock_.receivedBodies().back()).contains("reasoning_effort"));
+    finish();
+}
+
 TEST_F(GaiacppStdio, HonorsSavedThinkingLevelsAcrossModelSwitches) {
     const fs::path cfg = work_ / "gaia-config.json";
     std::ofstream(cfg) << json{{"thinking_levels", {{"Qwen4-35B-A3B-GGUF", "low"}}}}.dump();
