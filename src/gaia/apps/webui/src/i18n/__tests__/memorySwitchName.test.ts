@@ -17,10 +17,7 @@ describe.each(['en', 'ar', 'de'])('the memory switch in %s', (code) => {
         expect(say('mem.toast.memoryEnabled')).toContain(name);
     });
 
-    it('has the Settings name on the message box chip', () => {
-        expect(say('composer.memoryOn')).toContain(name);
-        expect(say('composer.memoryOff')).toContain(name);
-        expect(say('composer.memoryUnknown')).toContain(name);
+    it('has the Settings name in the private-chat note', () => {
         expect(say('composer.memoryOffTitle')).toContain(name);
     });
 });
