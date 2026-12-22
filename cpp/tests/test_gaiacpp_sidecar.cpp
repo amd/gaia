@@ -6599,12 +6599,12 @@ TEST_F(GaiacppSidecar, WhatASmallModelIsntOfferedFollowsTheTurnsModel) {
         }
         return offered;
     };
-    const auto small = toolsOn("Gemma-4-E4B-it-GGUF");
+    const auto onGemma = toolsOn("Gemma-4-E4B-it-GGUF");
     const auto large = toolsOn("Qwen3-8B-GGUF");
-    EXPECT_TRUE(small.count("file_read"));
-    EXPECT_FALSE(small.count("generate_image"));
+    EXPECT_TRUE(onGemma.count("file_read"));
+    EXPECT_FALSE(onGemma.count("generate_image"));
     for (const char* tool : {"delegate_task", "env_inspect"}) {
-        EXPECT_FALSE(small.count(tool)) << tool;
+        EXPECT_FALSE(onGemma.count(tool)) << tool;
         EXPECT_TRUE(large.count(tool)) << tool;
     }
 }

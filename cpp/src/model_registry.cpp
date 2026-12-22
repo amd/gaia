@@ -248,7 +248,7 @@ namespace {
 // One row of model_limits.inc: a chat model, whether it is small, and the parts automatic leaves out.
 struct ModelLimit {
     std::string modelId;
-    bool small;
+    bool isSmall;
     std::vector<std::string> notOffered;
 };
 
@@ -267,7 +267,7 @@ const ModelLimit* modelLimit(const std::string& modelId) {
 
 bool isCompactModel(const std::string& modelId) {
     const ModelLimit* limit = modelLimit(modelId);
-    return limit != nullptr && limit->small;
+    return limit != nullptr && limit->isSmall;
 }
 
 const std::vector<std::string>& partsNotOffered(const std::string& modelId) {

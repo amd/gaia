@@ -3214,15 +3214,15 @@ TEST(GaiaAgentTest, ASmallModelIsToldWhichPartsItIsntOfferedAndGetsThemBackOnALa
     AgentConfig c = cfgFor(mock);
     c.nativeToolCalls = NativeToolCalls::Always;
     GaiaAgent agent(c, optionsFor(w));
-    const Offered small = offeredTo(agent, mock, "draw a picture of a cat");
-    EXPECT_FALSE(has(small.tools, "generate_image"));
-    EXPECT_NE(small.prompt.find("no helper agents on this model"), std::string::npos);
-    EXPECT_FALSE(has(small.tools, "delegate_task"));
-    EXPECT_NE(small.prompt.find("Gemma-4-E4B-it-GGUF, isn't offered creating pictures: that needs a "
+    const Offered onGemma = offeredTo(agent, mock, "draw a picture of a cat");
+    EXPECT_FALSE(has(onGemma.tools, "generate_image"));
+    EXPECT_NE(onGemma.prompt.find("no helper agents on this model"), std::string::npos);
+    EXPECT_FALSE(has(onGemma.tools, "delegate_task"));
+    EXPECT_NE(onGemma.prompt.find("Gemma-4-E4B-it-GGUF, isn't offered creating pictures: that needs a "
                                 "larger model"),
               std::string::npos)
-        << small.prompt;
-    EXPECT_EQ(small.prompt.find("## Image generation"), std::string::npos);
+        << onGemma.prompt;
+    EXPECT_EQ(onGemma.prompt.find("## Image generation"), std::string::npos);
 
     c.modelId = "Qwen3-8B-GGUF";
     agent.setConfig(c);
