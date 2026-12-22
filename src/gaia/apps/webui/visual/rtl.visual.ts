@@ -11986,6 +11986,9 @@ for (const locale of ['en', 'ar'] as const) {
             await head.scrollIntoViewIfNeeded();
             await shot(page, `document-group-closed-${where}-${locale}`);
             expect(await groupAudit(page)).toEqual([]);
+            // A name too long for the row loses its end, never its start.
+            const cut = await page.locator('.doc-group-names').evaluate((el) => el.getBoundingClientRect().left - el.querySelector('bdi')!.getBoundingClientRect().left);
+            expect(cut, 'the first name is cut at its start').toBeLessThan(1);
             // The stack sits on the side the text is read from, clear of the words.
             const [stack, words] = await Promise.all([page.locator('.doc-stack').boundingBox(), page.locator('.doc-group-text').boundingBox()]);
             if (locale === 'ar') expect(stack!.x).toBeGreaterThan(words!.x + words!.width);

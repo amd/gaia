@@ -227,7 +227,7 @@ export function DocumentGroup({ chat, cards, shown, message, latest }: DocumentG
                             </>
                         ) : open ? <span className="doc-group-names">{t('docGroup.pick')}</span> : (
                             <>
-                                <span className="doc-group-names">{names.map((d) => <bdi key={d.path} dir="ltr">{d.name}</bdi>)}</span>
+                                <span className="doc-group-names" dir="ltr">{names.map((d) => <bdi key={d.path} dir="ltr">{d.name}</bdi>)}</span>
                                 {docs.length > STACKED && <bdi dir="ltr" className="doc-group-more is-wide">+{docs.length - STACKED}</bdi>}
                                 <bdi dir="ltr" className="doc-group-more is-narrow">+{docs.length - 1}</bdi>
                             </>
