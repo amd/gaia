@@ -930,6 +930,8 @@ public:
 #endif
     }
 
+    bool branches() const { return control_; }
+
     void script(const std::string& text, State& st, int depth) {
         if (depth > kMaxDepth) {
             hide("it nests commands too deep to read");
@@ -953,6 +955,7 @@ private:
     // --- findings ---------------------------------------------------------
 
     void opaque(const std::string& why) {
+        out_.writes.complete = false;
         if (!out_.opaque.empty()) return;
         out_.opaque = why;
         out_.opaqueAt = current_;
@@ -1318,8 +1321,69 @@ private:
         out_.refusal = ws_->sharedFileRefusal(word);
     }
 
+    // Every place `field` names, for ShellWrites. A wildcard is what it matches now.
+    std::vector<std::string> placesOf(const Field& field, const State& st) {
+        std::vector<std::string> places;
+        const std::string text = field.unknown ? "" : field.text();
+        if (field.unknown || (st.folderUnknown && !isAbsolute(text)) || (!text.empty() && text[0] == '~')) {
+            out_.writes.complete = false;
+            return places;
+        }
+        for (const auto& base : st.folders) {
+            if (!field.wildcard) places.push_back(joined(base, text));
+            else if (!glob(base, field.pattern, places)) out_.writes.complete = false;
+        }
+        for (auto& place : places) {
+            while (place.size() > 1 && place.back() == '/' && place[place.size() - 2] != ':') place.pop_back();
+        }
+        return places;
+    }
+
+    // Whether path() will see everything this program changes, and where cp and mv put things.
+    void noteWrites(const std::string& name, const std::vector<Field>& fields, size_t from, const State& st) {
+        // Programs whose every change is a file they name, with the options that keep it so.
+        static const std::map<std::string, std::string> letters = {
+            {"rm", "rRfivdI"}, {"unlink", ""}, {"rmdir", "pv"}, {"mv", "finuv"},    {"cp", "rRafinupvPdL"},
+            {"touch", "acm"},  {"mkdir", "pv"}, {"tee", "ai"},  {"echo", "*"},      {"printf", "*"},
+            {"cat", "*"},      {"ls", "*"},     {"pwd", "*"},   {"cd", "*"},        {"true", "*"},
+            {"false", "*"},    {"test", "*"},   {"[", "*"},     {"head", "*"},      {"tail", "*"},
+            {"wc", "*"},       {"grep", "*"},   {"stat", "*"},  {"basename", "*"},  {"dirname", "*"},
+            {"sleep", "*"},    {"sed", "*"}};
+        static const Names words = {"--recursive", "--force", "--verbose", "--append", "--no-clobber"};
+        const auto known = letters.find(name);
+        if (known == letters.end()) {
+            out_.writes.complete = false;
+            return;
+        }
+        std::vector<Field> operands;
+        bool only = false;
+        for (size_t i = from + 1; i < fields.size(); ++i) {
+            if (only || !isOption(fields[i])) {
+                operands.push_back(fields[i]);
+                continue;
+            }
+            const std::string t = fields[i].text();
+            if (t == "--") only = true;
+            else if (known->second == "*" || words.count(t) || (name == "mkdir" && t == "--parents")) continue;
+            else if (t[1] == '-' || t.find_first_not_of(known->second, 1) != std::string::npos) out_.writes.complete = false;
+        }
+        if ((name != "cp" && name != "mv") || operands.size() < 2) return;
+        std::vector<std::string> names;
+        for (size_t i = 0; i + 1 < operands.size(); ++i) {
+            // `cp -r src/. dst` puts the contents, not the folder, in dst.
+            const std::string text = operands[i].unknown ? "" : operands[i].text();
+            const std::string last = text.substr(text.find_last_of('/') == std::string::npos ? 0 : text.find_last_of('/') + 1);
+            if (last == "." || last == "..") names.push_back("");
+            for (const auto& source : placesOf(operands[i], st)) names.push_back(fs::u8path(source).filename().u8string());
+        }
+        for (const auto& dest : placesOf(operands.back(), st)) out_.writes.into.emplace_back(dest, names);
+    }
+
     // A word a program treats as a file or folder.
     void path(const Field& field, const State& st, bool write = false) {
+        if (write || alters_) {
+            for (auto& place : placesOf(field, st)) out_.writes.paths.push_back(std::move(place));
+        }
         if (write && !field.unknown && !field.wildcard && out_.written.size() < 64) {
             for (const auto& base : st.folders) out_.written.push_back(joined(base, field.text()));
         }
@@ -1640,6 +1704,7 @@ private:
         name = gaia::detail::lowerAscii(name.substr(name.find_last_of('/') == std::string::npos ? 0 : name.find_last_of('/') + 1));
         if (name.size() > 4 && name.compare(name.size() - 4, 4, ".exe") == 0) name.resize(name.size() - 4);
 
+        noteWrites(name, fields, from, st);
         // A program this one runs (find -exec, a wrapper) is judged as itself, then this one again.
         struct KeepReader {
             bool& reader;
@@ -2345,6 +2410,8 @@ private:
                 const size_t at = letters ? t.find_first_of("efil", 1) : t.find('=');
                 const std::string value = at == std::string::npos ? "" : t.substr(at + 1);
                 const char letter = letters && at != std::string::npos ? t[at] : 0;
+                // -i.bak keeps the old file under another name.
+                if ((letter == 'i' || longIs(t, "--in-place")) && !value.empty()) out_.writes.complete = false;
                 if (letter == 'e' || longIs(t, "--expression")) {
                     if (!value.empty()) scripts.push_back(value);
                     else if (i + 1 < fields.size()) scripts.push_back(text(++i));
@@ -2959,6 +3026,8 @@ ShellJudgement judgeShellCommand(const std::string& command, const std::string& 
     }
     Judge judge(ws, env, out);
     judge.script(command, st, 0);
+    // Which branch runs, and what each round of a loop names, is not known here.
+    if (judge.branches()) out.writes.complete = false;
     // A link that appears part-way through a line can't be followed by a check made before the line runs.
     if (out.compound && (judge.unpacks_ || judge.movesLinks_) && out.opaque.empty()) {
         out.opaque = judge.unpacks_ ? "it unpacks an archive, and the archive may hold links: run the unpack as its own command"

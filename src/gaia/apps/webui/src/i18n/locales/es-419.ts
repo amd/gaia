@@ -3201,7 +3201,6 @@ const messages: Messages = {
     'setup.agent.compare': 'Comparar los dos',
     'setup.agent.gaiapyMore': 'Completo ({name}) tiene todas las herramientas y funciones, y es el más probado. Usa más memoria y tarda más en iniciar.',
     'setup.agent.gaiacppMore': 'Rápido y ligero ({name}) inicia en una fracción de segundo y usa unos pocos megabytes de memoria. Comparado con Completo, cambia estas cosas:',
-    'setup.agent.diff.undo': 'Los cambios de archivos que haga no se pueden deshacer desde el chat.',
     'setup.agent.diff.search': 'La búsqueda en documentos coincide con palabras, no con el significado.',
     'setup.agent.diff.media': 'No puede transcribir audio, convertir un documento en voz, crear música, leer tu correo ni usar páginas en el panel del navegador.',
     'setup.agent.diff.context': 'El medidor de contexto muestra qué tan llena está la conversación solo en un Lemonade Server que cuenta cada solicitud.',

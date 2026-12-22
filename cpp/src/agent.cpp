@@ -4,6 +4,7 @@
 #include "gaia/agent.h"
 #include "gaia/context_eviction.h"
 #include "gaia/context_load.h"
+#include "gaia/file_changes.h"
 #include "gaia/history_summary.h"
 #include "gaia/http_client.h"
 #include "gaia/ignore.h"
@@ -3230,7 +3231,9 @@ bool Agent::connectMcpServer(const std::string& name, const json& config, std::s
             // Capture server name and tool name; use callMcpTool for auto-reconnect
             std::string serverName = name;
             std::string originalToolName = mcpTool.name;
-            toolInfo.callback = [this, serverName, originalToolName](const json& args) -> json {
+            const bool mayWrite = mcpTool.requiresConfirmation();
+            toolInfo.callback = [this, serverName, originalToolName, mayWrite](const json& args) -> json {
+                if (mayWrite) noteUntrackedWork("mcp", serverName + ": " + originalToolName);
                 return callMcpTool(serverName, originalToolName, args);
             };
 
