@@ -59,6 +59,9 @@ GAIA_API bool isDestructiveBrowserLabel(const std::string& label);
 /// to URL + Title + a short compaction note. Returns the number of compacted messages.
 GAIA_API size_t compactBrowserSnapshots(std::vector<Message>& messages);
 
+/// Prune oldest regular non-symlink `pane_*.png` screenshots in `dir`, keeping at most `maxFiles`.
+GAIA_API void pruneOldScreenshots(const std::string& dir, size_t maxFiles = 100);
+
 /// Per-chat session state for driving GAIA desktop's side browser pane.
 class GAIA_API BrowserPaneSession {
 public:

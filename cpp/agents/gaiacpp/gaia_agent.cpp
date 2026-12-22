@@ -740,11 +740,15 @@ void GaiaAgent::registerTools() {
     if (browserPaneReachable()) {
         browserPane_ = std::make_shared<BrowserPaneSession>(
             options_.sessionId, options_.internetOff, [this] { return isCancelled(); });
+        static constexpr size_t kMaxSavedBrowserScreenshots = 50;
         browserPane_->setOnScreenshotSaved([this](const std::string& path) {
             std::lock_guard<std::mutex> lock(browserScreenshotsMu_);
             if (std::find(savedBrowserScreenshots_.begin(), savedBrowserScreenshots_.end(), path) ==
                 savedBrowserScreenshots_.end()) {
                 savedBrowserScreenshots_.push_back(path);
+                if (savedBrowserScreenshots_.size() > kMaxSavedBrowserScreenshots) {
+                    savedBrowserScreenshots_.erase(savedBrowserScreenshots_.begin());
+                }
             }
         });
         BrowserPaneSession::registerTools(

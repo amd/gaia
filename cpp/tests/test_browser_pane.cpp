@@ -3785,3 +3785,165 @@ TEST(BrowserPaneScreenshotTest, RefusesOriginChangeOrNeedsConfirmErrorWithoutAut
 
     fs::remove_all(tmpDir, ec);
 }
+
+TEST(BrowserPaneScreenshotTest, PrunesOldRegularScreenshotsLeavingNewestUnrelatedAndSymlinks) {
+    const fs::path tmpDir = fs::temp_directory_path() / ("gaia-bp-prune-" + std::to_string(gaia_getpid()));
+    std::error_code ec;
+    fs::remove_all(tmpDir, ec);
+    fs::create_directories(tmpDir);
+
+    const std::vector<std::string> names = {
+        "pane_20260101_000001_aaaaaa.png",
+        "pane_20260101_000002_bbbbbb.png",
+        "pane_20260101_000003_cccccc.png",
+        "pane_20260101_000004_dddddd.png",
+        "pane_20260101_000005_eeeeee.png",
+    };
+    for (const auto& name : names) {
+        std::ofstream(tmpDir / name, std::ios::binary) << "png";
+    }
+    const fs::path unrelated = tmpDir / "keep.png";
+    std::ofstream(unrelated, std::ios::binary) << "keep";
+
+#ifndef _WIN32
+    const fs::path symlinkPath = tmpDir / "pane_00000000_000000_link.png";
+    fs::create_symlink(unrelated, symlinkPath, ec);
+    ASSERT_FALSE(ec) << ec.message();
+#endif
+
+    // Missing directory is ignored without throwing.
+    EXPECT_NO_THROW(gaia::pruneOldScreenshots((tmpDir / "does-not-exist").u8string(), 3));
+
+    gaia::pruneOldScreenshots(tmpDir.u8string(), 3);
+
+    EXPECT_FALSE(fs::exists(tmpDir / names[0]));
+    EXPECT_FALSE(fs::exists(tmpDir / names[1]));
+    EXPECT_TRUE(fs::is_regular_file(tmpDir / names[2]));
+    EXPECT_TRUE(fs::is_regular_file(tmpDir / names[3]));
+    EXPECT_TRUE(fs::is_regular_file(tmpDir / names[4]));
+    EXPECT_TRUE(fs::is_regular_file(unrelated));
+#ifndef _WIN32
+    EXPECT_TRUE(fs::is_symlink(symlinkPath));
+#endif
+
+    fs::remove_all(tmpDir, ec);
+}
+
+TEST(BrowserPaneScreenshotTest, CapsSavedBrowserScreenshotsListAt50) {
+    struct TestAgent : gaia::GaiaAgent {
+        using gaia::GaiaAgent::GaiaAgent;
+        using gaia::GaiaAgent::toolRegistry;
+    };
+
+    const std::string token = "test-cap-token";
+    const std::string pngB64 =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const std::string activeUrl = "https://example.com/cap";
+
+    httplib::Server bridge;
+    bridge.Post("/v1/origin", [&](const httplib::Request& req, httplib::Response& res) {
+        if (req.get_header_value("Authorization") != "Bearer " + token) {
+            res.status = 401;
+            return;
+        }
+        res.set_content(gaia::json({{"tabId", "t1"}, {"url", activeUrl}, {"origin", "https://example.com"}}).dump(),
+                        "application/json");
+    });
+    bridge.Post("/v1/screenshot", [&](const httplib::Request& req, httplib::Response& res) {
+        if (req.get_header_value("Authorization") != "Bearer " + token) {
+            res.status = 401;
+            return;
+        }
+        res.set_content(gaia::json({
+            {"png", pngB64},
+            {"width", 100},
+            {"height", 100},
+            {"url", activeUrl},
+        }).dump(), "application/json");
+    });
+    const int bridgePort = bridge.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(bridgePort, 0);
+    std::thread bridgeThread([&] { bridge.listen_after_bind(); });
+
+    httplib::Server llm;
+    llm.Post("/api/v1/chat/completions", [&](const httplib::Request&, httplib::Response& res) {
+        res.set_content(gaia::json({
+            {"choices", gaia::json::array({
+                {{"message", {{"role", "assistant"}, {"content", "ok"}}}},
+            })},
+        }).dump(), "application/json");
+    });
+    const int llmPort = llm.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(llmPort, 0);
+    std::thread llmThread([&] { llm.listen_after_bind(); });
+
+    struct StopGuard {
+        httplib::Server& b;
+        std::thread& bt;
+        httplib::Server& l;
+        std::thread& lt;
+        ~StopGuard() {
+            b.stop();
+            if (bt.joinable()) bt.join();
+            l.stop();
+            if (lt.joinable()) lt.join();
+        }
+    } stopGuard{bridge, bridgeThread, llm, llmThread};
+
+    const fs::path tmpDir = fs::temp_directory_path() / ("gaia-bp-cap-" + std::to_string(gaia_getpid()));
+    std::error_code ec;
+    fs::remove_all(tmpDir, ec);
+    const fs::path wsDir = tmpDir / "workspace";
+    const fs::path gaiaHomeDir = tmpDir / "gaia-home";
+    fs::create_directories(wsDir);
+    fs::create_directories(gaiaHomeDir);
+    const fs::path discFile = tmpDir / "disc.json";
+    {
+        std::ofstream out(discFile);
+        out << gaia::json({{"port", bridgePort}, {"token", token}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
+    }
+    EnvGuard discGuard("GAIA_BROWSER_PANE_DISCOVERY", discFile.u8string());
+    EnvGuard homeGuard("GAIA_HOME", gaiaHomeDir.u8string());
+
+    gaia::AgentConfig cfg;
+    cfg.silentMode = true;
+    cfg.baseUrl = "http://127.0.0.1:" + std::to_string(llmPort) + "/api/v1";
+    cfg.modelId = "mock-vision";
+    gaia::GaiaAgent::Options opts;
+    opts.memory = false;
+    opts.automations = false;
+    opts.documents = false;
+    opts.skills = false;
+    opts.vision = true;
+    opts.scratchDir = false;
+    opts.workspaceRoots = {wsDir.u8string()};
+    opts.sessionId = "chat-cap";
+
+    TestAgent agent(cfg, opts);
+    auto& reg = agent.toolRegistry();
+    reg.setConfirmCallback([](const std::string&, const gaia::json&) {
+        return gaia::ToolConfirmResult::ALLOW_ONCE;
+    });
+
+    std::vector<std::string> paths;
+    paths.reserve(52);
+    for (int i = 0; i < 52; ++i) {
+        auto res = reg.executeTool("browser_screenshot", gaia::json::object());
+        ASSERT_EQ(res.value("status", ""), "success") << res.dump();
+        paths.push_back(res.value("image_path", ""));
+    }
+
+    // Oldest two were evicted once the list exceeded 50.
+    for (int i = 0; i < 2; ++i) {
+        auto evicted = reg.executeTool("analyze_image", {{"path", paths[i]}, {"question", "what?"}});
+        EXPECT_EQ(evicted.value("status", ""), "error");
+        EXPECT_NE(evicted.value("error", "").find("Refused:"), std::string::npos) << evicted.dump();
+    }
+    // Entry #3 (oldest retained) and entry #52 (newest) remain readable.
+    auto oldestKept = reg.executeTool("analyze_image", {{"path", paths[2]}, {"question", "what?"}});
+    EXPECT_EQ(oldestKept.value("status", ""), "success") << oldestKept.dump();
+    auto newestKept = reg.executeTool("analyze_image", {{"path", paths[51]}, {"question", "what?"}});
+    EXPECT_EQ(newestKept.value("status", ""), "success") << newestKept.dump();
+
+    fs::remove_all(tmpDir, ec);
+}

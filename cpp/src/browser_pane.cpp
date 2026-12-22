@@ -43,6 +43,7 @@ namespace gaia {
 namespace {
 
 constexpr int kBridgeProtocol = 1;
+constexpr size_t kMaxBrowserScreenshots = 100;
 constexpr const char* kRefAttr = "data-gaia-ref";
 constexpr const char* kPickAttr = "data-gaia-pick";
 
@@ -738,12 +739,50 @@ std::string writeScreenshotPngAtomic(const std::string& pngBytes) {
         std::filesystem::remove(tmpPath, rmEc);
         throw std::runtime_error("Could not save screenshot file " + finalPath.u8string() + ": " + renEc.message());
     }
+    pruneOldScreenshots(dir.u8string(), kMaxBrowserScreenshots);
     std::error_code canonEc;
     const std::filesystem::path canon = std::filesystem::canonical(finalPath, canonEc);
     return (canonEc ? finalPath : canon).u8string();
 }
 
 } // namespace
+
+void pruneOldScreenshots(const std::string& dir, size_t maxFiles) {
+    if (dir.empty()) return;
+    std::error_code ec;
+    std::filesystem::directory_iterator it(
+        std::filesystem::u8path(dir), std::filesystem::directory_options::skip_permission_denied, ec);
+    if (ec) return;
+
+    constexpr const char* kPrefix = "pane_";
+    constexpr size_t kPrefixLen = 5;
+    constexpr const char* kSuffix = ".png";
+    constexpr size_t kSuffixLen = 4;
+
+    std::vector<std::pair<std::string, std::filesystem::path>> files;
+    const std::filesystem::directory_iterator end;
+    for (; !ec && it != end; it.increment(ec)) {
+        std::error_code statusEc;
+        const std::filesystem::file_status st = it->symlink_status(statusEc);
+        if (statusEc || std::filesystem::is_symlink(st) || !std::filesystem::is_regular_file(st)) {
+            continue;
+        }
+        const std::string name = it->path().filename().u8string();
+        if (name.size() <= kPrefixLen + kSuffixLen ||
+            name.compare(0, kPrefixLen, kPrefix) != 0 ||
+            name.compare(name.size() - kSuffixLen, kSuffixLen, kSuffix) != 0) {
+            continue;
+        }
+        files.emplace_back(name, it->path());
+    }
+    if (files.size() <= maxFiles) return;
+    std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    const size_t removeCount = files.size() - maxFiles;
+    for (size_t i = 0; i < removeCount; ++i) {
+        std::error_code rmEc;
+        std::filesystem::remove(files[i].second, rmEc);
+    }
+}
 
 std::string fenceBrowserPage(const std::string& url, const std::string& title, const std::string& body) {
     const std::string tag = "UNTRUSTED PAGE CONTENT_" + randomFenceTag();
