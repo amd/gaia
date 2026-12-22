@@ -432,6 +432,20 @@ describe('the thank-you after a long job', () => {
         expect(await finish()).toBe('love');
     });
 
+    it('does not count the time GAIA waited for you', async () => {
+        await driveSend();
+        const now = vi.spyOn(Date, 'now');
+        const start = useChatStore.getState().turnStarts[SESSION.id];
+        act(() => { now.mockReturnValue(start + 5_000); useChatStore.getState().setAwaitingUser(true); });
+        act(() => { now.mockReturnValue(start + 95_000); useChatStore.getState().setAwaitingUser(false); });
+        await act(async () => {
+            now.mockReturnValue(start + 100_000);
+            capturedCallbacks!.onDone({ type: 'done', content: 'The report is in your folder.', message_id: 7 } as StreamEvent);
+        });
+        now.mockRestore();
+        expect(useChatStore.getState().gaiaMood).toBeNull();
+    });
+
     it.each<[string, Partial<StreamEvent>, number]>([
         ['a quick answer', {}, 0.2],
         ['a stopped job', { cancelled: true }, 2],
