@@ -223,7 +223,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Getting started › Setup in detail › Customize › Every choice on Customize",
-        "**What you'll get** shows the result of those choices. A chat model you\nalready chose that is too big for this PC's memory, or a selection too big for\nthe disk, gets a warning with the numbers, and you can still go ahead.\n\nIf the disk is too full for the chat model or for GAIA itself, **Download and\nstart** stays off. The screen says which drive is short and how much to free;\nfree it, then press **Check again**. A chat model already on this PC needs no\nroom for its download.",
+        "**What you'll get** shows the result of those choices. A chat model you\nalready chose that is too big for this PC's memory, or a selection too big for\nthe disk, gets a warning with the numbers, and you can still go ahead.\n\nIf the disk is too full for the chat model or for GAIA itself, **Download and\nstart** stays off. The screen says which drive is short and how much to free;\nfree it, then press **Check again**, or pick a smaller chat model under\n**Customize**. A chat model already on this PC needs no\nroom for its download.",
     ),
     (
         "agent_ui",
@@ -1488,7 +1488,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Settings and troubleshooting",
-        'Open Settings from the gear at the bottom of the sidebar, or with `Ctrl+,` (`⌘,` on macOS). To find a setting by name, type in **Search settings** above the tabs: it also knows other names ("dark mode" finds Appearance) and forgives a typo. If something goes wrong, start with the logs: **Settings → Advanced → Logs → View logs**.\n\nTo use GAIA from your phone, see the Phone App guide.',
+        'Open Settings from the gear at the bottom of the sidebar, or with `Ctrl+,` (`⌘,` on macOS). To find a setting by name, type in **Search settings** above the tabs: it also knows other names ("dark mode" finds Appearance) and forgives a typo. If something goes wrong, start with the logs: **Settings → Advanced → Logs → View logs**.\n\nOn a phone or in a narrow window, Settings opens on the list of tabs, with the search on top. Pick one to see it on its own, and **Back to Settings** returns to the list. A button that opens one tab, such as **Connectors** in the sidebar, goes straight to it.\n\nTo use GAIA from your phone, see the Phone App guide.',
     ),
     (
         "agent_ui",

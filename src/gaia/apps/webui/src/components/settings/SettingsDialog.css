@@ -43,6 +43,11 @@
     font-weight: 500;
 }
 
+/* A real box only on a phone, where it stays put above the scrolling list. */
+.settings-nav-head {
+    display: contents;
+}
+
 /* No shrinking: a full column scrolls, rather than squeezing a wrapped label out of its button. */
 .settings-nav-item {
     flex-shrink: 0;
@@ -919,50 +924,107 @@
         border-radius: 0;
     }
 
+    /* The section list fills the screen; a section replaces it (SettingsDialog.tsx). */
     .settings-nav {
-        flex-direction: row;
+        flex: 1;
+        gap: 0;
         width: 100%;
-        padding-block: 10px;
-        padding-inline: 10px 52px;
-        /* Wrap, don't scroll: a clipped "Privac…" hides that more tabs exist. */
-        flex-wrap: wrap;
-        overflow-y: visible;
+        min-height: 0;
+        padding-block: 0 12px;
+        padding-inline: 8px;
         border-inline-end: none;
-        border-bottom: 1px solid var(--border-light);
+        /* A row focused on the way back stops below the pinned head. */
+        scroll-padding-block-start: 116px;
+    }
+
+    .settings-nav-head {
+        position: sticky;
+        top: 0;
+        z-index: 1;
+        display: flex;
+        flex: none;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        padding-block: 4px 8px;
+        background: var(--bg-sidebar);
     }
 
     .settings-nav-title {
-        display: none;
+        padding: 0 8px;
+        border-radius: var(--radius-sm);
+        font-size: 18px;
     }
 
     .settings-nav .settings-nav-search {
-        flex-basis: 100%;
-        margin-block-end: 0;
+        flex: 1 0 100%;
+        min-height: 44px;
+        margin-block: 4px 0;
     }
 
     .settings-nav-item {
-        white-space: nowrap;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        min-height: 48px;
+        padding-inline: 8px;
+        color: var(--text-primary);
+        font-size: 15px;
     }
 
-    /* A hit carries its tab's name under it, so it wraps on its own row. */
     .settings-nav-hit {
-        flex-basis: 100%;
-        white-space: normal;
+        flex-direction: column;
+        align-items: flex-start;
+        justify-content: center;
+        gap: 1px;
+    }
+
+    .settings-nav-empty {
+        padding-inline: 8px;
+    }
+
+    .settings-nav-chevron {
+        flex: none;
+        color: var(--text-muted);
     }
 
     .settings-close {
-        top: 10px;
-        inset-inline-end: 10px;
+        width: 44px;
+        height: 44px;
+    }
+
+    .settings-nav .settings-close {
+        position: static;
+        background: none;
+    }
+
+    .settings-body .settings-close {
+        top: 4px;
+        inset-inline-end: 8px;
+    }
+
+    .settings-back {
+        min-height: 44px;
+        margin-block: 4px 0;
+        margin-inline: 6px 60px;
+        padding-inline: 6px 10px;
+        font-size: 15px;
+    }
+
+    /* Inside the button: the sticky title right below would cover a ring drawn outside. */
+    .settings-back:focus-visible {
+        outline-offset: -2px;
     }
 
     .settings-scroll {
-        padding: 18px 16px 28px;
+        padding: 10px 16px 28px;
     }
 
     .settings-scroll > .settings-pane > .settings-pane-title {
-        top: -18px;
-        margin: -18px -16px 0;
-        padding: 18px 16px 10px;
+        top: -10px;
+        margin: -10px -16px 0;
+        padding: 10px 16px;
     }
 
     .model-in-use-field {

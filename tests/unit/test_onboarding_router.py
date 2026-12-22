@@ -192,6 +192,7 @@ def test_preflight_blocks_when_the_default_model_does_not_fit_on_disk(
     assert short["free_gb"] == 10.0
     assert short["free_up_gb"] == pytest.approx(short["need_gb"] - 10.0, abs=0.11)
     assert short["path"] == str(models_drive.path)
+    assert short["model"] == QWEN4
 
 
 @pytest.fixture
@@ -245,7 +246,22 @@ def test_preflight_still_blocks_a_full_gaia_drive_with_the_model_downloaded(
         "free_gb": 0.5,
         "free_up_gb": 1.6,
         "path": str(gaia_home_dir),
+        "model": None,
     }
+
+
+@pytest.mark.allow_network
+def test_preflight_names_gaias_own_drive_first_when_both_are_short(
+    qwen4_pc, models_drive, gaia_home_dir
+):
+    # No other model helps while GAIA's own drive is full.
+    models_drive.free_gb = 10.0
+
+    body = qwen4_pc(home_free_gib=0.5)
+
+    assert len(body["blockers"]) == 2
+    assert body["disk_short"]["path"] == str(gaia_home_dir)
+    assert body["disk_short"]["model"] is None
 
 
 @pytest.mark.allow_network
@@ -267,6 +283,7 @@ def test_preflight_blocks_a_full_models_drive_with_the_model_downloaded(
         "free_gb": 0.5,
         "free_up_gb": 1.5,
         "path": str(models_drive.path),
+        "model": None,
     }
 
 
