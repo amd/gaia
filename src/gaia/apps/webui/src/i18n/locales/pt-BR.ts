@@ -5485,7 +5485,6 @@ const messages: Messages = {
     'browserPane.chromeImport.successSummaryWithHistory.other': '{n} sites e o histórico de navegação importados para o GAIA Browser.',
     'browserPane.chromeImport.successHistoryOnly.one': '{n} entrada do histórico importada para o GAIA Browser.',
     'browserPane.chromeImport.successHistoryOnly.other': '{n} entradas do histórico importadas para o GAIA Browser.',
-    'browserPane.chromeImport.openGmail': 'Abrir Gmail',
     'browserPane.chromeImport.done': 'Concluído',
     'browserPane.chromeImport.lastSyncedFrom': 'Última sincronização de {profile}.',
     'browserPane.chromeImport.lastSynced': 'Sincronizado anteriormente do seu navegador.',

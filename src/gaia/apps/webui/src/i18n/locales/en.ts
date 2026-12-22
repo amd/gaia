@@ -5730,7 +5730,6 @@ export const enMessages = {
     'browserPane.chromeImport.successSummaryWithHistory.other': 'Imported {n} sites and browsing history into GAIA Browser.',
     'browserPane.chromeImport.successHistoryOnly.one': 'Imported {n} history entry into GAIA Browser.',
     'browserPane.chromeImport.successHistoryOnly.other': 'Imported {n} history entries into GAIA Browser.',
-    'browserPane.chromeImport.openGmail': 'Open Gmail',
     'browserPane.chromeImport.done': 'Done',
     'browserPane.chromeImport.lastSyncedFrom': 'Last synced from {profile}.',
     'browserPane.chromeImport.lastSynced': 'Previously synced from your browser.',
