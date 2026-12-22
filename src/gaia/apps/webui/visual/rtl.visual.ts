@@ -3291,7 +3291,7 @@ for (const { lang, kept } of [{ lang: 'en', kept: true }, { lang: 'en', kept: fa
         await expect(strip.locator('.kind-speed .resource-value')).toHaveText(kept ? '38.9 tok/s' : '– tok/s');
         await expect(strip.locator('.kind-reading .resource-value')).toHaveText(kept ? '715 tok/s' : '– tok/s');
         await strip.locator('.kind-speed').hover();
-        await expect(strip.locator('.kind-speed .resource-tip')).toContainText(lang === 'ar' ? 'تعذّر قياس الإجابة الأخيرة' : 'too short');
+        await expect(strip.locator('.kind-speed .resource-tip')).toContainText(lang === 'ar' ? 'كانت الإجابة أقصر' : 'too short');
         expect(await audit(page)).toEqual([]);
         await page.screenshot({ path: `visual/test-results/speed-unmeasured-${lang}-${kept ? 'kept' : 'dash'}-${info.project.name}.png` });
     });

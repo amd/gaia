@@ -5,6 +5,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { SlidersHorizontal, X } from 'lucide-react';
 import { useResourceUsage } from '../hooks/useResourceUsage';
 import * as api from '../services/api';
+import { knownSpeedReason } from '../utils/liveStatus';
 import { formatUsd } from '../utils/format';
 import { log } from '../utils/logger';
 import { useT, type Translate } from '../i18n/useT';
@@ -77,6 +78,8 @@ export interface ModelStats {
     first: number | null;
     reading: number | null;
     readingEarlier: boolean;
+    /** Why the last answer has no speed or reading speed of its own. */
+    unknown: TurnPerformance['unknown'];
     readingApprox: boolean;
     reusedPercent: number | null;
     chatUsd: number | null;
@@ -116,6 +119,7 @@ export function modelStats(turns: readonly TurnPerformance[]): ModelStats | null
         first: perf.first_token_seconds,
         reading: read?.prefill_tokens_per_second ?? null,
         readingEarlier: !!read && read !== perf,
+        unknown: perf.unknown,
         readingApprox: read?.prefill_source === 'client',
         reusedPercent: tokensIn && perf.tokens_cached != null ? Math.round((perf.tokens_cached / tokensIn) * 100) : null,
         chatUsd: priced.length ? priced.reduce((sum, p) => sum + (p.cost.usd ?? 0), 0) : null,
@@ -213,9 +217,11 @@ export function buildModelTiles(t: Translate, stats: ModelStats | null, live: nu
             slots: ANSWER_SLOTS,
         });
     }
-    // What the speed is of, when it isn't the last answer's.
-    const measured = (value: number | null, earlier: boolean) =>
-        value == null ? [t('resources.tip.unmeasured')] : earlier ? [t('resources.tip.earlier')] : [];
+    // Why the last answer has no speed of its own, and whose is shown instead.
+    const measured = (value: number | null, earlier: boolean, why: string | undefined) => value != null && !earlier ? [] : [
+        knownSpeedReason(t, why) ?? t('resources.tip.unmeasured'),
+        ...(earlier ? [t('resources.tip.earlier')] : []),
+    ];
     if (live == null) {
         const split = stats.split;
         // The whole wait, so time spent loading the model or starting up is never hidden.
@@ -228,7 +234,7 @@ export function buildModelTiles(t: Translate, stats: ModelStats | null, live: nu
             tone,
             label: t('resources.speed'),
             value: `${stats.speed?.toFixed(1) ?? '–'} tok/s`,
-            tip: [t('resources.tip.speed', { model }), ...measured(stats.speed, stats.speedEarlier), ...where, updated],
+            tip: [t('resources.tip.speed', { model }), ...measured(stats.speed, stats.speedEarlier, stats.unknown?.generation_tokens_per_second), ...where, updated],
             history: stats.history.speed,
             max: Math.max(...stats.history.speed, 1) * 1.15,
             slots: ANSWER_SLOTS,
@@ -260,7 +266,7 @@ export function buildModelTiles(t: Translate, stats: ModelStats | null, live: nu
             value: `${stats.readingApprox ? '≈ ' : ''}${stats.reading == null ? '–' : Math.round(stats.reading)} tok/s`,
             tip: [
                 t('resources.tip.reading'),
-                ...measured(stats.reading, stats.readingEarlier),
+                ...measured(stats.reading, stats.readingEarlier, stats.unknown?.prefill_tokens_per_second),
                 ...(stats.reusedPercent != null ? [t('resources.tip.reused', { pct: stats.reusedPercent })] : []),
                 ...(stats.readingApprox ? [t('resources.tip.readingApprox')] : []),
                 updated,

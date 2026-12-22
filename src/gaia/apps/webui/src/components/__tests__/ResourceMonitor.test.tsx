@@ -502,13 +502,19 @@ describe('model stats', () => {
     });
 
     it('keeps the last measured speeds when an answer was too short to time', () => {
-        const short = perf({ generation_tokens_per_second: null, prefill_tokens_per_second: null, prefill_source: null });
+        const short = perf({
+            generation_tokens_per_second: null, prefill_tokens_per_second: null, prefill_source: null,
+            unknown: {
+                generation_tokens_per_second: 'The reply was too short to time how fast it was written.',
+                prefill_tokens_per_second: 'Too few new tokens to give a reading speed; the rest came from the cache.',
+            },
+        });
         const stats = modelStats([turn(1, perf()), turn(2, short), turn(3, short)]);
         const tiles = buildModelTiles(tEn, stats);
         expect(tiles.map((t) => `${t.label} ${t.value}`)).toEqual(['Speed 48.6 tok/s', 'First word 1.4 s', 'Reading 812 tok/s']);
-        const why = 'The last answer couldn\'t be timed, for example because it was too short. This is the speed of an earlier one.';
-        expect(tiles[0].tip).toContain(why);
-        expect(tiles[2].tip).toContain(why);
+        const why = 'This is the speed of an earlier answer.';
+        expect(tiles[0].tip).toEqual(expect.arrayContaining(['The answer was too short to time how fast it was written.', why]));
+        expect(tiles[2].tip).toEqual(expect.arrayContaining([tEn('ctx.tooFewTitle'), why]));
         expect(buildModelTiles(tEn, modelStats([turn(1, perf())])).flatMap((t) => t.tip)).not.toContain(why);
     });
 
@@ -517,7 +523,7 @@ describe('model stats', () => {
         const stats = modelStats([turn(1, perf()), turn(2, short)]);
         const tiles = buildModelTiles(tEn, stats);
         expect(tiles.map((t) => `${t.label} ${t.value}`)).toEqual(['Speed – tok/s', 'First word 1.4 s', 'Reading – tok/s']);
-        expect(tiles[0].tip).toContain('The last answer couldn\'t be timed, for example because it was too short.');
+        expect(tiles[0].tip).toContain('The last answer couldn\'t be timed.');
         expect(activeModelKinds(stats)).toEqual(['speed', 'first', 'reading']);
     });
 

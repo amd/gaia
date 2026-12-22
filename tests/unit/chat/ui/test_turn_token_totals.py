@@ -410,9 +410,11 @@ def test_every_screen_shows_the_turns_one_measured_speed():
     measured = {"generation_tokens_per_second": 48.6, "tokens_out": 400}
     short = {"generation_tokens_per_second": None, "tokens_out": 4}
     uncounted = {"generation_tokens_per_second": None, "tokens_out": None}
-    speed = lambda perf: helpers._with_turn_speed({**stats, "performance": perf}).get(
-        "tokens_per_second"
-    )
+
+    def speed(perf):
+        shown = helpers._with_turn_speed({**stats, "performance": perf})
+        return shown.get("tokens_per_second")
+
     assert speed(measured) == 48.6
     assert speed(short) is None
     assert speed(uncounted) == 255.2
