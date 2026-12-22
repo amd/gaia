@@ -13,6 +13,7 @@ import (
 
 	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/daemon"
+	"github.com/amd/gaia/tui/internal/setupapi"
 )
 
 // fakeDaemon is an httptest server that answers the daemon's Agent Hub control
@@ -31,6 +32,8 @@ type fakeDaemon struct {
 	missingRoutes map[string]bool
 	// refusals are paths that exist and answer with their own explanation.
 	refusals map[string]refusal
+	// setup, when set, answers the model setup routes.
+	setup setupapi.API
 }
 
 // refusals are routes that answer with their own explanation — a 404 the route
@@ -128,6 +131,10 @@ func (f *fakeDaemon) handle(w http.ResponseWriter, r *http.Request) {
 	if isRefused {
 		w.WriteHeader(refused.status)
 		writeJSON(w, map[string]any{"detail": refused.detail})
+		return
+	}
+
+	if f.setup != nil && serveSetup(f.setup, w, r) {
 		return
 	}
 

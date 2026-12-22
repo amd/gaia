@@ -20,6 +20,8 @@
 //	MOCKAGENT_SIDE_EFFECT=<p>  "slow tool" writes this file only if it completes
 //	MOCKAGENT_TOOL_MS=<n>      how long "slow tool" runs (default 5000)
 //	MOCKAGENT_CANONICAL=1      answer in the flagship's canonical events, warm-up included
+//	MOCKAGENT_SESSIONS=1       keep the --history-file session, and answer each turn with
+//	                           every message it holds
 //
 // Queries: "slow tool" runs a long tool call that honours a cancel, "stubborn
 // slow tool" one that ignores it, and "report full access" answers
@@ -38,6 +40,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/amd/gaia/tui/internal/filelock"
 )
 
 // Pinned by tests/fixtures/stdio/gaia_stdio_wire.json (see main_test.go).
@@ -357,13 +361,11 @@ func runBootloader() int {
 	return 0
 }
 
+// writePidFile publishes this process's pid to a test that polls for it. Windows
+// refuses to replace a file while a reader has it open, so WriteAtomic retries.
 func writePidFile(path string) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(strconv.Itoa(os.Getpid())), 0o644); err != nil {
-		return fmt.Errorf("could not write pid file %s: %w", tmp, err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return fmt.Errorf("could not publish pid file %s: %w", path, err)
+	if err := filelock.WriteAtomic(path, []byte(strconv.Itoa(os.Getpid())), 0o644); err != nil {
+		return fmt.Errorf("could not write pid file %s: %w", path, err)
 	}
 	return nil
 }
@@ -388,7 +390,21 @@ func main() {
 	queries := make(chan string, 16)
 	go pumpStdin(queries)
 	canonical := os.Getenv("MOCKAGENT_CANONICAL") == "1"
+	kept, err := openSession(os.Args[1:])
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "mockagent: %v\n", err)
+		os.Exit(1)
+	}
 	for q := range queries {
+		if kept != nil {
+			answer, err := kept.turn(q)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "mockagent: %v\n", err)
+				os.Exit(1)
+			}
+			emit(map[string]interface{}{"type": "answer", "content": answer, "steps": 1, "tools_used": 0})
+			continue
+		}
 		if canonical {
 			runCanonicalTurn(q)
 			continue
