@@ -279,7 +279,8 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_TOOL_RESULT_SUMMARIES": EnvVar(
         "`on`",
         "`off` keeps every large tool result clipped instead of summarizing it (over a quarter "
-        "of the loaded window) or saving it to a file (over half). Read at each turn's start",
+        "of the loaded window, hosted models only) or saving it to a file (over half, or over a "
+        "quarter on a local model). Read at each turn's start",
     ),
     "GAIA_TURN_LOG": EnvVar("-", "File that `-p` appends one JSON line per run to"),
     "GAIA_VAULT_FILE": EnvVar(

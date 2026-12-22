@@ -414,7 +414,12 @@ constexpr SectionEntry kSections[] = {
      "Getting started \342\200\272 Setup in detail \342\200\272 Customize \342\200\272 Every choice on Customize",
      "**What you'll get** shows the result of those choices. A chat model you\n"
          "already chose that is too big for this PC's memory, or a selection too big for\n"
-         "the disk, gets a warning with the numbers, and you can still go ahead.",
+         "the disk, gets a warning with the numbers, and you can still go ahead.\n"
+         "\n"
+         "If the disk is too full for the chat model or for GAIA itself, **Download and\n"
+         "start** stays off. The screen says which drive is short and how much to free;\n"
+         "free it, then press **Check again**. A chat model already on this PC needs no\n"
+         "room for its download.",
      "",
      ""},
     {"agent_ui",

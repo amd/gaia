@@ -215,6 +215,20 @@ describe('SetupScreen: checking this PC', () => {
         expect(screen.getByText(/Needs 30 GB of disk/)).toBeInTheDocument();
     });
 
+    it('says how much space is short and where, and reads it again once freed', async () => {
+        const disk_short = { need_gb: 39.1, free_gb: 14, free_up_gb: 25.1, path: 'D:\\models' };
+        mockedApi.getOnboardingPreflight.mockResolvedValue({ ...HARDWARE, compatible: false, blockers: ['Not enough disk space.'], disk_short });
+        await open();
+        const alert = screen.getByText(/Not enough free disk space/).closest('[role="alert"]') as HTMLElement;
+        expect(alert).toHaveTextContent('Setup needs 39.1 GB on D:\\models, and only 14.0 GB is free. Free up 25.1 GB there, then check again.');
+        expect(alert).not.toHaveTextContent("can't run GAIA's models");
+        mockedApi.getOnboardingPreflight.mockResolvedValue(HARDWARE);
+        fireEvent.click(within(alert).getByRole('button', { name: 'Check again' }));
+        await waitFor(() => expect(screen.queryByText(/Not enough free disk space/)).not.toBeInTheDocument());
+        clickStart();
+        await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledTimes(1));
+    });
+
     it("says the model list couldn't be read and reads it again on Try again", async () => {
         mockedApi.getSetupPlan.mockRejectedValueOnce(new Error('Lemonade answered but could not list its models: 500'));
         renderSetup();
@@ -2692,6 +2706,19 @@ describe('SetupScreen: a new plan before the person has chosen anything', () => 
         // Any chat model saved here would become default_model in place of the pick.
         expect(mockedApi.chooseSetupChatModel).not.toHaveBeenCalled();
         expect(mockedApi.skipSetupModel).not.toHaveBeenCalled();
+    });
+
+    it('can start once the chosen folder already holds the model the disk had no room for', async () => {
+        const SHORT = { ...HARDWARE, compatible: false, blockers: ['Needs 39 GB of disk; 14 GB free.'] };
+        mockedApi.getOnboardingPreflight.mockResolvedValue(SHORT);
+        renderSetup();
+        await screen.findByRole('button', { name: /Use models already on this PC/ });
+        mockedApi.getOnboardingPreflight.mockResolvedValue(HARDWARE);
+        await useFolder(FULL_FOLDER());
+        await planScreen();
+        expect(screen.queryByText(/Needs 39 GB of disk/)).not.toBeInTheDocument();
+        clickStart();
+        await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledTimes(1));
     });
 
     it('goes back to the smaller pick when the folder is changed back', async () => {

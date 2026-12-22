@@ -831,6 +831,8 @@ export interface PreflightReport {
     compatible: boolean;
     blockers: string[];
     warnings: string[];
+    /** The drive setup is short of space on, and by how much; null when none is. */
+    disk_short?: { need_gb: number; free_gb: number; free_up_gb: number; path: string } | null;
 }
 
 // ── MCP Server Types ──────────────────────────────────────────────────────

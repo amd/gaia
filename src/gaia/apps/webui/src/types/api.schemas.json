@@ -4610,6 +4610,35 @@
     "title": "DiscoveryCommitItem",
     "type": "object"
   },
+  "DiskShort": {
+    "description": "A drive setup needs more free space on, in decimal GB.",
+    "properties": {
+      "free_gb": {
+        "title": "Free Gb",
+        "type": "number"
+      },
+      "free_up_gb": {
+        "title": "Free Up Gb",
+        "type": "number"
+      },
+      "need_gb": {
+        "title": "Need Gb",
+        "type": "number"
+      },
+      "path": {
+        "title": "Path",
+        "type": "string"
+      }
+    },
+    "required": [
+      "need_gb",
+      "free_gb",
+      "free_up_gb",
+      "path"
+    ],
+    "title": "DiskShort",
+    "type": "object"
+  },
   "DismissDownloadRequest": {
     "properties": {
       "model_name": {
@@ -11444,6 +11473,16 @@
           }
         ],
         "title": "Disk Free Gb"
+      },
+      "disk_short": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/DiskShort"
+          },
+          {
+            "type": "null"
+          }
+        ]
       },
       "gpu_name": {
         "anyOf": [

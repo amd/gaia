@@ -99,6 +99,7 @@ export interface ApiSchemas {
   DiscordStatus: DiscordStatus;
   DiscoveryCommit: DiscoveryCommit;
   DiscoveryCommitItem: DiscoveryCommitItem;
+  DiskShort: DiskShort;
   DismissDownloadRequest: DismissDownloadRequest;
   DocumentCancelResponse: DocumentCancelResponse;
   DocumentDeleteResponse: DocumentDeleteResponse;
@@ -1617,6 +1618,15 @@ export interface DiscoveryCommitItem {
   due_at?: string | null;
   entity?: string | null;
   sensitive?: boolean;
+}
+/**
+ * A drive setup needs more free space on, in decimal GB.
+ */
+export interface DiskShort {
+  free_gb: number;
+  free_up_gb: number;
+  need_gb: number;
+  path: string;
 }
 export interface DismissDownloadRequest {
   model_name: string;
@@ -3254,6 +3264,7 @@ export interface PreflightReport {
   compatible?: boolean;
   detected_platform?: string | null;
   disk_free_gb?: number | null;
+  disk_short?: DiskShort | null;
   gpu_name?: string | null;
   gpu_names?: string[];
   gpu_vram_gb?: number | null;

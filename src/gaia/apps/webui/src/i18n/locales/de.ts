@@ -2966,6 +2966,7 @@ const messages: Messages = {
     'setup.models.warn.tooBigNoNumbers': 'Läuft auf diesem PC eventuell nicht: Es braucht womöglich mehr Speicher, als dieser PC für Modelle hat.',
     'setup.models.warn.tight': 'Lässt deinen anderen Apps wenig Speicher, daher kann dein PC langsamer werden, während es läuft.',
     'setup.blocked': 'Dieser PC kann die Modelle von GAIA so nicht ausführen. Unter „Details“ steht, warum; ein Cloud-Modell funktioniert trotzdem.',
+    'setup.blockedDisk': 'Nicht genug freier Speicherplatz. Die Einrichtung braucht {need} auf {drive}, frei sind nur {free}. Gib dort {freeUp} frei und prüfe dann erneut. Ein Cloud-Modell funktioniert trotzdem.',
     'setup.download.working': 'Wird eingerichtet…',
     'setup.download.now': 'Jetzt: {name}',
     'setup.download.partsReady': '{done} von {total} Teilen bereit',

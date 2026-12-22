@@ -3274,6 +3274,7 @@ const messages: Messages = {
     'setup.models.warn.tooBigNoNumbers': 'قد لا يعمل على هذا الجهاز: قد يحتاج إلى ذاكرة أكثر مما لدى هذا الجهاز للنماذج.',
     'setup.models.warn.tight': 'يترك لتطبيقاتك الأخرى ذاكرة قليلة، لذا قد يبطؤ جهازك أثناء عمله.',
     'setup.blocked': 'لا يستطيع هذا الجهاز تشغيل نماذج GAIA كما هو. توضح التفاصيل السبب؛ ويظل النموذج السحابي يعمل.',
+    'setup.blockedDisk': 'لا توجد مساحة خالية كافية على القرص. يحتاج الإعداد إلى {need} على {drive}، والمتاح {free} فقط. حرّر {freeUp} هناك، ثم تحقق مرة أخرى. ويظل النموذج السحابي يعمل.',
     'setup.download.working': 'جارٍ الإعداد…',
     'setup.download.now': 'الآن: {name}',
     'setup.download.partsReady': 'الأجزاء الجاهزة: {done} من {total}',

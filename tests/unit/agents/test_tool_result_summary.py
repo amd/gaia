@@ -63,10 +63,12 @@ def summaries_on(monkeypatch):
     monkeypatch.setattr(GaiaConfig, "load", lambda: GaiaConfig(default_device="npu"))
 
 
-def make_agent(chat=None, window=WINDOW):
+def make_agent(chat=None, window=WINDOW, hosted=True):
+    """A summary is only written on a hosted model, so that is the default here."""
     agent = _TestAgent(silent_mode=True, skip_lemonade=True)
     agent._context_window_tokens = lambda: window
     agent._summary_window_tokens = lambda: window
+    agent._hosted_model = lambda: hosted
     agent.fake_chat = chat or FakeChat()
     agent._make_extraction_chat = lambda: agent.fake_chat
     return agent
@@ -431,6 +433,41 @@ class TestSpill:
         scratch = with_scratch(agent, tmp_path)
         shown = handle(agent, "mcp_../../evil\\x", log_text(20000))
         assert Path(shown["saved_to_file"]).parent == scratch.resolve()
+
+
+# ---------------------------------------------------------------------------
+# Local model: a result in the summary band goes to a file, with no model call
+# ---------------------------------------------------------------------------
+
+
+class TestLocalModel:
+    def test_a_summary_band_result_is_saved_to_a_file_not_summarized(self, tmp_path):
+        agent = make_agent(hosted=False)
+        scratch = with_scratch(agent, tmp_path)
+        text = log_text(10000)
+        assert trs.Thresholds.for_window(WINDOW).tier(text) == "summarize"
+        shown = handle(agent, "run_shell_command", text, {"command": "pytest"})
+        assert agent.fake_chat.calls == []
+        assert "summarized" not in shown
+        path = Path(shown["saved_to_file"])
+        assert path.parent == scratch.resolve()
+        assert path.read_text(encoding="utf-8") == text
+
+    def test_without_a_scratch_folder_the_notice_names_the_file_not_a_summary(
+        self,
+    ):
+        agent = make_agent(hosted=False)
+        text = log_text(10000)
+        shown = handle(agent, "run_shell_command", text)
+        assert agent.fake_chat.calls == []
+        assert "could not be saved to a searchable file" in shown["notice"]
+
+    def test_the_same_result_is_summarized_on_a_hosted_model(self, tmp_path):
+        agent = make_agent(hosted=True)
+        with_scratch(agent, tmp_path)
+        shown = handle(agent, "run_shell_command", log_text(10000))
+        assert shown["summarized"] is True
+        assert len(agent.fake_chat.calls) == 1
 
 
 # ---------------------------------------------------------------------------
