@@ -400,7 +400,8 @@ test('a Lemonade on another port with an admin key: setup connects, asks for tha
 
     await pastChecks(page, say);
     await page.getByRole('button', { name: say('setup.plan.startNoDownload') }).click();
-    await expect(stepTitle(page)).toHaveText(say('setup.test.title'), { timeout: 5 * 60_000 });
+    // The server can refuse the key before the title is read; then it says so.
+    await expect(stepTitle(page)).toHaveText(oneOf([say('setup.test.title'), say('setup.test.titleFailed')]), { timeout: 5 * 60_000 });
     const adminKey = page.locator('.setup-failure input[type=password]');
     await expect(adminKey).toBeVisible({ timeout: 5 * 60_000 });
     await expect(page.getByText(/corrupted/i)).toHaveCount(0);
