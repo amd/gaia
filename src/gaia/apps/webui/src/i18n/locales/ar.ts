@@ -5724,7 +5724,6 @@ const messages: Messages = {
     'browserPane.chromeImport.successSummaryWithHistory.other': 'تم استيراد {n} مواقع وسجل التصفح إلى ⁦GAIA Browser⁩.',
     'browserPane.chromeImport.successHistoryOnly.one': 'تم استيراد إدخال سجل واحد ({n}) إلى ⁦GAIA Browser⁩.',
     'browserPane.chromeImport.successHistoryOnly.other': 'تم استيراد {n} إدخالات من السجل إلى ⁦GAIA Browser⁩.',
-    'browserPane.chromeImport.openGmail': 'فتح Gmail',
     'browserPane.chromeImport.done': 'تم',
     'browserPane.chromeImport.lastSyncedFrom': 'آخر مزامنة من {profile}.',
     'browserPane.chromeImport.lastSynced': 'تمت المزامنة مسبقًا من متصفحك.',

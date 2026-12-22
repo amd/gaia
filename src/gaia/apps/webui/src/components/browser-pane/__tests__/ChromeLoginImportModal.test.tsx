@@ -297,7 +297,7 @@ describe('ChromeLoginImportModal', () => {
         expect(screen.getByRole('checkbox', { name: /github\.com/ })).toBeChecked();
     });
 
-    it('shows waiting state, imports selected sites, and offers Open Gmail when Google was imported', async () => {
+    it('shows waiting state, imports selected sites, and offers only Done when Google was imported', async () => {
         let resolveImport!: (value: ChromeImportResult) => void;
         const { api, raw } = mockPaneApi();
         raw.importChromeLogins.mockImplementation(
@@ -336,11 +336,11 @@ describe('ChromeLoginImportModal', () => {
         expect(await screen.findByText('Logins imported')).toBeInTheDocument();
         expect(screen.getByText('Imported 2 sites into GAIA Browser.')).toBeInTheDocument();
         expect(onImported).toHaveBeenCalledTimes(1);
-        expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /Gmail/ })).toBeNull();
 
-        await userEvent.click(screen.getByRole('button', { name: 'Open Gmail' }));
+        await userEvent.click(screen.getByRole('button', { name: 'Done' }));
         expect(onClose).toHaveBeenCalledTimes(1);
-        expect(raw.openTab).toHaveBeenCalledWith('https://mail.google.com');
+        expect(raw.openTab).not.toHaveBeenCalled();
     });
 
     it('shows only Done in success state when Google was not imported', async () => {
@@ -358,7 +358,7 @@ describe('ChromeLoginImportModal', () => {
 
         expect(raw.importChromeLogins).toHaveBeenCalledWith(['github.com'], 'Default');
         expect(await screen.findByText('Imported 1 site into GAIA Browser.')).toBeInTheDocument();
-        expect(screen.queryByRole('button', { name: 'Open Gmail' })).toBeNull();
+        expect(screen.queryByRole('button', { name: /Gmail/ })).toBeNull();
 
         await userEvent.click(screen.getByRole('button', { name: 'Done' }));
         expect(onClose).toHaveBeenCalledTimes(1);
