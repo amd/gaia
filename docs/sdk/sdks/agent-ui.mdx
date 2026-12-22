@@ -379,6 +379,8 @@ class UpdateSessionRequest(BaseModel):
     """PUT /api/sessions/{session_id}"""
     title: Optional[str] = None
     system_prompt: Optional[str] = None
+    icon: Optional[str] = None              # an icon name, or "auto" to let GAIA pick
+    icon_hue: Optional[str] = None          # needs icon; omitted = the icon's own hue
 
 class SessionResponse(BaseModel):
     """Returned by session endpoints."""
@@ -403,6 +405,9 @@ class SessionResponse(BaseModel):
     unread: bool = False                    # a turn finished since the chat was last opened
     last_run_status: Optional[str] = None   # "done" | "failed" | "stopped"
     kind: str = "chat"                      # "chat" | "eval" | "scheduled"
+    icon: str = "chat"                      # drawn beside the title in the chat list
+    icon_hue: str = "neutral"
+    icon_is_custom: bool = False            # the user picked it, so GAIA leaves it alone
 
 class SessionListResponse(BaseModel):
     sessions: List[SessionResponse]
@@ -981,14 +986,21 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
   </Accordion>
 
   <Accordion title="PUT /api/sessions/{session_id}">
-    Update session title or system prompt.
+    Update session title, system prompt or icon.
 
     **Request:**
     ```json
     {
-      "title": "Sprint 42 Review"
+      "title": "Sprint 42 Review",
+      "icon": "travel",
+      "icon_hue": "moss"
     }
     ```
+
+    `icon` and `icon_hue` take the names in `ICONS` and `HUES` in
+    `src/gaia/ui/chat_icons.py`; `"icon": "auto"` hands the choice back to GAIA.
+    An unknown name, or an `icon_hue` sent without an icon or with `"auto"`, is a
+    **400** that says what is accepted.
 
     Changing `agent_type`, `device`, or `mail_provider` while a chat turn is running on the session returns **409**; retry once the turn finishes. Renames are accepted mid-turn. A `title` longer than 200 characters is a **422**; the Agent UI's rename box stops at 200.
   </Accordion>
