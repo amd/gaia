@@ -68,7 +68,7 @@ static gaia::AgentConfig healthTestConfig(int maxSteps = 3) {
 static constexpr const char* kMemory =
     "Get-CimInstance Win32_OperatingSystem | Select-Object TotalVisibleMemorySize, FreePhysicalMemory | ConvertTo-Json";
 static constexpr const char* kCPU =
-    "Get-CimInstance Win32_Processor | Select-Object Name, LoadPercentage, NumberOfCores | ConvertTo-Json";
+    "Get-CimInstance Win32_Processor | Select-Object Name, NumberOfCores | ConvertTo-Json";
 static constexpr const char* kDisk =
     "Get-CimInstance Win32_LogicalDisk | Select-Object DeviceID, FreeSpace | ConvertTo-Json";
 
