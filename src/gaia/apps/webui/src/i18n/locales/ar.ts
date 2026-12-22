@@ -4719,6 +4719,7 @@ const messages: Messages = {
     'schedules.title': 'المجدولة',
     'schedules.close': 'إغلاق المهام المجدولة',
     'schedules.new': 'مهمة مجدولة جديدة',
+    'schedules.purpose': 'ما ينجزه GAIA من تلقاء نفسه في الأوقات التي تختارها.',
     'schedules.when': 'موعد التشغيل',
     'schedules.whenPlaceholder': 'اكتب الموعد بالإنجليزية…',
     'schedules.whenHint': 'اكتب الموعد بالإنجليزية، مثل ⁦"every 30m"⁩ أو ⁦"daily at 9pm"⁩ أو ⁦"every hour from 8am to 6pm on weekdays"⁩.',

@@ -3810,7 +3810,7 @@ for (const locale of ['en', 'ar']) {
         const titles = modal.locator('.doc-group-title');
         await expect(titles).toHaveCount(2);
         await expect(modal.locator('.doc-group').first().locator('.doc-row')).toHaveCount(1);
-        // Rows: no border, a bolder name than the muted line under it, actions hidden until hover or focus.
+        // Rows: no border, a bolder name than the muted line under it, and its actions in view without a hover.
         const look = await modal.locator('.doc-row').first().evaluate((row) => {
             const name = getComputedStyle(row.querySelector('.doc-name')!);
             const meta = getComputedStyle(row.querySelector('.doc-meta')!);
@@ -3824,13 +3824,13 @@ for (const locale of ['en', 'ar']) {
         expect(look.border).toBe('0px');
         expect(look.nameWeight).toBeGreaterThan(look.metaWeight);
         expect(look.nameColor).not.toBe(look.metaColor);
-        expect(look.actions).toBe('0');
+        expect(look.actions).toBe('1');
         // A long name loses its middle, so the extension stays in view.
         await expect(modal.locator('.doc-name-tail').first()).toHaveText(/\.pdf$/);
         await expect(modal.locator('.doc-name-tail').first()).toBeInViewport();
         await shot(page, `documents-${locale}-grouped`);
         expect(await audit(page)).toEqual([]);
-        // Keyboard focus reveals a row's actions as hover does.
+        // They take keyboard focus and stay in view.
         await modal.locator('.doc-row').nth(1).locator('.doc-delete').focus();
         await expect.poll(() => modal.locator('.doc-row').nth(1).locator('.doc-row-actions').evaluate((el) => getComputedStyle(el).opacity)).toBe('1');
         await shot(page, `documents-${locale}-grouped-focus`);
@@ -4068,9 +4068,9 @@ for (const locale of ['ar', 'en']) {
 
         listable = true;
         await page.locator('.doc-load-error button').click();
-        // Row actions rest hidden for a clean list, but keyboard focus must still reveal them.
+        // Row actions are in view without a hover, and take keyboard focus.
         const actions = page.locator('.doc-row-actions').first();
-        await expect(actions).toHaveCSS('opacity', '0');
+        await expect(actions).toHaveCSS('opacity', '1');
         await page.locator('.doc-delete').focus();
         await expect(actions).toHaveCSS('opacity', '1');
         await page.locator('.doc-delete').click();
