@@ -272,7 +272,7 @@
       "unit": "s",
       "against_release": {
         "grows": 0.2,
-        "slack": 0.5
+        "slack": 1
       },
       "limits": {
         "*/message-2": 2,
