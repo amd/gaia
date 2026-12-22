@@ -536,7 +536,7 @@ actually loaded with rather than the device-profile window the budgets above use
 | Result size | What the model sees |
 |-------------|---------------------|
 | Up to a quarter of the window (at least 4,096 tokens) | The result, or its chunk index as above |
-| Over a quarter of the window | A summary written by the agent's own model, plus the `artifact` handle and index of the whole text |
+| Over a quarter of the window | On a hosted model (Claude or a cloud model), a summary written by the agent's own model, plus the `artifact` handle and index of the whole text. On a local model, saved to a file as in the next row |
 | Over half the window (at least 16,384 tokens, but never more than one summary call can read in the window) | Saved whole to a file in the agent's scratch folder; the model gets the path, size, the first 2,000 characters, and the `search_file_content` / `read_file` calls that search and page it |
 
 On a 32K window the two cut-offs are 8K and 16K tokens; on a 256K window, 64K and 128K. A GPU
@@ -554,7 +554,10 @@ fenced as data the model is told not to follow; a result that addresses an AI
 assistant keeps its `planted_instructions` flag. A saved result carries
 `saved_to_file`, `total_chars`, `lines`, `note` and `head`; API keys, tokens,
 URL passwords and private keys in it are masked before the file is written. The half-window
-tier exists because one summary call could not read more than that.
+tier exists because one summary call could not read more than that. A local model
+gets the file from a quarter of the window on: it reads a result that size at a few
+hundred tokens a second, so a summary cost over a minute per result, while a search
+of the file costs no model time.
 
 These tools always keep the existing behaviour, because the model works from
 their exact text: `read_file`, `dump_document`, `generate_diff`, `edit_file`,

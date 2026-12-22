@@ -19,7 +19,7 @@ import { DownloadContents } from './setup/DownloadContents';
 import { ProviderConnect, serverHasProvider, type Connected } from './setup/ProviderConnect';
 import { DownloadProgress, downloadsActive } from './setup/DownloadProgress';
 import { RunActivity } from './setup/RunActivity';
-import { formatFitGb, formatMemorySize, formatSize, totalMemory } from './setup/format';
+import { formatFitGb, formatMemorySize, formatSize, ltrIn, totalMemory } from './setup/format';
 import { GpuMemoryPanel } from './setup/GpuMemoryPanel';
 import { tooBigText } from './setup/ModelChecklist';
 import { StageLogs } from './setup/StageLogs';
@@ -1375,7 +1375,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                 <OtherServerForm onChosen={chooseOtherServer} />
                             )}
                             {statusRead && plan && checksDone && viewing == null && plan.lemonade.mode !== 'external' && plan.lemonade.reachable && (
-                                <ModelsFolderForm folder={plan.lemonade.models_folder ?? null} onChanged={() => void loadPlan()} />
+                                <ModelsFolderForm folder={plan.lemonade.models_folder ?? null} onChanged={() => { loadHardware(); void loadPlan(); }} />
                             )}
                         </>
                     )}
@@ -1482,14 +1482,24 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                             )}
                             {blocked && (
                                 <div className="setup-error" role="alert">
-                                    <p>{t('setup.blocked')}</p>
+                                    <p>
+                                        {hardware?.disk_short
+                                            ? t('setup.blockedDisk', {
+                                                need: ltrIn(t.locale, formatSize(hardware.disk_short.need_gb)),
+                                                free: ltrIn(t.locale, formatSize(hardware.disk_short.free_gb)),
+                                                freeUp: ltrIn(t.locale, formatSize(hardware.disk_short.free_up_gb)),
+                                                drive: ltrIn(t.locale, hardware.disk_short.path),
+                                            })
+                                            : t('setup.blocked')}
+                                    </p>
+                                    <button type="button" className="link-btn" onClick={() => { loadHardware(); void loadPlan(); }}>{t('setup.unknown.retry')}</button>
                                     <details className="dl-details">
                                         <summary>{t('setup.progress.details')}</summary>
                                         <CopyPre text={hardware?.blockers.join('\n')} />
                                     </details>
                                 </div>
                             )}
-                            {short && <p className="setup-error" role="alert">{t('setup.summary.short', { need: formatSize(short.needGb), free: formatSize(short.freeGb), drive: t('setup.summary.theDrive'), freeUp: formatSize(short.freeUpGb) })}</p>}
+                            {short && !blocked && <p className="setup-error" role="alert">{t('setup.summary.short', { need: formatSize(short.needGb), free: formatSize(short.freeGb), drive: t('setup.summary.theDrive'), freeUp: formatSize(short.freeUpGb) })}</p>}
                             {(actionError ?? startError) && <SetupAlert text={(actionError ?? startError)!} />}
                             {where === 'local' && (
                                 <details className="setup-disclosure">
