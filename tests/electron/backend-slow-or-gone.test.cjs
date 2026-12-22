@@ -196,3 +196,39 @@ describe("starting on a slow PC", () => {
     expect(constant("RESTART_TIMEOUT")).toBeGreaterThanOrEqual(constant("STARTUP_TIMEOUT") * 10);
   });
 });
+
+test("one that starts but never answers uses up its tries, however long each takes", async () => {
+  const restartTimeout = constant("RESTART_TIMEOUT");
+  let clock = 1_000_000;
+  let retry = null;
+  let starts = 0;
+  const onStopped = jest.fn();
+  const supervisor = createBackendSupervisor({
+    start: async () => {
+      starts += 1;
+      clock += restartTimeout;
+      throw new Error("The backend did not answer in time.");
+    },
+    onState: () => {},
+    onStopped,
+    now: () => clock,
+    setTimer: (fn, ms) => {
+      retry = { fn, ms };
+      return retry;
+    },
+    clearTimer: () => {},
+  });
+  supervisor.running(4200);
+  supervisor.healthFailed(new Error("no answer"));
+  for (let i = 0; i < 6 && retry; i++) {
+    const { fn, ms } = retry;
+    retry = null;
+    clock += ms;
+    fn();
+    await new Promise(setImmediate);
+  }
+
+  expect(starts).toBe(3);
+  expect(supervisor.getState().status).toBe("stopped");
+  expect(onStopped).toHaveBeenCalledTimes(1);
+});
