@@ -58,13 +58,14 @@ const STATUS = {
 };
 
 /**
- * Where the discovery file goes. Dev QA mode keeps it in the throwaway user
- * data dir, so a dev build never overwrites the installed app's file.
+ * Where the discovery file goes. Dev QA mode and custom `--user-data-dir`
+ * launches keep it in their user data dir, so they never overwrite the
+ * installed app's file.
  *
- * @param {{ devQa: boolean, userDataDir: string, gaiaDir: string }} where
+ * @param {{ devQa: boolean, customUserData?: boolean, userDataDir: string, gaiaDir: string }} where
  */
-function discoveryPath({ devQa, userDataDir, gaiaDir }) {
-  return devQa ? path.join(userDataDir, "run", "browser-pane.json") : path.join(gaiaDir, "run", "browser-pane.json");
+function discoveryPath({ devQa, customUserData = false, userDataDir, gaiaDir }) {
+  return devQa || customUserData ? path.join(userDataDir, "run", "browser-pane.json") : path.join(gaiaDir, "run", "browser-pane.json");
 }
 
 // ── Parsing ─────────────────────────────────────────────────────────────
@@ -506,6 +507,31 @@ function readBody(req) {
   });
 }
 
+/** True while `pid` is a valid positive integer referencing a running process. */
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // EPERM means the process exists under another user.
+    return Boolean(err && err.code === "EPERM");
+  }
+}
+
+/** Return the PID of another live process owning `file`, or null if safe to write. */
+function liveDiscoveryOwner(file, isPidAlive) {
+  let current;
+  try {
+    current = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+  const pid = current && current.pid;
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return null;
+  return isPidAlive(pid) ? pid : null;
+}
+
 /** Write the file atomically at mode 0600, in a folder only the user can open. */
 function writeDiscovery(file, discovery) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -534,10 +560,11 @@ function removeDiscovery(file, token) {
  *   discoveryFile: string,
  *   handlers: ReturnType<typeof createHandlers>,
  *   logger?: { log: Function, error: Function },
+ *   isPidAlive?: (pid: number) => boolean,
  * }} opts
  * @returns {Promise<{ port: number, discovery: BridgeDiscovery, close: () => Promise<void> }>}
  */
-async function startBridge({ discoveryFile, handlers, logger = console }) {
+async function startBridge({ discoveryFile, handlers, logger = console, isPidAlive = pidAlive }) {
   const token = crypto.randomBytes(32).toString("hex");
   let port = 0;
 
@@ -616,9 +643,18 @@ async function startBridge({ discoveryFile, handlers, logger = console }) {
   port = server.address().port;
   /** @type {BridgeDiscovery} */
   const discovery = { port, token, pid: process.pid, protocol: BRIDGE_PROTOCOL };
-  // Written only once listening, so a reader never finds a port nobody answers.
-  writeDiscovery(discoveryFile, discovery);
-  logger.log(`[browser-pane] Bridge listening on 127.0.0.1:${port}; discovery file ${discoveryFile}`);
+  const liveOwner = liveDiscoveryOwner(discoveryFile, isPidAlive);
+  let ownsDiscovery = false;
+  if (liveOwner !== null) {
+    logger.error(
+      `[browser-pane] Refusing to overwrite discovery file ${discoveryFile} owned by live pid ${liveOwner}; bridge listening on 127.0.0.1:${port}`
+    );
+  } else {
+    // Written only once listening, so a reader never finds a port nobody answers.
+    writeDiscovery(discoveryFile, discovery);
+    ownsDiscovery = true;
+    logger.log(`[browser-pane] Bridge listening on 127.0.0.1:${port}; discovery file ${discoveryFile}`);
+  }
 
   let closed = false;
   return {
@@ -627,7 +663,7 @@ async function startBridge({ discoveryFile, handlers, logger = console }) {
     close: async () => {
       if (closed) return;
       closed = true;
-      removeDiscovery(discoveryFile, token);
+      if (ownsDiscovery) removeDiscovery(discoveryFile, token);
       const stopped = new Promise((resolve) => server.close(() => resolve()));
       server.closeAllConnections();
       await stopped;
