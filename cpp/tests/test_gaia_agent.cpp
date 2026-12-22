@@ -284,6 +284,15 @@ TEST(GaiaAgentTest, ThePromptSaysToAskForAFileOutsideTheFoldersOnlyWhenSomeoneCa
     prompt = unattended.systemPrompt();
     EXPECT_NE(prompt.find(refuseRule), std::string::npos) << prompt;
     EXPECT_EQ(prompt.find(askRule), std::string::npos);
+
+    // A desktop turn nobody can answer (a schedule, a message) is unattended for that turn only.
+    GaiaAgent background(cfgFor(mock), optionsFor(w));
+    background.setPathAccessPrompt([](const std::string&) { return false; });
+    background.setUnattendedCheck([] { return true; });
+    background.rebuildSystemPrompt();
+    prompt = background.systemPrompt();
+    EXPECT_NE(prompt.find(refuseRule), std::string::npos) << prompt;
+    EXPECT_EQ(prompt.find(askRule), std::string::npos);
 }
 
 // "Open that file" after a listing of several is asked about, not guessed (#10803).

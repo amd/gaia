@@ -2557,7 +2557,7 @@ std::string GaiaAgent::systemContext() const {
             for (const auto& opened : openedFolders_) out << " " << opened << " (the user allowed it in this chat)";
         }
         // With someone to ask, a call outside these folders asks the user instead of failing.
-        if (askPathAccess_ && !options_.unattended) {
+        if (askPathAccess_ && !options_.unattended && !(unattendedCheck_ && unattendedCheck_())) {
             out << ". Don't search the whole disk or the home folder. When the user names a file or folder "
                    "outside these, call the tool on that path: the app asks the user to allow it. Say it is out "
                    "of reach only if the user declines.\n";
