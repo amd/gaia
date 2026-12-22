@@ -1,6 +1,6 @@
 ---
 name: reviewing-agent-ui
-description: Review and improve the Agent UI by looking at it, in English first, on the real desktop app when it matters: bugs, clutter, colour, motion and small automatic delights. Use before calling any change to src/gaia/apps/webui, the Electron shell, or user-facing backend strings done, and when asked to test, polish, design or check the UI. Covers which screens to open, what to look for in each UI language, the automated checks, and the false passes that let visible bugs ship.
+description: Review and improve the Agent UI by looking at it, in English first, on the real desktop app when it matters, for bugs, clutter, colour, motion and small automatic delights. Use before calling any change to src/gaia/apps/webui, the Electron shell, or user-facing backend strings done, and when asked to test, polish, design or check the UI. Covers which screens to open, what to look for in each UI language, the automated checks, and the false passes that let visible bugs ship.
 ---
 
 # Reviewing the Agent UI
@@ -85,6 +85,21 @@ A screen with no bugs can still be tiring. For every screen you open, ask:
   it by a thin line. Two-line rows: a strong title, then a quiet line saying what is
   going on.
 - Take hues from the shared tokens, at 4.5:1 for text and 3:1 for icons on every palette.
+
+### Taste: minimal, not bland
+
+v0.28.2 was minimal and still looked flat: the sidebar differed from the page by 1.04:1
+and cards by 1.12:1, every surface was the same brown, and one accent did all the work.
+
+- **Measure the layers.** Ground, raised and selected must be told apart at a glance.
+  Read the tokens' contrast against the page instead of trusting your eye on a good screen.
+- **Separate by fill, and outline only what can be used:** fields, buttons, focus. No
+  boxes inside boxes.
+- **About 95% neutral, 5% colour,** and at most three hues in the conversation at once.
+  Colour goes on place icons, status, links and the one main action. Never on headings,
+  large fills or borders for decoration. If nobody would miss a colour, remove it.
+- **Squint, then go grey.** Blurred, the layers and the next step are still clear. In
+  greyscale, nothing is lost.
 
 ### Look for the next delight, every time
 
