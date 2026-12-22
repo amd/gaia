@@ -258,6 +258,12 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     const [plan, setPlan] = useState<SetupPlan | null>(null);
     const [planError, setPlanError] = useState<string | null>(null);
     const [selection, setSelection] = useState<Selection | null>(null);
+    /** The person changed the selection themselves, so a new plan must not replace it. */
+    const selectionTheirs = useRef(false);
+    const changeSelection = useCallback((next: Selection) => {
+        selectionTheirs.current = true;
+        setSelection(next);
+    }, []);
     // The plan the download started from: the download step's totals come from it,
     // as the models step's did, so the two screens show the same numbers.
     const [startPlan, setStartPlan] = useState<SetupPlan | null>(null);
@@ -387,14 +393,16 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
             .finally(() => setStatusRead(true));
     }, [loadHardware, loadPlan, again]);
 
-    // The plan seeds the selection once, from what is planned and on disk.
+    // Each plan seeds the selection until the person changes it or a run starts with it.
+    const started = fullRun != null;
     useEffect(() => {
         if (!plan?.catalog || !plan.lemonade.reachable) return;
-        setSelection((s) => s ?? initialSelection(plan));
+        const keep = selectionTheirs.current || started;
+        setSelection((s) => (s && keep ? s : initialSelection(plan)));
         void loadGpu();
         // A download that didn't finish last time: offer to resume, never resume on its own.
-        if (!run && plan.catalog.some((e) => e.partial && e.selected)) setResumeOffer(true);
-    }, [plan, loadGpu, run]);
+        if (!run) setResumeOffer(plan.catalog.some((e) => e.partial && e.selected));
+    }, [plan, loadGpu, run, started]);
 
     const stopPolling = useCallback(() => {
         if (pollRef.current) clearInterval(pollRef.current);
@@ -1505,7 +1513,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                         <>
                             <h1 id="setup-title" className="setup-title" tabIndex={-1}>{t('setup.models.title')}</h1>
                             {planError && plan?.catalog && selection && <PlanStale error={planError} onRetry={() => void loadPlan()} />}
-                            {plan && selection && <BackendChoice plan={plan} selection={selection} onSelection={setSelection} disabled={busy || runGoing} onRecheck={() => void loadPlan()} />}
+                            {plan && selection && <BackendChoice plan={plan} selection={selection} onSelection={changeSelection} disabled={busy || runGoing} onRecheck={() => void loadPlan()} />}
                             {plan?.lemonade.reachable && (
                                 <ExperimentalBackendsSwitch enabled={!!plan.experimental_backends} onChanged={() => void loadPlan()} disabled={busy || runGoing} />
                             )}
@@ -1522,7 +1530,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                 onRetryPlan={() => void loadPlan()}
                                 onUseRecommended={() => void start(false, { keepTrying })}
                                 selection={selection}
-                                onSelection={setSelection}
+                                onSelection={changeSelection}
                                 cloud={false}
                                 keepTrying={keepTrying}
                                 onKeepTrying={setKeepTrying}
