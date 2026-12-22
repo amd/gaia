@@ -1188,7 +1188,7 @@ export const fontSizes = {
     label: 12,
     ui: 13,
     body: 14,
-    prose: 15,
+    prose: 16,
     title: 18
 } as const;
 

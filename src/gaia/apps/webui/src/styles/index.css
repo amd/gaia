@@ -209,8 +209,18 @@
     --fs-label: 12px;     /* section labels, help text */
     --fs-ui: 13px;        /* rows, buttons, menus */
     --fs-body: 14px;      /* UI emphasis, card titles */
-    --fs-prose: 15px;     /* answers and your messages */
+    --fs-prose: 16px;   /* answers, your messages and the message box */
     --fs-title: 18px;     /* dialog titles */
+
+    /* Reading text: answers, your messages, notes and document previews. With --fs-prose
+     * above, these are the only place its type is set, so a new face is one change here. */
+    --read-font: var(--font-sans);
+    --read-weight: 400;
+    --read-strong: 600;
+    --read-leading: 1.65;
+    --read-measure: calc(var(--fs-prose) * 34.5);   /* about 74 characters of Inter */
+    --read-code: max(12px, 0.86em);   /* a code word inside a sentence */
+    --read-code-block: 13.5px;
 
     /* The smallest height a text button takes. */
     --hit-min: 28px;
@@ -321,6 +331,9 @@
 
     --tint-subtle: rgba(240, 241, 243, 0.03);
     --tint-hover: rgba(240, 241, 243, 0.07);
+
+    /* Windows draws light text on dark about a third heavier than dark on light. */
+    --read-weight: 360;
 }
 
 /* Reset */
@@ -386,6 +399,8 @@ a:hover { text-decoration: underline; }
 :root[lang="ar"] {
     --font-mono: 'JetBrains Mono', 'SF Mono', 'Fira Code', 'Consolas', 'Monaco', 'Segoe UI', 'Noto Sans Arabic', 'Noto Naskh Arabic', Tahoma, monospace;
 }
+/* The system faces that draw Arabic have a Semilight a lighter weight would pick. */
+.md-content :is(p, li, blockquote, td):dir(rtl) { font-weight: max(var(--read-weight), 400); }
 .md-content :is(.md-p, .md-li, .md-blockquote, td, th):dir(rtl),
 .composer-input:dir(rtl),
 .composer-mirror:dir(rtl),
