@@ -645,9 +645,9 @@ def test_disk_use_deletes_copies_and_partials_but_never_the_only_one(disk):
     copy = _model(disk.hub, "models--a", {"a.gguf": 5000})
     only = _model(disk.hub, "models--b", {"b.gguf": 5000})
     partial = _model(disk.hub, "models--c", {"c.gguf.partial": 10})
-    assert disk.go("--check") == 1
+    assert disk.go("--gate") == 1
     assert copy.exists() and partial.exists()
-    assert disk.go("--delete", "--check") == 0
+    assert disk.go("--delete", "--gate") == 0
     assert not copy.exists() and not partial.exists()
     assert only.exists() and (disk.shared / "models--a").exists()
 

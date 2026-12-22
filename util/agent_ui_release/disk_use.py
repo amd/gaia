@@ -11,7 +11,7 @@ the disk is full and tests fail for the wrong reason. This lists, under the test
 
     disk_use.py C:/gaia-test             # list
     disk_use.py C:/gaia-test --delete    # delete copies and partials
-    disk_use.py C:/gaia-test --check     # for the end of a pass: exit 1 if any are left
+    disk_use.py C:/gaia-test --gate      # for the end of a pass: exit 1 if any are left
 
 It looks only under the test root, never follows links, and skips a home that is running.
 """
@@ -146,7 +146,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("root", type=Path)
     ap.add_argument("--shared", type=Path, default=default_shared())
     ap.add_argument("--delete", action="store_true")
-    ap.add_argument("--check", action="store_true")
+    ap.add_argument("--gate", action="store_true")
     a = ap.parse_args(argv)
     root = a.root.resolve()
     if not root.is_dir() or root == Path.home().resolve() or root == Path(root.anchor):
@@ -166,7 +166,7 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"{free:.0f} GB free" + (f" (low: under {LOW_GB} GB)" if free < LOW_GB else "")
     )
-    if a.check and left:
+    if a.gate and left:
         print(f"{left} leftover(s): run again with --delete")
         return 1
     return 0

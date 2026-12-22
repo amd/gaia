@@ -126,6 +126,10 @@ a power cut would; a tray quit doesn't test that.
 - **Prompt size (PERF-4)**: compare with the last **final** release, not the last RC, or 5% per RC
   adds up unseen. `prompt_weight.py --new NEW --old LAST_FINAL --max-chars 52000` names the
   section or tool that grew. From v0.27.0 to v0.28.1 it went from 24K to 58K characters.
+- **Follow-ups in the app (PERF-1)**: send three short messages in one chat, **on each model
+  backend** (Loom, Vulkan, NPU). Message 2 has to start in about a second. The command line can't
+  show this: the app also sends title requests, and on Loom those pushed the chat out of memory, so
+  every message re-read 13,400 tokens (#11257).
 - **Speed (PERF-5)**: `python util/compare_gaiacpp_release.py --new NEW --old LAST_FINAL --models M
   --runs 3 --out F` on an idle machine. The first word and the writing speed are separate numbers.
 

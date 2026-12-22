@@ -29,6 +29,8 @@ whenever a person finds a bug the pass missed.
 - Point setup at a folder that already holds models, with less free disk than the bigger one
   needs. The recommendation has to follow the folder: the pick made for the empty folder once
   stayed, and the smaller model was saved as the default (#11238).
+- Start setup with the chosen model already downloaded and less free disk than its size. Setup has
+  to start: it once asked for the whole download again (#11254).
 
 ## Window, tray, quit and restart
 
