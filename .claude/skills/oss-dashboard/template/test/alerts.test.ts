@@ -311,6 +311,20 @@ describe("the webhook", () => {
     expect(await notify(env, up, NOW.getTime() + DAY)).toBe("nothing to send");
   });
 
+  it("gives up on a webhook that never answers, and sends again at the next check", async () => {
+    const db = memoryD1();
+    await reconcile(db, ev([finding({ severity: "bad" })]), NOW.getTime());
+    const limit = vi.spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.abort(new DOMException("too slow", "TimeoutError")));
+    const silent = (_u: string, init?: RequestInit) =>
+      new Promise<Response>((_, reject) => {
+        if (init?.signal?.aborted) reject(init.signal.reason);
+      });
+    await expect(notify({ DB: db, ...hook }, silent, NOW.getTime())).rejects.toThrow(/could not be reached \(TimeoutError\)/);
+    expect(limit).toHaveBeenCalledWith(15_000);
+    limit.mockRestore();
+    expect((await rows(db)).every((a) => a.notified_at == null)).toBe(true);
+  });
+
   it("sends an open alert again when a newer run takes its place, and drops the old run's mute", async () => {
     const db = memoryD1();
     const env = { DB: db, ...hook };

@@ -306,6 +306,20 @@ describe("the webhook", () => {
     expect(await db.prepare("SELECT COUNT(*) AS n FROM alerts WHERE notified_at IS NOT NULL").first()).toEqual({ n: 0 });
   });
 
+  it("gives up on a webhook that never answers, and sends again at the next check", async () => {
+    const db = memoryD1();
+    await reconcile(db, everything([finding("ci.flaky")]));
+    const limit = vi.spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.abort(new DOMException("too slow", "TimeoutError")));
+    const silent = (_u: string, init?: RequestInit) =>
+      new Promise<Response>((_, reject) => {
+        if (init?.signal?.aborted) reject(init.signal.reason);
+      });
+    await expect(notify(env(db, hook), silent)).rejects.toThrow(/could not be reached \(TimeoutError\)/);
+    expect(limit).toHaveBeenCalledWith(15_000);
+    limit.mockRestore();
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM alerts WHERE notified_at IS NOT NULL").first()).toEqual({ n: 0 });
+  });
+
   it("sends an open alert again when a newer run takes its place, and drops the old run's mute", async () => {
     const db = memoryD1();
     const sent: string[] = [];

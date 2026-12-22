@@ -640,7 +640,7 @@ export async function notify(env: AlertEnv, f: Fetcher, now = Date.now()): Promi
   if (!unsent.length && !resolved.length) return "nothing to send";
   let res: Response;
   try {
-    res = await f(hook.url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(webhookBody(hook.format, hook.adminUrl, unsent, resolved)) });
+    res = await f(hook.url, { signal: AbortSignal.timeout(15_000), method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(webhookBody(hook.format, hook.adminUrl, unsent, resolved)) });
   } catch (e) {
     // A network error's message can quote the address, which is a secret; keep its kind only.
     throw new Error(`The alert webhook could not be reached (${(e as Error).name}). Check ALERT_WEBHOOK_URL and the service's status; the send is retried at the next check.`);
