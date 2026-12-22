@@ -113,6 +113,8 @@
     inset-block: 0;
     left: 0;
     width: 40%;
+    /* The transforms assume the copy starts at the left edge, in every language. */
+    direction: ltr;
     overflow: hidden;
     pointer-events: none;
     -webkit-mask-image: linear-gradient(90deg, transparent, black, transparent);

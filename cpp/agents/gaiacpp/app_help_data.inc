@@ -1916,14 +1916,14 @@ constexpr SectionEntry kSections[] = {
          "  **Delete**. Deleting a chat hides it at once and shows a toast with **Undo**\n"
          "  for 10 seconds; Undo brings it back where it was. On a phone, each chat has one\n"
          "  **\342\213\257** button instead of the pencil, pin and delete icons; it opens the same\n"
-         "  menu, and Delete acts at once the same way. At the bottom: where answers are generated\n"
-         "  right now (the place, such as Local or Fireworks AI, above the model's name;",
+         "  menu, and Delete acts at once the same way.",
      "",
      ""},
     {"agent_ui",
-     "Documents, files and history \342\200\272 Your chats \342\200\272 The sidebar",
-     "  hover for the full text),\n"
-         "  notifications, mobile access and Settings. Collapse it with `Ctrl+B` (`\342\214\230B` on macOS).",
+     "Documents, files and history \342\200\272 Your chats \342\200\272 The bottom of the sidebar",
+     "Here you see where answers are generated right now (the place, such as Local or\n"
+         "Fireworks AI, above the model's name; hover for the full text), then notifications,\n"
+         "mobile access and Settings. Collapse the sidebar with `Ctrl+B` (`\342\214\230B` on macOS).",
      "",
      ""},
     {"agent_ui",
