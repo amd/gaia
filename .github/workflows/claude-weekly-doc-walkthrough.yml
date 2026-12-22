@@ -559,6 +559,7 @@ jobs:
             --max-turns 150
             --model ${{ env.WALKTHROUGH_EXECUTOR_MODEL }}
             --allowedTools Read,Grep,Glob,Bash
+            --disallowedTools Agent,Task
 
       # continue-on-error above means a crashed executor still lets cleanup
       # run -- which is correct -- but it also means the job can look green
@@ -722,6 +723,7 @@ jobs:
             --max-turns 100
             --model ${{ env.WALKTHROUGH_JUDGE_MODEL }}
             --allowedTools Read,Grep,Glob,Bash
+            --disallowedTools Agent,Task
 
       # Same rationale as "Report executor status": continue-on-error hides a
       # judge crash from the job's pass/fail color. Also this is the one place
@@ -1091,6 +1093,7 @@ jobs:
             --max-turns 100
             --model ${{ env.WALKTHROUGH_JUDGE_MODEL }}
             --allowedTools Read,Grep,Glob,Bash
+            --disallowedTools Agent,Task
 
       - name: Prove the dry run filed nothing
         if: always() && github.event.inputs.dry_run == 'true'

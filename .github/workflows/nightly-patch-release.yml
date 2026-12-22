@@ -481,6 +481,7 @@ jobs:
             --max-turns 100
             --model claude-opus-5-5
             --allowedTools Edit,Read,Write,Grep,Glob,Bash
+            --disallowedTools Agent,Task
 
   # Fail loudly regardless of which job broke: `check` failing (e.g. the GitHub API call for
   # check-runs erroring) is just as silent-by-default as `draft` failing, since only `draft`
