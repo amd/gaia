@@ -1456,7 +1456,7 @@ div.setup-error > details {
 }
 
 .setup-result.is-question .setup-result-value {
-    color: var(--status-needs);
+    color: var(--accent-yellow);
 }
 
 .found-link {
