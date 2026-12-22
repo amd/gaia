@@ -316,7 +316,7 @@ export function FeatureSettings() {
                                     disabled={locked || never}
                                     aria-busy={saving}
                                     aria-describedby={[`${id}-what`, limit && `${id}-limit`, noted && `${id}-note`].filter(Boolean).join(' ')}
-                                    onChange={() => void save('parts', { mode: target, overrides: overridesFor(view, view.mode, { ...view.parts, [part]: !on }) }, { part, on: !on })}
+                                    onChange={() => { if (!never) void save('parts', { mode: target, overrides: overridesFor(view, view.mode, { ...view.parts, [part]: !on }) }, { part, on: !on }); }}
                                 />
                                 <span className="toggle-track" />
                             </span>
