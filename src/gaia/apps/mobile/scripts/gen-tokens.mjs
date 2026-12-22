@@ -81,6 +81,14 @@ const IGNORED = new Map([
     ['--pane-min-w', 'desktop split-pane width'],
     ['--fade-size', 'desktop scroll-fade mask'],
     ['--hit-min', 'desktop ScheduleManager hit target'],
+    // How the web sets an answer; the phone has its own type scale and Markdown renderer.
+    ['--read-font', 'web answer type'],
+    ['--read-weight', 'web answer type'],
+    ['--read-strong', 'web answer type'],
+    ['--read-leading', 'web answer type'],
+    ['--read-measure', 'web answer type'],
+    ['--read-code', 'web answer type'],
+    ['--read-code-block', 'web answer type'],
 ]);
 
 const index = stripComments(readFileSync(resolve(stylesDir, 'index.css'), 'utf8'));
