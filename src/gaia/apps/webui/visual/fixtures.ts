@@ -383,6 +383,15 @@ const VISION_PLAN = {
     ],
 };
 
+export const CONTEXT_CAP = {
+    max_context_tokens: null, min: 8192, max: 16777216, options: [32768, 65536, 131072, 262144, 524288, 1048576], note: null,
+};
+
+export const MODEL_THINKING = {
+    model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B (Multimodal)', chosen: null, stale: null,
+    options: ['low', 'high', 'xhigh'],
+};
+
 const ROUTES: Record<string, unknown> = {
     'GET /setup/plan': VISION_PLAN,
     'GET /sessions': { sessions: SESSIONS, total: SESSIONS.length },
@@ -423,6 +432,9 @@ const ROUTES: Record<string, unknown> = {
     [`GET /chat/performance/${ANSWER_SESSION}`]: CHAT_PERFORMANCE,
     [`GET /chat/context-fit/${ANSWER_SESSION}`]: CHAT_CONTEXT_FIT,
     'GET /providers/local/context': MODEL_CONTEXT,
+    'GET /providers/local/thinking': MODEL_THINKING,
+    'GET /providers/context-cap': CONTEXT_CAP,
+    'GET /gpu-memory': { applies: false },
     // A model on this PC: the composer shows no spending.
     [`GET /spending/chat/${ANSWER_SESSION}`]: {
         paid: false, model: 'Gemma-4-E4B-it-GGUF', price_source: 'list price',
@@ -607,15 +619,6 @@ const FIREWORKS_MODELS = [
     { id: 'fireworks.deepseek-v4p1', context_length: 131072, downloaded: true, labels: [], rank: 2, note: 'long documents', evidence: null, price: null },
     { id: 'fireworks.other-model', context_length: 65536, downloaded: true, labels: [], rank: null, note: null, evidence: null, price: null },
 ];
-
-export const CONTEXT_CAP = {
-    max_context_tokens: null, min: 8192, max: 16777216, options: [32768, 65536, 131072, 262144, 524288, 1048576], note: null,
-};
-
-export const MODEL_THINKING = {
-    model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B (Multimodal)', chosen: null, stale: null,
-    options: ['low', 'high', 'xhigh'],
-};
 
 export const FAILED_LINK_CHECK = {
     ok: false, url: 'https://huggingface.co/unsloth/flint-GGUF',

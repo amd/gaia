@@ -80,6 +80,13 @@ describe('AutomationsSettings', () => {
         expect(card.textContent).not.toMatch(/Days:/);
     });
 
+    it('leads to Messaging, where Discord is connected', async () => {
+        routes = { 'GET /automations': () => ({ body: { automations: [DIGEST] } }) };
+        render(<AutomationsSettings />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Open Messaging' }));
+        expect(useChatStore.getState().settingsSection).toBe('messaging');
+    });
+
     it('says how to add one when there are none', async () => {
         routes = { 'GET /automations': () => ({ body: { automations: [] } }) };
         render(<AutomationsSettings />);

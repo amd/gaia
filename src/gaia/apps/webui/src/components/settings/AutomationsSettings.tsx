@@ -13,6 +13,7 @@ import {
     type Automation,
     type AutomationList,
 } from '../../services/automationsApi';
+import { useChatStore } from '../../stores/chatStore';
 import { automationRepeatPhrase } from '../../utils/automationSchedule';
 import { REMOVE_UNDO_MS } from '../../utils/undo';
 import '../ScheduleManager.css';
@@ -115,6 +116,7 @@ function AutomationCard({ item, busy, onToggle, onRemove }: {
 /** Settings > Automations: see, pause, resume and remove what GAIA runs on its own. */
 export function AutomationsSettings() {
     const t = useT();
+    const openSettings = useChatStore((s) => s.openSettings);
     const [list, setList] = useState<AutomationList | null>(null);
     const [loadError, setLoadError] = useState<string | null>(null);
     const [actionError, setActionError] = useState<string | null>(null);
@@ -188,7 +190,12 @@ export function AutomationsSettings() {
     return (
         <div className="settings-pane">
             <h2 className="settings-pane-title">{t('settings.section.automations')}</h2>
-            <p className="settings-pane-lede">{t('settings.automations.lede')}</p>
+            <p className="settings-pane-lede">
+                {t('settings.automations.lede')}{' '}
+                <button type="button" className="link-btn" onClick={() => openSettings('messaging')}>
+                    {t('settings.automations.openMessaging')}
+                </button>
+            </p>
             {loadError && (
                 <>
                     <p className="settings-error" role="alert">{t('settings.automations.loadFailed', { error: loadError })}</p>

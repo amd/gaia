@@ -464,9 +464,12 @@ export function ScheduleManager() {
                     {/* Create new schedule */}
                     <section className="schedule-section">
                         {!showCreate ? (
-                            <button className="btn-primary" onClick={() => setShowCreate(true)}>
-                                <Plus size={14} /> {t('schedules.new')}
-                            </button>
+                            <div className="schedule-lead">
+                                <p>{t('schedules.purpose')}</p>
+                                <button className="btn-primary" onClick={() => setShowCreate(true)}>
+                                    <Plus size={14} /> {t('schedules.new')}
+                                </button>
+                            </div>
                         ) : (
                             <div className="schedule-create-form" ref={formRef}>
                                 {editing && <h4 className="schedule-form-title">{t('schedules.editingTitle', { name: editing })}</h4>}

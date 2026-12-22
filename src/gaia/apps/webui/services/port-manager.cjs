@@ -65,7 +65,7 @@ function findFreePort() {
  * short-circuit via `exitCode` so PID reuse can never hit us) or a raw
  * pid (the orphan cleanup and tests). Safe to call with nullish.
  */
-async function killBackend(procOrPid, logger) {
+async function killBackend(procOrPid, logger, { tableTimeoutMs } = {}) {
   const log = (logger && logger.log) || console.log;
   const logError = (logger && logger.error) || console.error;
   if (!procOrPid) return { killed: [], survivors: [], verified: true };
@@ -79,6 +79,7 @@ async function killBackend(procOrPid, logger) {
     log,
     logError,
     label: "backend",
+    tableTimeoutMs,
   });
 }
 
@@ -167,8 +168,8 @@ class PortManager {
     return findFreePort();
   }
 
-  killBackend(procOrPid) {
-    return killBackend(procOrPid, this.logger);
+  killBackend(procOrPid, opts) {
+    return killBackend(procOrPid, this.logger, opts);
   }
 
   writeDiagnosticsBundle(destPath) {

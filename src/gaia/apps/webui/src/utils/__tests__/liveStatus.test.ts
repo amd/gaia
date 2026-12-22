@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { stripIsolates } from '../../i18n/registry';
 import { tEn, translator } from '../../i18n/useT';
-import { localizeContextReason, localizeLiveStatus, localizeNarration } from '../liveStatus';
+import { localizeContextReason, localizeLiveStatus, localizeNarration, localizeSpeedReason } from '../liveStatus';
 import { SEND_WAITING_NOTICE_TEXT } from '../../services/api';
 
 const ar = (label: string) => stripIsolates(localizeLiveStatus(translator('ar'), label));
@@ -22,6 +22,17 @@ describe('localizeContextReason', () => {
     it('shows a reason it does not know as the backend sent it', () => {
         const other = 'Measured once GAIA has answered in this chat.';
         expect(localizeContextReason(translator('ar'), other)).toBe(other);
+    });
+});
+
+describe('localizeSpeedReason', () => {
+    it('translates why a turn has no speed, and shows any other reason as sent', () => {
+        const short = 'The reply was too short to time how fast it was written.';
+        expect(localizeSpeedReason(tEn, short)).toBe('The answer was too short to time how fast it was written.');
+        expect(stripIsolates(localizeSpeedReason(translator('ar'), short)!)).toContain('كانت الإجابة أقصر من أن تُقاس سرعة كتابتها.');
+        expect(localizeSpeedReason(tEn, 'Too few new tokens to give a reading speed; the rest came from the cache.')).toBe(tEn('ctx.tooFewTitle'));
+        expect(localizeSpeedReason(tEn, 'Something else.')).toBe('Something else.');
+        expect(localizeSpeedReason(tEn, undefined)).toBeUndefined();
     });
 });
 
