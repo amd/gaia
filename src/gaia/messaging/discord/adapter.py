@@ -42,8 +42,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence, Set, Tuple
 
 from gaia.agents.base.console import auto_approve_env_enabled
-from gaia.automations import outbox
-from gaia.automations import runner as automations
+from gaia.automations import daemon_tick, outbox
 from gaia.automations import tick as automation_tick
 from gaia.logger import get_logger
 from gaia.messaging.bridge import (
@@ -939,12 +938,15 @@ class DiscordAdapter:
             self._set_state(state.STATE_CONNECTED)
 
     def _run_automations(self) -> None:
-        """Deliver what the daemon queued; run what is due when no daemon does."""
+        """Deliver what is queued for Discord; run what is due when no daemon does."""
         now = self._clock()
         if automation_tick.claim(automation_tick.OWNER_DISCORD, now):
-            automations.run_due(_DiscordSink(self), now)
+            try:
+                daemon_tick.run_due(now, discord=True)
+            except state.DamagedStateFile as e:
+                daemon_tick.report_damage(e, now, discord=True)
         sink = _DiscordSink(self)
-        for delivery in outbox.pending():
+        for delivery in outbox.pending(outbox.TO_DISCORD):
             note = outbox.late_note(delivery, now)
             late = f"\n{note}" if note else ""
             if delivery.kind != outbox.KIND_TURN:
@@ -952,16 +954,19 @@ class DiscordAdapter:
                     # Kept for the next tick; the failed send is in the log.
                     continue
             else:
+                if not outbox.claim(delivery.id):
+                    continue
                 try:
                     sink.start_turn(
                         delivery.text,
                         delivery.heading + late,
                         # A retry shows no placeholder: one dead message is enough.
                         quiet=delivery.quiet or delivery.id in self._stalled,
-                        answer_filter=outbox.answer_filter(delivery),
+                        answer_filter=outbox.copying_filter(delivery),
                     )
                 except Exception as e:  # noqa: BLE001 - kept queued, said once
                     self._stalled.add(delivery.id)
+                    outbox.unclaim(delivery.id)
                     log.exception("Queued automation %s did not start", delivery.name)
                     # The rest waits too: the agent that failed would fail them.
                     raise ValueError(

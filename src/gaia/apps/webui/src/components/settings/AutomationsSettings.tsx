@@ -13,7 +13,6 @@ import {
     type Automation,
     type AutomationList,
 } from '../../services/automationsApi';
-import { useChatStore } from '../../stores/chatStore';
 import { automationRepeatPhrase } from '../../utils/automationSchedule';
 import { REMOVE_UNDO_MS } from '../../utils/undo';
 import '../ScheduleManager.css';
@@ -34,7 +33,7 @@ export function everyPhrase(seconds: number, t: Translate): string | null {
     return t.compose((say) => say('schedules.desc.every', { span: say(key as MessageKey, { n }) }));
 }
 
-function formatWhen(epochSeconds: number, t: Translate): string {
+export function formatWhen(epochSeconds: number, t: Translate): string {
     return new Intl.DateTimeFormat(dateLocale(t), {
         weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
     }).format(new Date(epochSeconds * 1000));
@@ -116,7 +115,6 @@ function AutomationCard({ item, busy, onToggle, onRemove }: {
 /** Settings > Automations: see, pause, resume and remove what GAIA runs on its own. */
 export function AutomationsSettings() {
     const t = useT();
-    const openSettings = useChatStore((s) => s.openSettings);
     const [list, setList] = useState<AutomationList | null>(null);
     const [loadError, setLoadError] = useState<string | null>(null);
     const [actionError, setActionError] = useState<string | null>(null);
@@ -199,17 +197,6 @@ export function AutomationsSettings() {
             )}
             {!list && !loadError && (
                 <p className="settings-hint"><Loader2 size={13} className="spin" /> {t('settings.loading')}</p>
-            )}
-            {list && list.delivers === null && list.automations.length > 0 && (
-                <p className="settings-hint automation-unchecked">{t('settings.automations.deliveryUnknown')}</p>
-            )}
-            {list && list.delivers === false && list.automations.length > 0 && (
-                <div className="settings-warning">
-                    <p>{t('settings.automations.noDelivery')}</p>
-                    <button type="button" className="btn-secondary automation-messaging" onClick={() => openSettings('messaging')}>
-                        {t('settings.automations.openMessaging')}
-                    </button>
-                </div>
             )}
             {actionError && <p className="settings-error" role="alert">{actionError}</p>}
             {pendingDelete && (

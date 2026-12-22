@@ -12,6 +12,7 @@ import logging
 import math
 import sqlite3
 import threading
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -228,6 +229,9 @@ def _path_key(filepath: str) -> str:
 # last_error" from "caller did not pass last_error at all" (leaving it unchanged).
 _UNSET = object()
 
+#: How long the record of a delivery nobody needs to see again is kept.
+_DELIVERY_RECORD_SECONDS = 30 * 86400
+
 # Cap stored indexing error messages -- they are surfaced verbatim in a UI
 # tooltip and a raw traceback/exception string can be very large (#1749 review).
 _MAX_LAST_ERROR_LEN = 500
@@ -353,6 +357,25 @@ CREATE TABLE IF NOT EXISTS schedule_results (
     error       TEXT
 );
 
+-- What GAIA's automations told the user in the app. Also the record that one was
+-- delivered, so a restart between saving it and clearing the queue can't repeat it.
+CREATE TABLE IF NOT EXISTS automation_deliveries (
+    id            TEXT PRIMARY KEY,
+    automation_id TEXT NOT NULL,
+    name          TEXT NOT NULL,
+    kind          TEXT NOT NULL,
+    text          TEXT NOT NULL,
+    due_at        REAL NOT NULL,
+    delivered_at  REAL NOT NULL,
+    late          INTEGER NOT NULL DEFAULT 0,
+    failed        INTEGER NOT NULL DEFAULT 0,
+    -- The chat its message is in; NULL when it is in the notification center.
+    session_id    TEXT,
+    announced     INTEGER NOT NULL DEFAULT 0,
+    read          INTEGER NOT NULL DEFAULT 0,
+    dismissed     INTEGER NOT NULL DEFAULT 0
+);
+
 -- One row per cloud chat turn; usd is NULL when the model has no known price.
 CREATE TABLE IF NOT EXISTS cloud_spend (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -402,6 +425,7 @@ CREATE INDEX IF NOT EXISTS idx_schedule_results_task
 
 _CHAT_SCHEMA_OBJECTS = frozenset(
     {
+        "automation_deliveries",
         "cloud_spend",
         "documents",
         "idx_cloud_spend_month",
@@ -437,6 +461,7 @@ _CHAT_SCHEMA_COLUMNS = {
     "messages": {
         "agent_program",
         "agent_steps",
+        "automation",
         "failed",
         "failure",
         "inference_stats",
@@ -753,6 +778,8 @@ class ChatDatabase:
         # Chat search: content folded for case and accents, filled lazily by
         # search_sessions. Any writer that edits content marks it stale.
         self._add_column("messages", "search_text", "TEXT")
+        # JSON {name, kind, due_at, late}: this message came from an automation.
+        self._add_column("messages", "automation", "TEXT")
 
         def create_search_objects() -> None:
             self._conn.execute(
@@ -1549,6 +1576,16 @@ class ChatDatabase:
                         exc,
                     )
                     msg["turn_summary"] = None
+            if msg.get("automation"):
+                try:
+                    msg["automation"] = json.loads(msg["automation"])
+                except (json.JSONDecodeError, TypeError) as exc:
+                    logger.warning(
+                        "Message %s has unreadable automation details: %s",
+                        msg.get("id"),
+                        exc,
+                    )
+                    msg["automation"] = None
             messages.append(msg)
 
         return messages
@@ -1637,7 +1674,7 @@ class ChatDatabase:
         """Read model history separately from paginated UI activity metadata."""
         with self._lock:
             rows = self._conn.execute(
-                "SELECT role, content, model_messages FROM messages "
+                "SELECT role, content, model_messages, automation FROM messages "
                 "WHERE session_id = ? ORDER BY created_at ASC, id ASC",
                 (session_id,),
             ).fetchall()
@@ -1658,12 +1695,15 @@ class ChatDatabase:
     def latest_message_id(
         self, session_id: str, role: Optional[str] = None
     ) -> Optional[int]:
-        """The id of the newest message (of *role*, if given), or None when none."""
+        """The id of the newest message (of *role*, if given), or None when none.
+
+        An automation's message is not part of the conversation, so not counted.
+        """
         role_clause = " AND role = ?" if role else ""
         params = (session_id, role) if role else (session_id,)
         with self._lock:
             row = self._conn.execute(
-                "SELECT id FROM messages WHERE session_id = ?"
+                "SELECT id FROM messages WHERE session_id = ? AND automation IS NULL"
                 + role_clause
                 + " ORDER BY created_at DESC, id DESC LIMIT 1",
                 params,
@@ -1829,7 +1869,8 @@ class ChatDatabase:
         return deleted
 
     def delete_messages_from(self, session_id: str, message_id: int) -> int:
-        """Delete a message and all subsequent messages in the session.
+        """Delete a message and all subsequent messages in the session, except
+        what automations delivered: asking again must not erase a reminder.
 
         Used for the "resend" flow: removes the target message and everything
         after it so the user can re-submit from that point.
@@ -1844,7 +1885,8 @@ class ChatDatabase:
         """
         with self._transaction():
             cursor = self._conn.execute(
-                "DELETE FROM messages WHERE session_id = ? AND id >= ?",
+                "DELETE FROM messages WHERE session_id = ? AND id >= ? "
+                "AND automation IS NULL",
                 (session_id, message_id),
             )
             count = cursor.rowcount
@@ -2684,6 +2726,113 @@ class ChatDatabase:
                     "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
                     (key, value),
                 )
+
+    # ── Automation deliveries ───────────────────────────────────────────
+
+    def deliver_automation(
+        self,
+        delivery_id: str,
+        *,
+        automation_id: str,
+        name: str,
+        kind: str,
+        text: str,
+        due_at: float,
+        late: bool,
+        failed: bool,
+        session_id: str,
+    ) -> bool:
+        """Show the user what an automation says, once per *delivery_id*.
+
+        It becomes a message in chat *session_id* while that chat exists, and a
+        notification otherwise. False when it was already delivered.
+        """
+        with self._transaction():
+            if self._conn.execute(
+                "SELECT 1 FROM automation_deliveries WHERE id = ?", (delivery_id,)
+            ).fetchone():
+                return False
+            chat = self._conn.execute(
+                "SELECT id FROM sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+            now = self._now()
+            if chat is not None:
+                self._conn.execute(
+                    "INSERT INTO messages (session_id, role, content, created_at, "
+                    "failed, automation) VALUES (?, 'system', ?, ?, ?, ?)",
+                    (
+                        session_id,
+                        text,
+                        now,
+                        int(failed),
+                        json.dumps(
+                            {"name": name, "kind": kind, "due_at": due_at, "late": late}
+                        ),
+                    ),
+                )
+                self._conn.execute(
+                    "UPDATE sessions SET updated_at = ?, unread = 1 WHERE id = ?",
+                    (now, session_id),
+                )
+            self._conn.execute(
+                "INSERT INTO automation_deliveries (id, automation_id, name, kind, "
+                "text, due_at, delivered_at, late, failed, session_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    delivery_id,
+                    automation_id,
+                    name,
+                    kind,
+                    text,
+                    due_at,
+                    time.time(),
+                    int(late),
+                    int(failed),
+                    chat["id"] if chat is not None else None,
+                ),
+            )
+            self._conn.execute(
+                "DELETE FROM automation_deliveries WHERE delivered_at < ? "
+                "AND (dismissed = 1 OR session_id IS NOT NULL)",
+                (time.time() - _DELIVERY_RECORD_SECONDS,),
+            )
+        return True
+
+    def automation_deliveries(self) -> List[Dict[str, Any]]:
+        """What the app still has to show or count, oldest first: notifications
+        not dismissed, and chat messages not announced or not opened yet."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT d.* FROM automation_deliveries d "
+                "LEFT JOIN sessions s ON s.id = d.session_id "
+                "WHERE (d.session_id IS NULL AND d.dismissed = 0) "
+                "OR (s.id IS NOT NULL AND (d.announced = 0 OR s.unread = 1)) "
+                "ORDER BY d.delivered_at, d.rowid"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def mark_automation_delivery(self, delivery_id: str, mark: str) -> bool:
+        """Set *mark* (``announced``, ``read`` or ``dismissed``). True only the
+        first time, so two windows never announce one twice."""
+        if mark not in ("announced", "read", "dismissed"):
+            raise ValueError(f"Unknown delivery mark {mark!r}")
+        with self._transaction():
+            cur = self._conn.execute(
+                f"UPDATE automation_deliveries SET {mark} = 1 "
+                f"WHERE id = ? AND {mark} = 0",
+                (delivery_id,),
+            )
+        return cur.rowcount > 0
+
+    def last_automation_failure(self, automation_id: str) -> Optional[str]:
+        """What an automation's latest delivery said, if it was a failure."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT text, failed FROM automation_deliveries "
+                "WHERE automation_id = ? ORDER BY delivered_at DESC, rowid DESC LIMIT 1",
+                (automation_id,),
+            ).fetchone()
+        return row["text"] if row is not None and row["failed"] else None
 
     # ── Scheduled tasks ─────────────────────────────────────────────────
 

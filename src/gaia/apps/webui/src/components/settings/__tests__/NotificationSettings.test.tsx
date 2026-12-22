@@ -21,11 +21,13 @@ describe('NotificationSettings', () => {
         render(<NotificationSettings />);
         fireEvent.click(within(group('Has a question')).getByRole('radio', { name: 'Off' }));
         expect(useAlertSettings.getState().modes).toEqual({
-            needs_approval: 'banner', question: 'off', finished: 'banner',
+            needs_approval: 'banner', question: 'off', finished: 'banner', automation: 'banner',
         });
         fireEvent.click(within(group('Finished')).getByRole('radio', { name: 'Badge' }));
         expect(within(group('Finished')).getByRole('radio', { name: 'Badge' })).toHaveAttribute('aria-checked', 'true');
         expect(within(group('Needs your approval')).getByRole('radio', { name: 'Banner' })).toHaveAttribute('aria-checked', 'true');
+        fireEvent.click(within(group('A reminder or other automation')).getByRole('radio', { name: 'Off' }));
+        expect(useAlertSettings.getState().modes.automation).toBe('off');
     });
 
     it('sets sound, flash, keep-awake and the battery floor in the desktop app', () => {

@@ -513,13 +513,3 @@
     font-size: var(--fs-caption);
     color: var(--text-muted);
 }
-
-.schedule-delivery-note {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin-bottom: 8px;
-    font-size: 12px;
-    color: var(--text-muted);
-}

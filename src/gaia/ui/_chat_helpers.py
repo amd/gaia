@@ -3061,10 +3061,35 @@ def _marked_stopped_reply(model_messages: Optional[list]) -> Optional[str]:
     return None
 
 
-def model_context_messages(db, session_id: str) -> list:
-    """The session's messages as a model reads them: stopped replies withdrawn."""
+def _automation_turn(message: dict) -> list:
+    """What an automation posted in the chat, as a turn, so the user can ask about it."""
+    name = json.loads(message["automation"])["name"]
+    return [
+        {
+            "role": "user",
+            "content": f"(GAIA's automation {name!r} posted the next message by "
+            "itself; the user typed nothing.)",
+        },
+        {"role": "assistant", "content": message["content"]},
+    ]
+
+
+def model_context_messages(db, session_id: str, *, automations: bool = True) -> list:
+    """The session's messages as a model reads them: stopped replies withdrawn.
+
+    What automations posted is included unless *automations* is false.
+    """
     messages = []
+    waiting: list = []
     for message in db.get_context_messages(session_id):
+        if message.get("automation"):
+            if automations:
+                waiting += _automation_turn(message)
+            # One that landed mid-turn goes after that turn's reply.
+            if not (messages and messages[-1].get("role") == "user"):
+                messages += waiting
+                waiting = []
+            continue
         if message.get("role") == "assistant":
             reply = _withdrawn_reply(
                 message.get("content") or ""
@@ -3078,7 +3103,10 @@ def model_context_messages(db, session_id: str) -> list:
                     ),
                 }
         messages.append(message)
-    return messages
+        if message.get("role") == "assistant":
+            messages += waiting
+            waiting = []
+    return messages + waiting
 
 
 def model_turns(agent, db, session_id: str) -> list:

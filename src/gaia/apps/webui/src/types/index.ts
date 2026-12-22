@@ -3,11 +3,12 @@
 
 /** Types shared across the GAIA Agent UI frontend. */
 
-import type { TurnSummaryResponse } from './api.gen';
+import type { AutomationOrigin, TurnSummaryResponse } from './api.gen';
 import type { PageElementWire } from '../../services/browser-pane/contract';
 import type { SetupNpuProblem } from './setup';
 import type { AgentStep } from './steps';
 
+export type { AutomationOrigin } from './api.gen';
 export * from './files';
 export * from './setup';
 export * from './steps';
@@ -553,6 +554,8 @@ export interface Message {
     page_elements?: PageElementWire[] | null;
     /** Notices from adding indexed files to the document library. */
     libraryNotices?: string[];
+    /** Set when an automation posted this message, rather than a turn. */
+    automation?: AutomationOrigin | null;
 }
 
 /** What one turn used, wrote, and sent off this PC (`done.turn_summary`). */

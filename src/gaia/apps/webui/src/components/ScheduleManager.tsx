@@ -268,8 +268,8 @@ function AutomationCard({ item, onDelete }: { item: Automation; onDelete: (item:
 
 export function ScheduleManager() {
     const t = useT();
-    const { setShowSchedules, openSettings } = useChatStore();
-    const { schedules, automations, automationsDeliver, automationsError, loading, error, actionError, loadSchedules, loadAutomations, createSchedule, editSchedule, deleteSchedule, removeAutomation, dismissActionError } = useScheduleStore();
+    const { setShowSchedules } = useChatStore();
+    const { schedules, automations, automationsError, loading, error, actionError, loadSchedules, loadAutomations, createSchedule, editSchedule, deleteSchedule, removeAutomation, dismissActionError } = useScheduleStore();
     const close = useCallback(() => setShowSchedules(false), [setShowSchedules]);
     useEscapeToClose(true, close);
     const dialogRef = useRef<HTMLDivElement>(null);
@@ -602,14 +602,6 @@ export function ScheduleManager() {
                                 <span><bdi>{typeof actionError === 'string' ? actionError : t(actionError.ref, actionError.params)}</bdi></span>
                                 <button className="btn-icon" onClick={dismissActionError} aria-label={t('schedules.dismissError')}>
                                     <X size={14} />
-                                </button>
-                            </div>
-                        )}
-                        {automations.length > 0 && automationsDeliver === false && (
-                            <div className="schedule-delivery-note">
-                                <span>{t('settings.automations.noDelivery')}</span>
-                                <button className="btn-sm" onClick={() => { setShowSchedules(false); openSettings('messaging'); }}>
-                                    {t('settings.automations.openMessaging')}
                                 </button>
                             </div>
                         )}
