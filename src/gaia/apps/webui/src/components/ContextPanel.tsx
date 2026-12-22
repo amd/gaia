@@ -152,7 +152,7 @@ function TurnStats({ turn }: { turn: TurnPerformance }) {
                         </span>
                     )}
                 </Row>
-                <Row label={t('rail.cost')}><Cost cost={turn.cost} /></Row>
+                <Row label={t(turn.cost.kind === 'local' ? 'ctx.where' : 'rail.cost')}><Cost cost={turn.cost} /></Row>
             </dl>
         </>
     );
@@ -173,8 +173,15 @@ function Cost({ cost }: { cost: TurnPerformance['cost'] }) {
     return <span className="cp-unknown">{t('ctx.unknown')}</span>;
 }
 
-function ChatTotals({ totals }: { totals: ChatPerformance['totals'] }) {
+/** Whether every measured turn ran on this PC, so the chat has no amount of money to show. */
+function allLocal({ turns, totals }: ChatPerformance): boolean {
+    return totals.usd === 0 && totals.unpriced_turns === 0 && turns.every((x) => x.cost.kind === 'local');
+}
+
+function ChatTotals({ perf }: { perf: ChatPerformance }) {
     const t = useT();
+    const { totals } = perf;
+    const local = allLocal(perf);
     const hit = hitRate(totals.tokens_cached, totals.tokens_in);
     const unknown = <span className="cp-unknown">{t('ctx.unknown')}</span>;
     return (
@@ -189,8 +196,10 @@ function ChatTotals({ totals }: { totals: ChatPerformance['totals'] }) {
             </Row>
             <Row label={t('ctx.toolCalls')}>{totals.tool_calls ?? unknown}</Row>
             <Row label={t('ctx.loads')}>{totals.loads === 0 ? t('ctx.none') : <>{totals.loads} · <Seconds s={totals.load_seconds} /></>}</Row>
-            <Row label={t('rail.cost')}>
-                {totals.usd == null
+            <Row label={t(local ? 'ctx.where' : 'rail.cost')}>
+                {local
+                    ? t('ctx.costLocal')
+                    : totals.usd == null
                     ? unknown
                     : totals.unpriced_turns > 0
                     ? <span title={t('ctx.unpricedTitle', { n: totals.unpriced_turns })}>{t('ctx.unpriced', { usd: totals.usd.toFixed(2), n: totals.unpriced_turns })}</span>
@@ -417,7 +426,7 @@ export function ContextDetails({ sessionId, busy, onUsage, live }: ContextDetail
                             ? t('ctx.afterNext')
                             : <>{t.bare('ctx.latestAnswer')} <span className="cp-unknown">{t('ctx.unknown')}</span>. {t.bare('ctx.notMeasured')}</>}
                     </p>)}
-                {perf && scope === 'chat' && <ChatTotals totals={perf.totals} />}
+                {perf && scope === 'chat' && <ChatTotals perf={perf} />}
             </section>
         </>
     );

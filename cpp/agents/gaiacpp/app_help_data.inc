@@ -1363,8 +1363,9 @@ constexpr SectionEntry kSections[] = {
          "runs, time to the first word, how fast it read the prompt and wrote the\n"
          "answer, tokens in and out, how many were reused from the prompt cache, time\n"
          "in the model against time in GAIA (tools, waiting on you, GAIA's own work),\n"
-         "tool calls, model loads, model memory and cost. Hover a number for the exact\n"
-         "value. Anything that was not measured says \"unknown\". The panel reads nothing\n"
+         "tool calls, model loads and model memory. A turn on a cloud model also shows its\n"
+         "cost; one on this PC says **On this PC**, with no amount of money. Hover a number\n"
+         "for the exact value. Anything that was not measured says \"unknown\". The panel reads nothing\n"
          "until you open it.",
      "",
      ""},
