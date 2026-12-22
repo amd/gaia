@@ -94,6 +94,18 @@ A part that one agent doesn't have is marked in Settings. Which parts each mode
 turns on is `modes` in
 [`harness_modes.json`](https://github.com/amd/gaia/blob/main/src/gaia/harness_modes.json).
 
+### Small chat models
+
+A small chat model (Gemma 4 E4B, and Qwen3.5 4B or 2B) never gets some parts,
+whatever the mode: helper agents on the native agent, and creating pictures on
+the Python agent (music, sound and read-aloud still work). Settings › Features
+says so on those parts, "Not offered on Qwen3.5 2B", and shows Helper agents
+off, since switching it on would change nothing. A larger chat model gets them.
+The list is `model_limits` in
+[`harness_modes.json`](https://github.com/amd/gaia/blob/main/src/gaia/harness_modes.json);
+the full set of tools a small model goes without is in the
+[GAIA agent guide](/guides/gaia).
+
 ### Image reading
 
 With image reading off, chat runs on a **text-only build** of the same model:

@@ -315,6 +315,19 @@ def test_image_reading_off_moves_chat_to_the_text_only_model(client, stopped):
     assert back["chat_model_changed"]["to"] == "Qwen3.5 2B (Multimodal)"
 
 
+def test_full_on_a_small_model_says_what_the_model_does_not_get(client, monkeypatch):
+    monkeypatch.delenv("GAIA_FEATURE_TIER", raising=False)
+    GaiaConfig.save_keys({"default_model": "Qwen3.5-2B-GGUF"})
+    body = client.get("/api/harness").json()
+    # A large PC runs Full, but the small model never gets pictures or helpers.
+    assert body["mode"] == "full" and all(body["parts"].values())
+    assert body["not_offered"] == {"media": "pictures"}
+    monkeypatch.setattr(router, "_harness_in_use", lambda: "gaiacpp")
+    assert client.get("/api/harness").json()["not_offered"] == {"helpers": "all"}
+    GaiaConfig.save_keys({"default_model": "Qwen4-35B-A3B-GGUF"})
+    assert client.get("/api/harness").json()["not_offered"] == {}
+
+
 def test_a_model_with_no_text_only_build_says_so(client):
     GaiaConfig.save_keys({"default_model": "Gemma-4-E4B-it-GGUF"})
     body = _mode(client, "light").json()

@@ -21,6 +21,10 @@
       "user.Qwen3.5-4B-Text-GGUF": {"checkpoint": "unsloth/Qwen3.5-4B-GGUF:Qwen3.5-4B-UD-Q4_K_XL.gguf", "recipe": "llamacpp", "display_name": "Qwen3.5 4B (text only)"}
     }
   },
+  "model_limits": {
+    "comment": "Parts a chat model on each feature tier (feature_tier in MODELS, src/gaia/agents/base/model_features.py) does not get, whatever the mode. all: the part never runs on that model. pictures: the part runs, but without creating pictures. Settings shows each as not offered on the model.",
+    "compact": {"helpers": "all", "media": "pictures"}
+  },
   "parts": [
     {"id": "memory", "saves_mb": 0, "applies_to": ["gaiapy", "gaiacpp"], "loads_embedder_on": ["gaiapy"], "gaiacpp_flags_when_off": ["--no-memory"]},
     {"id": "document_search", "saves_mb": 0, "applies_to": ["gaiapy", "gaiacpp"], "loads_embedder_on": ["gaiapy", "gaiacpp"], "gaiacpp_flags_when_off": ["--no-documents"]},

@@ -89,6 +89,8 @@ def _view(setup: hm.HarnessSetup, notice: bool = False) -> Dict[str, Any]:
         "part_ids": list(hm.PARTS),
         "modes": {m: hm.mode_parts(m) for m in hm.MODES},
         "applies_to": {p: list(h) for p, h in hm.APPLIES_TO.items()},
+        # Parts the chat model doesn't get whatever the mode: shown, not hidden.
+        "not_offered": hm.not_offered(model, harness),
         "harness": harness,
         "saved_mb": setup.saved_mb(harness, model),
         "mode_saved_mb": {
