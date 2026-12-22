@@ -197,6 +197,10 @@ const CASES: Case[] = [
     ['--text-primary', '--bg-recessed', 'text'],
     ['--text-secondary', '--bg-recessed', 'text'],
 
+    // The first lines of a document on its small page.
+    ['--paper-ink', '--paper-bg', 'text'],
+    ['--paper-ink-soft', '--paper-bg', 'text'],
+
     // Filled pairs. Each covers its own background, so it is judged against
     // itself. --text-inverse flips with the theme so it can ride a semantic
     // token, which flips too.
@@ -262,6 +266,9 @@ const SHARED_WITH_LIGHT = new Set([
     '--code-success',
     '--code-warning',
     '--code-danger',
+    '--paper-ink',
+    '--paper-ink-soft',
+    '--paper-edge',
     '--slide-paper',
     '--slide-ink',
     '--slide-ink-dim',

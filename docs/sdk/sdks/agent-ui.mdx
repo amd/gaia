@@ -1987,6 +1987,19 @@ agent at once, so they take effect on its next step.
     point somewhere other than where the chat wrote.
   </Accordion>
 
+  <Accordion title="GET /api/sessions/{session_id}/artifacts/previews">
+    The first lines of several of the chat's documents, for the small pages in a
+    file group. Query: `path`, repeated, at most 50.
+
+    ```json
+    {"items": [{"path": "C:\\work\\plan.md", "status": "ok", "text": "# Plan\n..."}]}
+    ```
+
+    At most the first 2 KB of each file is read. A file that can't be shown has an
+    empty `text` and, in `status`, `gone`, `not_in_chat`, or the reason
+    `artifacts/content` would give; it never fails the others.
+  </Accordion>
+
   <Accordion title="PUT /api/sessions/{session_id}/artifacts/content">
     Save the user's edit of one of the chat's documents. Only from the PC
     running GAIA.

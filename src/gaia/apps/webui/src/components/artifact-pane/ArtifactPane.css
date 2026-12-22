@@ -332,70 +332,225 @@
 
 /* ── The card under an answer ───────────────────────────────────────── */
 
-.doc-cards {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    margin-top: 10px;
-}
-
 .doc-card {
-    display: inline-flex;
-    align-items: center;
-    gap: 10px;
-    max-width: min(100%, 360px);
-    padding-block: 8px;
-    padding-inline: 10px 12px;
-    border: 1px solid var(--border-light);
-    border-radius: var(--radius-md);
-    background: var(--bg-card);
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
     color: var(--text-primary);
     font: inherit;
     text-align: start;
     cursor: pointer;
-    transition: background var(--duration-fast) var(--ease), border-color var(--duration-fast) var(--ease);
 }
-
-.doc-card:hover:not(:disabled) { background: var(--bg-hover); }
-.doc-card[aria-current="true"] { border-color: var(--accent); }
+.doc-card .doc-page { transition: translate var(--duration-fast) var(--ease); }
+.doc-card:hover:not(:disabled) .doc-page { translate: 0 -2px; }
 .doc-card:disabled { cursor: default; color: var(--text-muted); }
-
-.doc-card-icon {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
-    width: 32px;
-    height: 32px;
-    border-radius: 6px;
-    background: var(--bg-tertiary);
-    color: var(--text-secondary);
-}
-
-.doc-card.is-writing .doc-card-icon { color: var(--accent); }
-
-.doc-card-text {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-}
+.doc-card-label { display: flex; flex-direction: column; min-width: 0; line-height: 1.4; }
 
 .doc-card-name {
     /* As wide as the name, so a left-to-right name still starts at the card's start edge. */
     align-self: flex-start;
     max-width: 100%;
-    font-size: var(--fs-ui);
-    font-weight: 500;
+    font-size: 13px;
     overflow: hidden;
     text-overflow: clip;
     animation: fade-cut-inline both;
     animation-timeline: scroll(self inline);
     white-space: nowrap;
 }
+.doc-card-meta { font-size: 12px; color: var(--text-muted); }
+.doc-card:is(.is-stopped, .is-gone) .doc-card-meta { color: var(--danger); }
 
-.doc-card-meta {
-    font-size: 12px;
-    color: var(--text-muted);
+/* What an answer made: no box around it, so the pages are the only bright thing.
+ * Three or more start as a stack that opens into the grid. */
+.doc-cards,
+.doc-group {
+    --doc-head: 76px;
+    position: relative;
+    margin-top: 8px;
+    padding-inline-start: 26px;
+}
+.doc-group { container: doc-group / inline-size; }
+.doc-cards { padding-block-start: 6px; }
+
+/* The line that joins the answer to what it made. */
+:is(.doc-cards, .doc-group)::before {
+    content: '';
+    position: absolute;
+    inset-block-start: -2px;
+    inset-inline-start: 6px;
+    width: 16px;
+    height: calc(var(--doc-head) / 2 + 2px);
+    border-inline-start: 1.5px solid var(--border-light);
+    border-block-end: 1.5px solid var(--border-light);
+    border-end-start-radius: 12px;
+    pointer-events: none;
 }
 
-.doc-card.is-stopped .doc-card-meta { color: var(--danger); }
+.doc-group-head {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: fit-content;
+    max-width: 100%;
+    min-height: var(--doc-head);
+    padding-block: 8px;
+    padding-inline: 8px 12px;
+    border-radius: var(--radius-lg);
+    color: var(--text-primary);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+    transition: background var(--duration-fast) var(--ease);
+}
+.doc-group-head:hover { background: var(--bg-hover); }
+.doc-group-head .flow-tool-chevron { flex-shrink: 0; color: var(--text-muted); }
+
+.doc-group-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    /* Clears the stack, and takes its place once the pages have left it. */
+    margin-inline-start: 114px;
+    transition: margin var(--duration) var(--ease);
+}
+/* It waits for the pages to leave, so it never slides under them. */
+.doc-group.is-open .doc-group-text { margin-inline-start: 0; transition-delay: var(--duration-fast); }
+
+.doc-group-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: 12px;
+    font-size: 12px;
+    line-height: 1.5;
+}
+.doc-group-count { font-size: 15px; font-weight: 600; }
+.doc-group-shown { color: var(--accent); }
+.doc-group-note { color: var(--text-muted); }
+.doc-group-failed {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--danger);
+}
+.doc-group-line {
+    display: flex;
+    gap: 8px;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--text-muted);
+}
+.doc-group-names {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: clip;
+    animation: fade-cut-inline both;
+    animation-timeline: scroll(self inline);
+}
+.doc-group-names > bdi + bdi::before { content: '·'; margin-inline: 6px; }
+.doc-group-more { flex-shrink: 0; }
+.doc-group-more.is-narrow { display: none; }
+
+.doc-stack {
+    position: absolute;
+    inset-inline-start: 10px;
+    inset-block-start: calc(var(--doc-head) / 2 - 26px);
+    width: 84px;
+}
+.doc-group.is-out .doc-stack { visibility: hidden; }
+.doc-stack-sheet { position: absolute; inset-block-start: 0; inset-inline-start: 0; width: 100%; }
+.doc-stack-sheet:nth-child(1) { z-index: 3; }
+.doc-stack-sheet:nth-child(2) { z-index: 2; inset-inline-start: 8px; }
+.doc-stack-sheet:nth-child(3) { z-index: 1; inset-inline-start: 16px; }
+.doc-stack .doc-page { transition: rotate var(--duration) var(--ease); }
+.doc-stack-sheet:nth-child(1) .doc-page { rotate: -3deg; }
+.doc-stack-sheet:nth-child(2) .doc-page { rotate: 2deg; }
+.doc-stack-sheet:nth-child(3) .doc-page { rotate: 7deg; }
+.doc-stack-sheet:nth-child(1):dir(rtl) .doc-page { rotate: 3deg; }
+.doc-stack-sheet:nth-child(2):dir(rtl) .doc-page { rotate: -2deg; }
+.doc-stack-sheet:nth-child(3):dir(rtl) .doc-page { rotate: -7deg; }
+
+.doc-page {
+    display: block;
+    width: 100%;
+    aspect-ratio: 8 / 5;
+    overflow: hidden;
+    border-radius: 6px;
+    background: var(--paper-bg);
+    color: var(--paper-ink);
+    box-shadow: 0 0 0 1px var(--paper-edge), 0 1px 3px var(--paper-edge);
+    /* The text is sized by the page, so a page reads the same in the stack and in the grid. */
+    container-type: inline-size;
+}
+.doc-page-body {
+    display: flex;
+    flex-direction: column;
+    gap: 2.2cqi;
+    height: 100%;
+    padding: 8cqi 9cqi 0;
+    font-size: 4.6cqi;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+    -webkit-mask-image: linear-gradient(to bottom, black 55%, transparent 96%);
+    mask-image: linear-gradient(to bottom, black 55%, transparent 96%);
+}
+.doc-page-body > span { flex-shrink: 0; text-align: start; }
+.doc-page-title { font-size: 7.4cqi; font-weight: 600; line-height: 1.25; }
+.doc-page-heading { font-size: 5.4cqi; font-weight: 600; }
+.doc-page-text,
+.doc-page-item,
+.doc-page-code { color: var(--paper-ink-soft); }
+.doc-page-title,
+.doc-page-heading { color: var(--paper-ink); }
+.doc-page-code { font-family: var(--font-mono); white-space: pre-wrap; }
+.doc-page-item::before { content: '•'; margin-inline-end: 2cqi; }
+.doc-page-icon {
+    width: 20cqi;
+    height: 20cqi;
+    margin-block-start: calc(31.25cqi - 10cqi);
+    margin-inline-start: 40cqi;
+    color: var(--paper-ink-soft);
+}
+
+.doc-stack-sheet.is-current .doc-page,
+.doc-card[aria-current="true"] .doc-page { outline: 2px solid var(--accent); outline-offset: 2px; }
+:is(.doc-stack-sheet, .doc-card):is(.is-gone, .is-stopped, .is-declined) .doc-page { opacity: 0.45; }
+
+/* A long list scrolls in its own window instead of pushing the chat down. */
+.doc-group-window {
+    max-height: min(520px, 70vh);
+    overflow-y: auto;
+    scrollbar-width: thin;
+    /* Rows past the bottom fade until they are scrolled to. */
+    animation: docGroupMore both;
+    animation-timeline: scroll(self block);
+}
+@keyframes docGroupMore {
+    from, 95% {
+        -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 40px), transparent);
+        mask-image: linear-gradient(to bottom, black calc(100% - 40px), transparent);
+    }
+    to { -webkit-mask-image: none; mask-image: none; }
+}
+.doc-group-grid {
+    display: grid;
+    /* Two to four across: wide enough to read a name, never a strip of stamps. */
+    grid-template-columns: repeat(auto-fill, minmax(max(128px, (100% - 3 * 14px) / 4), 1fr));
+    gap: 16px 14px;
+    padding-block: 4px 8px;
+    padding-inline: 8px;
+}
+/* Moving pages come from the stack above, so only the bottom edge clips. */
+.doc-group[data-moving] { z-index: 1; }
+.doc-group[data-moving] .doc-group-window { overflow: visible; clip-path: inset(-400px -40px 0 -40px); }
+
+@container doc-group (max-width: 440px) {
+    .doc-group-names > bdi + bdi,
+    .doc-group-more.is-wide { display: none; }
+    .doc-group-more.is-narrow { display: inline; }
+}

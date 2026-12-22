@@ -13,7 +13,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
 import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, answersLike, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
-import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, WRAPPED_DOCUMENT_TEXT, declineDraft, holdOnDraft, withDocument } from './document-scenes';
+import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, GROUP_DOCUMENTS, WRAPPED_DOCUMENT_TEXT, declineDraft, holdOnDraft, withDocument, withDocumentGroup } from './document-scenes';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, agentRow, expectSnugTags, scene, withSetup } from './setup-scenes';
 import { stripIsolates, translateBare } from '../src/i18n/registry';
 
@@ -191,7 +191,7 @@ const audit = async (page: Page): Promise<string[]> => {
                 const range = document.createRange();
                 range.selectNodeContents(el);
                 const gap = box.right - range.getBoundingClientRect().right;
-                if (gap > 24 && !el.closest('pre, code, input, textarea, .md-content')) {
+                if (gap > 24 && !el.closest('pre, code, input, textarea, .md-content, .doc-page')) {
                     problems.push(`Latin text sits ${Math.round(gap)}px off the right edge: ${label(el)}`);
                 }
             }
@@ -203,7 +203,7 @@ const audit = async (page: Page): Promise<string[]> => {
                 const range = document.createRange();
                 range.selectNodeContents(el);
                 const gap = range.getBoundingClientRect().left - box.left;
-                if (gap > 24 && !el.closest('pre, code, input, textarea, .md-content')) {
+                if (gap > 24 && !el.closest('pre, code, input, textarea, .md-content, .doc-page')) {
                     problems.push(`Arabic text sits ${Math.round(gap)}px off the left edge: ${label(el)}`);
                 }
             }
@@ -11946,6 +11946,97 @@ for (const locale of ['en', 'ar'] as const) {
         expect(await audit(page)).toEqual([]);
     });
 }
+
+/** The page's rule breaks in the group itself; on a narrow window the closed sidebar is off screen by design. */
+const groupAudit = async (page: Page): Promise<string[]> =>
+    (await audit(page)).filter((found) => found.includes('class="doc-') || found.startsWith('the page '));
+
+/** What breaks an even grid: unequal pages, cards off their row or column, or anything past the group's edge. */
+const gridProblems = (page: Page): Promise<string[]> =>
+    page.locator('.doc-group').evaluate((group) => {
+        const problems: string[] = [];
+        const edge = group.getBoundingClientRect();
+        const pages = [...group.querySelectorAll('.doc-card .doc-page')].map((el) => el.getBoundingClientRect());
+        const distinct = (values: number[]) => values.sort((a, b) => a - b).filter((v, i, all) => i === 0 || v - all[i - 1] > 1);
+        if (distinct(pages.map((b) => b.width)).length !== 1) problems.push(`page widths differ: ${distinct(pages.map((b) => b.width)).join(', ')}`);
+        const columns = distinct(pages.map((b) => b.left)).length;
+        const rows = distinct(pages.map((b) => b.top)).length;
+        if (rows !== Math.ceil(pages.length / columns)) problems.push(`${pages.length} pages on ${rows} rows of ${columns}`);
+        for (const el of group.querySelectorAll('.doc-page, .doc-card, .doc-group-head')) {
+            const box = el.getBoundingClientRect();
+            if (box.left < edge.left - 1 || box.right > edge.right + 1) problems.push(`${el.className} runs past the group`);
+        }
+        const window = group.querySelector('.doc-group-window');
+        if (window && window.scrollWidth > window.clientWidth + 1) problems.push('the grid scrolls sideways');
+        return problems;
+    });
+
+for (const locale of ['en', 'ar'] as const) {
+    const count = locale === 'ar' ? 'المستندات: 8' : '8 documents';
+
+    for (const [where, width, height] of [['desktop', 1440, 900], ['phone', 390, 844]] as const) {
+        test(`eight documents fold into one group that opens to an even grid (${locale}, ${where})`, async ({ page }) => {
+            await page.setViewportSize({ width, height });
+            await open(page, `#${ANSWER_SESSION}`, locale, async (p) => { await withDocumentGroup(p, GROUP_DOCUMENTS, ['a.md']); });
+            const head = page.locator('.doc-group-head');
+            await expect(head).toContainText(count);
+            await expect(page.locator('.doc-group-failed')).toBeVisible();
+            await expect(page.locator('.doc-stack .doc-page-title').first()).toHaveText('Quarterly report: north basin');
+            await expect(page.locator('.doc-card')).toHaveCount(0);
+            await head.scrollIntoViewIfNeeded();
+            await shot(page, `document-group-closed-${where}-${locale}`);
+            expect(await groupAudit(page)).toEqual([]);
+            // The stack sits on the side the text is read from, clear of the words.
+            const [stack, words] = await Promise.all([page.locator('.doc-stack').boundingBox(), page.locator('.doc-group-text').boundingBox()]);
+            if (locale === 'ar') expect(stack!.x).toBeGreaterThan(words!.x + words!.width);
+            else expect(stack!.x + stack!.width).toBeLessThan(words!.x);
+
+            const before = (await head.boundingBox())!.y;
+            await head.press('Enter');
+            await expect(page.locator('.doc-card')).toHaveCount(8);
+            await expect(head).toBeFocused();
+            expect(Math.abs((await head.boundingBox())!.y - before), 'the header moved when the group opened').toBeLessThan(1);
+            expect(await gridProblems(page)).toEqual([]);
+            await shot(page, `document-group-open-${where}-${locale}`);
+            expect(await groupAudit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.doc-group', '.doc-page, .doc-card-name')).toEqual([]);
+        });
+    }
+
+    test(`the group stays even beside an open document and says one is open once folded (${locale})`, async ({ page }) => {
+        await page.setViewportSize({ width: 1200, height: 900 });
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => { await withDocumentGroup(p); });
+        await page.locator('.doc-group-head').click();
+        await page.locator('.doc-card').first().click();
+        await expect(page.locator('.document-pane.is-docked').getByRole('heading', { name: 'Quarterly report: north basin' })).toBeVisible();
+        await expect(page.locator('.doc-card').first()).toHaveAttribute('aria-current', 'true');
+        expect(await gridProblems(page)).toEqual([]);
+        await shot(page, `document-group-pane-${locale}`);
+        expect(await groupAudit(page)).toEqual([]);
+        await page.locator('.doc-group-head').click();
+        await expect(page.locator('.doc-group-shown')).toBeVisible();
+        await shot(page, `document-group-pane-closed-${locale}`);
+        expect(await groupAudit(page)).toEqual([]);
+    });
+}
+
+test('fifty documents scroll inside the group instead of filling the chat', async ({ page }) => {
+    const fifty = Array.from({ length: 50 }, (_, i) => [`minutes-${String(i + 1).padStart(2, '0')}.md`, `# Minutes ${i + 1}\n\nAgreed.\n`] as const);
+    await open(page, `#${ANSWER_SESSION}`, 'en', async (p) => { await withDocumentGroup(p, fifty); });
+    await page.locator('.doc-group-head').click();
+    await expect(page.locator('.doc-card')).toHaveCount(50);
+    expect(await gridProblems(page)).toEqual([]);
+    const window = page.locator('.doc-group-window');
+    const size = await window.evaluate((el) => ({ shown: el.clientHeight, whole: el.scrollHeight }));
+    expect(size.shown).toBeLessThanOrEqual(520);
+    expect(size.whole).toBeGreaterThan(size.shown * 2);
+    const faded = () => window.evaluate((el) => getComputedStyle(el).maskImage !== 'none');
+    expect(await faded(), 'the cut row fades').toBe(true);
+    await shot(page, 'document-group-fifty');
+    expect(await audit(page)).toEqual([]);
+    await page.locator('.doc-card').last().focus();
+    await expect.poll(faded, { message: 'the last row is whole once scrolled to' }).toBe(false);
+});
 
 test('a document that is gone says so and offers the folder', async ({ page }) => {
     await open(page, `#${ANSWER_SESSION}`, 'en', async (p) => { await withDocument(p, { refusal: 'gone' }); });
