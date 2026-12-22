@@ -101,6 +101,19 @@ and cards by 1.12:1, every surface was the same brown, and one accent did all th
 - **Squint, then go grey.** Blurred, the layers and the next step are still clear. In
   greyscale, nothing is lost.
 
+### Text and Markdown
+
+A person found v0.28.2's text "too clustered and thick". Read one long answer with a
+table, a list, code and a file path, on Windows at 100% scaling, and check:
+
+- Answers are about 16 to 17px with a line height near 1.7 and at most about 70
+  characters a line. Light text on dark looks heavier, so it may need a lighter weight.
+- Headings stand out by size and space, with more room above than below.
+- Tables have no box: plain headers in a quiet colour, thin row lines, numbers aligned
+  right. No tiny spaced capitals.
+- Code and paths are one calm chip or block, never several outlined pieces.
+- Sentences written between steps don't run together ("...first.Now let me...").
+
 ### Look for the next delight, every time
 
 GAIA already writes a chat's title by itself. That is the bar: small work the app does
