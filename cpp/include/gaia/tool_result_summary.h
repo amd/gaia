@@ -5,12 +5,13 @@
 // The Python harness's twin is gaia/agents/base/tool_result_summary.py: the same
 // shares of the window, the same keep-exact tools, notices and on/off switch.
 //
-// * Large (over a quarter of the window): the full text goes to the read_tool_output
-//   store and the model gets a short summary from its own model plus the output_id.
-// * Very large (over half the window, or more than one summary call could read in the
-//   window the model is loaded with): the text, credentials masked, is saved to a file
-//   in the agent's private scratch folder; the model gets its path, a head preview and
-//   the file_search / file_read calls that find and page it.
+// * Large (over a quarter of the window), on a hosted model: the full text goes to the
+//   read_tool_output store and the model gets a short summary from its own model plus
+//   the output_id.
+// * Very large (over half the window, more than one summary call could read in the
+//   window the model is loaded with, or large on a local model): the text, credentials
+//   masked, is saved to a file in the agent's private scratch folder; the model gets
+//   its path, a head preview and the file_search / file_read calls that find and page it.
 //
 // When a tier can't be applied the result is clipped as before, with a notice naming why.
 

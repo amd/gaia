@@ -2560,10 +2560,13 @@ std::string Agent::toolResultForModel(const std::string& tool, const json& toolA
     // A result that fits its limit is shown whole, as before.
     if (static_cast<int>(full.size()) <= maxChars) return full;
     // Sized from the window the model is loaded with, so the summary call fits it.
-    const int window = turnWindow(cfg, runsOnHostedProvider(cfg));
+    const bool hosted = runsOnHostedProvider(cfg);
+    const int window = turnWindow(cfg, hosted);
     trs::Tier tier = trs::Tier::Verbatim;
     if (window > 0) {
         tier = trs::Thresholds::forWindow(window).tier(full);
+        // A local model reads a result this size for a minute or more; a file costs no model time.
+        if (tier == trs::Tier::Summarize && !hosted) tier = trs::Tier::Spill;
     } else if (estimateTokens(full) > trs::kSummarizeFloorTokens) {
         tier = trs::Tier::Summarize;
     }

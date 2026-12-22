@@ -82,7 +82,6 @@ std::string answer(const std::string& text, const std::string& finish = "stop") 
 class BigResultAgent : public Agent {
 public:
     using Agent::Agent;
-    using Agent::setPinsConversationSlot;
     using Agent::setToolResultFolder;
     void initForTest() { init(); }
     std::string output;
@@ -114,6 +113,14 @@ AgentConfig cfgFor(const bench::MockLlmServer& mock, int contextSize) {
     cfg.silentMode = true;
     cfg.streaming = false;
     cfg.llmRetries = 0;
+    return cfg;
+}
+
+// Summaries are for a hosted model; a local one saves the result to a file instead.
+AgentConfig hostedCfgFor(const bench::MockLlmServer& mock, int contextSize) {
+    AgentConfig cfg = cfgFor(mock, contextSize);
+    cfg.modelId = "fireworks.some-model";
+    cfg.contextSizeChosen = true;
     return cfg;
 }
 
@@ -277,18 +284,16 @@ TEST(ToolResultSummaryTest, APlantedInstructionFlagSurvivesTheSummary) {
 
 // ---- Through the agent ----
 
-TEST(ToolResultSummaryAgentTest, ALargeResultIsSummarizedOnTheSideSlotAndStaysReadable) {
+TEST(ToolResultSummaryAgentTest, ALargeResultOnAHostedModelIsSummarizedAndStaysReadable) {
     testsupport::EnvGuard guard(trs::kEnvVar);
     testsupport::setEnv(trs::kEnvVar, "on");
     bench::MockLlmServer mock;
-    mock.setHealth(health(32768));
     mock.pushResponse(call("c1", "big", "{}"));
     mock.pushResponse(answer("A build log: 3 errors, all in parser.cpp."));
     mock.pushResponse(call("c2", "read_tool_output", R"({"output_id":1,"offset":19990,"length":40})"));
     mock.pushResponse(answer("done"));
-    BigResultAgent agent(cfgFor(mock, 32768));
+    BigResultAgent agent(hostedCfgFor(mock, 32768));
     agent.initForTest();
-    agent.setPinsConversationSlot(true);
     auto* console = bench::RecordingConsole::attach(agent);
     agent.output = std::string(20000, 'a') + "NEEDLE-42" + std::string(20000, 'b');  // ~11K tokens
 
@@ -299,15 +304,9 @@ TEST(ToolResultSummaryAgentTest, ALargeResultIsSummarizedOnTheSideSlotAndStaysRe
 
     const json side = json::parse(bodies[1]);
     ASSERT_TRUE(isSummaryCall(side));
-    EXPECT_FALSE(side.contains("id_slot")) << "the summary must not overwrite the chat's cached prompt";
     EXPECT_FALSE(side.contains("tools"));
-    EXPECT_EQ(side["chat_template_kwargs"]["enable_thinking"], false);
     EXPECT_EQ(side["max_tokens"], trs::kSummaryMaxTokens + trs::kSummaryReplyHeadroom);
-    for (const size_t i : {size_t{0}, size_t{2}, size_t{3}}) {
-        const json turn = json::parse(bodies[i]);
-        EXPECT_FALSE(isSummaryCall(turn));
-        EXPECT_EQ(turn.value("id_slot", -1), 0) << "the chat keeps its slot";
-    }
+    for (const size_t i : {size_t{0}, size_t{2}, size_t{3}}) EXPECT_FALSE(isSummaryCall(json::parse(bodies[i])));
 
     const json view = json::parse(toolMessage(bodies, "c1"));
     EXPECT_TRUE(view["summarized"].get<bool>());
@@ -321,6 +320,30 @@ TEST(ToolResultSummaryAgentTest, ALargeResultIsSummarizedOnTheSideSlotAndStaysRe
     EXPECT_TRUE(told);
 }
 
+TEST(ToolResultSummaryAgentTest, ALargeResultOnALocalModelIsSavedToAFileNotSummarized) {
+    testsupport::EnvGuard guard(trs::kEnvVar);
+    testsupport::setEnv(trs::kEnvVar, "on");
+    const fs::path dir = freshDir("local_spill");
+    bench::MockLlmServer mock;
+    mock.setHealth(health(32768));
+    mock.pushResponse(call("c1", "big", "{}"));
+    mock.pushResponse(answer("done"));
+    BigResultAgent agent(cfgFor(mock, 32768));
+    agent.initForTest();
+    agent.setToolResultFolder(dir.u8string());
+    auto* console = bench::RecordingConsole::attach(agent);
+    agent.output = std::string(20000, 'a') + "NEEDLE-42" + std::string(20000, 'b');  // ~11K tokens: summary size
+
+    agent.processQuery("go");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u) << "a local model is not made to read the result for a summary";
+    const json notice = json::parse(toolMessage(bodies, "c1"));
+    const fs::path saved = fs::u8path(notice["saved_to_file"].get<std::string>());
+    EXPECT_NE(readAll(saved).find("NEEDLE-42"), std::string::npos);
+    EXPECT_TRUE(console->warnings().empty());
+    fs::remove_all(dir);
+}
+
 TEST(ToolResultSummaryAgentTest, AFailedSummaryIsSentClippedWithANoticeAndAWarning) {
     testsupport::EnvGuard guard(trs::kEnvVar);
     testsupport::setEnv(trs::kEnvVar, "on");
@@ -328,7 +351,7 @@ TEST(ToolResultSummaryAgentTest, AFailedSummaryIsSentClippedWithANoticeAndAWarni
     mock.pushResponse(call("c1", "big", "{}"));
     mock.pushResponse(answer("partial notes", "length"));
     mock.pushResponse(answer("done"));
-    BigResultAgent agent(cfgFor(mock, 32768));
+    BigResultAgent agent(hostedCfgFor(mock, 32768));
     agent.initForTest();
     auto* console = bench::RecordingConsole::attach(agent);
     agent.output = std::string(20000, 'a') + "MIDDLE" + std::string(20000, 'b') + "TAIL";
