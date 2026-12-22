@@ -519,17 +519,109 @@ function pidAlive(pid) {
   }
 }
 
-/** Return the PID of another live process owning `file`, or null if safe to write. */
-function liveDiscoveryOwner(file, isPidAlive) {
+/** Probe a loopback bridge discovery entry to verify a live GAIA bridge answers on it. */
+function probeLocalBridge({ port, token }) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      resolve(ok);
+    };
+    const body = "{}";
+    let req;
+    try {
+      req = http.request(
+        {
+          host: "127.0.0.1",
+          port,
+          path: "/v1/hello",
+          method: "POST",
+          agent: false,
+          timeout: 300,
+          headers: {
+            host: `127.0.0.1:${port}`,
+            authorization: `Bearer ${token}`,
+            "content-type": "application/json",
+            "content-length": Buffer.byteLength(body),
+          },
+        },
+        (res) => {
+          if (res.statusCode !== 200) {
+            req.destroy();
+            finish(false);
+            return;
+          }
+          const chunks = [];
+          let size = 0;
+          res.on("data", (chunk) => {
+            size += chunk.length;
+            if (size > MAX_BODY_BYTES) {
+              req.destroy();
+              finish(false);
+              return;
+            }
+            chunks.push(chunk);
+          });
+          res.on("end", () => {
+            try {
+              const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+              finish(Boolean(parsed && typeof parsed === "object" && parsed.protocol === BRIDGE_PROTOCOL));
+            } catch {
+              finish(false);
+            }
+          });
+          res.on("error", () => {
+            req.destroy();
+            finish(false);
+          });
+          res.on("close", () => finish(false));
+        }
+      );
+    } catch {
+      finish(false);
+      return;
+    }
+    req.on("timeout", () => {
+      req.destroy();
+      finish(false);
+    });
+    req.on("error", () => {
+      req.destroy();
+      finish(false);
+    });
+    req.end(body);
+  });
+}
+
+/** Return the PID of another live bridge owning `file`, or null if safe to write. */
+async function liveDiscoveryOwner(file, { isPidAlive, probeBridge }) {
   let current;
   try {
     current = JSON.parse(fs.readFileSync(file, "utf8"));
   } catch {
     return null;
   }
-  const pid = current && current.pid;
-  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return null;
-  return isPidAlive(pid) ? pid : null;
+  if (!current || typeof current !== "object" || Array.isArray(current)) return null;
+  const { pid, port, token } = current;
+  if (
+    !Number.isInteger(pid) ||
+    pid <= 0 ||
+    pid === process.pid ||
+    !Number.isInteger(port) ||
+    port < 1 ||
+    port > 65535 ||
+    typeof token !== "string" ||
+    token === ""
+  ) {
+    return null;
+  }
+  if (!isPidAlive(pid)) return null;
+  try {
+    return (await probeBridge({ port, token, pid })) ? pid : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Write the file atomically at mode 0600, in a folder only the user can open. */
@@ -550,7 +642,7 @@ function removeDiscovery(file, token) {
     if (err.code !== "ENOENT") console.error(`[browser-pane] Could not read ${file} to remove it: ${err.message}`);
     return;
   }
-  if (current.token === token) fs.rmSync(file, { force: true });
+  if (current && typeof current === "object" && current.token === token) fs.rmSync(file, { force: true });
 }
 
 /**
@@ -561,10 +653,11 @@ function removeDiscovery(file, token) {
  *   handlers: ReturnType<typeof createHandlers>,
  *   logger?: { log: Function, error: Function },
  *   isPidAlive?: (pid: number) => boolean,
+ *   probeBridge?: (owner: { port: number, token: string, pid: number }) => Promise<boolean>,
  * }} opts
  * @returns {Promise<{ port: number, discovery: BridgeDiscovery, close: () => Promise<void> }>}
  */
-async function startBridge({ discoveryFile, handlers, logger = console, isPidAlive = pidAlive }) {
+async function startBridge({ discoveryFile, handlers, logger = console, isPidAlive = pidAlive, probeBridge = probeLocalBridge }) {
   const token = crypto.randomBytes(32).toString("hex");
   let port = 0;
 
@@ -643,7 +736,7 @@ async function startBridge({ discoveryFile, handlers, logger = console, isPidAli
   port = server.address().port;
   /** @type {BridgeDiscovery} */
   const discovery = { port, token, pid: process.pid, protocol: BRIDGE_PROTOCOL };
-  const liveOwner = liveDiscoveryOwner(discoveryFile, isPidAlive);
+  const liveOwner = await liveDiscoveryOwner(discoveryFile, { isPidAlive, probeBridge });
   let ownsDiscovery = false;
   if (liveOwner !== null) {
     logger.error(
