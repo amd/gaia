@@ -2438,6 +2438,67 @@ TEST(GaiaAgentTest, ADenialIsNotAClaimThatAFileWasSaved) {
     }
 }
 
+// `gaia trust list` on a fresh PC: "No saved project trust answers in <path>." (#11165)
+TEST(GaiaAgentTest, ASentenceSayingNothingWasSavedNamesNoClaimedFile) {
+    for (const char* denial :
+         {"No saved settings in C:\\gaia-test\\rc5\\cli\\work\\settings.json.",
+          "No saved project trust answers in C:\\Users\\me\\.gaia\\project_trust.json.",
+          "There are no saved answers in `project_trust.json` yet.",
+          "No generated files in out/report.md.",
+          "nothing was saved to C:\\work\\settings.json.",
+          "I did not create notes.md.",
+          "I haven't saved anything to notes.md.",
+          "The report hasn't been written to out/report.md.",
+          "It printed:\n\n```\nSaved settings to C:\\work\\settings.json\n```\n\nExit code 0.",
+          "The output was:\n```text\n"
+          "No saved project trust answers in C:\\Users\\me\\.gaia\\project_trust.json.\n```"}) {
+        EXPECT_TRUE(GaiaAgent::claimedFiles(denial).empty()) << denial;
+    }
+    using Files = std::vector<std::string>;
+    EXPECT_EQ(GaiaAgent::claimedFiles("I saved it to C:\\work\\settings.json."), Files{"C:\\work\\settings.json"});
+    EXPECT_EQ(GaiaAgent::claimedFiles("```\nNo saved settings in a.json\n```\nThen I saved the totals to `b.json`."),
+              Files{"b.json"});
+    EXPECT_EQ(GaiaAgent::claimedFiles("No saved settings existed, so I saved new ones to settings.json."),
+              Files{"settings.json"});
+    // A path set apart in a fence after the claim is still the claimed file.
+    EXPECT_EQ(GaiaAgent::claimedFiles("I saved the report to:\n```\nout/report.md\n```"), Files{"out/report.md"});
+    EXPECT_EQ(GaiaAgent::claimedFiles("Done. I wrote the totals to:\n\n```text\nC:\\work\\totals.csv\n```\nAll set."),
+              Files{"C:\\work\\totals.csv"});
+    EXPECT_TRUE(GaiaAgent::claimedFiles("Nothing was saved to:\n```\nout/report.md\n```").empty());
+    EXPECT_EQ(GaiaAgent::claimedFiles("I saved it to:\n```\nC:\\My Reports\\q4 totals.csv\n```"),
+              Files{"C:\\My Reports\\q4 totals.csv"});
+    // Command output after a write verb is still quoted output, not a path the answer names.
+    for (const char* quoted :
+         {"Running `gaia trust list` produced:\n```\n"
+          "No saved project trust answers in C:\\Users\\me\\.gaia\\project_trust.json.\n```",
+          "Here's what it wrote:\n```\nNo saved settings in C:\\work\\settings.json\n```",
+          "The script generated:\n```\nsettings.json\nreport.md\n```",
+          "I saved the settings to:\n```\nSaved settings to C:\\work\\settings.json\n```"}) {
+        EXPECT_TRUE(GaiaAgent::claimedFiles(quoted).empty()) << quoted;
+    }
+}
+
+// A fence never closed, as in an answer cut off mid-block, hides the rest; the text before it is checked.
+TEST(GaiaAgentTest, AnUnclosedFenceHidesOnlyWhatFollowsIt) {
+    using Files = std::vector<std::string>;
+    EXPECT_EQ(GaiaAgent::claimedFiles("I saved the totals to a.json.\n```\nSaved settings to b.json\n"),
+              Files{"a.json"});
+    EXPECT_TRUE(GaiaAgent::claimedFiles("It printed:\n```text\nwrote C:\\work\\settings.json").empty());
+    EXPECT_TRUE(GaiaAgent::claimedFiles("I saved the report to:\n```\nout/report.md").empty());
+}
+
+TEST(GaiaAgentTest, AnAnswerQuotingANoSavedSettingsLineIsNotSentBack) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const std::string quoted = "No saved settings in " + (w.path / "settings.json").string() + ".";
+    for (int i = 0; i < 3; ++i) mock.pushResponse(answer(quoted));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    json r = agent.processQuery("Do not use any tools. Reply with exactly this one sentence: " + quoted);
+    EXPECT_EQ(mock.receivedBodies().size(), 1u) << r.dump();
+    EXPECT_EQ(r.value("result", "").find("no such file exists"), std::string::npos) << r.dump();
+    EXPECT_NE(r.value("status", ""), "incomplete") << r.dump();
+}
+
 TEST(GaiaAgentTest, AWriteThatWouldHaveHappenedNamesNoFile) {
     for (const char* counterfactual :
          {"Had it been allowed, I would have written the totals to totals.csv.",

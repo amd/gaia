@@ -101,8 +101,195 @@ describe("discovery file", () => {
     expect(discoveryPath({ devQa: false, userDataDir: "/tmp/qa-ud", gaiaDir })).toBe(path.join(gaiaDir, "run", "browser-pane.json"));
   });
 
+  test("custom user-data-dir keeps it in that user data dir, never in ~/.gaia", () => {
+    const gaiaDir = path.join(os.homedir(), ".gaia");
+    expect(discoveryPath({ devQa: false, customUserData: true, userDataDir: "/tmp/isolated-ud", gaiaDir })).toBe(
+      path.join("/tmp/isolated-ud", "run", "browser-pane.json")
+    );
+    expect(discoveryPath({ devQa: false, customUserData: false, userDataDir: "/tmp/default-ud", gaiaDir })).toBe(
+      path.join(gaiaDir, "run", "browser-pane.json")
+    );
+    expect(discoveryPath({ devQa: false, userDataDir: "/tmp/default-ud", gaiaDir })).toBe(
+      path.join(gaiaDir, "run", "browser-pane.json")
+    );
+  });
+
+  test("does not overwrite a discovery file owned by another live process answering /v1/hello and leaves it intact on close", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gaia-bridge-"));
+    tempDirs.push(dir);
+    const file = path.join(dir, "run", "browser-pane.json");
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const owner = { port: 49999, token: "live-owner-token", pid: process.pid + 1000, protocol: 1 };
+    fs.writeFileSync(file, JSON.stringify(owner), { mode: 0o600 });
+
+    const error = jest.fn();
+    const isPidAlive = jest.fn((pid) => pid === owner.pid);
+    const probeBridge = jest.fn(async () => true);
+    const bridge = await startBridge({
+      discoveryFile: file,
+      handlers: { hello: async () => ({ protocol: BRIDGE_PROTOCOL, appVersion: "test", ops: Object.keys(PARSERS) }) },
+      logger: { log: () => {}, error },
+      isPidAlive,
+      probeBridge,
+    });
+    try {
+      expect(isPidAlive).toHaveBeenCalledWith(owner.pid);
+      expect(probeBridge).toHaveBeenCalledWith({ port: owner.port, token: owner.token, pid: owner.pid });
+      expect(error).toHaveBeenCalledWith(expect.stringMatching(/Refusing to overwrite/));
+      expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual(owner);
+    } finally {
+      await bridge.close();
+    }
+    expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual(owner);
+  });
+
+  test("probes a real running bridge before refusing to overwrite its discovery file", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gaia-bridge-"));
+    tempDirs.push(dir);
+    const file = path.join(dir, "run", "browser-pane.json");
+    const hello = async () => ({ protocol: BRIDGE_PROTOCOL, appVersion: "test", ops: Object.keys(PARSERS) });
+    const ownerBridge = await startBridge({
+      discoveryFile: file,
+      handlers: { hello },
+      logger: quiet,
+    });
+    const otherPid = process.pid + 1000;
+    const owner = { ...ownerBridge.discovery, pid: otherPid };
+    fs.writeFileSync(file, JSON.stringify(owner), { mode: 0o600 });
+
+    const error = jest.fn();
+    const isPidAlive = jest.fn((pid) => pid === otherPid);
+    let second;
+    try {
+      second = await startBridge({
+        discoveryFile: file,
+        handlers: { hello },
+        logger: { log: () => {}, error },
+        isPidAlive,
+      });
+      expect(isPidAlive).toHaveBeenCalledWith(otherPid);
+      expect(error).toHaveBeenCalledWith(expect.stringMatching(/Refusing to overwrite/));
+      expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual(owner);
+    } finally {
+      if (second) await second.close();
+      await ownerBridge.close();
+    }
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  test("overwrites a discovery file when the owner PID is alive but the bridge probe fails (recycled PID)", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gaia-bridge-"));
+    tempDirs.push(dir);
+    const file = path.join(dir, "run", "browser-pane.json");
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const stale = { port: 49997, token: "recycled-pid-token", pid: process.pid + 1500, protocol: 1 };
+    fs.writeFileSync(file, JSON.stringify(stale), { mode: 0o600 });
+
+    const isPidAlive = jest.fn(() => true);
+    const probeBridge = jest.fn(async () => false);
+    const bridge = await startBridge({
+      discoveryFile: file,
+      handlers: { hello: async () => ({ protocol: BRIDGE_PROTOCOL, appVersion: "test", ops: Object.keys(PARSERS) }) },
+      logger: quiet,
+      isPidAlive,
+      probeBridge,
+    });
+    try {
+      expect(isPidAlive).toHaveBeenCalledWith(stale.pid);
+      expect(probeBridge).toHaveBeenCalledWith({ port: stale.port, token: stale.token, pid: stale.pid });
+      expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual({
+        port: bridge.port,
+        token: bridge.discovery.token,
+        pid: process.pid,
+        protocol: 1,
+      });
+    } finally {
+      await bridge.close();
+    }
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  test("overwrites a discovery file when the owner PID is alive but its loopback port is closed", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gaia-bridge-"));
+    tempDirs.push(dir);
+    const file = path.join(dir, "run", "browser-pane.json");
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+
+    const closedServer = http.createServer();
+    await new Promise((resolve) => closedServer.listen(0, "127.0.0.1", resolve));
+    const closedPort = closedServer.address().port;
+    await new Promise((resolve) => closedServer.close(resolve));
+
+    const stale = { port: closedPort, token: "closed-port-token", pid: process.pid + 1600, protocol: 1 };
+    fs.writeFileSync(file, JSON.stringify(stale), { mode: 0o600 });
+
+    const isPidAlive = jest.fn(() => true);
+    const bridge = await startBridge({
+      discoveryFile: file,
+      handlers: { hello: async () => ({ protocol: BRIDGE_PROTOCOL, appVersion: "test", ops: Object.keys(PARSERS) }) },
+      logger: quiet,
+      isPidAlive,
+    });
+    try {
+      expect(isPidAlive).toHaveBeenCalledWith(stale.pid);
+      expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual({
+        port: bridge.port,
+        token: bridge.discovery.token,
+        pid: process.pid,
+        protocol: 1,
+      });
+    } finally {
+      await bridge.close();
+    }
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  test("overwrites a stale discovery file whose owner process is dead without probing and removes its own file on close", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gaia-bridge-"));
+    tempDirs.push(dir);
+    const file = path.join(dir, "run", "browser-pane.json");
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const stale = { port: 49998, token: "stale-owner-token", pid: process.pid + 2000, protocol: 1 };
+    fs.writeFileSync(file, JSON.stringify(stale), { mode: 0o600 });
+
+    const isPidAlive = jest.fn(() => false);
+    const probeBridge = jest.fn(async () => true);
+    const bridge = await startBridge({
+      discoveryFile: file,
+      handlers: { hello: async () => ({ protocol: BRIDGE_PROTOCOL, appVersion: "test", ops: Object.keys(PARSERS) }) },
+      logger: quiet,
+      isPidAlive,
+      probeBridge,
+    });
+    try {
+      expect(isPidAlive).toHaveBeenCalledWith(stale.pid);
+      expect(probeBridge).not.toHaveBeenCalled();
+      expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual({
+        port: bridge.port,
+        token: bridge.discovery.token,
+        pid: process.pid,
+        protocol: 1,
+      });
+    } finally {
+      await bridge.close();
+    }
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  test("close does not throw when the discovery file contains JSON null", async () => {
+    const { bridge, file } = await running();
+    try {
+      fs.writeFileSync(file, "null", { mode: 0o600 });
+      await expect(bridge.close()).resolves.toBeUndefined();
+      expect(fs.readFileSync(file, "utf8")).toBe("null");
+    } finally {
+      await bridge.close();
+    }
+  });
+
   test("main hands the path to the backend it starts", () => {
     const main = fs.readFileSync(path.join(WEBUI, "main.cjs"), "utf8");
+    expect(main).toMatch(/customUserData:\s*app\.commandLine\.hasSwitch\("user-data-dir"\)/);
     expect(main).toMatch(/\[PANE_DISCOVERY_ENV\]: paneDiscoveryFile\(\)/);
     expect(main).toMatch(/paneBridge\.close\(\)/);
     expect(main).toMatch(/const appPorts = \(\) => \[backendPort, \.\.\.\(paneBridge \? \[paneBridge\.port\] : \[\]\), \.\.\.servicePorts\(\)\]/);

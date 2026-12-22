@@ -4006,6 +4006,37 @@ TEST_F(GaiacppSidecar, AReplyCutOffByTheModelServerKeepsWhatItHadWritten) {
     EXPECT_NE(last.value("failure_detail", "").find("the connection was closed"), std::string::npos) << last.dump();
 }
 
+TEST_F(GaiacppSidecar, ACloudProviderThatDropsTheConnectionIsNamedAndTheSocketErrorIsForTheLog) {
+    const std::string text = "data: " + json{{"choices", json::array({{{"delta", {{"content", "Once upon a time"}}}}})}}.dump() + "\n\n";
+    const auto broke = [](const char* why) {
+        return "data: " + json{{"error", {{"message", why}, {"type", "streaming_error"}}}}.dump() + "\n\n";
+    };
+    bench::MockLlmServer server;
+    server.enableSseStreaming(true);
+    writeGaiaServer(server.port(), "k");
+    server.setModelsList(R"({"data":[{"id":"fireworks.some-model","recipe":"cloud","cloud_provider":"fireworks"}]})");
+    server.pushSseStream(broke("CURL error: Server returned nothing (no headers, no data)"));
+    server.pushSseStream(text + broke("backend connection failed during SSE stream before DONE: CURL error: Failure when "
+                                      "receiving data from the peer"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
+
+    const std::pair<const char*, std::string> cases[] = {
+        {"run-drop-1", "Fireworks AI closed the connection before it finished. Try again."},
+        {"run-drop-2", "Once upon a time\n\nFireworks AI closed the connection before it finished. "
+                       "What was already written is kept above. Try again."}};
+    for (const auto& [run, answer] : cases) {
+        Turn t(port_, queryBody(run, "Write a story.",
+                                {{"session_id", run}, {"surface", "agent_ui"}, {"model", "fireworks.some-model"}}));
+        ASSERT_TRUE(t.waitDone(seconds(120))) << t.describe();
+        const json last = t.events().back();
+        ASSERT_EQ(last.value("type", ""), "final") << t.describe();
+        EXPECT_EQ(last.value("failed", false), true) << last.dump();
+        EXPECT_EQ(last.value("failure", ""), "reply_cut") << last.dump();
+        EXPECT_EQ(last.value("answer", ""), answer);
+        EXPECT_NE(last.value("failure_detail", "").find("CURL error"), std::string::npos) << last.dump();
+    }
+}
+
 TEST_F(GaiacppSidecar, AReplyCutOffByAServerThatThenAnswersWithAnErrorIsStillTaggedAsCut) {
     bench::MockLlmServer server;
     server.enableSseStreaming(true);

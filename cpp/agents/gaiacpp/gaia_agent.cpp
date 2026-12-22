@@ -1271,6 +1271,9 @@ void GaiaAgent::registerTools() {
             "recall", "remember", "search_past_conversations",
             "update_memory", "forget", "forget_everything",
             "list_automations",
+            // Only registered when browserPane_ is reachable (desktop chats); CLI
+            // runs register zero browser tools and pay zero prompt tokens.
+            "browser_open", "browser_browse", "browser_snapshot",
         };
         // A switch that was turned off comes out of the critical set with its
         // notice: listed-but-refused would name tools the run may not use.
@@ -1706,7 +1709,8 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "the next browser tool directly without writing mid-task narration, progress "
                       "updates, or apologies into chat. Never mention internal tool names, element "
                       "refs, or snapshots to the user; reply only once the task is complete or you "
-                      "need their input. Never run bash_execute to open a browser.")
+                      "need their input. For GAIA Browser tasks, use these built-in browser_* tools — never "
+                      "run bash_execute to open a browser or use external MCP browser or GUI-control tools.")
                 : std::string()) +
            "\n\n" + gaiaVoicePrompt(tools().hasTool("list_skills") && tools().isEnabled("list_skills")) +
            turnResearchBrief_ +
@@ -2141,8 +2145,9 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
                 "browser_snapshot, browser_click, browser_type, browser_scroll, browser_batch, browser_find, "
                 "browser_back, and browser_tabs. When taking multiple browser steps or adapting after a page "
                 "update, call the next browser tool directly without mid-task narration or apologies, and "
-                "never mention internal tool names, element refs, or snapshots to the user. Never use "
-                "bash_execute to launch an external browser.";
+                "never mention internal tool names, element refs, or snapshots to the user. For GAIA Browser "
+                "tasks, use these built-in browser_* tools — never use bash_execute to launch an external browser "
+                "or call external MCP browser or GUI-control tools.";
             const std::string prompt = rest.empty() ? std::string("Open the GAIA browser pane.") : rest;
             *textField = notes.empty() ? prompt : notes + "\n\n" + prompt;
             return;
@@ -3111,6 +3116,49 @@ bool endsSentence(const std::string& text, size_t i) {
            (i + 1 == text.size() || std::isspace(static_cast<unsigned char>(text[i + 1])));
 }
 
+bool validDelimitedPath(const std::string& inner);
+
+// A fence holding one line that is only a path, such as `out/report.md` or `C:\My Docs\a.md`.
+std::optional<std::string> fencedLonePath(const std::string& inner) {
+    static const std::regex rooted(R"(^(?:[A-Za-z]:[\\/]|[\\/]|~[\\/]|\.{1,2}[\\/]))");
+    const size_t first = inner.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return std::nullopt;
+    const std::string line = inner.substr(first, inner.find_last_not_of(" \t\r\n") - first + 1);
+    if (line.find_first_of("\n`") != std::string::npos || !validDelimitedPath(line)) return std::nullopt;
+    if (line.find_first_of(" \t") != std::string::npos && !std::regex_search(line, rooted)) return std::nullopt;
+    return line;
+}
+
+// A fenced block quotes code or command output, not something the answer says it did,
+// unless the line before it claims a save ("I saved the report to:") and the block is just that path.
+std::string dropFencedCode(const std::string& text) {
+    static const std::regex claimLead(R"(\b)" + kWriteVerbs + R"(\b[^\n]*:\s*$)", std::regex::icase);
+    std::string out;
+    size_t pos = 0;
+    while (pos < text.size()) {
+        const size_t open = text.find("```", pos);
+        if (open == std::string::npos) break;
+        out.append(text, pos, open - pos);
+        const size_t close = text.find("```", open + 3);
+        if (close == std::string::npos) return out + '\n';
+        const size_t lineStart = out.find_last_of('\n', out.find_last_not_of(" \t\r\n"));
+        const std::string lead = out.substr(lineStart == std::string::npos ? 0 : lineStart + 1);
+        const size_t body = text.find('\n', open + 3);  // past the language tag
+        const auto path = body != std::string::npos && body < close
+                              ? fencedLonePath(text.substr(body + 1, close - body - 1))
+                              : std::nullopt;
+        if (path && std::regex_search(lead, claimLead)) {
+            while (!out.empty() && std::isspace(static_cast<unsigned char>(out.back()))) out.pop_back();
+            out += " `" + *path + "`\n";
+        } else {
+            out += '\n';
+        }
+        pos = close + 3;
+    }
+    out.append(text, pos, std::string::npos);
+    return out;
+}
+
 // "What I would have written, from x.xlsx": a write that did not happen is not
 // a claim. Only that clause goes: it ends at punctuation, a conjunction or the
 // next write verb, so "... and then saved y.md" still counts.
@@ -3157,12 +3205,12 @@ const std::string kNegatedOutput =
     R"(|no\s+(?:[\w-]+\s+)?(?:files?|outputs?|changes|data|cop(?:y|ies)|backups?|documents?|reports?)))";
 const std::string kSaveException = R"((?:except|besides|other\s+than|apart\s+from|aside\s+from|save\s+for))";
 
-// "Nothing was written to notes.md", "I wrote no file": the write verb at
-// [verb, verbEnd) says nothing was saved. "No files besides notes.md" names a save.
+// "Nothing was written to notes.md", "I wrote no file", "No saved settings in a.json":
+// the write verb at [verb, verbEnd) says nothing was saved. "No files besides notes.md" names a save.
 bool isDeniedWrite(const std::string& text, size_t verb, size_t verbEnd) {
     static const std::regex negatedSubject(
         R"((?:[\s\S]*[^\w'-])?(?:)" + kNegatedOutput +
-            R"(\s+(?:(?:has|have|had|was|were|is|are)\s+)?|(?:not|never)\s+))"
+            R"(\s+(?:(?:has|have|had|was|were|is|are)\s+)?|(?:not|never|no|\w+n't)\s+))"
             R"((?:(?:been|just|now|already|successfully)\s+)*)",
         std::regex::icase);
     static const std::regex saveException(R"(\b)" + kSaveException + R"(\b)", std::regex::icase);
@@ -3504,7 +3552,7 @@ std::optional<std::string> extractPrecedingPath(const std::string& prose, size_t
 
 std::vector<std::string> GaiaAgent::claimedFiles(const std::string& answer) {
     static const std::regex verbRe(R"(\b)" + kWriteVerbs + R"(\b)", std::regex::icase);
-    const std::string prose = dropCounterfactual(normalizeQuotes(plainPunctuation(answer, ";")));
+    const std::string prose = dropCounterfactual(normalizeQuotes(plainPunctuation(dropFencedCode(answer), ";")));
     std::vector<std::string> out;
     size_t pos = 0;
     std::smatch m;

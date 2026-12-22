@@ -808,6 +808,29 @@ error. To run the chat model in the cloud instead, see
     [desktop app guide](/guides/agent-ui/settings#troubleshooting).
   </Accordion>
 
+  <Accordion title="GAIA can't write to its folder" icon="folder-closed">
+    GAIA stops at launch with a "GAIA can't start" dialog that names its folder
+    (`.gaia` in your home folder) and the error, often `EPERM` or `EACCES`.
+    GAIA keeps its settings, logs and engine there, so it can't run until your
+    account can change that folder. This usually happens after GAIA, or a tool
+    it ran, was started once as administrator or with `sudo`.
+
+    Give your account back control of the folder, then start GAIA again:
+
+    - **Windows:** in File Explorer, right-click `C:\Users\<you>\.gaia` →
+      **Properties** → **Security** → **Edit**, select your account, tick
+      **Full control**, and choose **OK**. Or, in PowerShell:
+      ```powershell
+      icacls "$env:USERPROFILE\.gaia" /grant "${env:USERNAME}:(OI)(CI)F" /T
+      ```
+      If that reports "Access is denied", run it from a terminal opened with
+      **Run as administrator**.
+    - **macOS and Linux:** in a terminal, run:
+      ```bash
+      sudo chown -R "$USER" ~/.gaia && chmod -R u+rwX ~/.gaia
+      ```
+  </Accordion>
+
   <Accordion title="Setup fails the same way every time I try again" icon="clock-rotate-left">
     A broken GAIA build can stop setup, for example at "GAIA couldn't download or
     start its AI engine", in a way **Try again** can't fix. When an older version
