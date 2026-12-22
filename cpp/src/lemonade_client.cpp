@@ -1351,7 +1351,12 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
     parser.finish();
 
     if (parser.hasError()) {
-        throw std::runtime_error(describeServerError(parser.errorEvent()));
+        const json& event = parser.errorEvent();
+        std::string type;
+        if (const auto err = event.find("error"); err != event.end() && err->is_object()) {
+            if (const auto t = err->find("type"); t != err->end() && t->is_string()) type = t->get<std::string>();
+        }
+        throw StreamErrorEvent(describeServerError(event), type);
     }
     if (parser.malformedEventCount() > 0) {
         throw std::runtime_error(

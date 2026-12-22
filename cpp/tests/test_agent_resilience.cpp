@@ -5147,3 +5147,58 @@ TEST(RepeatedReads, ACallThatAsksNoApprovalButMakesSomethingRunsEachTimeAndLetsA
     EXPECT_EQ(refusals(mock), 0);
     EXPECT_EQ(r["result"], "two cats");
 }
+
+namespace {
+// Lemonade's cloud relay, when the provider drops the connection: an error event with no status.
+std::string relayDrop(const std::string& before, const std::string& curl) {
+    std::string out = before.empty() ? "" : "data: " + delta({{"content", before}}).dump() + "\n\n";
+    return out + "data: " + json{{"error", {{"message", curl}, {"type", "streaming_error"}}}}.dump() + "\n\n";
+}
+
+json runStreamedDrop(const std::string& model, const std::string& stream, bool headless = false) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    for (int i = 0; i < 4; ++i) mock.pushSseStream(stream);
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = model;
+    cfg.streaming = true;
+    cfg.headless = headless;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    return agent.processQuery("go");
+}
+}  // namespace
+
+TEST(AgentStreaming, ACloudProviderThatClosesBeforeReplyingIsNamedNotShownAsACurlError) {
+    const json r = runStreamedDrop("fireworks.some-model",
+                                   relayDrop("", "CURL error: Server returned nothing (no headers, no data)"));
+    const std::string text = r["result"].get<std::string>();
+    EXPECT_EQ(r["status"], "error");
+    EXPECT_EQ(text, "Fireworks AI closed the connection before it finished. Try again.");
+}
+
+TEST(AgentStreaming, ACloudProviderThatDropsPartWayIsNamedNotBlamedOnTheModelServer) {
+    for (bool headless : {false, true}) {
+        const json r = runStreamedDrop(
+            "amd.DeepSeek-V4.1-Flash",
+            relayDrop("Partial", "backend connection failed during SSE stream before DONE: CURL error: "
+                                 "Failure when receiving data from the peer"),
+            headless);
+        const std::string text = r["result"].get<std::string>();
+        EXPECT_EQ(r["status"], "error");
+        EXPECT_EQ(text.rfind("The AMD LLM Gateway closed the connection before it finished, after part of the "
+                             "reply was already shown.", 0),
+                  0u)
+            << text;
+        EXPECT_EQ(text.find("CURL"), std::string::npos) << text;
+        EXPECT_EQ(text.find("model server"), std::string::npos) << text;
+    }
+}
+
+TEST(AgentStreaming, ALocalModelsRelayedStreamErrorKeepsItsOwnWording) {
+    const json r = runStreamedDrop(kModel, relayDrop("", "CURL error: Server returned nothing (no headers, no data)"));
+    const std::string text = r["result"].get<std::string>();
+    EXPECT_NE(text.find("Unable to complete task due to LLM error: CURL error: Server returned nothing"),
+              std::string::npos)
+        << text;
+}

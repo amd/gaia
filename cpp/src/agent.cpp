@@ -878,8 +878,22 @@ std::string reasoningOnlyHint(const AgentConfig& cfg) {
 /// A stream that failed after part of the reply was shown. Sending the request
 /// again would show that text twice, so it is never retried.
 struct PartialStreamError : std::runtime_error {
+    explicit PartialStreamError(const std::string& what, bool cloudDropped = false)
+        : std::runtime_error(what), cloudDropped(cloudDropped) {}
+    bool cloudDropped;  // the cloud provider closed the connection; the message names it
+};
+
+/// A cloud provider closed the connection before any of its reply arrived.
+struct CloudConnectionDropped : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
+
+/// A cloud provider's dropped connection, whose message is already the user's whole sentence.
+bool isCloudDrop(const std::exception& e) {
+    if (dynamic_cast<const CloudConnectionDropped*>(&e)) return true;
+    const auto* partial = dynamic_cast<const PartialStreamError*>(&e);
+    return partial && partial->cloudDropped;
+}
 
 /// An id for a tool call the server sent without one. The id only has to match
 /// between the call echoed back and its result, and the agent writes both.
@@ -1305,8 +1319,31 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                 if (!accumulated.empty()) console_->printStreamEnd();
                 throw;
             }
-            if (accumulated.empty() || cancelRequested()) throw;
+            // Lemonade relays a cloud provider's dropped connection as a raw CURL error: name the provider.
+            std::string dropped;
+            if (const auto* relayed = dynamic_cast<const StreamErrorEvent*>(&e);
+                relayed && relayed->type == "streaming_error" && !cancelRequested()) {
+                dropped = cloudProviderPhrase(resolveCloudProvider(cfg));
+                if (!dropped.empty()) {
+                    dropped[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(dropped[0])));
+                    dropped += " closed the connection before it finished";
+                    if (stepLogger_) {
+                        stepLogger_({{"kind", "cloud_connection_dropped"},
+                                     {"partial", !accumulated.empty()},
+                                     {"error", std::string(e.what()).substr(0, 600)}});
+                    }
+                    if (cfg.debug) std::cerr << "[agent] cloud stream failed: " << e.what() << "\n";
+                }
+            }
+            if (accumulated.empty() || cancelRequested()) {
+                if (!dropped.empty()) throw CloudConnectionDropped(dropped + ". Try again.");
+                throw;
+            }
             console_->printStreamEnd();
+            if (!dropped.empty()) {
+                throw PartialStreamError(dropped + ", after part of the reply was already shown. Try again.",
+                                         /*cloudDropped=*/true);
+            }
             throw PartialStreamError(
                 std::string("The model's reply was cut off after part of it was already shown (") + e.what() +
                 "). The request was not sent again, because the text already shown would repeat. "
@@ -4514,9 +4551,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     bool atReplyLimit = false;  // that failure was the reply limit, not the server
     // The server has no model by that name.
     bool modelNotListed = false;
+    bool cloudDropped = false;  // a cloud provider closed the connection; its message names the provider
     // Why a model call failed, for the user: the limit is the model's doing, not an "LLM error".
     const auto llmFailure = [&] {
-        return atReplyLimit || modelNotListed ? llmError : "Unable to complete task due to LLM error: " + llmError;
+        return atReplyLimit || modelNotListed || cloudDropped ? llmError
+                                                              : "Unable to complete task due to LLM error: " + llmError;
     };
     int malformedStreak = 0;
     std::string stopReason;  // why the loop ended without an answer: loop | empty | tool_call_format
@@ -5006,6 +5045,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             llmErrorKind = errorKindOf(e);
             atReplyLimit = limit != nullptr;
             modelNotListed = dynamic_cast<const ModelNotListed*>(&e) != nullptr;
+            cloudDropped = isCloudDrop(e);
             if (stepLogger_) {
                 stepLogger_({{"kind", "llm_error"},
                              {"step", stepsTaken},
@@ -5018,7 +5058,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             const bool gathered = std::any_of(messages.begin(), messages.end(), [](const Message& m) {
                 return m.role == MessageRole::TOOL;
             });
-            if (gathered && !modelNotListed && !dynamic_cast<const HttpError*>(&e) &&
+            if (gathered && !modelNotListed && !cloudDropped && !dynamic_cast<const HttpError*>(&e) &&
                 !dynamic_cast<const PartialStreamError*>(&e) &&
                 llmError.find("no longer fits the model's context window") == std::string::npos) {
                 stopReason = "error";

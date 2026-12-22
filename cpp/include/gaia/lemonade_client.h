@@ -143,6 +143,13 @@ struct GAIA_API ToolCallFlood : std::runtime_error {
     size_t limit;  // the cap that was passed
 };
 
+/// The server sent an error event inside a streamed reply. `type` is the event's error type
+/// ("streaming_error" is Lemonade's relay losing the backend mid-request), "" when it sent none.
+struct GAIA_API StreamErrorEvent : std::runtime_error {
+    StreamErrorEvent(const std::string& what, std::string type) : std::runtime_error(what), type(std::move(type)) {}
+    std::string type;
+};
+
 /// HTTP client for the Lemonade inference server.
 ///
 /// Mirrors the subset of Python LemonadeClient used by the C++ Agent:
