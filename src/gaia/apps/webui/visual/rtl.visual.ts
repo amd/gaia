@@ -6853,6 +6853,13 @@ for (const locale of ['ar', 'en']) {
             await page.locator('.devices-row').first().scrollIntoViewIfNeeded();
             await shot(page, `devices-${locale}-${width}`);
             expect(await audit(page)).toEqual([]);
+            if (locale === 'ar' && width === 768) {
+                // Stress the toolbar with a longer label so a short translation
+                // cannot mask the permission chip shrinking under toolbar pressure.
+                const label = page.locator('.composer-chip-permission:visible .composer-chip-label').first();
+                await label.evaluate(el => { el.textContent = (el.textContent ?? '').repeat(3); });
+                expect((await label.boundingBox())?.width).toBeGreaterThanOrEqual(40);
+            }
         });
     }
 }

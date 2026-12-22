@@ -492,8 +492,11 @@
 }
 
 /* Reserve the available space for the permission itself, including All access. */
-.composer-chip-permission:dir(rtl) {
-    flex-shrink: 0;
+@container composer-row (min-width: 401px) and (max-width: 800px) {
+    /* The wrapper is the flex item. Reserve the icon, gap, padding and 40px of text. */
+    .composer-row .composer-chip-wrap:has(> .composer-chip-permission:dir(rtl)) {
+        min-width: 76px;
+    }
 }
 
 .composer-chip-permission .composer-chip-label:dir(rtl) .i18n-gloss.i18n-gloss {
