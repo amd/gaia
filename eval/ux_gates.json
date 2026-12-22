@@ -1,0 +1,843 @@
+{
+  "comment": "Every speed and responsiveness gate: what the person feels, the check that measures it, its limit per case and why. The only place a limit lives; read by util/ux_gates.py. A case is a path, * matches anything, and the first matching pattern wins. expected_failures name the open issue that makes a case fail today: the check then fails when it passes, so the entry has to go with the fix. See docs/reference/eval.mdx.",
+  "checks": {
+    "pr-app": {
+      "runs": "every pull request, no GPU",
+      "file": "tests/integration/test_ux_gates.py",
+      "workflows": [
+        "build_agents.yml",
+        "test_distributed_seams.yml"
+      ],
+      "rerun": "GAIA_TEST_GAIACPP=<path to gaiacpp> python -m pytest tests/integration/test_ux_gates.py"
+    },
+    "pr-ui": {
+      "runs": "every pull request that touches the Agent UI, no GPU",
+      "file": "src/gaia/apps/webui/visual/perf.bench.ts",
+      "workflows": [
+        "test_electron.yml"
+      ],
+      "rerun": "cd src/gaia/apps/webui && npm run perf:gate"
+    }
+  },
+  "metrics": [
+    {
+      "id": "reread_tokens",
+      "feels": "Every message after the first waits while the model reads the whole conversation again: 13 s for a one-word answer in v0.28.2-rc8.",
+      "check": "pr-app",
+      "unit": "tokens",
+      "limits": {
+        "*": 300
+      },
+      "why": "A one-line follow-up adds about 62 tokens (question, reply and chat markup) at every size. 300 leaves room for a memory or a date line, and a lost cache costs over 8,000.",
+      "expected_failures": [
+        {
+          "case": "ui/llamacpp/light/message-2",
+          "issue": 11257
+        },
+        {
+          "case": "ui/llamacpp/light/message-3",
+          "issue": 11257
+        },
+        {
+          "case": "ui/llamacpp/balanced/message-2",
+          "issue": 11257
+        },
+        {
+          "case": "ui/llamacpp/balanced/message-3",
+          "issue": 11257
+        },
+        {
+          "case": "ui/loom/full/message-2",
+          "issue": 11257
+        },
+        {
+          "case": "ui/loom/full/message-3",
+          "issue": 11257
+        },
+        {
+          "case": "ui/flm/full/message-2",
+          "issue": 11257
+        },
+        {
+          "case": "ui/flm/full/message-3",
+          "issue": 11257
+        }
+      ]
+    },
+    {
+      "id": "requests_before_answer",
+      "feels": "The answer waits for another model request to finish first, and on a one-slot engine that request also pushes the chat out of memory.",
+      "check": "pr-app",
+      "unit": "requests",
+      "limits": {
+        "*/message-1": 1,
+        "ui/llamacpp/full/*": 1,
+        "*": 0
+      },
+      "why": "GAIA asks once whether a message needs a plan. With three slots that costs about half a second; with one slot it empties the chat's cache, so only the first message may have it. llama.cpp has three slots at Full and one at Light and Balanced.",
+      "expected_failures": [
+        {
+          "case": "ui/llamacpp/light/message-2",
+          "issue": 11257
+        },
+        {
+          "case": "ui/llamacpp/balanced/message-2",
+          "issue": 11257
+        },
+        {
+          "case": "ui/loom/full/message-2",
+          "issue": 11257
+        },
+        {
+          "case": "ui/flm/full/message-2",
+          "issue": 11257
+        }
+      ]
+    },
+    {
+      "id": "requests_after_answer",
+      "feels": "Work GAIA does after a reply holds the model when the next message arrives.",
+      "check": "pr-app",
+      "unit": "requests",
+      "limits": {
+        "*/message-1": 1,
+        "*": 0
+      },
+      "why": "The first message gives the chat its title. Later messages need nothing; on Loom an empty title was asked for again after every message.",
+      "expected_failures": [
+        {
+          "case": "ui/loom/full/message-2",
+          "issue": 11257
+        }
+      ]
+    },
+    {
+      "id": "send_to_request_ms",
+      "feels": "Nothing happens for a moment after pressing Send.",
+      "check": "pr-app",
+      "unit": "ms",
+      "limits": {
+        "*": 1500
+      },
+      "why": "GAIA's own work before it asks the model: about 0.2 to 0.4 s measured. 1.5 s holds on a loaded runner and is still well under the wait people notice as broken."
+    },
+    {
+      "id": "first_word_ms",
+      "feels": "The model has started to answer but the screen stays empty.",
+      "check": "pr-app",
+      "unit": "ms",
+      "limits": {
+        "*": 500
+      },
+      "why": "The first word crosses GAIA in about 5 ms. Half a second means something waits or polls in between."
+    },
+    {
+      "id": "last_word_to_done_ms",
+      "feels": "The answer is complete but the chat still looks busy, and the next message has to wait.",
+      "check": "pr-app",
+      "unit": "ms",
+      "limits": {
+        "*": 1500
+      },
+      "why": "GAIA saves the turn in about 0.3 to 0.6 s. 1.5 s holds on a loaded runner."
+    },
+    {
+      "id": "tool_to_request_ms",
+      "feels": "A pause between the steps of a task, once for every step.",
+      "check": "pr-app",
+      "unit": "ms",
+      "limits": {
+        "*": 750
+      },
+      "why": "GAIA takes under 0.3 s to record a small result and ask again. A task has many steps, so a second here is minutes over a long one."
+    },
+    {
+      "id": "large_result_requests",
+      "feels": "A command with a lot of output leaves GAIA looking stuck: 85 to 90 s in v0.28.2-rc8.",
+      "check": "pr-app",
+      "unit": "requests",
+      "limits": {
+        "*": 0
+      },
+      "why": "On a local model a large result is saved to a file (#11253). Each extra request to condense it cost over a minute."
+    },
+    {
+      "id": "large_result_tokens",
+      "feels": "After a command with a lot of output, a long wait while the model reads it.",
+      "check": "pr-app",
+      "unit": "tokens",
+      "limits": {
+        "*": 4000
+      },
+      "why": "GAIA sends about 1,700 tokens of a large result and where to find the rest, whether it is 80 KB or 1 MB. All of 1 MB would be 250,000 tokens."
+    },
+    {
+      "id": "large_result_ms",
+      "feels": "GAIA itself hangs after a command with a lot of output, before the model is even asked.",
+      "check": "pr-app",
+      "unit": "ms",
+      "limits": {
+        "*/80KB": 1000,
+        "*/1MB": 2000
+      },
+      "why": "GAIA handles 80 KB in about 0.2 s and 1 MB in about 0.3 to 0.6 s on its own side."
+    },
+    {
+      "id": "stop_ms",
+      "feels": "Stop is pressed and the answer keeps going.",
+      "check": "pr-app",
+      "unit": "ms",
+      "limits": {
+        "*": 1500
+      },
+      "why": "A stopped turn ends in 0.3 to 0.6 s. Past 1.5 s people press Stop again."
+    },
+    {
+      "id": "prompt_chars",
+      "feels": "Every new chat, model switch and lost cache starts by reading this, so its size is the wait for the first word.",
+      "check": "pr-app",
+      "also_checked_in": [
+        "cpp/tests/test_gaia_agent.cpp"
+      ],
+      "unit": "characters",
+      "limits": {
+        "Gemma-4-E4B-it-GGUF/light": 25000,
+        "Gemma-4-E4B-it-GGUF/balanced": 38400,
+        "Gemma-4-E4B-it-GGUF/full": 38400,
+        "Qwen4-35B-A3B-GGUF/light": 28500,
+        "Qwen4-35B-A3B-GGUF/balanced": 45400,
+        "Qwen4-35B-A3B-GGUF/full": 47600,
+        "cpp-test/full": 44500,
+        "cpp-test/compact": 34000
+      },
+      "why": "Each size's measured prompt and tool list plus 2%. Raising one needs a reason in the PR; a cut lowers it to the new size. The cpp-test cases are what the C++ unit test measures, with no app around it."
+    },
+    {
+      "id": "ui_typing_long_over_short",
+      "feels": "Typing lags in a long chat.",
+      "check": "pr-ui",
+      "unit": "times",
+      "limits": {
+        "*": 2
+      },
+      "why": "A 160-message chat costs about the same as a 4-message one (1.0 to 1.2 times). Redrawing every message on each key made it 6.7 times. Both are timed in the same run, so a slow runner slows both."
+    },
+    {
+      "id": "ui_streaming_long_over_short",
+      "feels": "A long chat stutters while the answer appears.",
+      "check": "pr-ui",
+      "unit": "times",
+      "limits": {
+        "*": 2
+      },
+      "why": "A 160-message chat costs about the same as a 4-message one (1.0 to 1.2 times). Both are timed in the same run, so a slow runner slows both."
+    },
+    {
+      "id": "ui_key_press_ms",
+      "feels": "A letter shows up late after the key is pressed.",
+      "check": "pr-ui",
+      "unit": "ms",
+      "limits": {
+        "*": 200
+      },
+      "why": "13 to 28 ms measured. 200 ms is where typing feels broken."
+    },
+    {
+      "id": "ui_open_long_chat_ms",
+      "feels": "A click on a long chat in the sidebar seems to do nothing.",
+      "check": "pr-ui",
+      "unit": "ms",
+      "limits": {
+        "*": 1500
+      },
+      "why": "150 to 300 ms measured. 1.5 s is where people click again."
+    }
+  ],
+  "baselines": [
+    {
+      "metric": "prompt_chars",
+      "case": "Gemma-4-E4B-it-GGUF/balanced",
+      "model": "Gemma-4-E4B-it-GGUF",
+      "size": "balanced",
+      "hardware": "no GPU: fake model server",
+      "value": 37608,
+      "spread": [
+        37608,
+        37608
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "prompt_chars",
+      "case": "Gemma-4-E4B-it-GGUF/full",
+      "model": "Gemma-4-E4B-it-GGUF",
+      "size": "full",
+      "hardware": "no GPU: fake model server",
+      "value": 37608,
+      "spread": [
+        37608,
+        37608
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "prompt_chars",
+      "case": "Gemma-4-E4B-it-GGUF/light",
+      "model": "Gemma-4-E4B-it-GGUF",
+      "size": "light",
+      "hardware": "no GPU: fake model server",
+      "value": 24456,
+      "spread": [
+        24456,
+        24456
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "prompt_chars",
+      "case": "Qwen4-35B-A3B-GGUF/balanced",
+      "model": "Qwen4-35B-A3B-GGUF",
+      "size": "balanced",
+      "hardware": "no GPU: fake model server",
+      "value": 44442,
+      "spread": [
+        44442,
+        44442
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "prompt_chars",
+      "case": "Qwen4-35B-A3B-GGUF/full",
+      "model": "Qwen4-35B-A3B-GGUF",
+      "size": "full",
+      "hardware": "no GPU: fake model server",
+      "value": 46642,
+      "spread": [
+        46642,
+        46642
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "prompt_chars",
+      "case": "Qwen4-35B-A3B-GGUF/light",
+      "model": "Qwen4-35B-A3B-GGUF",
+      "size": "light",
+      "hardware": "no GPU: fake model server",
+      "value": 27866,
+      "spread": [
+        27866,
+        27866
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "requests_after_answer",
+      "case": "ui/flm/full/message-1",
+      "model": "gemma4-it-e4b-FLM",
+      "size": "full",
+      "hardware": "no GPU: fake model server",
+      "value": 1,
+      "spread": [
+        1,
+        1
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "requests_after_answer",
+      "case": "ui/flm/full/message-2",
+      "model": "gemma4-it-e4b-FLM",
+      "size": "full",
+      "hardware": "no GPU: fake model server",
+      "value": 0,
+      "spread": [
+        0,
+        0
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "requests_after_answer",
+      "case": "ui/llamacpp/balanced/message-1",
+      "model": "Qwen4-35B-A3B-GGUF",
+      "size": "balanced",
+      "hardware": "no GPU: fake model server",
+      "value": 1,
+      "spread": [
+        1,
+        1
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "requests_after_answer",
+      "case": "ui/llamacpp/balanced/message-2",
+      "model": "Qwen4-35B-A3B-GGUF",
+      "size": "balanced",
+      "hardware": "no GPU: fake model server",
+      "value": 0,
+      "spread": [
+        0,
+        0
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "requests_after_answer",
+      "case": "ui/llamacpp/full/message-1",
+      "model": "Qwen4-35B-A3B-GGUF",
+      "size": "full",
+      "hardware": "no GPU: fake model server",
+      "value": 1,
+      "spread": [
+        1,
+        1
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "requests_after_answer",
+      "case": "ui/llamacpp/full/message-2",
+      "model": "Qwen4-35B-A3B-GGUF",
+      "size": "full",
+      "hardware": "no GPU: fake model server",
+      "value": 0,
+      "spread": [
+        0,
+        0
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "requests_after_answer",
+      "case": "ui/llamacpp/light/message-1",
+      "model": "Qwen4-35B-A3B-GGUF",
+      "size": "light",
+      "hardware": "no GPU: fake model server",
+      "value": 1,
+      "spread": [
+        1,
+        1
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "requests_after_answer",
+      "case": "ui/llamacpp/light/message-2",
+      "model": "Qwen4-35B-A3B-GGUF",
+      "size": "light",
+      "hardware": "no GPU: fake model server",
+      "value": 0,
+      "spread": [
+        0,
+        0
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "requests_after_answer",
+      "case": "ui/loom/full/message-1",
+      "model": "Qwen4-35B-A3B-Loom",
+      "size": "full",
+      "hardware": "no GPU: fake model server",
+      "value": 1,
+      "spread": [
+        1,
+        1
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "requests_after_answer",
+      "case": "ui/loom/full/message-2",
+      "model": "Qwen4-35B-A3B-Loom",
+      "size": "full",
+      "hardware": "no GPU: fake model server",
+      "value": 1,
+      "spread": [
+        1,
+        1
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "requests_before_answer",
+      "case": "ui/flm/full/message-1",
+      "model": "gemma4-it-e4b-FLM",
+      "size": "full",
+      "hardware": "no GPU: fake model server",
+      "value": 1,
+      "spread": [
+        1,
+        1
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "requests_before_answer",
+      "case": "ui/flm/full/message-2",
+      "model": "gemma4-it-e4b-FLM",
+      "size": "full",
+      "hardware": "no GPU: fake model server",
+      "value": 1,
+      "spread": [
+        1,
+        1
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "requests_before_answer",
+      "case": "ui/llamacpp/balanced/message-1",
+      "model": "Qwen4-35B-A3B-GGUF",
+      "size": "balanced",
+      "hardware": "no GPU: fake model server",
+      "value": 1,
+      "spread": [
+        1,
+        1
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "requests_before_answer",
+      "case": "ui/llamacpp/balanced/message-2",
+      "model": "Qwen4-35B-A3B-GGUF",
+      "size": "balanced",
+      "hardware": "no GPU: fake model server",
+      "value": 1,
+      "spread": [
+        1,
+        1
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "requests_before_answer",
+      "case": "ui/llamacpp/full/message-1",
+      "model": "Qwen4-35B-A3B-GGUF",
+      "size": "full",
+      "hardware": "no GPU: fake model server",
+      "value": 1,
+      "spread": [
+        1,
+        1
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "requests_before_answer",
+      "case": "ui/llamacpp/full/message-2",
+      "model": "Qwen4-35B-A3B-GGUF",
+      "size": "full",
+      "hardware": "no GPU: fake model server",
+      "value": 1,
+      "spread": [
+        1,
+        1
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "requests_before_answer",
+      "case": "ui/llamacpp/light/message-1",
+      "model": "Qwen4-35B-A3B-GGUF",
+      "size": "light",
+      "hardware": "no GPU: fake model server",
+      "value": 1,
+      "spread": [
+        1,
+        1
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "requests_before_answer",
+      "case": "ui/llamacpp/light/message-2",
+      "model": "Qwen4-35B-A3B-GGUF",
+      "size": "light",
+      "hardware": "no GPU: fake model server",
+      "value": 1,
+      "spread": [
+        1,
+        1
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "requests_before_answer",
+      "case": "ui/loom/full/message-1",
+      "model": "Qwen4-35B-A3B-Loom",
+      "size": "full",
+      "hardware": "no GPU: fake model server",
+      "value": 1,
+      "spread": [
+        1,
+        1
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "requests_before_answer",
+      "case": "ui/loom/full/message-2",
+      "model": "Qwen4-35B-A3B-Loom",
+      "size": "full",
+      "hardware": "no GPU: fake model server",
+      "value": 1,
+      "spread": [
+        1,
+        1
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "reread_tokens",
+      "case": "print/llamacpp/full/message-2",
+      "model": "Qwen4-35B-A3B-GGUF",
+      "size": "full",
+      "hardware": "no GPU: fake model server",
+      "value": 62,
+      "spread": [
+        62,
+        62
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "reread_tokens",
+      "case": "stdio/llamacpp/full/message-2",
+      "model": "Qwen4-35B-A3B-GGUF",
+      "size": "full",
+      "hardware": "no GPU: fake model server",
+      "value": 62,
+      "spread": [
+        62,
+        62
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "reread_tokens",
+      "case": "stdio/llamacpp/full/message-3",
+      "model": "Qwen4-35B-A3B-GGUF",
+      "size": "full",
+      "hardware": "no GPU: fake model server",
+      "value": 62,
+      "spread": [
+        62,
+        62
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "reread_tokens",
+      "case": "ui/flm/full/message-2",
+      "model": "gemma4-it-e4b-FLM",
+      "size": "full",
+      "hardware": "no GPU: fake model server",
+      "value": 10840,
+      "spread": [
+        10840,
+        10840
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "reread_tokens",
+      "case": "ui/flm/full/message-3",
+      "model": "gemma4-it-e4b-FLM",
+      "size": "full",
+      "hardware": "no GPU: fake model server",
+      "value": 10944,
+      "spread": [
+        10944,
+        10944
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "reread_tokens",
+      "case": "ui/llamacpp/balanced/message-2",
+      "model": "Qwen4-35B-A3B-GGUF",
+      "size": "balanced",
+      "hardware": "no GPU: fake model server",
+      "value": 12614.0,
+      "spread": [
+        12614,
+        12614
+      ],
+      "runs": 8,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "reread_tokens",
+      "case": "ui/llamacpp/balanced/message-3",
+      "model": "Qwen4-35B-A3B-GGUF",
+      "size": "balanced",
+      "hardware": "no GPU: fake model server",
+      "value": 12715.0,
+      "spread": [
+        12715,
+        12715
+      ],
+      "runs": 8,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "reread_tokens",
+      "case": "ui/llamacpp/full/message-2",
+      "model": "Qwen4-35B-A3B-GGUF",
+      "size": "full",
+      "hardware": "no GPU: fake model server",
+      "value": 62,
+      "spread": [
+        62,
+        62
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "reread_tokens",
+      "case": "ui/llamacpp/full/message-3",
+      "model": "Qwen4-35B-A3B-GGUF",
+      "size": "full",
+      "hardware": "no GPU: fake model server",
+      "value": 62,
+      "spread": [
+        62,
+        62
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "reread_tokens",
+      "case": "ui/llamacpp/light/message-2",
+      "model": "Qwen4-35B-A3B-GGUF",
+      "size": "light",
+      "hardware": "no GPU: fake model server",
+      "value": 8404.0,
+      "spread": [
+        8404,
+        8404
+      ],
+      "runs": 8,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "reread_tokens",
+      "case": "ui/llamacpp/light/message-3",
+      "model": "Qwen4-35B-A3B-GGUF",
+      "size": "light",
+      "hardware": "no GPU: fake model server",
+      "value": 8504.0,
+      "spread": [
+        8504,
+        8504
+      ],
+      "runs": 8,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "reread_tokens",
+      "case": "ui/loom/full/message-2",
+      "model": "Qwen4-35B-A3B-Loom",
+      "size": "full",
+      "hardware": "no GPU: fake model server",
+      "value": 13209,
+      "spread": [
+        13209,
+        13209
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    },
+    {
+      "metric": "reread_tokens",
+      "case": "ui/loom/full/message-3",
+      "model": "Qwen4-35B-A3B-Loom",
+      "size": "full",
+      "hardware": "no GPU: fake model server",
+      "value": 13313,
+      "spread": [
+        13313,
+        13313
+      ],
+      "runs": 7,
+      "build": "acfcd2b0ed",
+      "date": "2026-12-22"
+    }
+  ]
+}

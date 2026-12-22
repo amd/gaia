@@ -8,7 +8,10 @@
  *   PERF_LABEL=after npm run perf
  *   PERF_DIST=<dir> PERF_LABEL=before npx playwright test -c visual/perf.playwright.config.ts   # bench another build
  *
- * A local tool, not a CI gate: timings depend on the machine.
+ * A local tool: its timings depend on the machine. The tests tagged @gate compare
+ * two runs on one machine instead, and gate pull requests:
+ *
+ *   npm run perf:gate
  */
 
 import { defineConfig } from '@playwright/test';

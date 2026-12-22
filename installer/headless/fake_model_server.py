@@ -76,9 +76,24 @@ labelled vision accepts an image. Environment:
                                    comma-separated model ids whose /tokenize answers the
                                    real 400 unsupported_operation; * for every model
     FAKE_LEMONADE_EMPTY_CATALOG   1: /models lists nothing, as a server with no catalog
+    FAKE_LEMONADE_PROMPT_CACHE    1: keep each slot's last prompt and log what every chat
+                                   request had to read again: see below
+    FAKE_LEMONADE_TOKEN_SECONDS   pause before each streamed word (default 0)
     FAKE_LEMONADE_LOG_SYSTEM      1: the request log also keeps each chat request's
                                    system prompt, so a test can read what the agent
                                    put there (its saved memories, say)
+
+With FAKE_LEMONADE_PROMPT_CACHE the server keeps the last prompt of each slot, as the real
+engines do, and each chat request's log line says what it had to read again:
+``prompt_tokens``, ``reread_tokens`` (the part no slot held; four characters count
+as a token), ``slot``, ``tools`` and ``tools_chars``. ``received`` is when the request
+arrived. A second line (method SENT) follows once the reply is out, with the times of
+its first and last word. llama.cpp has as many slots as the ``--parallel`` it was
+loaded with, one when that isn't named. It keeps the longest shared start of a slot's
+prompt, takes ``id_slot``, and otherwise picks a slot half alike or the least recently
+used. A Loom or FastFlowLM model always has one slot and reuses
+a prompt only when the next one continues it exactly (#6752, #11257). Loom also thinks
+before it answers, and that reasoning is part of what must continue.
 
 A model whose id ends in -FLM is a FastFlowLM one: recipe flm, on the NPU.
 
@@ -215,6 +230,9 @@ _api_key = ""
 _api_key_header = ""
 _admin_key = ""
 _script_path: Optional[Path] = None
+#: What Loom thinks before each reply.
+LOOM_REASONING = "The user wants a short reply, so I will give one."
+CHARS_PER_TOKEN = 4
 
 
 def _log(entry: Dict[str, Any]) -> None:
@@ -597,6 +615,87 @@ def _scripted(body: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return {"content": answer, "delay": delay}
 
 
+class PromptCache:
+    """The last prompt each slot of each model read, and what a new one reuses."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._slots: Dict[str, Dict[int, Tuple[float, List[str]]]] = {}
+
+    @staticmethod
+    def parts(body: Dict[str, Any], reasoning: bool) -> List[str]:
+        """The prompt in the order an engine reads it: the tools, then each message."""
+        fields = ("role", "content", "tool_calls", "tool_call_id")
+        fields += ("reasoning_content",) if reasoning else ()
+        return [
+            json.dumps(body.get("tools") or []),
+            *(
+                json.dumps([m.get(f) or None for f in fields])
+                for m in body.get("messages") or []
+                if isinstance(m, dict)
+            ),
+        ]
+
+    def read(
+        self, model: str, body: Dict[str, Any], slots: int, exact: bool
+    ) -> Dict[str, int]:
+        """Read *body*'s prompt into a slot; how long it was and how much was new."""
+        parts = self.parts(body, exact)
+        text = "".join(parts)
+
+        def shared(held: List[str]) -> int:
+            if exact:
+                whole = parts[: len(held)] == held
+                return len("".join(held)) if whole else 0
+            return len(os.path.commonprefix([text, "".join(held)]))
+
+        with self._lock:
+            held = self._slots.setdefault(model, {})
+            asked = body.get("id_slot")
+            if isinstance(asked, int) and 0 <= asked < slots:
+                slot = asked
+            else:
+                alike = {i: shared(h) for i, (_, h) in held.items()}
+                best = max(alike, key=lambda i: alike[i], default=None)
+                if best is None or alike[best] < len(text) / 2:
+                    # Empty slots first, then the one unused for longest.
+                    best = min(range(slots), key=lambda i: held.get(i, (0.0, []))[0])
+                slot = best
+            reused = shared(held[slot][1]) if slot in held else 0
+            held[slot] = (time.monotonic(), parts)
+        return {
+            "slot": slot,
+            "prompt_tokens": math.ceil(len(text) / CHARS_PER_TOKEN),
+            "reread_tokens": math.ceil((len(text) - reused) / CHARS_PER_TOKEN),
+        }
+
+    def wrote(self, model: str, slot: int, message: Dict[str, Any]) -> None:
+        """Add the reply to *slot*: an engine holds what it wrote as well."""
+        with self._lock:
+            when, parts = self._slots[model][slot]
+            reply = self.parts({"messages": [message]}, True)[1:]
+            self._slots[model][slot] = (when, [*parts, *reply])
+
+    def drop(self, model: str) -> None:
+        with self._lock:
+            self._slots.pop(model, None)
+
+
+_prompts = PromptCache()
+
+
+#: Model -> the llama.cpp options it was last loaded with.
+_load_args: Dict[str, str] = {}
+
+
+def _slots(model: str) -> int:
+    """How many prompt slots *model* has; 0 while the prompt cache is off."""
+    if os.environ.get("FAKE_LEMONADE_PROMPT_CACHE") != "1":
+        return 0
+    named = re.search(r"(?:--parallel|-np)\s+(\d+)", _load_args.get(model, ""))
+    return int(named[1]) if named and _recipe(model) == "llamacpp" else 1
+
+
 def _tool_calls(calls: List[Dict[str, Any]], streamed: bool) -> List[Dict[str, Any]]:
     return [
         {
@@ -652,6 +751,8 @@ class Handler(BaseHTTPRequestHandler):
     #: Set per request; ``send_response`` logs the request once, then clears it.
     _unrecorded = False
     _request_body: Optional[Dict[str, Any]] = None
+    #: What the prompt cache logs with this request; empty while it is off.
+    _read: Dict[str, Any] = {}
 
     def log_message(self, fmt: str, *args: Any) -> None:  # noqa: A003 - stdlib name
         sys.stderr.write("[fake-lemonade] " + fmt % args + "\n")
@@ -717,6 +818,7 @@ class Handler(BaseHTTPRequestHandler):
                     else {}
                 ),
                 **({"auth": self._auth()} if _api_key else {}),
+                **self._read,
                 **(
                     {"llamacpp_args": body["llamacpp_args"]}
                     if body and body.get("llamacpp_args")
@@ -750,7 +852,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # ── GET ──
     def do_GET(self) -> None:  # noqa: N802 - stdlib name
-        self._request_body, self._unrecorded = None, True
+        self._request_body, self._unrecorded, self._read = None, True, {}
         path = self._path()
         if self._refused_for_key():
             return
@@ -770,6 +872,17 @@ class Handler(BaseHTTPRequestHandler):
                         "recipe": _recipe(m),
                         "recipe_options": {"ctx_size": _loaded[m]},
                         "backend_url": "http://127.0.0.1:0",
+                        **(
+                            {
+                                "launch_command": [
+                                    "llama-server",
+                                    "--parallel",
+                                    str(_slots(_listed_id(m))),
+                                ]
+                            }
+                            if _slots(_listed_id(m)) and _recipe(m) == "llamacpp"
+                            else {}
+                        ),
                     }
                     for m in models
                 ],
@@ -806,6 +919,8 @@ class Handler(BaseHTTPRequestHandler):
 
     # ── POST ──
     def do_POST(self) -> None:  # noqa: N802 - stdlib name
+        received = time.time()
+        self._read = {}
         path = self._path()
         body = self._body()
         self._request_body, self._unrecorded = body, True
@@ -867,12 +982,19 @@ class Handler(BaseHTTPRequestHandler):
                 200, {"status": "error", "message": f"Failed to load model {model}"}
             )
             return
+        if path == "/load":
+            args = str(body.get("llamacpp_args") or "")
+            if _load_args.get(_listed_id(model)) != args:
+                # Other options restart the engine, which forgets every prompt.
+                _prompts.drop(_listed_id(model))
+            _load_args[_listed_id(model)] = args
         if path in ("/load", "/pull"):
             _remember(_catalog_id(model), body.get("ctx_size"))
             self._json(200, {"status": "success", "message": f"{path[1:]}ed {model}"})
         elif path in ("/unload", "/delete"):
             with _lock:
                 _loaded.pop(_catalog_id(model), None)
+                _prompts.drop(_listed_id(model))
                 if path == "/delete":
                     _downloaded.pop(_listed_id(model), None)
             self._json(200, {"status": "success"})
@@ -882,6 +1004,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._refuse(400, f"{model} does not accept images", body)
                     return
             _remember(_catalog_id(model))
+            self._read_prompt(body, str(model), received)
             self._chat(body, model or "fake-model")
         elif path == "/completions":
             _remember(model)
@@ -1043,18 +1166,65 @@ class Handler(BaseHTTPRequestHandler):
             done_before += file_size
         return False
 
+    def _read_prompt(self, body: Dict[str, Any], model: str, received: float) -> None:
+        """Run the request through the prompt cache, when it is on."""
+        slots = _slots(_listed_id(model))
+        if not slots:
+            return
+        exact = _recipe(model) in ("loom", "flm")
+        read = _prompts.read(_listed_id(model), body, slots, exact)
+        tools = body.get("tools") or []
+        self._read = {
+            **read,
+            "received": received,
+            "tools": len(tools),
+            "tools_chars": len(json.dumps(tools, separators=(",", ":"))),
+        }
+
+    def _replied(self, model: str, message: Dict[str, Any], first: float) -> None:
+        """Keep the reply in its slot and log when its words went out."""
+        if not self._read:
+            return
+        _prompts.wrote(_listed_id(model), self._read["slot"], message)
+        _log(
+            {
+                "t": time.time(),
+                "method": "SENT",
+                "path": self.path,
+                "status": 200,
+                "received": self._read["received"],
+                "first_token": first,
+                "last_token": time.time(),
+            }
+        )
+
     def _chat(self, body: Dict[str, Any], model: str) -> None:
         created = int(time.time())
         usage = {"prompt_tokens": 12, "completion_tokens": 12, "total_tokens": 24}
+        thought = {}
+        if self._read:
+            sent = self._read["prompt_tokens"]
+            usage = {
+                "prompt_tokens": sent,
+                "completion_tokens": 12,
+                "total_tokens": sent + 12,
+                "prompt_tokens_details": {
+                    "cached_tokens": sent - self._read["reread_tokens"]
+                },
+            }
+            if _recipe(model) == "loom":
+                thought = {"reasoning_content": LOOM_REASONING}
         answer = VISION_ANSWER if _has_image(body) else ANSWER
         scripted = _scripted(body) or {}
         time.sleep(scripted.get("delay", 0))
         answer = scripted.get("content", answer)
         calls = scripted.get("tool_calls")
         if calls:
-            self._call_tools(body, model, calls, created, usage)
+            self._call_tools(body, model, calls, created, usage, thought)
             return
+        reply = {"role": "assistant", "content": answer, **thought}
         if not body.get("stream"):
+            self._replied(model, reply, time.time())
             self._json(
                 200,
                 {
@@ -1066,7 +1236,7 @@ class Handler(BaseHTTPRequestHandler):
                         {
                             "index": 0,
                             "finish_reason": "stop",
-                            "message": {"role": "assistant", "content": answer},
+                            "message": reply,
                         }
                     ],
                     "usage": usage,
@@ -1090,7 +1260,7 @@ class Handler(BaseHTTPRequestHandler):
                 "choices": [
                     {
                         "index": 0,
-                        "delta": {"role": "assistant", "content": ""},
+                        "delta": {"role": "assistant", "content": "", **thought},
                         "finish_reason": None,
                     }
                 ],
@@ -1110,8 +1280,14 @@ class Handler(BaseHTTPRequestHandler):
                 "usage": usage,
             },
         ]
+        pause = _env_float("FAKE_LEMONADE_TOKEN_SECONDS", 0)
+        first = 0.0
         for chunk in chunks:
+            if chunk["choices"][0]["delta"].get("content"):
+                time.sleep(pause)
+                first = first or time.time()
             self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode("utf-8"))
+        self._replied(model, reply, first)
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
         self.close_connection = True
@@ -1122,7 +1298,8 @@ class Handler(BaseHTTPRequestHandler):
         model: str,
         calls: List[Dict[str, Any]],
         created: int,
-        usage: Dict[str, int],
+        usage: Dict[str, Any],
+        thought: Dict[str, str],
     ) -> None:
         """Reply with tool calls instead of text, in OpenAI's wire format."""
         streamed = bool(body.get("stream"))
@@ -1130,7 +1307,12 @@ class Handler(BaseHTTPRequestHandler):
             "role": "assistant",
             "content": None,
             "tool_calls": _tool_calls(calls, streamed),
+            **thought,
         }
+        # In the slot as the client sends it back: without the stream's index.
+        self._replied(
+            model, {**message, "tool_calls": _tool_calls(calls, False)}, time.time()
+        )
         if not streamed:
             self._json(
                 200,
