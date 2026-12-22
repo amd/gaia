@@ -5196,6 +5196,63 @@ for (const locale of ['en', 'ar']) {
     }
 }
 
+// On a phone the 19-name menu used to wrap above every section and fill a third of the screen (#11260).
+for (const locale of ['en', 'ar']) {
+    test(`settings on a phone: the list and a section take turns (${locale})`, async ({ page }) => {
+        const [width, height] = [390, 844];
+        await page.setViewportSize({ width, height });
+        await open(page, '', locale);
+        // The sidebar, and its Settings button, is a closed drawer on a phone.
+        await page.keyboard.press('Control+,');
+        const dialog = page.getByRole('dialog');
+        const nav = dialog.locator('.settings-nav');
+        await expect(nav).toBeVisible();
+        await expect(dialog.locator('.settings-pane-title')).toHaveCount(0);
+        await expect(dialog.getByRole('searchbox')).toBeVisible();
+        await expect(dialog.locator('.settings-close')).toBeVisible();
+        await shot(page, `settings-phone-list-${locale}`);
+        // The closed sidebar drawer waits off screen on a phone; judge the dialog.
+        expect((await audit(page)).filter((p) => /settings/.test(p))).toEqual([]);
+
+        const items = dialog.locator('.settings-nav-item');
+        expect(await items.count()).toBeGreaterThan(10);
+        for (const item of await items.all()) {
+            const box = (await item.boundingBox())!;
+            expect(box.height, `"${await item.textContent()}" is too short to tap`).toBeGreaterThanOrEqual(44);
+            expect(box.x >= 0 && box.x + box.width <= width, `"${await item.textContent()}" runs off the screen`).toBe(true);
+        }
+
+        await dialog.locator('[data-section="privacy"]').click();
+        const title = dialog.locator('.settings-pane-title');
+        await expect(title).toBeVisible();
+        await expect(nav).toHaveCount(0);
+        // The section starts at the top, under its back and close buttons, not below a wall of tabs.
+        expect((await title.boundingBox())!.y, 'the section starts low on the screen').toBeLessThan(height * 0.15);
+        const back = dialog.getByRole('button', { name: locale === 'ar' ? 'كل الإعدادات' : 'All settings' });
+        await expect(back).toBeVisible();
+        const [backBox, closeBox] = [(await back.boundingBox())!, (await dialog.locator('.settings-close').boundingBox())!];
+        expect(backBox.height, 'the way back is too short to tap').toBeGreaterThanOrEqual(44);
+        expect(backBox.x + backBox.width <= closeBox.x + 1 || closeBox.x + closeBox.width <= backBox.x + 1,
+            'the way back runs under the close button').toBe(true);
+        await shot(page, `settings-phone-section-${locale}`);
+        expect((await audit(page)).filter((p) => /settings/.test(p))).toEqual([]);
+
+        await back.click();
+        await expect(nav).toBeVisible();
+        await expect(title).toHaveCount(0);
+
+        // A search result opens its section the same way a tap on a name does.
+        await dialog.getByRole('searchbox').fill('vram');
+        await dialog.locator('.settings-nav-hit').first().click();
+        await expect(dialog.locator('.settings-pane-title')).toBeVisible();
+        await expect(nav).toHaveCount(0);
+        await shot(page, `settings-phone-search-hit-${locale}`);
+
+        await dialog.locator('.settings-close').click();
+        await expect(dialog).toHaveCount(0);
+    });
+}
+
 const lastColor = (page: Page): Promise<string> =>
     page.evaluate(() => (window as unknown as { __colors: { color: string }[] }).__colors.at(-1)?.color ?? '');
 

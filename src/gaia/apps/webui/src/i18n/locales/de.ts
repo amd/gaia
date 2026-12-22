@@ -2127,6 +2127,7 @@ const messages: Messages = {
     'settings.sections': 'Bereiche der Einstellungen',
     'settings.close': 'Einstellungen schließen',
     'settings.backTo': 'Zurück zu {section}',
+    'settings.allSections': 'Alle Einstellungen',
     'chat.loadingTools': 'Weitere Tools werden geladen',
     'chat.memoryNotPulledRetry': "Speicher ist in dieser Sitzung nicht verfügbar: Das Einbettungsmodell '{model}' wurde noch nicht in Lemonade geladen — Lemonade selbst läuft und ist erreichbar{detailSuffix}. Starte den Agenten neu, um den Download zu wiederholen — eine laufende Sitzung kann den Speicher nicht selbst wiederherstellen. Siehe {url}.",
     'chat.memoryNotPulledDownload': "Speicher ist in dieser Sitzung nicht verfügbar: Das Einbettungsmodell '{model}' wurde noch nicht in Lemonade geladen — Lemonade selbst läuft und ist erreichbar{detailSuffix}. Lade '{model}' im Modellmanager von Lemonade herunter und starte den Agenten dann neu — eine laufende Sitzung kann den Speicher nicht selbst wiederherstellen. Siehe {url}.",

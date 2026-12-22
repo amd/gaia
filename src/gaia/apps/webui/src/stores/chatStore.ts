@@ -364,6 +364,8 @@ interface ChatState {
     settingsJump: SettingsJump | null;
     /** The section Settings was last closed on, so it reopens there this session. */
     lastSettingsSection: SettingsSection;
+    /** On a phone, Settings shows its section list instead of a section. */
+    settingsList: boolean;
     showMemoryDashboard: boolean;
     showUsageDashboard: boolean;
     showSchedules: boolean;
@@ -416,6 +418,8 @@ interface ChatState {
     openConnectorSettings: (connectorId: string) => void;
     jumpToSetting: (jump: SettingsJump, provider?: ProviderId) => void;
     closeSettings: () => void;
+    /** Back from a section to the section list, on a phone. */
+    showSettingsList: () => void;
     setShowMemoryDashboard: (show: boolean) => void;
     setShowUsageDashboard: (show: boolean) => void;
     setShowSchedules: (show: boolean) => void;
@@ -813,6 +817,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     settingsConnector: null,
     settingsJump: null,
     lastSettingsSection: 'general',
+    settingsList: false,
     showMemoryDashboard: false,
     showUsageDashboard: false,
     showSchedules: false,
@@ -881,21 +886,26 @@ export const useChatStore = create<ChatState>((set, get) => ({
         settingsProvider: provider ?? null,
         settingsConnector: null,
         settingsJump: null,
+        // A plain open starts on the list; a link to one section lands on it.
+        settingsList: section === undefined,
     })),
     openConnectorSettings: (connectorId) => set({
         settingsSection: 'connectors',
         settingsProvider: null,
         settingsConnector: connectorId,
         settingsJump: null,
+        settingsList: false,
     }),
-    jumpToSetting: (jump, provider) => set({ settingsSection: jump.section, settingsProvider: provider ?? null, settingsConnector: null, settingsJump: jump }),
+    jumpToSetting: (jump, provider) => set({ settingsSection: jump.section, settingsProvider: provider ?? null, settingsConnector: null, settingsJump: jump, settingsList: false }),
     closeSettings: () => set((s) => ({
         settingsSection: null,
         settingsProvider: null,
         settingsConnector: null,
         settingsJump: null,
+        settingsList: false,
         lastSettingsSection: s.settingsSection ?? s.lastSettingsSection,
     })),
+    showSettingsList: () => set({ settingsJump: null, settingsList: true }),
     setShowMemoryDashboard: (show) =>
         set(show ? { ...NO_DESTINATION, showMemoryDashboard: true } : { showMemoryDashboard: false }),
     setShowUsageDashboard: (show) =>

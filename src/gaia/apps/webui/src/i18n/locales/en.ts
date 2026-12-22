@@ -2419,6 +2419,7 @@ export const enMessages = {
     'settings.search.words.docs': 'help manual guide guides how to tutorial website',
     'settings.close': 'Close settings',
     'settings.backTo': 'Back to {section}',
+    'settings.allSections': 'All settings',
     'chat.loadingTools': 'Loading more tools',
     'chat.memoryNotPulledRetry': "Memory is unavailable this session: the embedding model '{model}' has not been pulled into Lemonade — Lemonade itself is running and reachable{detailSuffix}. Restart the agent to retry the download — a running session cannot recover memory on its own. See {url}.",
     'chat.memoryNotPulledDownload': "Memory is unavailable this session: the embedding model '{model}' has not been pulled into Lemonade — Lemonade itself is running and reachable{detailSuffix}. Download '{model}' in Lemonade's model manager, then restart the agent — a running session cannot recover memory on its own. See {url}.",

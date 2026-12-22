@@ -129,6 +129,25 @@ describe('chatStore settings dialog', () => {
         useChatStore.getState().openSettings('general');
         expect(useChatStore.getState().settingsJump).toBeNull();
     });
+
+    it('asks for the section list only on a plain open, or on the way back to it (#11260)', () => {
+        const list = () => useChatStore.getState().settingsList;
+        useChatStore.getState().openSettings();
+        expect(list()).toBe(true);
+        useChatStore.getState().openSettings('privacy');
+        expect(list()).toBe(false);
+        useChatStore.getState().showSettingsList();
+        expect(list()).toBe(true);
+        expect(useChatStore.getState().settingsSection).toBe('privacy');
+        useChatStore.getState().jumpToSetting({ section: 'model', target: '#ctx-size' });
+        expect(list()).toBe(false);
+        useChatStore.getState().openSettings();
+        useChatStore.getState().openConnectorSettings('google');
+        expect(list()).toBe(false);
+        useChatStore.getState().openSettings();
+        useChatStore.getState().closeSettings();
+        expect(list()).toBe(false);
+    });
 });
 
 describe('chatStore running-sessions registry (#1580)', () => {

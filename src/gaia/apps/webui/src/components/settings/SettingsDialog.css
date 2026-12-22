@@ -919,40 +919,67 @@
         border-radius: 0;
     }
 
+    /* The section list and a section take turns, each with the whole screen. */
     .settings-nav {
-        flex-direction: row;
+        position: relative;
+        flex: 1;
         width: 100%;
-        padding-block: 10px;
-        padding-inline: 10px 52px;
-        /* Wrap, don't scroll: a clipped "Privac…" hides that more tabs exist. */
-        flex-wrap: wrap;
-        overflow-y: visible;
+        min-height: 0;
+        padding-block: 10px 24px;
+        padding-inline: 10px;
         border-inline-end: none;
-        border-bottom: 1px solid var(--border-light);
+        background: var(--bg-primary);
     }
 
     .settings-nav-title {
-        display: none;
-    }
-
-    .settings-nav .settings-nav-search {
-        flex-basis: 100%;
-        margin-block-end: 0;
+        min-height: 44px;
+        padding-block: 10px 8px;
+        padding-inline: 10px 52px;
+        font-size: 18px;
     }
 
     .settings-nav-item {
-        white-space: nowrap;
+        min-height: 44px;
+        padding-block: 10px;
+        font-size: 15px;
     }
 
-    /* A hit carries its tab's name under it, so it wraps on its own row. */
-    .settings-nav-hit {
-        flex-basis: 100%;
-        white-space: normal;
+    /* The section shown last is not picked while the list is up. */
+    .settings-nav-item.is-active {
+        background: transparent;
+        font-weight: 400;
     }
 
     .settings-close {
         top: 10px;
         inset-inline-end: 10px;
+        width: 44px;
+        height: 44px;
+    }
+
+    /* "All settings": the way back to the list, beside the close button. */
+    .settings-list-back {
+        display: inline-flex;
+        align-items: center;
+        flex: none;
+        align-self: flex-start;
+        gap: 4px;
+        min-height: 44px;
+        margin-block-start: 10px;
+        margin-inline: 6px 60px;
+        padding-inline: 4px 10px;
+        border-radius: var(--radius-md);
+        color: var(--text-secondary);
+        font-size: 15px;
+    }
+
+    .settings-list-back:hover {
+        color: var(--text-primary);
+        background: var(--bg-hover);
+    }
+
+    .settings-list-back + .settings-back {
+        margin-inline-start: 16px;
     }
 
     .settings-scroll {

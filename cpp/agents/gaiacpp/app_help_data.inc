@@ -414,7 +414,12 @@ constexpr SectionEntry kSections[] = {
      "Getting started \342\200\272 Setup in detail \342\200\272 Customize \342\200\272 Every choice on Customize",
      "**What you'll get** shows the result of those choices. A chat model you\n"
          "already chose that is too big for this PC's memory, or a selection too big for\n"
-         "the disk, gets a warning with the numbers, and you can still go ahead.",
+         "the disk, gets a warning with the numbers, and you can still go ahead.\n"
+         "\n"
+         "If the disk is too full for the chat model or for GAIA itself, **Download and\n"
+         "start** stays off. The screen says which drive is short and how much to free;\n"
+         "free it, then press **Check again**. A chat model already on this PC needs no\n"
+         "room for its download.",
      "",
      ""},
     {"agent_ui",
@@ -3391,6 +3396,8 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "Settings and troubleshooting",
      "Open Settings from the gear at the bottom of the sidebar, or with `Ctrl+,` (`\342\214\230,` on macOS). To find a setting by name, type in **Search settings** above the tabs: it also knows other names (\"dark mode\" finds Appearance) and forgives a typo. If something goes wrong, start with the logs: **Settings \342\206\222 Advanced \342\206\222 Logs \342\206\222 View logs**.\n"
+         "\n"
+         "On a phone or a narrow window, Settings opens on the full list of tabs with the search on top. Pick a tab and it fills the screen; **All settings** at the top takes you back to the list.\n"
          "\n"
          "To use GAIA from your phone, see the Phone App guide.",
      "",

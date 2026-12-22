@@ -17,19 +17,19 @@
           },
           {
             "app": "GAIA desktop app",
-            "title": "Settings and troubleshooting",
-            "where": [
-              "Settings › Advanced"
-            ],
-            "text_bytes": 393
-          },
-          {
-            "app": "GAIA desktop app",
             "title": "Models, control and privacy › Choose where GAIA runs › Run mode settings and the terminal UI",
             "where": [
               "Settings › Model provider"
             ],
             "text_bytes": 735
+          },
+          {
+            "app": "GAIA desktop app",
+            "title": "Settings and troubleshooting",
+            "where": [
+              "Settings › Advanced"
+            ],
+            "text_bytes": 581
           }
         ],
         "app_card": {
@@ -85,19 +85,19 @@
           },
           {
             "app": "GAIA desktop app",
-            "title": "Settings and troubleshooting",
-            "where": [
-              "Settings › Advanced"
-            ],
-            "text_bytes": 393
-          },
-          {
-            "app": "GAIA desktop app",
             "title": "Models, control and privacy › Choose where GAIA runs › Run mode settings and the terminal UI",
             "where": [
               "Settings › Model provider"
             ],
             "text_bytes": 735
+          },
+          {
+            "app": "GAIA desktop app",
+            "title": "Settings and troubleshooting",
+            "where": [
+              "Settings › Advanced"
+            ],
+            "text_bytes": 581
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."

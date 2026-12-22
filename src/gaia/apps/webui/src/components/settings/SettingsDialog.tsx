@@ -3,10 +3,12 @@
 
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { ChevronLeft, Loader2, X } from 'lucide-react';
-import { useChatStore } from '../../stores/chatStore';
+import { useChatStore, type SettingsSection } from '../../stores/chatStore';
 import { CLAIMS_ESCAPE, useEscapeToClose } from '../../hooks/useEscapeToClose';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { useDialogFocus } from '../../hooks/useDialogFocus';
+import { useMediaQuery } from '../../hooks/useMediaQuery';
+import { MOBILE_MAX_PX } from '../../utils/constants';
 import { GeneralSettings } from './GeneralSettings';
 import { ModelSettings } from './ModelSettings';
 import { ImageSettings } from './ImageSettings';
@@ -47,6 +49,12 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
     const devicesAvailable = useDeviceStore((s) => s.available === true);
     const sections = devicesAvailable ? SECTIONS : SECTIONS.filter((id) => id !== 'devices');
     const jumpToSetting = useChatStore((s) => s.jumpToSetting);
+    const listAsked = useChatStore((s) => s.settingsList);
+    const showList = useChatStore((s) => s.showSettingsList);
+    // A phone has no room for the list beside a section, so the two take turns.
+    const phone = useMediaQuery(`(max-width: ${MOBILE_MAX_PX}px)`);
+    const listView = phone && listAsked;
+    const sectionView = phone && !listAsked;
     const [query, setQuery] = useState('');
     const panel = useRef<HTMLDivElement>(null);
     const scroller = useRef<HTMLDivElement>(null);
@@ -67,6 +75,17 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
     useLayoutEffect(() => {
         if (scroller.current) scroller.current.scrollTop = 0;
     }, [section]);
+
+    // The control that was tapped leaves the screen when the views swap, so focus moves with them.
+    const shownView = useRef<boolean | null>(null);
+    useEffect(() => {
+        if (!isOpen || !phone) { shownView.current = null; return; }
+        const swapped = shownView.current !== null && shownView.current !== listAsked;
+        shownView.current = listAsked;
+        // A search hit lands on its setting, which takes focus itself.
+        if (!swapped || (!listAsked && jump)) return;
+        panel.current?.querySelector<HTMLElement>(listAsked ? '.settings-nav-item.is-active' : '.settings-list-back')?.focus();
+    }, [isOpen, phone, listAsked, jump]);
 
     // Panes load their data first, so wait for the setting to appear before landing on it.
     useEffect(() => {
@@ -126,7 +145,8 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
     const moveInNav = (e: KeyboardEvent<HTMLElement>) => {
         // The arrow keys belong to the search field and its results while they are in use.
         if (searching || e.target instanceof HTMLInputElement) return;
-        const at = sections.indexOf(section);
+        const focused = (e.target as HTMLElement).dataset?.section as SettingsSection | undefined;
+        const at = sections.indexOf(listView && focused ? focused : section);
         const to = e.key === 'ArrowDown' ? (at + 1) % sections.length
             : e.key === 'ArrowUp' ? (at - 1 + sections.length) % sections.length
                 : e.key === 'Home' ? 0
@@ -134,7 +154,8 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
                         : null;
         if (to === null) return;
         e.preventDefault();
-        open(sections[to]);
+        // On the phone list the arrows only move; opening a section would leave the list.
+        if (!listView) open(sections[to]);
         panel.current?.querySelector<HTMLElement>(`[data-section="${sections[to]}"]`)?.focus();
     };
 
@@ -166,8 +187,13 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
     return (
         <div className="settings-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) close(); }}>
             <div ref={panel} className="settings-dialog" role="dialog" aria-modal="true" aria-label={t('settings.title')}>
-                <nav className="settings-nav" aria-label={t('settings.sections')} onKeyDown={moveInNav}>
+                {!sectionView && <nav className="settings-nav" aria-label={t('settings.sections')} onKeyDown={moveInNav}>
                     <h1 className="settings-nav-title">{t('settings.title')}</h1>
+                    {listView && (
+                        <button type="button" className="settings-close" onClick={close} aria-label={t('settings.close')}>
+                            <X size={18} />
+                        </button>
+                    )}
                     <input
                         className="settings-input settings-nav-search"
                         type="search"
@@ -209,11 +235,17 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
                             {t(`settings.section.${id}`)}
                         </button>
                     ))}
-                </nav>
-                <div className="settings-body">
+                </nav>}
+                {!listView && <div className="settings-body">
                     <button type="button" className="settings-close" onClick={close} aria-label={t('settings.close')}>
                         <X size={18} />
                     </button>
+                    {sectionView && (
+                        <button type="button" className="settings-list-back" onClick={showList}>
+                            <ChevronLeft size={16} aria-hidden="true" />
+                            {t('settings.allSections')}
+                        </button>
+                    )}
                     {/* Outside the scroller: a sticky tab title must not cover the way back. */}
                     {backTo && (
                         <button
@@ -236,7 +268,7 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
                             </Suspense>
                         </ErrorBoundary>
                     </div>
-                </div>
+                </div>}
             </div>
         </div>
     );

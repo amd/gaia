@@ -2464,6 +2464,7 @@ const messages: Messages = {
     'chat.unknownError': 'خطأ غير معروف',
     'settings.close': 'إغلاق الإعدادات',
     'settings.backTo': 'العودة إلى {section}',
+    'settings.allSections': 'كل الإعدادات',
     'settings.loading': 'جارٍ التحميل…',
     'settings.section.general': 'عام',
     'settings.section.agent': "الوكيل",

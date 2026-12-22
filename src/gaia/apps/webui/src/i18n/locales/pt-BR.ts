@@ -2373,6 +2373,7 @@ const messages: Messages = {
     'settings.search.words.docs': 'ajuda manual guia guias como tutorial site',
     'settings.close': 'Fechar configurações',
     'settings.backTo': 'Voltar para {section}',
+    'settings.allSections': 'Todas as configurações',
     'chat.loadingTools': 'Carregando mais ferramentas',
     'chat.memoryNotPulledRetry': "A memória está indisponível nesta sessão: o modelo de embeddings '{model}' ainda não foi baixado para o Lemonade — mas o próprio Lemonade está em execução e acessível{detailSuffix}. Reinicie o agente para tentar o download novamente: uma sessão em andamento não consegue recuperar a memória sozinha. Consulte {url}.",
     'chat.memoryNotPulledDownload': "A memória está indisponível nesta sessão: o modelo de embeddings '{model}' ainda não foi baixado para o Lemonade — mas o próprio Lemonade está em execução e acessível{detailSuffix}. Baixe '{model}' no gerenciador de modelos do Lemonade e reinicie o agente: uma sessão em andamento não consegue recuperar a memória sozinha. Consulte {url}.",
