@@ -4701,6 +4701,7 @@ const messages: Messages = {
     'schedules.title': 'Programadas',
     'schedules.close': 'Cerrar el administrador de programaciones',
     'schedules.new': 'Nueva programación',
+    'schedules.purpose': 'Lo que GAIA hace por su cuenta, a las horas que elijas.',
     'schedules.when': 'Cuándo ejecutar',
     'schedules.whenPlaceholder': 'Describe tu programación en lenguaje natural (en inglés)...',
     'schedules.whenHint': 'Escríbelo en inglés, como "every 30m", "daily at 9pm" o "every hour from 8am to 6pm on weekdays".',

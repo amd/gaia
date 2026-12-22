@@ -167,18 +167,20 @@ button.setup-rail-step:hover,
     padding: var(--setup-pad-block) 24px 48px;
 }
 
+/* A part of a step: a heading and its rows, under a line rather than in a box. */
 .setup-card {
     display: flex;
     flex-direction: column;
     gap: 10px;
-    padding: 16px 18px;
-    border-radius: var(--radius-xl);
-    background: var(--bg-card);
+    padding-block: 18px 4px;
+    border-block-start: 1px solid var(--border-light);
 }
 
+/* Right under the step's title there is nothing to divide it from. */
+:is(.setup-title, .setup-lede, .setup-head) + .setup-card,
 .setup-card.is-plain {
-    padding: 0;
-    background: none;
+    padding-block: 0;
+    border-block-start: 0;
 }
 
 /* A quiet button's fill matches the card, so an outline draws it. */
@@ -227,7 +229,7 @@ button.setup-rail-step:hover,
 }
 
 .setup-where-card.is-active {
-    border-color: var(--border-control);
+    border-color: var(--accent-light);
     background: var(--bg-card);
 }
 

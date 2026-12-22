@@ -4701,6 +4701,7 @@ const messages: Messages = {
     'schedules.title': 'Agendadas',
     'schedules.close': 'Fechar o gerenciador de agendamentos',
     'schedules.new': 'Novo agendamento',
+    'schedules.purpose': 'O que o GAIA faz sozinho, nos horários que você escolher.',
     'schedules.when': 'Quando executar',
     'schedules.whenPlaceholder': 'Descreva seu agendamento em linguagem natural (em inglês)...',
     'schedules.whenHint': 'Escreva em inglês, como "every 30m", "daily at 9pm" ou "every hour from 8am to 6pm on weekdays".',

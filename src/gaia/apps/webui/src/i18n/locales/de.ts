@@ -4398,6 +4398,7 @@ const messages: Messages = {
     'schedules.title': 'Geplant',
     'schedules.close': 'Zeitplanverwaltung schließen',
     'schedules.new': 'Neuer Zeitplan',
+    'schedules.purpose': 'Was GAIA von selbst erledigt, zu den Zeiten, die du wählst.',
     'schedules.when': 'Wann ausführen',
     'schedules.whenPlaceholder': 'Beschreibe deinen Zeitplan in natürlicher Sprache (auf Englisch)...',
     'schedules.whenHint': 'Schreib ihn auf Englisch, etwa „every 30m“, „daily at 9pm“ oder „every hour from 8am to 6pm on weekdays“.',
