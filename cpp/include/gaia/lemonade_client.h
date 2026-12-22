@@ -204,9 +204,13 @@ public:
     /// `total_slots` in /props on a bare llama.cpp server. Mirrors Python slot_count().
     ModelCapacity modelCapacity(const std::string& modelId);
 
-    /// The llama.cpp slot a chat's turns are pinned to (`id_slot`), so the Agent UI's title and
-    /// memory calls on slot 1 never overwrite its prompt cache: 0 for a llama.cpp model Lemonade
-    /// loaded with more than one slot, else -1 (send none). Read once per model.
+    /// Slots requests are pinned to, as Python's CONVERSATION_SLOT and SIDE_SLOT.
+    static constexpr int kConversationSlot = 0;
+    static constexpr int kSideSlot = 1;
+
+    /// The llama.cpp slot a chat's turns are pinned to (`id_slot`), so title, memory and summary
+    /// calls on kSideSlot never overwrite its prompt cache: kConversationSlot for a llama.cpp model
+    /// Lemonade loaded with more than one slot, else -1 (send none). Read once per model.
     int conversationSlot(const std::string& modelId);
 
     /// GET /props beside /v1 on a bare llama.cpp server. Null for a Lemonade URL, which has no /props.

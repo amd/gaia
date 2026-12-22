@@ -721,7 +721,7 @@ int LemonadeClient::conversationSlot(const std::string& modelId) {
     // The server did not say: ask again next turn rather than leave the whole chat unpinned.
     if (cap.recipe.empty()) return -1;
     slotModel_ = modelId;
-    slotForModel_ = cap.recipe == "llamacpp" && cap.slots > 1 ? 0 : -1;
+    slotForModel_ = cap.recipe == "llamacpp" && cap.slots > 1 ? kConversationSlot : -1;
     return slotForModel_;
 }
 

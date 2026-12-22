@@ -1183,8 +1183,13 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     }
 
     requestBody["messages"] = msgArray;
-    if (pinsConversationSlot_ && chatCall_ && sideCallTimeoutSec_ == 0) {
-        if (const int slot = lemonade_.conversationSlot(cfg.modelId); slot >= 0) requestBody["id_slot"] = slot;
+    if (pinsConversationSlot_) {
+        // Everything but the chat's own turns goes to the side slot, so its cached prompt survives.
+        const int slot = lemonade_.conversationSlot(cfg.modelId);
+        if (slot == LemonadeClient::kConversationSlot) {
+            requestBody["id_slot"] =
+                chatCall_ && sideCallTimeoutSec_ == 0 ? LemonadeClient::kConversationSlot : LemonadeClient::kSideSlot;
+        }
     }
 
     // Native OpenAI tool calling — the request keeps exactly its legacy shape
@@ -2239,11 +2244,12 @@ long Agent::historyBudget(const AgentConfig& cfg, int window, size_t overheadByt
     return (std::max)({historyRoom(window, cfg.maxTokens) - overhead, borrowed, 0L});
 }
 
-std::string Agent::writeSummaryNotes(const std::string& prompt, const AgentConfig& cfg, int notesCap) {
+Agent::LlmResult Agent::callSummarizer(const std::string& system, const std::string& prompt, const AgentConfig& cfg,
+                                        int replyTokens) {
     AgentConfig sc = cfg;
     sc.streaming = false;
     sc.nativeToolCalls = NativeToolCalls::Never;
-    sc.maxTokens = notesCap + kSummaryReplyHeadroom;
+    sc.maxTokens = replyTokens + kSummaryReplyHeadroom;
     sc.maxTokensFromWindow = false;
     sc.temperature = 0.2;
     sc.cardSampling = false;
@@ -2260,11 +2266,16 @@ std::string Agent::writeSummaryNotes(const std::string& prompt, const AgentConfi
     Message ask;
     ask.role = MessageRole::USER;
     ask.content = prompt;
-    const LlmResult r = callLlm({ask}, hs::kSummarySystem, sc, false);
+    LlmResult r = callLlm({ask}, system, sc, false);
     const long long spent = static_cast<long long>((std::max)(r.usage.promptTokens, 0)) +
                             (std::max)(r.usage.completionTokens, 0);
     budget_.addTokens(spent);
     if (paidBy_) paidBy_->addTokens(spent);
+    return r;
+}
+
+std::string Agent::writeSummaryNotes(const std::string& prompt, const AgentConfig& cfg, int notesCap) {
+    const LlmResult r = callSummarizer(hs::kSummarySystem, prompt, cfg, notesCap);
     std::string notes = stripReasoning(r.content);
     while (!notes.empty() && std::isspace(static_cast<unsigned char>(notes.back()))) notes.pop_back();
     if (notes.empty()) throw std::runtime_error("the model returned an empty summary");
@@ -2563,7 +2574,9 @@ std::string Agent::toolResultForModel(const std::string& tool, const json& toolA
     const int window = turnWindow(cfg, runsOnHostedProvider(cfg));
     trs::Tier tier = trs::Tier::Verbatim;
     if (window > 0) {
-        tier = trs::Thresholds::forWindow(window).tier(full);
+        // Measured on this chat, but never below the guess: one result can be denser than the chat.
+        const double perByte = (std::max)(tokensPerByte_, kGuessedTokensPerByte);
+        tier = trs::Thresholds::forWindow(window, perByte).tier(full);
     } else if (estimateTokens(full) > trs::kSummarizeFloorTokens) {
         tier = trs::Tier::Summarize;
     }
@@ -2611,24 +2624,6 @@ std::string Agent::toolResultForModel(const std::string& tool, const json& toolA
 std::string Agent::summarizeToolText(const std::string& tool, const json& toolArgs, const std::string& text,
                                      const AgentConfig& cfg) {
     namespace trs = tool_result_summary;
-    AgentConfig sc = cfg;
-    sc.streaming = false;
-    sc.nativeToolCalls = NativeToolCalls::Never;
-    sc.maxTokens = trs::kSummaryMaxTokens + trs::kSummaryReplyHeadroom;
-    sc.maxTokensFromWindow = false;
-    sc.temperature = 0.2;
-    sc.cardSampling = false;
-    sc.reasoningEffort.clear();
-    // A side call: thinking off, never the conversation's slot, and bounded in time.
-    struct SideCall {
-        int& timeout;
-        ~SideCall() { timeout = 0; }
-    } sideCall{sideCallTimeoutSec_};
-    sideCallTimeoutSec_ = kSummaryTimeoutSeconds;
-    if (turnDeadline_) {  // at most half the time left, so the turn keeps room to answer
-        const double left = std::chrono::duration<double>(*turnDeadline_ - turnClock()).count();
-        sideCallTimeoutSec_ = std::clamp(static_cast<int>(left / 2), 1, kSummaryTimeoutSeconds);
-    }
     std::string args;
     if (toolArgs.is_object() && !toolArgs.empty()) {
         args = toolArgs.dump(-1, ' ', false, json::error_handler_t::replace);
@@ -2640,14 +2635,8 @@ std::string Agent::summarizeToolText(const std::string& tool, const json& toolAr
     console_->printToolProgress("summarizing", "Summarizing a large " + tool + " result (" +
                                                    std::to_string(text.size()) +
                                                    " chars) so it fits the model's context window.");
-    Message ask;
-    ask.role = MessageRole::USER;
-    ask.content = trs::summaryPrompt(tool, args, text);
-    const LlmResult r = callLlm({ask}, trs::summarySystemPrompt(), sc, false);
-    const long long spent = static_cast<long long>((std::max)(r.usage.promptTokens, 0)) +
-                            (std::max)(r.usage.completionTokens, 0);
-    budget_.addTokens(spent);
-    if (paidBy_) paidBy_->addTokens(spent);
+    const LlmResult r =
+        callSummarizer(trs::summarySystemPrompt(), trs::summaryPrompt(tool, args, text), cfg, trs::kSummaryMaxTokens);
     const std::string summary = trs::cleanSummary(stripReasoning(r.content), r.finishReason);
     std::cerr << "gaia: summarized a " << text.size() << "-char " << tool << " result into " << summary.size()
               << " chars" << std::endl;

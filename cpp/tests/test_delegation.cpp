@@ -404,7 +404,7 @@ TEST(ConversationSlot, ASideQuestionToTheModelLeavesTheChatsSlotAlone) {
     for (const auto& b : server.bodies()) {
         if (has(text(b), "The user asked GAIA to remember something")) {
             ++asides;
-            EXPECT_FALSE(b.contains("id_slot")) << "a side question would overwrite the chat's cached prompt";
+            EXPECT_EQ(b.value("id_slot", -1), 1) << "a side question would overwrite the chat's cached prompt";
         } else {
             ++turns;
             EXPECT_EQ(b.value("id_slot", -1), 0);
