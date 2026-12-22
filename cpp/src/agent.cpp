@@ -15,6 +15,7 @@
 #include "gaia/secrets.h"
 #include "gaia/security.h"
 #include "gaia/tool_draft.h"
+#include "gaia/tool_result_summary.h"
 #include "gaia/utf8.h"
 #include "path_utils.h"
 #include "retry_after.h"
@@ -2516,15 +2517,24 @@ size_t jsonEscapedSize(unsigned char c) {
     if (c == '"' || c == '\\' || c == '\b' || c == '\f' || c == '\n' || c == '\r' || c == '\t') return 2;
     return c < 0x20 ? 6 : 1;
 }
+
+std::optional<std::string> toolFailure(const json& r);  // defined with the loop helpers
+
+// Plain strings are re-encoded too, so invalid UTF-8 never reaches a request.
+std::string resultText(const json& toolResult) {
+    std::string full = toolResult.dump(-1, ' ', false, json::error_handler_t::replace);
+    if (toolResult.is_string()) full = json::parse(full).get<std::string>();
+    return full;
+}
 } // namespace
 
 std::string Agent::recordToolOutput(const json& toolResult, int maxChars) {
-    // Plain strings are re-encoded too, so invalid UTF-8 never reaches a request.
-    std::string full = toolResult.dump(-1, ' ', false, json::error_handler_t::replace);
-    if (toolResult.is_string()) full = json::parse(full).get<std::string>();
+    std::string full = resultText(toolResult);
     if (static_cast<int>(full.size()) <= maxChars) return full;
+    return clippedOutput(full, maxChars, storeToolOutput(full));
+}
 
-    const int id = storeToolOutput(full);
+std::string Agent::clippedOutput(const std::string& full, int maxChars, int id) {
     const size_t headEnd = utf8Boundary(full, static_cast<size_t>(maxChars) * 6 / 10);
     const size_t tailStart =
         utf8Boundary(full, full.size() - (static_cast<size_t>(maxChars) - headEnd));
@@ -2534,6 +2544,114 @@ std::string Agent::recordToolOutput(const json& toolResult, int maxChars) {
            " omitted. Call read_tool_output with output_id=" + std::to_string(id) +
            " and offset=" + std::to_string(headEnd) + " to read them]...\n" +
            full.substr(tailStart);
+}
+
+std::string Agent::toolResultForModel(const std::string& tool, const json& toolArgs, const json& toolResult,
+                                      const AgentConfig& cfg) {
+    namespace trs = tool_result_summary;
+    const int maxChars = resultCharLimit(tool, cfg);
+    if (!cfg.toolResultSummaries) return recordToolOutput(toolResult, maxChars);
+    const std::string resolved = tools_.resolveName(tool);
+    const std::string name = resolved.empty() ? tool : resolved;
+    if (trs::keepsExactText(name) || toolFailure(toolResult) || trs::isRefusal(toolResult)) {
+        return recordToolOutput(toolResult, maxChars);
+    }
+    const std::string full = resultText(toolResult);
+    // A result that fits its limit is shown whole, as before.
+    if (static_cast<int>(full.size()) <= maxChars) return full;
+    // Sized from the window the model is loaded with, so the summary call fits it.
+    const int window = turnWindow(cfg, runsOnHostedProvider(cfg));
+    trs::Tier tier = trs::Tier::Verbatim;
+    if (window > 0) {
+        tier = trs::Thresholds::forWindow(window).tier(full);
+    } else if (estimateTokens(full) > trs::kSummarizeFloorTokens) {
+        tier = trs::Tier::Summarize;
+    }
+    if (tier == trs::Tier::Verbatim) return clippedOutput(full, maxChars, storeToolOutput(full));
+
+    const int id = storeToolOutput(full);
+    std::string reason;
+    if (window <= 0) {
+        reason = "the model's context window is unknown";
+    } else if (tier == trs::Tier::Spill) {
+        if (toolResultFolder_.empty()) {
+            reason = "this agent has no scratch folder to save it in";
+        } else if (!tools_.isEnabled(trs::kSearchTool)) {
+            reason = std::string("this agent has no ") + trs::kSearchTool + " tool to search it with";
+        } else {
+            try {
+                const json notice = trs::spillToFile(name, toolResult, full, toolResultFolder_,
+                                                     tools_.isEnabled(trs::kPageTool), id);
+                std::cerr << "gaia: saved a " << full.size() << "-char " << name << " result to "
+                          << notice.value("saved_to_file", "") << " instead of the context" << std::endl;
+                return notice.dump(-1, ' ', false, json::error_handler_t::replace);
+            } catch (const std::exception& e) {
+                reason = "writing it to " + toolResultFolder_ + " failed: " + e.what();
+            }
+        }
+    } else {
+        try {
+            const std::string summary = summarizeToolText(name, toolArgs, full, cfg);
+            return trs::summarizedView(name, toolResult, full, summary, id)
+                .dump(-1, ' ', false, json::error_handler_t::replace);
+        } catch (const std::exception& e) {
+            // Stopped: the turn is ending, so the clipped result goes in without a failure notice.
+            if (cancelRequested()) return clippedOutput(full, maxChars, id);
+            reason = "the summary call failed: " + utf8Clip(e.what(), 300);
+        }
+    }
+    const std::string action = tier == trs::Tier::Summarize ? "summarized" : "saved to a file";
+    std::cerr << "gaia: large " << name << " result (" << full.size() << " chars) not " << action << ": " << reason
+              << "; sending it clipped" << std::endl;
+    console_->printWarning("Large " + name + " result (" + std::to_string(full.size()) +
+                           " chars) sent clipped: " + reason);
+    return trs::fallbackNotice(tier, reason) + clippedOutput(full, maxChars, id);
+}
+
+std::string Agent::summarizeToolText(const std::string& tool, const json& toolArgs, const std::string& text,
+                                     const AgentConfig& cfg) {
+    namespace trs = tool_result_summary;
+    AgentConfig sc = cfg;
+    sc.streaming = false;
+    sc.nativeToolCalls = NativeToolCalls::Never;
+    sc.maxTokens = trs::kSummaryMaxTokens + trs::kSummaryReplyHeadroom;
+    sc.maxTokensFromWindow = false;
+    sc.temperature = 0.2;
+    sc.cardSampling = false;
+    sc.reasoningEffort.clear();
+    // A side call: thinking off, never the conversation's slot, and bounded in time.
+    struct SideCall {
+        int& timeout;
+        ~SideCall() { timeout = 0; }
+    } sideCall{sideCallTimeoutSec_};
+    sideCallTimeoutSec_ = kSummaryTimeoutSeconds;
+    if (turnDeadline_) {  // at most half the time left, so the turn keeps room to answer
+        const double left = std::chrono::duration<double>(*turnDeadline_ - turnClock()).count();
+        sideCallTimeoutSec_ = std::clamp(static_cast<int>(left / 2), 1, kSummaryTimeoutSeconds);
+    }
+    std::string args;
+    if (toolArgs.is_object() && !toolArgs.empty()) {
+        args = toolArgs.dump(-1, ' ', false, json::error_handler_t::replace);
+        for (char& c : args) {
+            if (c == '\n' || c == '\r') c = ' ';
+        }
+        if (args.size() > 300) args = utf8Clip(args, 297) + "...";
+    }
+    console_->printToolProgress("summarizing", "Summarizing a large " + tool + " result (" +
+                                                   std::to_string(text.size()) +
+                                                   " chars) so it fits the model's context window.");
+    Message ask;
+    ask.role = MessageRole::USER;
+    ask.content = trs::summaryPrompt(tool, args, text);
+    const LlmResult r = callLlm({ask}, trs::summarySystemPrompt(), sc, false);
+    const long long spent = static_cast<long long>((std::max)(r.usage.promptTokens, 0)) +
+                            (std::max)(r.usage.completionTokens, 0);
+    budget_.addTokens(spent);
+    if (paidBy_) paidBy_->addTokens(spent);
+    const std::string summary = trs::cleanSummary(stripReasoning(r.content), r.finishReason);
+    std::cerr << "gaia: summarized a " << text.size() << "-char " << tool << " result into " << summary.size()
+              << " chars" << std::endl;
+    return summary;
 }
 
 int Agent::resultCharLimit(const std::string& tool, const AgentConfig& cfg) const {
@@ -2757,10 +2875,6 @@ void Agent::registerBuiltinTools() {
 }
 
 // ---- Tool Execution ----
-
-namespace {
-std::optional<std::string> toolFailure(const json& r);  // defined with the loop helpers
-}  // namespace
 
 namespace {
 // Clipped first so a long file body doesn't make masking slow; the traces show less than this anyway.
@@ -4160,6 +4274,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     }
 
     applyContextEvictionEnv(cfg);
+    tool_result_summary::applyToolResultSummariesEnv(cfg);
     {
         std::lock_guard<std::mutex> lock(toolOutputsMutex_);
         turnFirstOutputId_ = nextToolOutputId_;
@@ -5370,7 +5485,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 toolMsg.role = MessageRole::TOOL;
                 toolMsg.name = tc.name;
                 toolMsg.toolCallId = tc.id;
-                toolMsg.content = recordToolOutput(toolResult, resultCharLimit(tc.name, cfg));
+                toolMsg.content = toolResultForModel(tc.name, toolArgs, toolResult, cfg);
                 messages.push_back(toolMsg);
 
                 lastToolFailed = false;
@@ -5717,7 +5832,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             Message toolMsg;
             toolMsg.role = MessageRole::TOOL;
             toolMsg.name = toolName;
-            toolMsg.content = recordToolOutput(toolResult, resultCharLimit(toolName, cfg));
+            toolMsg.content = toolResultForModel(toolName, toolArgs, toolResult, cfg);
             messages.push_back(toolMsg);
 
             lastToolFailed = false;
