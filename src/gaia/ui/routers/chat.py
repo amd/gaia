@@ -564,7 +564,7 @@ async def _confirm_relayed_tool(
 
     from gaia.daemon.sidecars.errors import SidecarError
     from gaia.ui.sidecar import grants as relayed_grants
-    from gaia.ui.sidecar.native_tools import is_chat_only_scope
+    from gaia.ui.sidecar.native_tools import is_changes_scope, is_chat_only_scope
 
     always = request.always and request.approved
     changes = always and request.changes
@@ -591,6 +591,12 @@ async def _confirm_relayed_tool(
             ),
         )
     undo_id = None
+    # A saved grant never answers a warned card, so this chat's agent needs it too.
+    in_agent = (
+        everywhere
+        and is_changes_scope(scope)
+        and handler.relay_warned(request.confirm_id)
+    )
     if everywhere:
         call = handler.relay_saved_grant(request.confirm_id, changes)
         if call is None:
@@ -598,7 +604,7 @@ async def _confirm_relayed_tool(
         # Saved here, not in the agent's session, so this chat answers once
         # and every chat's later prompt for the same call is answered for it.
         undo_id = await run_in_threadpool(_save_everywhere, *call)
-        always = False
+        always = in_agent
     try:
         # Off the event loop: this is an HTTP round trip to the sidecar.
         delivered = await run_in_threadpool(
@@ -622,6 +628,22 @@ async def _confirm_relayed_tool(
         run = run_manager.get(request.session_id)
         if run is not None:
             run.resolve_permission(request.confirm_id, approved=True)
+        if in_agent:
+            session_permissions.for_session(request.session_id).note_relayed_from_saved(
+                scope
+            )
+            try:
+                await run_in_threadpool(
+                    relayed_grants.refresh, proxy, request.session_id
+                )
+            except SidecarError as exc:
+                # Allowed already; the next turn revokes what this chat can't list.
+                logger.error(
+                    "Allowed for every chat, but could not list the agent's "
+                    "grants for session %s: %s",
+                    request.session_id[:8],
+                    exc,
+                )
         return {"status": "ok", "approved": True, "granted": scope, "everywhere": True}
     run = run_manager.get(request.session_id)
     if run is not None:
@@ -795,6 +817,18 @@ async def remove_saved_grants(key: Optional[str] = None):
     """
     from gaia.automations.files import StateFileError
 
+    scopes = {
+        r["scope"]
+        for r in await asyncio.to_thread(saved_grants.saved_or_none_on_error)
+        if key in (None, r["key"])
+    }
+    for session_id, perms in session_permissions.all_sessions().items():
+        for held in perms.relayed_from_saved(scopes):
+            if _live_proxy(session_id, perms.relayed_agent) is not None:
+                await _revoke_relayed(session_id, perms.relayed_agent, held)
+            else:
+                # No turn runs; the next one revokes what the chat doesn't list.
+                perms.forget_relayed(held)
     try:
         removed = await asyncio.to_thread(saved_grants.remove, key)
     except (StateFileError, OSError) as exc:
@@ -1024,6 +1058,15 @@ async def revoke_grants(
     return _permissions_view(session_id)
 
 
+def _live_proxy(session_id: str, agent_id: Optional[str]):
+    """The sidecar connection of the chat's running turn, or None."""
+    from .._chat_helpers import _active_sse_handlers
+
+    handler = _active_sse_handlers.get(session_id)
+    proxy = getattr(handler, "active_relay_proxy", None)
+    return proxy if getattr(proxy, "agent_id", None) == agent_id else None
+
+
 async def _revoke_relayed(session_id: str, agent_id: str, key: Optional[str]) -> None:
     """Revoke a grant the chat's relayed agent holds, through its sidecar."""
     from starlette.concurrency import run_in_threadpool
@@ -1032,12 +1075,9 @@ async def _revoke_relayed(session_id: str, agent_id: str, key: Optional[str]) ->
     from gaia.ui.sidecar import daemon_client
     from gaia.ui.sidecar import grants as relayed_grants
 
-    from .._chat_helpers import _active_sse_handlers
-
     def _revoke() -> None:
-        handler = _active_sse_handlers.get(session_id)
-        proxy = getattr(handler, "active_relay_proxy", None)
-        if getattr(proxy, "agent_id", None) != agent_id:
+        proxy = _live_proxy(session_id, agent_id)
+        if proxy is None:
             proxy = daemon_client.acquire_handle(agent_id).proxy()
         relayed_grants.revoke(proxy, session_id, key)
 

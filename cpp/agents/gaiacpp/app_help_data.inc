@@ -2423,7 +2423,9 @@ constexpr SectionEntry kSections[] = {
          "what the button names (`gh issue list`, changes to files in one folder), never\n"
          "a whole tool, and is never offered where **Always allow** isn't. GAIA still\n"
          "asks when it warns about a call, or when it asks again about one you declined.\n"
-         "Answers for every chat are made on the PC running GAIA, not over mobile access.",
+         "Answers for every chat are made on the PC running GAIA, not over mobile access.\n"
+         "For a folder outside the chat's own, the answer covers this chat right away. A later\n"
+         "chat still asks before it uses that folder.",
      "",
      ""},
     {"agent_ui",

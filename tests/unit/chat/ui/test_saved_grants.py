@@ -23,6 +23,7 @@ from gaia.ui import _chat_helpers as helpers
 from gaia.ui import permissions, saved_grants
 from gaia.ui.database import ChatDatabase
 from gaia.ui.routers.chat import router as chat_router
+from gaia.ui.sidecar import grants as relayed_grants
 from gaia.ui.sidecar import relay
 from gaia.ui.sidecar.profiles import GAIA_PROFILE
 from gaia.ui.sse_handler import SSEOutputHandler
@@ -222,9 +223,14 @@ class _Proxy:
 
     def __init__(self):
         self.decisions = []
+        self.grants = []
 
     def list_grants(self, session_id):
-        return {"grants": []}
+        return {"grants": list(self.grants)}
+
+    def revoke_grant(self, session_id, key):
+        self.grants = [g for g in self.grants if g["key"] != key]
+        return {}
 
     def tool_decision(self, run_id, decision, confirm_id):
         self.decisions.append((run_id, decision, confirm_id))
@@ -590,10 +596,42 @@ class TestConfirmEverywhereRelayed:
         self._files_card(relayed)
         resp = self._answer(client, relayed, everywhere=True, changes=True)
         assert resp.status_code == 200
-        assert relayed.proxy.decisions == [("run-1", "allow", "c-files")]
+        # The next card there is warned about too, and no saved grant answers it.
+        assert relayed.proxy.decisions == [("run-1", "always_changes", "c-files")]
         (row,) = saved_grants.saved()
         assert (row["tool"], row["scope"]) == ("file_write", "changes to files in /out")
         assert row["label"] == "changing files in /out"
+
+    def test_an_existing_file_outside_kept_for_every_chat_covers_this_one(
+        self, client, relayed
+    ):
+        self._files_card(
+            relayed,
+            action="file_edit",
+            always_scope="changes to files in /out",
+            changes_scope=None,
+        )
+        assert self._answer(client, relayed, everywhere=True).status_code == 200
+        assert relayed.proxy.decisions == [("run-1", "always", "c-files")]
+
+    @pytest.mark.parametrize("running", [True, False])
+    def test_removing_it_withdraws_this_chats_copy(self, client, relayed, running):
+        held = {"key": "file_change:/out/*", "label": "changes to files in /out"}
+        own = {"key": "bash:git", "label": "git status"}
+        relayed.proxy.grants = [held, own]
+        self._files_card(relayed)
+        self._answer(client, relayed, everywhere=True, changes=True)
+        perms = permissions.for_session(relayed.session_id)
+        assert set(perms.relayed_keys()) == {held["key"], own["key"]}
+        if not running:
+            relayed.handler.active_relay_proxy = None
+        (row,) = saved_grants.saved()
+        resp = client.delete("/api/chat/permissions/saved", params={"key": row["key"]})
+        assert resp.json() == {"saved": []}
+        assert perms.relayed_keys() == [own["key"]]
+        if not running:
+            relayed_grants.reconcile(relayed.proxy, relayed.session_id)
+        assert relayed.proxy.grants == [own]
 
     def test_changes_for_this_chat_is_its_own_answer(self, client, relayed):
         self._files_card(relayed)

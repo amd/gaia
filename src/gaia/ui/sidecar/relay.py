@@ -490,6 +490,7 @@ def _dispatch_one(
                 grant_tool(tool),
                 str(event.get("always_label") or "") or None,
                 changes_scope or None,
+                _has_risk_note(event),
             )
             # The UI's own approval prompt.
             # gaiacpp's names for a tool and its arguments, read as the flagship's.

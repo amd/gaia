@@ -23,6 +23,14 @@ WRITE_FILES_PROMPT = "write_files"
 _CHAT_ONLY_SCOPES = ("new files in ", "reading files in ")
 
 
+_CHANGES_SCOPE = "changes to files in "
+
+
+def is_changes_scope(scope: Optional[str]) -> bool:
+    """Whether *scope* is gaiacpp's "changes to files in" a folder."""
+    return bool(scope) and scope.startswith(_CHANGES_SCOPE)
+
+
 def is_chat_only_scope(scope: str) -> bool:
     """Whether *scope* may be allowed for this chat but never for every chat."""
     return scope.startswith(_CHAT_ONLY_SCOPES)
@@ -30,7 +38,7 @@ def is_chat_only_scope(scope: str) -> bool:
 
 def changes_label(scope: str) -> str:
     """The saved grant's wording for a card's wider "changes to files in" scope."""
-    return scope.replace("changes to files in ", "changing files in ", 1)
+    return scope.replace(_CHANGES_SCOPE, "changing files in ", 1)
 
 
 def grant_tool(tool: str) -> str:

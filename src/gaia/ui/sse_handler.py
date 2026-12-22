@@ -741,6 +741,9 @@ class SSEOutputHandler(OutputHandler):
     #: The wider "changes to files in <folder>" that prompt also offers.
     _relay_changes_scope: Optional[str] = None
 
+    #: Whether that prompt carries a risk note, which no saved grant answers.
+    _relay_warned: bool = False
+
     #: The paths that prompt asks to open, when it is a path-access prompt.
     _relay_path_access: Tuple[str, ...] = ()
 
@@ -875,6 +878,7 @@ class SSEOutputHandler(OutputHandler):
         self._relay_tool = None
         self._relay_always_label = None
         self._relay_changes_scope = None
+        self._relay_warned = False
         # A relayed needs_input question the sidecar run is parked on.
         self._relay_question_id: Optional[str] = None
         # What the sidecar measured fills its context, from its ``final`` event.
@@ -3201,6 +3205,7 @@ class SSEOutputHandler(OutputHandler):
         tool: Optional[str] = None,
         always_label: Optional[str] = None,
         changes_scope: Optional[str] = None,
+        warned: bool = False,
     ) -> None:
         """Record (or clear, with ``None``) the sidecar prompt now pending.
 
@@ -3209,6 +3214,7 @@ class SSEOutputHandler(OutputHandler):
         call, which a grant saved for every chat is matched on.
         *path_access* is the paths a path-access prompt asks to open, and
         *changes_scope* the wider "always" the same prompt offers, if any.
+        *warned* says it carries a risk note, so no saved grant answers it.
         """
         with self._confirm_lock:
             self._relay_confirm_id = confirm_id
@@ -3217,6 +3223,7 @@ class SSEOutputHandler(OutputHandler):
             self._relay_tool = tool if confirm_id else None
             self._relay_always_label = always_label if confirm_id else None
             self._relay_changes_scope = changes_scope if confirm_id else None
+            self._relay_warned = warned if confirm_id else False
             if self._relay_confirm_timer is not None:
                 self._relay_confirm_timer.cancel()
                 self._relay_confirm_timer = None
@@ -3280,6 +3287,15 @@ class SSEOutputHandler(OutputHandler):
             if changes:
                 return tool, scope, changes_label(scope)
             return tool, scope, self._relay_always_label or scope
+
+    def relay_warned(self, confirm_id: Optional[str]) -> bool:
+        """Whether the pending prompt *confirm_id* carries a risk note."""
+        with self._confirm_lock:
+            return (
+                bool(confirm_id)
+                and confirm_id == self._relay_confirm_id
+                and self._relay_warned
+            )
 
     def relay_path_access(self, confirm_id: Optional[str]) -> List[str]:
         """The paths the pending prompt *confirm_id* asks to open."""
