@@ -11,6 +11,9 @@ export interface ApiSchemas {
   ActivationRequest: ActivationRequest;
   ActivationSaved: ActivationSaved;
   ActiveModelResponse: ActiveModelResponse;
+  ActiveRunActivity: ActiveRunActivity;
+  ActiveRunAsk: ActiveRunAsk;
+  ActiveRunStep: ActiveRunStep;
   ActiveRunsResponse: ActiveRunsResponse;
   ActiveSkill: ActiveSkill;
   AddProviderRequest: AddProviderRequest;
@@ -481,9 +484,47 @@ export interface ProviderRestoreNotice {
   [k: string]: unknown | undefined;
 }
 /**
+ * How long a turn has run, and its step when known.
+ */
+export interface ActiveRunActivity {
+  ask?: ActiveRunAsk | null;
+  elapsed_ms: number;
+  step?: ActiveRunStep | null;
+  [k: string]: unknown | undefined;
+}
+/**
+ * What a paused turn wants from the user.
+ */
+export interface ActiveRunAsk {
+  model_title?: boolean | null;
+  narration?: string | null;
+  path_kind?: string | null;
+  question?: string | null;
+  tool?: string | null;
+  [k: string]: unknown | undefined;
+}
+/**
+ * The step a turn is on, with what the chat's own live line needs to word it.
+ */
+export interface ActiveRunStep {
+  detail?: string | null;
+  kind: "thinking" | "writing" | "tool" | "status";
+  mcp_server?: string | null;
+  mcp_server_label?: string | null;
+  mcp_tool?: string | null;
+  model_title?: boolean | null;
+  narration?: string | null;
+  status?: string | null;
+  tool?: string | null;
+  [k: string]: unknown | undefined;
+}
+/**
  * Chats with a turn in flight, those waiting in line, and those paused on the user.
  */
 export interface ActiveRunsResponse {
+  activity: {
+    [k: string]: ActiveRunActivity | undefined;
+  };
   awaiting_user: {
     [k: string]: "permission" | "question" | undefined;
   };

@@ -4,16 +4,15 @@
 import { memo } from 'react';
 
 /**
- * How a chat, a stage or a step stands. Each has its own shape as well as its
+ * How a chat, a stage or a step stands; one at work shows GAIA's eyes instead (StatusEyes.tsx). Each has its own shape as well as its
  * colour, so the ring reads the same in grey.
  */
-export type RingStatus = 'working' | 'current' | 'queued' | 'needs' | 'ready' | 'failed' | 'stopped' | 'idle';
+export type RingStatus = 'current' | 'queued' | 'needs' | 'ready' | 'failed' | 'stopped' | 'idle';
 
 const DOTS = { strokeDasharray: '0.01 4.189', strokeWidth: 1.9 };
 
 function shape(status: RingStatus) {
     switch (status) {
-        case 'working':
         case 'queued':
             return <circle className="ring-track" cx="10" cy="10" r="8" {...DOTS} />;
         case 'current':
@@ -42,21 +41,11 @@ export const StatusRing = memo(function StatusRing({ status, size = 16 }: { stat
     return (
         <span className={`status-ring is-${status}`} aria-hidden="true">
             <svg width={size} height={size} viewBox="0 0 20 20">{shape(status)}</svg>
-            {status === 'working' && (
-                <span className="ring-arc">
-                    <svg width={size} height={size} viewBox="0 0 20 20"><path d="M10 2a8 8 0 0 1 8 8" /></svg>
-                </span>
-            )}
         </span>
     );
 });
 
-/** A status in its colour, e.g. "Working", with a slow sweep of light while work goes on. */
-export const StatusWord = memo(function StatusWord({ status, word }: { status: RingStatus; word: string }) {
-    return (
-        <span className={`status-word is-${status}`}>
-            {word}
-            {status === 'working' && <span className="status-sweep" data-word={word} aria-hidden="true" />}
-        </span>
-    );
+/** A status in its colour, e.g. "Working". */
+export const StatusWord = memo(function StatusWord({ status, word }: { status: RingStatus | 'working'; word: string }) {
+    return <span className={`status-word is-${status}`}>{word}</span>;
 });

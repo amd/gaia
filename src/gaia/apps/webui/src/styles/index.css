@@ -233,10 +233,9 @@
     --duration-wash: 900ms;   /* the highlight on something new, fading */
     --duration-press: 80ms;   /* a press settles faster than it rose */
     --duration-spin: 900ms;   /* one spinner turn */
-    --duration-ring: 2.4s;    /* the working ring: slower, since it can turn for minutes */
     --duration-blink: 1s;
     --duration-pulse: 1.6s;   /* breathing dots, skeletons */
-    --duration-shimmer: 2.4s; /* the live status sweep */
+    --duration-shimmer: 2.4s; /* a sweep over a live bar */
     --stagger: 80ms;          /* gap between siblings entering together */
     --toast-hold: 2.5s;
 }

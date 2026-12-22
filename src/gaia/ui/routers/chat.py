@@ -1160,12 +1160,45 @@ async def cancel_stream(request: CancelStreamRequest):
     )
 
 
+class ActiveRunStep(WireModel):
+    """The step a turn is on, with what the chat's own live line needs to word it."""
+
+    kind: Literal["thinking", "writing", "tool", "status"]
+    tool: Optional[str] = None
+    detail: Optional[str] = None
+    narration: Optional[str] = None
+    mcp_server: Optional[str] = None
+    mcp_server_label: Optional[str] = None
+    mcp_tool: Optional[str] = None
+    model_title: Optional[bool] = None
+    status: Optional[str] = None
+
+
+class ActiveRunAsk(WireModel):
+    """What a paused turn wants from the user."""
+
+    question: Optional[str] = None
+    tool: Optional[str] = None
+    narration: Optional[str] = None
+    model_title: Optional[bool] = None
+    path_kind: Optional[str] = None
+
+
+class ActiveRunActivity(WireModel):
+    """How long a turn has run, and its step when known."""
+
+    elapsed_ms: int
+    step: Optional[ActiveRunStep] = None
+    ask: Optional[ActiveRunAsk] = None
+
+
 class ActiveRunsResponse(WireModel):
     """Chats with a turn in flight, those waiting in line, and those paused on the user."""
 
     session_ids: List[str]
     queued: List[str]
     awaiting_user: Dict[str, Literal["permission", "question"]]
+    activity: Dict[str, ActiveRunActivity]
 
 
 @router.get(
@@ -1184,19 +1217,25 @@ async def list_active_runs():
     * ``queued`` — chats waiting for the model, first to run next first.
     * ``awaiting_user`` — chat id → ``"permission"`` or ``"question"`` for
       turns paused on the user (#5221).
+    * ``activity`` — chat id → how long the turn has run, the step it is on
+      (left out while unknown) and what it asks while paused.
     """
     session_ids = run_manager.active_sessions()
     awaiting = {}
+    activity = {}
     for sid in session_ids:
         run = run_manager.get(sid)
         handler = run.handler if run is not None else None
         waiting_on = handler.waiting_on() if handler is not None else None
         if waiting_on:
             awaiting[sid] = waiting_on
+        if run is not None:
+            activity[sid] = run.activity.snapshot(waiting=bool(waiting_on))
     return {
         "session_ids": session_ids,
         "queued": [sid for sid in turn_queue.waiting() if run_manager.is_running(sid)],
         "awaiting_user": awaiting,
+        "activity": activity,
     }
 
 

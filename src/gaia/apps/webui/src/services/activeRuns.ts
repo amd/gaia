@@ -24,12 +24,32 @@ let idleDelay = BUSY_INTERVAL_MS;
 let generation = 0;
 let stopCurrent: (() => void) | null = null;
 
+/**
+ * How each chat's turn ended, read before the poll drops it from the running ones,
+ * so its row goes straight from working to its outcome. The open chat's turn ends
+ * in the chat itself.
+ */
+async function readOutcomes(running: readonly string[]): Promise<void> {
+    const { runningSessionIds, currentSessionId, updateSessionInList } = useChatStore.getState();
+    const ended = runningSessionIds.filter((id) => id !== currentSessionId && !running.includes(id));
+    await Promise.all(ended.map(async (id) => {
+        try {
+            updateSessionInList(id, await api.getSession(id));
+        } catch (err) {
+            log.api.warn(`Could not read how the turn in ${id} ended; the chat list's own refresh will`, err);
+        }
+    }));
+}
+
 /** Fetch once now; concurrent callers share the request in flight. */
 export function refreshActiveRuns(): Promise<void> {
     if (inFlight) return inFlight;
     const requestedAt = Date.now();
     inFlight = api.getActiveRuns()
-        .then((runs) => useChatStore.getState().setActiveRuns(runs, requestedAt))
+        .then(async (runs) => {
+            await readOutcomes(runs.session_ids);
+            useChatStore.getState().setActiveRuns(runs, requestedAt);
+        })
         .catch((err) => {
             log.api.warn('Could not read which chats are running', err);
             if (isNetworkError(err)) useChatStore.getState().loseActiveRuns();

@@ -373,13 +373,34 @@ Click the eye button in a chat's header to make that chat private: it isn't save
 
 ## Several chats at once
 
-The model runs one chat at a time. A second chat sent while another is working waits its turn and says so; **Stop** takes it out of the line. Chats on a cloud model don't wait.
+You can leave a chat while it works: its row in the chat list shows GAIA's eyes acting out the step it is on, what that step is and how long it has run. The model runs one chat at a time. A second chat sent while another is working waits its turn and says so; **Stop** takes it out of the line. Chats on a cloud model don't wait.
+
+<Accordion title="What a working chat's row says">
+
+The chat's icon gives way to GAIA's eyes, and a line under the title says the rest:
+
+| The row shows | What it means |
+|---|---|
+| Eyes scanning, "Reading · quotes.pdf · 20 sec" | It is reading a file or a page |
+| Eyes at work, "Writing file · notes.txt · 1 min" | It is using a tool |
+| Eyes looking up, "Thinking · 8 sec" or "Writing · 8 sec" | It is thinking, or writing the reply |
+| "Working · 5 sec" | It is at work and has not said on what |
+| Gray sleeping eyes, "Waiting · Next in line" | It waits for the model |
+| Amber ring, "Needs your OK" or "Has a question", and what it asks | It waits for you, at the top of the list |
+| The eyes smile once, then a green check, "Ready" | It finished; the chat's icon returns once you open it |
+| Red ring, "Failed" | The turn failed |
+
+The time counts from when you sent the message, so it includes any wait in line.
+Collapse the sidebar and one button counts the chats at work or waiting for you;
+click it to open the list. With reduced motion on, the eyes hold still.
+
+</Accordion>
 
 <Accordion title="How waiting chats are ordered">
 
 **One chat at a time on the model.** A second chat sent while another is
-working waits its turn and says so ("Waiting for the GPU — 1st in line", also
-on its row in the sidebar), then runs when the first finishes. **Stop** takes a
+working waits its turn and says so ("Waiting for the GPU — 1st in line"; its row in
+the sidebar says "Waiting · Next in line"), then runs when the first finishes. **Stop** takes a
 waiting chat out of the line. A chat waiting on you (a permission prompt or a
 question) steps out of the line until you answer, then goes ahead of chats that
 arrived meanwhile. Chats on a cloud model don't wait for the line at all.

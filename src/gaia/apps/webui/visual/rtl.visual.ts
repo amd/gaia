@@ -12881,7 +12881,7 @@ for (const [theme, palette, locale] of [['light', 'default', 'en'], ['dark', 'de
                 marks: [...stages.map((s) => mid(s.querySelector('.status-ring')!)), mid(document.querySelector('.flow-live-row .step-glyph')!)],
                 words: [...stages.map((s) => start(s.querySelector('.flow-stage-text')!)), start(document.querySelector('.flow-live-title')!)],
                 lines: stages.map((s) => getComputedStyle(s, '::before').content !== 'none'),
-                turning: document.querySelectorAll('.agent-activity .status-ring.is-working').length,
+                turning: document.querySelectorAll('.agent-activity .status-eyes').length,
                 // A title gives up no width to a time.
                 titles: [...document.querySelectorAll('.sb-row')].map((r) => r.querySelector('.sb-row-title')!.getBoundingClientRect().width / r.querySelector('.sb-row-text')!.getBoundingClientRect().width),
                 cut: [...document.querySelectorAll('.sb-row')].filter((r) => { const t = r.querySelector('.sb-row-title')!; const time = r.querySelector('.sb-row-time'); return time && t.scrollWidth > t.clientWidth + 1 && Math.abs(time.getBoundingClientRect().top - t.getBoundingClientRect().top) < 8; }).length,
@@ -12890,7 +12890,7 @@ for (const [theme, palette, locale] of [['light', 'default', 'en'], ['dark', 'de
         for (const x of m.marks) expect(Math.abs(x - m.marks[0]), "a step's mark, or GAIA's eyes, is out of the column").toBeLessThan(1);
         for (const x of m.words) expect(Math.abs(x - m.words[0]), "a step's words don't line up").toBeLessThan(1);
         expect(m.lines, 'the connecting line runs past the last step, or misses one').toEqual([true, true, false]);
-        expect(m.turning, "a turning ring competes with GAIA's eyes").toBe(0);
+        expect(m.turning, "a list's small eyes compete with GAIA's own in the chat").toBe(0);
         expect(m.cut, 'a title is cut to fit a time').toBe(0);
     });
 }
@@ -12918,73 +12918,243 @@ for (const theme of ['light', 'dark'] as const) {
     });
 }
 
-for (const locale of ['ar', 'en']) {
-    // A still picture misses this: the bright copy once slid across beside the word, not on it.
-    test(`the light sweeping over Working lies on the word (${locale})`, async ({ page }) => {
-        await open(page, '', locale, (p) => p.route('**/api/chat/active', (route) => route.fulfill({ json: { session_ids: [SESSIONS[1].id], queued: [], awaiting_user: {} } })).then(() => undefined));
-        await page.emulateMedia({ reducedMotion: 'no-preference' });
-        const word = page.locator('.sb .status-word.is-working');
-        await expect(word).toBeVisible();
-        await expect(word.locator('.status-sweep')).toHaveCSS('display', 'block');
-        // The two moves cancel at every moment, so the copy stays where it is laid out.
-        const drift = await page.evaluate(() => {
-            const sweep = document.querySelector('.sb .status-sweep')!;
-            const x = (pseudo?: string) => new DOMMatrix(getComputedStyle(sweep, pseudo).transform).m41;
-            return [0.1, 0.35, 0.5, 0.65, 0.9].map((part) => {
-                for (const a of sweep.getAnimations({ subtree: true })) {
-                    a.pause();
-                    a.currentTime = Number(a.effect!.getTiming().duration) * part;
-                }
-                return Math.abs(x() + x('::before'));
-            });
+const MINUTE_MS = 60_000;
+const readStep = { kind: 'tool', tool: 'read_file', narration: 'Reading file: Halden.pdf' };
+
+/** One chat in every state a row can show: [title, what the list says, what GET /chat/active says]. */
+const WORKING_CHATS: Array<[string, Record<string, unknown>, Record<string, unknown> | null]> = [
+    ['Holiday photo cleanup', {}, { elapsed_ms: 90_000, ask: { question: 'Delete 14 copies?' } }],
+    ['Heat pump quotes', {}, { elapsed_ms: 20_000, step: readStep }],
+    ['Tide tables to a chart for the harbour office wall', {}, { elapsed_ms: 64_000, step: { kind: 'tool', tool: 'write_file', narration: 'Writing file: tides-by-week-and-harbour-2026.svg' } }],
+    ['Why the login test fails', {}, { elapsed_ms: 8_000, step: { kind: 'thinking' } }],
+    ['Letter to the harbour master', {}, { elapsed_ms: 3_900_000, step: { kind: 'writing' } }],
+    ['Sort the garden notes', {}, { elapsed_ms: 2_000 }],
+    ['Names for a sailing club', {}, { elapsed_ms: 4_000 }],
+    ['وصفة حساء العدس', {}, { elapsed_ms: 3_000 }],
+    ['Budget for spring', { last_run_status: 'done', unread: true }, null],
+    ['Mooring fees', { last_run_status: 'failed', unread: true }, null],
+    ['Soup for six', { last_run_status: 'done', icon: 'food', icon_hue: 'gold' }, null],
+];
+const WORKING_QUEUE = [6, 7];
+
+async function withWorkingChats(page: Page, chats = WORKING_CHATS, queue = WORKING_QUEUE): Promise<void> {
+    const sessions = chats.map(([title, over], i) => ({
+        ...SESSIONS[1], id: `work-${i}`, title, last_run_status: 'done', unread: false, icon: 'chat', icon_hue: 'sky',
+        updated_at: new Date(NOW.getTime() - i * MINUTE_MS).toISOString(), ...over,
+    }));
+    const live = chats.flatMap(([, , run], i) => (run ? [[`work-${i}`, run] as const] : []));
+    await page.route((url) => url.pathname === '/api/sessions', (route) => (route.request().method() === 'GET'
+        ? route.fulfill({ json: { sessions, total: sessions.length } }) : route.fallback()));
+    await page.route('**/api/chat/active', (route) => route.fulfill({ json: {
+        session_ids: live.map(([id]) => id), queued: queue.map((i) => `work-${i}`),
+        awaiting_user: Object.fromEntries(live.filter(([, run]) => run.ask).map(([id]) => [id, 'question'])), activity: Object.fromEntries(live),
+    } }));
+}
+
+/** What is wrong with how the working rows are drawn. */
+const workingRows = (page: Page) => page.evaluate(() => {
+    const out: string[] = [];
+    const rtl = document.documentElement.dir === 'rtl';
+    const mid = (e: Element) => { const r = e.getBoundingClientRect(); return r.left + r.width / 2; };
+    const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
+    const rgb = (c: string) => { ctx.clearRect(0, 0, 1, 1); ctx.fillStyle = c; ctx.fillRect(0, 0, 1, 1); return [...ctx.getImageData(0, 0, 1, 1).data]; };
+    const lum = (c: number[]) => [0.2126, 0.7152, 0.0722].reduce((sum, w, i) => { const v = c[i] / 255; return sum + w * (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); }, 0);
+    const ground = (e: Element | null): number[] => { const c = e ? rgb(getComputedStyle(e).backgroundColor) : [255, 255, 255, 255]; return c[3] === 255 ? c : ground(e!.parentElement); };
+    const marks = [...document.querySelectorAll('.sb-row-lead > *')];
+    for (const m of marks) if (Math.abs(mid(m) - mid(marks[0])) > 1) out.push(`${m.className} is out of the icon column`);
+    for (const e of document.querySelectorAll('.sb .status-eyes')) {
+        const [hi, lo] = [lum(rgb(getComputedStyle(e).backgroundColor)), lum(ground(e.parentElement))].sort((x, y) => y - x);
+        if ((hi + 0.05) / (lo + 0.05) < 3) out.push(`eyes too faint: ${((hi + 0.05) / (lo + 0.05)).toFixed(2)}`);
+        if ((getComputedStyle(e).scale.startsWith('-1')) !== rtl) out.push('the eyes look the wrong way for this language');
+    }
+    for (const line of document.querySelectorAll('.sb-row-status')) {
+        const box = line.getBoundingClientRect();
+        const parts = [...line.children].map((c) => c.getBoundingClientRect());
+        const text = line.textContent!;
+        parts.forEach((r, i) => {
+            if (r.left < box.left - 1 || r.right > box.right + 1) out.push(`"${text}" runs out of its row`);
+            const next = parts[i + 1];
+            if (next && (rtl ? next.right > r.left + 1 : next.left < r.right - 1)) out.push(`"${text}" overlaps itself`);
         });
-        expect(Math.max(...drift)).toBeLessThan(0.1);
-        // Held still and unmasked, the copy must cover the word's own letters.
-        await page.addStyleTag({ content: '.status-sweep, .status-sweep::before { animation: none !important; } .status-sweep { mask-image: none !important; -webkit-mask-image: none !important; }' });
-        const box = (await word.boundingBox())!;
-        const clip = { x: box.x - 4, y: box.y, width: box.width + 8, height: box.height + 8 };
-        const shot = async () => (await page.screenshot({ clip })).toString('base64');
-        await page.evaluate(() => document.fonts.ready);
-        // Two equal pictures in a row: the last frame has been painted.
-        const still = async (take: () => Promise<string>) => {
-            let last = await take();
-            for (let n = 0; n < 20; n++) {
-                await page.waitForTimeout(100);
-                const next = await take();
-                if (next === last) return next;
-                last = next;
-            }
-            throw new Error('the word never held still');
-        };
-        const lit = await still(shot);
-        await word.locator('.status-sweep').evaluate((e) => { (e as HTMLElement).style.visibility = 'hidden'; });
-        const plain = await still(shot);
-        const m = await page.evaluate(async (shots) => {
-            const read = async (data: string) => {
-                const img = new Image();
-                img.src = `data:image/png;base64,${data}`;
-                await img.decode();
-                const c = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height });
-                const ctx = c.getContext('2d')!;
-                ctx.drawImage(img, 0, 0);
-                return ctx.getImageData(0, 0, img.width, img.height).data;
-            };
-            const [a, b] = [await read(shots[0]), await read(shots[1])];
-            let changed = 0;
-            let stray = 0;
-            let blank = 0;
-            const bare = (p: number) => [0, 1, 2].every((k) => Math.abs(b[p + k] - b[k]) < 12);
-            for (let i = 0; i < a.length; i += 4) {
-                if (bare(i)) blank++;
-                if (![0, 1, 2].some((k) => Math.abs(a[i + k] - b[i + k]) > 16)) continue;
-                changed++;
-                // Painted where the word itself has no ink.
-                if (bare(i)) stray++;
-            }
-            return { changed, stray, blank: blank / (a.length / 4) };
-        }, [lit, plain]);
-        expect(m.blank, 'the corner pixel is not the background').toBeGreaterThan(0.4);
-        expect(m.changed, 'the copy paints nothing').toBeGreaterThan(20);
-        expect(m.stray, `the bright copy is drawn beside the word: ${JSON.stringify(m)}`).toBeLessThanOrEqual(2);
+        // A cut step loses its end, never its start, whatever script it is in.
+        for (const e of line.querySelectorAll('.sb-row-detail')) {
+            const first = document.createRange();
+            const text = document.createTreeWalker(e, NodeFilter.SHOW_TEXT).nextNode()!;
+            const at = text.textContent!.search(/[\p{L}\p{N}]/u);
+            first.setStart(text, at);
+            first.setEnd(text, at + 1);
+            const [c, r] = [first.getBoundingClientRect(), e.getBoundingClientRect()];
+            if (c.left < r.left - 1 || c.right > r.right + 1) out.push(`"${e.textContent}" lost its start`);
+        }
+        // The word and the time are the two parts that must be whole.
+        for (const e of line.querySelectorAll('.status-word, .sb-row-elapsed')) if (e.scrollWidth > e.clientWidth + 1) out.push(`"${e.textContent}" is cut`);
+    }
+    if (document.querySelector('.ring-arc, .status-sweep')) out.push('a turning ring is back');
+    return out;
+});
+
+for (const [theme, locale, width] of [
+    ['light', 'en', 1440], ['dark', 'en', 1440], ['light', 'ar', 1440], ['light', 'de', 1440], ['light', 'en', 390], ['dark', 'en', 390], ['light', 'ar', 390],
+] as const) {
+    test(`a working chat acts out its step and says it (${theme} ${locale} ${width})`, async ({ page }) => {
+        await page.setViewportSize({ width, height: 900 });
+        await open(page, '', locale, (p) => withWorkingChats(p), theme);
+        if (width === 390) await page.locator('.sidebar-toggle').click();
+        const eyes = (title: string) => page.locator('.sb-row').filter({ hasText: title }).locator('.sb-row-lead > *');
+        await expect(eyes('Heat pump quotes')).toHaveAttribute('data-eyes', 'read');
+        await expect(eyes('Tide tables')).toHaveAttribute('data-eyes', 'tool');
+        await expect(eyes('Why the login')).toHaveAttribute('data-eyes', 'think');
+        await expect(eyes('Sort the garden')).toHaveAttribute('data-eyes', 'tool');
+        await expect(eyes('Names for a sailing')).toHaveAttribute('data-eyes', 'sleepy');
+        await expect(eyes('Holiday photo')).toHaveClass(/is-needs/);
+        await expect(eyes('Budget for spring')).toHaveClass(/is-ready/);
+        await expect(eyes('Mooring fees')).toHaveClass(/is-failed/);
+        await expect(eyes('Soup for six')).toHaveClass(/chat-icon/);
+        if (locale === 'en') {
+            const says = (title: string) => page.locator('.sb-row').filter({ hasText: title }).locator('.sb-row-status');
+            await expect(says('Heat pump quotes')).toHaveText('Reading·Halden.pdf·20 sec');
+            await expect(says('Letter to the harbour')).toHaveText('Writing·1 hr 5 min');
+            // Nobody said what it is doing, so nothing is made up.
+            await expect(says('Sort the garden')).toHaveText('Working·2 sec');
+            await expect(says('Names for a sailing')).toHaveText('Waiting·Next in line');
+            await expect(says('Holiday photo')).toContainText('Delete 14 copies?');
+        }
+        await page.waitForTimeout(300);
+        await shot(page, `working-chats-${theme}-${locale}-${width}`);
+        expect(await workingRows(page)).toEqual([]);
+        expect(await audit(page)).toEqual([]);
+        expect(await faint(page, ['.sb'])).toEqual([]);
+        // Reduced motion, as every scene here: nothing plays.
+        await expect(page.locator('.status-eyes[data-playing]')).toHaveCount(0);
+    });
+}
+
+for (const locale of ['en', 'ar'] as const) {
+    test(`the collapsed sidebar says how many chats are at work (${locale})`, async ({ page }) => {
+        const working = WORKING_CHATS.filter(([, , run]) => !run?.ask);
+        await open(page, '', locale, async (p) => {
+            await p.addInitScript(() => window.localStorage.setItem('gaia-chat-sidebar-collapsed', 'true'));
+            await withWorkingChats(p, working, [5, 6]);
+        });
+        const button = page.locator('.sb.is-collapsed .sb-runs');
+        await expect(button.locator('.status-eyes')).toHaveAttribute('data-eyes', 'tool');
+        await expect(button.locator('.sb-runs-count')).toHaveText('5');
+        const off = await button.evaluate((el) => {
+            const mid = (e: Element) => { const r = e.getBoundingClientRect(); return r.left + r.width / 2; };
+            return Math.abs(mid(el.querySelector('.status-eyes')!) - mid(document.querySelector('.sb .sb-nav-item svg')!));
+        });
+        expect(off, 'the eyes are off the icon column').toBeLessThanOrEqual(1);
+        await page.mouse.move(700, 450);
+        await shot(page, `working-chats-collapsed-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        await button.click();
+        await expect(page.locator('.sb-row')).toHaveCount(working.length);
+    });
+}
+
+test('only the working rows in view move, and none in a hidden window', async ({ page }) => {
+    const many = Array.from({ length: 60 }, (_, i): (typeof WORKING_CHATS)[number] => [
+        `Chat ${i}`, {}, [0, 2, 4, 50, 55].includes(i) ? { elapsed_ms: 5_000, step: i === 2 ? readStep : { kind: 'thinking' } } : null,
+    ]);
+    await open(page, '', 'en', async (p) => {
+        await withWorkingChats(p, many, []);
+        await p.addInitScript(() => {
+            let hidden = false;
+            Object.defineProperty(document, 'visibilityState', { get: () => (hidden ? 'hidden' : 'visible') });
+            (window as unknown as { hide(v: boolean): void }).hide = (v) => { hidden = v; document.dispatchEvent(new Event('visibilitychange')); };
+        });
+    });
+    // Set after the page loads, so load it again with motion on.
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.reload();
+    await expect(page.locator('.sb .status-eyes')).toHaveCount(5);
+    const playing = page.locator('.sb .status-eyes[data-playing]');
+    await expect(playing).toHaveCount(3);
+
+    /** New pictures shown, and rows redrawn, over a second and a half. */
+    const watch = () => page.evaluate(() => new Promise<{ pictures: number; redrawn: number }>((done) => {
+        const n = { pictures: 0, redrawn: 0 };
+        const seen = new MutationObserver((all) => {
+            for (const m of all) if (m.type === 'attributes' && (m.target as Element).matches('.status-eyes')) n.pictures++; else if (m.type === 'childList') n.redrawn++;
+        });
+        seen.observe(document.querySelector('.sb-list')!, { subtree: true, childList: true, attributes: true, attributeFilter: ['style'] });
+        setTimeout(() => { seen.disconnect(); done(n); }, 1_500);
+    }));
+    const shown = await watch();
+    expect(shown.pictures).toBeGreaterThan(10);
+    expect(shown.redrawn, 'a new picture redrew the list').toBe(0);
+
+    await page.locator('.sb-row').last().scrollIntoViewIfNeeded();
+    await expect(playing).toHaveCount(2);
+
+    await page.evaluate(() => (window as unknown as { hide(v: boolean): void }).hide(true));
+    await expect(playing).toHaveCount(0);
+    expect((await watch()).pictures).toBe(0);
+    await page.evaluate(() => (window as unknown as { hide(v: boolean): void }).hide(false));
+    await expect(playing).toHaveCount(2);
+});
+
+test('a finished chat smiles once, then shows the check, then its icon once read', async ({ page }) => {
+    let running = true;
+    const chat = { ...SESSIONS[1], id: 'work-0', title: 'Heat pump quotes', icon: 'home', icon_hue: 'rose', last_run_status: 'done', unread: false };
+    await open(page, '', 'en', async (p) => {
+        await p.route((url) => url.pathname === '/api/sessions', (route) => route.fulfill({ json: { sessions: [{ ...chat, unread: !running }], total: 1 } }));
+        await p.route((url) => url.pathname === '/api/sessions/work-0', (route) => route.fulfill({ json: { ...chat, unread: !running } }));
+        await p.route('**/api/chat/active', (route) => route.fulfill({ json: {
+            session_ids: running ? ['work-0'] : [], queued: [], awaiting_user: {}, activity: running ? { 'work-0': { elapsed_ms: 20_000, step: readStep } } : {},
+        } }));
+    });
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.reload();
+    const mark = page.locator('.sb-row-lead > *');
+    await expect(mark).toHaveAttribute('data-eyes', 'read');
+    // Between working and ready the row must never fall back to a plain one.
+    await page.evaluate(() => {
+        const w = window as unknown as { marks: string[] };
+        w.marks = [];
+        new MutationObserver(() => {
+            const el = document.querySelector('.sb-row-lead > *');
+            const now = el?.getAttribute('data-eyes') ?? el?.className ?? 'none';
+            if (w.marks[w.marks.length - 1] !== now) w.marks.push(now);
+        }).observe(document.querySelector('.sb-list')!, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-eyes'] });
+    });
+    running = false;
+    await expect(mark).toHaveAttribute('data-eyes', 'happy');
+    await page.waitForTimeout(300);
+    await shot(page, 'working-chats-smile');
+    await expect(mark).toHaveClass(/is-ready/);
+    expect(await page.evaluate(() => (window as unknown as { marks: string[] }).marks)).toEqual(['happy', 'status-ring is-ready']);
+    await shot(page, 'working-chats-check');
+});
+
+for (const locale of ['en', 'ar'] as const) {
+    test(`documents and schedules at work show the eyes, not a spinner (${locale})`, async ({ page }) => {
+        await open(page, '', locale, async (p) => {
+            await withSchedules(p, SCHEDULE_ROWS.map((s, i) => ({ ...(s as object), running: i === 0 })));
+            await p.route((url) => url.pathname === '/api/documents', (route) => route.fulfill({ json: {
+                documents: [{ id: 'd1', filename: 'report.pdf', filepath: 'C:/report.pdf', file_size: 10_485_760, chunk_count: 0, indexing_status: 'indexing', indexed_at: null }],
+                total: 1, total_size_bytes: 10_485_760, total_chunks: 0,
+            } }));
+        });
+        await page.locator('.sb').getByRole('button', { name: locale === 'ar' ? /المستندات/ : /Documents/ }).click();
+        const indexing = page.locator('.doc-indexing-status');
+        await expect(indexing.locator('.status-eyes')).toHaveAttribute('data-eyes', 'read');
+        await expect(indexing.locator('.spin, .doc-spin')).toHaveCount(0);
+        const above = await indexing.locator('.doc-indexing-label').evaluate((el) => {
+            const text = document.createRange();
+            text.selectNodeContents(el.lastChild!);
+            const [eyes, words] = [el.querySelector('.status-eyes')!.getBoundingClientRect(), text.getBoundingClientRect()];
+            return Math.abs(eyes.top + eyes.height / 2 - words.top - words.height / 2);
+        });
+        expect(above, 'the eyes are not on the line of their words').toBeLessThan(5);
+        await shot(page, `working-document-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        await page.keyboard.press('Escape');
+        await page.locator('.sb-nav-item').nth(3).click();
+        const card = page.locator('.schedule-card').first();
+        await expect(card.locator('.schedule-card-header .status-eyes')).toHaveAttribute('data-eyes', 'tool');
+        await expect(page.locator('.schedule-card .status-eyes')).toHaveCount(1);
+        await shot(page, `working-schedule-${locale}`);
+        expect(await audit(page)).toEqual([]);
     });
 }

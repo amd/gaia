@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUSY_INTERVAL_MS, IDLE_MAX_MS, refreshActiveRuns, startActiveRunsPoll } from '../activeRuns';
 import { useChatStore } from '../../stores/chatStore';
 import * as api from '../api';
+import type { Session } from '../../types';
 
 vi.mock('../api');
 const mockedApi = vi.mocked(api);
@@ -32,6 +33,35 @@ afterEach(() => {
     stop?.();
     stop = null;
     vi.useRealTimers();
+});
+
+describe('a turn that ended', () => {
+    const chat = { id: 'a', title: 'A' } as Session;
+    beforeEach(() => useChatStore.setState({ sessions: [chat], runningSessionIds: ['a'], currentSessionId: null }));
+
+    it('has its outcome in the list before it stops counting as running', async () => {
+        const seen: unknown[] = [];
+        const unsubscribe = useChatStore.subscribe((s) => seen.push([s.runningSessionIds.length, s.sessions[0].last_run_status]));
+        mockedApi.getSession.mockResolvedValue({ ...chat, last_run_status: 'done', unread: true });
+        await refreshActiveRuns();
+        unsubscribe();
+        expect(seen).toEqual([[1, 'done'], [0, 'done']]);
+    });
+
+    it('still stops running when its outcome cannot be read', async () => {
+        mockedApi.getSession.mockRejectedValue(new Error('gone'));
+        await refreshActiveRuns();
+        expect(useChatStore.getState().runningSessionIds).toEqual([]);
+    });
+
+    it('asks nothing more while it runs, nor for the open chat', async () => {
+        mockedApi.getActiveRuns.mockResolvedValue(BUSY);
+        await refreshActiveRuns();
+        mockedApi.getActiveRuns.mockResolvedValue(IDLE);
+        useChatStore.setState({ currentSessionId: 'a' });
+        await refreshActiveRuns();
+        expect(mockedApi.getSession).not.toHaveBeenCalled();
+    });
 });
 
 describe('active-runs poll', () => {

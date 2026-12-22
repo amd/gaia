@@ -31,6 +31,7 @@ import { visibleName } from '../CalendarApproval';
 import { useT, type Translate } from '../../i18n/useT';
 import type { MessageKey, Param } from '../../i18n/registry';
 import type { DocumentContent } from '../../types/artifact';
+import { StatusEyes } from '../StatusEyes';
 import './ArtifactPane.css';
 
 /** How long after the last keystroke an edit is saved. */
@@ -393,7 +394,7 @@ function OpenDocument({ chat, path, overlay }: { chat: string; path: string; ove
             <div className="dp-bar">
                 {status && (
                     <span className={`dp-status is-${status.tone}`}>
-                        {status.tone === 'live' && <span className="dp-dot" aria-hidden="true" />}
+                        {status.tone === 'live' && <StatusEyes act="tool" />}
                         {status.tone === 'ok' && <Check size={12} aria-hidden="true" />}
                         {status.tone === 'warn' && <AlertTriangle size={12} aria-hidden="true" />}
                         {t(status.key)}
