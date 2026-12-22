@@ -80,12 +80,16 @@ def _recommended_download(
 
 def _models_disk_dir(lemonade_store_path: Optional[str] = None) -> Path:
     """Directory whose drive holds downloaded models, falling back to GAIA home."""
+    from gaia.llm.models_folder import (  # pylint: disable=import-outside-toplevel
+        chosen_models_folder,
+    )
+
     try:
-        configured = GaiaConfig.load().lemonade_models_dir
+        configured = chosen_models_folder()
     except GaiaConfigError:
         configured = None
     if configured:
-        return Path(configured)
+        return configured
     if lemonade_store_path:
         return Path(lemonade_store_path)
     return gaia_home()
@@ -165,8 +169,8 @@ async def _probe_lemonade_devices() -> Dict[str, Any]:
                         and entry.get("downloaded")
                         and not is_cloud_model_entry(entry)
                     ]
-            except Exception as exc:  # pylint: disable=broad-except
-                logger.debug("onboarding: lemonade models probe failed: %s", exc)
+            except (httpx.HTTPError, ValueError) as exc:
+                logger.warning("onboarding: lemonade models probe failed: %s", exc)
     except httpx.ConnectError as exc:
         # A refused connection is a confirmed "not running" result, not an
         # ambiguous probe failure. Keep the existing not-running/unknown copy.

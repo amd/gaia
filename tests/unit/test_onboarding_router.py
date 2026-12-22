@@ -323,10 +323,15 @@ def test_preflight_still_blocks_when_different_model_is_downloaded(
 def test_preflight_checks_disk_at_configured_models_folder(
     client, tmp_path, monkeypatch
 ):
-    """#11254: free space is measured on the configured models folder drive."""
+    """#11254: free space is measured on the configured models folder drive in GAIA mode."""
+    from gaia.llm import lemonade_choice
+
     models_dir = tmp_path / "models-drive"
     models_dir.mkdir()
     monkeypatch.setattr(onboarding_mod, "_probe_lemonade_devices", _stub_devices())
+    monkeypatch.setattr(
+        lemonade_choice, "describe", lambda: {"mode": lemonade_choice.MODE_GAIA}
+    )
     monkeypatch.setattr(
         onboarding_mod.GaiaConfig,
         "load",
@@ -342,3 +347,39 @@ def test_preflight_checks_disk_at_configured_models_folder(
     monkeypatch.setattr(onboarding_mod, "check_compatibility", _spy)
     assert client.get("/api/onboarding/preflight").status_code == 200
     assert seen["install_dir"] == models_dir
+
+
+@pytest.mark.allow_network
+def test_preflight_uses_lemonade_store_path_in_external_mode(
+    client, tmp_path, monkeypatch
+):
+    """#11254: external Lemonade mode ignores saved GAIA models dir and uses Lemonade's store."""
+    from gaia.llm import lemonade_choice
+
+    stale_dir = tmp_path / "stale-gaia-models"
+    stale_dir.mkdir()
+    external_dir = tmp_path / "external-lemonade-models"
+    external_dir.mkdir()
+    monkeypatch.setattr(
+        onboarding_mod,
+        "_probe_lemonade_devices",
+        _stub_devices(model_store_path=str(external_dir)),
+    )
+    monkeypatch.setattr(
+        lemonade_choice, "describe", lambda: {"mode": lemonade_choice.MODE_EXTERNAL}
+    )
+    monkeypatch.setattr(
+        onboarding_mod.GaiaConfig,
+        "load",
+        classmethod(lambda cls: cls(lemonade_models_dir=str(stale_dir))),
+    )
+    real_check = onboarding_mod.check_compatibility
+    seen = {}
+
+    def _spy(reqs, **kwargs):
+        seen["install_dir"] = kwargs["install_dir"]
+        return real_check(reqs, **kwargs)
+
+    monkeypatch.setattr(onboarding_mod, "check_compatibility", _spy)
+    assert client.get("/api/onboarding/preflight").status_code == 200
+    assert seen["install_dir"] == external_dir
