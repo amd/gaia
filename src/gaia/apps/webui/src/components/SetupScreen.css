@@ -1212,7 +1212,7 @@ label.setup-choice {
     block-size: 24px;
     margin-inline-start: 2px;
     border-radius: var(--radius-sm);
-    color: var(--text-muted);
+    color: var(--text-code-dim);
     transition: background-color var(--duration-fast) var(--ease), color var(--duration-fast) var(--ease);
 }
 

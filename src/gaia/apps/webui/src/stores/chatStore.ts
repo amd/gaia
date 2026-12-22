@@ -399,7 +399,7 @@ interface ChatState {
     /** Interface language, a code registered in src/i18n/registry.ts. */
     locale: string;
     setLocale: (code: string) => void;
-    /** Color palette; `default` is the built-in warm gray look. */
+    /** Color palette; `default` is the built-in look. */
     palette: PaletteId;
     customColors: CustomColors;
     setPalette: (palette: PaletteId) => void;

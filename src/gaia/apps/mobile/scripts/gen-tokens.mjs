@@ -53,13 +53,19 @@ const camel = (name) => name.replace(/^--/, '').replace(/-([a-z0-9])/g, (_, c) =
 // Colors that exist once, for both themes (a code block is its own dark canvas).
 const SHARED_COLOR =
     /^--(bg-code|bg-code-raised|border-code|text-code|text-code-dim|code-(accent|success|warning|danger))$/;
-const COLOR_ROLE = /^--(bg|text|border|accent|danger|tint|code|switch)-?[a-z0-9-]*$/;
+const COLOR_ROLE = /^--(bg|text|border|accent|danger|tint|code|switch|hue)-?[a-z0-9-]*$/;
 const COLOR_VALUE = /^(#[0-9a-fA-F]{3,8}|rgba?\([0-9., %]+\))$/;
 const SHADOW = /^--shadow-(sm|md|lg|press)$/;
 
 // Desktop window chrome, the web's hamburger offset, the cursor-blink easing,
 // and the desktop primary-button fill (the phone's primary button uses accentFill).
 const IGNORED = new Map([
+    // Second names for accents the phone already has under their own.
+    ['--status-working', 'alias of --accent-blue'],
+    ['--status-needs', 'alias of --accent-yellow'],
+    ['--status-ready', 'alias of --accent-green'],
+    ['--status-failed', 'alias of --danger'],
+    ['--status-idle', 'alias of --text-muted'],
     ['--titlebar-h', 'desktop window chrome'],
     ['--titlebar-controls-w', 'desktop window chrome'],
     ['--sidebar-toggle-clearance', "the web's hamburger offset"],

@@ -52,55 +52,71 @@
 
 :root {
     /* ── Light theme (the default) ──────────────────────────────────
-     * Warm gray: a paper-white canvas, a slightly deeper sidebar, and
-     * white raised surfaces that separate by shadow rather than by line. */
+     * Three layers and no more: a pale neutral ground, white raised
+     * surfaces, and a deeper sidebar whose chosen row is white. The steps
+     * between them are held in styles/__tests__/palettes.test.ts. */
 
     /* Accent — Muted brass. Marks only what can be acted on: actions,
      * links, focus, an on switch, a chosen option. Status keeps its own
      * hues, and nothing decorative is brass. The light value is the
      * deeper brass that reads as text; the raw brass is --accent-solid. */
     --accent: #7A5A22;
-    --accent-light: #9C7A43;         /* chrome only: borders, hover emphasis */
-    --accent-dim: rgba(176, 141, 87, 0.16);
-    --accent-dim2: rgba(176, 141, 87, 0.08);
-    --accent-selection: rgba(176, 141, 87, 0.28);
+    --accent-light: #B59B71;         /* chrome only: borders, hover emphasis */
+    --accent-dim: rgba(165, 133, 82, 0.16);
+    --accent-dim2: rgba(165, 133, 82, 0.08);
+    --accent-selection: rgba(165, 133, 82, 0.26);
     /* Raw brass for marks that carry no text: an on switch track, a
      * native checkbox, the chosen radio. Chrome, held to 1.5:1. */
-    --accent-solid: #B08D57;
+    --accent-solid: #A58552;
     /* The soft focus halo drawn outside a focused field. A spread ring
      * with no blur, so it is a ring and never a glow. */
-    --accent-ring: rgba(176, 141, 87, 0.40);
+    --accent-ring: rgba(165, 133, 82, 0.38);
 
     /* The brass wash: a chosen option or a pressed toggle, carrying brass
      * text, judged against itself. */
-    --accent-fill: #EEE8DD;
+    --accent-fill: #F2EEE7;
     --accent-fill-text: #7A5A22;
-    --accent-fill-hover: #E6DCCB;
+    --accent-fill-hover: #EBE4D9;
 
-    /* The one action a screen is asking for: the text colour as a fill,
-     * carrying the canvas colour, so it reads as a button on a warm ground
-     * where a brass wash did not. Named by role, so every palette's ink and
-     * canvas follow; the pairs are the text-on-canvas ones the tests measure. */
-    --action-fill: var(--text-primary);
+    /* The one action a screen is asking for: the accent as a fill, carrying
+     * the canvas colour. Everything beside it stays quiet until hovered. */
+    --action-fill: var(--accent);
     --action-fill-text: var(--bg-primary);
-    --action-fill-hover: var(--text-secondary);
+    --action-fill-hover: color-mix(in srgb, var(--accent) 82%, var(--text-primary));
 
     /* Semantic status keeps its conventional hues. Warning amber sits next
      * to brass in hue, so every warning also carries an icon and a word. */
-    --accent-green: #296D32;
-    --accent-green-dim: rgba(41, 109, 50, 0.08);
-    --accent-yellow: #845600;
-    --accent-yellow-dim: rgba(132, 86, 0, 0.08);
-    --accent-orange: #A23F00;
-    --accent-orange-dim: rgba(162, 63, 0, 0.09);
-    --accent-blue: #1A5DBA;
-    --accent-blue-dim: rgba(26, 93, 186, 0.08);
-    --accent-cyan: #0D677E;
-    --accent-purple: #6B3FBF;
+    --accent-green: #04702B;
+    --accent-green-dim: rgba(4, 112, 43, 0.08);
+    --accent-yellow: #875601;
+    --accent-yellow-dim: rgba(135, 86, 1, 0.08);
+    --accent-orange: #A73D0E;
+    --accent-orange-dim: rgba(167, 61, 14, 0.09);
+    --accent-blue: #1D60AE;
+    --accent-blue-dim: rgba(29, 96, 174, 0.08);
+    --accent-cyan: #046C68;
+    --accent-purple: #724EA7;
 
-    --danger: #B4292E;
-    --danger-dim: rgba(180, 41, 46, 0.08);
-    --danger-dim2: rgba(180, 41, 46, 0.04);
+    --danger: #B22D31;
+    --danger-dim: rgba(178, 45, 49, 0.08);
+    --danger-dim2: rgba(178, 45, 49, 0.04);
+
+    /* ── Status and place hues ───────────────────────────────────────
+     * Status, everywhere it is shown: working, needs you, ready, failed, idle.
+     * Always with its shape and its word (components/StatusRing.tsx). */
+    --status-working: var(--accent-blue);
+    --status-needs: var(--accent-yellow);
+    --status-ready: var(--accent-green);
+    --status-failed: var(--danger);
+    --status-idle: var(--text-muted);
+    /* Places and chats, as duotone icons (status.css), and nothing else. One
+     * lightness per theme, so side by side they read as a family. */
+    --hue-coral: #A73D0E;
+    --hue-rose: #A53765;
+    --hue-violet: #724EA7;
+    --hue-sky: #05639D;
+    --hue-teal: #046C68;
+    --hue-moss: #5D6504;
 
     /* Code surfaces stay dark in both themes — a code block is its own
      * canvas, so its text is judged against it, not against the page. */
@@ -125,35 +141,37 @@
     --slide-panel: #F3F4F6;
     --slide-rule: #D1D5DB;
 
-    --bg-primary: #FAF9F7;           /* canvas */
-    --bg-secondary: #F6F4F1;         /* header / composer band */
-    --bg-tertiary: #EEECE8;          /* badges, tool panels */
-    --bg-sidebar: #F3F1ED;           /* sidebar, one step deeper than the canvas */
+    --bg-primary: #F0F1F2;           /* canvas */
+    --bg-secondary: #EAEBED;         /* header / composer band */
+    --bg-tertiary: #E5E6E8;          /* badges, tool panels */
+    --bg-sidebar: #E2E3E5;           /* sidebar, one step deeper than the canvas */
     --bg-input: #FFFFFF;             /* raised */
     --bg-card: #FFFFFF;              /* raised, separated by --shadow-sm */
-    --bg-hover: #EFEDE9;
-    --bg-active: #E7E4DF;
+    --bg-hover: #E7E8EA;
+    --bg-active: #DDDFE1;
+    --bg-selected: #FFFFFF;       /* the chosen row in the sidebar */
     --bg-user-msg: #FFFFFF;          /* your message: a raised bubble */
     --bg-modal-overlay: rgba(31, 29, 26, 0.32);
-    --bg-recessed: #F0EEEA;          /* sunk below the canvas: log + detail panes */
+    --bg-recessed: #E9EAEC;          /* sunk below the canvas: log + detail panes */
     --switch-knob: #FFFFFF;          /* rides both the off (--border) and on track */
 
     /* Theme-aware overlay tints */
-    --tint-subtle: rgba(31, 29, 26, 0.03);
-    --tint-hover: rgba(31, 29, 26, 0.05);
+    --tint-subtle: rgba(27, 29, 33, 0.03);
+    --tint-hover: rgba(27, 29, 33, 0.05);
 
-    --text-primary: #1F1D1A;
-    --text-secondary: #5C5650;
-    --text-muted: #6E6862;
+    --text-primary: #1B1D21;
+    --text-secondary: #565B63;
+    --text-muted: #565B63;
     --text-inverse: #FFFFFF;
 
     /* Rules, one per surface they are drawn on: --border against the
      * canvas, --border-light against a raised surface, --border-recessed
      * against a sunk one. Each clears the 1.5:1 chrome floor on its own
      * background. */
-    --border: #C4BEB6;
-    --border-light: #C4BEB6;
-    --border-recessed: #BDB7AF;
+    --border: #C3C4C7;
+    --border-light: #CFCFD0;
+    --border-recessed: #BCBDC0;
+    --border-control: #7F8082;    /* the edge of what you type in or press: 3:1 */
 
     /* Elevation. Layered: a 1px light rim on top, a hairline edge, then
      * stacked soft shadows. sm rests, md is hover or a popover, lg is a
@@ -215,6 +233,7 @@
     --duration-wash: 900ms;   /* the highlight on something new, fading */
     --duration-press: 80ms;   /* a press settles faster than it rose */
     --duration-spin: 900ms;   /* one spinner turn */
+    --duration-ring: 2.4s;    /* the working ring: slower, since it can turn for minutes */
     --duration-blink: 1s;
     --duration-pulse: 1.6s;   /* breathing dots, skeletons */
     --duration-shimmer: 2.4s; /* the live status sweep */
@@ -224,69 +243,78 @@
 
 [data-theme="dark"] {
     /* ── Dark theme ─────────────────────────────────────────────────
-     * Warm charcoal: canvas #1A1917, a darker sidebar, and raised
-     * surfaces that step lighter and catch a faint top rim, because a
-     * shadow alone disappears on a dark ground. */
+     * Near-black neutral ground, a darker sidebar, and raised surfaces
+     * that step clearly lighter: a shadow alone disappears on a dark
+     * ground. The steps are held in styles/__tests__/palettes.test.ts. */
 
-    --accent: #D4B47E;
-    --accent-light: #E0C596;
-    --accent-dim: rgba(212, 180, 126, 0.16);
-    --accent-dim2: rgba(212, 180, 126, 0.08);
-    --accent-selection: rgba(212, 180, 126, 0.26);
-    --accent-solid: #D4B47E;
-    --accent-ring: rgba(212, 180, 126, 0.36);
+    --accent: #D9B77C;
+    --accent-light: #E0C494;
+    --accent-dim: rgba(217, 183, 124, 0.16);
+    --accent-dim2: rgba(217, 183, 124, 0.08);
+    --accent-selection: rgba(217, 183, 124, 0.26);
+    --accent-solid: #D9B77C;
+    --accent-ring: rgba(217, 183, 124, 0.38);
 
-    --accent-fill: #383227;
-    --accent-fill-text: #D4B47E;
-    --accent-fill-hover: #443B2C;
+    --accent-fill: #544E45;
+    --accent-fill-text: #E7D1AB;
+    --accent-fill-hover: #61594A;
 
-    --accent-green: #5CC96E;
-    --accent-green-dim: rgba(92, 201, 110, 0.14);
-    --accent-yellow: #E5B567;
-    --accent-yellow-dim: rgba(229, 181, 103, 0.14);
-    --accent-orange: #F59A57;
-    --accent-orange-dim: rgba(245, 154, 87, 0.16);
-    --accent-blue: #6FB4FF;
-    --accent-blue-dim: rgba(111, 180, 255, 0.14);
-    --accent-cyan: #45C8DE;
-    --accent-purple: #B39AF0;
+    --accent-green: #6ACE7C;
+    --accent-green-dim: rgba(106, 206, 124, 0.14);
+    --accent-yellow: #EBA440;
+    --accent-yellow-dim: rgba(235, 164, 64, 0.14);
+    --accent-orange: #FF936D;
+    --accent-orange-dim: rgba(255, 147, 109, 0.16);
+    --accent-blue: #80B7FE;
+    --accent-blue-dim: rgba(128, 183, 254, 0.14);
+    --accent-cyan: #5CC9C2;
+    --accent-purple: #C29FFF;
 
-    --danger: #F2787C;
-    --danger-dim: rgba(242, 120, 124, 0.14);
-    --danger-dim2: rgba(242, 120, 124, 0.07);
+    --danger: #FE908A;
+    --danger-dim: rgba(254, 144, 138, 0.14);
+    --danger-dim2: rgba(254, 144, 138, 0.07);
 
-    --bg-primary: #1A1917;       /* canvas */
-    --bg-secondary: #1C1B19;     /* header / composer band */
-    --bg-tertiary: #2C2B27;      /* badges, tool panels */
-    --bg-sidebar: #161513;       /* sidebar, one step below the canvas */
-    --bg-input: #24231F;         /* raised */
-    --bg-card: #24231F;          /* raised */
-    --bg-hover: #2A2925;
-    --bg-active: #33312C;
-    --bg-user-msg: #24231F;
+    --hue-coral: #FF936D;
+    --hue-rose: #FF89B4;
+    --hue-violet: #C29FFF;
+    --hue-sky: #6BBCFE;
+    --hue-teal: #5CC9C2;
+    --hue-moss: #B2BD5F;
+
+    --bg-primary: #1D2024;       /* canvas */
+    --bg-secondary: #27292D;     /* header / composer band */
+    --bg-tertiary: #333639;      /* badges, tool panels */
+    --bg-sidebar: #121316;       /* sidebar, one step below the canvas */
+    --bg-input: #2E3135;         /* raised */
+    --bg-card: #2E3135;          /* raised */
+    --bg-hover: #373A3D;
+    --bg-active: #3D4043;
+    --bg-selected: #3D4043;       /* the chosen row in the sidebar */
+    --bg-user-msg: #2E3135;
     --bg-modal-overlay: rgba(8, 8, 7, 0.62);
-    --bg-recessed: #141311;      /* sunk below the canvas */
-    --switch-knob: #EFECE6;
+    --bg-recessed: #181A1E;      /* sunk below the canvas */
+    --switch-knob: #F0F1F3;
 
-    --text-primary: #EFECE6;
-    --text-secondary: #B3ADA5;
-    --text-muted: #958F87;
+    --text-primary: #F0F1F3;
+    --text-secondary: #ABB1B9;
+    --text-muted: #ABB1B9;
     /* Sits on a surface of the opposite polarity, so it flips with the theme:
      * pairing it with a semantic token (--danger, --accent-yellow) stays
      * legible in both, because those tokens flip too. */
-    --text-inverse: #1A1917;
+    --text-inverse: #1D2024;
 
-    --border: #4A4740;           /* against the canvas */
-    --border-light: #4A4740;     /* against a raised surface */
-    --border-recessed: #45423C;  /* against a sunk one */
+    --border: #3D4043;           /* against the canvas */
+    --border-light: #4B4E51;     /* against a raised surface */
+    --border-recessed: #393B3E;  /* against a sunk one */
+    --border-control: #7A7C7F;    /* the edge of what you type in or press: 3:1 */
 
     --shadow-sm: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 0 1px rgba(255, 255, 255, 0.04), 0 1px 2px rgba(0, 0, 0, 0.35), 0 4px 10px rgba(0, 0, 0, 0.25);
     --shadow-md: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 0 1px rgba(255, 255, 255, 0.05), 0 2px 6px rgba(0, 0, 0, 0.4), 0 14px 30px rgba(0, 0, 0, 0.4);
     --shadow-lg: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 0 1px rgba(255, 255, 255, 0.06), 0 6px 14px rgba(0, 0, 0, 0.45), 0 32px 72px rgba(0, 0, 0, 0.6);
     --shadow-press: 0 0 0 1px rgba(255, 255, 255, 0.04);
 
-    --tint-subtle: rgba(239, 236, 230, 0.03);
-    --tint-hover: rgba(239, 236, 230, 0.06);
+    --tint-subtle: rgba(240, 241, 243, 0.03);
+    --tint-hover: rgba(240, 241, 243, 0.07);
 }
 
 /* Reset */
@@ -448,6 +476,10 @@ textarea:focus-visible {
 /* On an ink fill the gloss's own lightened colour would vanish into the button, so it takes the label's. */
 :is(.btn-primary, .perm-btn.is-primary, .compare-keep, .vp-btn-confirm, .fb-action-btn.primary, .composer-send,
     .render-needs-input__free-text-submit, .render-connect__button, .render-guide__start, .email-connect-cta__button)
+    .i18n-gloss.i18n-gloss { color: inherit; }
+/* So does the gloss on a selected pill: dimmed, it falls below 4.5:1 on some palettes' fills. */
+:is(.task-header-private[data-private="true"], .task-header-resources[aria-pressed="true"], .mem-range-tab.active, .resource-unit-seg button.is-on, .usage-seg button.is-on,
+    .bp-signed-sites-import-btn, .bp-chrome-import-badge, .render-guide-chip, .run-mode-badge)
     .i18n-gloss.i18n-gloss { color: inherit; }
 .btn-secondary { background: var(--bg-tertiary); color: var(--text-primary); }
 .btn-secondary:hover { background: var(--bg-active); }
