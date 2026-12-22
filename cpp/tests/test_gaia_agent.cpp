@@ -5719,6 +5719,7 @@ TEST(GaiaAgentTest, MemoryOffDisablesMemoryToolsAndNotesItInPrompt) {
         EXPECT_EQ(offTools.count(name), 0u) << name << " should be disabled while memory is off";
     }
     EXPECT_NE(systemMessageText(bodies[0]).find("Memory is off for this chat"), std::string::npos);
+    EXPECT_NE(systemMessageText(bodies[0]).find("say memory is off, so you can't recall it"), std::string::npos);
 
     const auto onTools = advertisedToolNames(bodies[1]);
     for (const char* name : {"remember", "recall", "update_memory", "forget", "forget_everything"}) {

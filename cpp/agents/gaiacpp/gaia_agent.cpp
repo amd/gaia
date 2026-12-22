@@ -2672,7 +2672,8 @@ std::string GaiaAgent::systemContext() const {
         out << "- Memory is off for this " << (memory_ ? "chat" : "run")
             << ": nothing is read from or saved to memory, whatever the app guide says about it being on by "
                "default. When the user asks you to remember something, tell them memory is off, so nothing "
-               "was saved. Do not search local files to substitute for memory.\n";
+               "was saved. When they ask about something from an earlier chat, say memory is off, so you "
+               "can't recall it. Do not search local files to substitute for memory.\n";
     } else if (memoryPrivate()) {
         out << "- This chat is private: you may recall earlier memories, but nothing from this chat is "
                "saved to memory. When the user asks you to remember, change or forget something, tell "

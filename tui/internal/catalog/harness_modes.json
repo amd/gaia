@@ -32,7 +32,7 @@
     "ids": {
       "Qwen4-35B-A3B-Loom": {"small": false, "measured": ["full"], "unreliable": {"full": {}}},
       "Qwen4-35B-A3B-UD-Q4_K_XL-Loom": {"small": false, "measured": ["light", "balanced", "full"], "unreliable": {"full": {}}},
-      "fireworks.deepseek-v4p1-flash": {"small": false, "measured": ["full"], "unreliable": {"full": {}}},
+      "fireworks.deepseek-v4p1-flash": {"small": false, "measured": ["light", "balanced", "full"], "unreliable": {"full": {}}},
       "Qwen4-35B-A3B-GGUF": {"small": false, "measured": [], "unreliable": {"full": {}}},
       "qwen4-35b-a3b-FLM": {"small": false, "measured": [], "unreliable": {"full": {}}},
       "Qwen3.6-35B-A3B-GGUF": {"small": false, "measured": [], "unreliable": {"full": {}}},

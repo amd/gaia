@@ -29,7 +29,10 @@ from gaia.installer.init_command import (
 from gaia.llm.lemonade_client import (
     InsufficientMemoryError as LemonadeInsufficientMemory,
 )
-from gaia.llm.lemonade_client import LemonadeClientError, LemonadeUnresponsiveError
+from gaia.llm.lemonade_client import (
+    LemonadeClientError,
+    LemonadeUnresponsiveError,
+)
 from gaia.ui import setup_plan, setup_runner
 
 

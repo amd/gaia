@@ -1106,7 +1106,6 @@ def test_a_python_dev_sidecar_still_refuses_another_mode_or_checkout(
 def test_native_flagship_gets_no_flag_for_what_the_model_is_not_offered(
     monkeypatch, tmp_path
 ):
-    from gaia.config import GaiaConfig
     from gaia.daemon.sidecars import fetch
 
     binary = tmp_path / fetch.native_flagship_executable_name()

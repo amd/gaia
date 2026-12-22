@@ -366,14 +366,13 @@ class HarnessSetup:
         """This setup with what is known of *model* in its mode; no part changes."""
         record = model_record(model)
         known = record.unreliable.get(self.mode, record.unreliable.get("full", {}))
-        return replace(
-            self, unreliable=known, measured=self.mode in record.measured
-        )
+        return replace(self, unreliable=known, measured=self.mode in record.measured)
 
     @property
     def launch_parts(self) -> Dict[str, bool]:
         """What an agent is started with: ``parts``, plus those it leaves out by itself
-        for as long as the model needs that, so a switch to a larger one gives them back."""
+        for as long as the model needs that, so a switch to a larger one gives them back.
+        """
         return {p: on or p in self.model_off for p, on in self.parts.items()}
 
     @property

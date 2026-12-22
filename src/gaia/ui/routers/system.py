@@ -1394,7 +1394,6 @@ def _developer_mode_fields(db: ChatDatabase, flagship_agent: str) -> Dict[str, A
         # No model a new chat could start on, so none that developer mode fits.
         model = None
     state = developer_mode.resolve(model, flagship_agent, asked=asked)
-    from gaia.config import GaiaConfig
     from gaia.engineering import coder
 
     # A hand-edited value GAIA cannot use is shown with its reason, so the pane

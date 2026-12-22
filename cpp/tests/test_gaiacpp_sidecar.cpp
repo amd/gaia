@@ -6672,7 +6672,7 @@ TEST_F(GaiacppSidecar, WhatAutomaticLeavesOutForAModelIsToldToIt) {
         Turn t(port_, queryBody("run-" + model, "hello", {{"session_id", "chat-" + model}, {"model", model}}));
         ASSERT_TRUE(t.waitDone()) << t.describe();
         const std::string body = mock().receivedBodies().back();
-        const auto off = partsNotOffered(model);
+        const auto off = gaia::partsNotOffered(model);
         ASSERT_FALSE(off.empty()) << model;
         for (const auto& id : off) {
             ASSERT_TRUE(kOffMessages.count(id)) << id << " has no message";
