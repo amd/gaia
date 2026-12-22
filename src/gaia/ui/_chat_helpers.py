@@ -63,6 +63,7 @@ from gaia.stream_timeout import (
     STREAM_TIMEOUT_ENV,
     stream_timeout_from_env,
 )
+from gaia.tls import client_ssl_context
 from gaia.ui.error_wording import connection_dropped, plain_error
 from gaia.ui.memory_settings import memory_enabled
 from gaia.ui.security import FLAGSHIP_AGENT_ID
@@ -104,6 +105,7 @@ from .session_environment import apply_environment, folders_refusal, held_intern
 from .session_environment import load as load_environment
 from .session_environment import with_folder_note, withheld_refusal
 from .sse_handler import _clean_answer_json, clean_reply_text
+from .turn_insights import with_timed_speeds
 from .turn_summary import upload_display_names
 from .utils import (
     UPLOAD_LINK_RE,
@@ -4373,7 +4375,9 @@ async def _empty_answer_backend_problem(model_id: Optional[str]) -> Optional[str
     base_url = LemonadeManager.get_base_url() or resolve_lemonade_base_url()
     headers = lemonade_auth_headers(resolve_lemonade_api_key(base_url=base_url))
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with httpx.AsyncClient(
+            timeout=5.0, verify=await client_ssl_context()
+        ) as client:
             resp = await client.get(f"{base_url}/health", headers=headers)
         health = resp.json() if resp.status_code == 200 else None
     except (httpx.HTTPError, ValueError) as e:
@@ -4532,6 +4536,20 @@ def _with_turn_first_token(stats: dict) -> dict:
     first = (stats.get("performance") or {}).get("first_token_seconds")
     if _positive_seconds(first):
         stats["time_to_first_token"] = round(first, 3)
+    return stats
+
+
+def _with_turn_speed(stats: dict) -> dict:
+    """*stats* with the turn's own measured speed, the one every screen shows.
+
+    Lemonade's ``/stats`` rate stays only for a turn whose calls were not counted.
+    """
+    perf = stats.get("performance") or {}
+    speed = perf.get("generation_tokens_per_second")
+    if speed is not None:
+        stats["tokens_per_second"] = speed
+    elif perf.get("tokens_out") is not None:
+        stats.pop("tokens_per_second", None)
     return stats
 
 
@@ -6972,19 +6990,23 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 _auth = lemonade_auth_headers(
                     resolve_lemonade_api_key(base_url=base_url)
                 )
-                async with httpx.AsyncClient(timeout=3.0) as stats_client:
+                async with httpx.AsyncClient(
+                    timeout=3.0, verify=await client_ssl_context()
+                ) as stats_client:
                     stats_resp = await stats_client.get(
                         f"{base_url}/stats", headers=_auth
                     )
                     if stats_resp.status_code == 200:
                         stats_data = stats_resp.json()
-                        inference_stats = {
-                            "tokens_per_second": round(
-                                stats_data.get("tokens_per_second", 0), 1
-                            ),
-                            "input_tokens": stats_data.get("input_tokens", 0),
-                            "output_tokens": stats_data.get("output_tokens", 0),
-                        }
+                        inference_stats = with_timed_speeds(
+                            {
+                                "tokens_per_second": round(
+                                    stats_data.get("tokens_per_second", 0), 1
+                                ),
+                                "input_tokens": stats_data.get("input_tokens", 0),
+                                "output_tokens": stats_data.get("output_tokens", 0),
+                            }
+                        )
                     else:
                         logger.debug(
                             "Lemonade /stats returned %d at %s — perf telemetry "
@@ -7028,6 +7050,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         stats=inference_stats,
                     )
                     _with_turn_first_token(inference_stats)
+                    _with_turn_speed(inference_stats)
                     # The footer's answer time leaves out the user's own thinking time.
                     perf_time = inference_stats["performance"].get("time") or {}
                     waited = perf_time.get("waiting_seconds") or 0

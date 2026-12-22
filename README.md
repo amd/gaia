@@ -122,7 +122,7 @@ The GAIA agent has two interchangeable programs behind it, and the desktop app a
 | **`gaiacpp`** | The native C++ harness: small and fast, with fewer tools than the Python one so far | [`cpp/agents/gaiacpp/`](cpp/agents/gaiacpp/) on the framework in [`cpp/`](cpp/README.md) |
 | **`gaiapy`** | The Python harness: every tool and feature, and what the apps start until you choose `gaiacpp` | [`hub/agents/gaia/python/`](hub/agents/gaia/python/) on the SDK in [`src/gaia/`](src/gaia/) |
 
-Switch in the desktop app under Settings › Agent & model, or with `/agent gaiacpp` in the terminal. See [The two harnesses](docs/reference/harnesses.mdx).
+Switch in the desktop app under Settings › Models, or with `/agent gaiacpp` in the terminal. See [The two harnesses](docs/reference/harnesses.mdx).
 
 ---
 

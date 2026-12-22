@@ -93,7 +93,11 @@ function parseWindowsTable(stdout) {
  * Rejects with what failed and which command ran; never returns an empty
  * table in place of an error.
  */
-function listProcesses({ platform = process.platform, execFile = childProcess.execFile } = {}) {
+function listProcesses({
+  platform = process.platform,
+  execFile = childProcess.execFile,
+  tableTimeoutMs = listTimeoutMs(platform),
+} = {}) {
   const [cmd, args, parse] =
     platform === "win32"
       ? [
@@ -111,7 +115,7 @@ function listProcesses({ platform = process.platform, execFile = childProcess.ex
     execFile(
       cmd,
       args,
-      { windowsHide: true, timeout: listTimeoutMs(platform), maxBuffer: 32 * 1024 * 1024 },
+      { windowsHide: true, timeout: tableTimeoutMs, maxBuffer: 32 * 1024 * 1024 },
       (err, stdout) => {
         if (err) {
           reject(new Error(`could not read the process table with ${cmd}: ${err.message}`, { cause: err }));
@@ -195,6 +199,8 @@ function rootAlive(proc, pid) {
  *   Prefer the ChildProcess: its exitCode is set before the pid can be
  *   reused, so a finished child is never signalled.
  * @param {object} [opts]
+ * @param {number} [opts.tableTimeoutMs] Longest one read of the process table
+ *   may take, for a caller with no quit deadline to meet.
  * @param {{pid:number, command:string}[]} [opts.knownDescendants]
  *   Descendants snapshotted earlier, while the root was still alive. Needed
  *   on Linux and macOS when the root may already have exited: its children

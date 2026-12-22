@@ -301,7 +301,7 @@ Behind the Agent UI, `POST /v1/gaia/events` hands an event to a chat. See [the w
 | `The memory store at <path> could not be opened: …` | `memory.db` can't be read or upgraded | Move the file aside to start a new memory, or run with `--no-memory` |
 | `serve needs --server-key-env VAR naming a variable that holds the clients' key` | `serve` always needs a key | `SERVE_KEY=$(openssl rand -hex 32) gaiacpp serve --server-key-env SERVE_KEY` |
 | `-p and --stdio are different ways to run gaiacpp: pick one` (exit 2) | Two modes given | Pass one |
-| `--accept-edits goes with --stdio or -p` (exit 2) | `--accept-edits` given to an interactive, `serve` or `--mcp` run | Drop it, or use `-p` or `--stdio` |
+| `--accept-edits goes with --stdio, acp or -p` (exit 2) | `--accept-edits` given to an interactive, `serve` or `--mcp` run | Drop it, or use `-p`, `--stdio` or `acp` |
 | `--dev goes with --stdio` (exit 2) | `--dev` is for the terminal UI's protocol | Drop it, or add `--stdio` |
 | An answer ending in `Raise the limit (--max-tokens; at most half the context window, --ctx-size)` | The reply used its whole token limit before finishing | Raise `--max-tokens`, and `--ctx-size` if the limit is already half the window |
 | `the model put its whole reply in its reasoning and left the answer empty. This model likely needs native tool calls` | The model can't follow the text tool protocol | `--native-tools always` |

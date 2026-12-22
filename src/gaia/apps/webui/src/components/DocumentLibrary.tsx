@@ -1049,7 +1049,7 @@ export function DocumentLibrary() {
                         </div>
                         <button
                             type="button"
-                            className="btn-secondary drop-zone-browse"
+                            className="btn-primary drop-zone-browse"
                             disabled={docsOff || isUploading}
                             onClick={(e) => { e.stopPropagation(); openFileBrowserFromLibrary(); }}
                             title={t('docs.browseTitle')}
@@ -1202,6 +1202,7 @@ export function DocumentLibrary() {
                                 {group.docs.map((doc) => (
                                     <div key={doc.id} hidden={!matchesFilter(doc)} className={`doc-row ${doc.indexing_status === 'indexing' ? 'doc-row-indexing' : ''}`}>
                                         <div className="doc-row-head">
+                                            <FileText size={16} strokeWidth={1.75} className="doc-row-icon" aria-hidden="true" />
                                             <div className="doc-info">
                                                 <DocName name={visibleName(doc.filename)} />
                                             </div>
