@@ -271,6 +271,25 @@ TEST(GaiaAgentTest, ThePromptAsksWhichFileAVagueReferenceMeans) {
               std::string::npos);
 }
 
+// Small models searched the web for capitals and authors when the prompt named only what to look up.
+TEST(GaiaAgentTest, ThePromptAnswersSettledFactsAndLooksUpWhatChanges) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.webTools = true;
+    GaiaAgent agent(cfgFor(mock), o);
+    const std::string prompt = agent.systemPrompt();
+    EXPECT_NE(prompt.find("anything else that changes are not in what you know"), std::string::npos) << prompt;
+    EXPECT_NE(prompt.find("look them up with web_search"), std::string::npos);
+    EXPECT_NE(prompt.find("Settled facts (geography, history, science) you know: answer them yourself"),
+              std::string::npos);
+    const auto& tools = agent.toolRegistry().allTools();
+    const auto search = tools.find("web_search");
+    ASSERT_NE(search, tools.end());
+    EXPECT_NE(search->second.description.find("recent, local or that you don't know"), std::string::npos)
+        << search->second.description;
+}
+
 // A link the user gives is opened with web_fetch, not looked for on disk or curled (#10843).
 TEST(GaiaAgentTest, ThePromptOpensAGivenLinkWithWebFetchFirst) {
     Workdir w;
