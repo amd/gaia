@@ -42,7 +42,8 @@ const SECTION_LABELS: Record<string, SettingsSection> = {
     connectors: 'connectors', messaging: 'messaging', automations: 'automations', memory: 'memory',
     privacy: 'privacy', notifications: 'notifications', 'read aloud': 'voice', advanced: 'advanced', developer: 'developer', about: 'about',
 };
-const SECTION_RE = /Settings\s*(?:>|›|→)\s*(General|Setup|Agent & model|Agent|Model provider|Run mode|Model|Permissions|Skills|Connectors|Messaging|Automations|Memory|Privacy|Notifications|Read aloud|Advanced|Developer|About)\b/g;
+// The menu's group may stand before the tab, as in "Settings › Models › Model provider".
+const SECTION_RE = /Settings\s*(?:>|›|→)\s*(?:(?:General|Models|Abilities|Connectors|Safety and privacy|Advanced)\s*(?:>|›|→)\s*)?(General|Setup|Agent & model|Agent|Model provider|Run mode|Model(?! server)|Permissions|Skills|Connectors|Messaging|Automations|Memory|Privacy|Notifications|Read aloud|Advanced|Developer|About)\b/g;
 
 /** Both agents open with this (`DamagedMemoryError`, `gaia_agent.cpp`). */
 const MEMORY_DAMAGED_RE = /GAIA's memory file is damaged: /;

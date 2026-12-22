@@ -19,6 +19,8 @@ process's ``ssl`` module patched behind their back.
 
 from __future__ import annotations
 
+import asyncio
+import functools
 import ssl
 import sys
 
@@ -51,6 +53,23 @@ def stock_ssl_context(protocol: int, **settings) -> ssl.SSLContext:
     for name, value in settings.items():
         getattr(base, name).__set__(context, value)
     return context
+
+
+@functools.lru_cache(maxsize=1)
+def _client_ssl_context() -> ssl.SSLContext:
+    import httpx
+
+    return httpx.create_ssl_context()
+
+
+async def client_ssl_context() -> ssl.SSLContext:
+    """httpx's default verifying context, built once and off the event loop.
+
+    Pass it as ``verify=`` to an ``httpx.AsyncClient`` made on a server's loop.
+    Each client otherwise loads the CA bundle itself, blocking every other
+    request for half a second, or seconds on a slow PC.
+    """
+    return await asyncio.to_thread(_client_ssl_context)
 
 
 def use_os_trust_store() -> bool:

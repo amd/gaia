@@ -251,7 +251,7 @@ that download fails, or GAIA can't switch to it, setup stops there and offers
 to try again or carry on with gaiapy. Where this release offers no gaiacpp, its row says
 **Not installed** and the reason is shown under it. A gaiacpp left by another
 GAIA release is tagged **Out of date**, with an **Update** button that
-downloads this release's copy. You can switch later in Settings › Agent. The models are grouped by job, and picking
+downloads this release's copy. You can switch later in Settings › Models › Agent. The models are grouped by job, and picking
 a chat model updates the jobs that depend on it:
 
 | Job | What you choose |
@@ -328,7 +328,7 @@ light** and that message fails after the model passed its own test, the failure
 names Fast and light instead of the model, shows what the agent said went wrong,
 and offers **Finish setup on Full-featured** beside **Test again**. That button saves
 gaiapy as your agent and runs the tests again on it; setup is ready only when
-they pass. You can switch back in Settings › Agent.
+they pass. You can switch back in Settings › Models › Agent.
 
 If the message fails because Fast and light's file is missing or fails its
 check, setup says so and offers the same two buttons as the new-chat screen:
@@ -360,7 +360,7 @@ your first message. Setup runs again on the next launch.
 
 ### Change your choices later
 
-**Settings → Setup** lists everything setup chose, and **Run setup again** goes through it once more. Your models, keys and chats stay.
+**Settings → Models → Setup** lists everything setup chose, and **Run setup again** goes through it once more. Your models, keys and chats stay.
 
 <Accordion title="Downloading a missing model, and changing models later">
 
@@ -368,7 +368,7 @@ Later, if a job needs a model that isn't on this PC, GAIA says which one,
 how big it is and where it comes from, and offers **Download and
 continue**. Your message waits until it's ready.
 
-**Settings → Setup** lists everything setup chose, each with a link to where
+**Settings → Models → Setup** lists everything setup chose, each with a link to where
 you change it, and **Run setup again** goes through it once more. Your
 models, keys and chats stay. Its **Models on this PC** count is the
 **Downloaded** group of the model list it opens. **Other downloads** names the
@@ -376,7 +376,7 @@ rest of setup's own models that are on this PC (search, speech and image models,
 and any chat model this PC can't run); models setup doesn't know about aren't
 listed there.
 
-Every choice can be changed later in **Settings → Model provider**: the default chat
+Every choice can be changed later in **Settings → Models → Model provider**: the default chat
 model and the models on this PC under **Manage downloads and disk space**
 (tick a skipped model and **Apply** to download it; **Remove** deletes one
 only after you confirm), **GPU memory** on integrated-GPU PCs, and the

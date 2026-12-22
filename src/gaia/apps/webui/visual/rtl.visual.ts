@@ -12,11 +12,13 @@
 
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
-import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, answersLike, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
+import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, CHAT_PERFORMANCE, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, answersLike, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
 import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, WRAPPED_DOCUMENT_TEXT, declineDraft, holdOnDraft, withDocument } from './document-scenes';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, agentRow, expectSnugTags, scene, withSetup } from './setup-scenes';
 import { CHAT_ICONS, type ChatIconName } from '../src/utils/chatIcons';
+import { SETTINGS_GROUPS, groupOf, hasOwnPage } from '../src/components/settings/settingsGroups';
 import { stripIsolates, translateBare } from '../src/i18n/registry';
+import type { SettingsSection } from '../src/stores/chatStore';
 
 test.use({ viewport: { width: 1400, height: 900 } });
 
@@ -45,6 +47,25 @@ async function failReindex(page: Page): Promise<void> {
     await page.route('**/api/documents/*/reindex', (route) =>
         route.fulfill({ status: 500, json: { detail: 'Reindex failed; see server logs for details' } }));
 }
+
+/** Open a Settings section as a person does: its group in the menu, then its row where it has a page of its own. */
+async function openSection(dialog: Locator, section: SettingsSection): Promise<void> {
+    const home = dialog.locator(`.settings-nav [data-section="${groupOf(section).shown[0]}"]`);
+    const back = dialog.locator('.settings-back');
+    await expect(home.or(back).first()).toBeVisible();
+    while (!(await home.isVisible())) await back.click();
+    await home.click();
+    if (hasOwnPage(section)) {
+        const rows = SETTINGS_GROUPS.flatMap((g) => g.links).flatMap((g) => g.links).filter((l) => l.section === section);
+        await dialog.locator(`[data-link="${(rows.find((l) => !l.target) ?? rows[0]).label}"]`).click();
+    }
+    // The page's title is there at once; its sections load after it.
+    await expect(dialog.locator(`[data-pane="${section}"] .settings-pane`)).toBeVisible();
+    if (!hasOwnPage(section) && section !== groupOf(section).shown[0]) await dialog.locator(`[data-pane="${section}"]`).scrollIntoViewIfNeeded();
+}
+
+/** The heading of the page that is open: its group's, or its section's where it has a page to itself. */
+const PAGE_TITLE = '.settings-page-title, .settings-page.is-own .settings-pane-title';
 
 let unhandled: string[] = [];
 
@@ -3308,6 +3329,33 @@ test('resource usage strip', async ({ page }) => {
     await page.screenshot({ path: 'visual/test-results/resource-strip-ar.png' });
 });
 
+for (const { lang, kept } of [{ lang: 'en', kept: true }, { lang: 'en', kept: false }, { lang: 'ar', kept: true }] as const) {
+    test(`an answer too short to time shows ${kept ? 'the last speed' : 'a dash'} (${lang})`, async ({ page }, info) => {
+        const last = CHAT_PERFORMANCE.turns[CHAT_PERFORMANCE.turns.length - 1];
+        const short = {
+            ...last, tokens_out: 4, tokens_new: 40,
+            generation_tokens_per_second: null, generation_source: null, prefill_tokens_per_second: null, prefill_source: null,
+            unknown: {
+                generation_tokens_per_second: 'The reply was too short to time how fast it was written.',
+                prefill_tokens_per_second: 'Too few new tokens to give a reading speed; the rest came from the cache.',
+            },
+        };
+        await open(page, `#${ANSWER_SESSION}`, lang, async (p) => {
+            await withResourceStrip(p);
+            await p.route('**/api/chat/performance/**', (route) => route.fulfill({
+                json: { ...CHAT_PERFORMANCE, turns: kept ? [...CHAT_PERFORMANCE.turns.slice(0, -1), short] : [short] },
+            }));
+        });
+        const strip = page.locator('section.resource-strip');
+        await expect(strip.locator('.kind-speed .resource-value')).toHaveText(kept ? '38.9 tok/s' : '– tok/s');
+        await expect(strip.locator('.kind-reading .resource-value')).toHaveText(kept ? '715 tok/s' : '– tok/s');
+        await strip.locator('.kind-speed').hover();
+        await expect(strip.locator('.kind-speed .resource-tip')).toContainText(lang === 'ar' ? 'كانت الإجابة أقصر' : 'too short');
+        expect(await audit(page)).toEqual([]);
+        await page.screenshot({ path: `visual/test-results/speed-unmeasured-${lang}-${kept ? 'kept' : 'dash'}-${info.project.name}.png` });
+    });
+}
+
 for (const lang of ['en', 'de', 'es-419', 'ar'] as const) {
     test(`a network reading changing length moves no tile (${lang})`, async ({ page }) => {
         await open(page, `#${ANSWER_SESSION}`, lang, withResourceStrip);
@@ -4311,7 +4359,7 @@ for (const [locale, theme] of [['ar', 'light'], ['ar', 'dark'], ['en', 'light']]
     test(`image creation settings (${locale}, ${theme})`, async ({ page }) => {
         await open(page, '', locale, undefined, theme);
         await page.getByRole('button', { name: /Settings/ }).first().click();
-        await page.getByRole('dialog').locator('[data-section="images"]').click();
+        await openSection(page.getByRole('dialog'), 'images');
         await expect(page.locator('#image-size')).toHaveValue('1280x720');
         await expect(page.locator('#vision-model')).toHaveValue('Qwen3-VL-4B-Instruct-GGUF');
         const notice = page.locator('.settings-notice');
@@ -4325,7 +4373,7 @@ for (const [locale, theme] of [['ar', 'light'], ['ar', 'dark'], ['en', 'light']]
     test(`image creation settings on Fast and light (${locale}, ${theme})`, async ({ page }) => {
         await open(page, '', locale, (p) => withAgentPrograms(p, { current: 'gaiacpp' }), theme);
         await page.getByRole('button', { name: /Settings/ }).first().click();
-        await page.getByRole('dialog').locator('[data-section="images"]').click();
+        await openSection(page.getByRole('dialog'), 'images');
         await expect(page.locator('#vision-model')).toBeVisible();
         await expect(page.locator('#image-model')).toBeVisible();
         await expect(page.locator('#image-model')).toHaveValue('Z-Image-Turbo');
@@ -4337,7 +4385,7 @@ for (const [locale, theme] of [['ar', 'light'], ['ar', 'dark'], ['en', 'light']]
     test(`memory settings on Fast and light (${locale}, ${theme})`, async ({ page }) => {
         await open(page, '', locale, (p) => withAgentPrograms(p, { current: 'gaiacpp' }), theme);
         await page.getByRole('button', { name: /Settings/ }).first().click();
-        await page.getByRole('dialog').locator('[data-section="memory"]').click();
+        await openSection(page.getByRole('dialog'), 'memory');
         const notice = page.locator('.settings-pane .settings-notice').first();
         await expect(notice).toBeVisible();
         await expect(notice).toContainText(locale === 'ar'
@@ -4352,7 +4400,7 @@ for (const [locale, theme] of [['ar', 'light'], ['ar', 'dark'], ['en', 'light']]
     test(`read-aloud settings (${locale}, ${theme})`, async ({ page }) => {
         await open(page, '', locale, undefined, theme);
         await page.getByRole('button', { name: /Settings/ }).first().click();
-        await page.getByRole('dialog').locator('[data-section="voice"]').click();
+        await openSection(page.getByRole('dialog'), 'voice');
         await expect(page.locator('#read-aloud-voice')).toHaveValue('bf_emma');
         await expect(page.locator('#read-aloud-speed')).toHaveValue('125');
         expect(await audit(page)).toEqual([]);
@@ -4376,7 +4424,7 @@ for (const [locale, theme] of [['ar', 'light'], ['ar', 'dark'], ['en', 'light']]
         await expect(reply.locator('.msg-copy')).toBeVisible();
         await expect(reply.locator('.msg-read-aloud')).toHaveCount(0);
         await page.getByRole('button', { name: /Settings/ }).first().click();
-        await page.getByRole('dialog').locator('[data-section="voice"]').click();
+        await openSection(page.getByRole('dialog'), 'voice');
         await expect(page.getByRole('dialog').locator('.settings-pane-lede[role="status"]')).toBeVisible();
         await expect(page.locator('#read-aloud-voice')).toHaveCount(0);
         expect(await audit(page)).toEqual([]);
@@ -4401,7 +4449,7 @@ test('the dynamic tools setting', async ({ page }) => {
     await open(page);
     await page.getByRole('button', { name: /Settings/ }).first().click();
     const dialog = page.getByRole('dialog');
-    await dialog.getByRole('tab', { name: 'المطوّر' }).or(dialog.getByRole('button', { name: 'المطوّر' })).first().click();
+    await openSection(dialog, 'developer');
     const title = dialog.locator('#developer-dynamic-title');
     await title.scrollIntoViewIfNeeded();
     await expect(title).toHaveText(/الأدوات الديناميكية/);
@@ -4414,7 +4462,7 @@ for (const locale of ['ar', 'en']) {
         await open(page, '', locale, withSettingsPanes);
         await page.getByRole('button', { name: /Settings/ }).first().click();
         const dialog = page.getByRole('dialog');
-        await dialog.locator('[data-section="developer"]').click();
+        await openSection(dialog, 'developer');
         const row = dialog.locator('.developer-mode-row');
         await expect(row.getByRole('switch')).toBeChecked();
         // The switch names itself and is held back by the chat model, in words.
@@ -4440,7 +4488,7 @@ for (const locale of ['ar', 'en']) {
         await open(page, '', locale, withSettingsPanes);
         await page.getByRole('button', { name: /Settings/ }).first().click();
         const dialog = page.getByRole('dialog');
-        await dialog.locator('[data-section="developer"]').click();
+        await openSection(dialog, 'developer');
         const coder = dialog.getByRole('radiogroup').filter({ has: page.getByRole('radio', { name: 'Claude Code' }) });
         const model = dialog.locator('.developer-coder-models');
         await coder.scrollIntoViewIfNeeded();
@@ -4448,8 +4496,8 @@ for (const locale of ['ar', 'en']) {
         // A model id reads left to right in both languages.
         await expect(model.locator('bdi').first()).toHaveAttribute('dir', 'ltr');
         // Nothing on this screen folds away: no chevron to sit off its row.
-        await expect(dialog.locator('.settings-pane details')).toHaveCount(0);
-        const pane = await dialog.locator('.settings-pane').boundingBox();
+        await expect(dialog.locator('[data-pane="developer"] details')).toHaveCount(0);
+        const pane = await dialog.locator('[data-pane="developer"]').boundingBox();
         for (const field of [coder, model]) {
             const box = await field.boundingBox();
             if (!box || !pane) throw new Error('the coder choice did not lay out');
@@ -5245,7 +5293,7 @@ for (const locale of ['en', 'de', 'ar']) {
     for (const theme of ['light', 'dark'] as const) {
         test(`the Settings menu never sits above a section at phone width (${locale}, ${theme})`, async ({ page }) => {
             await page.setViewportSize({ width: 390, height: 844 });
-            await open(page, '', locale, withSettingsPanes, theme);
+            await open(page, '', locale, async (p) => { await withSettingsPanes(p); await withConnectors(p); }, theme);
             await expect(page.locator('.sidebar-toggle')).toBeVisible();
             await page.keyboard.press('Control+,');
             const dialog = page.getByRole('dialog');
@@ -5255,21 +5303,18 @@ for (const locale of ['en', 'de', 'ar']) {
             const problems = async () => (await audit(page)).filter((p) => /settings|scrolls sideways/.test(p));
             expect(await problems()).toEqual([]);
 
-            for (const section of ['general', 'privacy', 'about']) {
-                const item = dialog.locator(`[data-section="${section}"]`);
-                // Back leaves the list where it was, so the row is on screen again.
-                if (!(await item.isVisible())) await dialog.locator('.settings-back').click();
-                await item.click();
-                await expect(dialog.locator('.settings-pane-title')).toBeVisible();
+            for (const section of ['general', 'agent', 'features', 'connectors', 'model', 'advanced'] as const) {
+                await openSection(dialog, section);
+                await expect(dialog.locator(PAGE_TITLE)).toBeVisible();
                 await shot(page, `settings-phone-${locale}-${theme}-${section}`);
                 const top = await dialog.locator('.settings-scroll').evaluate((el) => el.getBoundingClientRect().top);
                 expect(top, 'the menu takes the screen from the section').toBeLessThanOrEqual(64);
-                expect(await smallTargets(page, '.settings-back, .settings-close')).toEqual([]);
+                expect(await smallTargets(page, '.settings-back, .settings-close, .settings-link-row')).toEqual([]);
                 expect(await problems()).toEqual([]);
             }
             await dialog.locator('.settings-back').click();
-            await expect(dialog.locator('[data-section="about"]')).toBeFocused();
-            await expect(dialog.locator('[data-section="about"]')).toBeInViewport();
+            await expect(dialog.locator('[data-section="advanced"]')).toBeFocused();
+            await expect(dialog.locator('[data-section="advanced"]')).toBeInViewport();
             expect(await smallTargets(page, '.settings-nav :is(button, input), .settings-close')).toEqual([]);
             // The way out stays put however far the list has scrolled.
             await expect(dialog.locator('.settings-close')).toBeInViewport({ ratio: 1 });
@@ -5288,8 +5333,8 @@ for (const locale of ['ar', 'en']) {
         await open(page, '', locale);
         await page.getByRole('button', { name: /Settings/ }).first().click();
         const dialog = page.getByRole('dialog');
-        await dialog.locator('[data-section="advanced"]').click();
-        const title = dialog.locator('.settings-pane-title');
+        await openSection(dialog, 'advanced');
+        const title = dialog.locator(PAGE_TITLE);
         await expect(title).toBeVisible();
         // Advanced fits the dialog until its sections are open.
         await dialog.locator('.settings-disclosure:not([open]) > summary').evaluateAll((els) => els.forEach((el) => (el as HTMLElement).click()));
@@ -5337,7 +5382,7 @@ for (const locale of ['ar', 'en']) {
         // The tab title stays in view as a header (#7402).
         const titleAfter = await title.boundingBox();
         expect(titleAfter && titleAfter.y >= dialogBox.y && titleAfter.y < titleBefore.y + 1).toBe(true);
-        const titleShown = await page.evaluate(([x, y]) => !!document.elementFromPoint(x, y)?.closest('.settings-pane-title'),
+        const titleShown = await page.evaluate(([x, y]) => !!document.elementFromPoint(x, y)?.closest('.settings-page-title'),
             [titleAfter!.x + titleAfter!.width / 2, titleAfter!.y + titleAfter!.height / 2]);
         expect(titleShown, 'scrolled rows are drawn over the tab title').toBe(true);
         await shot(page, `settings-sticky-title-${locale}`);
@@ -5352,7 +5397,7 @@ for (const locale of ['ar', 'en']) {
         expect(onTop, 'the close button is covered by scrolled content').toBe(true);
 
         // Another tab opens at its own top, not at this one's scroll offset.
-        await dialog.locator('[data-section="general"]').click();
+        await openSection(dialog, 'general');
         await expect(title).toHaveText(/General|عام/);
         expect(await dialog.locator('.settings-scroll').evaluate((el) => el.scrollTop)).toBe(0);
     });
@@ -5380,7 +5425,7 @@ for (const locale of ['ar', 'en'] as const) {
             }));
             await page.getByRole('button', { name: /Settings/ }).first().click();
             const dialog = page.getByRole('dialog');
-            await dialog.locator('[data-section="advanced"]').click();
+            await openSection(dialog, 'advanced');
             const section = dialog.locator('details.settings-disclosure', { has: page.locator('summary', { hasText: CUSTOM_TITLE[locale] }) });
             await section.locator('summary').first().scrollIntoViewIfNeeded();
             await section.locator('summary').first().click();
@@ -5473,7 +5518,7 @@ async function openModelPage(page: Page, locale: string, { models = MODEL_LIST, 
     const sidebar = page.getByRole('button', { name: /Open sidebar/ });
     if (await sidebar.isVisible()) await sidebar.click();
     await page.getByRole('button', { name: /Settings/ }).first().click();
-    await page.getByRole('dialog').locator(`[data-section="${section}"]`).click();
+    await openSection(page.getByRole('dialog'), section);
     await expect(page.locator(section === 'agent' ? '.model-in-use-name' : '.run-mode-card').first()).toBeVisible();
 }
 
@@ -5755,7 +5800,7 @@ for (const locale of ['ar', 'en']) {
         }));
         await page.getByRole('button', { name: /Settings/ }).first().click();
         const dialog = page.getByRole('dialog');
-        await dialog.locator('[data-section="privacy"]').click();
+        await openSection(dialog, 'privacy');
         const toggle = page.getByRole('switch');
         await expect(toggle).not.toBeChecked();
         // Drawn as a slider like every other Settings switch, not the bare word "Off" (#7404).
@@ -5783,7 +5828,7 @@ for (const locale of ['ar', 'en']) {
             ],
         }));
         await page.getByRole('button', { name: /Settings/ }).first().click();
-        await page.getByRole('dialog').locator('[data-section="privacy"]').click();
+        await openSection(page.getByRole('dialog'), 'privacy');
         await page.locator('.toggle-switch .toggle-track').first().click();
         const notice = page.locator('.settings-error[role="alert"]');
         await expect(notice).toBeVisible();
@@ -5806,7 +5851,7 @@ for (const locale of ['ar', 'en']) {
             ],
         }));
         await page.getByRole('button', { name: /Settings/ }).first().click();
-        await page.getByRole('dialog').locator('[data-section="privacy"]').click();
+        await openSection(page.getByRole('dialog'), 'privacy');
         await page.locator('.toggle-switch .toggle-track').first().click();
         const notice = page.locator('.settings-error[role="alert"]');
         await expect(notice).toBeVisible();
@@ -5824,7 +5869,7 @@ for (const locale of ['ar', 'en']) {
     test(`Delete all chats asks in a dialog (${locale})`, async ({ page }) => {
         await open(page, '', locale, withSettingsPanes);
         await page.getByRole('button', { name: /Settings/ }).first().click();
-        await page.getByRole('dialog').locator('[data-section="privacy"]').click();
+        await openSection(page.getByRole('dialog'), 'privacy');
         await scrollPane(page, 'bottom');
         await page.locator('.settings-pane .btn-danger').click();
         const ask = page.getByRole('alertdialog');
@@ -5844,7 +5889,7 @@ for (const locale of ['ar', 'en']) {
             );
         });
         await page.getByRole('button', { name: /Settings/ }).first().click();
-        await page.getByRole('dialog').locator('[data-section="privacy"]').click();
+        await openSection(page.getByRole('dialog'), 'privacy');
         await scrollPane(page, 'bottom');
         await page.locator('.settings-pane .btn-danger').click();
         const ask = page.getByRole('alertdialog');
@@ -5861,7 +5906,7 @@ for (const locale of ['ar', 'en']) {
     test(`a skills search that matches nothing says so (${locale})`, async ({ page }) => {
         await open(page, '', locale, withSettingsPanes);
         await page.getByRole('button', { name: /Settings/ }).first().click();
-        await page.getByRole('dialog').locator('[data-section="skills"]').click();
+        await openSection(page.getByRole('dialog'), 'skills');
         const search = page.locator('.settings-pane input[type="search"]');
         await search.fill('zzzz');
         // Not a blank pane (#7410).
@@ -5909,7 +5954,7 @@ for (const locale of ['ar', 'en']) {
         });
         await page.getByRole('button', { name: /Settings/ }).first().click();
         const dialog = page.getByRole('dialog');
-        await dialog.locator('[data-section="setup"]').click();
+        await openSection(dialog, 'setup');
         await dialog.locator('.settings-setup-row').filter({ hasText: /Context window|نافذة السياق/ }).click();
         // The setting itself, not the top of the Model tab (#7403).
         await expect(page.locator('#ctx-size')).toBeFocused();
@@ -5931,7 +5976,10 @@ for (const locale of ['ar', 'en']) {
         expect(backOnTop, 'the tab title covers the Back button').toBe(true);
         await shot(page, `setup-row-jump-${locale}-top`);
         await back.click();
-        await expect(dialog.locator('[data-section="setup"]')).toHaveAttribute('aria-current', 'page');
+        await expect(dialog.locator('[data-pane="setup"]')).toBeVisible();
+        // Setup is itself one step below Models.
+        await back.click();
+        await expect(dialog.locator('[data-section="agent"]')).toHaveAttribute('aria-current', 'page');
         await expect(back).toHaveCount(0);
     });
 
@@ -5950,7 +5998,7 @@ for (const locale of ['ar', 'en']) {
         });
         await page.getByRole('button', { name: /Settings/ }).first().click();
         const dialog = page.getByRole('dialog');
-        await dialog.locator('[data-section="setup"]').click();
+        await openSection(dialog, 'setup');
         await dialog.locator('.settings-setup-row').filter({ hasText: /GPU memory|ذاكرة GPU/ }).click();
         const summary = dialog.locator('summary').filter({ has: page.locator('#settings-gpu-title') });
         await expect(summary).toBeFocused();
@@ -5977,8 +6025,8 @@ for (const locale of ['ar', 'en']) {
         test(`settings ${section} pane (${locale})`, async ({ page }) => {
             await open(page, '', locale, withSettingsPanes);
             await page.getByRole('button', { name: /Settings/ }).first().click();
-            await page.getByRole('dialog').locator(`[data-section="${section}"]`).click();
-            await expect(page.locator('.settings-pane-title')).toBeVisible();
+            await openSection(page.getByRole('dialog'), section);
+            await expect(page.locator(PAGE_TITLE)).toBeVisible();
             await expect(page.locator('.loading-text, .spin')).toHaveCount(0);
             await shot(page, `pane-${section}-${locale}`);
             expect(await audit(page)).toEqual([]);
@@ -5996,7 +6044,7 @@ for (const locale of ['ar', 'en']) {
     test(`settings advanced lists every GPU (${locale})`, async ({ page }) => {
         await open(page, '', locale, withSettingsPanes);
         await page.getByRole('button', { name: /Settings/ }).first().click();
-        await page.getByRole('dialog').locator('[data-section="advanced"]').click();
+        await openSection(page.getByRole('dialog'), 'advanced');
         await page.locator('.settings-more > summary').first().click();
         const gpus = page.locator('.status-row').filter({ hasText: /^GPU/ });
         await expect(gpus).toHaveCount(2);
@@ -6013,7 +6061,7 @@ for (const locale of ['ar', 'en']) {
     test(`old-chat deletion (${locale})`, async ({ page }) => {
         await open(page, '', locale, withSettingsPanes);
         await page.getByRole('button', { name: /Settings/ }).first().click();
-        await page.getByRole('dialog').locator('[data-section="privacy"]').click();
+        await openSection(page.getByRole('dialog'), 'privacy');
         const section = page.locator('.settings-disclosure', { has: page.locator('#retention-days') });
         await section.locator('summary').click();
         const days = page.locator('#retention-days');
@@ -6035,7 +6083,7 @@ async function openFeatures(page: Page, locale: string, view: Record<string, unk
     const sidebar = page.getByRole('button', { name: /Open sidebar/ });
     if (await sidebar.isVisible()) await sidebar.click();
     await page.getByRole('button', { name: /Settings/ }).first().click();
-    await page.getByRole('dialog').locator('[data-section="features"]').click();
+    await openSection(page.getByRole('dialog'), 'features');
     await expect(page.locator('.features-mode').first()).toBeVisible();
 }
 
@@ -6172,7 +6220,7 @@ for (const locale of ['ar', 'en']) {
         test('Memory with memory off under Features points there', async ({ page }) => {
             await open(page, '', locale, (p) => withHarness(p, harness('light')));
             await page.getByRole('button', { name: /Settings/ }).first().click();
-            await page.getByRole('dialog').locator('[data-section="memory"]').click();
+            await openSection(page.getByRole('dialog'), 'memory');
             const notice = page.locator('.settings-pane .settings-notice');
             await expect(notice).toBeVisible();
             // The saved setting still shows; Features is what keeps it from running.
@@ -6295,7 +6343,7 @@ for (const locale of ['ar', 'en']) {
             const toast = page.locator('.upload-error-toast');
             await expect(toast).toBeVisible();
             await expect(toast).not.toContainText('Server sentence');
-            await expect(toast).toContainText(locale === 'ar' ? '«الميزات»' : 'turned off under Settings › Features');
+            await expect(toast).toContainText(locale === 'ar' ? '«الميزات»' : 'turned off under Settings › Abilities › Features');
             await shot(page, `documents-${locale}-upload-features-off`);
             expect(await audit(page)).toEqual([]);
             if (locale === 'ar') expect(await untranslated(page, '.upload-error-toast')).toEqual([]);
@@ -6309,8 +6357,8 @@ test.describe('arrivals ease in (en)', () => {
         await open(page, '', 'en', withSettingsPanes);
         await page.emulateMedia({ reducedMotion: motion });
         await page.getByRole('button', { name: /Settings/ }).first().click();
-        await page.getByRole('dialog').locator('[data-section="skills"]').click();
-        await expect(page.locator('.settings-pane-title')).toBeVisible();
+        await openSection(page.getByRole('dialog'), 'skills');
+        await expect(page.locator(PAGE_TITLE)).toBeVisible();
     };
 
     // The section's height sampled every few ms for 300ms after its summary is
@@ -6350,10 +6398,10 @@ test.describe('arrivals ease in (en)', () => {
     test('a Settings tab fades in when picked', async ({ page }) => {
         await openSkills(page, 'no-preference');
         await page.locator('.settings-pane').evaluate((el) => el.setAttribute('data-was', 'skills'));
-        await page.getByRole('dialog').locator('[data-section="privacy"]').click();
+        await openSection(page.getByRole('dialog'), 'privacy');
         // A new pane element, so its entry animation plays again, and that animation is the fade.
-        const pane = page.locator('.settings-pane');
-        await expect(pane).not.toHaveAttribute('data-was', 'skills');
+        const pane = page.locator('[data-pane="privacy"] .settings-pane');
+        await expect(page.locator('[data-was="skills"]')).toHaveCount(0);
         expect(await pane.evaluate((el) => getComputedStyle(el).animationName)).toBe('fadeIn');
     });
 });
@@ -6668,8 +6716,8 @@ for (const locale of ['ar', 'en']) {
         const openConnectors = async (page: Page, rows?: unknown[], extra?: Record<string, unknown>) => {
             await open(page, '', locale, (p) => withConnectors(p, rows, extra));
             await page.getByRole('button', { name: /Settings/ }).first().click();
-            await page.getByRole('dialog').locator('[data-section="connectors"]').click();
-            await expect(page.locator('.settings-pane-title')).toBeVisible();
+            await openSection(page.getByRole('dialog'), 'connectors');
+            await expect(page.locator(PAGE_TITLE)).toBeVisible();
             await expect(page.locator('.connectors-loading')).toHaveCount(0);
         };
 
@@ -6922,7 +6970,7 @@ for (const locale of ['ar', 'en']) {
             await open(page, '', locale, (p) => withConnectors(p));
             await page.getByRole('button', { name: /Open sidebar/ }).click();
             await page.getByRole('button', { name: /Settings/ }).first().click();
-            await page.getByRole('dialog').locator('[data-section="connectors"]').click();
+            await openSection(page.getByRole('dialog'), 'connectors');
             await expect(page.locator('.connector-tile').first()).toBeVisible();
             await shot(page, `connectors-${locale}-phone`);
             expect(await audit(page)).toEqual([]);
@@ -6935,7 +6983,7 @@ for (const locale of ['ar', 'en']) {
         test(`settings messaging: discord ${state} (${locale})`, async ({ page }) => {
             await open(page, '', locale, (p) => withDiscord(p, status));
             await page.getByRole('button', { name: /Settings/ }).first().click();
-            await page.getByRole('dialog').locator('[data-section="messaging"]').click();
+            await openSection(page.getByRole('dialog'), 'messaging');
             await expect(page.locator('.messaging-card')).toBeVisible();
             await expect(page.locator('.settings-pane > .settings-hint .spin')).toHaveCount(0);
             await shot(page, `messaging-${locale}-${state}`);
@@ -6949,7 +6997,7 @@ for (const locale of ['ar', 'en']) {
     test(`settings messaging: disconnect confirmation (${locale})`, async ({ page }) => {
         await open(page, '', locale, (p) => withDiscord(p, DISCORD_STATES.connected));
         await page.getByRole('button', { name: /Settings/ }).first().click();
-        await page.getByRole('dialog').locator('[data-section="messaging"]').click();
+        await openSection(page.getByRole('dialog'), 'messaging');
         await page.locator('.messaging-footer .btn-danger').click();
         await expect(page.getByRole('alertdialog')).toBeVisible();
         await shot(page, `messaging-${locale}-disconnect`);
@@ -6961,7 +7009,7 @@ for (const locale of ['ar', 'en']) {
         await open(page, '', locale, (p) => withDiscord(p, DISCORD_STATES.pairing));
         await page.getByRole('button', { name: /Open sidebar/ }).click();
         await page.getByRole('button', { name: /Settings/ }).first().click();
-        await page.getByRole('dialog').locator('[data-section="messaging"]').click();
+        await openSection(page.getByRole('dialog'), 'messaging');
         await page.locator('.messaging-code').scrollIntoViewIfNeeded();
         await shot(page, `messaging-${locale}-phone`);
         expect(await audit(page)).toEqual([]);
@@ -6970,7 +7018,7 @@ for (const locale of ['ar', 'en']) {
 
 const openDevices = async (page: Page) => {
     await page.getByRole('button', { name: /Settings/ }).first().click();
-    await page.getByRole('dialog').locator('[data-section="devices"]').click();
+    await openSection(page.getByRole('dialog'), 'devices');
     await expect(page.locator('.devices-pane')).toBeVisible();
 };
 
@@ -7055,7 +7103,7 @@ for (const locale of ['ar', 'en']) {
 
 const openAutomations = async (page: Page) => {
     await page.getByRole('button', { name: /Settings/ }).first().click();
-    await page.getByRole('dialog').locator('[data-section="automations"]').click();
+    await openSection(page.getByRole('dialog'), 'automations');
 };
 
 for (const locale of ['ar', 'en']) {
@@ -7169,7 +7217,7 @@ for (const locale of ['ar', 'en']) {
         await open(page, '', locale, async (p) => { await withSettingsPanes(p); await withDesktopBridges(p, update); });
         await page.getByRole('button', { name: /Open sidebar/ }).click();
         await page.getByRole('button', { name: /Settings/ }).first().click();
-        await page.getByRole('dialog').locator('[data-section="general"]').click();
+        await openSection(page.getByRole('dialog'), 'general');
         const updates = page.locator('.settings-disclosure', { hasText: /Updates/ });
         await expect(updates).toBeVisible();
         await page.locator('#updates-mode').scrollIntoViewIfNeeded();
@@ -7214,7 +7262,7 @@ for (const locale of ['ar', 'en']) {
     test(`notifications on the desktop app (${locale})`, async ({ page }) => {
         await open(page, '', locale, async (p) => { await withSettingsPanes(p); await withDesktopBridges(p); });
         await page.getByRole('button', { name: /Settings/ }).first().click();
-        await page.getByRole('dialog').locator('[data-section="notifications"]').click();
+        await openSection(page.getByRole('dialog'), 'notifications');
         await expect(page.locator('#battery-floor')).toBeVisible();
         await shot(page, `notifications-${locale}-desktop`);
         expect(await audit(page)).toEqual([]);
@@ -7328,7 +7376,7 @@ for (const locale of ['ar', 'en']) {
         const sidebar = page.getByRole('button', { name: /Open sidebar/ });
         if (await sidebar.isVisible()) await sidebar.click();
         await page.getByRole('button', { name: /Settings/ }).first().click();
-        await page.getByRole('dialog').locator('[data-section="model"]').click();
+        await openSection(page.getByRole('dialog'), 'model');
         await expect(page.locator('.run-mode-card').first()).toBeVisible();
         await expect(page.getByText(/downloaded yet/)).toHaveCount(0);
         await shot(page, `model-${locale}-cloud-from-lemonade-list`);
@@ -7449,8 +7497,8 @@ for (const section of ['general', 'features', 'permissions', 'skills', 'memory',
     test(`settings ${section} pane has no leftover English`, async ({ page }) => {
         await open(page, '', 'ar', withSettingsPanes);
         await page.getByRole('button', { name: /Settings/ }).first().click();
-        await page.getByRole('dialog').locator(`[data-section="${section}"]`).click();
-        await expect(page.locator('.settings-pane-title')).toBeVisible();
+        await openSection(page.getByRole('dialog'), section);
+        await expect(page.locator(PAGE_TITLE)).toBeVisible();
         await expect(page.locator('.loading-text, .spin')).toHaveCount(0);
         await page.locator('.settings-disclosure:not([open]) > summary, .settings-more:not([open]) > summary').evaluateAll((els) => els.forEach((el) => (el as HTMLElement).click()));
         await page.waitForTimeout(100);
@@ -7745,7 +7793,7 @@ test.describe('clamped English in Arabic ends with its own "…"', () => {
             }));
         });
         await page.getByRole('button', { name: /Settings/ }).first().click();
-        await page.getByRole('dialog').locator('[data-section="skills"]').click();
+        await openSection(page.getByRole('dialog'), 'skills');
         await expect(page.locator('.skill-row-more')).toBeVisible();
         await shot(page, 'clamped-skill-ar');
         expect(await clampedBlocks(page)).toContain('skill-row-desc ltr');
@@ -7880,7 +7928,7 @@ for (const locale of ['ar', 'en']) {
     test(`GAIA's logs from Settings › Advanced, then the agent's files (${locale})`, async ({ page }) => {
         await open(page, '', locale, async (p) => { await withSettingsPanes(p); await withLogs(p, LOG_STATES[0][1]); });
         await page.getByRole('button', { name: /Settings/ }).first().click();
-        await page.getByRole('dialog').locator('[data-section="advanced"]').click();
+        await openSection(page.getByRole('dialog'), 'advanced');
         const card = page.getByRole('region', { name: locale === 'ar' ? /السجلات/ : 'Logs' });
         await expect(card).toBeVisible();
         await shot(page, `log-viewer-${locale}-settings-card`);
@@ -7917,7 +7965,7 @@ for (const locale of ['ar', 'en']) {
             }));
         });
         await page.getByRole('button', { name: /Settings/ }).first().click();
-        await page.getByRole('dialog').locator('[data-section="model"]').click();
+        await openSection(page.getByRole('dialog'), 'model');
         const notice = page.locator('.settings-notice:not(.run-mode-card .settings-notice)');
         await expect(notice).toHaveCount(1);
         await expect(page.getByText('HTTPConnectionPool')).toBeHidden();
@@ -8344,7 +8392,7 @@ for (const locale of ['ar', 'en']) {
             }));
         });
         await page.getByRole('button', { name: /Settings/ }).first().click();
-        await page.getByRole('dialog').locator('[data-section="advanced"]').click();
+        await openSection(page.getByRole('dialog'), 'advanced');
         const row = page.locator('.status-row--has-hint').first();
         await expect(row).toBeVisible();
         await expect(row).not.toContainText('gaia init');
@@ -8379,7 +8427,7 @@ for (const locale of ['ar', 'en']) {
             }));
         });
         await page.getByRole('button', { name: /Settings/ }).first().click();
-        await page.getByRole('dialog').locator('[data-section="advanced"]').click();
+        await openSection(page.getByRole('dialog'), 'advanced');
         const row = page.locator('.status-row--has-hint').first();
         await expect(row).toBeVisible();
         await expect(row).not.toContainText(/gaia init|Cloud providers still work/);
@@ -8393,7 +8441,7 @@ for (const locale of ['ar', 'en']) {
         await shot(page, `advanced-${locale}-server-down`);
         expect(await audit(page)).toEqual([]);
         await withSetup(page);
-        await page.getByRole('dialog').locator('[data-section="setup"]').click();
+        await openSection(page.getByRole('dialog'), 'setup');
         await expect(page.locator('.settings-setup-status strong')).not.toHaveText(locale === 'en' ? 'Ready' : 'جاهز');
         await shot(page, `setup-${locale}-server-down`);
         expect(await audit(page)).toEqual([]);
@@ -8407,7 +8455,7 @@ for (const locale of ['ar', 'en']) {
             }));
         });
         await page.getByRole('button', { name: /Settings/ }).first().click();
-        await page.getByRole('dialog').locator('[data-section="advanced"]').click();
+        await openSection(page.getByRole('dialog'), 'advanced');
         const card = page.getByRole('dialog').locator('.settings-card').first();
         await expect(card.locator('.status-row--has-hint')).toHaveCount(2);
         await expect(card).not.toContainText(/gaia |first message|أول رسالة/);
@@ -8497,7 +8545,7 @@ for (const locale of ['ar', 'en']) {
             }));
         });
         await page.getByRole('button', { name: /Settings/ }).first().click();
-        await page.getByRole('dialog').locator('[data-section="advanced"]').click();
+        await openSection(page.getByRole('dialog'), 'advanced');
         const section = page.locator('section[aria-label]').filter({ has: page.locator('.model-override-desc[role="status"]') }).last();
         const disclosure = page.locator('.settings-disclosure').filter({ has: section });
         if (!(await disclosure.getAttribute('open'))) await disclosure.locator('> summary').click();
@@ -8513,7 +8561,7 @@ test('a keyboard user can reach and open a section, and sees where focus is'
 , async ({ page }) => {
     await open(page, '', 'en', withSettingsPanes);
     await page.getByRole('button', { name: /Settings/ }).first().click();
-    await page.getByRole('dialog').locator('[data-section="advanced"]').click();
+    await openSection(page.getByRole('dialog'), 'advanced');
     const summary = page.locator('.settings-disclosure > summary').first();
     await expect(summary).toBeVisible();
     await summary.focus();
@@ -8534,8 +8582,8 @@ test('every disclosure is a comfortable target', async ({ page }) => {
     await open(page, '', 'en', withSettingsPanes);
     await page.getByRole('button', { name: /Settings/ }).first().click();
     for (const section of ['general', 'permissions', 'skills', 'privacy', 'advanced']) {
-        await page.getByRole('dialog').locator(`[data-section="${section}"]`).click();
-        await expect(page.locator('.settings-pane-title')).toBeVisible();
+        await openSection(page.getByRole('dialog'), section);
+        await expect(page.locator(PAGE_TITLE)).toBeVisible();
         const small = await page.locator('.settings-disclosure > summary, .settings-more > summary').evaluateAll((els) =>
             els.filter((el) => el.checkVisibility() && el.getBoundingClientRect().height < 24).map((el) => el.textContent));
         expect(small).toEqual([]);
@@ -8552,7 +8600,7 @@ test('a long data folder wraps at phone width instead of scrolling sideways', as
     });
     await page.getByRole('button', { name: /Open sidebar/ }).click();
     await page.getByRole('button', { name: /Settings/ }).first().click();
-    await page.getByRole('dialog').locator('[data-section="privacy"]').click();
+    await openSection(page.getByRole('dialog'), 'privacy');
     await expect(page.locator('.setting-path').first()).toBeVisible();
     const overflow = await page.locator('.settings-scroll').evaluate((el) => el.scrollWidth - el.clientWidth);
     expect(overflow).toBeLessThanOrEqual(0);
@@ -9252,7 +9300,7 @@ for (const locale of ['ar', 'en']) {
         test("from a connector's Personalize", async ({ page }) => {
             await open(page, '', locale, async (p) => { await withConnectors(p); await withAgentToInstall(p); });
             await page.getByRole('button', { name: /Settings/ }).first().click();
-            await page.getByRole('dialog').locator('[data-section="connectors"]').click();
+            await openSection(page.getByRole('dialog'), 'connectors');
             await expect(page.locator('.connectors-loading')).toHaveCount(0);
             await page.locator('.connector-tile-header', { hasText: 'Google' }).click();
             await page.locator('.connector-detail .connector-personalize button').click();
@@ -9312,7 +9360,7 @@ test.describe('labels once left in English are in Arabic', () => {
     test("the featured skills library's tooltip", async ({ page }) => {
         await open(page, '', 'ar', withSettingsPanes);
         await page.getByRole('button', { name: /Settings/ }).first().click();
-        await page.getByRole('dialog').locator('[data-section="skills"]').click();
+        await openSection(page.getByRole('dialog'), 'skills');
         const chip = page.locator('.skill-link-chip');
         await expect(chip).toHaveAttribute('title', arabicText);
         // The English description belongs in the bracketed English half only.
@@ -9329,7 +9377,7 @@ test.describe('labels once left in English are in Arabic', () => {
             ] } }));
         });
         await page.getByRole('button', { name: /Settings/ }).first().click();
-        await page.getByRole('dialog').locator('[data-section="model"]').click();
+        await openSection(page.getByRole('dialog'), 'model');
         await expect(page.getByRole('radio').first()).toBeVisible();
         await expect(page.getByRole('radio', { name: /AMD/ })).toHaveCount(0);
     });
@@ -11586,7 +11634,7 @@ for (const locale of ['ar', 'en']) {
             });
         });
         await page.getByRole('button', { name: /Settings/ }).first().click();
-        await page.getByRole('dialog').locator('[data-section="skills"]').click();
+        await openSection(page.getByRole('dialog'), 'skills');
         const field = page.locator('.skill-link-form input');
         await field.fill(SKILL_LINK);
         await field.press('Enter');
@@ -12705,7 +12753,7 @@ for (const locale of ['ar', 'en']) {
             await open(page, '', locale, (p) => p.route('**/api/system/model-server', (route) => route.fulfill({ json: info })));
             await page.getByRole('button', { name: /Settings/ }).first().click();
             const dialog = page.getByRole('dialog');
-            await dialog.locator('[data-section="advanced"]').click();
+            await openSection(dialog, 'advanced');
             await dialog.locator('[data-settings-target="model-server"] > summary').click();
             const toggle = dialog.getByRole('switch', { name: locale === 'en' ? 'Experimental backends' : /Experimental backends/ });
             await toggle.scrollIntoViewIfNeeded();

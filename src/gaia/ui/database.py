@@ -26,6 +26,7 @@ from gaia.utils.sqlite_wal import enable_wal
 
 from .chat_icons import icon_from_title, icon_of
 from .chat_search import fold, snippet
+from .turn_insights import timed_performance, with_timed_speeds
 
 #: Starts the ``file_hash`` of a row whose file is waiting to be read.
 WAITING_HASH_PREFIX = "waiting:"
@@ -1578,7 +1579,9 @@ class ChatDatabase:
                     msg["agent_steps"] = None
             if msg.get("inference_stats"):
                 try:
-                    msg["inference_stats"] = json.loads(msg["inference_stats"])
+                    msg["inference_stats"] = with_timed_speeds(
+                        json.loads(msg["inference_stats"])
+                    )
                 except (json.JSONDecodeError, TypeError):
                     msg["inference_stats"] = None
             if msg.get("page_elements"):
@@ -1787,7 +1790,7 @@ class ChatDatabase:
                     {
                         "message_id": row["id"],
                         "created_at": row["created_at"],
-                        **performance,
+                        **timed_performance(performance),
                     }
                 )
         return turns
@@ -2677,7 +2680,7 @@ class ChatDatabase:
                 logger.warning("Skipping a message with unreadable inference_stats")
                 continue
             if isinstance(stats, dict):
-                out.append(stats)
+                out.append(with_timed_speeds(stats))
         return out
 
     # ── Cloud spending ────────────────────────────────────────────────
