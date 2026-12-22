@@ -3939,17 +3939,13 @@ public:
         if (quotesAFailure(line, from, length)) return true;
 
         const std::string said = detail::lowerAscii(line.substr(from, length));
-        const auto endsWith = [&said](const char* tail) {
-            const std::string t = tail;
-            return said.size() >= t.size() && said.compare(said.size() - t.size(), t.size(), t) == 0;
+        const auto endsInAny = [&said](std::initializer_list<const char*> tails) {
+            return std::any_of(tails.begin(), tails.end(), [&said](const char* t) { return detail::endsWith(said, t); });
         };
-        if (endsWith("find") || endsWith("locate") || endsWith("see") || endsWith("contain")) {
-            return objectShown(line.substr(from + length));
-        }
-        if (said.compare(0, 13, "no such file ") == 0 || said.compare(0, 18, "no such directory ") == 0) return any_;
-        const bool ofExistence = endsWith("exist") || endsWith("found") || endsWith("missing") || endsWith("absent") ||
-                                 endsWith("available");
-        if (!ofExistence || said.compare(0, 3, "no ") == 0) return false;
+        if (endsInAny({"find", "locate", "see", "contain"})) return objectShown(line.substr(from + length));
+        if (detail::startsWith(said, "no such file ") || detail::startsWith(said, "no such directory ")) return any_;
+        const bool ofExistence = endsInAny({"exist", "found", "missing", "absent", "available"});
+        if (!ofExistence || detail::startsWith(said, "no ")) return false;
         return subjectShown(line.substr(0, from));
     }
 
