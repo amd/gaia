@@ -530,7 +530,8 @@ protected:
     void advanceClockForTest(std::chrono::steady_clock::duration d) { clockSkew_ += d; }
 
     /// This agent holds a chat: its turns go to the model's conversation slot
-    /// (LemonadeClient::conversationSlot). A helper running beside it leaves this off.
+    /// (LemonadeClient::conversationSlot); side questions and summaries never do.
+    /// A helper running beside it leaves this off.
     void setPinsConversationSlot(bool pins) { pinsConversationSlot_ = pins; }
 
     /// Initialize the agent after construction.
@@ -1027,6 +1028,8 @@ private:
     // A summary call is running: thinking off, and at most this many seconds.
     int sideCallTimeoutSec_ = 0;
     bool pinsConversationSlot_ = false;
+    // callLlmResilient is sending the chat's own history: the one call that may take its slot.
+    bool chatCall_ = false;
 
     // Security: persistent allowed-tools store (shared with tools_)
     std::shared_ptr<AllowedToolsStore> allowedToolsStore_;

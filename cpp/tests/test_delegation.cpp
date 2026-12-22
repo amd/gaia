@@ -388,6 +388,32 @@ TEST(ConversationSlot, TheChatIsPinnedToSlotZeroAndHelpersAreNot) {
     EXPECT_EQ(bodies.back().value("id_slot", -1), 0);
 }
 
+TEST(ConversationSlot, ASideQuestionToTheModelLeavesTheChatsSlotAlone) {
+    Workdir w;
+    RoutedServer server([](const json& body) {
+        if (has(text(body), "The user asked GAIA to remember something")) {
+            return RoutedServer::Reply{answer("my dog is called Pixel")};
+        }
+        return RoutedServer::Reply{answer("I have saved that your dog is called Pixel.")};
+    });
+    server.setHealth(R"({"status":"ok","all_models_loaded":[{"model_name":"mock-model","recipe":"llamacpp",)"
+                     R"("recipe_options":{"ctx_size":65536,"llamacpp_args":"--parallel 3"}}]})");
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+    agent.processQuery("Remember that my dog is called Pixel.", 4);
+    int asides = 0, turns = 0;
+    for (const auto& b : server.bodies()) {
+        if (has(text(b), "The user asked GAIA to remember something")) {
+            ++asides;
+            EXPECT_FALSE(b.contains("id_slot")) << "a side question would overwrite the chat's cached prompt";
+        } else {
+            ++turns;
+            EXPECT_EQ(b.value("id_slot", -1), 0);
+        }
+    }
+    EXPECT_GE(asides, 1) << "the claimed save without a remember call asks the model for the fact";
+    EXPECT_GE(turns, 1);
+}
+
 TEST(ConversationSlot, OneSlotOrAnotherRecipeSendsNoSlot) {
     for (const char* entry : {R"({"model_name":"mock-model","recipe":"llamacpp","recipe_options":{"ctx_size":65536}})",
                               R"({"model_name":"mock-model","recipe":"llamacpp","recipe_options":)"
