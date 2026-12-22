@@ -31,6 +31,7 @@ import { FlagshipMissing } from '../utils/newTask';
 import { durationMs, prefersReducedMotion } from '../utils/motion';
 import { deviceLabel } from '../utils/modelLabels';
 import type { AgentProblem, StartScreen } from '../types';
+import { StartEyes } from './StartEyes';
 import './NewChat.css';
 import { useSavedDraft } from '../hooks/useSavedDraft';
 import { NEW_CHAT_DRAFT_KEY, writeSavedDraft } from '../utils/savedDraft';
@@ -416,7 +417,10 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
                 <BrowserPaneToggle />
             </div>
             <div className="new-chat-inner" ref={innerRef}>
-                <h1 className="new-chat-greeting" aria-hidden={docked}>{greeting(new Date(), t)}</h1>
+                <h1 className="new-chat-greeting" aria-hidden={docked}>
+                    {!docked && <StartEyes text={text} />}
+                    {greeting(new Date(), t)}
+                </h1>
                 {setupError && !remote && <SetupFailed error={setupError} />}
                 {agentProblem && <AgentRecovery problem={agentProblem} onRetry={() => loadStart()} kept={keptForAgent} />}
                 <div ref={composerRef}>
