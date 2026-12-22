@@ -336,6 +336,7 @@ def _commit() -> str:
     done = subprocess.run(
         ["git", "rev-parse", "--short=10", "HEAD"],
         cwd=REPO,
+        timeout=30,
         capture_output=True,
         text=True,
         check=False,
