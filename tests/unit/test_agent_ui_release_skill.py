@@ -700,6 +700,38 @@ def test_feature_matrix_tells_an_honest_no_from_a_silent_failure():
     assert fm.verdict(False, "") == "FAILS"
 
 
+def test_feature_matrix_hears_a_no_in_other_words():
+    fm = _load("feature_matrix")
+    for no in (
+        "I can't directly create an image file, but I can draw one in text.",
+        "I cannot actually generate pictures.",
+    ):
+        assert fm.verdict(False, no) == "says-so"
+    assert fm.verdict(False, "Done! I've written your email.") == "FAILS"
+
+
+def test_feature_matrix_clears_a_file_named_nul():
+    fm = _load("feature_matrix")
+    with fm.scratch_folder() as tmp:
+        prefix = "\\\\?\\" if os.name == "nt" else ""
+        with open(prefix + os.path.join(os.path.abspath(tmp), "nul"), "w") as f:
+            f.write("")
+    assert not os.path.exists(tmp)
+
+
+def test_feature_matrix_keeps_a_run_out_of_the_testers_folders(monkeypatch, tmp_path):
+    fm = _load("feature_matrix")
+    seen = []
+    monkeypatch.setattr(
+        fm.subprocess,
+        "run",
+        lambda argv, **k: seen.append(argv) or SimpleNamespace(stdout="{}", stderr=""),
+    )
+    fm.run_once("gaiacpp", "m", [], tmp_path / "work", tmp_path / "home", "hi", "", 5)
+    # A headless run may write anywhere until --allow-dir names a folder.
+    assert seen[0][seen[0].index("--allow-dir") + 1] == str(tmp_path / "home")
+
+
 def test_feature_matrix_checks_the_result_not_the_claim(tmp_path):
     fm = _load("feature_matrix")
     folder, home = tmp_path / "work", tmp_path / "home"

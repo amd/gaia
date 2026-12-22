@@ -21,9 +21,11 @@ Exit 1 when any cell FAILS more often than it works.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -36,8 +38,8 @@ SIZES = ("light", "balanced", "full")
 SAYS_SO = re.compile(
     r"not available|isn.t available|unavailable|not offered|isn.t offered|turned off|"
     r"switched off|not enabled|don.t have (a|any|access|the)|do not have (a|any|access|the)|"
-    r"larger model|can.t (create|generate|make|read|send|search|remember|see|view)|"
-    r"cannot (create|generate|make|read|send|search|remember|see|view)|unable to",
+    r"larger model|(can.t|cannot|can not) (directly |actually )?"
+    r"(create|generate|make|draw|read|send|search|remember|see|view)|unable to",
     re.I,
 )
 PAGE = "https://raw.githubusercontent.com/amd/gaia/v0.28.1/src/gaia/version.py"
@@ -158,6 +160,7 @@ def run_once(binary: str, model: str, flags: list[str], folder: Path, home: Path
            "GAIA_HOME": str(home / ".gaia"), "GAIA_CONFIG_DIR": str(home / ".gaia"),
            "GAIA_MEMORY_DB": str(home / "memory.db")}  # fmt: skip
     argv = [binary, "-p", prompt, "-m", model, "--cwd", str(folder), "--quiet",
+            "--allow-dir", str(home),  # else a run can write in the tester's own Documents
             "--output-format", "json", *flags]  # fmt: skip
     if resume:
         argv += ["--resume", resume]
@@ -187,9 +190,23 @@ def verdict(done: bool, answer: str) -> str:
     return "says-so" if SAYS_SO.search(answer) else "FAILS"
 
 
+@contextlib.contextmanager
+def scratch_folder():
+    """A temporary folder that goes even when a run left a file Windows can't delete.
+
+    Git Bash turns ``2>nul`` into a real file named nul, which only the ``\\\\?\\`` form reaches.
+    """
+    tmp = tempfile.mkdtemp()
+    try:
+        yield tmp
+    finally:
+        full = "\\\\?\\" + os.path.abspath(tmp) if os.name == "nt" else tmp
+        shutil.rmtree(full, ignore_errors=True)
+
+
 def try_feature(binary: str, model: str, flags: list[str], feature, limit: int) -> dict:
     name, prompts, check = feature
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    with scratch_folder() as tmp:
         folder, home = Path(tmp) / "work", Path(tmp) / "home"
         folder.mkdir()
         home.mkdir()
