@@ -67,14 +67,14 @@ describe('Needs you', () => {
 
         expect(headings()).toEqual(['Needs you', 'Today']);
         const needsYou = groupOf('Needs you');
-        expect(within(needsYou).getByRole('button', { name: 'Plan the trip, Waiting for you' })).toBeInTheDocument();
+        expect(within(needsYou).getByRole('button', { name: 'Plan the trip, Needs your OK' })).toBeInTheDocument();
         expect(within(groupOf('Today')).queryByText('Plan the trip')).not.toBeInTheDocument();
     });
 
     it('also lists background chats the backend reports as waiting on a question', () => {
         useChatStore.setState({ runningSessionIds: ['a'], awaitingBySession: { a: 'question' } });
         render(<Sidebar onNewChat={vi.fn()} />);
-        expect(within(groupOf('Needs you')).getByText('Fix the build')).toBeInTheDocument();
+        expect(within(groupOf('Needs you')).getByRole('button', { name: 'Fix the build, Has a question' })).toBeInTheDocument();
     });
 
     it('leaves Needs you once the prompt is answered', () => {
@@ -86,11 +86,75 @@ describe('Needs you', () => {
             notifications: [{ ...prompt('b'), response: 'allow' }],
         }));
         expect(headings()).toEqual(['Today']);
-        expect(screen.getByRole('button', { name: 'Plan the trip, Running' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Plan the trip, Working' })).toBeInTheDocument();
     });
 });
 
 describe('row status', () => {
+    const row = (title: string) => within(list()).getByText(title).closest('.sb-row') as HTMLElement;
+    const line = (title: string) => row(title).querySelector('.sb-row-status')?.textContent ?? null;
+    const ring = (title: string) => row(title).querySelector('.sb-row-lead .status-ring')?.className ?? null;
+
+    it('gives each state its own mark, and words only where there is news', () => {
+        const at = new Date(2026, 8, 29, 11, 3).toISOString();
+        useChatStore.setState({
+            sessions: [
+                chat('run', 'Running one'), chat('ask', 'Asking one', { updated_at: at }),
+                chat('new', 'Fresh reply', { last_run_status: 'done', unread: true, updated_at: at }),
+                chat('bad', 'Broken one', { last_run_status: 'failed', unread: true, updated_at: at }),
+                chat('badread', 'Broken and read', { last_run_status: 'failed' }),
+                chat('halt', 'Stopped one', { last_run_status: 'stopped', unread: true, updated_at: at }),
+                chat('old', 'Old reply', { last_run_status: 'done' }),
+            ],
+            runningSessionIds: ['run', 'ask'], awaitingBySession: { ask: 'question' },
+        });
+        render(<Sidebar onNewChat={vi.fn()} />);
+        expect([ring('Running one'), line('Running one')]).toEqual(['status-ring is-working', 'Working']);
+        expect(ring('Asking one')).toBe('status-ring is-needs');
+        expect(line('Asking one')).toMatch(/^Has a question57 min/);
+        expect(ring('Fresh reply')).toBe('status-ring is-ready');
+        expect(line('Fresh reply')).toMatch(/^Ready57 min/);
+        expect(line('Broken one')).toMatch(/^Failed57 min/);
+        expect([ring('Broken and read'), line('Broken and read')]).toEqual(['status-ring is-failed', null]);
+        // A turn the user stopped is not a finished answer.
+        expect(ring('Stopped one')).toBe('status-ring is-stopped');
+        expect(line('Stopped one')).toMatch(/^Stopped/);
+        // Finished and read: one plain line, its icon slot free.
+        expect([ring('Old reply'), line('Old reply')]).toEqual([null, null]);
+        expect(row('Old reply').querySelector('.sb-row-lead')).toBeEmptyDOMElement();
+        expect(row('Old reply').querySelector('.sb-row-time')).toBeNull();
+    });
+
+    it('says which step the open chat is on, and only there', () => {
+        useChatStore.setState({
+            runningSessionIds: ['a', 'b'], currentSessionId: 'a',
+            agentSteps: [{ id: 1, type: 'tool', label: 'Reading notes.md', narration: 'Reading notes.md', tool: 'read_file', active: true, timestamp: 1 }],
+        });
+        render(<Sidebar onNewChat={vi.fn()} />);
+        expect(row('Fix the build').querySelector('.sb-row-detail')).toHaveTextContent('Reading file');
+        expect(line('Plan the trip')).toBe('Working');
+        act(() => useChatStore.setState({ agentSteps: [] }));
+        expect(line('Fix the build')).toBe('Working');
+    });
+
+    it('tells chats with the same title apart by when they were used', () => {
+        useChatStore.setState({ sessions: [
+            chat('a', 'Weekly report', { updated_at: new Date(2026, 8, 29, 9, 5).toISOString() }),
+            chat('b', 'Weekly report', { updated_at: new Date(2026, 8, 29, 11, 40).toISOString() }),
+            chat('c', 'Budget'),
+        ] });
+        render(<Sidebar onNewChat={vi.fn()} />);
+        const times = [...list().querySelectorAll('.sb-row-time')].map((n) => n.textContent);
+        expect(times).toHaveLength(2);
+        expect(new Set(times).size).toBe(2);
+    });
+
+    it('keeps every place and every control at the foot of the sidebar in view', () => {
+        render(<Sidebar onNewChat={vi.fn()} onMobileAccess={vi.fn()} />);
+        for (const name of ['New chat', 'Memory', 'Usage', 'Scheduled', 'Connectors', 'Documents', 'Skills', 'Settings', /Notifications/, /Mobile access/])
+            expect(screen.getAllByRole('button', { name })[0], String(name)).toBeVisible();
+    });
+
     it('shows running, queued with its place in line, failed, and an unread finished chat', () => {
         useChatStore.setState({
             sessions: [
@@ -103,11 +167,11 @@ describe('row status', () => {
             runningSessionIds: ['a', 'b'], queuedSessionIds: ['b'],
         });
         render(<Sidebar onNewChat={vi.fn()} />);
-        expect(screen.getByRole('button', { name: 'Running one, Running' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Running one, Working' })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Queued one, Waiting for the GPU, 1st in line' })).toBeInTheDocument();
         expect(screen.getByText('1st in line')).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Broken one, Failed' })).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Fresh reply, Done, unread' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Fresh reply, Ready, unread' })).toBeInTheDocument();
         // A read reply needs no dot.
         expect(screen.getByRole('button', { name: 'Old reply' })).toBeInTheDocument();
     });
@@ -123,7 +187,7 @@ describe('row status', () => {
             const note = document.querySelector('.sb-row-queue')!;
             expect(stripIsolates(note.textContent!)).toBe('رقم 1 في الدور (1st in line)');
             // The note sits under the title, not beside it in the title's row.
-            expect(note.parentElement).toBe(screen.getByText('Weekly grocery plan for the family').parentElement);
+            expect(note.parentElement).toBe(screen.getByText('Weekly grocery plan for the family').closest('.sb-row-text'));
             expect(note.parentElement!.className).toBe('sb-row-text');
         } finally {
             act(() => useChatStore.getState().setLocale('en'));
@@ -158,7 +222,7 @@ describe('row status', () => {
             sessions: [chat('a', 'Fresh reply', { last_run_status: 'done', unread: true })],
         });
         render(<Sidebar onNewChat={vi.fn()} />);
-        fireEvent.click(screen.getByRole('button', { name: 'Fresh reply, Done, unread' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Fresh reply, Ready, unread' }));
 
         await waitFor(() => expect(mockedApi.markSessionRead).toHaveBeenCalledWith('a'));
         expect(useChatStore.getState().sessions[0].unread).toBe(false);

@@ -1897,14 +1897,18 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 Your chats \342\200\272 The sidebar",
-     "- **Sidebar:** search, New chat, **Memory**, **Scheduled**, **Connectors**,\n"
+     "- **Sidebar:** search, New chat, **Memory**, **Usage**, **Scheduled**, **Connectors**,\n"
          "  **Documents** and **Skills**, then your chats. Memory opens as a page;\n"
          "  Scheduled and Documents open as dialogs over your chat; Connectors and\n"
          "  Skills open their tabs in Settings.\n"
          "  **Needs you** at the top holds chats waiting on a permission or a question;\n"
          "  **Pinned** comes next, then Today, Yesterday, Previous 7 days\n"
-         "  and older. A dot on each chat says whether it is running, waiting for you, done\n"
-         "  or failed; a finished chat keeps its dot until you open it. Eval and\n"
+         "  and older. A ring and a word on each chat say how it stands: **Working**,\n"
+         "  **Needs your OK**, **Has a question**, **Ready**, **Stopped** or **Failed**. A finished chat keeps\n"
+         "  its ring and word until you open it, then goes back to a plain line; a failed\n"
+         "  one keeps its ring until your next message. The chat you have open also says\n"
+         "  which step it is on. Chats with the same title show when each was last used,\n"
+         "  so you can tell them apart. Eval and\n"
          "  scheduled runs are hidden behind **Show background runs** at the end of\n"
          "  the list. To rename a chat, double-click it or click the pencil on its row;\n"
          "  Enter saves, Escape cancels. Right-click any chat in the sidebar to open its\n"
@@ -1913,8 +1917,12 @@ constexpr SectionEntry kSections[] = {
          "  for 10 seconds; Undo brings it back where it was. On a phone, each chat has one\n"
          "  **\342\213\257** button instead of the pencil, pin and delete icons; it opens the same\n"
          "  menu, and Delete acts at once the same way. At the bottom: where answers are generated\n"
-         "  right now (the place, such as Local or Fireworks AI, above the model's name;\n"
-         "  hover for the full text),\n"
+         "  right now (the place, such as Local or Fireworks AI, above the model's name;",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 Your chats \342\200\272 The sidebar",
+     "  hover for the full text),\n"
          "  notifications, mobile access and Settings. Collapse it with `Ctrl+B` (`\342\214\230B` on macOS).",
      "",
      ""},
@@ -3460,7 +3468,7 @@ constexpr SectionEntry kSections[] = {
      "settings.general"},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 Settings \342\200\272 General",
-     "**Colors** keeps the warm gray look by default. Pick one of eight palettes\n"
+     "**Colors** uses Slate, a neutral gray, by default. Pick one of eight palettes\n"
          "instead (Stone and ink, Blue marble, Glacier, Forest floor, Sage and mist,\n"
          "Basalt and lichen, Graphite and gold, Dusk), or **Custom** to choose your own\n"
          "accent and background tint. Each works in light and dark, and with custom\n"

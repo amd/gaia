@@ -42,6 +42,10 @@
 .status-word.is-working {
     --status: var(--status-working);
 }
+/* A step under way in a chat: GAIA's eyes are the moving part there, so this one is still. */
+.status-ring.is-current {
+    --status: var(--text-primary);
+}
 .status-ring.is-needs,
 .status-word.is-needs {
     --status: var(--status-needs);
@@ -89,7 +93,8 @@
 }
 
 /* Done long ago, or not started: the shape without the colour. */
-.flow-steps-done .status-ring {
+.flow-steps-done .status-ring,
+.agent-activity .status-ring.is-ready {
     --status: var(--text-muted);
 }
 

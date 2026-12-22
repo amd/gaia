@@ -337,43 +337,42 @@
     height: 1.4em;
 }
 
-/* Title, then its time; every other line spans both. */
 .sb-row-text {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    align-items: center;
-    row-gap: 2px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
     flex: 1;
     min-width: 0;
 }
 
-.sb-row-text > .sb-row-title {
-    grid-column: 2;
+/* The title comes first: a time that doesn't fit beside it moves under it. */
+.sb-row-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 8px;
+    min-width: 0;
 }
 
-.sb-row-text > .sb-row-icon {
-    grid-column: 1;
-    margin-inline-end: 6px;
+.sb-row-name {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 100%;
 }
 
 .sb-row-time {
-    grid-column: 3;
-    margin-inline-start: 8px;
     color: var(--text-muted);
     font-size: var(--fs-label);
     font-variant-numeric: tabular-nums;
 }
 
-/* The row's buttons take the time's place. */
+/* The row's buttons take the time's place, and the row keeps its height. */
 .sb-row:hover .sb-row-time,
 .sb-row:focus-within .sb-row-time {
-    display: none;
-}
-
-.sb-row-text > .sb-row-status,
-.sb-row-text > .sb-row-snippet,
-.sb-row-text > .sb-row-queue {
-    grid-column: 1 / -1;
+    visibility: hidden;
 }
 
 /* One coloured word, then what it is about, quietly. */

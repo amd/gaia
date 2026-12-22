@@ -54,7 +54,7 @@
     /* ── Light theme (the default) ──────────────────────────────────
      * Three layers and no more: a pale neutral ground, white raised
      * surfaces, and a deeper sidebar whose chosen row is white. The steps
-     * between them are held in styles/__tests__/layers.test.ts. */
+     * between them are held in styles/__tests__/palettes.test.ts. */
 
     /* Accent — Muted brass. Marks only what can be acted on: actions,
      * links, focus, an on switch, a chosen option. Status keeps its own
@@ -245,7 +245,7 @@
     /* ── Dark theme ─────────────────────────────────────────────────
      * Near-black neutral ground, a darker sidebar, and raised surfaces
      * that step clearly lighter: a shadow alone disappears on a dark
-     * ground. The steps are held in styles/__tests__/layers.test.ts. */
+     * ground. The steps are held in styles/__tests__/palettes.test.ts. */
 
     --accent: #D9B77C;
     --accent-light: #E0C494;

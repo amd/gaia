@@ -1163,14 +1163,14 @@ function StageList({ steps, stages, running, awaitingUser = false, moodHost = fa
     );
 }
 
-/** The same rings the chat list uses, so a stage and a chat say "working" alike. */
+/** A plan's marks, in the same shapes the chat list uses. */
 export const PLAN_RING: Record<StageMark, RingStatus> = {
     done: 'ready', running: 'working', waiting: 'needs', failed: 'failed', stopped: 'stopped', pending: 'idle',
 };
 
 /** A stage's mark: ticked, under way, waiting on the user, stopped short or not started. */
 function StageIcon({ status }: { status: StageMark }) {
-    return <StatusRing status={PLAN_RING[status]} />;
+    return <StatusRing status={status === 'running' ? 'current' : PLAN_RING[status]} />;
 }
 
 const STEPS_WINDOW_MIN_ROWS = 8;
@@ -1925,7 +1925,7 @@ const PLAN_STATUS_LABEL: Record<PlanItemStatus, MessageKey> = {
 };
 
 function PlanStatusIcon({ status }: { status?: PlanItemStatus }) {
-    return <StatusRing status={PLAN_RING[status ?? 'pending']} size={14} />;
+    return <StatusRing status={status === 'running' ? 'current' : PLAN_RING[status ?? 'pending']} size={14} />;
 }
 
 /** The plan as a checklist: each step done, running, failed or not started. */

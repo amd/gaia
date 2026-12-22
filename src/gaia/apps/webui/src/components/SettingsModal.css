@@ -291,7 +291,7 @@
 .toggle-track {
     position: absolute;
     inset: 0;
-    background: var(--border);
+    background: var(--border-control);
     border-radius: 999px;
     transition: background var(--duration) var(--ease);
     cursor: pointer;

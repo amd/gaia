@@ -22,7 +22,8 @@
 
 import { defineConfig } from '@playwright/test';
 
-const PORT = 5315;
+// Another checkout may be running the same suite on this machine: give each its own port.
+const PORT = Number(process.env.GAIA_VISUAL_PORT ?? 5315);
 const executablePath = process.env.GAIA_VISUAL_CHROMIUM || undefined;
 
 export default defineConfig({
