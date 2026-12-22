@@ -232,7 +232,8 @@ std::ostream& StdioServer::log() { return options_.log ? *options_.log : std::ce
 void StdioServer::write(const json& event) {
     const std::string type = event.value("type", "");
     const auto& known = eventTypes();
-    if (std::find(known.begin(), known.end(), type) == known.end()) {
+    const bool embedderOnly = type == "reasoning" && options_.reasoningDeltas;  // never sent to the TUI
+    if (!embedderOnly && std::find(known.begin(), known.end(), type) == known.end()) {
         throw std::logic_error("gaiacpp --stdio tried to write a '" + type + "' event, which the TUI can't read");
     }
     if (hostGone_) return;
@@ -639,12 +640,14 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
     return result;
 }
 
-json StdioServer::switchableModels() {
+json StdioServer::switchableModels() { return switchableChatModels(agent_); }
+
+json switchableChatModels(GaiaAgent& agent) {
     static const std::set<std::string> notChat = {"embeddings", "image", "reranker", "reranking", "transcription",
                                                   "realtime-transcription", "tts", "audio-generation",
                                                   "voice-design", "classification", "upscaling", "3d",
                                                   "video", "image-to-video"};
-    const json catalog = agent_.lemonade().listModels(true);
+    const json catalog = agent.lemonade().listModels(true);
     if (!catalog.is_object() || !catalog.contains("data") || !catalog["data"].is_array()) {
         throw std::runtime_error("its model list had no 'data' array");
     }
@@ -885,6 +888,7 @@ int StdioServer::run() {
         JsonEventOptions wire;
         wire.schema = JsonEventSchema::Stdio;
         wire.confirmTimeout = options_.confirmTimeout;
+        wire.reasoningDeltas = options_.reasoningDeltas;
         wire.sink = [this](const json& event) { write(event); };
         wire.shellNote = [this](const std::string& command) { return agent_.shellApprovalNote(command); };
         wire.toolNote = [this](const std::string& tool) { return agent_.automationDeliveryWarning(tool); };
