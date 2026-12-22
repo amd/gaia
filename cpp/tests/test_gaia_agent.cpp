@@ -3494,12 +3494,99 @@ TEST(GaiaAgentTest, AnUnreadableMemoryStoreSaysWhatToDoAndIsLeftAlone) {
         FAIL() << "a file that is not a database must not open as a memory store";
     } catch (const std::runtime_error& e) {
         const std::string what = e.what();
-        EXPECT_NE(what.find("--no-memory"), std::string::npos) << what;
-        EXPECT_NE(what.find("memory.db"), std::string::npos) << what;
+        EXPECT_EQ(what.rfind("GAIA's memory file is damaged: " + o.memoryPath, 0), 0u) << what;
+        EXPECT_NE(what.find("`gaia repair memory`"), std::string::npos) << what;
+        for (const char* raw : {"PRAGMA", "code=", "statement", "not a database"}) {
+            EXPECT_EQ(what.find(raw), std::string::npos) << what;
+        }
     }
     std::ifstream in(store, std::ios::binary);
     const std::string after((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     EXPECT_EQ(after, junk);
+}
+
+// Only its first page survived, as when a power cut leaves the rest unwritten.
+TEST(GaiaAgentTest, AMemoryStoreDamagedPastItsFirstPageIsNamedAsDamaged) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const fs::path store = w.path / "memory.db";
+    { MemoryStore made(store.u8string()); }
+    std::string bytes;
+    {
+        std::ifstream in(store, std::ios::binary);
+        bytes.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    }
+    ASSERT_GT(bytes.size(), 8192u);
+    for (size_t i = 4096; i < bytes.size(); ++i) bytes[i] = static_cast<char>((i * 7919) >> 3);
+    { std::ofstream(store, std::ios::binary | std::ios::trunc) << bytes; }
+    GaiaAgent::Options o = optionsFor(w);
+    o.memoryPath = store.u8string();
+    mock.pushResponse(answer("fig"));
+    try {
+        GaiaAgent agent(cfgFor(mock), o);
+        const json r = agent.processQuery("Reply with only: fig");
+        FAIL() << "a damaged memory store must be named, got " << r.dump();
+    } catch (const std::runtime_error& e) {
+        const std::string what = e.what();
+        EXPECT_EQ(what.rfind("GAIA's memory file is damaged: ", 0), 0u) << what;
+        EXPECT_EQ(what.find("code="), std::string::npos) << what;
+    }
+}
+
+// The file opens, and only reading the memories meets the damage.
+TEST(GaiaAgentTest, AMemoryStoreWithADamagedPageIsNamedWhenATurnReadsIt) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const fs::path store = w.path / "memory.db";
+    {
+        MemoryStore made(store.u8string());
+        for (int i = 0; i < 60; ++i) {
+            made.remember("Marker" + std::to_string(i) + " is kept in drawer " + std::to_string(i * 37) +
+                          std::string(200, static_cast<char>('a' + i % 26)));
+        }
+    }
+    std::string bytes;
+    {
+        std::ifstream in(store, std::ios::binary);
+        bytes.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    }
+    size_t hit = 0;
+    for (size_t page = 4096; page + 4096 <= bytes.size(); page += 4096) {
+        if (bytes[page] != 13 || bytes.substr(page, 4096).find("is kept in drawer") == std::string::npos) continue;
+        std::fill(bytes.begin() + static_cast<std::ptrdiff_t>(page),
+                  bytes.begin() + static_cast<std::ptrdiff_t>(page + 4096), '\xff');
+        ++hit;
+    }
+    ASSERT_GT(hit, 0u);
+    { std::ofstream(store, std::ios::binary | std::ios::trunc) << bytes; }
+    GaiaAgent::Options o = optionsFor(w);
+    o.memoryPath = store.u8string();
+    mock.pushResponse(answer("fig"));
+    std::string what;
+    try {
+        GaiaAgent agent(cfgFor(mock), o);
+        what = agent.processQuery("Reply with only: fig").dump();
+    } catch (const std::runtime_error& e) {
+        what = e.what();
+    }
+    EXPECT_EQ(what.rfind("GAIA's memory file is damaged: ", 0), 0u) << what;
+    EXPECT_EQ(what.find("code="), std::string::npos) << what;
+}
+
+TEST(GaiaAgentTest, AMemoryStoreThatIsNotDamagedIsNotSentToTheRepair) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.memoryPath = (w.path / "memory.db").u8string();
+    fs::create_directories(w.path / "memory.db");  // a folder where the file belongs
+    try {
+        GaiaAgent agent(cfgFor(mock), o);
+        FAIL() << "a folder must not open as a memory store";
+    } catch (const std::runtime_error& e) {
+        const std::string what = e.what();
+        EXPECT_EQ(what.find("damaged"), std::string::npos) << what;
+        EXPECT_NE(what.find("--no-memory"), std::string::npos) << what;
+    }
 }
 
 TEST(GaiaAgentTest, AUnitPriceForAnOrderLineIsSentBack) {

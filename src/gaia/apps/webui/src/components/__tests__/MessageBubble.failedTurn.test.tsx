@@ -118,6 +118,36 @@ describe('describeFailedTurn', () => {
     });
 });
 
+describe('a turn that failed because the memory file is damaged', () => {
+    const SAID = "GAIA's memory file is damaged: C:\\Users\\you\\.gaia\\memory.db. Nothing was changed. "
+        + 'Open Memory and press Repair memory to set it aside and keep the memories that can still be read.';
+    afterEach(() => useChatStore.setState({ locale: 'en', showMemoryDashboard: false }));
+
+    it('says so in one sentence and opens Memory, where the repair is', () => {
+        const { container } = renderFailed(SAID, { onTryAgain: () => {} });
+        expect(screen.getByText("GAIA's memory file is damaged")).toBeInTheDocument();
+        expect(screen.queryByText('Something went wrong')).toBeNull();
+        expect(container.querySelector('.msg-failed-lead')?.textContent).toContain('press Repair memory');
+        expect((container.querySelector('details.msg-failed-details') as HTMLDetailsElement).open).toBe(false);
+        expect(screen.queryByRole('button', { name: 'Model server log' })).toBeNull();
+        expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Open Memory' }));
+        expect(useChatStore.getState().showMemoryDashboard).toBe(true);
+    });
+
+    it('reads in the UI language', () => {
+        useChatStore.setState({ locale: 'de' });
+        const { container } = renderFailed(SAID);
+        expect(container.querySelector('.error-banner')?.textContent).toContain('beschädigt');
+        expect(container.querySelector('.msg-failed-lead')?.textContent).toContain('Erinnerungen reparieren');
+    });
+
+    it('is not claimed for an answer about memory', () => {
+        expect(describeFailedTurn('The memory module in your server is damaged.').kind).toBe('unknown');
+    });
+});
+
 describe('a turn that failed because the model server is down', () => {
     afterEach(() => useChatStore.setState({ locale: 'en' }));
 

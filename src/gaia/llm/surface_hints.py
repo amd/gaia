@@ -114,6 +114,16 @@ SERVICE_SETUP_HINT = (
     "Run `gaia init` on the GAIA host to repair its setup, then try again."
 )
 
+#: What a user does about a damaged ``memory.db``. gaiacpp words it the same.
+MEMORY_REPAIR_HINT = (
+    "Close GAIA, then run `gaia repair memory` to set it aside and keep the "
+    "memories that can still be read."
+)
+AGENT_UI_MEMORY_REPAIR_HINT = (
+    "Open Memory and press Repair memory to set it aside and keep the memories "
+    "that can still be read."
+)
+
 #: What a user does when the AMD LLM gateway rejects GAIA's key.
 TUI_GATEWAY_KEY_HINT = (
     "Run /gateway in the TUI and enter a current AMD LLM gateway key."
@@ -245,6 +255,7 @@ _SWAPS = {
         (TUI_PROVIDER_AUTH_HINT, AGENT_UI_PROVIDER_AUTH_HINT),
         (TUI_PROVIDER_SETTINGS, AGENT_UI_PROVIDER_SETTINGS),
         (TUI_SETUP_HINT, AGENT_UI_SETUP_HINT),
+        (MEMORY_REPAIR_HINT, AGENT_UI_MEMORY_REPAIR_HINT),
         (TUI_GATEWAY_KEY_HINT, AGENT_UI_GATEWAY_KEY_HINT),
         (TUI_GATEWAY_INSTALL_HINT, AGENT_UI_GATEWAY_INSTALL_HINT),
     ),

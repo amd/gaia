@@ -134,7 +134,27 @@ export interface BackendLifecycle {
   nextAttemptAt: number | null;
   lastExit: { code: number | null; signal: string | null } | null;
   lastError: string | null;
+  /** The damaged file keeping GAIA from starting; a retry can't help, a repair can. */
+  damagedFile?: DamagedFile | null;
   apiBase: string | null;
+}
+
+/** services/damaged-file.cjs: a damaged file in the GAIA home. */
+export interface DamagedFile {
+  kind: 'chats' | 'settings';
+  path: string;
+  /** The parser's own words, in English. */
+  reason: string;
+}
+
+/** What setting a damaged file aside did. */
+export interface DamagedFileRepair {
+  kind: DamagedFile['kind'];
+  /** Where the damaged file is now; null when it was not damaged after all. */
+  keptAt: string | null;
+  /** How many chats and messages came back. */
+  chats: number;
+  messages: number;
 }
 
 /** The part of window.gaiaAPI (preload.cjs) the UI calls. Present only in Electron. */
@@ -163,6 +183,8 @@ export interface GaiaElectronAPI {
     getState: () => Promise<BackendLifecycle>;
     /** Restart GAIA: start the backend now, with a fresh restart budget. */
     restart: () => Promise<BackendLifecycle>;
+    /** Set the damaged file aside, recovering the chats it still holds. */
+    repairDamaged: () => Promise<DamagedFileRepair>;
     /** Returns an unsubscribe function. */
     onState: (cb: (state: BackendLifecycle) => void) => () => void;
   };
@@ -198,6 +220,8 @@ export interface EngineInstallError {
   previousVersion?: string | null;
   /** After a 'locked' failure on Windows: the programs holding GAIA's files, or null when unknown. */
   lockedBy?: EngineLockHolder[] | null;
+  /** The damaged settings file that stopped the agent update. */
+  damagedFile?: DamagedFile | null;
 }
 
 /** services/lock-holders.cjs summarizeHolders(): one program holding GAIA's files open. */

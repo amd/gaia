@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useT, type Translate } from '../i18n/useT';
 import type { MessageKey } from '../i18n/registry';
 import type { EngineInstallError, EngineInstallReason, EngineInstallStatus, EngineLockHolder } from '../types/agent';
+import { DamagedFileScreen } from './DamagedFileScreen';
 import './EngineInstallScreen.css';
 
 const AGENT_REFRESH_STAGE = 'agent-refresh';
@@ -190,6 +191,13 @@ export function EngineInstallScreen() {
 
     const { error } = status;
     const failed = status.phase === 'failed' && error;
+    if (failed && error.damagedFile) {
+        return (
+            <div className="app">
+                <DamagedFileScreen file={error.damagedFile} onOpen={retry} />
+            </div>
+        );
+    }
     const title = !failed
         ? t('engine.title')
         : t(error.stage === AGENT_REFRESH_STAGE ? 'engine.failed.agentTitle' : 'engine.failed.title');

@@ -208,6 +208,7 @@ export interface ApiSchemas {
   MemoryConversationTurn: MemoryConversationTurn;
   MemoryEmbeddingCoverage: MemoryEmbeddingCoverage;
   MemoryEntity: MemoryEntity;
+  MemoryHealthResponse: MemoryHealthResponse;
   MemoryKnowledgeItem: MemoryKnowledgeItem;
   MemoryKnowledgePage: MemoryKnowledgePage;
   MemoryKnowledgeStats: MemoryKnowledgeStats;
@@ -218,6 +219,7 @@ export interface ApiSchemas {
   MemoryRebuildFtsResponse: MemoryRebuildFtsResponse;
   MemoryReconcileResponse: MemoryReconcileResponse;
   MemoryReinitializeResponse: MemoryReinitializeResponse;
+  MemoryRepairResponse: MemoryRepairResponse;
   MemorySession: MemorySession;
   MemorySettingsBody: MemorySettingsBody;
   MemorySettingsResponse: MemorySettingsResponse;
@@ -2636,6 +2638,15 @@ export interface MemoryEntity {
   [k: string]: unknown | undefined;
 }
 /**
+ * The damaged memory file, or nulls when it is sound.
+ */
+export interface MemoryHealthResponse {
+  damaged: boolean;
+  path?: string | null;
+  reason?: string | null;
+  [k: string]: unknown | undefined;
+}
+/**
  * One knowledge row (the embedding BLOB is never sent).
  */
 export interface MemoryKnowledgeItem {
@@ -2759,6 +2770,14 @@ export interface MemorySystemContextRefresh {
   reason?: string | null;
   skipped?: boolean | null;
   stored: number;
+  [k: string]: unknown | undefined;
+}
+/**
+ * Where the damaged file is kept, and how many memories came back.
+ */
+export interface MemoryRepairResponse {
+  kept_at: string;
+  memories: number;
   [k: string]: unknown | undefined;
 }
 /**
