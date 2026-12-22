@@ -3899,6 +3899,99 @@ bool globNames(const std::string& glob, const std::filesystem::path& path) {
     return true;
 }
 
+std::string slashedLower(std::string s) {
+    std::replace(s.begin(), s.end(), '\\', '/');
+    return detail::lowerAscii(s);
+}
+
+// The arguments of a call that name paths: its command and path-like keys, not file contents.
+std::vector<std::string> pathArgs(const json& args) {
+    static const std::regex key(R"(command|path|file|dir|folder|cwd|source|src|dest|target)", std::regex::icase);
+    std::vector<std::string> out;
+    if (!args.is_object()) return out;
+    for (const auto& [k, v] : args.items()) {
+        if (!std::regex_search(k, key)) continue;
+        if (v.is_string()) out.push_back(v.get<std::string>());
+        if (v.is_array()) {
+            for (const auto& item : v) {
+                if (item.is_string()) out.push_back(item.get<std::string>());
+            }
+        }
+    }
+    return out;
+}
+
+// The words of text that look like paths: hold a slash, or end in an extension (`old.tmp`).
+std::vector<std::string> pathWords(const std::string& text) {
+    static const std::regex named(R"(^[\w.-]*\w\.[a-z0-9]{1,8}$)", std::regex::icase);
+    std::vector<std::string> out;
+    std::string word;
+    const auto flush = [&] {
+        while (!word.empty() && std::string(".,:;!?").find(word.back()) != std::string::npos) word.pop_back();
+        if (word.size() >= 3 && word.find("://") == std::string::npos &&
+            word.find_first_of("*?[") == std::string::npos &&
+            (word.find_first_of("/\\") != std::string::npos || std::regex_match(word, named))) {
+            out.push_back(word);
+        }
+        word.clear();
+    };
+    for (const char ch : text) {
+        if (std::isspace(static_cast<unsigned char>(ch)) ||
+            std::string("`'\"()<>[]{}|,;=").find(ch) != std::string::npos) {
+            flush();
+        } else {
+            word += ch;
+        }
+    }
+    flush();
+    return out;
+}
+
+bool onDisk(const std::string& path, const std::vector<fs::path>& roots) {
+    std::error_code ec;
+    const fs::path p = fs::u8path(path);
+    if (p.has_root_path()) return fs::exists(p, ec);
+    return std::any_of(roots.begin(), roots.end(), [&](const fs::path& r) { return fs::exists(r / p, ec); });
+}
+
+// Paths this turn's tool calls named that are not on disk, such as `git -C C:/no/such/dir status`.
+std::vector<std::string> triedMissingPaths(const std::vector<GaiaAgent::CallSeen>& calls,
+                                           const std::vector<fs::path>& roots) {
+    std::vector<std::string> missing;
+    for (const auto& c : calls) {
+        for (const auto& a : pathArgs(c.args)) {
+            for (auto& w : pathWords(a)) {
+                if (!onDisk(w, roots)) missing.push_back(slashedLower(w));
+            }
+        }
+    }
+    return missing;
+}
+
+// A sentence that says a path the turn tried is not there, rather than that a fact is missing from files.
+bool aboutMissingPath(const std::string& sentence, const std::vector<std::string>& missing,
+                      bool toolReportedMissing) {
+    static const std::regex nounGone(
+        R"(\b(?:directory|folder|path|file|repo(?:sitory)?)\s+(?:(?:does|did|do)(?:n't| not)|never) exist\b)"
+        R"(|\bno such (?:file|directory|folder|path)\b)",
+        std::regex::icase);
+    const std::string lowered = slashedLower(sentence);
+    const auto namesWord = [&lowered](const std::string& w) {
+        const auto inWord = [](char ch) { return std::isalnum(static_cast<unsigned char>(ch)) || ch == '_'; };
+        for (size_t at = lowered.find(w); at != std::string::npos; at = lowered.find(w, at + 1)) {
+            const size_t end = at + w.size();
+            if ((at == 0 || !inWord(lowered[at - 1])) && (end == lowered.size() || !inWord(lowered[end]))) return true;
+        }
+        return false;
+    };
+    for (const auto& m : missing) {
+        const size_t slash = m.find_last_of('/');
+        const std::string base = slash == std::string::npos ? m : m.substr(slash + 1);
+        if (namesWord(m) || (base.find('.') != std::string::npos && namesWord(base))) return true;
+    }
+    return (toolReportedMissing || !missing.empty()) && std::regex_search(sentence, nounGone);
+}
+
 }  // namespace
 
 std::optional<std::string> GaiaAgent::unopenedFilesNote(const std::string& answer,
@@ -3919,7 +4012,28 @@ std::optional<std::string> GaiaAgent::unopenedFilesNote(const std::string& answe
                      [](const CallSeen& c) { return readsContents(c.name) || c.name == "file_search"; })) {
         return std::nullopt;
     }
-    if (!std::regex_search(plainPunctuation(answer, "-"), absent)) return std::nullopt;
+    const std::string plain = plainPunctuation(answer, "-");
+    if (!std::regex_search(plain, absent)) return std::nullopt;
+    // "That directory doesn't exist" after a command failed on it is the answer, not a fact missing from files.
+    {
+        static const std::regex reportedMissing(
+            R"(no such file or directory|cannot find (?:the )?(?:path|file)|could not find|does(?:n't| not) exist)",
+            std::regex::icase);
+        const auto missing = triedMissingPaths(calls, roots);
+        const bool toolReportedMissing = std::any_of(calls.begin(), calls.end(), [](const CallSeen& c) {
+            return std::regex_search(c.output, reportedMissing);
+        });
+        bool factClaim = false;
+        size_t from = 0;
+        for (size_t i = 0; i <= plain.size() && !factClaim; ++i) {
+            if (i < plain.size() && !endsSentence(plain, i)) continue;
+            const std::string sentence = plain.substr(from, i - from);
+            from = i + 1;
+            factClaim =
+                std::regex_search(sentence, absent) && !aboutMissingPath(sentence, missing, toolReportedMissing);
+        }
+        if (!factClaim) return std::nullopt;
+    }
     // A broad text search that found nothing doesn't count: an exact phrase misses a
     // rewording ("X200 warranty" vs "warranty period for the X200"). Only a file the
     // turn opened is a file it checked.

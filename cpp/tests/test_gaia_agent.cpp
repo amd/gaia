@@ -3325,6 +3325,49 @@ TEST(GaiaAgentTest, FilesAShellWildcardOrSearchReadCountAsOpened) {
     EXPECT_FALSE(GaiaAgent::unopenedFilesNote(absent, {w.path}, {shell("grep -E \"retry|limit\" *.log logs/*.log")}));
 }
 
+// #11222: saying a path the turn tried isn't there is the answer, not a fact missing from the folder's files.
+TEST(GaiaAgentTest, AMissingPathTheTurnTriedIsNotAFactMissingFromFiles) {
+    Workdir w;
+    for (const char* f : {"blank.csv", "bom.csv", "cp.csv", "cr.csv", "oneline.txt", "u16.csv"}) {
+        std::ofstream(w.path / f) << "a,b\n";
+    }
+    const auto shell = [](const std::string& command, const json& result) {
+        return GaiaAgent::CallSeen{"bash_execute", {{"command", command}}, result.dump(), false};
+    };
+    const std::vector<GaiaAgent::CallSeen> git = {
+        shell("git -C C:/no/such/dir status",
+              {{"exit_code", 128}, {"stderr", "fatal: cannot change to 'C:/no/such/dir': No such file or directory"}})};
+    EXPECT_FALSE(GaiaAgent::unopenedFilesNote(
+        "No, it didn't work: exit code 128, `fatal: cannot change to 'C:/no/such/dir': No such file or "
+        "directory` \xE2\x80\x94 that directory doesn't exist.",
+        {w.path}, git));
+    EXPECT_FALSE(GaiaAgent::unopenedFilesNote("The command failed.\nThe directory does not exist.", {w.path}, git));
+    EXPECT_FALSE(GaiaAgent::unopenedFilesNote("It failed because C:\\no\\such\\dir was not found.", {w.path}, git));
+
+    std::ofstream(w.path / "greet.txt") << "heron-77";
+    const std::vector<GaiaAgent::CallSeen> tidy = {
+        {"file_write", {{"path", "greet.txt"}, {"content", "heron-77"}}, "{\"ok\":true}"},
+        shell("if exist old.tmp del old.tmp", {{"exit_code", 0}, {"stdout", ""}})};
+    EXPECT_FALSE(GaiaAgent::unopenedFilesNote(
+        "I created greet.txt containing heron-77. old.tmp doesn't exist, so there was nothing to delete.", {w.path},
+        tidy));
+    EXPECT_FALSE(GaiaAgent::unopenedFilesNote(
+        "Created greet.txt. I checked for old.tmp, but it was not found, so nothing was deleted.", {w.path}, tidy));
+
+    // Still sent back: a fact the files could hold, beside or without the missing path.
+    const auto fact = GaiaAgent::unopenedFilesNote(
+        "That directory doesn't exist. The documents don't mention a ferry called Quillfeather-62.", {w.path}, git);
+    ASSERT_TRUE(fact.has_value());
+    EXPECT_NE(fact->find("bom.csv"), std::string::npos) << *fact;
+    EXPECT_TRUE(GaiaAgent::unopenedFilesNote("The files do not mention heron-77.", {w.path}, tidy));
+    const std::vector<GaiaAgent::CallSeen> readOne = {{"file_read", {{"path", "cp.csv"}}}};
+    EXPECT_TRUE(GaiaAgent::unopenedFilesNote("The file does not exist in any of the records.", {w.path}, readOne))
+        << "no path the turn tried is missing";
+    // A missing file named in the answer excuses only its own sentence.
+    EXPECT_TRUE(GaiaAgent::unopenedFilesNote("old.tmp doesn't exist. No information about the X200 was found.",
+                                             {w.path}, tidy));
+}
+
 // #10700: "no tests were run" needs a task with code in it, not a log read or a folder tidied.
 TEST(GaiaAgentTest, OnlyATaskWithCodeInItNeedsATestRun) {
     Workdir logs;
