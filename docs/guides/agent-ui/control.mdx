@@ -318,7 +318,9 @@ it means and the details behind it.
   model and how much was tools. While a model on this PC writes, **Speed**
   shows how fast it is writing right now, with a dot beside its name; once the
   answer ends, the answer's measured speed takes its place. A cloud model
-  shows its speed only once the answer ends.
+  shows its speed only once the answer ends. An answer too short to time, such
+  as one word, has no speed of its own: the tile keeps the last speed it
+  measured for that model, or shows a dash.
 
 </Accordion>
 
@@ -401,7 +403,7 @@ have answered over the last 7, 30 or 90 days. It stays on this PC.
   for your approval isn't counted.
 - **Writing speed by day** for each model on this PC. Each day's figure is the
   median over answers with prompts of a similar size, since writing slows as a
-  chat grows. A day more than 15% slower than the two weeks before it is
+  chat grows, and answers too short to time are left out. A day more than 15% slower than the two weeks before it is
   marked **Slower**, which can point to a busy or hot PC.
 - A table of each model: where it runs, its answers, tokens, speed, wait for
   the first word, and its cost or saving.

@@ -72,8 +72,11 @@ export interface ModelStats {
     local: boolean;
     model: string | null;
     speed: number | null;
+    /** The speed is an earlier answer's: the last one couldn't be timed. */
+    speedEarlier: boolean;
     first: number | null;
     reading: number | null;
+    readingEarlier: boolean;
     readingApprox: boolean;
     reusedPercent: number | null;
     chatUsd: number | null;
@@ -100,14 +103,20 @@ export function modelStats(turns: readonly TurnPerformance[]): ModelStats | null
     const costHistory = cloud.map((p) => (running += p.cost.usd ?? 0)).slice(-ANSWER_SLOTS);
     const priced = cloud.filter((p) => p.cost.kind === 'estimate' && p.cost.usd != null);
     const tokensIn = perf.tokens_in;
+    // The last answer's, or an earlier one's by the same model when it couldn't be timed.
+    const newest = same.filter((p) => p.model === perf.model).reverse();
+    const written = newest.find((p) => p.generation_tokens_per_second != null);
+    const read = local ? newest.find((p) => p.prefill_tokens_per_second != null) : undefined;
     const loads = perf.loads.reduce((sum, l) => sum + (l.seconds || 0), 0);
     return {
         local,
         model: perf.model,
-        speed: perf.generation_tokens_per_second,
+        speed: written?.generation_tokens_per_second ?? null,
+        speedEarlier: !!written && written !== perf,
         first: perf.first_token_seconds,
-        reading: local ? perf.prefill_tokens_per_second : null,
-        readingApprox: perf.prefill_source === 'client',
+        reading: read?.prefill_tokens_per_second ?? null,
+        readingEarlier: !!read && read !== perf,
+        readingApprox: read?.prefill_source === 'client',
         reusedPercent: tokensIn && perf.tokens_cached != null ? Math.round((perf.tokens_cached / tokensIn) * 100) : null,
         chatUsd: priced.length ? priced.reduce((sum, p) => sum + (p.cost.usd ?? 0), 0) : null,
         // A cloud answer whose price or usage is unknown makes the total a floor.
@@ -204,7 +213,10 @@ export function buildModelTiles(t: Translate, stats: ModelStats | null, live: nu
             slots: ANSWER_SLOTS,
         });
     }
-    if (stats.speed != null && live == null) {
+    // What the speed is of, when it isn't the last answer's.
+    const measured = (value: number | null, earlier: boolean) =>
+        value == null ? [t('resources.tip.unmeasured')] : earlier ? [t('resources.tip.earlier')] : [];
+    if (live == null) {
         const split = stats.split;
         // The whole wait, so time spent loading the model or starting up is never hidden.
         const where = split && split.model_seconds != null
@@ -215,8 +227,8 @@ export function buildModelTiles(t: Translate, stats: ModelStats | null, live: nu
             kind: 'speed',
             tone,
             label: t('resources.speed'),
-            value: `${stats.speed.toFixed(1)} tok/s`,
-            tip: [t('resources.tip.speed', { model }), ...where, updated],
+            value: `${stats.speed?.toFixed(1) ?? '–'} tok/s`,
+            tip: [t('resources.tip.speed', { model }), ...measured(stats.speed, stats.speedEarlier), ...where, updated],
             history: stats.history.speed,
             max: Math.max(...stats.history.speed, 1) * 1.15,
             slots: ANSWER_SLOTS,
@@ -239,15 +251,16 @@ export function buildModelTiles(t: Translate, stats: ModelStats | null, live: nu
             slots: ANSWER_SLOTS,
         });
     }
-    if (stats.reading != null) {
+    if (stats.local) {
         tiles.push({
             key: 'reading',
             kind: 'reading',
             tone,
             label: t('resources.readingSpeed'),
-            value: `${stats.readingApprox ? '≈ ' : ''}${Math.round(stats.reading)} tok/s`,
+            value: `${stats.readingApprox ? '≈ ' : ''}${stats.reading == null ? '–' : Math.round(stats.reading)} tok/s`,
             tip: [
                 t('resources.tip.reading'),
+                ...measured(stats.reading, stats.readingEarlier),
                 ...(stats.reusedPercent != null ? [t('resources.tip.reused', { pct: stats.reusedPercent })] : []),
                 ...(stats.readingApprox ? [t('resources.tip.readingApprox')] : []),
                 updated,
@@ -294,13 +307,13 @@ export function activeHardware(usage: ResourceUsage): TileKind[] {
     return [...kinds];
 }
 
-/** The model stats a finished answer has values for. */
+/** The model stats a finished answer shows: a speed too short to measure shows as a dash. */
 export function activeModelKinds(stats: ModelStats | null): TileKind[] {
     if (!stats) return [];
     return [
-        ...(stats.speed != null ? (['speed'] as const) : []),
+        'speed',
         ...(stats.first != null ? (['first'] as const) : []),
-        ...(stats.reading != null ? (['reading'] as const) : []),
+        ...(stats.local ? (['reading'] as const) : []),
         ...(stats.chatUsd != null && !stats.local ? (['cost'] as const) : []),
     ];
 }

@@ -20,6 +20,7 @@ import {
     placeDevices,
     rateScale,
     rateUnit,
+    activeModelKinds,
 } from '../ResourceMonitor';
 import { RETRY_MS } from '../../hooks/useResourceUsage';
 import { tEn } from '../../i18n/useT';
@@ -498,6 +499,26 @@ describe('model stats', () => {
         // The model's name as the app shows it elsewhere; with no model list loaded, its short id.
         expect(tiles[0].tip[0]).toBe('How fast Qwen3.6-35B-A3B-GGUF writes. The graph is this chat\'s last answers.');
         expect(tiles[2].tip).toContain('75% of the last prompt was reused from cache, so only the rest was read.');
+    });
+
+    it('keeps the last measured speeds when an answer was too short to time', () => {
+        const short = perf({ generation_tokens_per_second: null, prefill_tokens_per_second: null, prefill_source: null });
+        const stats = modelStats([turn(1, perf()), turn(2, short), turn(3, short)]);
+        const tiles = buildModelTiles(tEn, stats);
+        expect(tiles.map((t) => `${t.label} ${t.value}`)).toEqual(['Speed 48.6 tok/s', 'First word 1.4 s', 'Reading 812 tok/s']);
+        const why = 'The last answer couldn\'t be timed, for example because it was too short. This is the speed of an earlier one.';
+        expect(tiles[0].tip).toContain(why);
+        expect(tiles[2].tip).toContain(why);
+        expect(buildModelTiles(tEn, modelStats([turn(1, perf())])).flatMap((t) => t.tip)).not.toContain(why);
+    });
+
+    it('shows a dash, never another model\'s speed, when no answer could be timed', () => {
+        const short = perf({ model: 'Gemma', generation_tokens_per_second: null, prefill_tokens_per_second: null, prefill_source: null });
+        const stats = modelStats([turn(1, perf()), turn(2, short)]);
+        const tiles = buildModelTiles(tEn, stats);
+        expect(tiles.map((t) => `${t.label} ${t.value}`)).toEqual(['Speed – tok/s', 'First word 1.4 s', 'Reading – tok/s']);
+        expect(tiles[0].tip).toContain('The last answer couldn\'t be timed, for example because it was too short.');
+        expect(activeModelKinds(stats)).toEqual(['speed', 'first', 'reading']);
     });
 
     it('marks a reading speed measured from GAIA’s first-word time as approximate', () => {
