@@ -303,7 +303,8 @@ gaiacpp acp
 
 **Limits.**
 
-- A process works in one folder: a second `session/new` with a different `cwd` is refused, and the error says to start another `gaiacpp acp`.
+- A process works in the folder of its first session that opened: a later `session/new` with a different `cwd` is refused, and the error says to start another `gaiacpp acp`. A `session/new` that failed claims no folder.
+- A bad setting in the environment (`GAIA_FINAL_CHECK=sometimes`, say) fails that `session/new` with error -32602 naming it; the process keeps running.
 - `session/new` reads the model list from the model server, so it fails, with what to do, while that server is down.
 - A second `session/prompt` while one runs is error -32602.
 - The step list (`update_plan`) is off, and `GAIA_STEP_LOG` is not read.

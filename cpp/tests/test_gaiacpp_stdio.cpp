@@ -3457,6 +3457,79 @@ TEST_F(GaiacppStdioBinary, StartsAndAnswersSentinelsWithNoModelServer) {
     EXPECT_EQ(events[1]["answer"], "conversation_cleared");
 }
 
+// ---- `gaiacpp acp`: what main.cpp adds around each session ----
+
+namespace {
+json acpRequest(int id, const std::string& method, const json& params) {
+    return {{"jsonrpc", "2.0"}, {"id", id}, {"method", method}, {"params", params}};
+}
+}  // namespace
+
+// Runs `gaiacpp acp` with `requests` on stdin, then end of input; returns its replies by id.
+std::map<int, json> runAcpRequests(const fs::path& dir, const std::string& baseUrl, const std::vector<json>& requests,
+                                   const std::map<std::string, std::string>& extraEnv, ProcessResult& r) {
+    {
+        std::ofstream in(dir / "work" / "stdin.txt", std::ios::binary);
+        for (const auto& request : requests) in << request.dump() << "\n";
+    }
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    std::map<std::string, std::string> env = {{"LEMONADE_BASE_URL", baseUrl + "/api/v1"},
+                                              {"GAIACPP_CONFIG", (dir / "no-config.json").string()},
+                                              {"GAIA_HOME", (dir / "gaia-home").string()}};
+    for (const auto& [name, value] : extraEnv) env[name] = value;
+    r = ProcessRunner::run(bin + " acp " + kQuietFlags + " < stdin.txt", 120000, (dir / "work").string(), env, 1 << 20);
+    std::map<int, json> replies;
+    std::string line;
+    std::istringstream out(r.stdout_output);
+    while (std::getline(out, line)) {
+        const json message = json::parse(line, nullptr, false);
+        if (message.is_object() && message.contains("id") && message["id"].is_number_integer() &&
+            !message.contains("method")) {
+            replies[message["id"].get<int>()] = message;
+        }
+    }
+    return replies;
+}
+
+TEST_F(GaiacppStdioBinary, AcpAnswersABadSettingAsThatRequestsErrorAndKeepsRunning) {
+    bench::MockLlmServer mock;
+    const std::string work = (dir_ / "work").u8string();
+    ProcessResult r;
+    const auto replies = runAcpRequests(dir_, mock.baseUrl(),
+                                        {acpRequest(1, "initialize", {{"protocolVersion", 1}}),
+                                         acpRequest(2, "session/new", {{"cwd", work}, {"mcpServers", json::array()}}),
+                                         acpRequest(3, "initialize", {{"protocolVersion", 1}})},
+                                        {{"GAIA_FINAL_CHECK", "sometimes"}}, r);
+    ASSERT_FALSE(r.timedOut) << r.stderr_output;
+    EXPECT_EQ(r.exitCode, 0) << "a bad setting ends the request, not the process: " << r.stderr_output;
+    ASSERT_TRUE(replies.count(2)) << r.stdout_output << r.stderr_output;
+    EXPECT_EQ(replies.at(2)["error"]["code"], -32602) << replies.at(2).dump();
+    EXPECT_NE(replies.at(2)["error"].value("message", "").find("GAIA_FINAL_CHECK"), std::string::npos)
+        << replies.at(2).dump();
+    EXPECT_TRUE(replies.count(3) && replies.at(3).contains("result")) << "still answering after it";
+}
+
+TEST_F(GaiacppStdioBinary, AcpAFailedFirstSessionDoesNotClaimItsFolder) {
+    bench::MockLlmServer mock;
+    fs::create_directories(dir_ / "first");
+    fs::create_directories(dir_ / "second");
+    const json unreachable = json::array(
+        {{{"type", "http"}, {"name", "gone"}, {"url", "http://127.0.0.1:1/mcp"}, {"headers", json::array()}}});
+    ProcessResult r;
+    const auto replies = runAcpRequests(
+        dir_, mock.baseUrl(),
+        {acpRequest(1, "initialize", {{"protocolVersion", 1}}),
+         acpRequest(2, "session/new", {{"cwd", (dir_ / "first").u8string()}, {"mcpServers", unreachable}}),
+         acpRequest(3, "session/new", {{"cwd", (dir_ / "second").u8string()}, {"mcpServers", json::array()}})},
+        {}, r);
+    ASSERT_FALSE(r.timedOut) << r.stderr_output;
+    ASSERT_TRUE(replies.count(2) && replies.count(3)) << r.stdout_output << r.stderr_output;
+    ASSERT_TRUE(replies.at(2).contains("error")) << replies.at(2).dump();
+    EXPECT_NE(replies.at(2)["error"].value("message", "").find("'gone'"), std::string::npos) << replies.at(2).dump();
+    EXPECT_TRUE(replies.at(3).contains("result")) << "the folder was never taken: " << replies.at(3).dump();
+}
+
 TEST_F(GaiacppStdioBinary, ClaudeFlagsAndUnknownFlagsFailLoudly) {
     bench::MockLlmServer mock;
     for (const std::string flag : {"--use-claude", "--claude-model claude-sonnet-5"}) {

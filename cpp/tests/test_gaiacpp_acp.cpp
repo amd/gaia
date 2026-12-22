@@ -852,6 +852,8 @@ TEST_F(AcpBridge, AnAnswerThatIsNotAChoiceIsNeverConsent) {
         {json{{"outcome", {{"outcome", "cancelled"}}}}, "timeout"},
         {json{{"outcome", {{"outcome", "selected"}, {"optionId", "yes-to-all"}}}}, "deny"},
         {json::object(), "deny"},
+        // These prompts offer no "Always allow", so choosing it is no answer gaiacpp gave.
+        {json{{"outcome", {{"outcome", "selected"}, {"optionId", "always"}}}}, "deny"},
     };
     size_t nth = 0;
     for (const auto& [answer, expected] : answers) {
@@ -915,6 +917,33 @@ TEST_F(AcpBridge, ARunningCallThatNeedsApprovalWaitsOnItsCardUntilAllowed) {
     emit({{"type", "final"}, {"answer", "Done."}});
     ASSERT_TRUE(result(id).is_object());
     EXPECT_EQ(update("tool_call_update", 3)["status"], "completed");
+}
+
+// The approval timed out and the call failed; an Allow that comes after can't reopen its card.
+TEST_F(AcpBridge, AnAllowAfterTheCallFailedLeavesItsCardFailed) {
+    open();
+    const int id = prompt("run it");
+    ASSERT_TRUE(sentQuery().is_object());
+    emit({{"type", "tool_call"}, {"tool", "run_shell_command"}, {"args", {{"command", "rm x"}}}});
+    emit({{"type", "needs_confirmation"}, {"run_id", "run-1"}, {"action", "run_shell_command"},
+          {"summary", "rm x"}, {"confirm_id", "c-1"}, {"risk", "shell"}});
+    const json asked = permissionRequest();
+    ASSERT_TRUE(asked.is_object());
+    const std::string callId = update("tool_call")["toolCallId"];
+    emit({{"type", "tool_result"}, {"tool", "run_shell_command"}, {"data", {{"status", "denied"}}}});
+    ASSERT_EQ(update("tool_call_update", 2)["status"], "failed");
+
+    reply(asked["id"], {{"outcome", {{"outcome", "selected"}, {"optionId", "allow"}}}});
+    ASSERT_TRUE(sentControl("tool_decision").is_object());
+    emit({{"type", "final"}, {"answer", "It was not run."}});
+    ASSERT_TRUE(result(id).is_object());
+    std::string last;
+    for (const json& u : updates()) {
+        if (u.value("sessionUpdate", "") == "tool_call_update" && u.value("toolCallId", "") == callId) {
+            last = u.value("status", "");
+        }
+    }
+    EXPECT_EQ(last, "failed") << "a late Allow must not set the finished call running again";
 }
 
 TEST_F(AcpBridge, ACancelDropsOpenApprovalsSoALateAnswerApprovesNothing) {

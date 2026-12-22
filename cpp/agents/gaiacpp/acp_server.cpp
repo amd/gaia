@@ -586,14 +586,17 @@ void AcpServer::handleResponse(const json& message) {
         const std::string kind = stringField(outcome, "outcome");
         if (kind == "selected") {
             const std::string option = stringField(outcome, "optionId");
-            if (option == "allow" || option == "always" || option == "deny") decision = option;
+            if (option == "allow" || option == "deny" || (option == "always" && asked.offeredAlways)) {
+                decision = option;
+            }
         } else if (kind == "cancelled") {
             decision = "timeout";
         }
+        // A card the turn already closed (the approval timed out) stays as it ended.
+        const auto call = std::find_if(session->open.begin(), session->open.end(),
+                                       [&](const Call& c) { return c.id == asked.callId; });
         // A folder prompt is no tool: nothing runs after it, so its card ends with the answer.
         if (asked.folderPrompt) {
-            const auto call = std::find_if(session->open.begin(), session->open.end(),
-                                           [&](const Call& c) { return c.id == asked.callId; });
             if (call != session->open.end()) {
                 const bool allowed = decision == "allow" || decision == "always";
                 update(*session, {{"sessionUpdate", "tool_call_update"},
@@ -601,7 +604,8 @@ void AcpServer::handleResponse(const json& message) {
                                   {"status", allowed ? "completed" : "failed"}});
                 session->open.erase(call);
             }
-        } else if (asked.wasRunning && (decision == "allow" || decision == "always")) {
+        } else if (asked.wasRunning && call != session->open.end() &&
+                   (decision == "allow" || decision == "always")) {
             update(*session, {{"sessionUpdate", "tool_call_update"},
                               {"toolCallId", asked.callId},
                               {"status", "in_progress"}});
@@ -761,6 +765,7 @@ void AcpServer::onConfirmation(Session& s, const json& event) {
     asked.confirmId = confirmId;
     asked.callId = callId;
     asked.folderPrompt = folderPrompt;
+    asked.offeredAlways = !scope.empty();
     asked.wasRunning = wasRunning;
     s.permissions[requestId] = asked;
 

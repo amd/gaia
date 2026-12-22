@@ -378,7 +378,11 @@ void printUsage() {
         "GAIA_REASONING_EFFORT.\n";
 }
 
+// Set while `acp` serves sessions: a bad setting is that request's error, not the process's exit.
+bool usageErrorsThrow = false;
+
 [[noreturn]] void usageError(const std::string& msg) {
+    if (usageErrorsThrow) throw std::invalid_argument(msg);
     std::cerr << "gaiacpp: " << msg << "\nRun 'gaiacpp --help' for usage.\n";
     std::exit(2);
 }
@@ -1616,10 +1620,10 @@ int runAcp(const Cli& cli) {
                                                             gaia::AcpEventSink sink)
         -> std::unique_ptr<gaia::AcpBackend> {
         std::error_code ec;
-        if (folder.empty()) {
+        const bool first = folder.empty();
+        if (first) {
             fs::current_path(fs::u8path(request.cwd), ec);
             if (ec) throw std::runtime_error("Cannot work in " + request.cwd + ": " + ec.message());
-            folder = request.cwd;
         } else if (!fs::equivalent(fs::u8path(folder), fs::u8path(request.cwd), ec) || ec) {
             throw std::runtime_error("This gaiacpp acp process already works in " + folder +
                                      ", and a process has one working folder. Start another "
@@ -1662,11 +1666,15 @@ int runAcp(const Cli& cli) {
         so.launchEffort = settings.launchEffort;
         so.unsetWindow = settings.windowSet ? 0 : kUnsetWindow;
         so.reasoningDeltas = true;  // ACP clients show them as the agent's thoughts
-        return std::make_unique<gaia::StdioAcpBackend>(std::move(agent), std::move(so), std::move(sink));
+        auto backend = std::make_unique<gaia::StdioAcpBackend>(std::move(agent), std::move(so), std::move(sink));
+        // Only a session that started claims the folder; a failed one leaves the next free to choose.
+        if (first) folder = request.cwd;
+        return backend;
     };
     gaia::AcpOptions ao;
     ao.agentVersion = GAIACPP_VERSION;
     gaia::AcpServer server(std::cin, wire, factory, ao);
+    usageErrorsThrow = true;
     const int code = server.run();
     // A model call in flight can't be interrupted, and the client is no longer there to read its answer.
     if (server.busy()) {
