@@ -63,6 +63,7 @@ from gaia.stream_timeout import (
     STREAM_TIMEOUT_ENV,
     stream_timeout_from_env,
 )
+from gaia.tls import client_ssl_context
 from gaia.ui.error_wording import connection_dropped, plain_error
 from gaia.ui.memory_settings import memory_enabled
 from gaia.ui.security import FLAGSHIP_AGENT_ID
@@ -4426,7 +4427,9 @@ async def _empty_answer_backend_problem(model_id: Optional[str]) -> Optional[str
     base_url = LemonadeManager.get_base_url() or resolve_lemonade_base_url()
     headers = lemonade_auth_headers(resolve_lemonade_api_key(base_url=base_url))
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
+        async with httpx.AsyncClient(
+            timeout=5.0, verify=await client_ssl_context()
+        ) as client:
             resp = await client.get(f"{base_url}/health", headers=headers)
         health = resp.json() if resp.status_code == 200 else None
     except (httpx.HTTPError, ValueError) as e:
@@ -7039,7 +7042,9 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 _auth = lemonade_auth_headers(
                     resolve_lemonade_api_key(base_url=base_url)
                 )
-                async with httpx.AsyncClient(timeout=3.0) as stats_client:
+                async with httpx.AsyncClient(
+                    timeout=3.0, verify=await client_ssl_context()
+                ) as stats_client:
                     stats_resp = await stats_client.get(
                         f"{base_url}/stats", headers=_auth
                     )
