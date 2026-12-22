@@ -1244,6 +1244,9 @@ void GaiaAgent::registerTools() {
             "recall", "remember", "search_past_conversations",
             "update_memory", "forget", "forget_everything",
             "list_automations",
+            // Only registered when browserPane_ is reachable (desktop chats); CLI
+            // runs register zero browser tools and pay zero prompt tokens.
+            "browser_open", "browser_browse", "browser_snapshot",
         };
         // A switch that was turned off comes out of the critical set with its
         // notice: listed-but-refused would name tools the run may not use.
@@ -1679,7 +1682,8 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "the next browser tool directly without writing mid-task narration, progress "
                       "updates, or apologies into chat. Never mention internal tool names, element "
                       "refs, or snapshots to the user; reply only once the task is complete or you "
-                      "need their input. Never run bash_execute to open a browser.")
+                      "need their input. For GAIA Browser tasks, use these built-in browser_* tools — never "
+                      "run bash_execute to open a browser or use external MCP browser or GUI-control tools.")
                 : std::string()) +
            "\n\n" + gaiaVoicePrompt(tools().hasTool("list_skills") && tools().isEnabled("list_skills")) +
            turnResearchBrief_ +
@@ -2114,8 +2118,9 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
                 "browser_snapshot, browser_click, browser_type, browser_scroll, browser_batch, browser_find, "
                 "browser_back, and browser_tabs. When taking multiple browser steps or adapting after a page "
                 "update, call the next browser tool directly without mid-task narration or apologies, and "
-                "never mention internal tool names, element refs, or snapshots to the user. Never use "
-                "bash_execute to launch an external browser.";
+                "never mention internal tool names, element refs, or snapshots to the user. For GAIA Browser "
+                "tasks, use these built-in browser_* tools — never use bash_execute to launch an external browser "
+                "or call external MCP browser or GUI-control tools.";
             const std::string prompt = rest.empty() ? std::string("Open the GAIA browser pane.") : rest;
             *textField = notes.empty() ? prompt : notes + "\n\n" + prompt;
             return;
