@@ -18,7 +18,8 @@
 namespace gaia {
 
 /// Common native tools plus the best matches for this request. Registry policy still applies.
-std::set<std::string> selectTurnTools(const ToolRegistry& registry, const std::string& request);
+std::set<std::string> selectTurnTools(const ToolRegistry& registry, const std::string& request,
+                                      bool expanding = false);
 
 /// Most searches one turn may run, and the longest query read.
 inline constexpr int kMaxToolSearches = 3;

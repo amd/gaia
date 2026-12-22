@@ -5398,7 +5398,7 @@ std::optional<bool> GaiaAgent::turnThinking(const std::string& model) const {
 }
 
 void GaiaAgent::selectChatTools() {
-    const auto wanted = selectTurnTools(tools(), turnRequest());
+    const auto wanted = selectTurnTools(tools(), turnRequest(), !chatTools_.empty());
     chatTools_.insert(wanted.begin(), wanted.end());
     selectedTools_ = chatTools_;
 }

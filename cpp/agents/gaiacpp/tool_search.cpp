@@ -79,7 +79,8 @@ std::vector<std::pair<std::string, int>> top(const std::vector<std::pair<std::st
 
 }  // namespace
 
-std::set<std::string> selectTurnTools(const ToolRegistry& registry, const std::string& request) {
+std::set<std::string> selectTurnTools(const ToolRegistry& registry, const std::string& request,
+                                      bool expanding) {
     // Native equivalents of the Python flagship's FULL_CORE_TOOLS, plus desktop and planning.
     std::set<std::string> selected = {
         "search_tools", "read_tool_output", "request_user_input", "set_loop_state", "update_plan",
@@ -92,7 +93,16 @@ std::set<std::string> selectTurnTools(const ToolRegistry& registry, const std::s
     std::vector<std::pair<std::string, int>> scores;
     for (const auto& [name, tool] : registry.allTools()) {
         if (!tool.enabled || selected.count(name)) continue;
-        scores.emplace_back(name, score(wanted, name, tool.description));
+        const int relevance = score(wanted, name, tool.description);
+        // Keep the cached tool prefix stable on follow-ups. Require evidence
+        // equivalent to two name words, or a complete short tool name.
+        // Explicit search_tools still finds weak description matches.
+        if (expanding && relevance < 4) {
+            const auto parts = words(name);
+            if (parts.empty() || !std::all_of(parts.begin(), parts.end(),
+                                              [&](const auto& part) { return wanted.count(part); })) continue;
+        }
+        scores.emplace_back(name, relevance);
     }
     for (const auto& hit : top(scores, kToolHits)) selected.insert(hit.first);
     return selected;
