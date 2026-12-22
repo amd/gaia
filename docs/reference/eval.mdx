@@ -307,23 +307,43 @@ A release candidate can skip the evals. Put `[skip eval]` in an annotated tag's 
 git tag -a v0.25.0-rc16 -m "rc16 [skip eval]"
 ```
 
-The run then skips its lanes and says so in a notice and in the job summary. A
-lightweight tag, or one without the marker, runs the evals. A final release
+The run then skips its lanes and says so in a notice and in the job summary. The
+[speed comparison](#speed-against-the-last-release) still runs. A lightweight tag, or one
+without the marker, runs the evals. A final release
 (`v0.25.0`) ignores the marker. To nominate an RC for the full sweep instead:
 
 ```bash
 git tag -a v0.25.2-rc3 -m "rc3 [full eval]"
 ```
 
-### gaiacpp against the last release
+### Speed against the last release
 
-Every flagship eval run on a release or RC tag also compares the gaiacpp built from that commit with the
-last final release's, on the same runner, for each model on the default ladder
-(`util/compare_gaiacpp_release.py`). Both answer the same short question from a cold
+Every release and RC tag, `[skip eval]` or not, is timed against the last final release on
+one Strix Halo runner in the same hour, so no stored timings go stale. The job fails when
+either comparison does, and its summary has both tables.
+
+**The app** (`util/compare_app_speed.py`) runs each build as the desktop app does, with its
+own backend and gaiacpp, on every model on the default ladder and on Qwen4 on Loom. It
+times what a person waits for: the app's start, the first message after a model switch, the
+first word of messages 1 to 3, a whole one-word reply, the pause after a small and an 80 KB
+tool result, and how fast the answer is written. Limits are the `rc-app` rows of
+`eval/ux_gates.json`: how much slower than the release each may get, and for some a ceiling,
+such as 2 seconds to the first word of a follow-up. A slow model is measured up to twice
+more before it fails. A model that can't be measured is listed as NOT MEASURED and fails the job.
+
+To run only this job, on a branch or a tag:
+
+```bash
+gh workflow run eval_flagship.yml --repo amd/gaia --ref <branch> -f speed_sizes=auto
+```
+
+`auto` is the size GAIA picks on that PC. `-f speed_sizes="light balanced full"` times each size.
+
+**gaiacpp alone** is compared for each model on the default ladder
+(`util/compare_gaiacpp_release.py`). Both builds answer the same short question from a cold
 prompt cache, then write a longer reply. The job fails when this build's first-turn
 prompt is more than 5% bigger, its time to the first token more than 20% longer, or its
-decoding more than 10% slower than the release's on any model. Both run in the same hour
-on the same machine, so no stored timings go stale. The job summary has the table.
+decoding more than 10% slower than the release's on any model.
 
 Prompt size is also gated on every pull request: `GaiaAgentTest.TheFixedPromptStaysWithinItsBudget`
 in gaiacpp's unit tests fails when the system prompt and tool list grow past their budget
@@ -357,6 +377,7 @@ thousands of tokens read again.
   fails as soon as that case passes, so the fix has to delete the entry.
 - **To add a metric,** add its row and the check that measures it. `tests/unit/test_ux_gates.py`
   fails on a row nothing measures and on a measurement with no row.
+- **`not_gated_yet`** lists what still has no gate, why, and the step that adds it.
 - **`baselines`** holds the measured number for each model and size, with the build, hardware and date.
 - **To see the spread of your runs,** set `UX_GATES_OUT=<file>` for each run, then
   `python util/ux_gates.py --measured <file>`.

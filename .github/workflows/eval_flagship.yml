@@ -154,7 +154,13 @@
 #                                machines, with a rolling trend artifact. Skipped
 #                                while any other run of this workflow holds the pool
 #   dispatch                   `tier` (default smoke), or a targeted selection
-#                                through `categories` / `scenarios`
+#                                through `categories` / `scenarios`, or only the
+#                                speed comparison through `speed_sizes`
+#
+# The speed comparison with the last release (gaiacpp-release-compare) runs on
+# every release and RC tag, [skip eval] ones too. It is one machine, it needs no
+# Claude, and every v0.28.2 RC was tagged [skip eval], which is how 13-second
+# follow-ups (#11257) reached a release candidate unmeasured.
 #
 # THE MODEL UNDER TEST on this pool is Qwen4-35B-A3B, what `gaia init`
 # installs on a 64 GB+ Strix Halo, pinned in every category's GAIA home and
@@ -246,6 +252,10 @@ on:
         default: ''
       scenarios:
         description: 'Comma-separated scenario ids to run (blank = every scenario in the selected categories). Only lanes holding them get a machine.'
+        required: false
+        default: ''
+      speed_sizes:
+        description: 'Run only the speed comparison with the last release: auto (the size GAIA picks), or any of light balanced full, space-separated. Blank = a normal eval run.'
         required: false
         default: ''
 
@@ -368,7 +378,8 @@ jobs:
       # off the pool while a release eval is on it.
       actions: read
     outputs:
-      run: ${{ steps.gate.outputs.run }}
+      # A speed-only dispatch runs no eval lane.
+      run: ${{ inputs.speed_sizes == '' && steps.gate.outputs.run || 'false' }}
       tier: ${{ steps.tier.outputs.tier }}
     steps:
       - name: Checkout
@@ -727,19 +738,21 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  # gaiacpp against the last final release, on every model a user can be given,
-  # on the same machine in the same hour: the first-turn prompt, the time to the
-  # first token and the decode speed (util/compare_gaiacpp_release.py). Ratios,
-  # so no stored seconds go stale. It fails on growth past the script's margins:
-  # v0.28.1's prompt grew a third with nothing to say so (#10995).
+  # This build against the last final release, on every model a user can be given,
+  # on the same machine in the same hour. Ratios, so no stored seconds go stale:
+  #   util/compare_gaiacpp_release.py  gaiacpp alone: first-turn prompt, first token
+  #     and decode speed. v0.28.1's prompt grew a third with nothing to say so (#10995).
+  #   util/compare_app_speed.py  the app a person uses, backend and all: every wait in
+  #     eval/ux_gates.json's rc-app rows. gaiacpp alone looked fine while the app
+  #     took 13 s to answer one word (#11257).
+  # It needs only the gate job, so [skip eval] does not skip it.
   gaiacpp-release-compare:
-    name: gaiacpp against the last release
-    needs: [eval-gate, lanes]
-    # Release and RC tags only: the nightly and weekly runs share a scarce pool.
+    name: Speed against the last release
+    needs: [eval-gate]
+    # Tags and a speed-only dispatch: the nightly and weekly runs share a scarce pool.
     if: >-
       !cancelled() && needs.eval-gate.result == 'success' &&
-      needs.eval-gate.outputs.run == 'true' && needs.lanes.result == 'success' &&
-      github.event_name == 'push' && github.ref_type == 'tag'
+      ((github.event_name == 'push' && github.ref_type == 'tag') || inputs.speed_sizes != '')
     concurrency:
       group: ${{ github.workflow }}-release-compare-${{ github.ref }}
       cancel-in-progress: false
@@ -755,6 +768,10 @@ jobs:
       VENV_GAIA: ${{ github.workspace }}\.venv\Scripts\gaia.exe
       # The default model ladder, largest first. A model added to the ladder belongs here too.
       COMPARE_MODELS: Qwen4-35B-A3B-GGUF Gemma-4-E4B-it-GGUF Qwen3.5-4B-GGUF Qwen3.5-2B-GGUF
+      # The same, and the builds whose engine reports no tokens a second. Loom is last:
+      # it is the largest download and the likeliest to fail to load.
+      APP_MODELS: Qwen4-35B-A3B-GGUF Gemma-4-E4B-it-GGUF Qwen3.5-4B-GGUF Qwen3.5-2B-GGUF Qwen4-35B-A3B-Loom
+      SPEED_SIZES: ${{ inputs.speed_sizes }}
       COMPARE_OUT: eval-out\release-compare
     steps:
       - name: Checkout
@@ -765,7 +782,7 @@ jobs:
         uses: ./.github/actions/setup-venv
         with:
           python-version: '3.12'
-          install-package: '-e .[dev]'
+          install-package: '-e .[dev,ui]'
 
       - name: Check the venv interpreter
         env:
@@ -808,6 +825,15 @@ jobs:
           $want = (Select-String -Path "$dir\gaiacpp-SHA256SUMS.txt" -Pattern 'gaiacpp-windows-x64.exe$').Line.Split(' ')[0]
           $got = (Get-FileHash "$dir\gaiacpp-windows-x64.exe" -Algorithm SHA256).Hash.ToLower()
           if ($want -ne $got) { throw "gaiacpp from $last fails its checksum ($got, expected $want)." }
+          # The app is Python as well as gaiacpp, so its source comes too.
+          git fetch --depth 1 origin "refs/tags/${last}:refs/tags/${last}"
+          if ($LASTEXITCODE -ne 0) { throw "Could not fetch the source of $last." }
+          New-Item -ItemType Directory -Force -Path "$dir\source" | Out-Null
+          git archive --output "$dir\source.tar" $last
+          if ($LASTEXITCODE -ne 0) { throw "Could not export the source of $last." }
+          tar -xf "$dir\source.tar" -C "$dir\source"
+          if ($LASTEXITCODE -ne 0) { throw "Could not unpack the source of $last." }
+          "OLD_SOURCE=$dir\source" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "Comparing against $last"
           "OLD_GAIACPP=$dir\gaiacpp-windows-x64.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
@@ -823,6 +849,18 @@ jobs:
           & $env:VENV_GAIA lemonade embedded install-backend llamacpp:vulkan
           if ($LASTEXITCODE -ne 0) { throw "Could not install llamacpp:vulkan into the embedded Lemonade." }
 
+      # Not fatal here: the other models are still measured, and the app comparison
+      # then lists Loom as not measured and fails.
+      - name: Install the Loom backend and model
+        timeout-minutes: 40
+        continue-on-error: true
+        run: |
+          . "$HOME\.gaia\lemonade\env.ps1"
+          & $env:VENV_GAIA lemonade embedded install-backend loom:hrx
+          if ($LASTEXITCODE -ne 0) { throw "Could not install loom:hrx into the embedded Lemonade." }
+          & $env:VENV_PY -c "import sys; from gaia.llm.lemonade_client import LemonadeClient; sys.exit(0 if LemonadeClient().ensure_model_downloaded(sys.argv[1], timeout=2100) else 1)" Qwen4-35B-A3B-Loom
+          if ($LASTEXITCODE -ne 0) { throw "Could not download Qwen4-35B-A3B-Loom; the error is above." }
+
       # This pool is ephemeral, so the models are never cached.
       - name: Download the models
         timeout-minutes: 90
@@ -833,7 +871,8 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Could not download $model into the embedded Lemonade; the error is above." }
           }
 
-      - name: Compare with the last release
+      - name: Compare gaiacpp with the last release
+        if: env.SPEED_SIZES == ''
         timeout-minutes: 120
         run: |
           [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -841,6 +880,17 @@ jobs:
           New-Item -ItemType Directory -Force -Path $env:COMPARE_OUT | Out-Null
           & $env:VENV_PY util/compare_gaiacpp_release.py --new $env:NEW_GAIACPP --old $env:OLD_GAIACPP --models ($env:COMPARE_MODELS -split ' ') --out "$env:COMPARE_OUT\compare.json"
           if ($LASTEXITCODE -ne 0) { throw "gaiacpp regressed against the last release; each failing model is printed above and in the job summary." }
+
+      # Also after a failure above, so one run shows everything that got slower.
+      - name: Compare the app with the last release
+        if: ${{ !cancelled() && env.OLD_SOURCE != '' }}
+        timeout-minutes: 120
+        run: |
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          $speedArgs = @('--new', $env:NEW_GAIACPP, '--old', $env:OLD_GAIACPP, '--old-src', $env:OLD_SOURCE, '--out', "$env:COMPARE_OUT\speed.json", '--models') + ($env:APP_MODELS -split ' ')
+          if ($env:SPEED_SIZES -and $env:SPEED_SIZES -ne 'auto') { $speedArgs += @('--sizes') + ($env:SPEED_SIZES.Trim() -split '\s+') }
+          & $env:VENV_PY util/compare_app_speed.py @speedArgs
+          if ($LASTEXITCODE -ne 0) { throw "The app keeps people waiting longer; each failing metric is printed above and in the job summary." }
 
       - name: Stop the embedded Lemonade
         if: always()

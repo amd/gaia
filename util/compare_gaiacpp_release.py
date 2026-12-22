@@ -95,6 +95,8 @@ def parse_result(
 
 def _run(binary: str, model: str, prompt: str, home: str) -> Dict[str, Any]:
     env = dict(os.environ)
+    # GAIA's own Lemonade is looked up in the home, and the scratch one has none.
+    env.pop("GAIA_LEMONADE_EMBEDDED", None)
     # A scratch home: no memories, skills or chats of the runner's reach the prompt.
     env.update(
         {"HOME": home, "USERPROFILE": home, "GAIA_HOME": str(Path(home) / ".gaia")}

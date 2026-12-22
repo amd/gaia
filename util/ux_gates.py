@@ -15,6 +15,10 @@ which raises :class:`UxGateFailure`, naming the metric, the value, the limit, wh
 the user would feel and how to run it again. Set ``UX_GATES_OUT`` to a file to keep
 every measurement, one JSON line each: the spread of several runs comes from it.
 
+A release check has no fixed number to meet on a machine it has never seen, so its rows
+also say how much worse than the last release a number may get (``against_release``);
+:meth:`Gate.check_release` judges those.
+
 A case is a path such as ``ui/loom/full/message-2``; a metric's ``limits`` map
 patterns (``*`` matches anything) to limits, and the first that matches wins.
 
@@ -71,21 +75,41 @@ class Gate:
 
     def check(self, case: str, value: float) -> None:
         """Record *value* and raise when it is past the limit for *case*."""
-        limit, unit = self.limit(case), self.row["unit"]
+        limit = self.limit(case)
         out = os.environ.get(OUT_ENV)
         if out:
             line = {"metric": self.row["id"], "case": case, "value": value}
             with open(out, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps({**line, "limit": limit}) + "\n")
         if value > limit:
-            raise UxGateFailure(
-                f"{self.row['id']} [{case}] is {value:g} {unit}, past its limit of "
-                f"{limit:g} {unit}.\n"
-                f"  What the user feels: {self.row['feels']}\n"
-                f"  Why this limit: {self.row['why']}\n"
-                f"  Run it again: {self.rerun}\n"
-                f"  Limits live in eval/{TABLE.name}; raise one only with a reason in the PR."
-            )
+            self._fail(case, value, f"past its limit of {limit:g} {self.row['unit']}")
+
+    def check_release(self, case: str, value: float, release: Optional[float]) -> None:
+        """Hold *value* to the most a person would put up with, and to *release*,
+        the last release's number from the same machine and hour, when there is one."""
+        for pattern, limit in self.row.get("limits", {}).items():
+            if fnmatchcase(case, pattern):
+                if value > limit:
+                    unit = self.row["unit"]
+                    self._fail(case, value, f"past its limit of {limit:g} {unit}")
+                break
+        if release is None:
+            return
+        allowed = self.row["against_release"]
+        slack = allowed.get("slack", 0)
+        if "grows" in allowed and value > release * (1 + allowed["grows"]) + slack:
+            self._fail(case, value, f"up from {release:g} in the last release")
+        if "drops" in allowed and value < release * (1 - allowed["drops"]) - slack:
+            self._fail(case, value, f"down from {release:g} in the last release")
+
+    def _fail(self, case: str, value: float, how: str) -> None:
+        raise UxGateFailure(
+            f"{self.row['id']} [{case}] is {value:g} {self.row['unit']}, {how}.\n"
+            f"  What the user feels: {self.row['feels']}\n"
+            f"  Why this limit: {self.row['why']}\n"
+            f"  Run it again: {self.rerun}\n"
+            f"  Limits live in eval/{TABLE.name}; raise one only with a reason in the PR."
+        )
 
 
 def gate(metric: str) -> Gate:
@@ -101,9 +125,16 @@ def table_markdown(table: Dict[str, Any]) -> str:
     for row in table["metrics"]:
         limits = ", ".join(
             f"{'' if case == '*' else case + ': '}{limit:g} {row['unit']}"
-            for case, limit in row["limits"].items()
+            for case, limit in row.get("limits", {}).items()
         )
+        for way, share in row.get("against_release", {}).items():
+            if way != "slack":
+                limits += f"{'; ' if limits else ''}{way} at most {share:.0%} from the last release"
         lines.append(f"| `{row['id']}` | {row['feels']} | {row['check']} | {limits} |")
+    for gap in table.get("not_gated_yet", []):
+        lines.append(
+            f"\nNot gated yet: {gap['what']}. {gap['why_not']}\n  {gap['turn_on']}"
+        )
     return "\n".join(lines)
 
 

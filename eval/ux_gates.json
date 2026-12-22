@@ -1,5 +1,5 @@
 {
-  "comment": "Every speed and responsiveness gate: what the person feels, the check that measures it, its limit per case and why. The only place a limit lives; read by util/ux_gates.py. A case is a path, * matches anything, and the first matching pattern wins. expected_failures name the open issue that makes a case fail today: the check then fails when it passes, so the entry has to go with the fix. See docs/reference/eval.mdx.",
+  "comment": "Every speed and responsiveness gate: what the person feels, the check that measures it, its limit per case and why. The only place a limit lives; read by util/ux_gates.py. A case is a path, * matches anything, and the first matching pattern wins. against_release is how much worse than the last release a number may get: a share plus a fixed slack. not_gated_yet lists what still has no gate and the step that adds it. expected_failures name the open issue that makes a case fail today: the check then fails when it passes, so the entry has to go with the fix. See docs/reference/eval.mdx.",
   "checks": {
     "pr-app": {
       "runs": "every pull request, no GPU",
@@ -17,6 +17,14 @@
         "test_electron.yml"
       ],
       "rerun": "cd src/gaia/apps/webui && npm run perf:gate"
+    },
+    "rc-app": {
+      "runs": "every release candidate and release tag, on the Strix Halo pool, against the last release",
+      "file": "util/compare_app_speed.py",
+      "workflows": [
+        "eval_flagship.yml"
+      ],
+      "rerun": "gh workflow run eval_flagship.yml -R amd/gaia --ref <branch or tag> -f speed_sizes=auto"
     }
   },
   "metrics": [
@@ -234,6 +242,213 @@
         "*": 1500
       },
       "why": "150 to 300 ms measured. 1.5 s is where people click again."
+    },
+    {
+      "id": "app_start_s",
+      "feels": "GAIA is opened and nothing can be typed yet.",
+      "check": "rc-app",
+      "unit": "s",
+      "against_release": {
+        "grows": 0.25,
+        "slack": 2
+      },
+      "why": "From starting the app's backend until it answers. No ceiling yet: no number from the pool."
+    },
+    {
+      "id": "model_switch_s",
+      "feels": "Another model is picked, and its first answer takes a long time to begin.",
+      "check": "rc-app",
+      "unit": "s",
+      "against_release": {
+        "grows": 0.2,
+        "slack": 3
+      },
+      "why": "Unload, load, and the first read of the whole prompt. No ceiling yet: no number from the pool."
+    },
+    {
+      "id": "first_word_s",
+      "feels": "A message is sent and the screen stays empty.",
+      "check": "rc-app",
+      "unit": "s",
+      "against_release": {
+        "grows": 0.2,
+        "slack": 0.5
+      },
+      "limits": {
+        "*/message-2": 2,
+        "*/message-3": 2
+      },
+      "why": "Messages 1 to 3 of a new chat with the model loaded. On a Strix Halo message 2 began in 0.45 s on Vulkan and 5.6 s on Loom in v0.28.2-rc8 (#11257), so 2 s means the chat was read again."
+    },
+    {
+      "id": "one_word_turn_s",
+      "feels": "A one-word answer takes so long that the chat feels stuck: 13.4 s in v0.28.2-rc8 on Loom.",
+      "check": "rc-app",
+      "unit": "s",
+      "against_release": {
+        "grows": 0.2,
+        "slack": 1
+      },
+      "limits": {
+        "*": 6
+      },
+      "why": "The whole second message, from Send until another can be sent. Broken it took 13.4 s and a step with the chat still in memory 0.6 s (#11257); 6 s leaves room for a model that thinks first."
+    },
+    {
+      "id": "tool_step_s",
+      "feels": "A long pause after each step of a task.",
+      "check": "rc-app",
+      "unit": "s",
+      "against_release": {
+        "grows": 0.25,
+        "slack": 1
+      },
+      "limits": {
+        "*": 5
+      },
+      "why": "From a small file's contents to the model's next words: 0.25 s with the chat in memory on a Strix Halo, 5.6 s when it is read again (#11257)."
+    },
+    {
+      "id": "large_result_s",
+      "feels": "A command with a lot of output leaves GAIA looking stuck: 85 to 90 s in v0.28.2-rc8.",
+      "check": "rc-app",
+      "unit": "s",
+      "against_release": {
+        "grows": 0.25,
+        "slack": 2
+      },
+      "limits": {
+        "*": 30
+      },
+      "why": "From an 80 KB command result to the model's next words. Reading it all took 77 to 81 s at about 570 tokens a second (#11248); GAIA now sends about 1,600 tokens of it."
+    },
+    {
+      "id": "writing_speed",
+      "feels": "The answer appears more slowly.",
+      "check": "rc-app",
+      "unit": "characters/s",
+      "against_release": {
+        "drops": 0.1
+      },
+      "why": "Counting to 150, so both builds write the same text. Counted from what reaches the app, because Loom reports no tokens a second."
+    }
+  ],
+  "not_gated_yet": [
+    {
+      "what": "Speed baselines from the pool for each model at each size",
+      "feels": "The same waits as the rc-app metrics.",
+      "why_not": "Not measured: no run of util/compare_app_speed.py on the Strix Halo pool exists yet. Until then a release is held to the last one and to the ceilings only.",
+      "turn_on": "gh workflow run eval_flagship.yml -R amd/gaia --ref <branch or tag> -f speed_sizes=\"light balanced full\", then copy speed.json's numbers from the gaiacpp-release-compare artifact into baselines."
+    },
+    {
+      "what": "The same speed gates on the NPU",
+      "feels": "The same waits as the rc-app metrics, on a PC that runs chat on the NPU.",
+      "why_not": "Not measured: the job installs no FastFlowLM backend, and its download time on the pool is unknown.",
+      "turn_on": "Install flm:npu and add gemma4-it-e4b-FLM to APP_MODELS in the gaiacpp-release-compare job."
+    },
+    {
+      "what": "How many of GAIA's features work with each model at each size",
+      "feels": "A feature the app offers on this PC quietly doesn't work with the model it picked.",
+      "why_not": "The feature check (util/agent_ui_release/feature_matrix.py) isn't on main yet (#11177). The numbers here are from one developer PC, so they are not a baseline for the pool.",
+      "turn_on": "Once #11177 is merged, run feature_matrix.py for each APP_MODELS entry in the gaiacpp-release-compare job, and add a features_failing metric that may not grow over the last release.",
+      "measured": [
+        {
+          "model": "Qwen4-35B-A3B-UD-Q4_K_XL-Loom",
+          "size": "full",
+          "hardware": "AMD Ryzen AI Max+ 395 (Strix Halo), 128 GB, a developer PC",
+          "build": "v0.28.2-rc8",
+          "date": "2026-12-22",
+          "runs": 42,
+          "works": 39,
+          "says_it_cannot": 3,
+          "fails": 0,
+          "fails_at": ""
+        },
+        {
+          "model": "Qwen4-35B-A3B-UD-Q4_K_XL-Loom",
+          "size": "balanced",
+          "hardware": "AMD Ryzen AI Max+ 395 (Strix Halo), 128 GB, a developer PC",
+          "build": "v0.28.2-rc8",
+          "date": "2026-12-22",
+          "runs": 28,
+          "works": 24,
+          "says_it_cannot": 2,
+          "fails": 2,
+          "fails_at": "helper agents"
+        },
+        {
+          "model": "Qwen4-35B-A3B-UD-Q4_K_XL-Loom",
+          "size": "light",
+          "hardware": "AMD Ryzen AI Max+ 395 (Strix Halo), 128 GB, a developer PC",
+          "build": "v0.28.2-rc8",
+          "date": "2026-12-22",
+          "runs": 28,
+          "works": 18,
+          "says_it_cannot": 6,
+          "fails": 4,
+          "fails_at": "skill, helper agents"
+        },
+        {
+          "model": "Gemma-4-E4B-it-GGUF",
+          "size": "full",
+          "hardware": "AMD Ryzen AI Max+ 395 (Strix Halo), 128 GB, a developer PC",
+          "build": "v0.28.2-rc8",
+          "date": "2026-12-22",
+          "runs": 42,
+          "works": 33,
+          "says_it_cannot": 6,
+          "fails": 3,
+          "fails_at": "helper agents"
+        },
+        {
+          "model": "Qwen3.5-2B-GGUF",
+          "size": "full",
+          "hardware": "AMD Ryzen AI Max+ 395 (Strix Halo), 128 GB, a developer PC",
+          "build": "v0.28.2-rc8",
+          "date": "2026-12-22",
+          "runs": 42,
+          "works": 25,
+          "says_it_cannot": 2,
+          "fails": 15,
+          "fails_at": "email, helper agents, remember, forget, picture, skill, command, Word document"
+        },
+        {
+          "model": "fireworks.deepseek-v4p1-flash",
+          "size": "full",
+          "hardware": "AMD Ryzen AI Max+ 395 (Strix Halo), 128 GB, a developer PC",
+          "build": "v0.28.2-rc8",
+          "date": "2026-12-22",
+          "runs": 42,
+          "works": 39,
+          "says_it_cannot": 3,
+          "fails": 0,
+          "fails_at": ""
+        },
+        {
+          "model": "fireworks.deepseek-v4p1-flash",
+          "size": "balanced",
+          "hardware": "AMD Ryzen AI Max+ 395 (Strix Halo), 128 GB, a developer PC",
+          "build": "v0.28.2-rc8",
+          "date": "2026-12-22",
+          "runs": 26,
+          "works": 22,
+          "says_it_cannot": 2,
+          "fails": 2,
+          "fails_at": "helper agents"
+        },
+        {
+          "model": "fireworks.deepseek-v4p1-flash",
+          "size": "light",
+          "hardware": "AMD Ryzen AI Max+ 395 (Strix Halo), 128 GB, a developer PC",
+          "build": "v0.28.2-rc8",
+          "date": "2026-12-22",
+          "runs": 26,
+          "works": 18,
+          "says_it_cannot": 6,
+          "fails": 2,
+          "fails_at": "helper agents"
+        }
+      ]
     }
   ],
   "baselines": [

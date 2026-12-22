@@ -14,14 +14,14 @@ from util import ux_gates
 REPO = Path(__file__).resolve().parents[2]
 TABLE = ux_gates.load()
 METRICS = {row["id"]: row for row in TABLE["metrics"]}
-#: How a check names its metric: gate("id"), case("id", ...), uxGate('id', ...),
+#: How a check names its metric: gate("id"), case("id", ...), uxGate('id', ...), step("id", ...),
 #: and r["id"] == "id" in the C++ test. A time is also known by its unit.
 NAMED = re.compile(
-    r"""(?:\bgate\(|\bcase\(\s*|\buxGate\(|r\["id"\] == )["'](\w+)["']"""
+    r"""(?:\bgate\(|\bcase\(\s*|\buxGate\(|\bstep\(|r\["id"\] == )["'](\w+)["']"""
 )
 
 
-TIMED = re.compile(r"""["'](\w+_ms)["']""")
+TIMED = re.compile(r"""["'](\w+_m?s)["']""")
 
 
 def _measured(file: str) -> set:
@@ -51,6 +51,7 @@ def test_every_check_runs_in_the_workflows_it_names(check):
     command = {
         "tests/integration/test_ux_gates.py": "tests/integration/test_ux_gates.py",
         "src/gaia/apps/webui/visual/perf.bench.ts": "npm run perf:gate",
+        "util/compare_app_speed.py": "util/compare_app_speed.py",
     }[row["file"]]
     for workflow in row["workflows"]:
         text = (REPO / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
@@ -63,7 +64,13 @@ def test_every_row_says_what_a_person_feels_and_why():
     for metric, row in METRICS.items():
         for field in ("feels", "why", "unit"):
             assert row[field].strip(), f"{metric} has no {field}"
-        assert row["limits"], f"{metric} has no limit"
+        assert row.get("limits") or row.get("against_release"), f"{metric} has no limit"
+
+
+def test_what_is_not_gated_yet_says_why_and_how_to_turn_it_on():
+    for gap in TABLE.get("not_gated_yet", []):
+        for field in ("what", "feels", "why_not", "turn_on"):
+            assert gap[field].strip(), f"{gap} has no {field}"
 
 
 #: Counted on every pull request, so every size has a measured number.
