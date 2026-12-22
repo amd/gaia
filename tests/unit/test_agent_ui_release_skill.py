@@ -569,3 +569,28 @@ def test_benchmark_driver_keeps_earlier_approvals_on_a_resumed_run(
     assert [(e["task"], e["choice"]) for e in log[1:]] == [
         ("t2", "Allow for this chat")
     ]
+
+
+@pytest.mark.parametrize(
+    "argv, answer, says",
+    [
+        (["type", "textarea", "hi"], False, "disabled"),
+        (["type", "textarea", "hi"], None, "Nothing matches"),
+        (["click", "Send"], False, "disabled"),
+        (["click", "Send"], None, "No button or link"),
+    ],
+)
+def test_driver_refuses_what_a_person_could_not_do(monkeypatch, argv, answer, says):
+    cdp = _load("cdp")
+    sent = []
+    page = SimpleNamespace(
+        eval=lambda _js: answer, call=lambda *a: sent.append(a), close=lambda: None
+    )
+    monkeypatch.setattr(cdp, "Page", lambda _port: page)
+    monkeypatch.setattr(sys, "argv", ["cdp.py", "--port", "1", *argv])
+    monkeypatch.setattr(
+        cdp.sys, "stdout", SimpleNamespace(reconfigure=lambda **_k: None)
+    )
+    with pytest.raises(SystemExit, match=says):
+        cdp.main()
+    assert sent == []

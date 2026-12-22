@@ -152,6 +152,7 @@ CLICK_JS = """(() => {
   const hit = els.filter(e => (e.innerText || e.getAttribute('aria-label') || '').trim().toLowerCase() === want)
            .concat(els.filter(e => (e.innerText || e.getAttribute('aria-label') || '').toLowerCase().includes(want)));
   if (!hit.length) return null;
+  if (hit[0].disabled || hit[0].getAttribute('aria-disabled') === 'true') return false;
   hit[0].click();
   return (hit[0].innerText || hit[0].getAttribute('aria-label')).trim();
 })()"""
@@ -184,14 +185,19 @@ def main() -> None:
         clicked = page.eval(CLICK_JS % json.dumps(a.text))
         if clicked is None:
             sys.exit(f"No button or link reading '{a.text}' on the page.")
+        if clicked is False:
+            sys.exit(f"'{a.text}' is disabled, so a person couldn't click it.")
         print(f"clicked: {clicked}")
     elif a.cmd == "type":
         found = page.eval(
             f"(() => {{ const e = document.querySelector({json.dumps(a.selector)}); "
-            "if (!e) return false; e.focus(); return true; })()"
+            "if (!e) return null; if (e.disabled || e.readOnly) return false; "
+            "e.focus(); return true; })()"
         )
-        if not found:
+        if found is None:
             sys.exit(f"Nothing matches {a.selector}.")
+        if found is False:
+            sys.exit(f"{a.selector} is disabled, so a person couldn't type there yet.")
         # insertText goes through the browser's input path, so React sees it as typing.
         page.call("Input.insertText", {"text": a.text})
         print(f"typed {len(a.text)} chars")
