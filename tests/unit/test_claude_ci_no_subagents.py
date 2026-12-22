@@ -49,7 +49,10 @@ def test_every_claude_job_blocks_subagents(all_args):
         assert {"Agent", "Task"} <= _disallowed(args), args
 
 
-CLAUDE_P = re.compile(r"^\s*claude -p\b")
+# `claude -p` at the start of a line, or `claude --print` anywhere: the
+# one-turn PowerShell probes spell it -p today, and a future --print call
+# must be checked too.
+CLAUDE_P = re.compile(r"^\s*claude -p\b|\bclaude --print\b")
 
 
 def _direct_claude_commands(node):
@@ -59,7 +62,7 @@ def _direct_claude_commands(node):
             if key == "run" and isinstance(value, str):
                 lines = value.splitlines()
                 for i, line in enumerate(lines):
-                    if not CLAUDE_P.match(line):
+                    if not CLAUDE_P.search(line):
                         continue
                     command = [line]
                     j = i

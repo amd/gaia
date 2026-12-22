@@ -544,6 +544,8 @@ jobs:
           allowed_non_write_users: ${{ inputs.allowed_non_write_users }}
           allow_fork_prs: ${{ inputs.allow_fork_prs }}
           prompt: ${{ inputs.prompt }}
+          # Appended here too, though claude.yml already passes it: this is the copy
+          # that enforces the rule for every caller. Do not dedupe it away.
           claude_args: ${{ inputs.claude_args }} --disallowedTools Agent,Task
 
       # --- Wait before attempt 2 ---
@@ -610,6 +612,8 @@ jobs:
           allowed_non_write_users: ${{ inputs.allowed_non_write_users }}
           allow_fork_prs: ${{ inputs.allow_fork_prs }}
           prompt: ${{ inputs.prompt }}
+          # Appended here too, though claude.yml already passes it: this is the copy
+          # that enforces the rule for every caller. Do not dedupe it away.
           claude_args: ${{ inputs.claude_args }} --disallowedTools Agent,Task
 
       # --- Fail over to the secondary account, on quota only ---
@@ -672,6 +676,8 @@ jobs:
           allowed_non_write_users: ${{ inputs.allowed_non_write_users }}
           allow_fork_prs: ${{ inputs.allow_fork_prs }}
           prompt: ${{ inputs.prompt }}
+          # Appended here too, though claude.yml already passes it: this is the copy
+          # that enforces the rule for every caller. Do not dedupe it away.
           claude_args: ${{ inputs.claude_args }} --disallowedTools Agent,Task
 
       # --- Tell "the bot never ran" apart from "the bot found problems" ---
