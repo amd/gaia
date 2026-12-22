@@ -128,7 +128,7 @@ TEST(SearchToolsTest, TheGaiaAgentOffersIt) {
 
 TEST(SearchToolsTest, ProjectionRanksRelevantToolsAndRespectsDisabledTools) {
     auto r = sampleRegistry();
-    r.registerTool(tool("pc_app", "Open Calculator"));
+    r.registerTool(tool("call_tool", "Run a held-back tool"));
     r.registerTool(tool("search_tools", "Discover tools"));
     r.registerTool(tool("blocked_capture", "Capture the screen"));
     r.setEnabled("blocked_capture", false);
@@ -138,9 +138,25 @@ TEST(SearchToolsTest, ProjectionRanksRelevantToolsAndRespectsDisabledTools) {
     const auto schemas = r.buildOpenAiToolSchemas(&selection);
     EXPECT_EQ(schemas.size(), 9u);  // Four core tools and five ranked matches.
     EXPECT_NE(schemas.dump().find("take_screenshot"), std::string::npos);
-    EXPECT_NE(schemas.dump().find("pc_app"), std::string::npos);
+    EXPECT_NE(schemas.dump().find("call_tool"), std::string::npos);
     EXPECT_EQ(schemas.dump().find("blocked_capture"), std::string::npos);
     EXPECT_EQ(r.buildOpenAiToolSchemas().size(), 17u);
+}
+
+TEST(SearchToolsTest, ConfiguredConnectorsDoNotCompeteForRankedSlots) {
+    auto r = sampleRegistry();
+    r.registerTool(tool("call_tool", "Run a held-back tool"));
+    for (int i = 0; i < 8; ++i) r.registerTool(tool("mcp_calendar_" + std::to_string(i), "Meeting"));
+    r.setEnabled("mcp_calendar_7", false);
+    r.setListed("mcp_calendar_6", false);
+    const auto selected = selectTurnTools(r, "Capture a screenshot");
+    EXPECT_TRUE(selected.count("take_screenshot"));
+    EXPECT_TRUE(selected.count("call_tool"));
+    for (int i = 0; i < 6; ++i) EXPECT_TRUE(selected.count("mcp_calendar_" + std::to_string(i)));
+    EXPECT_FALSE(selected.count("mcp_calendar_6"));
+    EXPECT_FALSE(selected.count("mcp_calendar_7"));
+    const auto later = selectTurnTools(r, "Thanks", true);
+    EXPECT_TRUE(later.count("mcp_calendar_5"));
 }
 
 TEST(SearchToolsTest, FollowUpsRequireStrongMatchesOrNamedTools) {
