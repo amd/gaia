@@ -303,6 +303,11 @@ class TrayManager {
     this._render();
   }
 
+  /** @returns {boolean} Whether the window last reported an answer being written. */
+  get answerRunning() {
+    return Boolean(this._activity && this._activity.running.length);
+  }
+
   /** Mark the GAIA service process as running or exited. */
   setBackendAlive(alive) {
     this._backendAlive = Boolean(alive);

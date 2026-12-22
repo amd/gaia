@@ -883,11 +883,19 @@ error. To run the chat model in the cloud instead, see
   </Accordion>
 
   <Accordion title="GAIA's assistant stopped and is restarting" icon="rotate">
-    The desktop app restarts its assistant when its process exits or the health
-    endpoint stops answering. The app checks every five seconds; three failed
-    checks in a row trigger recovery. The banner shows how long it has been
-    restarting, and your chats are saved. GAIA tries up to three times in ten
-    minutes, waiting longer before each try. If they all fail, a dialog offers to
+    The desktop app restarts its assistant when the assistant stops running or
+    gets stuck:
+
+    - **It closed or crashed:** GAIA restarts it within seconds.
+    - **It is running but not answering:** often the PC is just busy, so GAIA waits
+      about 5 minutes, or 15 while an answer is being written, because a restart
+      would lose that answer. If the app offers **Restart GAIA**, you can press it
+      instead of waiting.
+
+    The banner shows how long it has been restarting, and your chats are saved.
+    Each try has up to 5 minutes to start, so a slow PC can take a while. GAIA
+    stops after three failed tries in a row, or when it would need a fourth
+    restart within ten minutes. A dialog then offers to
     restart GAIA, save diagnostics, or quit, and the banner offers **Restart GAIA**,
     which starts the assistant again without closing the app.
     Ending the backend process from Task Manager follows the same recovery path:
