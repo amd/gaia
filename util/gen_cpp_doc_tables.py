@@ -279,6 +279,11 @@ ENV_VARS: dict[str, EnvVar] = {
         "`0` (none)",
         "The whole task's time limit in seconds, as `--time-limit`",
     ),
+    "GAIA_TOOL_RESULT_SUMMARIES": EnvVar(
+        "`on`",
+        "`off` keeps every large tool result clipped instead of summarizing it (over a quarter "
+        "of the loaded window) or saving it to a file (over half). Read at each turn's start",
+    ),
     "GAIA_TURN_LOG": EnvVar("-", "File that `-p` appends one JSON line per run to"),
     "GAIA_VAULT_FILE": EnvVar(
         "`~/.gaia/connectors/vault.enc`",

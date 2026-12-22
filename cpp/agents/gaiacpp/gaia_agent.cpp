@@ -675,6 +675,7 @@ void GaiaAgent::registerTools() {
                 ws->addRoot(scratch);
                 if (ws->contains(scratch)) {
                     scratchDir_ = scratch;
+                    setToolResultFolder(scratch);
                 } else {
                     releaseScratchDir(scratch);
                 }

@@ -565,6 +565,13 @@ Summaries are **on by default**. Pass `tool_result_summaries=False` to the
 agent, or set `GAIA_TOOL_RESULT_SUMMARIES=off` (`on` forces them on; any other
 value is an error at construction), to keep the chunk index for every result.
 
+gaiacpp applies the same tiers, exclusions, notices and switch, with three
+differences: it sizes them from the window the model is actually loaded with,
+and saves a result to the file once one summary call could no longer read it in
+that window; it never summarizes a result that fits its clip limit; and the
+handle it gives is `output_id`, with no index. See
+[Keeping the conversation in the window](/cpp/gaiacpp-architecture#keeping-the-conversation-in-the-window).
+
 ## Evicting stale tool results
 
 On a large repository the context an agent re-sends each step grows to
