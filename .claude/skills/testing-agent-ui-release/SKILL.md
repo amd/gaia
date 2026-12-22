@@ -28,6 +28,7 @@ permission checks don't apply to them. All are standard-library Python and print
 | `prompt_weight.py` | Prompt and tool-list size against another build, with no model needed |
 | `context_trim.py` | A job bigger than a 32K window, finished by trimming old tool results |
 | `real_world.py` | Ordinary questions about real public files, checked against the files |
+| `controls_lost.py` | Labels one version shows and the next doesn't: run it for every release and redesign |
 | `feature_matrix.py` | Every feature on each model at each size: works, says so, or fails silently |
 | `capture_window.py` | Save the window to disk for evidence (`--cdp` = a fresh frame) |
 | `cdp.py` | Drive the page over DevTools: `shot`, `click "<text>"`, `eval`, `text` (the fallback driver) |

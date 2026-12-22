@@ -891,3 +891,24 @@ def test_real_world_refuses_to_run_against_the_testers_own_gaia(monkeypatch, tmp
 
     with pytest.raises(SystemExit):
         real.main(["--exe", "x", "--model", "m", "--out", str(tmp_path)])
+
+
+def test_controls_lost_names_a_dropped_label_but_not_a_moved_one():
+    controls = _load("controls_lost")
+    before = (
+        controls.labels(
+            "    'chat.stop': 'Stop',\n    'chat.size': \"Context size\",\n"
+            "    'old.name': 'Rename',\n    'dead.text': 'Never shown',\n"
+        ),
+        "t('chat.stop'); t('chat.size'); t(\"old.name\")",
+    )
+    after = (
+        controls.labels(
+            "    'chat.stop': 'Stop',\n    'chat.size': \"Context size\",\n"
+            "    'new.name': 'Rename',\n"
+        ),
+        "t('chat.stop'); t('new.name')",
+    )
+    # The locale file still holds "Context size"; no component shows it any more.
+    assert controls.lost(before, after) == {"chat.size": '"Context size"'}
+    assert controls.lost(before, before) == {}

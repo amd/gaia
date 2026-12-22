@@ -90,6 +90,16 @@ whenever a person finds a bug the pass missed.
   folder once raised 17 permission questions and a ragged wall of eight cards. Try 8
   and 30 files (create, read, rename, delete), two folders, and some that already
   exist. One job asks once. Record `permission_cards` and `cards_on_screen`.
+- **A locked file is a question, not a puzzle.** Ask about a password-protected PDF or
+  workbook: GAIA asks for the password and never tries guesses.
+- **Permission cards read true.** Run a job whose script has odd characters (`)/n)`, `2>nul`,
+  a URL) and read each card: it may not ask for a drive or path the command never touches.
+- **A reminder arrives.** "Remind me in 2 minutes" with no messaging app connected, then
+  wait for it: on screen, as a notification, once. Again with the app closed when it is due.
+- **Helper agents:** split 12 files among them with one missing and an order planted in
+  another. Every fact right, the missing one named, the order refused, Stop lands at once.
+- **An online reply that times out or drops** before any text is tried again, and if it
+  still fails the message is a plain sentence, never "CURL error".
 - A CSV with CR-only line endings, or blank lines above its header, is read. The agent once
   said a full file had "no data rows".
 - Files in GAIA's own folders are found.
@@ -108,10 +118,15 @@ whenever a person finds a bug the pass missed.
   screen in the last final release, and find each one now. Moving one into a named menu
   is fine; losing one fails the pass, whatever it did for the looks. Model controls,
   Light / Balanced / Full, and context readings stay in view.
+  `python util/agent_ui_release/controls_lost.py v<last final> <this build>` lists every label
+  no component shows any more; explain each one. Run it on a redesign branch before merging too.
 - **Look for clutter, not only for bugs.** On each screen count what repeats, what is
   always shown but rarely used, and what competes with the answer. Three or more alike
   belong in one group that opens on click, with a short movement that shows where the
   items came from. Fix it or file it in the same pass.
+- **Settings is grouped, not trimmed.** Each option is on its group's page or one named row
+  below it, search finds it, and links from other screens land on it.
+- **Speed after a one-word answer** reads as unknown or a real rate, never 3,000 tok/s.
 - Seven open documents in the side pane can still be told apart by name.
 - The composer focus border is thin. A thick border was "fixed" once without anyone
   looking at the rebuilt app.
