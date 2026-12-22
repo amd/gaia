@@ -1898,7 +1898,6 @@ textarea.mem-input { resize: vertical; }
     align-items: center;
     gap: 4px;
     padding: 4px 8px;
-    border: 1px solid var(--border);
     border-radius: var(--radius-md);
     background: transparent;
     color: var(--text-secondary);
@@ -1917,7 +1916,6 @@ textarea.mem-input { resize: vertical; }
 .mem-about-btn-remove:hover,
 .mem-about-btn-remove:focus-visible {
     color: var(--danger);
-    border-color: color-mix(in srgb, var(--danger) 40%, transparent);
 }
 .mem-about-edit {
     flex: 1;

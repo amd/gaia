@@ -3547,18 +3547,16 @@ test('usage panel at phone width', async ({ page }) => {
     await page.screenshot({ path: 'visual/test-results/usage-en-phone.png', fullPage: true });
 });
 
-test('resource usage strip in a small window is one row that scrolls sideways and keeps every tile', async ({ page }) => {
+test('resource usage strip in a small window keeps every stat in view on two rows', async ({ page }) => {
     await page.setViewportSize({ width: 800, height: 600 });
     await open(page, `#${ANSWER_SESSION}`, 'en', withResourceStrip);
     const strip = page.getByRole('region', { name: 'Resource usage on this PC' });
     await expect(strip.locator('li[data-kind]')).toHaveCount(10);
     // A wrapped strip took four rows (about 230px of 600) from the conversation.
-    expect((await strip.boundingBox())!.height).toBeLessThan(70);
+    expect((await strip.boundingBox())!.height).toBeLessThan(90);
     const row = strip.locator('.resource-tiles');
-    expect(await row.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
-    // A tile out of view is reached by scrolling, and its tip still shows below it.
+    expect(await row.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(false);
     const last = strip.locator('li[data-kind]').last();
-    await last.scrollIntoViewIfNeeded();
     await last.hover();
     const tip = last.locator('.resource-tip');
     await expect(tip).toBeVisible();
@@ -3567,6 +3565,36 @@ test('resource usage strip in a small window is one row that scrolls sideways an
     expect(tipBox.x + tipBox.width).toBeLessThanOrEqual(800);
     await page.screenshot({ path: 'visual/test-results/resource-strip-en-800x600.png' });
 });
+
+for (const locale of ['en', 'de', 'ar'] as const) {
+    for (const width of [390, 800, 1200, 1440, 1800]) {
+        test(`every resource stat is whole, and its graph shows where it fits (${locale}, ${width}px)`, async ({ page }) => {
+            await page.setViewportSize({ width, height: 844 });
+            await open(page, `#${ANSWER_SESSION}`, locale, withResourceStrip);
+            const strip = page.locator('section.resource-strip');
+            await expect(strip.locator('li[data-kind]')).toHaveCount(10);
+            await nextFrames(page);
+            const seen = await strip.locator('.resource-tiles').evaluate((row) => {
+                const box = row.getBoundingClientRect();
+                const tiles = [...row.querySelectorAll<HTMLElement>('li[data-kind]')];
+                return {
+                    outside: tiles.filter((li) => {
+                        const text = li.querySelector('.resource-reading')!.getBoundingClientRect();
+                        return text.left < box.left - 1 || text.right > box.right + 1;
+                    }).map((li) => li.dataset.kind),
+                    cut: tiles.filter((li) => [...li.querySelectorAll('.resource-value, .resource-detail')].some((el) => el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== 'inline')).map((li) => li.dataset.kind),
+                    rows: new Set(tiles.map((li) => Math.round(li.getBoundingClientRect().top))).size,
+                    graphs: tiles.filter((li) => li.querySelector('.resource-spark')!.getClientRects().length > 0).length,
+                };
+            });
+            expect(seen.outside, 'readings past the strip').toEqual([]);
+            expect(seen.cut, 'readings cut short').toEqual([]);
+            // Arabic labels carry the English too, so a small window takes one row more.
+            expect(seen.rows).toBeLessThanOrEqual(width < 500 || (width === 800 && locale === 'ar') ? 3 : width >= 1800 ? 1 : 2);
+            expect(seen.graphs).toBe(width >= 1200 ? 10 : 0);
+        });
+    }
+}
 
 test('usage panel in a small window keeps chart labels readable and amounts inside their cards', async ({ page }) => {
     await page.setViewportSize({ width: 800, height: 600 });
@@ -11994,6 +12022,118 @@ for (const locale of ['en', 'ar'] as const) {
         expect(await audit(page)).toEqual([]);
     });
 }
+
+/** A chat with a docked document pane and the Windows window buttons, which sit over the pane. */
+async function withPaneUnderControls(page: Page, locale: string, width: number): Promise<Locator> {
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+        await withWindowsControls(p);
+        await withDocument(p);
+        await p.addInitScript(([chat, tabs]) => {
+            localStorage.setItem('gaia.documentPane.chats', JSON.stringify([[chat, { tabs, active: tabs[2], open: true, closedByUser: false }]]));
+        }, [ANSWER_SESSION, MANY_DOCUMENTS] as const);
+    });
+    await page.evaluate((w) => document.documentElement.style.setProperty('--titlebar-controls-w', `${w}px`), WINDOW_CONTROLS_W);
+    await expect(page.locator('.document-pane.is-docked .dp-tab')).toHaveCount(MANY_DOCUMENTS.length);
+    await nextFrames(page);
+    return page.locator('.task-header');
+}
+
+const titleIsWhole = (header: Locator) => header.locator('.task-title > span').evaluate((el) => el.scrollWidth <= el.clientWidth + 1);
+
+test('beside a docked pane the chat title is whole and every header control stays in view', async ({ page }) => {
+    const header = await withPaneUnderControls(page, 'en', 1400);
+    expect(await titleIsWhole(header)).toBe(true);
+    // The window buttons are over the pane, so the chat's own row runs to its end.
+    expect(await header.evaluate((el) => parseFloat(getComputedStyle(el).paddingRight))).toBeLessThan(20);
+    for (const name of ['Resource usage', 'Turn on private chat', 'Browse files on this PC', 'Export chat', 'Hide document']) {
+        await expect(header.getByRole('button', { name, exact: true })).toBeVisible();
+    }
+    await expect(header.getByRole('button', { name: 'More for this chat' })).toHaveCount(0);
+});
+
+for (const [locale, more, browse, save, usage] of [
+    ['en', 'More for this chat', 'Browse files on this PC', 'Export as Markdown', 'Resource usage'],
+    ['ar', 'المزيد لهذه المحادثة', 'تصفح الملفات على هذا الجهاز', 'تصدير بصيغة Markdown', 'استخدام الموارد'],
+] as const) {
+    test(`a header too narrow for the title names Browse and Export in a menu, never Resource usage (${locale})`, async ({ page }) => {
+        const header = await withPaneUnderControls(page, locale, 1130);
+        await expect(header.getByRole('button', { name: usage })).toBeVisible();
+        const button = header.getByRole('button', { name: more });
+        await button.focus();
+        await page.keyboard.press('Enter');
+        const menu = page.getByRole('dialog', { name: more });
+        await expect(menu.getByRole('button', { name: browse })).toBeFocused();
+        await expect(menu.getByRole('button', { name: save })).toBeVisible();
+        expect(await audit(page)).toEqual([]);
+        await page.keyboard.press('Escape');
+        await expect(button).toBeFocused();
+        // Widened, both come back to the row.
+        await page.setViewportSize({ width: 1500, height: 900 });
+        await expect(button).toHaveCount(0);
+        await expect(header.getByRole('button', { name: browse })).toBeVisible();
+    });
+}
+
+for (const locale of ['en', 'de', 'ar'] as const) {
+    for (const isPrivate of [false, true]) {
+        test(`on a phone the header's buttons stay in the window with a document open (${locale}, ${isPrivate ? 'private' : 'not private'})`, async ({ page }) => {
+            await page.setViewportSize({ width: 360, height: 780 });
+            await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+                await withDocument(p);
+                await p.route('**/api/sessions?*', async (route) => {
+                    const body = await (await route.fetch().catch(() => null))?.json().catch(() => null) ?? { sessions: SESSIONS, total: SESSIONS.length };
+                    await route.fulfill({ json: { ...body, sessions: SESSIONS.map((s) => ({ ...s, private: isPrivate })) } });
+                });
+            });
+            const header = page.locator('.task-header');
+            await expect(header.locator('.task-header-private')).toHaveCount(1);
+            if (isPrivate) await expect(header.locator('.task-header-private[data-private="true"]')).toBeVisible();
+            await nextFrames(page);
+            const outside = await header.locator('.task-header-right button').evaluateAll((els) => els.filter((el) => {
+                const r = el.getBoundingClientRect();
+                return r.left < 0 || r.right > innerWidth;
+            }).map((el) => el.getAttribute('aria-label')));
+            expect(outside).toEqual([]);
+        });
+    }
+}
+
+for (const locale of ['en', 'ar'] as const) {
+    test(`document tabs show no scrollbar, fade where more tabs wait, and move with the wheel (${locale})`, async ({ page }) => {
+        await withPaneUnderControls(page, locale, 1400);
+        const row = page.locator('.dp-tabs');
+        await expect(row).toHaveCSS('scrollbar-width', 'none');
+        const fades = () => row.evaluate((el) => {
+            const style = getComputedStyle(el);
+            return [style.getPropertyValue('--tabs-fade-left'), style.getPropertyValue('--tabs-fade-right')].map((v) => Math.round(parseFloat(v)));
+        });
+        await row.evaluate((el) => { el.scrollLeft = 0; });
+        await expect.poll(fades).toEqual(locale === 'ar' ? [32, 0] : [0, 32]);
+        await row.hover();
+        await page.mouse.wheel(0, 5000);
+        await expect.poll(fades).toEqual(locale === 'ar' ? [0, 32] : [32, 0]);
+    });
+}
+
+/** Rows of a settings card that draw a box of their own inside it. */
+const boxesInBoxes = (page: Page, rows: string): Promise<string[]> =>
+    page.locator(rows).evaluateAll((els) => els.filter((el) => {
+        const s = getComputedStyle(el);
+        return ['Top', 'Bottom', 'Left', 'Right'].filter((side) => parseFloat(s.getPropertyValue(`border-${side.toLowerCase()}-width`)) > 0).length > 1;
+    }).map((el) => el.textContent ?? ''));
+
+test('rows inside a settings card are told apart by a line, not a box each', async ({ page }) => {
+    await open(page, '', 'en', async (p) => { await withSettingsPanes(p); await withConnectors(p); });
+    await page.locator('.sb').getByRole('button', { name: 'Settings', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('button', { name: 'Advanced', exact: true }).click();
+    await expect(page.locator('.status-row').first()).toBeVisible();
+    expect(await boxesInBoxes(page, '.settings-card .status-row')).toEqual([]);
+    await dialog.getByRole('button', { name: 'Connectors', exact: true }).click();
+    await expect(page.locator('.connector-tile').first()).toBeVisible();
+    expect(await boxesInBoxes(page, '.connector-tile')).toEqual([]);
+});
 
 test('a document that is gone says so and offers the folder', async ({ page }) => {
     await open(page, `#${ANSWER_SESSION}`, 'en', async (p) => { await withDocument(p, { refusal: 'gone' }); });

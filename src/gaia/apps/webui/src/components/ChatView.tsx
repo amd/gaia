@@ -55,6 +55,8 @@ import { TranscriptRow } from './TranscriptRow';
 import * as messageQueue from '../utils/messageQueue';
 import type { QueuedMessage } from '../utils/messageQueue';
 import { SessionPanel, SessionPanelToggle } from './session-panel/SessionPanel';
+import { MoreMenu } from './MoreMenu';
+import { useHeaderFit } from '../hooks/useHeaderFit';
 import { PrivateChatButton } from './PrivateChatButton';
 import { SessionDocsBar } from './SessionDocsBar';
 import { ResourceMonitor, lastAnswerPlace } from './ResourceMonitor';
@@ -489,6 +491,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const revealPanelSection = useSessionPanelStore((s) => s.reveal);
     const showResources = useResourceMonitorStore((s) => s.visible);
     const setShowResources = useResourceMonitorStore((s) => s.setVisible);
+    const headerTitle = isPlaceholderTitle(session?.title) ? t('sidebar.newChat') : shownTitle(t, session);
+    const { header, fit } = useHeaderFit(`${headerTitle}|${session?.private}|${t('chat.more')}`);
     const resourcesToggleRef = useRef<HTMLButtonElement>(null);
     // Closing with the ✕ hides the strip in every chat; offer it back for a moment.
     const [resourcesClosedNote, setResourcesClosedNote] = useState(false);
@@ -1826,7 +1830,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             aria-label={shownTitle(t, session) || t('chat.label')}
         >
             <TurnAnnouncer busy={busy} />
-            <header className="task-header">
+            <header ref={header} className="task-header">
                 <div className="task-header-left">
                     {editingTitle ? (
                         <input
@@ -1846,7 +1850,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         />
                     ) : (
                         <button type="button" className="task-title" onClick={startEditTitle} title={t('row.rename')}>
-                            <span>{isPlaceholderTitle(session?.title) ? t('sidebar.newChat') : shownTitle(t, session)}</span>
+                            <span dir="auto">{headerTitle}</span>
                             <Edit3 size={12} aria-hidden="true" className="task-title-edit" />
                         </button>
                     )}
@@ -1862,16 +1866,34 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     >
                         <Activity size={15} aria-hidden="true" />
                     </button>
-                    <PrivateChatButton isPrivate={!!session?.private} onToggle={handleTogglePrivate} />
-                    <button className="btn-icon-sm" onClick={() => setShowFileBrowser(true)} title={t('chat.browseFiles')} aria-label={t('chat.browseFiles')}>
-                        <FolderSearch size={15} />
-                    </button>
-                    <button className="btn-icon-sm" onClick={exportChat} title={t('chat.exportTitle')} aria-label={t('chat.exportLabel')}>
-                        <Download size={15} />
-                    </button>
+                    <PrivateChatButton isPrivate={!!session?.private} labelled={fit === 'full'} onToggle={handleTogglePrivate} />
+                    {fit !== 'menu' && (
+                        <>
+                            <button className="btn-icon-sm" onClick={() => setShowFileBrowser(true)} title={t('chat.browseFiles')} aria-label={t('chat.browseFiles')}>
+                                <FolderSearch size={15} />
+                            </button>
+                            <button className="btn-icon-sm" onClick={exportChat} title={t('chat.exportTitle')} aria-label={t('chat.exportLabel')}>
+                                <Download size={15} />
+                            </button>
+                        </>
+                    )}
                     <DocumentPaneToggle messages={messages} />
                     <TerminalToggle />
                     <SessionPanelToggle messages={messages} busy={isStreaming} />
+                    <MoreMenu label={t('chat.more')} shown={fit === 'menu'}>
+                        {(close) => (
+                            <>
+                                <button type="button" className="popover-item" onClick={() => { close(); setShowFileBrowser(true); }}>
+                                    <FolderSearch aria-hidden="true" />
+                                    <span>{t('chat.browseFiles')}</span>
+                                </button>
+                                <button type="button" className="popover-item" onClick={() => { close(); void exportChat(); }}>
+                                    <Download aria-hidden="true" />
+                                    <span>{t('chat.exportTitle')}</span>
+                                </button>
+                            </>
+                        )}
+                    </MoreMenu>
                 </div>
             </header>
 

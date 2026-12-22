@@ -18,6 +18,7 @@ import { useChatStore } from '../../stores/chatStore';
 import * as documents from '../../services/artifactApi';
 import * as api from '../../services/api';
 import { ApiError } from '../../services/api';
+import { useSidewaysWheel } from '../../hooks/useSidewaysWheel';
 import { useDockedResize } from '../../hooks/useDockedResize';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { useEscapeToClose } from '../../hooks/useEscapeToClose';
@@ -546,6 +547,7 @@ export function ArtifactPane() {
     }, [docked, resize.width]);
 
     const tabsRef = useRef<HTMLDivElement>(null);
+    useSidewaysWheel(tabsRef, open && docs.active !== null);
     useEffect(() => {
         const row = tabsRef.current;
         if (!open || !row) return;

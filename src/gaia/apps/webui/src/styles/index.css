@@ -1005,6 +1005,11 @@ textarea:focus-visible {
 :root[data-titlebar="mac"][dir="rtl"] .task-header {
     padding-left: 84px;
 }
+/* A docked pane sits under the window's buttons instead, so the chat keeps its whole row. */
+:root[data-titlebar]:is([data-titlebar="overlay"]:not([dir="rtl"]), [data-titlebar="mac"][dir="rtl"])
+    .app:has(> :is(.document-pane.is-docked, .browser-pane)) :is(.task-header, .new-chat-actions) {
+    padding-inline-end: 12px;
+}
 
 .startup {
     display: flex;
