@@ -61,15 +61,21 @@ def _display_name(model: Optional[str]) -> Optional[str]:
     return mr.display_name if mr else model
 
 
-def _view(setup: hm.HarnessSetup, notice: bool = False) -> Dict[str, Any]:
+def _model_in_use(db) -> str:
+    """The model chat runs: the app's own choice, else what config.json saved."""
+    chosen = (db.get_setting("custom_model") or "").strip() if db is not None else ""
+    return chosen or hm.chat_model_in_use(GaiaConfig.load())
+
+
+def _view(setup: hm.HarnessSetup, notice: bool = False, db=None) -> Dict[str, Any]:
     from gaia.ui.run_manager import run_manager
 
+    in_use = _model_in_use(db)
     harness = _harness_in_use()
     cfg = GaiaConfig.load()
     ram = hm.installed_ram_gb()
-    model = cfg.default_model
-    cloud = hm.runs_in_the_cloud(cfg.run_mode, cfg.last_model or model)
-    recommended, recommended_reason = hm.auto_mode(ram, model, cloud)
+    cloud = hm.runs_in_the_cloud(cfg.run_mode, in_use)
+    recommended, recommended_reason = hm.auto_mode(ram, in_use, cloud)
     return {
         "mode": setup.mode,
         "auto": setup.auto,
@@ -79,20 +85,28 @@ def _view(setup: hm.HarnessSetup, notice: bool = False) -> Dict[str, Any]:
         # Told once: GAIA now runs less than the Full an earlier launch ran.
         "notice": notice,
         "ram_gb": round(ram, 1) if ram is not None else None,
-        "chat_model": _display_name(model),
+        "chat_model": _display_name(in_use),
         "image_reading_available": bool(
-            hm.text_twin(model) or hm.vision_original(model)
+            hm.text_twin(in_use) or hm.vision_original(in_use)
         ),
         "embedder_mb": hm.EMBEDDER_MB,
         "overrides": setup.overrides,
         "parts": setup.parts,
+        # The mode as it stands here, before the user's switches.
+        "base": setup.base,
+        # What automatic left out because of the chat model, not this PC's memory.
+        "model_off": list(setup.model_off),
+        # Part -> why it isn't reliable on the chat model, whether it is on or off.
+        "unreliable": dict(setup.unreliable),
+        # Whether GAIA's feature tests ran on this chat model at this size.
+        "measured": setup.measured,
         "part_ids": list(hm.PARTS),
         "modes": {m: hm.mode_parts(m) for m in hm.MODES},
         "applies_to": {p: list(h) for p, h in hm.APPLIES_TO.items()},
         "harness": harness,
-        "saved_mb": setup.saved_mb(harness, model),
+        "saved_mb": setup.saved_mb(harness, in_use),
         "mode_saved_mb": {
-            m: hm.resolve(m, {}).saved_mb(harness, model) for m in hm.MODES
+            m: hm.resolve(m, {}).saved_mb(harness, in_use) for m in hm.MODES
         },
         "busy": bool(run_manager.active_sessions()),
     }
@@ -318,17 +332,17 @@ def _notice_due(setup: hm.HarnessSetup) -> bool:
 
 
 @router.get("/api/harness")
-def get_features() -> Dict[str, Any]:
+def get_features(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
     try:
-        setup = hm.current()
-        return _view(setup, _notice_due(setup))
+        setup = hm.current(_model_in_use(db))
+        return _view(setup, _notice_due(setup), db)
     except (GaiaConfigError, ValueError) as e:
         raise HTTPException(
             status_code=500, detail={"status": "features_unreadable", "message": str(e)}
         ) from e
 
 
-# Changes which tools the agent on this PC gets, like feature_tier.
+# Changes which tools the agent on this PC gets.
 @router.put(
     "/api/harness",
     dependencies=[Depends(require_ui_header), Depends(require_local_pc)],
@@ -338,6 +352,7 @@ def update_features(
 ) -> Dict[str, Any]:
     mode: Optional[str] = None if body.mode == AUTO else body.mode
     cfg = GaiaConfig.load()
+    in_use = _model_in_use(db)
     try:
         unknown = sorted(set(body.overrides) - set(hm.PARTS))
         if unknown:
@@ -349,23 +364,21 @@ def update_features(
             mode,
             body.overrides,
             ram_gb=hm.installed_ram_gb(),
-            chat_model=cfg.default_model,
-            cloud=hm.runs_in_the_cloud(
-                cfg.run_mode, cfg.last_model or cfg.default_model
-            ),
-        )
+            chat_model=in_use,
+            cloud=hm.runs_in_the_cloud(cfg.run_mode, in_use),
+        ).for_model(in_use)
     except ValueError as e:
         raise HTTPException(
             status_code=422, detail={"status": "features_invalid", "message": str(e)}
         ) from e
     global _apply_pending
-    before = hm.current()
+    before = hm.current(in_use)
     if not _apply_pending and (before.auto, before.mode, before.overrides) == (
         after.auto,
         after.mode,
         after.overrides,
     ):
-        return {**_view(after), "not_freed": [], "chat_model_changed": None}
+        return {**_view(after, db=db), "not_freed": [], "chat_model_changed": None}
     _refuse_while_busy()
     GaiaConfig.save_keys(
         {
@@ -392,7 +405,7 @@ def update_features(
     for line in failed:
         logger.warning("Features changed, but %s", line)
     return {
-        **_view(after),
+        **_view(after, db=db),
         "not_freed": failed,
         "chat_model_changed": (
             {"from": _display_name(moved[0]), "to": _display_name(moved[1])}
@@ -403,11 +416,15 @@ def update_features(
 
 
 @router.post("/api/harness/notice", dependencies=[Depends(require_ui_header)])
-def notice_seen() -> Dict[str, Any]:
+def notice_seen(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
     """The user read the one-time notice and kept what GAIA chose."""
     try:
         GaiaConfig.save_keys({"features_notice_seen": True})
-        return {**_view(hm.current()), "not_freed": [], "chat_model_changed": None}
+        return {
+            **_view(hm.current(), db=db),
+            "not_freed": [],
+            "chat_model_changed": None,
+        }
     except (GaiaConfigError, ValueError) as e:
         raise HTTPException(
             status_code=500, detail={"status": "features_unreadable", "message": str(e)}
@@ -440,10 +457,31 @@ def after_model_pick(db, before: hm.HarnessSetup) -> Optional[str]:
     moved, problems = follow_image_reading(db, after)
     for line in problems:
         logger.info("Image reading is off, but %s", line)
-    if before.parts != after.parts:
+    # What the model alone rules out, a running agent leaves out by itself.
+    if before.launch_parts != after.launch_parts:
         for line in apply_change(before, after, db):
             logger.warning("The model changed the features, but %s", line)
     return moved[1] if moved else None
+
+
+def features_changed(
+    before: hm.HarnessSetup, after: hm.HarnessSetup
+) -> Optional[Dict[str, Any]]:
+    """What a model switch changed, for the one line the app shows; None for nothing."""
+    harness = _harness_in_use()
+    moved = [
+        p
+        for p in hm.PARTS
+        if before.parts[p] != after.parts[p] and harness in hm.APPLIES_TO[p]
+    ]
+    if not moved:
+        return None
+    return {
+        "mode": after.mode,
+        "reason": after.auto_reason,
+        "turned_on": [p for p in moved if after.parts[p]],
+        "turned_off": [p for p in moved if not after.parts[p]],
+    }
 
 
 def refuse_documents_when_off() -> None:

@@ -1103,7 +1103,7 @@ def test_a_python_dev_sidecar_still_refuses_another_mode_or_checkout(
         reg.ensure("gaia", mode="dev", dev_src_dir=str(elsewhere))
 
 
-def test_native_flagship_forwards_saved_feature_tier_unless_env_wins(
+def test_native_flagship_gets_no_flag_for_what_the_model_is_not_offered(
     monkeypatch, tmp_path
 ):
     from gaia.config import GaiaConfig
@@ -1115,28 +1115,22 @@ def test_native_flagship_forwards_saved_feature_tier_unless_env_wins(
     monkeypatch.setattr(fetch, "verified_native_flagship", lambda: binary)
     monkeypatch.setattr(fetch, "native_flagship_version", lambda b: "0.1.0")
     monkeypatch.setenv("GAIA_HOME", str(tmp_path))
-    monkeypatch.delenv("GAIA_FEATURE_TIER", raising=False)
     monkeypatch.delenv("GAIA_DEVELOPER_MODE", raising=False)
 
     m = mgr.AgentSidecarManager(
         builtin_specs()["gaia"], cache_dir=tmp_path, log_dir=tmp_path / "logs"
     )
 
-    # Saved feature_tier is ignored while developer_mode is off.
-    GaiaConfig.save_key("developer_mode", False)
-    GaiaConfig.save_key("feature_tier", "compact")
+    # A saved tool set from an older GAIA is neither read nor passed on, and the
+    # model's own limits are left to the agent, which follows a model switch.
+    (tmp_path / "config.json").write_text(
+        '{"developer_mode": true, "feature_tier": "compact", '
+        '"harness_mode": "full", "last_model": "Gemma-4-E4B-it-GGUF"}',
+        encoding="utf-8",
+    )
     argv, _ = m.build_spawn_command(port=45678)
-    assert "--feature-tier" not in argv
-
-    # With developer_mode on, config.json feature_tier is forwarded via --feature-tier.
-    GaiaConfig.save_key("developer_mode", True)
-    argv, _ = m.build_spawn_command(port=45678)
-    assert argv[-2:] == ["--feature-tier", "compact"]
-
-    # GAIA_FEATURE_TIER in the environment keeps precedence over config.json.
-    monkeypatch.setenv("GAIA_FEATURE_TIER", "full")
-    argv, _ = m.build_spawn_command(port=45678)
-    assert "--feature-tier" not in argv
+    for flag in ("--feature-tier", "--max-helpers", "--no-pictures"):
+        assert flag not in argv
 
 
 @pytest.mark.parametrize(

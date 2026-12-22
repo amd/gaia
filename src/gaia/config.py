@@ -417,10 +417,6 @@ class GaiaConfig:
             ``GAIA_DEVELOPER_MODE`` overrides it.
         developer_coder: Who does a developer-mode fix: ``gaia`` (GAIA on
             DeepSeek) or ``claude-code`` (the Claude Code CLI).
-        feature_tier: Force one feature tier (``full`` or ``compact``) for every
-            chat model, in place of the model's own. A developer setting: small
-            models have not passed the evals for the tools ``full`` adds.
-            ``GAIA_FEATURE_TIER`` overrides it.
         developer_coder_model: The model GAIA fixes on when it is the coder;
             one of ``developer_mode.CODER_MODELS``. Unset, the recommended one.
         device_pairing: Show device pairing, still in development: a phone or
@@ -499,7 +495,6 @@ class GaiaConfig:
     developer_mode: bool = False
     developer_coder: str = "gaia"
     developer_coder_model: Optional[str] = None
-    feature_tier: Optional[str] = None
     flagship_agent: Optional[str] = None
     device_pairing: bool = False
     hybrid_cheap_model: Optional[str] = None
@@ -1242,13 +1237,11 @@ class GaiaConfig:
     def _check_developer_choice(key: str, value: Any) -> Optional[str]:
         """A developer setting's value, or a GaiaConfigError naming the choices.
 
-        An empty value clears ``feature_tier`` and ``developer_coder_model``.
+        An empty value clears ``developer_coder_model``.
         """
         from gaia import developer_mode
-        from gaia.agents.base.model_features import TIERS
 
         choices = {
-            "feature_tier": sorted(TIERS),
             "developer_coder": list(developer_mode.CODERS),
             "developer_coder_model": list(developer_mode.CODER_MODELS),
         }[key]
@@ -1294,7 +1287,7 @@ class GaiaConfig:
                 self._check_flagship_agent(value, "gaia config", setting=True),
             )
             return
-        if key in ("feature_tier", "developer_coder", "developer_coder_model"):
+        if key in ("developer_coder", "developer_coder_model"):
             setattr(self, key, self._check_developer_choice(key, value))
             return
         if key == "embedding_device":

@@ -79,7 +79,6 @@ from gaiapy.research import (
 from gaia import developer_mode, harness_modes
 from gaia.agents.base.agent import default_max_steps, parse_skill_manifest
 from gaia.agents.base.history import context_window
-from gaia.agents.base.model_features import tier_override
 from gaia.agents.base.project_map import ProjectMapMixin, is_code_repository
 from gaia.agents.base.skill_catalog import catalog_env_override
 from gaia.agents.base.skill_loader import (
@@ -673,18 +672,21 @@ def _code_search_start(allowed: List[str]) -> str:
 
 def _apply_features_to_config(config: GaiaAgentConfig, setup) -> None:
     """Switch off, before construction, the prompt text and setup of parts that are off."""
-    if not setup.on("web"):
+    # Not what the model alone rules out: a switch to a larger model gives that back.
+    chosen = setup.parts if setup.decided else setup.launch_parts
+    if not chosen["web"]:
         config.enable_browser = False
-    if not setup.on("document_search"):
+    if not chosen["document_search"]:
         # Indexing them would load the search model for tools that are withheld.
         config.rag_documents = []
-    if not setup.on("skills"):
+    if not chosen["skills"]:
         config.dynamic_skills = False
         config.skill_discovery = False
         config.skill_suggestions = False
         config.skill_autoload = False
-    if not setup.on("media"):
+    if not chosen["pictures"]:
         config.enable_sd_tools = False
+    if not chosen["media"]:
         config.enable_audio_generation_tools = False
 
 
@@ -800,7 +802,6 @@ class GaiaAgent(
         requested = resolved.model_id
         if requested is None and not resolved.use_claude:
             requested = GaiaConfig.load().default_model
-        self._feature_tier_at_build = tier_override()[0]
         #: Developer mode as asked for and what stops it; the apps show this.
         # A Claude session names no chat model of its own, so nothing passes the gate.
         self.developer_mode_state = developer_mode.resolve(
@@ -833,16 +834,7 @@ class GaiaAgent(
 
     def built_settings_changed(self) -> bool:
         """Also true when the Developer mode switch moved since this agent was built."""
-        return (
-            super().built_settings_changed()
-            or self.developer_mode_changed()
-            or self.feature_tier_changed()
-        )
-
-    def feature_tier_changed(self) -> bool:
-        """True when the forced feature tier differs from the one this agent was built with."""
-        built = getattr(self, "_feature_tier_at_build", None)
-        return built is not None and built != tier_override()[0]
+        return super().built_settings_changed() or self.developer_mode_changed()
 
     def developer_mode_changed(self) -> bool:
         """True when developer mode is asked for differently than at build time.
@@ -965,8 +957,8 @@ class GaiaAgent(
     def _withhold_features_off(self, setup) -> List[str]:
         """Withhold the tools of Settings › Features parts that are off; return their names.
 
-        Only patterns naming a tool this agent has: a compact model's tier may
-        already have left some out.
+        Only patterns naming a tool this agent has: its model may already go
+        without some.
         """
         # The whole registry, as deny_tools checks: get_tools_info may list only the core set.
         present = set(self._tools_registry)
@@ -975,8 +967,15 @@ class GaiaAgent(
             for p in harness_modes.gaiapy_tool_patterns(setup)
             if any(fnmatchcase(name, p) for name in present)
         ]
-        if not setup.on("skills"):
+        if not setup.launch_parts["skills"]:
             self._learned_skills_enabled = False
+        if not setup.launch_parts["email"]:
+            # Register only when their skill loads, so deny_tools can't match them yet.
+            self._denied_tool_patterns = (
+                *self._denied_tool_patterns,
+                "send-email/*",
+                "calendar/*",
+            )
         if not patterns:
             return []
         withheld = self.deny_tools(patterns)

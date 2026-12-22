@@ -9,7 +9,7 @@ import contextlib
 import pytest
 from gaiapy.agent import GaiaAgent, GaiaAgentConfig
 
-from gaia.agents.base.model_features import TIER_ENV
+from gaia import harness_modes
 from gaia.agents.base.tools import _TOOL_REGISTRY
 from gaia.llm.lemonade_client import LARGE_DEFAULT_MODEL_NAME, SMALL_DEFAULT_MODEL_NAME
 
@@ -22,7 +22,9 @@ def _agent(model_id):
         with pytest.MonkeyPatch.context() as mp:
             mp.setenv("GAIA_MEMORY_DISABLED", "1")
             mp.delenv("GAIA_FAST", raising=False)
-            mp.delenv(TIER_ENV, raising=False)
+            mp.setenv(harness_modes.RAM_ENV, "64")
+            mp.setattr(harness_modes, "AUTO_ROWS", harness_modes.shipped_auto_rows())
+            mp.setattr(harness_modes, "MODELS", harness_modes.shipped_models())
             yield GaiaAgent(config=GaiaAgentConfig(silent_mode=True, model_id=model_id))
     finally:
         _TOOL_REGISTRY.clear()

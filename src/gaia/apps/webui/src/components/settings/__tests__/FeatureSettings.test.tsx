@@ -22,9 +22,9 @@ vi.mock('../../../stores/modelStore', async (importOriginal) => ({
 const mockedApi = vi.mocked(api);
 
 const MODES: Record<HarnessModeId, HarnessParts> = {
-    light: { memory: false, document_search: false, image_reading: false, web: true, skills: false, media: false, helpers: false, full_model_server: false },
-    balanced: { memory: true, document_search: true, image_reading: true, web: true, skills: true, media: false, helpers: false, full_model_server: false },
-    full: { memory: true, document_search: true, image_reading: true, web: true, skills: true, media: true, helpers: true, full_model_server: true },
+    light: { memory: false, document_search: false, image_reading: false, web: true, skills: false, pictures: false, media: false, email: false, helpers: false, full_model_server: false },
+    balanced: { memory: true, document_search: true, image_reading: true, web: true, skills: true, pictures: false, media: false, email: false, helpers: false, full_model_server: false },
+    full: { memory: true, document_search: true, image_reading: true, web: true, skills: true, pictures: true, media: true, email: true, helpers: true, full_model_server: true },
 };
 
 /** What the backend reports per mode: the image-reading saving counts only with a text-only build. */
@@ -46,12 +46,16 @@ function harnessView(mode: HarnessModeId, overrides: Partial<HarnessParts> = {},
         embedder_mb: 780,
         overrides,
         parts: { ...MODES[mode], ...overrides },
-        part_ids: ['memory', 'document_search', 'image_reading', 'web', 'skills', 'media', 'helpers', 'full_model_server'],
+        base: MODES[mode],
+        model_off: [],
+        unreliable: {},
+        measured: true,
+        part_ids: ['memory', 'document_search', 'image_reading', 'web', 'skills', 'pictures', 'media', 'email', 'helpers', 'full_model_server'],
         modes: MODES,
         applies_to: {
             memory: ['gaiapy', 'gaiacpp'], document_search: ['gaiapy', 'gaiacpp'], image_reading: ['gaiapy', 'gaiacpp'],
             web: ['gaiapy', 'gaiacpp'], skills: ['gaiapy', 'gaiacpp'],
-            media: ['gaiapy'], helpers: ['gaiacpp'], full_model_server: ['gaiapy', 'gaiacpp'],
+            pictures: ['gaiapy', 'gaiacpp'], media: ['gaiapy'], email: ['gaiapy'], helpers: ['gaiacpp'], full_model_server: ['gaiapy', 'gaiacpp'],
         },
         harness: 'gaiapy',
         saved_mb: saved[mode],
@@ -93,7 +97,7 @@ describe('FeatureSettings', () => {
         expect(radio(/^Full/)).toHaveTextContent('Uses the most memory');
         expect(toggle('Memory')).not.toBeChecked();
         expect(toggle('Web')).toBeChecked();
-        expect(screen.getAllByRole('switch')).toHaveLength(8);
+        expect(screen.getAllByRole('switch')).toHaveLength(10);
         expect(screen.getByText(/Compared with Full, this saves about/)).toHaveTextContent('2.9 GB');
         expect(screen.getByText('Changes apply from the next message, in any chat. The agent restarts in the background.')).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: /Reset to/ })).toBeNull();
@@ -214,6 +218,73 @@ describe('FeatureSettings', () => {
         expect(toggle('Memory')).toBeChecked();
     });
 
+    /** Automatic on a small model: pictures and helpers are off because of it, the model server because of the PC. */
+    const smallModelView = (overrides: Partial<HarnessParts> = {}) => autoView('balanced', {
+        harness: 'gaiacpp',
+        auto_reason: 'model',
+        chat_model: 'Gemma 4 E4B',
+        measured: false,
+        model_off: ['pictures', 'helpers'],
+        unreliable: { pictures: 'failed_tests', helpers: 'not_tested', email: 'failed_tests' },
+    }, overrides);
+
+    it('a part automatic left out says why, and can still be turned on', async () => {
+        mockedApi.getHarness.mockResolvedValue(smallModelView());
+        mockedApi.updateHarness.mockResolvedValue(smallModelView({ pictures: true }));
+        render(<FeatureSettings />);
+        await screen.findByRole('radio', { name: /^Balanced/ });
+        for (const [name, why] of [
+            ['Pictures', "Not offered on Gemma 4 E4B. A larger chat model gets it. Gemma 4 E4B didn't pass GAIA's tests for this."],
+            ['Helper agents', "Not offered on Gemma 4 E4B. A larger chat model gets it. GAIA hasn't tested this on Gemma 4 E4B yet."],
+            ['Full-size model server', 'Off to save memory on this PC.'],
+        ]) {
+            expect(toggle(name)).not.toBeChecked();
+            expect(toggle(name)).toHaveAccessibleDescription(expect.stringContaining(why));
+        }
+        // This agent has no email at all, so a larger model wouldn't add it.
+        const email = document.querySelector('[data-part="email"]')!;
+        expect(email).not.toHaveTextContent('larger model');
+        expect(email).toHaveTextContent('Does nothing for');
+        expect(radio(/^Automatic/)).toHaveTextContent("Balanced, because the chat model is Gemma 4 E4B. GAIA hasn't measured Gemma 4 E4B at this size yet, so this is a default.");
+
+        fireEvent.click(toggle('Pictures'));
+        await waitFor(() => expect(mockedApi.updateHarness).toHaveBeenCalledExactlyOnceWith({ mode: 'auto', overrides: { pictures: true } }));
+        await waitFor(() => expect(toggle('Pictures')).toBeChecked());
+        expect(toggle('Pictures')).toHaveAccessibleDescription(expect.stringContaining("Not reliable on Gemma 4 E4B. Gemma 4 E4B didn't pass GAIA's tests for this."));
+    });
+
+    it('every part that automatic leaves off has a message, in every size', async () => {
+        for (const mode of ['light', 'balanced', 'full'] as const) {
+            mockedApi.getHarness.mockResolvedValue(autoView(mode, { harness: 'gaiapy', model_off: ['pictures'] }));
+            const { unmount } = render(<FeatureSettings />);
+            await screen.findByRole('radio', { name: /^Automatic/ });
+            for (const part of document.querySelectorAll<HTMLElement>('[data-part]')) {
+                if (part.querySelector<HTMLInputElement>('input')!.checked) continue;
+                expect(part.querySelector('.features-part-note'), `${mode}: ${part.dataset.part}`).not.toBeNull();
+            }
+            unmount();
+        }
+    });
+
+    it('a size chosen by hand runs everything and names what is not reliable', async () => {
+        mockedApi.getHarness.mockResolvedValue(harnessView('full', {}, { harness: 'gaiacpp', chat_model: 'Gemma 4 E4B', unreliable: { pictures: 'failed_tests' } }));
+        render(<FeatureSettings />);
+        await screen.findByRole('radio', { name: /^Full/ });
+        expect(toggle('Pictures')).toBeChecked();
+        expect(toggle('Pictures')).toHaveAccessibleDescription(expect.stringContaining('Not reliable on Gemma 4 E4B.'));
+        expect(toggle('Web')).not.toHaveAccessibleDescription(expect.stringContaining('Not reliable'));
+    });
+
+    it('a larger chat model picked while the screen is open gives the parts back', async () => {
+        mockedApi.getHarness.mockResolvedValueOnce(smallModelView()).mockResolvedValue(autoView('full', { harness: 'gaiacpp' }));
+        render(<FeatureSettings />);
+        await screen.findByRole('radio', { name: /^Full/ });
+        expect(toggle('Pictures')).not.toBeChecked();
+        act(() => { useModelStore.setState({ active: { model: 'Qwen4-35B-A3B-GGUF' } as ActiveModel }); });
+        await waitFor(() => expect(toggle('Pictures')).toBeChecked());
+        expect(screen.queryByText(/Not offered on/)).toBeNull();
+    });
+
     it('a customized mode says so and resets to the mode', async () => {
         mockedApi.getHarness.mockResolvedValue(harnessView('balanced', { media: true }));
         mockedApi.updateHarness.mockResolvedValue(harnessView('balanced'));
@@ -324,7 +395,7 @@ describe('FeatureSettings', () => {
             .filter((row) => row.textContent?.includes('Does nothing for Fast and light, the agent in use.'))
             .map((row) => row.getAttribute('data-part'));
         // Document search works on both agents.
-        expect(noted).toEqual(['media']);
+        expect(noted).toEqual(['media', 'email']);
         // Only Full-featured uses the embedding search model; Fast and light searches by words.
         expect(container.querySelector('[data-part="memory"]')).not.toHaveTextContent('frees the search model');
         const docs = container.querySelector('[data-part="document_search"]');
@@ -445,7 +516,7 @@ describe('FeatureSettings: Automatic', () => {
         render(<FeatureSettings />);
         const auto = await screen.findByRole('radio', { name: /^Automatic/ });
         expect(auto).toHaveAttribute('aria-checked', 'false');
-        expect(auto).toHaveTextContent('Let GAIA choose for this PC. It would pick Balanced.');
+        expect(auto).toHaveTextContent('Let GAIA choose for this PC and chat model. It would pick Balanced.');
         expect(radio(/^Balanced/)).toHaveTextContent('Recommended for this PC (32 GB)');
         expect(radio(/^Balanced/).querySelector('.features-tag.is-recommended bdi')).toHaveAttribute('dir', 'ltr');
         expect(radio(/^Full/)).not.toHaveTextContent('Recommended');

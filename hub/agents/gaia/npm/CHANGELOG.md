@@ -8,6 +8,27 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
 
+### Changed
+
+- **Automatic goes by chat model and PC, not memory alone.** One table maps the
+  model, where it runs and the PC's RAM to Light, Balanced or Full. Qwen4 and cloud
+  models get Full on any PC; Gemma 4 E4B and Qwen3.5 get less. Before, Features
+  said everything was on while those small models had no pictures, helper agents or
+  email. A part that is off now says why, in Features and in the reply, and
+  switching the chat model says what changed. A size or part you pick is respected,
+  with a warning when the model hasn't passed GAIA's tests for it.
+- **Pictures, Music and speech, and Email and calendar are separate parts.** They
+  replace "Pictures and sound". A saved `media: false` now turns off only music
+  and speech. Pictures and email are off in Light and Balanced.
+- **`gaiacpp --all-features`** leaves nothing out because of the chat model.
+  `--no-pictures` turns pictures off.
+
+### Removed
+
+- **`feature_tier`, `GAIA_FEATURE_TIER` and the Developer screen's Tools for small
+  models.** A saved `feature_tier` is ignored. `gaiacpp --feature-tier` stops with
+  a message saying it was removed.
+
 ### Fixed
 
 - **A reply cut off part-way keeps its text.** When the model server stops while

@@ -406,11 +406,6 @@ class SettingsResponse(BaseModel):
     developer_mode_recommended_model: str = ""
     # Why a saved developer setting cannot be used, or "".
     developer_settings_error: str = ""
-    # A feature tier forced on every chat model: "" follows the model. It
-    # applies only while developer mode is on.
-    feature_tier: Literal["", "full", "compact"] = ""
-    # True when GAIA_FEATURE_TIER decided it, so the control cannot change it.
-    feature_tier_locked: bool = False
     # Who does a fix: "gaia" (GAIA on DeepSeek) or "claude-code" (`claude -p`).
     developer_coder: Literal["gaia", "claude-code"] = "gaia"
     # The model GAIA fixes on when it is the coder, and the ones it may use.
@@ -490,16 +485,6 @@ class SettingsUpdateRequest(BaseModel):
             "claude-code (the Claude Code CLI, `claude -p`). Choosing "
             "claude-code where the CLI is not installed is refused. Applies "
             "to the next fix. Omit the field to leave it unchanged."
-        ),
-    )
-    feature_tier: Optional[Literal["", "full", "compact"]] = Field(
-        None,
-        description=(
-            "Force one feature tier for every chat model: full (every tool) or "
-            "compact (the small-model set). An empty string follows the model "
-            "again. A developer setting: small models have not passed the "
-            "evals for the tools full adds. Applies from the next message. "
-            "GAIA_FEATURE_TIER overrides the saved value. Omit to leave it unchanged."
         ),
     )
     developer_coder_model: Optional[str] = Field(

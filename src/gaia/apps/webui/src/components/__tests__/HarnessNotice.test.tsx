@@ -5,7 +5,7 @@
 
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { HarnessNotice } from '../HarnessNotice';
+import { FeaturesChangedNotice, HarnessNotice } from '../HarnessNotice';
 import * as api from '../../services/api';
 import { useChatStore } from '../../stores/chatStore';
 import { syncModelAfterSettingChange, useModelStore } from '../../stores/modelStore';
@@ -24,9 +24,9 @@ vi.mock('../../stores/modelStore', async (importOriginal) => ({
 const mockedApi = vi.mocked(api);
 
 const MODES: Record<HarnessModeId, HarnessParts> = {
-    light: { memory: false, document_search: false, image_reading: false, web: true, skills: false, media: false, helpers: false, full_model_server: false },
-    balanced: { memory: true, document_search: true, image_reading: true, web: true, skills: true, media: false, helpers: false, full_model_server: false },
-    full: { memory: true, document_search: true, image_reading: true, web: true, skills: true, media: true, helpers: true, full_model_server: true },
+    light: { memory: false, document_search: false, image_reading: false, web: true, skills: false, pictures: false, media: false, email: false, helpers: false, full_model_server: false },
+    balanced: { memory: true, document_search: true, image_reading: true, web: true, skills: true, pictures: false, media: false, email: false, helpers: false, full_model_server: false },
+    full: { memory: true, document_search: true, image_reading: true, web: true, skills: true, pictures: true, media: true, email: true, helpers: true, full_model_server: true },
 };
 
 /** GAIA picked `mode` by itself on the Full-featured agent and hasn't said so yet, unless `over` says otherwise. */
@@ -34,13 +34,13 @@ function view(mode: HarnessModeId, over: Partial<HarnessView> = {}, overrides: P
     return {
         mode, auto: true, auto_reason: 'ram', recommended: mode, recommended_reason: 'ram', ram_gb: 16,
         chat_model: 'Qwen3.5 4B', image_reading_available: true, embedder_mb: 780,
-        overrides, parts: { ...MODES[mode], ...overrides },
-        part_ids: ['memory', 'document_search', 'image_reading', 'web', 'skills', 'media', 'helpers', 'full_model_server'],
+        overrides, parts: { ...MODES[mode], ...overrides }, base: MODES[mode], model_off: [], unreliable: {}, measured: true,
+        part_ids: ['memory', 'document_search', 'image_reading', 'web', 'skills', 'pictures', 'media', 'email', 'helpers', 'full_model_server'],
         modes: MODES,
         applies_to: {
             memory: ['gaiapy', 'gaiacpp'], document_search: ['gaiapy', 'gaiacpp'], image_reading: ['gaiapy', 'gaiacpp'],
             web: ['gaiapy', 'gaiacpp'], skills: ['gaiapy', 'gaiacpp'],
-            media: ['gaiapy'], helpers: ['gaiacpp'], full_model_server: ['gaiapy', 'gaiacpp'],
+            pictures: ['gaiapy', 'gaiacpp'], media: ['gaiapy'], email: ['gaiapy'], helpers: ['gaiacpp'], full_model_server: ['gaiapy', 'gaiacpp'],
         },
         harness: 'gaiapy',
         saved_mb: 2930,
@@ -70,13 +70,20 @@ describe('HarnessNotice', () => {
         render(<HarnessNotice ready />);
         expect(await screen.findByText('GAIA is running in Light on this PC to save memory.')).toBeInTheDocument();
         // Helper agents does nothing on Full-featured, and the model server means nothing to a user.
-        expect(notice()).toHaveTextContent('Turned off: Memory, Document search, Image reading, Skills, Pictures and sound.');
+        expect(notice()).toHaveTextContent('Turned off: Memory, Document search, Image reading, Skills, Pictures, Music and speech, Email and calendar.');
         expect(screen.getByRole('button', { name: 'Keep Light' })).toBeInTheDocument();
         expect(mockedApi.getHarness).toHaveBeenCalledTimes(1);
     });
 
+    it('gives the chat model as the reason when that is why', async () => {
+        mockedApi.getHarness.mockResolvedValue(view('balanced', { harness: 'gaiacpp', auto_reason: 'model', chat_model: 'Gemma 4 E4B', model_off: ['pictures', 'helpers'] }));
+        render(<HarnessNotice ready />);
+        expect(await screen.findByText('Balanced, because the chat model is Gemma 4 E4B.')).toBeInTheDocument();
+        expect(notice()).toHaveTextContent('Turned off: Pictures, Helper agents.');
+    });
+
     it('leaves out the line when nothing that applies is off', async () => {
-        mockedApi.getHarness.mockResolvedValue(view('balanced', { harness: 'gaiacpp' }, { helpers: true }));
+        mockedApi.getHarness.mockResolvedValue(view('balanced', { harness: 'gaiacpp' }, { helpers: true, pictures: true }));
         render(<HarnessNotice ready />);
         expect(await screen.findByText('GAIA is running in Balanced on this PC to save memory.')).toBeInTheDocument();
         expect(notice()?.querySelector('.harness-notice-off')).toBeNull();
@@ -175,5 +182,25 @@ describe('HarnessNotice', () => {
         rerender(<HarnessNotice ready />);
         await act(async () => {});
         expect(mockedApi.getHarness).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('FeaturesChangedNotice', () => {
+    it('says once, in one line, what a model switch changed, and closes', () => {
+        useModelStore.setState({
+            active: { model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B' } as ActiveModel,
+            featuresChanged: { mode: 'balanced', reason: 'model', turned_on: [], turned_off: ['pictures', 'helpers', 'full_model_server'] },
+        });
+        render(<FeaturesChangedNotice />);
+        expect(notice()).toHaveTextContent('With Gemma 4 E4B as the chat model, GAIA now runs in Balanced.');
+        expect(notice()).toHaveTextContent('Turned off: Pictures, Helper agents.');
+        fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+        expect(notice()).toBeNull();
+    });
+
+    it('stays away when a switch changed nothing the user would notice', () => {
+        useModelStore.setState({ featuresChanged: null });
+        render(<FeaturesChangedNotice />);
+        expect(notice()).toBeNull();
     });
 });

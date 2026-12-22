@@ -116,6 +116,14 @@ export function ImageSettings() {
                     </button>
                 </div>
             )}
+            {settings.pictures_turned_off && (
+                <div className="settings-notice" role="status">
+                    <p>{t('images.settings.picturesOff')}</p>
+                    <button type="button" className="btn-secondary" onClick={() => openSettings('features')}>
+                        {t('images.settings.openFeatures')}
+                    </button>
+                </div>
+            )}
             {!settings.model_available && (
                 <p className="settings-error" role="alert">{t('images.settings.modelGone', { model: settings.model })}</p>
             )}

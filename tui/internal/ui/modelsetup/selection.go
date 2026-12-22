@@ -44,8 +44,8 @@ type rowEntry struct {
 	// experimental: offered, but it may crash.
 	experimental bool
 	readsImages  bool
-	// compact is a chat model that can't take image creation.
-	compact bool
+	// noPictures is a chat model that isn't offered image creation.
+	noPictures bool
 	// optional is the extra's role: speech, voice or image creation.
 	optional string
 	source   string
@@ -76,7 +76,7 @@ func entryFrom(e setupapi.CatalogEntry) rowEntry {
 		haveGB:          e.CapacityGB,
 		gaiaModel:       e.GaiaModel,
 		readsImages:     e.ReadsImages,
-		compact:         e.FeatureTier == setupapi.TierCompact,
+		noPictures:      !e.CreatesImages,
 		purpose:         e.Purpose,
 		backendUntested: e.BackendUntested,
 		experimental:    e.Experimental,
@@ -263,7 +263,7 @@ func (s *selection) applyVision() {
 
 // pickChat makes id the chat model. The one it replaces stops downloading, and
 // the jobs that depend on it follow: a chat model that reads images needs no
-// separate vision model, otherwise GAIA's is ticked again, and a compact model
+// separate vision model, otherwise GAIA's is ticked again, and a small model
 // can't take image creation. A model nothing here can run is refused.
 func (s *selection) pickChat(id string) {
 	r, ok := s.find(id)
@@ -277,7 +277,7 @@ func (s *selection) pickChat(id string) {
 		s.ticked[r.id] = true
 		delete(s.unticked, r.id)
 	}
-	if r.compact {
+	if r.noPictures {
 		for _, e := range s.rows {
 			if e.optional == setupapi.RoleImageCreation {
 				s.ticked[e.id] = false
@@ -298,7 +298,7 @@ func (s *selection) pickVision(id string) {
 // imagesBlocked is the chat model's name when it can't take image creation.
 func (s selection) imagesBlocked() (string, bool) {
 	r, ok := s.find(s.chat)
-	return r.name, ok && r.compact
+	return r.name, ok && r.noPictures
 }
 
 // extraModels are ticked models setup doesn't plan and that aren't on disk:

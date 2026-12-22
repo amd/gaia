@@ -720,13 +720,14 @@ TEST(GaiaAgentTest, TheFixedPromptStaysWithinItsBudget) {
         }
     } restore{prevHome};
 
-    // Characters, about four to a token. Both tiers are measured as the apps run them.
+    // Characters, about four to a token. A full and a small model are measured as the apps run them.
     const std::map<std::string, size_t> budget = {{"full", 44500}, {"compact", 34000}};
+    const std::map<std::string, std::string> models = {{"full", "Qwen3-8B-GGUF"}, {"compact", "Gemma-4-E4B-it-GGUF"}};
     for (const auto& [tier, limit] : budget) {
         bench::MockLlmServer mock;
         mock.pushResponse(answer("Hi."));
         AgentConfig cfg = cfgFor(mock);
-        cfg.featureTier = tier;
+        cfg.modelId = models.at(tier);
         GaiaAgent::Options o = optionsFor(w);
         o.skills = true;
         o.webTools = true;
@@ -2944,18 +2945,18 @@ TEST(GaiaAgentTest, ACompactModelGetsFewerToolsAndNoProseToolList) {
     EXPECT_EQ(compactBody["messages"][0]["content"].get<std::string>().find("env_inspect"), std::string::npos);
 
     AgentConfig full = compact;
-    full.featureTier = "full";
+    full.modelId = "Qwen3-8B-GGUF";
     agent.setConfig(full);
     agent.processQuery("hello again");
     const json fullBody = json::parse(mock.receivedBodies().back());
-    EXPECT_TRUE(has(toolNamesIn(fullBody), "git_status")) << "the tier follows the config each turn";
-    // A held-back tool the tier switches on stays held back: listing it here
+    EXPECT_TRUE(has(toolNamesIn(fullBody), "git_status")) << "what is offered follows the model each turn";
+    // A held-back tool the model switches on stays held back: listing it here
     // would change the sent list (and the prompt cache behind it) mid-run.
     EXPECT_FALSE(has(toolNamesIn(fullBody), "generate_image"));
     EXPECT_FALSE(has(toolNamesIn(fullBody), "list_sd_models"));
     EXPECT_FALSE(agent.toolRegistry().isListed("generate_image"));
     EXPECT_TRUE(agent.toolRegistry().isEnabled("generate_image"));
-    // The full tier keeps its names-only prose list, and it names listed tools only.
+    // A full model keeps its names-only prose list, and it names listed tools only.
     const std::string fullPrompt = fullBody["messages"][0]["content"].get<std::string>();
     const size_t fullToolsPos = fullPrompt.find("==== AVAILABLE TOOLS ====");
     ASSERT_NE(fullToolsPos, std::string::npos);
@@ -3136,14 +3137,87 @@ TEST(GaiaAgentTest, AnInjectionNoteQuotesAFileButNotAMemory) {
     EXPECT_EQ(memory.find("zorbelline"), std::string::npos) << memory;
 }
 
-TEST(GaiaAgentTest, FeatureTierIsValidatedAndRoundTrips) {
+TEST(GaiaAgentTest, WhatIsOfferedFollowsTheModelAlone) {
     AgentConfig c;
     c.modelId = "some-unlisted-model";
     EXPECT_FALSE(c.compactFeatures());
-    c.featureTier = "compact";
+    c.modelId = "Qwen3.5-2B-GGUF";
     EXPECT_TRUE(c.compactFeatures());
-    EXPECT_EQ(AgentConfig::fromJson(c.toJson()).featureTier, "compact");
-    EXPECT_THROW(AgentConfig::fromJson(json{{"featureTier", "tiny"}}), std::invalid_argument);
+    c = AgentConfig::fromJson(json{{"modelId", "Qwen3.5-2B-GGUF"}, {"featureTier", "full"}});
+    EXPECT_TRUE(c.compactFeatures()) << "an old settings file's tier is ignored";
+}
+
+// Tools offered and the system prompt sent for one turn.
+struct Offered {
+    std::vector<std::string> tools;
+    std::string prompt;
+};
+Offered offeredTo(GaiaAgent& agent, bench::MockLlmServer& mock, const std::string& request) {
+    agent.processQuery(request);
+    const json body = json::parse(mock.receivedBodies().back());
+    return {toolNamesIn(body), body["messages"][0]["content"].get<std::string>()};
+}
+
+TEST(GaiaAgentTest, ASmallModelIsToldWhichPartsItIsntOfferedAndGetsThemBackOnALargerOne) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponses(answer("Hi."), 4);
+    AgentConfig c = cfgFor(mock);
+    c.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(c, optionsFor(w));
+    const Offered small = offeredTo(agent, mock, "draw a picture of a cat");
+    EXPECT_FALSE(has(small.tools, "generate_image"));
+    EXPECT_NE(small.prompt.find("no helper agents on this model"), std::string::npos);
+    EXPECT_FALSE(has(small.tools, "delegate_task"));
+    EXPECT_NE(small.prompt.find("Gemma-4-E4B-it-GGUF, isn't offered creating pictures: that needs a "
+                                "larger model"),
+              std::string::npos)
+        << small.prompt;
+    EXPECT_EQ(small.prompt.find("## Image generation"), std::string::npos);
+
+    c.modelId = "Qwen3-8B-GGUF";
+    agent.setConfig(c);
+    const Offered large = offeredTo(agent, mock, "draw a picture of a cat");
+    // Held back from the sent list since the first turn, and callable.
+    EXPECT_TRUE(agent.toolRegistry().isEnabled("generate_image"));
+    EXPECT_TRUE(has(large.tools, "delegate_task"));
+    EXPECT_EQ(large.prompt.find("isn't offered"), std::string::npos);
+
+    c.modelId = "Qwen3.5-2B-GGUF";
+    agent.setConfig(c);
+    EXPECT_FALSE(has(offeredTo(agent, mock, "and a dog").tools, "delegate_task"));
+    EXPECT_FALSE(agent.toolRegistry().isEnabled("generate_image"));
+}
+
+TEST(GaiaAgentTest, SkillsTurnedOffAreSaidToBeOff) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponses(answer("Hi."), 2);
+    AgentConfig c = cfgFor(mock);
+    c.nativeToolCalls = NativeToolCalls::Always;
+    for (const bool on : {false, true}) {
+        GaiaAgent::Options o = optionsFor(w);
+        o.skills = on;
+        GaiaAgent agent(c, o);
+        agent.processQuery("use my check-in skill");
+        EXPECT_EQ(mock.receivedBodies().back().find("Skills are turned off for this run") == std::string::npos, on);
+    }
+}
+
+TEST(GaiaAgentTest, PicturesTurnedOffAreNamedAsASwitchNotAsTheModel) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponses(answer("Hi."), 2);
+    AgentConfig c = cfgFor(mock);
+    c.nativeToolCalls = NativeToolCalls::Always;
+    c.modelId = "Qwen3-8B-GGUF";
+    GaiaAgent::Options o = optionsFor(w);
+    o.imageTools = false;
+    GaiaAgent agent(c, o);
+    const Offered off = offeredTo(agent, mock, "draw a picture of a cat");
+    EXPECT_FALSE(has(off.tools, "generate_image"));
+    EXPECT_NE(off.prompt.find("Creating pictures is turned off"), std::string::npos);
+    EXPECT_NE(off.prompt.find("/features on pictures"), std::string::npos);
 }
 
 TEST(GaiaAgentTest, ACompactModelsRepliesAreCappedAt4096Tokens) {
@@ -3155,7 +3229,7 @@ TEST(GaiaAgentTest, ACompactModelsRepliesAreCappedAt4096Tokens) {
     c.maxTokens = 2000;
     EXPECT_EQ(c.replyTokenLimit(), 2000);
     c.maxTokens = 16384;
-    c.featureTier = "full";
+    c.modelId = "some-unlisted-model";
     EXPECT_EQ(c.replyTokenLimit(), 16384);
 }
 
@@ -3225,7 +3299,7 @@ TEST(GaiaAgentTest, TheRequestCarriesTheWindowSizedReplyLimit) {
     AgentConfig c = cfgFor(mock);
     c.contextSize = 16384;
     c.maxTokens = 16384;
-    c.featureTier = "full";
+    c.modelId = "Qwen3-8B-GGUF";
     GaiaAgent agent(c, optionsFor(w));
     agent.processQuery("hello");
     EXPECT_EQ(json::parse(mock.receivedBodies().back())["max_tokens"], 8192);
@@ -4953,7 +5027,7 @@ TEST(GaiaAgentTest, AReasoningModelKeepsItsFullLimitAfterARunaway) {
     mock.pushResponse(runaway.dump());
     mock.pushResponse(answer("Done."));
     AgentConfig c = cfgFor(mock);
-    c.featureTier = "full";
+    c.modelId = "Qwen3-8B-GGUF";
     GaiaAgent agent(c, optionsFor(w));
     agent.processQuery("think hard");
     ASSERT_EQ(mock.receivedBodies().size(), 2u);
@@ -6878,7 +6952,7 @@ TEST(GaiaAgentTest, AnalyzeImageGivesAReasoningModelRoomToDescribe) {
         AgentConfig cfg = cfgFor(mock);
         cfg.contextSize = 131072;
         cfg.maxTokens = maxTokens;
-        cfg.featureTier = "full";
+        cfg.modelId = "Qwen3-8B-GGUF";
         GaiaAgent agent(cfg, optionsFor(w));
         ASSERT_EQ(lookAt(agent, w.path / "dot.png")["status"], "success");
         EXPECT_EQ(json::parse(mock.receivedBodies().back())["max_tokens"], want) << maxTokens;

@@ -591,7 +591,7 @@ def _catalog(
                 # Lemonade's label: never auto-picked; choosable with untested backends on.
                 "vision_label": "vision"
                 in {str(label).lower() for label in (entry or {}).get("labels") or []},
-                "feature_tier": model_choice.feature_tier(model_id),
+                "creates_images": model_choice.creates_images(model_id),
                 "source": _model_source(entry),
                 # Only what runs here, never config-only Flash; the user's own stays.
                 "setup_offer": same(model_id, chat_id)

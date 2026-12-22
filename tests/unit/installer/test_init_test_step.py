@@ -29,10 +29,7 @@ from gaia.installer.init_command import (
 from gaia.llm.lemonade_client import (
     InsufficientMemoryError as LemonadeInsufficientMemory,
 )
-from gaia.llm.lemonade_client import (
-    LemonadeClientError,
-    LemonadeUnresponsiveError,
-)
+from gaia.llm.lemonade_client import LemonadeClientError, LemonadeUnresponsiveError
 from gaia.ui import setup_plan, setup_runner
 
 
@@ -510,9 +507,9 @@ def test_optional_models_match_the_defaults_they_stand_for():
 
 
 def test_gemma_has_no_image_creation_and_qwen_does():
-    assert model_choice.feature_tier("Gemma-4-E4B-it-GGUF") == "compact"
-    assert model_choice.feature_tier("gemma4-it-e4b-FLM") == "compact"
-    assert model_choice.feature_tier("Qwen4-35B-A3B-GGUF") == "full"
+    assert not model_choice.creates_images("Gemma-4-E4B-it-GGUF")
+    assert not model_choice.creates_images("gemma4-it-e4b-FLM")
+    assert model_choice.creates_images("Qwen4-35B-A3B-GGUF")
 
 
 def test_the_saved_vision_model_is_the_one_scans_use(tmp_path, monkeypatch):

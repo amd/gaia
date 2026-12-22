@@ -161,24 +161,14 @@ func showImageSettings(base, chatModel string, api setupapi.API) tea.Msg {
 	return imageResultMsg{text: text}
 }
 
-// forcedFeatureTier is the tier forced on every chat model; tests replace it.
-// Only the saved choice in developer mode counts, as in model_features.py;
-// gaiacpp reads neither, so the note stays for it.
-var forcedFeatureTier = func() string {
-	agent, err := preflight.ReadFlagshipAgent()
-	if err != nil || agent.Effective() == preflight.FlagshipAgentNative || !preflight.ReadDeveloperMode().Enabled {
-		return ""
-	}
-	return preflight.ReadFeatureTier().Tier
-}
-
-// chatModelImageNote warns when the chat model is too small to be offered
-// image creation, as Settings › Image creation does. An unreadable setup
+// chatModelImageNote warns when image creation is off, for the chat model or by choice, as Settings › Image creation does. An unreadable setup
 // catalog leaves the note out; the settings still show and save.
 func chatModelImageNote(api setupapi.API, chatModel string) string {
-	// The Developer screen can force every tool onto a small model.
-	if forcedFeatureTier() == "full" {
-		return ""
+	if setup, _, err := preflight.ReadHarnessSetup(); err == nil && setup.Decided() {
+		if setup.On("pictures") {
+			return ""
+		}
+		return "[!] Pictures are turned off, so these settings won't be used until you turn them on (/features on pictures)."
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -190,14 +180,14 @@ func chatModelImageNote(api setupapi.API, chatModel string) string {
 		chatModel = plan.ChatModel.ID
 	}
 	for _, e := range append(plan.Catalog, plan.Models...) {
-		if !lemonade.SameLocalID(e.ID, chatModel) || e.FeatureTier != setupapi.TierCompact {
+		if !lemonade.SameLocalID(e.ID, chatModel) || e.CreatesImages {
 			continue
 		}
 		name := e.Name
 		if name == "" {
 			name = e.ID
 		}
-		return "[!] " + name + ", the chat model, is too small to be offered image creation, " +
+		return "[!] " + name + ", the chat model, isn't offered image creation, " +
 			"so these settings won't be used until you switch models (/models)."
 	}
 	return ""

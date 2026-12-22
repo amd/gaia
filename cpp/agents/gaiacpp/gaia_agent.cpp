@@ -87,11 +87,15 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     if (options_.skills) {
         skills_ = std::make_unique<SkillLibrary>(gaiacppSkillRoots());
         setSkillLoader(skills_.get());
-        // Read per call: the model, and with it the feature tier, can change between turns.
+        // Read per call: the model, and with it what is offered, can change between turns.
         skills_->setAvailabilityCheck([this](const Skill& skill) {
-            const AgentConfig now = this->config();
-            return skillUnavailableReason(skill.name, skill.gaia.toolsRequired, now.modelId,
-                                          now.compactFeatures(), !options_.imageModel.empty());
+            const auto& needed = skill.gaia.toolsRequired;
+            if (picturesOff() && std::find(needed.begin(), needed.end(), "generate_image") != needed.end()) {
+                return "Skill '" + skill.name + "' needs generate_image, and creating pictures is turned off. "
+                       "Tell the user they can turn it on in Settings > Features in the app, or with /features on "
+                       "pictures in the terminal app. Don't do the task another way.";
+            }
+            return skillUnavailableReason(skill.name, needed, this->config().modelId, !options_.imageModel.empty());
         });
     }
     if (options_.memory) {
@@ -281,6 +285,24 @@ ResolvedSkill GaiaAgent::learnedSkillBody(const Skill& authored) const {
         }
         return plain;
     }
+}
+
+bool GaiaAgent::picturesOff() const { return !options_.imageTools && options_.imageModel.empty(); }
+
+std::vector<std::string> GaiaAgent::partsLimited() const {
+    if (options_.allFeatures) return {};
+    std::vector<std::string> parts = partsNotOffered(config().modelId);
+    // Asked for by name at launch, a part runs whatever the model.
+    const auto allow = [&parts](const char* part) { parts.erase(std::remove(parts.begin(), parts.end(), part), parts.end()); };
+    if (!options_.imageModel.empty()) allow("pictures");
+    if (options_.maxHelpers > 0) allow("helpers");
+    return parts;
+}
+
+bool GaiaAgent::memoryOff() const {
+    if (options_.memoryOff && options_.memoryOff->load()) return true;
+    const std::vector<std::string> limited = partsLimited();
+    return std::find(limited.begin(), limited.end(), "memory") != limited.end();
 }
 
 bool GaiaAgent::learningAllowed() const {
@@ -638,6 +660,7 @@ void GaiaAgent::registerTools() {
     // A new registration starts a new run: whatever the last run held back is
     // listed again, and its starting set is picked afresh on its first turn.
     heldBackTools_.clear();
+    limitedTools_.clear();
     startingSetPicked_ = false;
     std::shared_ptr<Workspace> ws;
     // A read-only command whose every path is a granted file or inside a granted folder.
@@ -1675,9 +1698,9 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "or charts. On success, report the saved image_path. On error, state the error in 1-2 sentences "
                       "without pretending an image was created.")
                 : std::string()) +
-           unavailableFeaturesPrompt(cfg.modelId, cfg.compactFeatures(), !options_.imageModel.empty(),
+           unavailableFeaturesPrompt(cfg.modelId, partsLimited(),
                                      tools().hasTool("transcribe_audio") && tools().isEnabled("transcribe_audio"),
-                                     hasMailTool()) +
+                                     hasMailTool(), picturesOff(), options_.maxHelpers == 0) +
            (tools().hasTool("create_automation") && tools().isEnabled("create_automation")
                 ? std::string(
                       "\n\n## Automations and reminders\nWhen the user asks to be reminded at a time (for example "
@@ -2386,11 +2409,16 @@ void GaiaAgent::onTurnStart() {
     }
     // A page read last turn may have changed, and fetching it again is the user's call.
     webPages_->clear();
+    // The model can change between turns, so what it isn't offered is applied per turn.
+    const std::vector<std::string> limited = partsLimited();
+    const auto isLimited = [&limited](const std::string& part) {
+        return std::find(limited.begin(), limited.end(), part) != limited.end();
+    };
     // Rescan installed skills so skills added or removed mid-chat take effect immediately.
     if (skills_) {
         skills_->refresh();
         // With skills off the library holds only the configured set: no skill tools to offer.
-        const bool hasSkills = options_.skills && !skills_->skills().empty();
+        const bool hasSkills = options_.skills && !skills_->skills().empty() && !isLimited("skills");
         if (hasSkills && !skillToolsRegistered_) {
             skills_->registerTools(toolRegistry());
             skillToolsRegistered_ = true;
@@ -2402,7 +2430,6 @@ void GaiaAgent::onTurnStart() {
         }
         rebuildSystemPrompt();
     }
-    // The model can change between turns, so its tier is applied per turn.
     const bool compact = config().compactFeatures();
     if (skills_) skills_->setCompact(compact);
     // Memory tools also follow the chat's switch, so the model isn't offered a tool it would be refused.
@@ -2413,12 +2440,11 @@ void GaiaAgent::onTurnStart() {
     gated.insert({"recall", "search_past_conversations", "remember", "update_memory", "forget", "forget_everything"});
     for (const auto& name : gated) {
         bool on = !(compact && std::find(withheld.begin(), withheld.end(), name) != withheld.end());
-        if ((name == "generate_image" || name == "list_sd_models") && !options_.imageModel.empty()) on = true;
         if (name == "recall" || name == "search_past_conversations") on = on && !memOff;
         if (name == "remember" || name == "update_memory" || name == "forget" || name == "forget_everything")
             on = on && !memOff && !memPrivate;
         // Written only on a change, so a turn doesn't race readers on other threads for nothing.
-        // Listed follows the same decision, except for a held-back tool: the tier
+        // Listed follows the same decision, except for a held-back tool: the model
         // switching it on must not list it mid-run, or the sent list changes under
         // the prompt cache. A held-back tool the run picked is no longer held back.
         const bool heldBack =
@@ -2430,18 +2456,29 @@ void GaiaAgent::onTurnStart() {
             toolRegistry().setListed(name, wantListed);
         }
     }
-    // Learning follows the chat's memory switch and the model's tier, both of which can change between turns.
+    for (const auto& [part, names] : partTools()) {
+        if (part == "memory" || part == "skills") continue;  // decided above, with their own switches
+        for (const auto& name : names) {
+            if (isLimited(part)) {
+                if (toolRegistry().hasTool(name) && toolRegistry().isEnabled(name)) {
+                    toolRegistry().setEnabled(name, false);
+                    toolRegistry().setListed(name, false);
+                    limitedTools_.insert(name);
+                }
+            } else if (limitedTools_.erase(name) != 0) {  // never a tool something else turned off
+                toolRegistry().setEnabled(name, true);
+                toolRegistry().setListed(name, std::find(heldBackTools_.begin(), heldBackTools_.end(), name) ==
+                                                   heldBackTools_.end());
+            }
+        }
+    }
+    // Learning follows the chat's memory switch and the model, both of which can change between turns.
     const bool learn = learningAllowed();
     for (const char* name : {"list_skill_suggestions", "review_skill_suggestion", "dismiss_skill_suggestion",
                              "undo_skill_changes"}) {
         if (toolRegistry().hasTool(name) && toolRegistry().isEnabled(name) != learn) {
             toolRegistry().setEnabled(name, learn);
         }
-    }
-    // A compact model gets helpers only when asked for by number: its evals have not earned them.
-    if (toolRegistry().hasTool("delegate_task")) {
-        const bool offer = !compact || options_.maxHelpers > 0;
-        if (toolRegistry().isEnabled("delegate_task") != offer) toolRegistry().setEnabled("delegate_task", offer);
     }
     {
         std::lock_guard<std::mutex> lock(helperMu_);
@@ -2622,9 +2659,14 @@ std::string GaiaAgent::systemContext() const {
                "the user asks about one, do not guess at what it shows: tell them image reading is turned off, "
                "and that Settings > Features in the app or /features in the terminal UI turns it back on.\n";
     }
+    if (!options_.skills) {
+        out << "- Skills are turned off for this run. If the user asks for a skill, tell them skills are turned off, "
+               "and that Settings > Features in the app, or /features on skills in the terminal app, turns them on.\n";
+    }
     if (options_.webOff) {
         out << "- Web access is off for this run. Do not search the web or fetch pages, repositories or "
-               "answers through the shell or a script either. Installing a package the task needs is fine.\n";
+               "answers through the shell or a script either. If the user asks for something from the web, tell "
+               "them web access is turned off. Installing a package the task needs is fine.\n";
     }
     if (!memory_ || memoryOff()) {
         out << "- Memory is off for this " << (memory_ ? "chat" : "run")

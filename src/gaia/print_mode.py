@@ -1126,7 +1126,7 @@ def restrict_tools(
 
     A ``--disallowed-tools`` pattern that matches no tool is an error. The
     ``--no-web`` and ``--no-skills`` sets withhold whichever of theirs this
-    agent has, since a model's feature tier may already leave some out.
+    agent has, since its model may already go without some.
     """
     if not (disallowed_tools or no_web or no_skills):
         return []

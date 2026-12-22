@@ -639,11 +639,6 @@ public:
             throw std::runtime_error("gaiacpp sidecar only listens on this PC: --host must be 127.0.0.1, localhost "
                                      "or ::1, not " + opts_.host + ".");
         }
-        if (!opts_.featureTier.empty() && opts_.featureTier != "auto" && opts_.featureTier != "full" &&
-            opts_.featureTier != "compact") {
-            throw std::invalid_argument("featureTier must be \"auto\", \"full\" or \"compact\", got \"" +
-                                        opts_.featureTier + "\"");
-        }
         // A role that can't be chosen stops the launch, not each chat's first turn.
         GaiaAgent::checkSkillConfig(opts_.skillManifest, opts_.skillSet);
         try {
@@ -957,7 +952,6 @@ private:
         cfg.maxHistoryMessages = 0;  // the UI fits history to the window
         cfg.responseMode = ResponseMode::Conversational;
         cfg.apiKey = server.apiKey;
-        if (!opts_.featureTier.empty()) cfg.featureTier = opts_.featureTier;
         cfg.skillManifest = opts_.skillManifest;
         cfg.skillSet = opts_.skillSet;
         cfg.disallowedTools = opts_.disallowedTools;
@@ -990,6 +984,8 @@ private:
         o.memory = !opts_.noMemory;
         o.documents = !opts_.noDocuments;
         o.documentsOff = opts_.noDocuments;
+        o.allFeatures = opts_.allFeatures;
+        o.imageTools = !opts_.noPictures;
         o.vision = !opts_.noVision;
         o.visionOff = opts_.noVision;
         o.fullAccess = s.fullAccess;
@@ -1793,6 +1789,8 @@ private:
                 {"skills", !opts_.noSkills},
                 {"documents", !opts_.noDocuments},
                 {"vision", !opts_.noVision},
+                {"pictures", !opts_.noPictures},
+                {"all_features", opts_.allFeatures},
                 {"max_helpers", opts_.maxHelpers >= 0 ? json(opts_.maxHelpers) : json(nullptr)},
                 {"ctx_size", opts_.ctxSize > 0 ? opts_.ctxSize : kDefaultContextSize}};
     }

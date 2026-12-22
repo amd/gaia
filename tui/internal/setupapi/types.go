@@ -119,11 +119,10 @@ const (
 	RoleImageCreation = "image_creation"
 )
 
-// Support labels, and the feature tier that withholds image creation.
+// Support labels.
 const (
 	SupportVerified = "verified"
 	SupportUntested = "untested"
-	TierCompact     = "compact"
 )
 
 // CatalogEntry is one model setup can pull or use.
@@ -155,8 +154,9 @@ type CatalogEntry struct {
 	Experimental bool `json:"experimental"`
 	// ReadsImages: GAIA reads images with this model itself, so no second
 	// model loads.
-	ReadsImages bool   `json:"reads_images"`
-	FeatureTier string `json:"feature_tier"`
+	ReadsImages bool `json:"reads_images"`
+	// CreatesImages: GAIA offers creating pictures with it as the chat model.
+	CreatesImages bool `json:"creates_images"`
 	// Source is where it downloads from; nil when the server doesn't say.
 	Source     *string  `json:"source"`
 	Fits       *bool    `json:"fits"`

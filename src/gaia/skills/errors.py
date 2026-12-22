@@ -51,7 +51,7 @@ class SkillDriftError(SkillError):
 class SkillUnavailableError(SkillError):
     """The skill needs tools this agent's model is not offered.
 
-    A small model is not given features it fails (``gaia.agents.base.model_features``);
+    A small model is not given features it fails (``gaia.agents.base.offered_tools``);
     a skill built on one of them would load and then call tools that are not there.
     """
 

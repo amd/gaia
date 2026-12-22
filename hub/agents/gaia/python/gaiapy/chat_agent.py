@@ -34,6 +34,7 @@ from typing import (
     Tuple,
 )
 
+from gaia import harness_modes
 from gaia.config import gaia_home
 from gaia.device import get_processor_name
 from gaia.llm.claude_defaults import DEFAULT_CLAUDE_MODEL
@@ -93,8 +94,7 @@ from gaia.agents.base.file_snapshots import (
 )
 from gaia.agents.base.goal_store import GOAL_OUTCOMES
 from gaia.agents.base.memory import MemoryMixin
-from gaia.agents.base.model_features import (
-    FEATURE_TOOLS,
+from gaia.agents.base.offered_tools import (
     features_for_model,
     platform_withheld_prompt,
     platform_withheld_tools,
@@ -2255,7 +2255,7 @@ class ChatAgent(
             self._apply_tool_filter(loader.offered(registry))
         if not tools and not skills:
             message = "Nothing matches. Tell the user this is not available."
-            if not self.model_features.skill_hub:
+            if self.model_features.small:
                 # Else "nothing matches" reads as "no such skill exists".
                 message += (
                     " Asked for a new skill: say this model can't find or install "
@@ -2615,7 +2615,7 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
 """
 
         scratchpad_section = ""
-        if self.model_features.scratchpad and (
+        if not self.model_features.small and (
             "scratchpad" in spec.capabilities
             or getattr(self.config, "enable_scratchpad", False)
         ):
@@ -2697,7 +2697,10 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
         lacking = ["cloud storage", "file conversion", "live collaboration"]
         # Scheduling differs by front end, so it is said in session_context.
         # The core email tools only read; sending comes with the send-email skill.
-        reads_email = bool(FEATURE_TOOLS["email"] & set(self._tools_registry))
+        reads_email = any(
+            name in self._tools_registry
+            for name in harness_modes.gaiapy_part_patterns("email")
+        )
         if not reads_email:
             lacking.insert(0, "email")
         elif not self._offers_sending_email():
@@ -4506,7 +4509,7 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
     def _offers_image_generation(self) -> bool:
         """Image generation is on in the config and the model is offered it."""
         return bool(getattr(self.config, "enable_sd_tools", False)) and (
-            self.model_features.image_generation
+            self.model_features.offers("pictures")
         )
 
     #: The calendar skill ships with this agent (GaiaAgent sets it).
@@ -4514,14 +4517,14 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
 
     def _offers_calendar(self) -> bool:
         """This agent bundles the calendar skill and the model is offered it."""
-        return self.BUNDLES_CALENDAR_SKILL and self.model_features.calendar
+        return self.BUNDLES_CALENDAR_SKILL and self.model_features.offers("email")
 
     #: The send-email skill ships with this agent (GaiaAgent sets it).
     BUNDLES_SEND_EMAIL_SKILL: ClassVar[bool] = False
 
     def _offers_sending_email(self) -> bool:
         """This agent bundles the send-email skill and the model is offered it."""
-        return self.BUNDLES_SEND_EMAIL_SKILL and self.model_features.email
+        return self.BUNDLES_SEND_EMAIL_SKILL and self.model_features.offers("email")
 
     def _register_loop_control_tools(self) -> None:
         """Register set_loop_state and request_user_input tools for autonomous mode.

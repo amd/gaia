@@ -13,7 +13,7 @@ icon: "diagram-project"
                      (cpp/agents/gaiacpp/main.cpp)
                                  |
   GaiaAgent (cpp/agents/gaiacpp): system prompt, tools,
-  feature tier, folders, answer checks
+  model limits, folders, answer checks
                                  | extends
   gaia::Agent (gaia_core, cpp/src): loop, prompt assembly,
   model client, tool registry, output handlers, event inbox,
@@ -37,7 +37,7 @@ icon: "diagram-project"
 | Security | Folder confinement, the shell command check, saved "always" answers, secret masking | `security.h`, `workspace.h`, `shell_guard.h`, `secrets.h` |
 | MCP client | Connects tool servers over stdio or HTTP, with timeouts, cancel and progress | `mcp_client.h`, `mcp_registry.h` |
 | Stores | Sessions, memory (shared with the Python agent), skills, the document and code index | `session.h`, `memory_store.h`, `skill_library.h`, `document_index.h` |
-| `GaiaAgent` | Registers gaiacpp's tools, picks the feature tier each turn, confines the tools to the folders, checks the answers | `cpp/agents/gaiacpp/gaia_agent.cpp` |
+| `GaiaAgent` | Registers gaiacpp's tools, applies the model's limits each turn, confines the tools to the folders, checks the answers | `cpp/agents/gaiacpp/gaia_agent.cpp` |
 | Helpers | Read-only agents `delegate_task` runs side by side | `cpp/agents/gaiacpp/delegation.cpp` |
 
 The six ways in differ only in how a request arrives, how events leave, and who answers approvals. See the [wire protocol spec](/spec/gaiacpp-wire-protocol).
@@ -100,7 +100,7 @@ Who answers depends on the mode: a person in the interactive session, the termin
 
 ## The system prompt
 
-The library builds the system prompt from three parts (`Agent::composeSystemPromptFor`): the agent's own text, a list of the tools, and, only when tools aren't sent natively, a description of the reply format. It is rebuilt on every step from the turn's settings. A compact-tier model sent tools natively gets no prose tool list, since the tool definitions already carry it; a full-tier model gets the tool names and parameters only. Tools outside the run's starting set are held back from those definitions and reached through `call_tool` instead, so the sent list stays fixed for the run.
+The library builds the system prompt from three parts (`Agent::composeSystemPromptFor`): the agent's own text, a list of the tools, and, only when tools aren't sent natively, a description of the reply format. It is rebuilt on every step from the turn's settings. A small model sent tools natively gets no prose tool list, since the tool definitions already carry it; a larger model gets the tool names and parameters only. Tools outside the run's starting set are held back from those definitions and reached through `call_tool` instead, so the sent list stays fixed for the run.
 
 gaiacpp's own text (`GaiaAgent::getSystemPrompt`) is these parts, in order:
 
@@ -120,7 +120,7 @@ gaiacpp's own text (`GaiaAgent::getSystemPrompt`) is these parts, in order:
 
 **What is kept out of it.** A local model server skips re-reading the part of a request that matches the last one, so anything that changes every turn stays out of the system prompt: the date, time and time zone go in a note after the user's message (so the message reads the same when the app resends it without the note next turn), and follow-ups and host events are added as new messages, never by rewriting earlier ones. The prompt still changes when the folder listing, the indexed documents, the skills or the remembered facts change.
 
-**What makes it grow:** each loaded skill's full text, about 250 characters per installed skill in the catalog, and every tool, built-in or from an MCP server, which adds a line and a definition. `--disallowed-tools` trims tools; the compact tier and `--bare` leave out whole groups.
+**What makes it grow:** each loaded skill's full text, about 250 characters per installed skill in the catalog, and every tool, built-in or from an MCP server, which adds a line and a definition. `--disallowed-tools` trims tools; a small model and `--bare` leave out whole groups.
 
 ## Keeping the conversation in the window
 

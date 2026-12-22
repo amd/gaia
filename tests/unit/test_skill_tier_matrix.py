@@ -1,10 +1,10 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Which hub skills each model feature tier can run.
+"""Which hub skills a full and a small ("compact") model can run.
 
-A compact-tier model (Gemma-4-E4B, the default on most PCs) is not offered some
+A small model (Gemma-4-E4B, the default on most PCs) is not offered some
 tools, so a skill that needs one cannot load there. That is a product decision,
-so the outcome is pinned here: a tier change, or a skill gaining a withheld
+so the outcome is pinned here: a change to the model limits, or a skill gaining a withheld
 tool, shows up as a failing diff instead of a skill quietly vanishing for most
 users. The agent half checks the catalogue hides those skills and ``load_skill``
 refuses them with a message the model can relay.
@@ -18,16 +18,23 @@ from pathlib import Path
 import pytest
 
 from gaia.agents.base.agent import _skill_tool_names
-from gaia.agents.base.model_features import COMPACT, TIERS, withheld_tools
+from gaia.agents.base.offered_tools import (
+    FULL,
+    features_for_model,
+    withheld_tools,
+)
 from gaia.skills import parse_skill_file
 from gaia.skills.errors import SkillUnavailableError
 from gaia.skills.manager import SkillManager
+
+COMPACT = features_for_model("Gemma-4-E4B-it-GGUF")
+TIERS = {"full": FULL, "compact": COMPACT}
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 HUB_SKILLS = REPO_ROOT / "hub" / "skills"
 SKILL_DIRS = sorted(d for d in HUB_SKILLS.iterdir() if (d / "SKILL.md").is_file())
 
-#: Hub skills each tier cannot run. Change this only with the tier or the skill.
+#: Hub skills each tier cannot run. Change this only with model_limits or the skill.
 UNAVAILABLE = {
     "full": set(),
     "compact": {"calendar", "data-explore", "image-gen", "inbox-triage", "send-email"},

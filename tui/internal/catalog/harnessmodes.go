@@ -20,8 +20,8 @@ import (
 
 // Which parts of the GAIA agent run: a mode (light, balanced, full) plus the
 // parts the user switched away from it. No saved mode is automatic: the mode
-// follows this PC's installed RAM, its chat model and whether that model runs
-// in the cloud (AutoHarnessMode). harness_modes.json is a copy of
+// is looked up from the chat model, where it runs and this PC's installed RAM
+// (AutoHarnessMode), and the mode alone decides what runs. harness_modes.json is a copy of
 // src/gaia/harness_modes.json, and tests/unit/test_harness_modes.py fails if
 // the two drift; src/gaia/harness_modes.py is the reference for these rules.
 
@@ -91,15 +91,14 @@ func (p HarnessPart) LoadsEmbedder(harness string) bool {
 //go:embed harness_modes.json
 var harnessModesJSON []byte
 
-type harnessAuto struct {
-	LightMaxRAMGB    float64  `json:"light_max_ram_gb"`
-	BalancedMaxRAMGB float64  `json:"balanced_max_ram_gb"`
-	LightModels      []string `json:"light_models"`
-	// LightModelsMaxRAMGB is the most RAM on which a light model still means light.
-	LightModelsMaxRAMGB float64 `json:"light_models_max_ram_gb"`
-	// CloudMinMode is the lowest mode a PC runs while its chat model is in the cloud.
-	CloudMinMode   string `json:"cloud_min_mode"`
-	UnknownRAMMode string `json:"unknown_ram_mode"`
+// autoRow is one line of the automatic lookup; an absent condition fits anything.
+type autoRow struct {
+	Models   []string `json:"models"`
+	Device   string   `json:"device"`
+	MaxRAMGB *float64 `json:"max_ram_gb"`
+	Size     string   `json:"size"`
+	// Plus is the parts of a larger size this row's PC has the memory for.
+	Plus []string `json:"plus"`
 }
 
 // TwinRegistration is how Lemonade is told about a text-only twin it has never
@@ -119,11 +118,20 @@ type textTwin struct {
 
 type harnessModesTable struct {
 	embedderMB int
-	auto       harnessAuto
+	auto       []autoRow
 	twins      []textTwin
 	parts      []HarnessPart
 	modeOrder  []string
 	modes      map[string]map[string]bool
+	models     map[string]modelRecord
+}
+
+// modelRecord is what was measured of one chat model.
+type modelRecord struct {
+	// Measured is the modes GAIA's feature tests ran at on it.
+	Measured []string `json:"measured"`
+	// Unreliable is mode -> part -> why ("failed_tests" or "not_tested").
+	Unreliable map[string]map[string]string `json:"unreliable"`
 }
 
 var harnessModes = func() harnessModesTable {
@@ -136,12 +144,17 @@ var harnessModes = func() harnessModesTable {
 
 func parseHarnessModes(raw []byte) (harnessModesTable, error) {
 	var doc struct {
-		EmbedderMB int         `json:"embedder_mb"`
-		Auto       harnessAuto `json:"auto"`
-		TextTwins  struct {
+		EmbedderMB int `json:"embedder_mb"`
+		Auto       struct {
+			Rows []autoRow `json:"rows"`
+		} `json:"auto"`
+		TextTwins struct {
 			Models       map[string]string           `json:"models"`
 			Registration map[string]TwinRegistration `json:"registration"`
 		} `json:"text_twins"`
+		Models struct {
+			IDs map[string]modelRecord `json:"ids"`
+		} `json:"models"`
 		Parts []HarnessPart   `json:"parts"`
 		Modes json.RawMessage `json:"modes"`
 	}
@@ -150,7 +163,8 @@ func parseHarnessModes(raw []byte) (harnessModesTable, error) {
 	}
 	t := harnessModesTable{
 		embedderMB: doc.EmbedderMB,
-		auto:       doc.Auto,
+		auto:       doc.Auto.Rows,
+		models:     doc.Models.IDs,
 		parts:      doc.Parts,
 		modes:      map[string]map[string]bool{},
 	}
@@ -175,6 +189,15 @@ func parseHarnessModes(raw []byte) (harnessModesTable, error) {
 			return t, fmt.Errorf("part id %q is empty or repeated", p.ID)
 		}
 		seen[p.ID] = true
+	}
+	for model, rec := range t.models {
+		for _, parts := range rec.Unreliable {
+			for part := range parts {
+				if !seen[part] {
+					return t, fmt.Errorf("models.ids.%s names no part %q", model, part)
+				}
+			}
+		}
 	}
 	if err := json.Unmarshal(doc.Modes, &t.modes); err != nil {
 		return t, fmt.Errorf("modes: %w", err)
@@ -203,28 +226,20 @@ func parseHarnessModes(raw []byte) (harnessModesTable, error) {
 			}
 		}
 	}
-	for _, mode := range []string{"light", "balanced", "full", t.auto.UnknownRAMMode, t.auto.CloudMinMode} {
-		if _, ok := t.modes[mode]; !ok {
-			return t, fmt.Errorf("automatic needs the mode %q, which the table lacks", mode)
+	for i, row := range t.auto {
+		if _, ok := t.modes[row.Size]; !ok {
+			return t, fmt.Errorf("auto.rows[%d] names no mode %q", i, row.Size)
+		}
+		for _, part := range row.Plus {
+			if !seen[part] {
+				return t, fmt.Errorf("auto.rows[%d] names no part %q", i, part)
+			}
 		}
 	}
-	if t.auto.LightMaxRAMGB <= 0 || t.auto.BalancedMaxRAMGB < t.auto.LightMaxRAMGB {
-		return t, fmt.Errorf("auto.light_max_ram_gb and auto.balanced_max_ram_gb must be positive and in order")
-	}
-	if t.auto.LightModelsMaxRAMGB <= 0 {
-		return t, fmt.Errorf("auto.light_models_max_ram_gb must be positive")
+	if n := len(t.auto); n == 0 || len(t.auto[n-1].Models) > 0 || t.auto[n-1].Device != "" || t.auto[n-1].MaxRAMGB != nil {
+		return t, fmt.Errorf("auto.rows must end in a row that fits anything")
 	}
 	return t, nil
-}
-
-// modeRank orders modes as the table lists them, smallest first.
-func (t harnessModesTable) modeRank(mode string) int {
-	for i, m := range t.modeOrder {
-		if m == mode {
-			return i
-		}
-	}
-	return -1
 }
 
 // HarnessModes lists the modes in the order they are offered: light, balanced, full.
@@ -271,35 +286,68 @@ type HarnessHost struct {
 	Cloud bool
 }
 
+// autoSize is the table's row for host; RAM that can't be read is no limit.
+func autoSize(host HarnessHost) autoRow {
+	model := host.ChatModel
+	if original, ok := VisionOriginal(model); ok {
+		model = original
+	}
+	device := "gpu"
+	if host.Cloud {
+		device = "cloud"
+	} else if strings.HasSuffix(strings.ToLower(strings.TrimSpace(model)), "-flm") {
+		device = "npu"
+	}
+	fits := func(row autoRow) bool {
+		if row.Device != "" && row.Device != device {
+			return false
+		}
+		if row.MaxRAMGB != nil && (host.RAMGB == nil || *host.RAMGB > *row.MaxRAMGB) {
+			return false
+		}
+		if len(row.Models) == 0 {
+			return true
+		}
+		for _, m := range row.Models {
+			if sameModel(model, m) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, row := range harnessModes.auto {
+		if fits(row) {
+			return row
+		}
+	}
+	return autoRow{Size: FullHarnessMode}
+}
+
 // AutoHarnessMode is the mode host runs when none is saved, and why;
 // gaia.harness_modes.auto_mode.
 func AutoHarnessMode(host HarnessHost) (mode, why string) {
-	a := harnessModes.auto
-	if host.RAMGB == nil {
-		return a.UnknownRAMMode, AutoReasonUnknownRAM
-	}
-	ram := *host.RAMGB
-	byRAM := "full"
+	row := autoSize(host)
 	switch {
-	case ram <= a.LightMaxRAMGB:
-		byRAM = "light"
-	case ram <= a.BalancedMaxRAMGB:
-		byRAM = "balanced"
+	case host.RAMGB != nil && row.Size == autoSize(HarnessHost{RAMGB: host.RAMGB}).Size:
+		return row.Size, AutoReasonRAM
+	case row.Device == "cloud":
+		return row.Size, AutoReasonCloud
+	case len(row.Models) > 0:
+		return row.Size, AutoReasonModel
 	}
-	if host.Cloud {
-		if harnessModes.modeRank(byRAM) < harnessModes.modeRank(a.CloudMinMode) {
-			return a.CloudMinMode, AutoReasonCloud
-		}
-		return byRAM, AutoReasonRAM
+	return row.Size, AutoReasonUnknownRAM
+}
+
+// autoParts is every part's value in row: its mode, and what it adds.
+func autoParts(row autoRow) map[string]bool {
+	parts := map[string]bool{}
+	for id, on := range harnessModes.modes[row.Size] {
+		parts[id] = on
 	}
-	if ram <= a.LightModelsMaxRAMGB && byRAM != "light" {
-		for _, m := range a.LightModels {
-			if sameModel(host.ChatModel, m) {
-				return "light", AutoReasonModel
-			}
-		}
+	for _, id := range row.Plus {
+		parts[id] = true
 	}
-	return byRAM, AutoReasonRAM
+	return parts
 }
 
 // ErrHarnessRAMEnv marks a GAIA_HARNESS_RAM_GB that is not a number above 0;
@@ -335,17 +383,90 @@ func InstalledRAMGB() (*float64, error) {
 	return &gb, nil
 }
 
+// DefaultChatModel is DEFAULT_MODEL_NAME in gaia.llm.lemonade_client, the
+// model chat runs on when config.json names none.
+const DefaultChatModel = "Gemma-4-E4B-it-GGUF"
+
+// recordOf is what was measured of model; a text-only twin is judged as its original.
+func recordOf(model string) modelRecord {
+	if original, ok := VisionOriginal(model); ok {
+		model = original
+	}
+	for id, rec := range harnessModes.models {
+		if sameModel(model, id) {
+			return rec
+		}
+	}
+	return modelRecord{}
+}
+
 // HarnessSetup is the parts that run, and the overrides that moved them off the mode.
 type HarnessSetup struct {
-	Mode      string
-	Parts     map[string]bool
+	Mode string
+	// Parts is what runs: the mode, what automatic adds, then the user's switches.
+	Parts map[string]bool
+	// Overrides is the parts the user switched away from that.
 	Overrides map[string]bool
+	// ModelOff is the parts automatic left out because of the chat model, not this PC's RAM.
+	ModelOff []string
+	// Unreliable is the parts known not to work on Model, each with why. It
+	// turns nothing off: the mode does.
+	Unreliable map[string]string
+	// Measured: GAIA's feature tests ran on Model in this mode.
+	Measured bool
+	// Model is the chat model Unreliable was judged for.
+	Model string
 	// Auto: nobody chose the mode; GAIA picked it for this PC and chat model.
 	Auto bool
 	// AutoReason is why: AutoReasonModel, AutoReasonRAM, AutoReasonCloud or AutoReasonUnknownRAM.
 	AutoReason string
 	// Host is what automatic judges, also kept for a chosen mode's recommendation.
 	Host HarnessHost
+}
+
+// LaunchParts is what an agent is started with: Parts, plus those it leaves
+// out by itself for as long as the model needs that. A choice the user made is
+// passed whole.
+func (s HarnessSetup) LaunchParts() map[string]bool {
+	parts := make(map[string]bool, len(s.Parts))
+	for id, on := range s.Parts {
+		parts[id] = on
+	}
+	if !s.Decided() {
+		for _, id := range s.ModelOff {
+			parts[id] = true
+		}
+	}
+	return parts
+}
+
+// Decided reports whether the user chose the mode or a part, so the agent is not to go by the model.
+func (s HarnessSetup) Decided() bool { return !s.Auto || len(s.Overrides) > 0 }
+
+// OffForModel reports whether automatic left part out because of the chat model.
+func (s HarnessSetup) OffForModel(part string) bool {
+	for _, id := range s.ModelOff {
+		if id == part {
+			return true
+		}
+	}
+	return false
+}
+
+// ForModel is s with what is known of model in its mode; no part changes.
+func (s HarnessSetup) ForModel(model string) HarnessSetup {
+	rec := recordOf(model)
+	s.Model = model
+	known, ok := rec.Unreliable[s.Mode]
+	if !ok {
+		known = rec.Unreliable[FullHarnessMode]
+	}
+	s.Unreliable = known
+	s.Measured = false
+	for _, mode := range rec.Measured {
+		s.Measured = s.Measured || mode == s.Mode
+	}
+	return s
 }
 
 // SavedMode is the mode as config.json holds it: "" while it is automatic.
@@ -413,7 +534,7 @@ func ModeHarnessParts(mode string) (map[string]bool, error) {
 }
 
 // ResolveHarness is the parts mode runs once overrides are applied; mode "" is
-// automatic, chosen from host. Overrides equal to the mode's value are dropped;
+// automatic, looked up from host. Overrides equal to the mode's value are dropped;
 // a part this build does not know is ignored (a newer GAIA may have written
 // it); a value that is not a bool is an error.
 func ResolveHarness(mode string, overrides map[string]any, host HarnessHost) (HarnessSetup, error) {
@@ -424,6 +545,10 @@ func ResolveHarness(mode string, overrides map[string]any, host HarnessHost) (Ha
 	parts, err := ModeHarnessParts(mode)
 	if err != nil {
 		return HarnessSetup{}, err
+	}
+	var modelOff []string
+	if auto {
+		parts = autoParts(autoSize(host))
 	}
 	clean := map[string]bool{}
 	for name, raw := range overrides {
@@ -442,7 +567,17 @@ func ResolveHarness(mode string, overrides map[string]any, host HarnessHost) (Ha
 	for name, v := range clean {
 		parts[name] = v
 	}
-	return HarnessSetup{Mode: mode, Parts: parts, Overrides: clean, Auto: auto, AutoReason: reason, Host: host}, nil
+	if auto {
+		// What it leaves out for this model on a PC of any size.
+		anyPC := autoParts(autoSize(HarnessHost{ChatModel: host.ChatModel, Cloud: host.Cloud}))
+		for _, p := range harnessModes.parts {
+			if !anyPC[p.ID] && !parts[p.ID] {
+				modelOff = append(modelOff, p.ID)
+			}
+		}
+	}
+	return HarnessSetup{Mode: mode, Parts: parts, Overrides: clean, ModelOff: modelOff,
+		Auto: auto, AutoReason: reason, Host: host}, nil
 }
 
 // HarnessSetupFromConfig reads harness_mode and harness_parts out of a
@@ -487,14 +622,22 @@ func HarnessSetupFromConfig(raw []byte, isCloud func(model string) bool) (Harnes
 	if last == "" {
 		last = host.ChatModel
 	}
-	host.Cloud = runMode == cloudRunMode || (last != "" && isCloud(last))
+	if last == "" {
+		last = DefaultChatModel
+	}
+	host.ChatModel = last
+	host.Cloud = runMode == cloudRunMode || isCloud(last)
 	ram, err := InstalledRAMGB()
 	// A chosen mode needs no RAM figure: it only feeds the recommendation.
 	if err != nil && mode == "" {
 		return HarnessSetup{}, err
 	}
 	host.RAMGB = ram
-	return ResolveHarness(mode, parts, host)
+	setup, err := ResolveHarness(mode, parts, host)
+	if err != nil {
+		return setup, err
+	}
+	return setup.ForModel(last), nil
 }
 
 // TextTwin is the text-only twin of model, and whether it has one.
@@ -555,8 +698,12 @@ func ContextTarget(setup HarnessSetup, profile int) int {
 // doesn't know, so those parts stay on in that agent and the caller says so.
 func GaiacppFlagsItTakes(setup HarnessSetup, known map[string]bool) (flags, leftOn []string) {
 	flags = []string{}
+	if setup.Decided() && known[GaiacppDecidedFlag] {
+		flags = append(flags, GaiacppDecidedFlag)
+	}
+	chosen := setup.LaunchParts()
 	for _, p := range harnessModes.parts {
-		if setup.On(p.ID) || len(p.GaiacppFlagsWhenOff) == 0 {
+		if chosen[p.ID] || len(p.GaiacppFlagsWhenOff) == 0 {
 			continue
 		}
 		if known[p.GaiacppFlagsWhenOff[0]] {
@@ -568,11 +715,20 @@ func GaiacppFlagsItTakes(setup HarnessSetup, known map[string]bool) (flags, left
 	return flags, leftOn
 }
 
-// GaiacppFlags is the gaiacpp command line for setup, in part order; empty when every part is on.
+// GaiacppDecidedFlag is gaiacpp's flag for "leave out only what the other flags name".
+const GaiacppDecidedFlag = "--all-features"
+
+// GaiacppFlags is the gaiacpp command line for setup, in part order; empty when
+// automatic runs every part. On its own gaiacpp leaves out what automatic would
+// for the model each turn runs on, so a choice the user made is passed as one.
 func GaiacppFlags(setup HarnessSetup) []string {
 	flags := []string{}
+	if setup.Decided() {
+		flags = append(flags, GaiacppDecidedFlag)
+	}
+	chosen := setup.LaunchParts()
 	for _, p := range harnessModes.parts {
-		if !setup.On(p.ID) {
+		if !chosen[p.ID] {
 			flags = append(flags, p.GaiacppFlagsWhenOff...)
 		}
 	}

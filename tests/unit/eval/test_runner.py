@@ -1419,12 +1419,7 @@ class TestModelRequirements:
             ("Qwen4-35B-A3B-GGUF", "requires_compact_tier", True),
         ],
     )
-    def test_tier_tags_follow_the_pinned_agent_model(
-        self, monkeypatch, model, tag, skipped
-    ):
-        from gaia.agents.base.model_features import TIER_ENV
-
-        monkeypatch.delenv(TIER_ENV, raising=False)
+    def test_tier_tags_follow_the_pinned_agent_model(self, model, tag, skipped):
         reasons = runner._tier_mismatch({"tags": [tag]}, model)
         assert bool(reasons) is skipped
         if skipped:
@@ -1432,9 +1427,7 @@ class TestModelRequirements:
 
     def test_tier_tags_follow_the_default_model_when_none_is_pinned(self, monkeypatch):
         import gaia.llm.lemonade_client as lc
-        from gaia.agents.base.model_features import TIER_ENV
 
-        monkeypatch.delenv(TIER_ENV, raising=False)
         monkeypatch.setattr(
             lc, "resolve_default_chat_model", lambda: "Gemma-4-E4B-it-GGUF"
         )

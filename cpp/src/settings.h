@@ -28,7 +28,6 @@ enum class Setting : std::size_t {
     BaseUrl,
     CppBaseUrl,
     ModelId,
-    FeatureTier,
     ReasoningEffort,
     ContextSize,
     CppCtxSize,

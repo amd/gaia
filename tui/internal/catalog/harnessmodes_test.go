@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -22,16 +23,12 @@ func TestHarnessModesTableParses(t *testing.T) {
 	if got, want := HarnessModes(), []string{"light", "balanced", "full"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("HarnessModes() = %v, want %v", got, want)
 	}
-	want := []string{"memory", "document_search", "image_reading", "web", "skills", "media", "helpers", "full_model_server"}
+	want := []string{"memory", "document_search", "image_reading", "web", "skills", "pictures", "media", "email", "helpers", "full_model_server"}
 	if got := HarnessPartIDs(); !reflect.DeepEqual(got, want) {
 		t.Errorf("HarnessPartIDs() = %v, want %v", got, want)
 	}
 	if EmbedderMB() <= 0 {
 		t.Errorf("EmbedderMB() = %d, want a measured size", EmbedderMB())
-	}
-	a := harnessModes.auto
-	if a.LightMaxRAMGB != 16 || a.BalancedMaxRAMGB != 32 || a.UnknownRAMMode != "full" || len(a.LightModels) != 2 {
-		t.Errorf("auto = %+v", a)
 	}
 	reg, ok := TextTwinRegistration("Qwen3.5-2B-Text-GGUF")
 	if !ok || reg.ID != "user.Qwen3.5-2B-Text-GGUF" || reg.Recipe != "llamacpp" ||
@@ -43,13 +40,14 @@ func TestHarnessModesTableParses(t *testing.T) {
 	}
 }
 
-const validAuto = `"auto":{"light_max_ram_gb":16,"balanced_max_ram_gb":32,"light_models":[],"light_models_max_ram_gb":32,"cloud_min_mode":"balanced","unknown_ram_mode":"full"},`
+const validAuto = `"auto":{"rows":[{"size":"full"}]},`
 
 func TestParseHarnessModesRefusesBrokenAutoAndTwins(t *testing.T) {
 	modes := `"parts":[{"id":"memory"}],"modes":{"light":{"memory":false},"balanced":{"memory":true},"full":{"memory":true}}}`
 	for name, head := range map[string]string{
-		"unknown_ram_mode": `{"auto":{"light_max_ram_gb":16,"balanced_max_ram_gb":32,"light_models_max_ram_gb":32,"cloud_min_mode":"balanced","unknown_ram_mode":"huge"},`,
-		"auto.light":       `{"auto":{"light_max_ram_gb":0,"balanced_max_ram_gb":32,"light_models_max_ram_gb":32,"cloud_min_mode":"balanced","unknown_ram_mode":"full"},`,
+		"size":         `{"auto":{"rows":[{"size":"huge"}]},`,
+		"plus":         `{"auto":{"rows":[{"size":"light","plus":["paint"]},{"size":"full"}]},`,
+		"no catch-all": `{"auto":{"rows":[{"max_ram_gb":16,"size":"light"}]},`,
 		"registration":     `{` + validAuto + `"text_twins":{"models":{"A":"user.A-Text"}},`,
 	} {
 		if _, err := parseHarnessModes([]byte(head + modes)); err == nil {
@@ -109,7 +107,8 @@ func TestResolveHarnessRefusesAnUnknownMode(t *testing.T) {
 	}
 }
 
-// No saved mode is automatic; on a 64 GB PC that is full, with nothing switched off.
+// No saved mode is automatic; no saved model is Gemma, which balanced suits. The
+// agent leaves out the rest by itself, so nothing is passed.
 func TestHarnessSetupFromConfigWithNoModeIsAutomatic(t *testing.T) {
 	t.Setenv(HarnessRAMEnv, "64")
 	for _, raw := range []string{"", `{}`, `{"harness_mode":null,"harness_parts":null}`} {
@@ -117,7 +116,7 @@ func TestHarnessSetupFromConfigWithNoModeIsAutomatic(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%q: %v", raw, err)
 		}
-		if s.Mode != "full" || !s.Auto || s.AutoReason != AutoReasonRAM || s.SavedMode() != "" || len(GaiacppFlags(s)) != 0 {
+		if s.Mode != "balanced" || !s.Auto || s.AutoReason != AutoReasonModel || s.SavedMode() != "" || len(GaiacppFlags(s)) != 0 {
 			t.Errorf("%q: %+v", raw, s)
 		}
 	}
@@ -141,11 +140,11 @@ func TestGaiacppFlagsMatchThePythonTable(t *testing.T) {
 		overrides map[string]any
 		want      []string
 	}{
-		{"light", nil, []string{"--no-memory", "--no-documents", "--no-vision", "--no-skills", "--max-helpers", "0", "--no-full-model-server"}},
-		{"balanced", nil, []string{"--max-helpers", "0", "--no-full-model-server"}},
-		{"full", nil, []string{}},
-		{"full", map[string]any{"web": false}, []string{"--no-web"}},
-		{"full", map[string]any{"full_model_server": false}, []string{"--no-full-model-server"}},
+		{"light", nil, []string{"--all-features", "--no-memory", "--no-documents", "--no-vision", "--no-skills", "--no-pictures", "--max-helpers", "0", "--no-full-model-server"}},
+		{"balanced", nil, []string{"--all-features", "--no-pictures", "--max-helpers", "0", "--no-full-model-server"}},
+		{"full", nil, []string{"--all-features"}},
+		{"full", map[string]any{"web": false}, []string{"--all-features", "--no-web"}},
+		{"full", map[string]any{"full_model_server": false}, []string{"--all-features", "--no-full-model-server"}},
 	}
 	for _, c := range cases {
 		s, err := ResolveHarness(c.mode, c.overrides, HarnessHost{})
@@ -243,87 +242,48 @@ func noCloud(string) bool { return false }
 
 func fireworksIsCloud(model string) bool { return strings.HasPrefix(model, "fireworks.") }
 
-// The rules of gaia.harness_modes.auto_mode, one row per rule and boundary.
-func TestAutoHarnessModeMatchesPython(t *testing.T) {
-	const small, smallTwin, other = "Qwen3.5-2B-GGUF", "user.qwen3.5-2b-text-gguf", "Qwen3.5-4B-GGUF"
-	for _, c := range []struct {
-		ram       *float64
-		model     string
-		cloud     bool
-		mode, why string
-	}{
-		// RAM alone.
-		{gb(15.9), "x", false, "light", "ram"},
-		{gb(16), "", false, "light", "ram"},
-		{gb(16.1), "", false, "balanced", "ram"},
-		{gb(31.8), "", false, "balanced", "ram"},
-		{gb(32), "", false, "balanced", "ram"},
-		{gb(32.1), "", false, "full", "ram"},
-		{gb(64), other, false, "full", "ram"},
-		// A light model: light up to 32 GB, and RAM's own reason where RAM says light.
-		{gb(16), small, false, "light", "ram"},
-		{gb(16.1), small, false, "light", "model"},
-		{gb(32), small, false, "light", "model"},
-		{gb(32), smallTwin, false, "light", "model"},
-		{gb(32.1), small, false, "full", "ram"},
-		{gb(64), small, false, "full", "ram"},
-		{gb(64), smallTwin, false, "full", "ram"},
-		// A cloud chat model never runs below balanced, and a light model no longer counts.
-		{gb(8), "", true, "balanced", "cloud"},
-		{gb(16), "", true, "balanced", "cloud"},
-		{gb(16.1), "", true, "balanced", "ram"},
-		{gb(32), "", true, "balanced", "ram"},
-		{gb(32.1), "", true, "full", "ram"},
-		{gb(16), small, true, "balanced", "cloud"},
-		{gb(32), small, true, "balanced", "ram"},
-		// Unknown RAM wins over everything.
-		{nil, "", false, "full", "unknown_ram"},
-		{nil, small, false, "full", "unknown_ram"},
-		{nil, "", true, "full", "unknown_ram"},
-		{nil, small, true, "full", "unknown_ram"},
-	} {
-		mode, why := AutoHarnessMode(HarnessHost{RAMGB: c.ram, ChatModel: c.model, Cloud: c.cloud})
-		if mode != c.mode || why != c.why {
-			ram := "nil"
-			if c.ram != nil {
-				ram = fmt.Sprint(*c.ram)
+// tests/fixtures/harness_auto_cases.json is what Python's lookup gives, written
+// by util/sync_harness_modes.py: every model in the table, on each size of PC.
+func TestAutomaticMatchesPythonForEveryModel(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "tests", "fixtures", "harness_auto_cases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Model      string   `json:"model"`
+		Cloud      bool     `json:"cloud"`
+		RAMGB      *float64 `json:"ram_gb"`
+		Mode       string   `json:"mode"`
+		Why        string   `json:"why"`
+		Off        []string `json:"off"`
+		ModelOff   []string `json:"model_off"`
+		Unreliable []string `json:"unreliable"`
+		Measured   bool     `json:"measured"`
+		Flags      []string `json:"gaiacpp_flags"`
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil || len(cases) == 0 {
+		t.Fatalf("%d cases, %v", len(cases), err)
+	}
+	for _, c := range cases {
+		s, err := ResolveHarness("", nil, HarnessHost{RAMGB: c.RAMGB, ChatModel: c.Model, Cloud: c.Cloud})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s = s.ForModel(c.Model)
+		off, unreliable := []string{}, []string{}
+		for _, id := range HarnessPartIDs() {
+			if !s.On(id) {
+				off = append(off, id)
 			}
-			t.Errorf("AutoHarnessMode(%s, %q, cloud=%v) = %s/%s, want %s/%s", ram, c.model, c.cloud, mode, why, c.mode, c.why)
+			if s.Unreliable[id] != "" {
+				unreliable = append(unreliable, id)
+			}
 		}
-	}
-}
-
-// The table's own figures drive the rules: other limits give other answers.
-func TestAutoHarnessModeReadsItsLimitsFromTheTable(t *testing.T) {
-	a := harnessModes.auto
-	if a.LightModelsMaxRAMGB != 32 || a.CloudMinMode != "balanced" {
-		t.Fatalf("auto = %+v, want light_models_max_ram_gb 32 and cloud_min_mode balanced", a)
-	}
-	orig := harnessModes
-	t.Cleanup(func() { harnessModes = orig })
-	harnessModes.auto.LightModelsMaxRAMGB = 64
-	harnessModes.auto.CloudMinMode = "full"
-	if mode, why := AutoHarnessMode(HarnessHost{RAMGB: gb(64), ChatModel: "Qwen3.5-2B-GGUF"}); mode != "light" || why != "model" {
-		t.Errorf("with a 64 GB limit, the 2B on 64 GB = %s/%s, want light/model", mode, why)
-	}
-	if mode, why := AutoHarnessMode(HarnessHost{RAMGB: gb(24), Cloud: true}); mode != "full" || why != "cloud" {
-		t.Errorf("with a full cloud floor, 24 GB on a cloud model = %s/%s, want full/cloud", mode, why)
-	}
-}
-
-func TestParseHarnessModesRefusesBadAutoLimits(t *testing.T) {
-	for _, c := range []struct{ was, now string }{
-		{`"light_models_max_ram_gb": 32`, `"light_models_max_ram_gb": 0`},
-		{`"light_models_max_ram_gb": 32,`, ``},
-		{`"cloud_min_mode": "balanced"`, `"cloud_min_mode": "medium"`},
-		{`"cloud_min_mode": "balanced",`, ``},
-	} {
-		raw := strings.Replace(string(harnessModesJSON), c.was, c.now, 1)
-		if raw == string(harnessModesJSON) {
-			t.Fatalf("harness_modes.json has no %s to change", c.was)
-		}
-		if _, err := parseHarnessModes([]byte(raw)); err == nil {
-			t.Errorf("a table with %q in place of %q parsed", c.now, c.was)
+		sort.Strings(unreliable)
+		got := fmt.Sprint(s.Mode, s.AutoReason, off, s.ModelOff, unreliable, s.Measured, GaiacppFlags(s))
+		want := fmt.Sprint(c.Mode, c.Why, c.Off, c.ModelOff, c.Unreliable, c.Measured, c.Flags)
+		if got != want {
+			t.Errorf("%s (cloud=%v, ram=%v):\n got %s\nwant %s", c.Model, c.Cloud, c.RAMGB, got, want)
 		}
 	}
 }
@@ -338,9 +298,9 @@ func TestHarnessSetupFromConfigReadsWhereChatRuns(t *testing.T) {
 	}{
 		{`{"default_model":"Gemma-4-E4B-it-GGUF"}`, false, "light", "ram"},
 		{`{"run_mode":"local","default_model":"Gemma-4-E4B-it-GGUF"}`, false, "light", "ram"},
-		{`{"run_mode":"cloud","default_model":"Gemma-4-E4B-it-GGUF"}`, true, "balanced", "cloud"},
-		{`{"last_model":"fireworks.glm-5","default_model":"Gemma-4-E4B-it-GGUF"}`, true, "balanced", "cloud"},
-		{`{"default_model":"fireworks.glm-5"}`, true, "balanced", "cloud"},
+		{`{"run_mode":"cloud","default_model":"Gemma-4-E4B-it-GGUF"}`, true, "full", "cloud"},
+		{`{"last_model":"fireworks.glm-5","default_model":"Gemma-4-E4B-it-GGUF"}`, true, "full", "cloud"},
+		{`{"default_model":"fireworks.glm-5"}`, true, "full", "cloud"},
 		{`{"last_model":"Gemma-4-E4B-it-GGUF","default_model":"fireworks.glm-5"}`, false, "light", "ram"},
 		{`{"run_mode":7,"last_model":7}`, false, "light", "ram"},
 	} {
@@ -349,11 +309,11 @@ func TestHarnessSetupFromConfigReadsWhereChatRuns(t *testing.T) {
 			t.Errorf("%s: cloud=%v %s/%s err=%v, want cloud=%v %s/%s", c.raw, s.Host.Cloud, s.Mode, s.AutoReason, err, c.cloud, c.mode, c.why)
 		}
 	}
-	// The light-model rule reads default_model, as gaia.harness_modes.current does.
+	// Automatic judges the model chat runs on, not the saved default.
 	t.Setenv(HarnessRAMEnv, "24")
-	s, err := HarnessSetupFromConfig([]byte(`{"last_model":"Gemma-4-E4B-it-GGUF","default_model":"Qwen3.5-2B-GGUF"}`), fireworksIsCloud)
+	s, err := HarnessSetupFromConfig([]byte(`{"last_model":"Qwen3.5-2B-GGUF","default_model":"Gemma-4-E4B-it-GGUF"}`), fireworksIsCloud)
 	if err != nil || s.Mode != "light" || s.AutoReason != AutoReasonModel {
-		t.Errorf("a 2B default_model on 24 GB = %s/%s err=%v, want light/model", s.Mode, s.AutoReason, err)
+		t.Errorf("a 2B last_model on 24 GB = %s/%s err=%v, want light/model", s.Mode, s.AutoReason, err)
 	}
 }
 
@@ -404,7 +364,7 @@ func TestInstalledRAMGBReadsTheOS(t *testing.T) {
 	if logged, _ := os.ReadFile(logPath); !strings.Contains(string(logged), "sysinfo: permission denied") {
 		t.Errorf("the OS error is not in the TUI log:\n%s", logged)
 	}
-	s, err := HarnessSetupFromConfig(nil, noCloud)
+	s, err := HarnessSetupFromConfig([]byte(`{"last_model":"unlisted"}`), noCloud)
 	if err != nil || s.Mode != "full" || s.AutoReason != AutoReasonUnknownRAM {
 		t.Errorf("setup with unknown RAM = %+v err=%v", s, err)
 	}
@@ -413,7 +373,8 @@ func TestInstalledRAMGBReadsTheOS(t *testing.T) {
 // An automatic Light PC: 16 GB, or up to 32 GB when the chat model is the 2B.
 func TestAutomaticLightResolvesFromRAMAndModel(t *testing.T) {
 	t.Setenv(HarnessRAMEnv, "16")
-	want := []string{"--no-memory", "--no-documents", "--no-vision", "--no-skills", "--max-helpers", "0", "--no-full-model-server"}
+	// Pictures and helpers are not named: the agent leaves them out for this model by itself.
+	want := []string{"--no-memory", "--no-documents", "--no-vision", "--no-skills", "--no-full-model-server"}
 	s, err := HarnessSetupFromConfig([]byte(`{"default_model":"Gemma-4-E4B-it-GGUF"}`), noCloud)
 	if err != nil || s.Mode != "light" || !s.Auto || s.AutoReason != AutoReasonRAM || *s.Host.RAMGB != 16 {
 		t.Fatalf("setup = %+v err=%v", s, err)
@@ -427,8 +388,8 @@ func TestAutomaticLightResolvesFromRAMAndModel(t *testing.T) {
 		t.Fatalf("setup = %+v err=%v", s, err)
 	}
 	t.Setenv(HarnessRAMEnv, "64")
-	if big, err := HarnessSetupFromConfig([]byte(`{"default_model":"Qwen3.5-2B-GGUF"}`), noCloud); err != nil || big.Mode != "full" || big.AutoReason != AutoReasonRAM {
-		t.Fatalf("the 2B on 64 GB = %+v err=%v, want full", big, err)
+	if big, err := HarnessSetupFromConfig([]byte(`{"default_model":"Qwen3.5-2B-GGUF"}`), noCloud); err != nil || big.Mode != "light" || !big.On(ImageReadingPart) || big.On("memory") || big.AutoReason != AutoReasonModel {
+		t.Fatalf("the 2B on 64 GB = %+v err=%v, want light with image reading", big, err)
 	}
 	// Overrides are relative to the mode automatic picked.
 	if !reflect.DeepEqual(s.Overrides, map[string]bool{"memory": true}) || !s.Auto {
@@ -465,5 +426,30 @@ func TestTextTwinsMapBothWays(t *testing.T) {
 		if got := ChatModelFor(c.setup, c.model); got != c.want {
 			t.Errorf("ChatModelFor(%s, %q) = %q, want %q", c.setup.Mode, c.model, got, c.want)
 		}
+	}
+}
+
+// The size alone decides: a part known not to work on the model is reported,
+// and still runs when the user asks for it.
+func TestAChosenSizeRunsWhateverTheModelAndSaysWhatIsUnreliable(t *testing.T) {
+	t.Setenv(HarnessRAMEnv, "128")
+	for _, model := range []string{"Gemma-4-E4B-it-GGUF", "gemma4-it-e4b-FLM", "user.Qwen3.5-4B-Text-GGUF", ""} {
+		s, err := HarnessSetupFromConfig([]byte(fmt.Sprintf(`{"last_model":%q,"harness_mode":"full"}`, model)), noCloud)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !s.On("pictures") || s.Unreliable["pictures"] == "" || s.OffForModel("pictures") {
+			t.Errorf("%q: pictures on=%v unreliable=%q", model, s.On("pictures"), s.Unreliable["pictures"])
+		}
+		if flags := GaiacppFlags(s); !reflect.DeepEqual(flags, []string{"--all-features"}) {
+			t.Errorf("%q: flags = %v, want --all-features", model, flags)
+		}
+	}
+}
+
+func TestParseHarnessModesRefusesARecordOfAPartItLacks(t *testing.T) {
+	raw := strings.Replace(string(harnessModesJSON), `"pictures": "failed_tests"`, `"paintings": "failed_tests"`, 1)
+	if _, err := parseHarnessModes([]byte(raw)); err == nil || !strings.Contains(err.Error(), "paintings") {
+		t.Errorf("parseHarnessModes = %v, want an error naming the part", err)
 	}
 }

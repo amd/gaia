@@ -53,7 +53,9 @@ var featureParts = map[string]featurePart{
 	"image_reading":     {title: "Image reading", short: "image reading"},
 	"web":               {title: "Look things up on the web", what: "Searches the web and reads pages.", short: "web lookups", plural: true},
 	"skills":            {title: "Skills", what: "Follows installed step-by-step skills for tasks like research and reports.", short: "skills", plural: true},
-	"media":             {title: "Create pictures, music and speech", what: "Makes images, music, sound effects and read-aloud audio.", short: "media creation"},
+	"pictures":          {title: "Create pictures", what: "Makes images from a description.", short: "picture creation"},
+	"media":             {title: "Create music and speech", what: "Makes music, sound effects and read-aloud audio, and transcribes recordings.", short: "sound creation"},
+	"email":             {title: "Email and calendar", what: "Reads connected mail and calendars.", short: "email and calendar"},
 	"helpers":           {title: "Helper agents", what: "Hands side tasks to helper agents that work at the same time.", short: "helper agents", plural: true},
 	"full_model_server": {title: "Full-size model server"},
 }
@@ -71,7 +73,12 @@ func FeaturesNotice(setup catalog.HarnessSetup, harness string) string {
 		off = append(off, featureParts[p.ID].short)
 		plural = featureParts[p.ID].plural
 	}
-	text := "GAIA is running in " + featureModeLabel(setup.Mode) + " on this PC to save memory"
+	text := "GAIA is running in " + featureModeLabel(setup.Mode)
+	if setup.AutoReason == catalog.AutoReasonModel {
+		text += " " + featureAutoReason(setup)
+	} else {
+		text += " on this PC to save memory"
+	}
 	switch len(off) {
 	case 0:
 		text += "."
@@ -177,6 +184,88 @@ func featuresHead(setup catalog.HarnessSetup) string {
 	return head
 }
 
+// unreliableWhy is what GAIA knows against part on the chat model, or "".
+func unreliableWhy(part string, setup catalog.HarnessSetup) string {
+	switch setup.Unreliable[part] {
+	case "failed_tests":
+		return "This model did not pass GAIA's tests for it."
+	case "not_tested":
+		return "This model has not been tested for it yet."
+	}
+	return ""
+}
+
+// featureNote says why part is off when the user did not turn it off, or that
+// it is on but not reliable on the chat model; "" when there is nothing to
+// say. A part this agent never uses keeps its own note.
+func featureNote(p catalog.HarnessPart, setup catalog.HarnessSetup, harness string) string {
+	if !p.AppliesToHarness(harness) {
+		return ""
+	}
+	model, why := lemonade.LocalLabel(setup.Model), unreliableWhy(p.ID, setup)
+	_, changed := setup.Overrides[p.ID]
+	switch {
+	case setup.On(p.ID) && why != "":
+		return "Not reliable on " + model + ". " + why
+	case setup.On(p.ID) || changed || !setup.Auto:
+		return ""
+	case setup.OffForModel(p.ID):
+		return strings.TrimSpace("Not offered on "+model+". A larger chat model gets it. "+why) +
+			" /features on " + p.ID + " turns it on anyway."
+	}
+	return "Off to save memory on this PC."
+}
+
+// unreliableParts names the parts that are on for harness but not reliable on
+// the chat model, as a sentence, or "".
+func unreliableParts(setup catalog.HarnessSetup, harness string) string {
+	var names []string
+	for _, p := range catalog.HarnessParts() {
+		if setup.On(p.ID) && p.AppliesToHarness(harness) && unreliableWhy(p.ID, setup) != "" {
+			names = append(names, featureParts[p.ID].short)
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return " Not reliable on " + lemonade.LocalLabel(setup.Model) + ": " + strings.Join(names, ", ") + "."
+}
+
+// featuresMoved is the one line a model switch earns when it changed what
+// automatic runs on harness, or "".
+func featuresMoved(before, after catalog.HarnessSetup, harness string) string {
+	var on, off []string
+	for _, p := range catalog.HarnessParts() {
+		switch {
+		case before.On(p.ID) == after.On(p.ID) || !p.AppliesToHarness(harness):
+		case after.On(p.ID):
+			on = append(on, strings.ToLower(featureTitle(p.ID)))
+		default:
+			off = append(off, strings.ToLower(featureTitle(p.ID)))
+		}
+	}
+	var changes []string
+	if len(on) > 0 {
+		changes = append(changes, "now on: "+strings.Join(on, ", "))
+	}
+	if len(off) > 0 {
+		changes = append(changes, "now off: "+strings.Join(off, ", "))
+	}
+	if len(changes) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("Features: %s %s; %s. See /features.",
+		featureModeLabel(after.Mode), featureAutoReason(after), strings.Join(changes, "; "))
+}
+
+// featureTitle names a part in a list.
+func featureTitle(part string) string {
+	if s := featureParts[part].short; s != "" {
+		return s
+	}
+	return featureParts[part].title
+}
+
 // featureWhat is the line under one part: what it does and what turning it off saves.
 func featureWhat(p catalog.HarnessPart, setup catalog.HarnessSetup, harness, chatModel string) string {
 	info := featureParts[p.ID]
@@ -227,6 +316,9 @@ func featureWhat(p catalog.HarnessPart, setup catalog.HarnessSetup, harness, cha
 func featuresListing(setup catalog.HarnessSetup, harness, path, chatModel string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Features: %s\n", featuresHead(setup))
+	if setup.Auto && !setup.Measured {
+		fmt.Fprintf(&b, "GAIA has not measured %s at this size yet, so this is a default.\n", lemonade.LocalLabel(setup.Model))
+	}
 	fmt.Fprintf(&b, "This session runs the %s agent (%s).\n", catalog.HarnessLabel(harness), harness)
 	if saved := setup.SavedMB(harness, chatModel); saved > 0 {
 		fmt.Fprintf(&b, "Saves about %s of memory against Full on this agent.\n", gbText(saved))
@@ -243,6 +335,9 @@ func featuresListing(setup catalog.HarnessSetup, harness, path, chatModel string
 		}
 		fmt.Fprintf(&b, "\n%s %s  %s (%s)%s\n", marker, state, featureParts[p.ID].title, p.ID, note)
 		fmt.Fprintf(&b, "      %s\n", featureWhat(p, setup, harness, chatModel))
+		if note := featureNote(p, setup, harness); note != "" {
+			fmt.Fprintf(&b, "      %s\n", note)
+		}
 	}
 	fmt.Fprintf(&b, "\nChoose a mode with /features %s, or /features %s to let GAIA choose for this PC; "+
 		"turn one part on or off with /features on|off <part>; /features reset undoes those. "+
@@ -325,7 +420,9 @@ func (m ChatModel) runFeaturesCommand(arg string) (tea.Model, tea.Cmd) {
 	switch verb := fields[0]; {
 	case len(fields) == 1 && isFeatureMode(verb):
 		write = func() (catalog.HarnessSetup, string, error) { return preflight.WriteHarnessMode(verb) }
-		done = func(catalog.HarnessSetup) string { return "Features set to " + featureModeLabel(verb) + "." }
+		done = func(after catalog.HarnessSetup) string {
+			return "Features set to " + featureModeLabel(verb) + "." + unreliableParts(after, harness)
+		}
 	case len(fields) == 1 && verb == featuresAuto:
 		write = preflight.ClearHarnessMode
 		done = func(after catalog.HarnessSetup) string { return "Features are automatic: " + featuresHead(after) + "." }
@@ -345,8 +442,11 @@ func (m ChatModel) runFeaturesCommand(arg string) (tea.Model, tea.Cmd) {
 		}
 		on := verb == "on"
 		write = func() (catalog.HarnessSetup, string, error) { return preflight.WriteHarnessPart(part, on) }
-		done = func(catalog.HarnessSetup) string {
+		done = func(after catalog.HarnessSetup) string {
 			text := fmt.Sprintf("%s is now %s.", featureParts[p.ID].title, verb)
+			if note := featureNote(p, after, harness); on && note != "" {
+				text += " " + note
+			}
 			if !p.AppliesToHarness(harness) {
 				text += fmt.Sprintf(" The %s agent doesn't use it, so this session is unchanged.", catalog.HarnessLabel(harness))
 			}
@@ -387,7 +487,7 @@ func (m ChatModel) runFeaturesCommand(arg string) (tea.Model, tea.Cmd) {
 		m.appendFeaturesError(fmt.Sprintf("Your features are saved, but the chat model could not be switched to match: %v.", syncErr))
 	}
 	said := done(after)
-	if readErr == nil && len(synced.Moved) == 0 && reflect.DeepEqual(before.Parts, after.Parts) {
+	if readErr == nil && len(synced.Moved) == 0 && before.Decided() == after.Decided() && reflect.DeepEqual(before.LaunchParts(), after.LaunchParts()) {
 		m.AppendStatus(said + " The same parts run as before, so the agent keeps running.")
 		m.updateViewport()
 		return m, nil

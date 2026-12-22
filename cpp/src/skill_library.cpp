@@ -676,13 +676,13 @@ std::string SkillLibrary::cannotOffer(const Skill& skill) const {
     if (!registry_ || needed.empty()) return "";
     // Listed, it would only cost a failed load.
     const bool compact = compact_;
-    const auto& tierWithheld = compactWithheldTools();
+    std::vector<std::string> limited = partTools().at("pictures");
+    if (compact) limited.insert(limited.end(), compactWithheldTools().begin(), compactWithheldTools().end());
     for (const auto& tool : needed) {
-        // Only the PC or the model's tier blocks a skill: one the chat's memory switch turns off doesn't.
-        const bool offForTier = compact &&
-                                std::find(tierWithheld.begin(), tierWithheld.end(), tool) != tierWithheld.end() &&
-                                registry_->hasTool(tool) && !registry_->isEnabled(tool);
-        if (registry_->isWithheld(tool) || offForTier) {
+        // Only the PC or the model blocks a skill: one the chat's memory switch turns off doesn't.
+        const bool offForModel = std::find(limited.begin(), limited.end(), tool) != limited.end() &&
+                                 registry_->hasTool(tool) && !registry_->isEnabled(tool);
+        if (registry_->isWithheld(tool) || offForModel) {
             return "it needs " + tool + ", which this model is not offered";
         }
     }

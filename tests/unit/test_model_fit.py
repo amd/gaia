@@ -348,7 +348,7 @@ class TestTiers:
     def test_small_defaults_think_off_and_grow_to_their_native_window(self):
         for model_id in (lc.SMALL_DEFAULT_MODEL_NAME, lc.TINY_DEFAULT_MODEL_NAME):
             mr = lc.find_model_requirement(model_id)
-            assert mr.thinking is False and mr.feature_tier == "compact"
+            assert mr.thinking is False
             assert mr.scales_with_memory and mr.max_ctx_size == 262144
             cap = capacity_from_system_info(STRIX_HALO_128)
             assert lc.context_for_capacity(mr, cap) == 262144

@@ -16,7 +16,6 @@ constexpr SettingInfo kSettings[] = {
     {Setting::BaseUrl, "GAIA_BASE_URL", "", false, "LLM server URL"},
     {Setting::CppBaseUrl, "GAIA_CPP_BASE_URL", "", false, "Older name for GAIA_BASE_URL"},
     {Setting::ModelId, "GAIA_MODEL_ID", "", false, "Model id"},
-    {Setting::FeatureTier, "GAIA_FEATURE_TIER", "", false, "Tool tier: full or compact"},
     {Setting::ReasoningEffort, "GAIA_REASONING_EFFORT", "", false, "Reasoning effort, such as low or high"},
     {Setting::ContextSize, "GAIA_CONTEXT_SIZE", "", false, "Context window in tokens"},
     {Setting::CppCtxSize, "GAIA_CPP_CTX_SIZE", "", false, "Older name for GAIA_CONTEXT_SIZE"},

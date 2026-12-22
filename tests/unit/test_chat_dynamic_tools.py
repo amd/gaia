@@ -44,7 +44,7 @@ from gaiapy.chat_agent import (  # noqa: E402
 )
 
 from gaia.agents.base.agent import Agent  # noqa: E402
-from gaia.agents.base.model_features import COMPACT  # noqa: E402
+from gaia.agents.base.offered_tools import ModelFeatures  # noqa: E402
 from gaia.agents.base.tool_loader import ToolLoader  # noqa: E402
 from gaia.eval.tool_cost import build_doc_agent_skeleton  # noqa: E402
 from gaia.llm.lemonade_client import FULL_TOOLS_SLOT  # noqa: E402
@@ -836,7 +836,7 @@ def test_nothing_matching_on_a_compact_model_names_the_missing_skill_library(
     searching,
 ):
     agent, _ = searching({"read_file": 0.05})
-    agent.model_features = COMPACT
+    agent.model_features = ModelFeatures(small=True)
 
     message = _search(agent)["message"]
 

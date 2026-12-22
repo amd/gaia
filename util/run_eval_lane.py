@@ -472,8 +472,8 @@ def main() -> int:
                 **category_home(homes / category, staged_home),
                 **harness_env,
             }
-            # Score the whole agent, as the baselines did, whatever this PC's RAM.
-            write_config_keys(Path(cat_env["GAIA_HOME"]), harness_mode="full")
+            # Score the size GAIA gives the model on a large PC, whatever this one has.
+            cat_env.setdefault("GAIA_HARNESS_RAM_GB", "128")
             if args.agent_model:
                 write_agent_model(Path(cat_env["GAIA_HOME"]), args.agent_model)
             if args.harness:

@@ -42,7 +42,7 @@ export const visionOffOnNpu = (chat: SetupCatalogEntry | undefined) => !!chat &&
 /** Nothing on this PC can run it, whatever its size: not a choice to confirm. */
 export const cantRunHere = (e: SetupCatalogEntry) => e.fits === false && (e.fit_code === 'npu' || e.fit_code === 'backend');
 export const isOptional = (e: SetupCatalogEntry) => e.support === null;
-export const canCreateImages = (chat: SetupCatalogEntry | undefined) => chat?.feature_tier !== 'compact';
+export const canCreateImages = (chat: SetupCatalogEntry | undefined) => chat?.creates_images !== false;
 
 /** The model that reads images for this selection: the user's, else the chat model
  *  when it can, else GAIA's vision model. Null when the user skipped it. */

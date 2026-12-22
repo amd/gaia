@@ -180,7 +180,6 @@ AgentConfig cfgFor(const std::string& url) {
     c.streaming = false;
     c.llmRetries = 0;
     c.nativeToolCalls = NativeToolCalls::Always;
-    c.featureTier = "full";
     return c;
 }
 
@@ -1324,8 +1323,9 @@ TEST(DelegateTask, ToolCallTextInAHelpersReplyWritesNothing) {
 TEST(DelegateTask, ACompactModelIsNotOfferedHelpersUnlessAskedForByNumber) {
     Workdir w;
     RoutedServer server([](const json&) { return RoutedServer::Reply{answer("hi")}; });
-    AgentConfig compact = cfgFor(server.lemonadeUrl());
-    compact.featureTier = "compact";
+    // Not the Lemonade path: this server has no Gemma to load.
+    AgentConfig compact = cfgFor(server.lemonadeUrl().replace(server.lemonadeUrl().find("/api/v1"), 7, "/v1"));
+    compact.modelId = "Gemma-4-E4B-it-GGUF";
     {
         GaiaAgent agent(compact, optionsFor(w));
         agent.processQuery("hello");

@@ -76,6 +76,7 @@ public:
         int visionTimeoutSec = 900;  // one analyze_image call, as long as any model request
         std::string transcribeModel; // empty = no transcribe_audio
         std::string audioBaseUrl;    // empty = the agent's endpoint
+        bool allFeatures = false;    // the user chose the features: leave nothing out for the model
         bool imageTools = true;      // generate_image / list_sd_models (reads GAIA config.json)
         std::string imageModel;      // empty = read image_model from config.json (default SDXL-Turbo)
         bool screenshots = false;    // take_screenshot (off unless asked: privacy)
@@ -619,7 +620,8 @@ private:
     /// Moves a shell standing outside the folders back to where it started. Returns the
     /// folder it had drifted to, "" when it was inside.
     static std::string returnShellInside(const Workspace& ws, ShellSession& session);
-    bool memoryOff() const { return options_.memoryOff && options_.memoryOff->load(); }
+    /// Off for this chat, or left out on this model.
+    bool memoryOff() const;
     /// True when a connected tool (an MCP mail server) reads or sends mail.
     bool hasMailTool() const;
     bool memoryPrivate() const { return options_.memoryPrivate && options_.memoryPrivate->load(); }
@@ -649,9 +651,13 @@ private:
     long turnCount_ = 0;
     // Tools held back from the sent list for this run's starting set. Picked on
     // the first turn from the request's words; setListed is restored when the
-    // run resets (registerTools). The per-turn tier gate reads this list so
+    // run resets (registerTools). The per-turn model gate reads this list so
     // switching a held-back tool on never lists it mid-run.
     std::vector<std::string> heldBackTools_;
+    std::set<std::string> limitedTools_;  // turned off with a part left out on this model
+    /// The parts left out on this model, less any asked for at launch.
+    std::vector<std::string> partsLimited() const;
+    bool picturesOff() const;
     bool startingSetPicked_ = false;
     static std::string guardTargetKey(const std::filesystem::path& path);
     void noteGuardedRefusal(const std::string& target, const std::filesystem::path& lock);

@@ -332,7 +332,7 @@ class ToolLoader:
         Names in ``optional_tools`` are exempt — they are absent by construction
         on some installs (env-gated backends, subclass-only mixins), so treating
         them as drift would fail a healthy agent. So are *withheld* names: tools
-        the agent's model is not offered (:mod:`gaia.agents.base.model_features`).
+        the agent's model is not offered (:mod:`gaia.agents.base.offered_tools`).
 
         Checks the config→registry direction only (no dead/misspelled CORE or
         bundle names). The host agent calls this once on first activation so
