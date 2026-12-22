@@ -228,6 +228,23 @@ def test_light_is_barebones_but_keeps_the_core():
     assert not light.on("full_model_server")
 
 
+@pytest.mark.parametrize(
+    "model, left_out",
+    [
+        ("Qwen3.5-2B-GGUF", {"memory", "skills", "pictures", "email", "helpers"}),
+        ("user.Qwen3.5-2B-Text-GGUF", {"pictures", "helpers"}),
+        ("Gemma-4-E4B-it-GGUF", {"pictures", "email", "helpers"}),
+        ("Qwen4-35B-A3B-GGUF", set()),
+        (None, set()),
+    ],
+)
+def test_a_small_model_names_the_parts_it_never_gets(model, left_out):
+    setup = hm.resolve(None, {}, ram_gb=64, chat_model=model)
+    assert left_out <= set(setup.model_off)
+    assert bool(setup.model_off) == bool(left_out)
+    assert not any(setup.on(p) for p in setup.model_off)
+
+
 def test_modes_only_add_parts_going_up():
     light, balanced, full = (hm.mode_parts(m) for m in ("light", "balanced", "full"))
     for part in hm.PARTS:

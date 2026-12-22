@@ -285,6 +285,13 @@ describe('FeatureSettings', () => {
         expect(screen.queryByText(/Not offered on/)).toBeNull();
     });
 
+    it('says nothing about the model when it gets every part', async () => {
+        render(<FeatureSettings />);
+        await screen.findByRole('radio', { name: /^Full/ });
+        expect(screen.queryByText(/Not offered on/)).toBeNull();
+        expect(screen.queryByText(/Not reliable on/)).toBeNull();
+    });
+
     it('a customized mode says so and resets to the mode', async () => {
         mockedApi.getHarness.mockResolvedValue(harnessView('balanced', { media: true }));
         mockedApi.updateHarness.mockResolvedValue(harnessView('balanced'));
