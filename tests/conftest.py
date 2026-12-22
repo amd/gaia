@@ -126,6 +126,21 @@ def pytest_configure(config):
     )
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _never_keep_hardware_facts():
+    """Stop the background hardware read from writing to the GAIA home.
+
+    It saves after its caller has the answer, so the write lands in whichever test
+    runs next, with that test's home. Session-wide, because a per-test patch is
+    already undone by then. ``test_offline_system_info.py`` puts the real one back.
+    """
+    from gaia.llm import hardware_facts
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(hardware_facts, "_keep", lambda url, info: None)
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _fixed_machine_memory(request, monkeypatch):
     """Judge every load and preload as on a roomy 64 GB machine.
