@@ -27,9 +27,12 @@
     scale: -1 1;
 }
 
-/* GAIA has stopped for the user's answer: amber, wherever she waits. */
+/* At work and waiting for the user, the eyes in a chat match its row in the list. */
+.step-glyph .gaia-eyes:is([data-eyes="think"], [data-eyes="read"], [data-eyes="tool"]) {
+    background-color: var(--status-working);
+}
 .gaia-eyes[data-eyes="wait"] {
-    background-color: var(--accent-yellow);
+    background-color: var(--status-needs);
 }
 
 /* The start screen's eyes: the same sheet, each of its pixels drawn three times as large. */

@@ -22,6 +22,13 @@ function stream(events: unknown[]) {
         ? Promise.resolve(new Response(new ReadableStream({ start(c) { for (const e of events) c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(e)}\n\n`)); } }), { headers: { 'Content-Type': 'text/event-stream' } }))
         : real(input, init));
 }
+const active = (self: Record<string, unknown> | null) => async (p: Page) => {
+    const id = (i: number) => (CHATS[i] as any).id;
+    const live: Record<string, unknown> = { [id(1)]: { elapsed_ms: 64000, step: { kind: 'tool', tool: 'read_file', narration: 'Reading file: upload-log.txt', detail: 'upload-log.txt' } }, [id(2)]: { elapsed_ms: 90000, ask: { tool: 'write_file', narration: 'Writing file: report.md' } }, [id(3)]: { elapsed_ms: 4000 } };
+    if (self) live[ANSWER_SESSION] = self;
+    await p.route('**/api/chat/active', (r) => r.fulfill({ json: { session_ids: Object.keys(live), queued: [id(3)], awaiting_user: { [id(2)]: 'permission', ...((self as any)?.ask ? { [ANSWER_SESSION]: 'permission' } : {}) }, activity: live } }));
+};
+const collapse = async (page: Page) => { await page.getByRole('button', { name: /Collapse sidebar|Hide sidebar|Close sidebar/ }).first().click(); await page.waitForTimeout(500); };
 const steps = ['Read the crew minutes', 'Check the weather for the weekend', 'Write the plan'];
 const plan = (s: string[]) => ({ type: 'plan', steps, step_narrations: steps, stage_statuses: s });
 const WORK = [plan(['in_progress', 'pending', 'pending']), { type: 'tool_start', tool: 'read_file', narration: 'Reading crew-minutes.md' }, { type: 'tool_end', success: true }, plan(['completed', 'in_progress', 'pending']), { type: 'tool_start', tool: 'fetch_page', narration: 'Reading web page: weather.gov' }];
@@ -56,6 +63,10 @@ const NEW = process.env.SHOT_NEW === '1';
 const SC: S[] = [
     ['start', '', undefined, async (p) => { await p.waitForTimeout(500); }],
     ['working', A, (p) => p.addInitScript(stream, WORK), async (p) => { await say(p, 'Plan the workday'); await p.waitForTimeout(900); }],
+    ['states-working', A, async (p) => { await active({ elapsed_ms: 12000, step: { kind: 'tool', tool: 'fetch_page', narration: 'Reading web page: weather.gov' } })(p); await p.addInitScript(stream, WORK); }, async (p) => { await say(p, 'Plan the workday'); await p.waitForTimeout(1500); }],
+    ['states-waiting', A, async (p) => { await active({ elapsed_ms: 12000, ask: { tool: 'write_file', narration: 'Writing file: plan.md' } })(p); await p.addInitScript(stream, NEW ? ASK8 : ASK); }, async (p) => { await say(p, 'Plan the workday'); await p.waitForTimeout(1500); }],
+    ['states-collapsed', A, async (p) => { await active({ elapsed_ms: 12000 })(p); await p.addInitScript(stream, WORK); }, async (p) => { await say(p, 'Plan the workday'); if (!(await p.getByRole('button', { name: /Open sidebar/ }).isVisible())) await collapse(p); await p.waitForTimeout(1200); }],
+    ['states-list', '', active(null), async (p) => { await menu(p); await p.waitForTimeout(1500); }],
     ['permission', A, (p) => p.addInitScript(stream, NEW ? ASK8 : ASK), async (p) => { await say(p, 'Plan the workday'); await p.waitForTimeout(900); }],
     ['answer', A, withTable, async (p) => { await p.waitForTimeout(900); }],
     ['documents', '', undefined, nav('Documents')],
