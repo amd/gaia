@@ -4274,8 +4274,12 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
     }
     if (nativeToolSelection() && name == "search_tools" && result.is_object() && result.contains("tools")) {
         const bool wasSettings = settingsLookup_.exchange(false);
-        if (desktopLookup_.exchange(false) || wasSettings) selectedTools_ = selectTurnTools(tools(), turnRequest());
-        for (const auto& hit : result.at("tools")) selectedTools_.insert(hit.get<std::string>());
+        if (desktopLookup_.exchange(false) || wasSettings) selectChatTools();
+        for (const auto& hit : result.at("tools")) {
+            const auto tool = hit.get<std::string>();
+            selectedTools_.insert(tool);
+            chatTools_.insert(tool);
+        }
     }
     // A lock whose owner the user confirmed stopped comes off only once its edit succeeded,
     // and the tool result says so, so the reply's claim about it is backed by the removal.
@@ -5393,6 +5397,12 @@ std::optional<bool> GaiaAgent::turnThinking(const std::string& model) const {
     return std::nullopt;
 }
 
+void GaiaAgent::selectChatTools() {
+    const auto wanted = selectTurnTools(tools(), turnRequest());
+    chatTools_.insert(wanted.begin(), wanted.end());
+    selectedTools_ = chatTools_;
+}
+
 void GaiaAgent::onTurnStart() {
     {
         std::lock_guard<std::mutex> lock(turnListingMu_);
@@ -5506,9 +5516,11 @@ void GaiaAgent::onTurnStart() {
         std::lock_guard<std::mutex> lock(helperMu_);
         helperTotals_ = HelperTotals{};
     }
-    // Re-select after tier and privacy switches. Search can expand this set until the next turn.
-    // A user skill with the same name must never be implicitly executed as the built-in guide.
+    // Ordinary turns retain the same tool prefix until discovery adds a tool.
+    // The registry still filters disabled tools when building each request.
     const auto priorMessages = history();
+    if (priorMessages.empty()) chatTools_.clear();
+    // A user skill with the same name must never be implicitly executed as the built-in guide.
     const auto step = options_.scheduledDesktop ? WheelStep{} : wheelStep(turnRequest());
     wheelDirection_ = step.direction;
     wheelPane_ = step.pane;
@@ -5549,7 +5561,7 @@ void GaiaAgent::onTurnStart() {
         } else if (desktopLookup_) {
             selectedTools_ = {"pc_app", "search_tools", "read_tool_output"};
         } else {
-            selectedTools_ = selectTurnTools(tools(), turnRequest());
+            selectChatTools();
         }
     }
     const fs::path here = fs::u8path(workingFolder());

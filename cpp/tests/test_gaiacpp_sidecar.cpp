@@ -6687,6 +6687,7 @@ TEST_F(GaiacppSidecar, FeatureTierEnvWithholdsCompactTools) {
 }
 
 TEST_F(GaiacppSidecar, FeatureTierFullOffersFullToolsOnCompactModel) {
+    // Inspect everything enabled by the tier, without per-request filtering.
     mock().pushResponse(answerReply("ok"));
     ASSERT_NO_FATAL_FAILURE(
         startSidecar({{"GAIA_MODEL_ID", std::string("Gemma-4-E4B-it-GGUF")},
@@ -6707,6 +6708,26 @@ TEST_F(GaiacppSidecar, FeatureTierFullOffersFullToolsOnCompactModel) {
     }
     EXPECT_TRUE(offered.count("env_inspect")) << "full tier must offer env_inspect";
     EXPECT_TRUE(offered.count("index_codebase")) << "full tier must offer index_codebase";
+}
+
+TEST_F(GaiacppSidecar, DynamicFullTierOffersRequestedToolsOnCompactModel) {
+    ASSERT_NO_FATAL_FAILURE(
+        startSidecar({{"GAIA_MODEL_ID", std::string("Gemma-4-E4B-it-GGUF")},
+                      {"GAIA_DYNAMIC_TOOLS", "1"}}, "", {"--feature-tier", "full"}));
+    for (const bool specific : {false, true}) {
+        mock().pushResponse(answerReply("ok"));
+        const std::string id = specific ? "full-index" : "full-greeting";
+        Turn t(port_, queryBody(id, specific ? "Use index_codebase to index this codebase." : "hi",
+                                {{"session_id", id}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_GE(mock().requestCount(), specific ? 2u : 1u);
+        const auto body = json::parse(mock().receivedBodies().back());
+        std::set<std::string> offered;
+        for (const auto& tool : body.at("tools"))
+            offered.insert(tool.at("function").at("name").get<std::string>());
+        EXPECT_TRUE(offered.count("search_tools"));
+        EXPECT_EQ(offered.count("index_codebase"), specific ? 1u : 0u);
+    }
 }
 
 TEST_F(GaiacppSidecar, BrowserWaitForLoginConfirmSummaryNamesUrl) {
@@ -7152,6 +7173,36 @@ TEST_F(GaiacppSidecar, DesktopLookupKeepsSidebarChangesSeparateFromEditingAndIns
         } else {
             EXPECT_NE(tools.dump().find("file_write"), std::string::npos);
         }
+    }
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupTemporarilyNarrowsChatToolsAndClearsOnReset) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_DYNAMIC_TOOLS", "1"}},
+                                        "", {"--feature-tier", "full"}));
+    json chat = {{"session_id", "retain"}, {"model", "Qwen4-35B-A3B-GGUF"},
+                 {"turns_complete", true}, {"turns", json::array()}};
+    const std::vector<std::string> prompts = {
+        "Use index_codebase to index this codebase.", "Open Notepad", "Thanks", "Hello"};
+    for (size_t i = 0; i < prompts.size(); ++i) {
+        if (i == 3) chat["turns"] = json::array();
+        mock().pushResponse(answerReply("Done."));
+        Turn run(port_, queryBody("retain-" + std::to_string(i), prompts[i], chat));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto requests = modelRequests();
+        ASSERT_EQ(requests.size(), i + 1) << run.describe();
+        std::set<std::string> names;
+        for (const auto& tool : requests.back().at("tools"))
+            names.insert(tool.at("function").at("name").get<std::string>());
+        if (i == 1) {
+            EXPECT_EQ(names, std::set<std::string>{"pc_app"});
+        } else {
+            EXPECT_TRUE(names.count("search_tools"));
+            EXPECT_EQ(names.count("index_codebase"), i == 3 ? 0u : 1u) << prompts[i];
+        }
+        chat["turns"].push_back(json::array({
+            {{"role", "user"}, {"content", prompts[i]}},
+            {{"role", "assistant"}, {"content", "Done."}}
+        }));
     }
 }
 
