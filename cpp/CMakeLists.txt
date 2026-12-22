@@ -298,6 +298,7 @@ add_library(gaia_core
     src/visible_text.cpp
     src/json_utils.cpp
     src/http_client.cpp
+    src/hardware_facts.cpp
     src/lemonade_client.cpp
     src/local_only.cpp
     src/planted_instructions.cpp
@@ -436,7 +437,7 @@ if(UNIX)
     target_link_libraries(gaia_core PRIVATE ${CMAKE_DL_LIBS})
 endif()
 if(WIN32)
-    target_link_libraries(gaia_core PRIVATE ws2_32 advapi32 bcrypt shell32)
+    target_link_libraries(gaia_core PRIVATE ws2_32 advapi32 bcrypt shell32 cfgmgr32)
 endif()
 
 # FTXUI (TUI console — optional)
@@ -757,6 +758,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_console.cpp
         tests/test_console_and_card_text.cpp
         tests/test_http_client.cpp
+        tests/test_hardware_facts.cpp
         tests/test_lemonade_client.cpp
         tests/test_clean_console.cpp
         tests/test_tool_integration.cpp

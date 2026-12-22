@@ -200,7 +200,7 @@ def test_kept_facts_are_dropped_when_the_pc_changed(
 def test_a_live_answer_replaces_kept_facts(lemonade, tmp_path):
     _go_offline(lemonade, tmp_path)
     kept = _client(lemonade).get_hardware_info()
-    # Disk space and backend installs change, so they are never kept.
+    # Disk space and backend versions are not kept; whether a backend runs here (state) is.
     assert "model_storage" not in kept
     assert kept["recipes"] == {
         "llamacpp": {
