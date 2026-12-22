@@ -3899,6 +3899,417 @@ bool globNames(const std::string& glob, const std::filesystem::path& path) {
     return true;
 }
 
+// What a call said went wrong, any text that may hold an error, and the shell's folder after it.
+struct CallReport {
+    std::string failure;
+    std::string mayHoldErrors;  // failure, or a command's stdout when it sent its errors there and exited 0
+    std::string printed;
+    std::string cwd;
+};
+CallReport reportOf(const GaiaAgent::CallSeen& c);  // below readShellRun
+
+// What this turn's tool results showed to be missing: a path, file, folder or program, never a fact.
+// Whether one exists is settled by the call that looked for it, so no other file needs opening.
+class ShownMissing {
+public:
+    ShownMissing(const std::vector<GaiaAgent::CallSeen>& calls, const std::vector<fs::path>& roots) : folders_(roots) {
+        for (const auto& c : calls) {
+            const CallReport report = reportOf(c);
+            if (!report.cwd.empty()) folders_.push_back(fs::u8path(report.cwd));
+            failures_ += plainWords(report.failure);
+            std::istringstream in(report.mayHoldErrors);
+            for (std::string line; std::getline(in, line);) {
+                line = comparable(line);
+                if (saysMissing(line)) errorLines_.push_back(std::move(line));
+            }
+            if (c.name == "bash_execute") addShellTests(strArg(c.args, "command"), report.printed);
+            if (c.name == "file_search") addNameSearch(c);
+        }
+        any_ = !errorLines_.empty() || !searched_.empty();
+    }
+
+    // Whether the absence said at text[at, at + length) is one a tool result showed.
+    bool backs(const std::string& text, size_t at, size_t length) const {
+        if (!any_ && failures_.empty() && tested_.empty()) return false;
+        const size_t before = text.rfind('\n', at);
+        const size_t lineStart = before == std::string::npos ? 0 : before + 1;
+        const size_t lineEnd = std::min(text.find('\n', at), text.size());
+        const std::string line = text.substr(lineStart, lineEnd - lineStart);
+        const size_t from = at - lineStart;
+        if (quotesAFailure(line, from, length)) return true;
+
+        const std::string said = detail::lowerAscii(line.substr(from, length));
+        const auto endsInAny = [&said](std::initializer_list<const char*> tails) {
+            return std::any_of(tails.begin(), tails.end(), [&said](const char* t) { return detail::endsWith(said, t); });
+        };
+        if (endsInAny({"find", "locate", "see", "contain"})) return objectShown(line.substr(from + length));
+        if (detail::startsWith(said, "no such file ") || detail::startsWith(said, "no such directory ")) return any_;
+        const bool ofExistence = endsInAny({"exist", "found", "missing", "absent", "available"});
+        if (!ofExistence || detail::startsWith(said, "no ")) return false;
+        return subjectShown(line.substr(0, from));
+    }
+
+private:
+    struct Word {
+        std::string text;
+        bool quoted = false;
+        bool ends = false;  // punctuation closed the phrase after it
+    };
+
+    std::vector<fs::path> folders_;
+    std::vector<std::string> errorLines_;  // failure lines saying something is missing, comparable()
+    std::vector<std::string> searched_;    // names a finished file_search found no file for, comparable()
+    struct ShellTest {
+        std::string stage;    // comparable()
+        std::string printed;  // comparable(), only for `find`, which prints what it finds
+    };
+    std::vector<ShellTest> tested_;
+    std::string failures_;  // plainWords() of every failure
+    bool any_ = false;
+
+    static bool nameChar(char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-' || (c & 0x80) != 0;
+    }
+
+    // Lower-cased, with every run of slashes or backslashes as one '/'.
+    static std::string comparable(const std::string& text) {
+        std::string out;
+        for (const char c : text) {
+            const char d = c == '\\' ? '/' : c;
+            if (d == '/' && !out.empty() && out.back() == '/') continue;
+            out += d;
+        }
+        return detail::lowerAscii(out);
+    }
+
+    // " word word ": lower-cased words with everything else dropped.
+    static std::string plainWords(const std::string& text) {
+        std::string out = " ";
+        for (const char c : text) {
+            if (nameChar(c)) out += c;
+            else if (out.back() != ' ') out += ' ';
+        }
+        if (out.back() != ' ') out += ' ';
+        return detail::lowerAscii(out);
+    }
+
+    static bool saysMissing(const std::string& line) {
+        static const std::vector<std::string> phrases = {
+            "no such file", "no such directory", "no file at", "cannot find the", "cannot find path",
+            "could not find", "does not exist", "doesn't exist", "not found", "not recognized",
+            "no module named", "enoent"};
+        return std::any_of(phrases.begin(), phrases.end(),
+                           [&line](const std::string& p) { return line.find(p) != std::string::npos; });
+    }
+
+    // Where name stands whole in text: "a.md" is not in "data.md", nor "c:/no" in "c:/no/such". npos when nowhere.
+    static size_t findName(const std::string& text, const std::string& name, size_t from = 0) {
+        for (size_t at = text.find(name, from); at != std::string::npos; at = text.find(name, at + 1)) {
+            const size_t end = at + name.size();
+            const bool starts = at == 0 || (!nameChar(text[at - 1]) && text[at - 1] != '.');
+            const bool goesOn = end < text.size() &&
+                                (nameChar(text[end]) || ((text[end] == '.' || text[end] == '/') &&
+                                                         end + 1 < text.size() && nameChar(text[end + 1])));
+            if (starts && !goesOn) return at;
+        }
+        return std::string::npos;
+    }
+
+    static bool pathLike(const std::string& word) {
+        if (word.find_first_of("/\\") != std::string::npos) return word.size() > 1;
+        const size_t dot = word.rfind('.');
+        return dot != std::string::npos && dot + 1 < word.size() &&
+               std::any_of(word.begin(), word.end(), [](unsigned char c) { return std::isalpha(c) != 0; });
+    }
+
+    static bool pathNoun(const std::string& word) {
+        static const std::set<std::string> nouns = {"file", "folder", "directory", "path", "location",
+                                                    "command", "program", "executable", "module", "package"};
+        return nouns.count(word) > 0;
+    }
+
+    static std::vector<Word> wordsOf(const std::string& text) {
+        std::vector<Word> words;
+        std::istringstream in(text);
+        for (std::string raw; in >> raw;) {
+            const size_t first = raw.find_first_not_of("`'\"*([{|");
+            if (first == std::string::npos) continue;
+            const size_t last = raw.find_last_not_of("`'\"*)]}|,;:.!?");
+            if (last == std::string::npos || last < first) continue;
+            const std::string edges = raw.substr(0, first) + raw.substr(last + 1);
+            words.push_back({raw.substr(first, last - first + 1), edges.find_first_of("`'\"") != std::string::npos,
+                             raw.substr(last + 1).find_first_of(",;:.!?)|") != std::string::npos});
+        }
+        return words;
+    }
+
+    // The clauses of a line, in order; the last is the one its end sits in. A `code span` is never split.
+    static std::vector<std::string> clausesOf(const std::string& line) {
+        static const std::set<std::string> joins = {"because", "so", "but", "and", "or", "since", "as", "while"};
+        std::vector<std::string> clauses(1);
+        std::string word;
+        bool code = false;
+        const auto split = [&] {
+            clauses.emplace_back();
+            word.clear();
+        };
+        for (size_t i = 0; i < line.size(); ++i) {
+            const char c = line[i];
+            if (c == '`') code = !code;
+            const bool space = std::isspace(static_cast<unsigned char>(c)) != 0;
+            if (!code && (c == ';' || c == ',' || c == '(' || c == ')' || c == '|' || endsSentence(line, i) ||
+                          (c == ':' && i + 1 < line.size() && std::isspace(static_cast<unsigned char>(line[i + 1]))))) {
+                split();
+                continue;
+            }
+            clauses.back() += c;
+            if (!space) {
+                word += c;
+                continue;
+            }
+            if (!code && (word == "-" || joins.count(detail::lowerAscii(word)))) {
+                clauses.back().resize(clauses.back().size() - word.size() - 1);
+                split();
+            }
+            word.clear();
+        }
+        return clauses;
+    }
+
+    void addNameSearch(const GaiaAgent::CallSeen& c) {
+        if (!strArg(c.args, "content_pattern").empty()) return;
+        const json result = parseBoundedJsonOrDiscarded(c.output);
+        if (!result.is_object() || !result.contains("matches") || !result["matches"].is_array()) return;
+        if (!result["matches"].empty() || result.contains("incomplete")) return;
+        std::string pattern = comparable(strArg(c.args, "pattern"));
+        while (pattern.compare(0, 3, "**/") == 0) pattern.erase(0, 3);
+        while (!pattern.empty() && pattern.front() == '*') pattern.erase(0, 1);
+        while (!pattern.empty() && pattern.back() == '*') pattern.pop_back();
+        // A bare word is as likely a topic as a name.
+        if (pathLike(pattern) && pattern.find_first_of("*?[") == std::string::npos) searched_.push_back(pattern);
+    }
+
+    // The parts of a command that ask whether a path is there: `test -f x`, `ls x`, `find . -name x`, `rm x`.
+    void addShellTests(const std::string& command, const std::string& printed) {
+        static const std::set<std::string> tests = {"test", "[", "[[", "ls", "dir", "stat", "find", "rm", "del",
+                                                    "test-path", "get-item", "get-childitem", "remove-item"};
+        static const std::set<std::string> leads = {"if", "!", "then", "else", "do", "{", "("};
+        const auto judge = [&](const std::string& stage) {
+            std::istringstream in(stage);
+            std::string head;
+            while (in >> head) {
+                head = detail::lowerAscii(head);
+                if (!leads.count(head)) break;
+            }
+            while (!head.empty() && head[0] == '(') head.erase(0, 1);
+            if (tests.count(head)) tested_.push_back({comparable(stage), head == "find" ? comparable(printed) : ""});
+        };
+        std::string stage;
+        char quote = 0;
+        for (const char c : command) {
+            if (quote) {
+                if (c == quote) quote = 0;
+            } else if (c == '"' || c == '\'') {
+                quote = c;
+            } else if (c == '|' || c == ';' || c == '&' || c == '\n') {
+                judge(stage);
+                stage.clear();
+                continue;
+            }
+            stage += c;
+        }
+        judge(stage);
+    }
+
+    // Whether name is on disk: nullopt when this check cannot tell (a shell variable, `~`, a Git Bash /c/ path).
+    // A network path is never touched: looking at one contacts its host.
+    std::optional<bool> onDisk(const std::string& name) const {
+        if (name.empty() || name[0] == '~' || name.find_first_of("$*?%") != std::string::npos) return std::nullopt;
+#ifdef _WIN32
+        if (name[0] == '/' || name[0] == '\\') return std::nullopt;
+#endif
+        std::string native = name;
+#ifndef _WIN32
+        std::replace(native.begin(), native.end(), '\\', '/');
+#endif
+        const fs::path path = fs::u8path(native);
+        std::error_code ec;
+        if (path.is_absolute()) {
+            const bool there = fs::exists(path, ec);
+            return ec ? std::nullopt : std::optional<bool>(there);
+        }
+        for (const auto& folder : folders_) {
+            const bool there = fs::exists(folder / path, ec);
+            if (ec) return std::nullopt;
+            if (there) return true;
+        }
+        // A bare name may be deeper in: "policy.md does not exist" is wrong beside docs/policy.md.
+        if (path.has_parent_path()) return false;
+        const std::string wanted = detail::lowerAscii(path.u8string());
+        for (const auto& folder : folders_) {
+            fs::recursive_directory_iterator it(folder, fs::directory_options::skip_permission_denied, ec), end;
+            for (int budget = 2000; it != end && !ec && budget-- > 0; it.increment(ec)) {
+                const std::string entry = it->path().filename().u8string();
+                if (detail::lowerAscii(entry) == wanted) return true;
+                std::error_code dirEc;
+                if (it->is_directory(dirEc) && (skippedFolder(entry) || it.depth() >= 2)) it.disable_recursion_pending();
+            }
+        }
+        return false;
+    }
+
+    static bool skippedFolder(const std::string& name) { return name.empty() || name[0] == '.'; }
+
+    // Whether a tool result showed word missing. `asPath`: the answer calls it a file, folder or program.
+    bool shown(const Word& word, bool asPath) const {
+        static const std::set<std::string> common = {"the", "that", "this", "not", "error", "fatal", "such"};
+        const std::string name = comparable(word.text);
+        if (name.size() < 2 || pathNoun(name) || common.count(name)) return false;
+        const std::optional<bool> there = onDisk(word.text);
+        if (there && *there) return false;
+        if (!pathLike(word.text)) {
+            // An error sets the name apart: `foo: command not found`, `'foo' is not recognized`, `not found: foo`.
+            return std::any_of(errorLines_.begin(), errorLines_.end(), [&](const std::string& line) {
+                const size_t at = findName(line, name);
+                if (at == std::string::npos) return false;
+                const char after = at + name.size() < line.size() ? line[at + name.size()] : ' ';
+                const bool setApart = after == ':' || after == '\'' || after == '"' || after == '`' ||
+                                      (at >= 2 && line.compare(at - 2, 2, ": ") == 0);
+                const bool program = line.find("command not found") != std::string::npos ||
+                                     line.find("not recognized") != std::string::npos ||
+                                     line.find("not found: ") != std::string::npos;
+                return setApart && (program || word.quoted || asPath);
+            });
+        }
+        const auto names = [&name](const std::string& line) { return findName(line, name) != std::string::npos; };
+        if (std::any_of(errorLines_.begin(), errorLines_.end(), names)) return true;
+        const auto tailOf = [](const std::string& whole, const std::string& tail) {
+            return whole == tail || (whole.size() > tail.size() && whole[whole.size() - tail.size() - 1] == '/' &&
+                                     whole.compare(whole.size() - tail.size(), tail.size(), tail) == 0);
+        };
+        if (std::any_of(searched_.begin(), searched_.end(),
+                        [&](const std::string& s) { return tailOf(s, name) || tailOf(name, s); })) {
+            return true;
+        }
+        return there && std::any_of(tested_.begin(), tested_.end(), [&](const ShellTest& t) {
+                   if (!names(t.stage)) return false;
+                   std::istringstream in(t.printed);
+                   for (std::string line; std::getline(in, line);) {
+                       if (!line.empty() && line.back() == '\r') line.pop_back();
+                       if (tailOf(line, name)) return false;
+                   }
+                   return true;
+               });
+    }
+
+    // The answer repeats a failed call's own words: a code span, a whole line, or the phrase around the claim.
+    bool quotesAFailure(const std::string& line, size_t from, size_t length) const {
+        if (failures_.empty()) return false;
+        const auto repeated = [this](const std::string& words) {
+            return words.size() > 2 && failures_.find(words) != std::string::npos;
+        };
+        if (repeated(plainWords(line))) return true;
+        for (size_t open = line.find('`'); open != std::string::npos && open < from;) {
+            const size_t close = line.find('`', open + 1);
+            if (close == std::string::npos) break;
+            if (close > from) return repeated(plainWords(line.substr(open + 1, close - open - 1)));
+            open = line.find('`', close + 1);
+        }
+        const std::string before = plainWords(line.substr(0, from));
+        size_t start = before.size() - 1;
+        for (int words = 0; words < 2; ++words) {
+            if (start == 0) return false;
+            start = before.rfind(' ', start - 1);
+        }
+        return repeated(before.substr(start) + plainWords(line.substr(from, length)).substr(1));
+    }
+
+    // "could not find ___"
+    bool objectShown(const std::string& after) const {
+        static const std::set<std::string> filler = {"the", "that", "this", "a", "an", "any", "such", "named", "called"};
+        bool noun = false, definite = false;
+        const std::vector<Word> words = wordsOf(after.substr(0, after.find('\n')));
+        for (size_t i = 0; i < words.size(); ++i) {
+            const Word& word = words[i];
+            const std::string w = detail::lowerAscii(word.text);
+            if (!pathNoun(w) && !filler.count(w)) {
+                if (!shown(word, noun)) return false;
+                // "contract.md or any warranty period" also claims the second.
+                const std::string next = i + 1 < words.size() ? detail::lowerAscii(words[i + 1].text) : "";
+                if (word.ends || (next != "or" && next != "nor" && next != "and")) return true;
+                std::string rest;
+                for (size_t k = i + 2; k < words.size(); ++k) {
+                    rest += (words[k].quoted ? "`" + words[k].text + "`" : words[k].text) + " ";
+                }
+                return objectShown(rest);
+            }
+            noun = noun || pathNoun(w);
+            definite = definite || w == "the" || w == "that" || w == "this";
+            if (word.ends) break;
+        }
+        return noun && definite && any_;
+    }
+
+    // Whether words[i] is only where something else is said to be: "the fee in lease.md".
+    static bool isAPlace(const std::vector<Word>& words, size_t i) {
+        static const std::set<std::string> places = {"in", "from", "of", "by", "inside", "within", "about", "with"};
+        while (i > 0) {
+            const std::string w = detail::lowerAscii(words[--i].text);
+            if (w != "the" && w != "your" && !pathNoun(w)) return places.count(w) > 0;
+        }
+        return false;
+    }
+
+    // The path or quoted name the clause is about: not a place, and with no other subject after it
+    // ("after checking contract.md the warranty period ...").
+    static std::optional<Word> nearestName(const std::vector<Word>& words) {
+        static const std::set<std::string> mayFollow = {
+            "you", "that", "which", "in", "at", "on", "under", "inside", "from", "anywhere", "itself", "was", "is",
+            "did", "does", "could", "not", "doesn't", "didn't", "wasn't", "isn't", "couldn't", "also"};
+        for (size_t i = words.size(); i-- > 0;) {
+            if ((!pathLike(words[i].text) && !words[i].quoted) || isAPlace(words, i)) continue;
+            size_t next = i + 1;
+            while (next < words.size() && pathNoun(detail::lowerAscii(words[next].text))) ++next;
+            if (next < words.size() && !mayFollow.count(detail::lowerAscii(words[next].text))) return std::nullopt;
+            return words[i];
+        }
+        return std::nullopt;
+    }
+
+    // "___ does not exist"
+    bool subjectShown(const std::string& before) const {
+        static const std::set<std::string> helpers = {"was", "is", "are", "were", "could", "be", "has", "been",
+                                                      "also", "simply", "just", "really", "still", "actually"};
+        static const std::set<std::string> pronouns = {"it", "they", "that", "this", "which"};
+        static const std::set<std::string> generic = {"the", "that", "this", "your", "such", "target", "given",
+                                                      "specified", "requested", "named", "you", "gave", "asked", "for"};
+        const std::vector<std::string> clauses = clausesOf(before);
+        std::vector<Word> words = wordsOf(clauses.back());
+        while (!words.empty() && helpers.count(detail::lowerAscii(words.back().text))) words.pop_back();
+        // "old.tmp: not found" and "old.tmp wasn't deleted because it doesn't exist" name it in the clause before.
+        if (words.empty() || (words.size() == 1 && pronouns.count(detail::lowerAscii(words[0].text)))) {
+            for (size_t i = clauses.size() - 1; i-- > 0;) {
+                const std::vector<Word> previous = wordsOf(clauses[i]);
+                if (previous.empty()) continue;
+                const auto name = nearestName(previous);
+                return name && shown(*name, false);
+            }
+            return false;
+        }
+        bool noun = false, onlyGeneric = true;
+        for (const auto& word : words) {
+            const std::string w = detail::lowerAscii(word.text);
+            if (pathNoun(w)) noun = true;
+            else if (!generic.count(w)) onlyGeneric = false;
+        }
+        if (onlyGeneric) return noun && any_;  // "that directory doesn't exist"
+        if (const auto name = nearestName(words)) return shown(*name, noun);
+        const bool nounLast = pathNoun(detail::lowerAscii(words.back().text));
+        if (nounLast) words.pop_back();
+        return !words.empty() && !isAPlace(words, words.size() - 1) && shown(words.back(), nounLast);
+    }
+};
+
 }  // namespace
 
 std::optional<std::string> GaiaAgent::unopenedFilesNote(const std::string& answer,
@@ -3919,7 +4330,14 @@ std::optional<std::string> GaiaAgent::unopenedFilesNote(const std::string& answe
                      [](const CallSeen& c) { return readsContents(c.name) || c.name == "file_search"; })) {
         return std::nullopt;
     }
-    if (!std::regex_search(plainPunctuation(answer, "-"), absent)) return std::nullopt;
+    const std::string plain = plainPunctuation(answer, " - ");
+    const ShownMissing missing(calls, roots);
+    if (std::all_of(std::sregex_iterator(plain.begin(), plain.end(), absent), std::sregex_iterator(),
+                    [&](const std::smatch& m) {
+                        return missing.backs(plain, static_cast<size_t>(m.position(0)), static_cast<size_t>(m.length(0)));
+                    })) {
+        return std::nullopt;
+    }
     // A broad text search that found nothing doesn't count: an exact phrase misses a
     // rewording ("X200 warranty" vs "warranty period for the X200"). Only a file the
     // turn opened is a file it checked.
@@ -4657,6 +5075,27 @@ ShellRun readShellRun(const std::string& output) {
         }
     }
     return r;
+}
+
+CallReport reportOf(const GaiaAgent::CallSeen& c) {
+    CallReport report;
+    const json result = parseBoundedJsonOrDiscarded(c.output);
+    const auto field = [&result](const char* key) {
+        return result.is_object() && result.contains(key) && result[key].is_string()
+                   ? result[key].get<std::string>() + "\n"
+                   : std::string();
+    };
+    if (c.name != "bash_execute") {
+        report.failure = report.mayHoldErrors = field("error") + field("note");
+        return report;
+    }
+    const ShellRun run = readShellRun(c.output);
+    report.printed = run.text;
+    report.cwd = run.cwd;
+    report.failure = run.exitCode.value_or(0) != 0 ? run.text + field("expected_exit") : field("stderr");
+    const bool merged = strArg(c.args, "command").find("2>&1") != std::string::npos;
+    report.mayHoldErrors = merged ? run.text : report.failure;
+    return report;
 }
 
 // The summary lines test runners end with. Each row reads one format: a line it matches, and what
