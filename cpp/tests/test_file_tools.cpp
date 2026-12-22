@@ -298,6 +298,32 @@ TEST_F(FileToolsTest, FileRead_ACsvWithOldMacLineEndsHasItsRows) {
     EXPECT_NE(headerOnly.value("note", "").find("no data rows"), std::string::npos) << headerOnly.dump();
 }
 
+TEST_F(FileToolsTest, FileRead_ALoneCrEndsALine) {
+    ToolInfo tool = FileIOTools::fileRead();
+    const std::string cr = writeFile("old_mac.txt", "alpha\rbeta\rgamma\r");
+    const json whole = tool.callback({{"path", cr}});
+    EXPECT_EQ(whole.value("lines", 0), 3) << whole.dump();
+    EXPECT_EQ(whole.value("content", ""), "alpha\rbeta\rgamma\r") << "a full read keeps the file's bytes";
+    EXPECT_EQ(tool.callback({{"path", cr}, {"start_line", 2}, {"end_line", 2}}).value("content", ""), "beta");
+    EXPECT_EQ(tool.callback({{"path", cr}, {"start_line", 2}, {"end_line", 3}}).value("content", ""), "beta\ngamma");
+    EXPECT_EQ(tool.callback({{"path", writeFile("no_end.txt", "alpha\rbeta")}}).value("lines", 0), 2);
+
+    const std::string mixed = writeFile("mixed_ends.txt", "one\r\ntwo\rthree\nfour");
+    EXPECT_EQ(tool.callback({{"path", mixed}}).value("lines", 0), 4);
+    EXPECT_EQ(tool.callback({{"path", mixed}, {"start_line", 2}, {"end_line", 3}}).value("content", ""), "two\nthree");
+
+    // The note's line numbers are ones start_line can read back.
+    const std::string table = writeFile("repeat.csv", "sku,count\r\nTX-9,412\rTX-10,58\nTX-11,7\r\nsku,count\r");
+    EXPECT_NE(tool.callback({{"path", table}}).value("note", "").find("line 5 repeats the header"), std::string::npos);
+    EXPECT_EQ(tool.callback({{"path", table}, {"start_line", 5}, {"end_line", 5}}).value("content", ""), "sku,count");
+
+    std::string rows = "sku,count";
+    for (int i = 0; i < 25; ++i) rows += "\rTX-" + std::to_string(i) + "," + std::to_string(i * 3);
+    const json big = tool.callback({{"path", writeFile("big_cr.csv", rows + "\r")}});
+    EXPECT_EQ(big.value("lines", 0), 26) << big.dump();
+    EXPECT_NE(big.value("note", "").find("read the file by its path in a script"), std::string::npos) << big.dump();
+}
+
 TEST_F(FileToolsTest, FileRead_WithLineRange) {
     std::string path = writeFile("lines.txt", "AAA\nBBB\nCCC\nDDD\nEEE\n");
 

@@ -1001,6 +1001,18 @@ json FileIOTools::doFileRead(const json& args) {
         bool shownEndsWithCrlfBreak = false;
         LineBreaks breaks;
         std::uint64_t totalBytes = 0;
+        // A lone \r (old Mac files) ends a line too. A full read keeps it as the file's own byte, so
+        // file_edit matches what was shown; a line range shows its lines joined by '\n' like any other.
+        const bool ranged = startLine > 0 || endLine > 0;
+        bool crShown = false;      // the last byte added to content is a \r that may end a line
+        bool crIsSeparator = false;  // a full read's lone \r already separates the next line
+        auto endLoneCrLine = [&]() {
+            if (ranged && crShown) content.pop_back();
+            if (!ranged && crShown) crIsSeparator = true;
+            crShown = false;
+            lineOpen = false;
+            ++lineNumber;
+        };
 
         while (file.good()) {
             file.read(buffer.data(), static_cast<std::streamsize>(kChunkBytes));
@@ -1014,6 +1026,7 @@ json FileIOTools::doFileRead(const json& args) {
             for (std::streamsize i = 0; i < got; ++i) {
                 const char c = buffer[static_cast<size_t>(i)];
                 const bool afterCr = breaks.previous == '\r';
+                if (afterCr && c != '\n') endLoneCrLine();
                 breaks.add(c);
                 lastByteWasNewline = (c == '\n');
 
@@ -1021,10 +1034,11 @@ json FileIOTools::doFileRead(const json& args) {
                     (startLine <= 0 || lineNumber >= startLine) &&
                     (endLine <= 0 || lineNumber <= endLine);
 
+                bool shownCr = false;
                 if (inRange && !truncated) {
                     if (!lineOpen) {
                         // Included lines are joined by '\n', no trailing one.
-                        if (emittedLines > 0) content.push_back('\n');
+                        if (emittedLines > 0 && !crIsSeparator) content.push_back('\n');
                         ++emittedLines;
                         lineOpen = true;
                         shownEndsWithCrlfBreak = false;
@@ -1033,11 +1047,14 @@ json FileIOTools::doFileRead(const json& args) {
                     if (c != '\n') {
                         if (content.size() < kMaxReadBytes) {
                             content.push_back(c);
+                            shownCr = c == '\r';
                         } else {
                             truncated = true;
                         }
                     }
                 }
+                crShown = shownCr;
+                crIsSeparator = false;
 
                 if (c == '\n') {
                     lineOpen = false;
@@ -1050,6 +1067,10 @@ json FileIOTools::doFileRead(const json& args) {
             return json{{"error", "Read failed part way through: " + path}};
         }
 
+        if (breaks.previous == '\r') {
+            endLoneCrLine();
+            lastByteWasNewline = true;
+        }
         // Trailing '\n' handling: "a\nb\n" is 2 lines, "a\nb" is also 2.
         int totalLines = lineNumber - 1;
         if (totalBytes > 0 && !lastByteWasNewline) ++totalLines;
