@@ -2445,6 +2445,26 @@ TEST(GaiaAgentTest, ASentenceSayingNothingWasSavedNamesNoClaimedFile) {
     EXPECT_EQ(GaiaAgent::claimedFiles("Done. I wrote the totals to:\n\n```text\nC:\\work\\totals.csv\n```\nAll set."),
               Files{"C:\\work\\totals.csv"});
     EXPECT_TRUE(GaiaAgent::claimedFiles("Nothing was saved to:\n```\nout/report.md\n```").empty());
+    EXPECT_EQ(GaiaAgent::claimedFiles("I saved it to:\n```\nC:\\My Reports\\q4 totals.csv\n```"),
+              Files{"C:\\My Reports\\q4 totals.csv"});
+    // Command output after a write verb is still quoted output, not a path the answer names.
+    for (const char* quoted :
+         {"Running `gaia trust list` produced:\n```\n"
+          "No saved project trust answers in C:\\Users\\me\\.gaia\\project_trust.json.\n```",
+          "Here's what it wrote:\n```\nNo saved settings in C:\\work\\settings.json\n```",
+          "The script generated:\n```\nsettings.json\nreport.md\n```",
+          "I saved the settings to:\n```\nSaved settings to C:\\work\\settings.json\n```"}) {
+        EXPECT_TRUE(GaiaAgent::claimedFiles(quoted).empty()) << quoted;
+    }
+}
+
+// A fence never closed, as in an answer cut off mid-block, hides the rest; the text before it is checked.
+TEST(GaiaAgentTest, AnUnclosedFenceHidesOnlyWhatFollowsIt) {
+    using Files = std::vector<std::string>;
+    EXPECT_EQ(GaiaAgent::claimedFiles("I saved the totals to a.json.\n```\nSaved settings to b.json\n"),
+              Files{"a.json"});
+    EXPECT_TRUE(GaiaAgent::claimedFiles("It printed:\n```text\nwrote C:\\work\\settings.json").empty());
+    EXPECT_TRUE(GaiaAgent::claimedFiles("I saved the report to:\n```\nout/report.md").empty());
 }
 
 TEST(GaiaAgentTest, AnAnswerQuotingANoSavedSettingsLineIsNotSentBack) {

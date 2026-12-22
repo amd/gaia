@@ -3085,8 +3085,21 @@ bool endsSentence(const std::string& text, size_t i) {
            (i + 1 == text.size() || std::isspace(static_cast<unsigned char>(text[i + 1])));
 }
 
+bool validDelimitedPath(const std::string& inner);
+
+// A fence holding one line that is only a path, such as `out/report.md` or `C:\My Docs\a.md`.
+std::optional<std::string> fencedLonePath(const std::string& inner) {
+    static const std::regex rooted(R"(^(?:[A-Za-z]:[\\/]|[\\/]|~[\\/]|\.{1,2}[\\/]))");
+    const size_t first = inner.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return std::nullopt;
+    const std::string line = inner.substr(first, inner.find_last_not_of(" \t\r\n") - first + 1);
+    if (line.find_first_of("\n`") != std::string::npos || !validDelimitedPath(line)) return std::nullopt;
+    if (line.find_first_of(" \t") != std::string::npos && !std::regex_search(line, rooted)) return std::nullopt;
+    return line;
+}
+
 // A fenced block quotes code or command output, not something the answer says it did,
-// unless the line before it claims a save ("I saved the report to:"): then its text is the path.
+// unless the line before it claims a save ("I saved the report to:") and the block is just that path.
 std::string dropFencedCode(const std::string& text) {
     static const std::regex claimLead(R"(\b)" + kWriteVerbs + R"(\b[^\n]*:\s*$)", std::regex::icase);
     std::string out;
@@ -3100,12 +3113,12 @@ std::string dropFencedCode(const std::string& text) {
         const size_t lineStart = out.find_last_of('\n', out.find_last_not_of(" \t\r\n"));
         const std::string lead = out.substr(lineStart == std::string::npos ? 0 : lineStart + 1);
         const size_t body = text.find('\n', open + 3);  // past the language tag
-        if (body != std::string::npos && body < close && std::regex_search(lead, claimLead)) {
+        const auto path = body != std::string::npos && body < close
+                              ? fencedLonePath(text.substr(body + 1, close - body - 1))
+                              : std::nullopt;
+        if (path && std::regex_search(lead, claimLead)) {
             while (!out.empty() && std::isspace(static_cast<unsigned char>(out.back()))) out.pop_back();
-            std::string inner = text.substr(body + 1, close - body - 1);
-            std::replace(inner.begin(), inner.end(), '\n', ' ');
-            std::replace(inner.begin(), inner.end(), '\r', ' ');
-            out += ' ' + inner + '\n';
+            out += " `" + *path + "`\n";
         } else {
             out += '\n';
         }
