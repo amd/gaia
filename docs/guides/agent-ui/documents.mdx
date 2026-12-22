@@ -375,7 +375,7 @@ then the breakdown described in
 
 ## The document pane
 
-When GAIA writes a Markdown or text document, it opens in a pane beside the chat so you read it formatted. A card under the answer, or **Open here** under **Outputs**, reopens it. Switch from **Preview** to **Edit** to change it.
+When GAIA writes a Markdown or text document, it opens in a pane beside the chat so you read it formatted. A small page under the answer shows its first lines; select it, or **Open here** under **Outputs**, to reopen the document. Switch from **Preview** to **Edit** to change it.
 
 <Frame>
   <img src="/images/agent-ui/document-pane.png" alt="A chat with the document GAIA wrote open in a pane on the right, showing a heading, a table of action items and notes" />
@@ -387,9 +387,9 @@ When GAIA writes a Markdown or text document, it opens in a pane beside the chat
 - **It fills in as GAIA writes.** On a local model the text appears while the
   model is still writing it, with either agent. Otherwise the pane opens as
   soon as the file is saved.
-- **A card under the answer reopens it.** Each document an answer wrote gets a
-  card. The document button in the chat's title bar and **Open here** under
-  **Outputs** in the session panel do the same.
+- **A page under the answer reopens it.** Each document an answer wrote gets a
+  small page with its first lines. The document button in the chat's title bar
+  and **Open here** under **Outputs** in the session panel do the same.
 - **You can edit it.** Switch from **Preview** to **Edit**, type, and the
   change saves itself a moment after you stop. Ctrl+S (Cmd+S on a Mac) saves at
   once.
@@ -408,13 +408,33 @@ When GAIA writes a Markdown or text document, it opens in a pane beside the chat
 
 </Accordion>
 
+<Accordion title="When an answer writes three or more documents">
+
+Three or more documents fold into one stack under the answer, such as
+**8 documents**, with the first names beside it. Select it, or press Enter or
+Space, to spread the pages into a grid; select it again to fold them. It stays
+the way you left it until you close GAIA.
+
+- **Folded, it still tells you what matters:** which document GAIA is writing and
+  how many are ready, that **One is open beside the chat**, and how many were
+  deleted, declined or not finished.
+- **Long names fade at the end.** Point at a page to see the full path.
+- **Many documents scroll inside the group,** so the chat stays short.
+- **Pages show plain text.** GAIA reads only the start of each file for them, and
+  nothing in a file is run.
+
+Other files, such as code, pictures and sound, aren't in the stack. Open them from
+the links in the answer or from **Outputs**.
+
+</Accordion>
+
 <Accordion title="Where the pane opens and which files it shows">
 
 The pane shares the right side with the session panel and the browser pane, so
 opening one closes the others. It opens on its own only for the chat you are
 looking at, only on a window wide enough to keep the chat readable, and never
 after you have closed it in that chat; the cursor stays in the message box. On
-a narrow window, select the card to open the document on top of the chat.
+a narrow window, select its page under the answer to open the document on top of the chat.
 
 It shows `.md`, `.markdown`, `.mdx` and `.txt` files that the chat itself
 wrote, up to 1 MB, wherever GAIA wrote them, including a folder you allowed with

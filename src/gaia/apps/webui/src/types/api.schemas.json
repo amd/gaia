@@ -1263,6 +1263,47 @@
     "title": "ArtifactList",
     "type": "object"
   },
+  "ArtifactPreview": {
+    "properties": {
+      "path": {
+        "title": "Path",
+        "type": "string"
+      },
+      "status": {
+        "description": "'ok', or why there is no text.",
+        "title": "Status",
+        "type": "string"
+      },
+      "text": {
+        "default": "",
+        "description": "The file's first lines.",
+        "title": "Text",
+        "type": "string"
+      }
+    },
+    "required": [
+      "path",
+      "status"
+    ],
+    "title": "ArtifactPreview",
+    "type": "object"
+  },
+  "ArtifactPreviews": {
+    "properties": {
+      "items": {
+        "items": {
+          "$ref": "#/components/schemas/ArtifactPreview"
+        },
+        "title": "Items",
+        "type": "array"
+      }
+    },
+    "required": [
+      "items"
+    ],
+    "title": "ArtifactPreviews",
+    "type": "object"
+  },
   "ArtifactSave": {
     "properties": {
       "base_version": {

@@ -732,6 +732,13 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "What you can do \342\200\272 Work with your files \342\200\272 See what an answer made",
+     "Documents an answer wrote sit under it as small pages with their first lines. Three or more fold into one stack that opens into a grid.\n"
+         "\n"
+         "**Try:** *\"Write a one-page brief for each of our four projects.\"* \302\267 The document pane",
+     "",
+     ""},
+    {"agent_ui",
      "What you can do \342\200\272 Work with your files \342\200\272 Let it edit, then review",
      "GAIA can write and change files in the folders you allow. Every change shows as a before-and-after, and you can commit it or open a pull request from the chat.\n"
          "\n"
@@ -1782,7 +1789,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 The document pane",
-     "When GAIA writes a Markdown or text document, it opens in a pane beside the chat so you read it formatted. A card under the answer, or **Open here** under **Outputs**, reopens it. Switch from **Preview** to **Edit** to change it.",
+     "When GAIA writes a Markdown or text document, it opens in a pane beside the chat so you read it formatted. A small page under the answer shows its first lines; select it, or **Open here** under **Outputs**, to reopen the document. Switch from **Preview** to **Edit** to change it.",
      "",
      ""},
     {"agent_ui",
@@ -1790,9 +1797,9 @@ constexpr SectionEntry kSections[] = {
      "- **It fills in as GAIA writes.** On a local model the text appears while the\n"
          "  model is still writing it, with either agent. Otherwise the pane opens as\n"
          "  soon as the file is saved.\n"
-         "- **A card under the answer reopens it.** Each document an answer wrote gets a\n"
-         "  card. The document button in the chat's title bar and **Open here** under\n"
-         "  **Outputs** in the session panel do the same.\n"
+         "- **A page under the answer reopens it.** Each document an answer wrote gets a\n"
+         "  small page with its first lines. The document button in the chat's title bar\n"
+         "  and **Open here** under **Outputs** in the session panel do the same.\n"
          "- **You can edit it.** Switch from **Preview** to **Edit**, type, and the\n"
          "  change saves itself a moment after you stop. Ctrl+S (Cmd+S on a Mac) saves at\n"
          "  once.\n"
@@ -1811,12 +1818,31 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "Documents, files and history \342\200\272 The document pane \342\200\272 When an answer writes three or more documents",
+     "Three or more documents fold into one stack under the answer, such as\n"
+         "**8 documents**, with the first names beside it. Select it, or press Enter or\n"
+         "Space, to spread the pages into a grid; select it again to fold them. It stays\n"
+         "the way you left it until you close GAIA.\n"
+         "\n"
+         "- **Folded, it still tells you what matters:** which document GAIA is writing and\n"
+         "  how many are ready, that **One is open beside the chat**, and how many were\n"
+         "  deleted, declined or not finished.\n"
+         "- **Long names fade at the end.** Point at a page to see the full path.\n"
+         "- **Many documents scroll inside the group,** so the chat stays short.\n"
+         "- **Pages show plain text.** GAIA reads only the start of each file for them, and\n"
+         "  nothing in a file is run.\n"
+         "\n"
+         "Other files, such as code, pictures and sound, aren't in the stack. Open them from\n"
+         "the links in the answer or from **Outputs**.",
+     "",
+     ""},
+    {"agent_ui",
      "Documents, files and history \342\200\272 The document pane \342\200\272 Where the pane opens and which files it shows",
      "The pane shares the right side with the session panel and the browser pane, so\n"
          "opening one closes the others. It opens on its own only for the chat you are\n"
          "looking at, only on a window wide enough to keep the chat readable, and never\n"
          "after you have closed it in that chat; the cursor stays in the message box. On\n"
-         "a narrow window, select the card to open the document on top of the chat.\n"
+         "a narrow window, select its page under the answer to open the document on top of the chat.\n"
          "\n"
          "It shows `.md`, `.markdown`, `.mdx` and `.txt` files that the chat itself\n"
          "wrote, up to 1 MB, wherever GAIA wrote them, including a folder you allowed with\n"

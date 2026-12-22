@@ -132,6 +132,11 @@
     --code-success: #5CC96E;
     --code-warning: #E5B567;
     --code-danger: #F2787C;
+    /* A document's small page. Paper stays light in both themes. */
+    --paper-bg: #FFFFFF;
+    --paper-ink: #1F1D1A;
+    --paper-ink-soft: #5C5650;
+    --paper-edge: rgba(31, 29, 26, 0.16);
     /* The live slide preview draws the deck's light theme in both app themes. */
     --slide-paper: #FFFFFF;
     --slide-ink: #1F2937;
@@ -312,6 +317,7 @@
     --shadow-md: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 0 1px rgba(255, 255, 255, 0.05), 0 2px 6px rgba(0, 0, 0, 0.4), 0 14px 30px rgba(0, 0, 0, 0.4);
     --shadow-lg: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 0 1px rgba(255, 255, 255, 0.06), 0 6px 14px rgba(0, 0, 0, 0.45), 0 32px 72px rgba(0, 0, 0, 0.6);
     --shadow-press: 0 0 0 1px rgba(255, 255, 255, 0.04);
+    --paper-bg: #EFECE6;         /* off-white: pure white glares on a dark ground */
 
     --tint-subtle: rgba(240, 241, 243, 0.03);
     --tint-hover: rgba(240, 241, 243, 0.07);

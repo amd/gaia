@@ -81,6 +81,11 @@ const IGNORED = new Map([
     ['--slide-on-accent', 'desktop slide preview'],
     ['--slide-panel', 'desktop slide preview'],
     ['--slide-rule', 'desktop slide preview'],
+    // The desktop's small document pages; the phone lists no written documents.
+    ['--paper-bg', 'desktop document page'],
+    ['--paper-ink', 'desktop document page'],
+    ['--paper-ink-soft', 'desktop document page'],
+    ['--paper-edge', 'desktop document page'],
     // Desktop split-pane and scroll-fade geometry; the phone lays out its own screens.
     ['--browser-pane-inset', 'desktop browser pane'],
     ['--chat-min-w', 'desktop split-pane width'],

@@ -28,6 +28,8 @@ export interface ApiSchemas {
   ArtifactContent: ArtifactContent;
   ArtifactItem: ArtifactItem;
   ArtifactList: ArtifactList;
+  ArtifactPreview: ArtifactPreview;
+  ArtifactPreviews: ArtifactPreviews;
   ArtifactSave: ArtifactSave;
   ArtifactSaved: ArtifactSaved;
   AttachDocumentRequest: AttachDocumentRequest;
@@ -726,6 +728,20 @@ export interface ArtifactItem {
 export interface ArtifactList {
   items: ArtifactItem[];
   session_id: string;
+}
+export interface ArtifactPreview {
+  path: string;
+  /**
+   * 'ok', or why there is no text.
+   */
+  status: string;
+  /**
+   * The file's first lines.
+   */
+  text?: string;
+}
+export interface ArtifactPreviews {
+  items: ArtifactPreview[];
 }
 export interface ArtifactSave {
   /**
