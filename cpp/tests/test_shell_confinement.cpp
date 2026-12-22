@@ -505,6 +505,15 @@ TEST(ShellConfinement, JudgementSeparatesCheckedOpaqueAndOutside) {
     EXPECT_EQ(judge("awk '{print | \"ssh example.com cat\"}' in.txt").network, "ssh");
     EXPECT_EQ(judge("sed '1e nc example.com 80' in.txt").network, "nc");
     EXPECT_TRUE(judge("awk -F/ '{print $2}' in.txt").inside());
+    // Division after a bracket in inline code names no place; a quoted path after one still does.
+    for (const char* divides : {"python3 -c \"d=b'abc'; n=len(d); print((sum(1 for b in d if 32<=b<127)/n))\"",
+                                "python3 -c \"xs=[4]; n=2; print(xs[0]/n)\"", "node -e \"const n=2; console.log((4)/n)\""}) {
+        EXPECT_TRUE(judge(divides).outsideWord.empty()) << divides << ": " << judge(divides).outsideWord;
+    }
+    for (const char* names : {"python3 -c \"print(open('/n/file').read())\"", "python3 -c \"f(1); open('/n')\"",
+                              "python3 -c \"x=1 ;print(open( '/n/file'))\""}) {
+        EXPECT_FALSE(judge(names).outsideWord.empty()) << names;
+    }
     EXPECT_FALSE(judge("$(echo curl) http://example.com").hidden.empty());
     std::error_code ec;
     fs::remove_all(base, ec);
