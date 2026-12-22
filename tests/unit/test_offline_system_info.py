@@ -87,9 +87,14 @@ class _Lemonade:
         self._server.server_close()
 
 
+#: Read at import, before conftest.py turns saving off for the session.
+_REAL_KEEP = hardware_facts._keep
+
+
 @pytest.fixture
 def lemonade(monkeypatch, tmp_path):
     monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+    monkeypatch.setattr(hardware_facts, "_keep", _REAL_KEEP)
     monkeypatch.delenv("GAIA_CTX_SIZE", raising=False)
     monkeypatch.setattr(hardware_facts, "LIVE_WAIT_S", 0.3)
     monkeypatch.setattr(hardware_facts, "FIRST_READ_WAIT_S", 0.6)
@@ -103,6 +108,21 @@ def lemonade(monkeypatch, tmp_path):
     server = _Lemonade()
     yield server
     server.close()
+    # A read still running would save into the next test's home.
+    for thread in threading.enumerate():
+        if thread.name == "lemonade-facts":
+            thread.join(10)
+            assert not thread.is_alive(), "a hardware read outlived its test"
+
+
+def test_other_tests_never_save_hardware_facts(monkeypatch, tmp_path):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+    request = hardware_facts._Request()
+    hardware_facts._run(
+        request, "http://localhost:1/api/v1", lambda timeout: {"devices": {}}
+    )
+    assert request.info == {"devices": {}}
+    assert not (tmp_path / hardware_facts.FACTS_FILE).exists()
 
 
 def _client(server):
