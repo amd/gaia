@@ -1388,9 +1388,13 @@ def _settles_icon(titler):
     """Once the after-turn title is done, however it ended, stop waiting for its icon."""
 
     @functools.wraps(titler)
-    async def run(db, session_id, *args, at_turn_start=False, **kwargs):
+    async def run(
+        db, session_id, user_msg, assistant_msg, model_id, at_turn_start=False
+    ):
         try:
-            await titler(db, session_id, *args, at_turn_start=at_turn_start, **kwargs)
+            await titler(
+                db, session_id, user_msg, assistant_msg, model_id, at_turn_start
+            )
         except asyncio.CancelledError:
             # The chat's next turn took over, and asks again when it ends.
             raise
