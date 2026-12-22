@@ -678,6 +678,52 @@ TEST(GaiaAgentTest, AFollowUpLeavesTheFirstMessageAsTheModelReadIt) {
     EXPECT_EQ(second.back()["content"].get<std::string>().rfind("Is it finished?\n\n[GAIA Memory Context", 0), 0u);
 }
 
+// A model server reads again everything after the first changed byte, the tool list included, so a
+// turn that reads files or finds another tool may only add to the end of the chat. A saved memory is
+// left out: the system prompt lists memories, so saving one does change it.
+TEST(GaiaAgentTest, EachRequestOfAChatStartsWithTheOneBeforeIt) {
+    Workdir w;
+    writeText(w.path / "notes.txt", "The launch is on Friday.\n");
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCallResponse("file_read", {{"path", (w.path / "notes.txt").u8string()}}, "c1"));
+    mock.pushResponse(answer("The launch is on Friday."));
+    mock.pushResponse(toolCallResponse("list_directory", {{"path", w.path.u8string()}}, "c2"));
+    mock.pushResponse(answer("Only notes.txt."));
+    mock.pushResponse(toolCallResponse("search_tools", {{"query", "take a screenshot"}}, "c3"));
+    mock.pushResponse(answer("There is a tool for that."));
+    mock.pushResponse(answer("You are welcome."));
+    {
+        CwdGuard cwd(w.path);
+        AgentConfig cfg = cfgFor(mock);
+        cfg.modelId = "Qwen4-35B-A3B-GGUF";
+        GaiaAgent::Options o = optionsFor(w);
+        o.screenshots = true;
+        GaiaAgent agent(cfg, o);
+        ASSERT_TRUE(agent.tools().hasTool("take_screenshot"));
+        ASSERT_FALSE(agent.tools().isListed("take_screenshot")) << "the third ask must name a tool left out of the list";
+        agent.toolRegistry().setConfirmCallback(
+            [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+        for (const char* ask : {"When is the launch in notes.txt?", "What else is in this folder?",
+                                "Can you take a screenshot?", "Thanks."}) {
+            agent.processQuery(ask);
+        }
+    }
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 7u);
+    EXPECT_NE(bodies[1].find("The launch is on Friday."), std::string::npos) << "file_read did not run";
+    for (size_t i = 1; i < bodies.size(); ++i) {
+        const json before = json::parse(bodies[i - 1]);
+        const json after = json::parse(bodies[i]);
+        ASSERT_FALSE(before.value("tools", json::array()).empty());
+        EXPECT_EQ(before["tools"].dump(), after["tools"].dump()) << "request " << i << " changed the tool list";
+        ASSERT_GT(after["messages"].size(), before["messages"].size()) << "request " << i;
+        for (size_t m = 0; m < before["messages"].size(); ++m) {
+            EXPECT_EQ(before["messages"][m].dump(), after["messages"][m].dump())
+                << "request " << i << " changed message " << m;
+        }
+    }
+}
+
 TEST(GaiaAgentTest, WhatDiffersBetweenFoldersComesLastInTheSystemPrompt) {
     Workdir a;
     Workdir b;
