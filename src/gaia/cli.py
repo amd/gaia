@@ -1045,6 +1045,16 @@ def _launch_agent_ui(
     _ensure_webui_built(log=log)
 
     from gaia.config import UnsafeGaiaHomeError
+    from gaia.home_repair import (
+        exit_damaged,
+        find_damaged_chats,
+        find_damaged_settings,
+    )
+
+    # Before anything opens them: a damaged page may only fail later, in one chat.
+    damaged = find_damaged_settings() or find_damaged_chats(read_rows=False)
+    if damaged:
+        exit_damaged(damaged)
 
     try:
         from gaia.ui.server import (
@@ -1103,6 +1113,10 @@ def _launch_agent_ui(
         raise
     except SystemExit as e:
         log.error(f"Agent UI server exiting with code {e.code}", exc_info=True)
+        # uvicorn exits without the cause when a startup hook fails.
+        damaged = find_damaged_chats()
+        if damaged:
+            exit_damaged(damaged)
         raise
     except UnsafeGaiaHomeError as e:
         # The user's misconfiguration to fix: print the remedy, not a traceback.
@@ -1134,6 +1148,9 @@ def _launch_agent_ui(
         sys.exit(1)
     except Exception as e:
         log.exception(f"Agent UI server failed: {e}")
+        damaged = find_damaged_chats()
+        if damaged:
+            exit_damaged(damaged)
         print(f"Error: {e}")
         sys.exit(1)
 
@@ -4057,6 +4074,11 @@ afterwards (or `swebench <run_dir>` does, later).
 
     project_trust_cli.add_subparser(subparsers)
 
+    # gaia repair {chats|settings}: what the desktop app's repair button runs.
+    from gaia import repair_cli
+
+    repair_cli.add_subparser(subparsers)
+
     # Local models added from a Hugging Face link (shared with the Agent UI and TUI).
     from gaia.llm import custom_models_cli
 
@@ -5592,6 +5614,12 @@ def main(argv=None):
         try:
             _cfg = GaiaConfig.load(getattr(args, "config", None))
         except GaiaConfigError as e:
+            if getattr(args, "ui", False):
+                from gaia.home_repair import exit_damaged, find_damaged_settings
+
+                damaged = find_damaged_settings()
+                if damaged:
+                    exit_damaged(damaged)
             print(f"❌ {e}", file=sys.stderr)
             sys.exit(1)
         # builtin_default=None: leave args.model unset when no config default so
@@ -6749,6 +6777,11 @@ Let me know your answer!
         rc = project_trust_cli.handle(args)
         sys.exit(rc)
 
+    if args.action == "repair":
+        from gaia import repair_cli
+
+        sys.exit(repair_cli.handle(args))
+
     # Handle Diagnostics command
     if args.action == "diagnostics":
         handle_diagnostics_command(args)
@@ -6781,8 +6814,12 @@ Let me know your answer!
                     file=sys.stderr,
                 )
                 sys.exit(2)
+            from gaia.home_repair import exit_damaged, find_damaged_settings
             from gaia.installer.init_command import run_agent_refresh
 
+            damaged = find_damaged_settings()
+            if damaged:
+                exit_damaged(damaged)
             log_manager.configure_agent_console(debug=getattr(args, "verbose", False))
             sys.exit(run_agent_refresh())
 

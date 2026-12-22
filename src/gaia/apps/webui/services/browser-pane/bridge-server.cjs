@@ -58,13 +58,14 @@ const STATUS = {
 };
 
 /**
- * Where the discovery file goes. Dev QA mode keeps it in the throwaway user
- * data dir, so a dev build never overwrites the installed app's file.
+ * Where the discovery file goes. Dev QA mode and custom `--user-data-dir`
+ * launches keep it in their user data dir, so they never overwrite the
+ * installed app's file.
  *
- * @param {{ devQa: boolean, userDataDir: string, gaiaDir: string }} where
+ * @param {{ devQa: boolean, customUserData?: boolean, userDataDir: string, gaiaDir: string }} where
  */
-function discoveryPath({ devQa, userDataDir, gaiaDir }) {
-  return devQa ? path.join(userDataDir, "run", "browser-pane.json") : path.join(gaiaDir, "run", "browser-pane.json");
+function discoveryPath({ devQa, customUserData = false, userDataDir, gaiaDir }) {
+  return devQa || customUserData ? path.join(userDataDir, "run", "browser-pane.json") : path.join(gaiaDir, "run", "browser-pane.json");
 }
 
 // ── Parsing ─────────────────────────────────────────────────────────────
@@ -506,6 +507,123 @@ function readBody(req) {
   });
 }
 
+/** True while `pid` is a valid positive integer referencing a running process. */
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // EPERM means the process exists under another user.
+    return Boolean(err && err.code === "EPERM");
+  }
+}
+
+/** Probe a loopback bridge discovery entry to verify a live GAIA bridge answers on it. */
+function probeLocalBridge({ port, token }) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      resolve(ok);
+    };
+    const body = "{}";
+    let req;
+    try {
+      req = http.request(
+        {
+          host: "127.0.0.1",
+          port,
+          path: "/v1/hello",
+          method: "POST",
+          agent: false,
+          timeout: 300,
+          headers: {
+            host: `127.0.0.1:${port}`,
+            authorization: `Bearer ${token}`,
+            "content-type": "application/json",
+            "content-length": Buffer.byteLength(body),
+          },
+        },
+        (res) => {
+          if (res.statusCode !== 200) {
+            req.destroy();
+            finish(false);
+            return;
+          }
+          const chunks = [];
+          let size = 0;
+          res.on("data", (chunk) => {
+            size += chunk.length;
+            if (size > MAX_BODY_BYTES) {
+              req.destroy();
+              finish(false);
+              return;
+            }
+            chunks.push(chunk);
+          });
+          res.on("end", () => {
+            try {
+              const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+              finish(Boolean(parsed && typeof parsed === "object" && parsed.protocol === BRIDGE_PROTOCOL));
+            } catch {
+              finish(false);
+            }
+          });
+          res.on("error", () => {
+            req.destroy();
+            finish(false);
+          });
+          res.on("close", () => finish(false));
+        }
+      );
+    } catch {
+      finish(false);
+      return;
+    }
+    req.on("timeout", () => {
+      req.destroy();
+      finish(false);
+    });
+    req.on("error", () => {
+      req.destroy();
+      finish(false);
+    });
+    req.end(body);
+  });
+}
+
+/** Return the PID of another live bridge owning `file`, or null if safe to write. */
+async function liveDiscoveryOwner(file, { isPidAlive, probeBridge }) {
+  let current;
+  try {
+    current = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+  if (!current || typeof current !== "object" || Array.isArray(current)) return null;
+  const { pid, port, token } = current;
+  if (
+    !Number.isInteger(pid) ||
+    pid <= 0 ||
+    pid === process.pid ||
+    !Number.isInteger(port) ||
+    port < 1 ||
+    port > 65535 ||
+    typeof token !== "string" ||
+    token === ""
+  ) {
+    return null;
+  }
+  if (!isPidAlive(pid)) return null;
+  try {
+    return (await probeBridge({ port, token, pid })) ? pid : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Write the file atomically at mode 0600, in a folder only the user can open. */
 function writeDiscovery(file, discovery) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -524,7 +642,7 @@ function removeDiscovery(file, token) {
     if (err.code !== "ENOENT") console.error(`[browser-pane] Could not read ${file} to remove it: ${err.message}`);
     return;
   }
-  if (current.token === token) fs.rmSync(file, { force: true });
+  if (current && typeof current === "object" && current.token === token) fs.rmSync(file, { force: true });
 }
 
 /**
@@ -534,10 +652,12 @@ function removeDiscovery(file, token) {
  *   discoveryFile: string,
  *   handlers: ReturnType<typeof createHandlers>,
  *   logger?: { log: Function, error: Function },
+ *   isPidAlive?: (pid: number) => boolean,
+ *   probeBridge?: (owner: { port: number, token: string, pid: number }) => Promise<boolean>,
  * }} opts
  * @returns {Promise<{ port: number, discovery: BridgeDiscovery, close: () => Promise<void> }>}
  */
-async function startBridge({ discoveryFile, handlers, logger = console }) {
+async function startBridge({ discoveryFile, handlers, logger = console, isPidAlive = pidAlive, probeBridge = probeLocalBridge }) {
   const token = crypto.randomBytes(32).toString("hex");
   let port = 0;
 
@@ -616,9 +736,18 @@ async function startBridge({ discoveryFile, handlers, logger = console }) {
   port = server.address().port;
   /** @type {BridgeDiscovery} */
   const discovery = { port, token, pid: process.pid, protocol: BRIDGE_PROTOCOL };
-  // Written only once listening, so a reader never finds a port nobody answers.
-  writeDiscovery(discoveryFile, discovery);
-  logger.log(`[browser-pane] Bridge listening on 127.0.0.1:${port}; discovery file ${discoveryFile}`);
+  const liveOwner = await liveDiscoveryOwner(discoveryFile, { isPidAlive, probeBridge });
+  let ownsDiscovery = false;
+  if (liveOwner !== null) {
+    logger.error(
+      `[browser-pane] Refusing to overwrite discovery file ${discoveryFile} owned by live pid ${liveOwner}; bridge listening on 127.0.0.1:${port}`
+    );
+  } else {
+    // Written only once listening, so a reader never finds a port nobody answers.
+    writeDiscovery(discoveryFile, discovery);
+    ownsDiscovery = true;
+    logger.log(`[browser-pane] Bridge listening on 127.0.0.1:${port}; discovery file ${discoveryFile}`);
+  }
 
   let closed = false;
   return {
@@ -627,7 +756,7 @@ async function startBridge({ discoveryFile, handlers, logger = console }) {
     close: async () => {
       if (closed) return;
       closed = true;
-      removeDiscovery(discoveryFile, token);
+      if (ownsDiscovery) removeDiscovery(discoveryFile, token);
       const stopped = new Promise((resolve) => server.close(() => resolve()));
       server.closeAllConnections();
       await stopped;

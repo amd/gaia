@@ -548,7 +548,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › Type while GAIA works › Stopped answers: Continue and Try again",
-        "A stopped answer keeps what it wrote so far. **Continue** asks GAIA to carry on\nfrom there, and **Try again** asks the question afresh.\n\nIf the model server stops while GAIA is answering, the reply also keeps what it\nwrote, with a line under it saying the model server stopped. Send your message\nagain, or press **Try again**. If the server is still down, press **Start the\nmodel server** first.",
+        'A stopped answer keeps what it wrote so far. **Continue** asks GAIA to carry on\nfrom there, and **Try again** asks the question afresh.\n\nIf the model server stops while GAIA is answering, the reply also keeps what it\nwrote, with a line under it saying the model server stopped. Send your message\nagain, or press **Try again**. If the server is still down, press **Start the\nmodel server** first.\n\nIf a cloud provider drops the connection, the reply says which one, such as\n"Fireworks AI closed the connection before it finished." Your key is fine: press\n**Try again**.',
     ),
     (
         "agent_ui",
@@ -923,7 +923,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Choose where GAIA runs › How switching behaves",
-        "- **Each mode remembers its own chat model**, the gateway and Cloud included: going from one to the other and back reopens each on its model. Open a mode in the menu (the arrow beside it) to pick from its models; picking one under another mode switches to that mode too.\n- **Type in the menu's search box** to filter every mode by model or provider name. Matching modes open on their own, and the search also finds Fireworks models the short list hides.\n- **New cloud models show up on Refresh.** Click the refresh icon beside a connected cloud provider in the menu, or **Refresh** under **Settings → Agent & model**, to pull newly released models without restarting GAIA.\n- **A switch that can't work is refused, and you stay where you were.** Cloud needs a working key, the gateway needs connecting, and Local needs its model downloaded. The menu says which, and what to do.\n- **GAIA never changes mode on its own.** If a cloud reply fails, it says so; it doesn't answer from a local model instead.\n- While GAIA is answering, a switch waits for your next message, and the chip shows what comes next.",
+        "- **Each mode remembers its own chat model**, the gateway and Cloud included: going from one to the other and back reopens each on its model. Open a mode in the menu (the arrow beside it) to pick from its models; picking one under another mode switches to that mode too.\n- **Type in the menu's search box** to filter every mode by model or provider name. Matching modes open on their own, and the search also finds Fireworks models the short list hides.\n- **New cloud models show up on Refresh.** Click the refresh icon beside a connected cloud provider in the menu, or **Refresh** under **Settings → Agent & model**, to pull newly released models without restarting GAIA.\n- **A key that found no models gets a retry.** If a provider's model list doesn't arrive, the menu says the key may be wrong or the provider didn't answer, since GAIA can't tell which. Click the refresh icon beside the provider to ask again; if it still finds nothing, check the key under **Check your key**.\n- **A switch that can't work is refused, and you stay where you were.** Cloud needs a working key, the gateway needs connecting, and Local needs its model downloaded. The menu says which, and what to do.\n- **GAIA never changes mode on its own.** If a cloud reply fails, it says so; it doesn't answer from a local model instead.\n- While GAIA is answering, a switch waits for your next message, and the chip shows what comes next.",
     ),
     (
         "agent_ui",
@@ -1699,6 +1699,16 @@ SECTIONS = (
         "agent_ui",
         "Settings and troubleshooting › Troubleshooting",
         "Start with the logs: open **Settings → Advanced → Logs → View logs**, turn on **Warnings and errors only**, and read the last lines. Pick the entry below that matches what you see.",
+    ),
+    (
+        "agent_ui",
+        "Settings and troubleshooting › Troubleshooting › GAIA says its chat list, settings or memory file is damaged",
+        "A power cut or a full disk can damage a file GAIA needs to start. GAIA then names the file on screen, and changes nothing until you press the button. Restarting or reinstalling GAIA won't fix it, because the file is yours and stays on your PC.\n\n- **GAIA's chat list is damaged.** Press **Repair the chat list**. GAIA sets the damaged file aside, puts back every chat and message it can still read, and says how many came back. If it can read none, your chat list starts empty. The same file holds your document list and scheduled tasks, so check those too. Messages whose chat was lost come back in a private chat called \"Recovered chat\".\n- **GAIA's settings file is damaged.** Press **Start with default settings**. You may need to choose your model and preferences again. Your chats, documents and models aren't affected.\n- **GAIA's memory file is damaged.** GAIA still opens, but it can't answer in a chat until the file is repaired. Press **Open Memory** under the failed reply, or open **Memory** yourself, then press **Repair memory**. GAIA keeps the memories it can still read and says how many came back. If a reply is running, wait for it to finish first.\n\nThe damaged file is never deleted. GAIA shows where it is kept: beside the new one, with the date in its name, such as `gaia_chat.damaged-20261221-131500.db`. It still holds your old chats or memories, so delete it yourself once you no longer need it.\n\nIf the repair doesn't finish, the screen says why. Close other GAIA windows and free some disk space, then press the button again.",
+    ),
+    (
+        "agent_ui",
+        "Settings and troubleshooting › Troubleshooting › GAIA says its chat list, settings or memory file is damaged",
+        "If you also use a terminal, close GAIA and run `gaia repair chats`, `gaia repair settings` or `gaia repair memory`.",
     ),
     (
         "agent_ui",

@@ -107,6 +107,18 @@ class GaiaConfigError(Exception):
     """
 
 
+class DamagedConfigError(GaiaConfigError):
+    """The config file is not a readable JSON object, so no setting in it can be used."""
+
+    def __init__(self, config_file: Path, reason: str):
+        self.reason = reason
+        super().__init__(
+            f"GAIA config at {config_file} is damaged: {reason}. Fix the file by "
+            "hand, or run `gaia repair settings` to set it aside and start with "
+            "default settings (then re-apply with `gaia config set ...`)."
+        )
+
+
 #: The most image-generation steps a saved setting may ask for.
 IMAGE_MAX_STEPS = 100
 
@@ -949,7 +961,9 @@ class GaiaConfig:
             return config_file.read_text(encoding="utf-8")
         except FileNotFoundError:
             return None
-        except (OSError, UnicodeDecodeError) as e:
+        except UnicodeDecodeError as e:
+            raise DamagedConfigError(config_file, f"it is not text: {e}") from e
+        except OSError as e:
             raise GaiaConfigError(
                 f"Cannot read GAIA config at {config_file}: {e}. "
                 f"Check file permissions, or delete it to reset to defaults."
@@ -960,16 +974,11 @@ class GaiaConfig:
         try:
             data = json.loads(text)
         except json.JSONDecodeError as e:
-            raise GaiaConfigError(
-                f"GAIA config at {config_file} is not valid JSON: {e}. "
-                f"Fix the file by hand, or delete it to reset to defaults "
-                f"(then re-apply with `gaia config set ...`)."
-            ) from e
+            raise DamagedConfigError(config_file, f"it is not valid JSON: {e}") from e
 
         if not isinstance(data, dict):
-            raise GaiaConfigError(
-                f"GAIA config at {config_file} must be a JSON object, "
-                f"got {type(data).__name__}. Delete it to reset to defaults."
+            raise DamagedConfigError(
+                config_file, f"it must be a JSON object, got {type(data).__name__}"
             )
         return data
 

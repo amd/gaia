@@ -637,10 +637,25 @@ func (l localRunner) skipChatModel() bool {
 
 // pickedLocalModel is the local chat model the user chose, or "".
 func (l localRunner) pickedLocalModel() string {
-	if l.opts.ClaudeMode || lemonade.IsCloudID(l.opts.Model) {
+	if l.opts.ClaudeMode || isCloudChatID(l.opts.Model) {
 		return ""
 	}
 	return l.opts.Model
+}
+
+// isCloudChatID is lemonade.IsCloudID plus the models of a provider the user
+// added, which Lemonade stops listing once it forgets the key — so a missing one
+// must reach the cloud check, not read as "not downloaded".
+func isCloudChatID(id string) bool {
+	if lemonade.IsCloudID(id) {
+		return true
+	}
+	added, err := lemonade.IsAddedCloudID(id)
+	if err != nil {
+		// Reported where config.json is read; this keeps the id's own check.
+		control.Logf("preflight: classifying %s without added providers: %v", id, err)
+	}
+	return added
 }
 
 // downloadedLocalModels lists the local models Lemonade has on disk. A var so
@@ -788,7 +803,7 @@ func checkHybridModels(ctx context.Context, row Row) (Row, bool) {
 			got Row
 			ok  bool
 		)
-		if lemonade.IsCloudID(r.Model) {
+		if isCloudChatID(r.Model) {
 			got, ok = checkCloudModel(ctx, r.Model, row)
 		} else {
 			got = checkLocalModelDownloaded(ctx, "", r.Model, row)
@@ -851,7 +866,7 @@ func (l localRunner) localChatModel() string {
 // verifySkipsChatModel reports that the check has no local chat model to load:
 // chat runs on Claude or in the cloud. A picked local model is still loaded.
 func (l localRunner) verifySkipsChatModel() bool {
-	return l.opts.ClaudeMode || lemonade.IsCloudID(l.opts.Model) || l.unconnectedCloud() != ""
+	return l.opts.ClaudeMode || isCloudChatID(l.opts.Model) || l.unconnectedCloud() != ""
 }
 
 // verifyModels answers the model row by LOADING the models, not listing them: an
@@ -900,7 +915,7 @@ func (l localRunner) verifyNativeModel(ctx context.Context) (Row, string, string
 		row.Detail = "Paste your " + lemonade.Label(provider) + " key and pick a model."
 		return row, "", ""
 	}
-	if lemonade.IsCloudID(l.opts.Model) {
+	if isCloudChatID(l.opts.Model) {
 		checked, ok := checkCloudModel(ctx, l.opts.Model, row)
 		if !ok {
 			return checked, "", ""
@@ -1014,7 +1029,7 @@ func (l localRunner) verifyModelsRow(ctx context.Context) (Row, string, string, 
 		case l.opts.ClaudeMode:
 			row.Line = "embedder loads — chat runs on Claude"
 			return row, "Claude", "", st
-		case lemonade.IsCloudID(l.opts.Model):
+		case isCloudChatID(l.opts.Model):
 			if missing, ok := checkCloudModel(ctx, l.opts.Model, row); !ok {
 				return missing, "", "", st
 			}

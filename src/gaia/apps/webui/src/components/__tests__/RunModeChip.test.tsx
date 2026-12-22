@@ -12,6 +12,7 @@ import * as providersApi from '../../services/providersApi';
 import type { ActiveModel, ProviderInfo, ProviderModel, Session } from '../../types';
 
 import { openModeMenu, runModesView } from '../../test/runModes';
+import { ApiError } from '../../services/apiErrors';
 
 vi.mock('../../services/api');
 vi.mock('../../services/providersApi');
@@ -1164,5 +1165,71 @@ describe('RunModeChip refresh cloud provider', () => {
         fireEvent.click(within(dialog).getByRole('button', { name: 'Refresh Venice models' }));
         await waitFor(() => expect(mockedProvidersApi.refreshProviderModels).toHaveBeenCalledWith('venice'));
         expect(await within(dialog).findByRole('option', { name: /deepseek-v4-1-flash-1214/ })).toBeInTheDocument();
+    });
+
+    const keyedButEmpty: ProviderInfo = { ...FIREWORKS, models_discovered: false, key_source: 'stored' };
+    function serveKeyedButEmpty() {
+        mockedApi.listProviders.mockResolvedValue({
+            providers: [LOCAL, keyedButEmpty], active: LOCAL_ACTIVE, lemonade_error: null,
+        });
+    }
+
+    it('retries a saved key that found no models, and the menu recovers', async () => {
+        serveKeyedButEmpty();
+        mockedProvidersApi.refreshProviderModels.mockResolvedValue({
+            provider: 'fireworks', models: [model('fireworks.kimi-k2', { display_name: 'kimi-k2' })],
+        });
+
+        render(<RunModeChip />);
+        const dialog = await openPicker();
+        expect(within(dialog).getByRole('option', { name: /^Check your key/ })).toBeInTheDocument();
+
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Refresh Fireworks AI models' }));
+        await waitFor(() => expect(mockedProvidersApi.refreshProviderModels).toHaveBeenCalledWith('fireworks'));
+        expect(await within(dialog).findByRole('option', { name: /kimi-k2/ })).toBeInTheDocument();
+        expect(within(dialog).queryByRole('option', { name: /^Check your key/ })).not.toBeInTheDocument();
+        expect(within(dialog).queryByText(/found no models/)).not.toBeInTheDocument();
+    });
+
+    it('says the provider still sent nothing when a retry finds no models', async () => {
+        serveKeyedButEmpty();
+        mockedProvidersApi.refreshProviderModels.mockRejectedValue(
+            new ApiError('no models', 502, 'Fireworks AI found no models', 'cloud_no_models'),
+        );
+
+        render(<RunModeChip />);
+        const dialog = await openPicker();
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Refresh Fireworks AI models' }));
+        expect(await within(dialog).findByText(
+            'Still no models from Fireworks AI. Try again in a moment, or check the key.',
+        )).toBeInTheDocument();
+        // It can be tried again.
+        expect(within(dialog).getByRole('button', { name: 'Refresh Fireworks AI models' })).toBeEnabled();
+    });
+
+    it('names the provider whose key found no models, not Fireworks', async () => {
+        const venice: ProviderInfo = {
+            id: 'venice', name: 'Venice', remote: true, custom: true, registered: true, models_discovered: false, key_source: 'stored',
+            privacy_notice: 'Sent to Venice.',
+        };
+        mockedApi.listProviders.mockResolvedValue({
+            providers: [LOCAL, venice], active: LOCAL_ACTIVE, lemonade_error: null,
+        });
+        render(<RunModeChip />);
+        const dialog = await openPicker();
+        const cloud = within(dialog).getByRole('option', { name: /^Cloud/ });
+        expect(cloud).toHaveTextContent("The Venice key found no models: the key may be wrong, or Venice didn't answer.");
+        expect(cloud).not.toHaveTextContent('Fireworks');
+    });
+
+    it('offers no refresh for a provider with no key', async () => {
+        mockedApi.listProviders.mockResolvedValue({
+            providers: [LOCAL, { ...FIREWORKS, models_discovered: false, key_source: null }],
+            active: LOCAL_ACTIVE, lemonade_error: null,
+        });
+        render(<RunModeChip />);
+        const dialog = await openPicker();
+        expect(await within(dialog).findByRole('option', { name: /^Add your key/ })).toBeInTheDocument();
+        expect(within(dialog).queryByRole('button', { name: 'Refresh Fireworks AI models' })).not.toBeInTheDocument();
     });
 });

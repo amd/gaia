@@ -119,11 +119,20 @@ _TIMEOUT = 60
 class ProviderError(Exception):
     """A provider call failed, with the remedy."""
 
-    def __init__(self, message: str, status: int = 502, *, waiting: bool = False):
+    def __init__(
+        self,
+        message: str,
+        status: int = 502,
+        *,
+        waiting: bool = False,
+        reason: Optional[str] = None,
+    ):
         super().__init__(message)
         self.status = status
         # The OS is showing a key-store prompt: the screen asks again, nothing failed.
         self.waiting = waiting
+        # A machine-readable cause the Agent UI words in the user's language.
+        self.reason = reason
 
 
 class _ModelListFailed(ProviderError):
@@ -166,7 +175,11 @@ def _require_loopback(base_url: str) -> None:
 
 
 def _lemonade(
-    method: str, path: str, payload: Optional[Dict[str, Any]] = None
+    method: str,
+    path: str,
+    payload: Optional[Dict[str, Any]] = None,
+    *,
+    timeout: Any = _TIMEOUT,
 ) -> Tuple[int, Dict[str, Any]]:
     from gaia.llm.lemonade_choice import setup_change_refusal
     from gaia.llm.lemonade_client import lemonade_auth_headers, resolve_lemonade_api_key
@@ -184,7 +197,7 @@ def _lemonade(
                 "Content-Type": "application/json",
                 **lemonade_auth_headers(resolve_lemonade_api_key(base_url=base)),
             },
-            timeout=_TIMEOUT,
+            timeout=timeout,
             allow_redirects=False,
         )
     except requests.RequestException as e:
@@ -759,12 +772,9 @@ def _optional_models_that_fit(
     from gaia.llm.lemonade_client import optional_chat_models_that_fit
     from gaia.llm.model_fit import ModelFitError, capacity_from_system_info
 
-    status, info = _lemonade("GET", "system-info")
     try:
-        if status >= 400:
-            raise ModelFitError(f"Lemonade answered /system-info with HTTP {status}")
-        capacity = capacity_from_system_info(info)
-    except ModelFitError as e:
+        capacity = capacity_from_system_info(_read_hardware())
+    except (ModelFitError, ProviderError) as e:
         # Not offering what may not fit; downloaded models still list.
         logger.warning("Not offering optional local models: %s", e)
         return []
@@ -1478,12 +1488,16 @@ class LocalRestartResponse(WireModel):
 
 
 OS_PROMPT_WAITING = "os_prompt_waiting"
+# A keyed cloud provider listed no models; Lemonade can't say if the key or the provider failed.
+CLOUD_NO_MODELS = "cloud_no_models"
 
 
 def _raise(e: ProviderError) -> None:
     detail: Any = surface_wording(str(e), "agent_ui")
     if e.waiting:
         detail = {"status": OS_PROMPT_WAITING, "message": detail}
+    elif e.reason:
+        detail = {"status": e.reason, "message": detail}
     raise HTTPException(status_code=e.status, detail=detail) from e
 
 
@@ -2355,6 +2369,25 @@ def provider_models(
         _raise(e)
 
 
+def _no_models_on_refresh(provider: str) -> ProviderError:
+    # Lemonade reports a count, not why discovery failed, so name both causes.
+    return ProviderError(
+        f"{_name(provider)} found no models: the key may be wrong, "
+        f"or {_name(provider)} didn't answer. Try again, or check "
+        "the key in Settings.",
+        502,
+        reason=CLOUD_NO_MODELS,
+    )
+
+
+def _refreshed(provider: str) -> Dict[str, Any]:
+    """The provider's model list after a refresh; an empty one is a failed refresh."""
+    models = _list_models(provider)
+    if not models:
+        raise _no_models_on_refresh(provider)
+    return {"provider": provider, "models": models, "blocked": False}
+
+
 @router.post(
     "/api/providers/{provider}/refresh",
     response_model=ProviderModelsResponse,
@@ -2373,11 +2406,7 @@ def refresh_provider_models(provider: str) -> Dict[str, Any]:
         )
     if _uses_users_server():
         try:
-            return {
-                "provider": provider,
-                "models": _list_models(provider),
-                "blocked": False,
-            }
+            return _refreshed(provider)
         except ProviderError as e:
             _raise(e)
     from gaia.connectors.credential_wait import (
@@ -2390,11 +2419,7 @@ def refresh_provider_models(provider: str) -> Dict[str, Any]:
         _require_loopback(_base_url())
         # Re-auth would replace the known list with the outage's empty one.
         if _known_models_active(provider):
-            return {
-                "provider": provider,
-                "models": _list_models(provider),
-                "blocked": False,
-            }
+            return _refreshed(provider)
         try:
             key = _usable_key(provider)
         except CredentialStoreLocked as e:
@@ -2411,21 +2436,13 @@ def refresh_provider_models(provider: str) -> Dict[str, Any]:
             if status >= 400:
                 raise _cloud_error(provider, status, result, echo_body=False)
             if not result.get("models_discovered"):
-                raise ProviderError(
-                    f"{_name(provider)} returned no models while refreshing; "
-                    "try again later.",
-                    502,
-                )
+                raise _no_models_on_refresh(provider)
         elif not (_cloud_entry(provider) or {}).get("env_var_set"):
             raise ProviderError(
                 f"No saved key for {_name(provider)}. Connect it in Settings first.",
                 409,
             )
-        return {
-            "provider": provider,
-            "models": _list_models(provider),
-            "blocked": False,
-        }
+        return _refreshed(provider)
     except ProviderError as e:
         _raise(e)
 
@@ -2438,6 +2455,47 @@ def _read_system_info() -> Dict[str, Any]:
             f"Lemonade answered /system-info with HTTP {status}.",
             503 if status >= 500 else 502,
         )
+    return info
+
+
+def _read_hardware() -> Dict[str, Any]:
+    """This PC's devices, memory and engines, within seconds even with no internet.
+
+    See :mod:`gaia.llm.hardware_facts`. It may lack disk, download and cloud
+    state; :func:`_read_system_info` has those.
+    """
+    from gaia.llm.hardware_facts import read_system_info
+    from gaia.llm.lemonade_client import (
+        LemonadeAuthError,
+        LemonadeClientError,
+        LemonadeUnresponsiveError,
+    )
+
+    def fetch(timeout: Any) -> Dict[str, Any]:
+        # A chat may be waiting on this same request, so it fails with the
+        # client's own errors, not this router's.
+        try:
+            status, body = _lemonade("GET", "system-info", timeout=timeout)
+        except ProviderError as e:
+            unanswered = isinstance(e.__cause__, requests.ReadTimeout)
+            kind = LemonadeUnresponsiveError if unanswered else LemonadeClientError
+            raise kind(str(e)) from (e.__cause__ or e)
+        if status >= 400:
+            refused = status in (401, 403)
+            error = (LemonadeAuthError if refused else LemonadeClientError)(
+                f"Lemonade answered /system-info with HTTP {status}."
+            )
+            error.http_status = status
+            raise error
+        return body
+
+    try:
+        info, _live = read_system_info(_base_url(), fetch)
+    except LemonadeClientError as e:
+        answered = getattr(e, "http_status", None)
+        raise ProviderError(
+            str(e), 502 if answered is not None and answered < 500 else 503
+        ) from e
     return info
 
 
@@ -2474,7 +2532,7 @@ def _annotate_local(
 
     from ..local_models import annotate_local_models
 
-    system_info = _read_system_info()
+    system_info = _read_hardware()
     health = _read_health()
     capacity, capacity_error = None, None
     try:
@@ -2533,7 +2591,7 @@ def device_unavailable_reason(recipe: str) -> Optional[str]:
         npu_not_ready_reason,
     )
 
-    system_info = _read_system_info()
+    system_info = _read_hardware()
     if recipe == "flm":
         try:
             capacity = capacity_from_system_info(system_info)
@@ -2873,7 +2931,7 @@ def _context_view(model_id: str) -> Dict[str, Any]:
     if _is_cloud(model_id):
         raise HTTPException(status_code=422, detail=_CLOUD_CONTEXT_DETAIL)
     try:
-        capacity = capacity_from_system_info(_read_system_info())
+        capacity = capacity_from_system_info(_read_hardware())
         loaded_ctx = _loaded_ctx(_read_health(), model_id)
         chosen = saved_context_size(model_id)
         trained = _trained_window(model_id)
@@ -2940,7 +2998,7 @@ def set_context(body: ContextRequest) -> Dict[str, Any]:
     if _is_cloud(model_id):
         raise HTTPException(status_code=422, detail=_CLOUD_CONTEXT_DETAIL)
     try:
-        capacity = capacity_from_system_info(_read_system_info())
+        capacity = capacity_from_system_info(_read_hardware())
         trained = _trained_window(model_id) if body.ctx_size is not None else None
         save_context_size(model_id, body.ctx_size, capacity, trained)
     except ProviderError as e:
@@ -3487,7 +3545,7 @@ def local_status(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
         view["base_url"] = _base_url()
         view["owner"] = _server_owner(view["base_url"])
         health = _read_health()
-        system_info = _read_system_info()
+        system_info = _read_hardware()
     except ProviderError as e:
         down = e.status == 503 and view["base_url"]
         view["error"] = (

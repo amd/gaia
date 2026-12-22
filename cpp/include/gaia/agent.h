@@ -417,6 +417,10 @@ public:
     /// Checks built-in cloud prefixes first, then asks the server once for custom `<provider>.<model>` ids.
     std::string resolveCloudProvider(const AgentConfig& cfg);
 
+    /// "Fireworks AI closed the connection before it finished." when `e` is cfg's cloud provider
+    /// dropping the connection, seen directly or through Lemonade. "" for any other failure.
+    std::string providerDropCause(const std::exception& e, const AgentConfig& cfg);
+
     /// Cached cloud provider name from an earlier catalog lookup for cfg's model, or "".
     std::string cachedCloudProvider(const AgentConfig& cfg) const;
 
@@ -541,6 +545,10 @@ protected:
     /// (LemonadeClient::conversationSlot); side questions and summaries never do.
     /// A helper running beside it leaves this off.
     void setPinsConversationSlot(bool pins) { pinsConversationSlot_ = pins; }
+
+    /// The private folder a very large tool result is saved to (AgentConfig::toolResultSummaries);
+    /// "" (the default) sends such a result clipped, with a notice saying why.
+    void setToolResultFolder(std::string dir) { toolResultFolder_ = std::move(dir); }
 
     /// Initialize the agent after construction.
     /// Call this at the end of subclass constructors to register tools.
@@ -843,6 +851,19 @@ private:
     /// the output store when it has to be clipped.
     std::string recordToolOutput(const json& toolResult, int maxChars);
 
+    /// `full`, stored as output `id`, cut to its head and tail with a marker naming the id.
+    static std::string clippedOutput(const std::string& full, int maxChars, int id);
+
+    /// `toolResult` as the model sees it: recordToolOutput(), or, for a result too large for the
+    /// window, a summary or a saved-file notice (tool_result_summary.h). A tier that fails is
+    /// logged, shown as a warning, and sent clipped with a notice naming why.
+    std::string toolResultForModel(const std::string& tool, const json& toolArgs, const json& toolResult,
+                                   const AgentConfig& cfg);
+
+    /// One side call, thinking off and off the conversation's slot: a short summary of `text`.
+    std::string summarizeToolText(const std::string& tool, const json& toolArgs, const std::string& text,
+                                  const AgentConfig& cfg);
+
     /// The most characters of `tool`'s result that go into the conversation.
     int resultCharLimit(const std::string& tool, const AgentConfig& cfg) const;
 
@@ -1077,6 +1098,7 @@ private:
     // A summary call is running: thinking off, and at most this many seconds.
     int sideCallTimeoutSec_ = 0;
     bool pinsConversationSlot_ = false;
+    std::string toolResultFolder_;  // where a very large tool result is saved; "" for none
     // callLlmResilient is sending the chat's own history: the one call that may take its slot.
     bool chatCall_ = false;
 

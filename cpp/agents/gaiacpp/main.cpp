@@ -998,8 +998,9 @@ Settings buildSettings(const Cli& cli) {
                          {"maxSteps", 1000}};
     // Nobody watches a headless run to send it again: a server that answers with a failure
     // (5xx, 429, an unreadable reply) gets about a minute and a half (2+4+8+16+30+30 s)
-    // instead of fourteen seconds. One that can't be reached still gets three tries, so a
-    // wrong address fails fast. A settings file's "llmRetries" still wins.
+    // instead of fourteen seconds. One that can't be reached, or a cloud provider that drops
+    // the connection, still gets three tries, so a wrong address fails fast. A settings file's
+    // "llmRetries" still wins.
     if (cli.mode == Cli::Mode::Print) merged["llmRetries"] = 6;
     // A headless run has nobody to stop a think that never ends: DeepSeek V4.1 Flash reasoned
     // 32768 and 131072 tokens on one step without a tool call. A file, the

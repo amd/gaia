@@ -89,6 +89,8 @@ contextBridge.exposeInMainWorld("gaiaAPI", {
   backend: {
     getState: () => ipcRenderer.invoke("backend:get-state"),
     restart: () => ipcRenderer.invoke("backend:restart"),
+    // Sets the damaged file keeping GAIA from starting aside: { kind, keptAt, chats, messages }.
+    repairDamaged: () => ipcRenderer.invoke("backend:repair-damaged"),
     onState: (cb) => onEvent("backend:state", cb),
   },
 });

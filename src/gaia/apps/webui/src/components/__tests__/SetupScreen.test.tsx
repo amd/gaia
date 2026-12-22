@@ -2647,3 +2647,114 @@ describe('SetupScreen: Ready and the agent in use', () => {
         expect(documentsRow()).toHaveTextContent(/^Documents and memoryembeddinggemma-300m$/);
     });
 });
+
+describe('SetupScreen: a new plan before the person has chosen anything', () => {
+    const QWEN4 = { ...QWEN_READS, id: 'Qwen4-35B-A3B-GGUF', name: 'Qwen4-35B-A3B', size_gb: 37.1, full_size_gb: 37.1 };
+    const LOW_DISK = { disk: { path: 'C:\\Users\\me\\.cache', free_gb: 11.7, source: 'lemonade' as const } };
+    const picks = (id: string) => ({ chat_model: { id, user_set: false, size_gb: null, downloaded: null }, recommended_model: id });
+    /** An empty folder on a nearly full drive: Qwen4 doesn't fit, so Gemma is the pick. */
+    const EMPTY_FOLDER = () => plan([
+        { ...QWEN4, recommended: false, planned: false, selected: false }, GEMMA_CHAT, EMBED, WHISPER,
+    ], { ...LOW_DISK, ...picks(GEMMA_CHAT.id) });
+    const onDisk = { downloaded: true, size_gb: 0 };
+    /** A folder that already holds both: Qwen4 is the pick, with nothing to download but memory. */
+    const FULL_FOLDER = () => plan([
+        { ...QWEN4, ...onDisk }, { ...GEMMA_CHAT, ...onDisk, recommended: false, planned: false, selected: false }, EMBED, WHISPER,
+    ], { ...LOW_DISK, ...picks(QWEN4.id) });
+
+    async function useFolder(next: SetupPlan) {
+        fireEvent.click(await screen.findByRole('button', { name: /Use models already on this PC/ }));
+        fireEvent.change(screen.getByRole('textbox', { name: 'Models folder' }), { target: { value: 'D:\\models' } });
+        const reads = mockedApi.getSetupPlan.mock.calls.length;
+        mockedApi.getSetupPlan.mockResolvedValue(next);
+        fireEvent.click(screen.getByRole('button', { name: 'Use this folder' }));
+        await waitFor(() => expect(mockedApi.getSetupPlan.mock.calls.length).toBeGreaterThan(reads));
+        await act(async () => {});
+    }
+    const backToChecks = async () => {
+        fireEvent.click(rail().getByRole('button', { name: /Check this PC/ }));
+        await screen.findByRole('region', { name: 'What setup found' });
+    };
+
+    beforeEach(() => {
+        mockedApi.getSetupPlan.mockResolvedValue(EMPTY_FOLDER());
+        mockedApi.chooseSetupModelsFolder.mockResolvedValue({} as never);
+        mockedApi.chooseSetupChatModel.mockImplementation(async (id) => ({ ...FULL_FOLDER(), ...picks(id) }));
+        mockedApi.skipSetupModel.mockResolvedValue(FULL_FOLDER());
+    });
+
+    it('recommends and sets up Qwen4 once the models folder that holds it is chosen', async () => {
+        renderSetup();
+        await useFolder(FULL_FOLDER());
+        expect(await planScreen()).toHaveTextContent('Run Qwen4-35B-A3B');
+        clickStart();
+        await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledTimes(1));
+        // Any chat model saved here would become default_model in place of the pick.
+        expect(mockedApi.chooseSetupChatModel).not.toHaveBeenCalled();
+        expect(mockedApi.skipSetupModel).not.toHaveBeenCalled();
+    });
+
+    it('goes back to the smaller pick when the folder is changed back', async () => {
+        mockedApi.getSetupPlan.mockResolvedValue(FULL_FOLDER());
+        renderSetup();
+        await useFolder(EMPTY_FOLDER());
+        expect(await planScreen()).toHaveTextContent('Run Gemma-4-E4B-it');
+    });
+
+    it('keeps a chat model the person picked when the plan changes', async () => {
+        mockedApi.getSetupPlan.mockResolvedValue(FULL_FOLDER());
+        await open();
+        await toModels();
+        fireEvent.click(chatRadio(/Gemma-4-E4B-it/));
+        await backToChecks();
+        await useFolder({ ...FULL_FOLDER(), left_for_apps_gb: 50 });
+        clickContinue();
+        expect(await planScreen()).toHaveTextContent('Run Gemma-4-E4B-it');
+        clickStart();
+        await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalled());
+        expect(mockedApi.chooseSetupChatModel).toHaveBeenCalledWith(GEMMA_CHAT.id, expect.anything(), false);
+    });
+
+    it('keeps an optional model the person ticked when the plan changes', async () => {
+        await open();
+        await toModels();
+        fireEvent.click(screen.getByRole('checkbox', { name: /Speech to text/ }));
+        await backToChecks();
+        await useFolder(FULL_FOLDER());
+        await planScreen();
+        clickStart();
+        await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalled());
+        expect(mockedApi.startSetup.mock.calls[0][2]?.extraModels).toEqual([WHISPER.id]);
+    });
+
+    it("drops last time's unfinished download when the new folder has none, and offers one it does have", async () => {
+        const half = () => plan([{ ...QWEN4, partial: true, partial_gb: 30, size_gb: 7.1 }, EMBED], picks(QWEN4.id));
+        mockedApi.getSetupPlan.mockResolvedValue(half());
+        renderSetup();
+        await screen.findByText(/Last time’s download didn’t finish/);
+        await useFolder(FULL_FOLDER());
+        await waitFor(() => expect(screen.queryByText(/Last time’s download didn’t finish/)).not.toBeInTheDocument());
+        cleanup();
+
+        mockedApi.getSetupPlan.mockResolvedValue(EMPTY_FOLDER());
+        renderSetup();
+        await useFolder(half());
+        expect(await screen.findByText(/Last time’s download didn’t finish/)).toBeInTheDocument();
+        expect(await planScreen()).toHaveTextContent('Run Qwen4-35B-A3B');
+        expect(mockedApi.startSetup).not.toHaveBeenCalled();
+    });
+
+    it('keeps what a run started with when a plan read during it picks another model', async () => {
+        const running = runStatus([progress({ id: GEMMA_CHAT.id, state: 'failed', error: 'The drive is full.', error_kind: 'disk_full', can_retry: true })], { state: 'failed' });
+        mockedApi.startSetup.mockResolvedValue(running);
+        await open();
+        mockedApi.getSetupPlan.mockResolvedValue(FULL_FOLDER());
+        const reads = mockedApi.getSetupPlan.mock.calls.length;
+        clickStart();
+        // The full disk reads the plan again.
+        await waitFor(() => expect(mockedApi.getSetupPlan.mock.calls.length).toBeGreaterThan(reads));
+        await act(async () => {});
+        fireEvent.click(rail().getByRole('button', { name: /Your setup/ }));
+        expect(await planScreen()).toHaveTextContent('Run Gemma-4-E4B-it');
+    });
+});
