@@ -8,9 +8,11 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <random>
 #include <sstream>
 #include <string>
@@ -116,6 +118,46 @@ GaiaAgent::Options optionsFor(const fs::path& work, bool fullAccess) {
 }
 
 }  // namespace
+
+// ---- 0. A path variable names the same folder in every GAIA program -----------------------
+
+TEST(PathVariablesTest, ExpandAsTheTableSharedWithPythonAndTheTui) {
+    std::ifstream in(fs::u8path(GAIA_REPO_FIXTURES_DIR) / "gaia_home_expand_cases.json");
+    ASSERT_TRUE(in) << "tests/fixtures/gaia_home_expand_cases.json is missing";
+    const json fixture = json::parse(in);
+#ifdef _WIN32
+    const std::string column = "windows";
+#else
+    const std::string column = "posix";
+#endif
+    testsupport::EnvGuard home("HOME");
+    testsupport::EnvGuard profile("USERPROFILE");
+    home.set(fixture["posix_home"].get<std::string>());
+    profile.set(fixture["windows_home"].get<std::string>());
+    std::vector<std::unique_ptr<testsupport::EnvGuard>> vars;
+    for (const auto& [name, value] : fixture["env"].items()) {
+        vars.push_back(std::make_unique<testsupport::EnvGuard>(name));
+        vars.back()->set(value.get<std::string>());
+#ifdef _WIN32
+        // The C runtime removes a variable set to ""; Windows itself keeps it, empty.
+        if (value.get<std::string>().empty()) SetEnvironmentVariableA(name.c_str(), "");
+#endif
+    }
+    // Python's Path treats either Windows slash alike.
+    const auto slashes = [](std::string p) {
+#ifdef _WIN32
+        std::replace(p.begin(), p.end(), '\\', '/');
+#endif
+        return p;
+    };
+    int checked = 0;
+    for (const auto& c : fixture["cases"]) {
+        EXPECT_EQ(slashes(paths::normalize(c["raw"].get<std::string>())), slashes(c[column].get<std::string>()))
+            << c["name"].get<std::string>();
+        ++checked;
+    }
+    EXPECT_GT(checked, 15);
+}
 
 // ---- 1. Local only stops cloud models ---------------------------------------------------
 
