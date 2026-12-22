@@ -249,6 +249,43 @@ def test_preflight_still_blocks_a_full_gaia_drive_with_the_model_downloaded(
 
 
 @pytest.mark.allow_network
+def test_preflight_blocks_a_full_models_drive_with_the_model_downloaded(
+    qwen4_pc, models_drive
+):
+    models_drive.downloaded = [QWEN4]
+    models_drive.free_gb = 0.5
+
+    body = qwen4_pc(home_free_gib=500.0)
+
+    assert body["compatible"] is False
+    [blocker] = body["blockers"]
+    assert "Not enough disk space" in blocker
+    assert "0.5 GB is free" in blocker
+    assert str(models_drive.path) in blocker
+    assert body["disk_short"] == {
+        "need_gb": 2.0,
+        "free_gb": 0.5,
+        "free_up_gb": 1.5,
+        "path": str(models_drive.path),
+    }
+
+
+@pytest.mark.allow_network
+def test_preflight_still_blocks_when_different_model_is_downloaded(
+    qwen4_pc, models_drive
+):
+    models_drive.downloaded = ["Gemma-4-E4B-it-GGUF"]
+    models_drive.free_gb = 10.0
+
+    body = qwen4_pc(home_free_gib=500.0)
+
+    assert body["compatible"] is False
+    [blocker] = body["blockers"]
+    assert QWEN4 in blocker
+    assert body["required_disk_gb"] > onboarding_mod._DOWNLOAD_HEADROOM_GB
+
+
+@pytest.mark.allow_network
 def test_preflight_lets_a_model_go_to_a_roomy_drive_when_gaias_own_is_small(
     qwen4_pc, models_drive
 ):
