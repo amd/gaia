@@ -409,6 +409,10 @@ public:
     /// Checks built-in cloud prefixes first, then asks the server once for custom `<provider>.<model>` ids.
     std::string resolveCloudProvider(const AgentConfig& cfg);
 
+    /// "Fireworks AI closed the connection before it finished." when `e` is cfg's cloud provider
+    /// dropping the connection, seen directly or through Lemonade. "" for any other failure.
+    std::string providerDropCause(const std::exception& e, const AgentConfig& cfg);
+
     /// Cached cloud provider name from an earlier catalog lookup for cfg's model, or "".
     std::string cachedCloudProvider(const AgentConfig& cfg) const;
 

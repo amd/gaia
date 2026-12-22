@@ -1859,6 +1859,44 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
+/** A cloud provider drops one reply before any text and the next part-way. */
+const PROVIDER_DROPPED = 'Fireworks AI closed the connection before it finished.';
+const PROVIDER_DROPPED_IN: Record<string, RegExp> = {
+    en: /Fireworks AI closed the connection/, de: /Fireworks AI hat die Verbindung geschlossen/, ar: /أغلق .*Fireworks AI.* الاتصال/,
+};
+const DROPPED_ANSWER = 'Rivers shape the land they cross. They carve valleys and carry silt to the sea.';
+
+async function withProviderDrops(page: Page): Promise<void> {
+    const ask = (id: number) => ({ id, session_id: ANSWER_SESSION, role: 'user', content: 'Write me an essay about rivers.', created_at: NOW.toISOString(), rag_sources: null });
+    const dropped = (id: number, content: string) => ({
+        id, session_id: ANSWER_SESSION, role: 'assistant', content, created_at: NOW.toISOString(), rag_sources: null, failed: true, failure: 'reply_cut',
+    });
+    await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) =>
+        route.fulfill({
+            json: {
+                messages: [
+                    ask(1), dropped(2, `${PROVIDER_DROPPED} Try again.`),
+                    ask(3), dropped(4, `${DROPPED_ANSWER}\n\n${PROVIDER_DROPPED} What was already written is kept above. Try again.`),
+                ],
+                total: 4,
+            },
+        }),
+    );
+}
+
+for (const locale of ['ar', 'en', 'de']) {
+    test(`a reply the cloud provider dropped names it in the interface language (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, withProviderDrops);
+        const notes = page.locator('.msg-assistant .msg-cut-off', { hasText: 'Fireworks AI' });
+        await expect(notes).toHaveCount(2);
+        await expect(page.getByText(PROVIDER_DROPPED_IN[locale])).toHaveCount(2);
+        await expect(page.getByText(DROPPED_ANSWER)).toBeVisible();
+        if (locale !== 'de') await expectVisibleTryAgain(page, locale);
+        await shot(page, `provider-dropped-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+}
+
 for (const locale of ['ar', 'en']) {
     test(`the latest answer's actions sit under its text, at the start edge (${locale})`, async ({ page }, info) => {
         await open(page, `#${ANSWER_SESSION}`, locale);
