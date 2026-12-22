@@ -1662,3 +1662,68 @@ TEST(LastOutputLines, ShowsTheEndOfTheOutputAsATerminalWould) {
     EXPECT_TRUE(lastOutputLines("", 5).empty());
     EXPECT_TRUE(lastOutputLines("x\n", 0).empty());
 }
+
+// ---------------------------------------------------------------------------
+// rewriteCmdNullRedirects — cmd.exe's nul under a POSIX shell
+// ---------------------------------------------------------------------------
+
+TEST(RewriteCmdNullRedirectsTest, EachNullFormBecomesDevNull) {
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"ls missing 2>nul", "ls missing 2>/dev/null"},
+        {"ls missing >nul", "ls missing >/dev/null"},
+        {"ls missing > nul", "ls missing > /dev/null"},
+        {"echo x >>NUL", "echo x >>/dev/null"},
+        {"ls missing &>nul", "ls missing &>/dev/null"},
+        {"ls missing &>>Nul", "ls missing &>>/dev/null"},
+        {"read x <nul", "read x </dev/null"},
+        {"ls missing 2>NUL:", "ls missing 2>/dev/null"},
+        {"ls missing 2>\\\\.\\NUL", "ls missing 2>/dev/null"},
+        {"ls missing >|nul", "ls missing >|/dev/null"},
+        {"a 2>nul && b >nul 2>&1; c", "a 2>/dev/null && b >/dev/null 2>&1; c"},
+        {"(ls x 2>nul)|wc -l", "(ls x 2>/dev/null)|wc -l"},
+        {"cmd /c dir 2>nul", "cmd /c dir 2>/dev/null"},
+    };
+    for (const auto& c : cases) EXPECT_EQ(rewriteCmdNullRedirects(c.first), c.second) << c.first;
+}
+
+TEST(RewriteCmdNullRedirectsTest, LeavesEverythingElseAlone) {
+    for (const std::string command : {
+             std::string("cmd /c \"dir missing 2>nul\""),
+             std::string("cmd.exe /c \"type x >nul\""),
+             std::string("echo '2>nul'"),
+             std::string("echo \\>nul"),
+             std::string("echo hi >nul.txt"),
+             std::string("ls 2>&1 >out.log"),
+             std::string("cat <<<nul"),
+             std::string("echo nul"),
+             std::string("cat > fix.bat <<'EOF'\ndel x 2>nul\nEOF"),
+             std::string("echo \"a \\\" 2>nul\""),
+         }) {
+        EXPECT_EQ(rewriteCmdNullRedirects(command), command) << command;
+    }
+}
+
+TEST(RewriteCmdNullRedirectsTest, ARedirectBeforeAHeredocIsStillRewritten) {
+    EXPECT_EQ(rewriteCmdNullRedirects("cat 2>nul <<EOF\n>nul\nEOF"), "cat 2>/dev/null <<EOF\n>nul\nEOF");
+}
+
+#ifdef _WIN32
+TEST(ShellSessionNulTest, GitBashLeavesNoFileNamedNul) {
+    const char* const bash = "C:\\Program Files\\Git\\bin\\bash.exe";
+    std::error_code ec;
+    if (!fs::exists(bash, ec)) GTEST_SKIP() << "Git Bash is not installed";
+    const fs::path dir = fs::temp_directory_path() / testsupport::perProcess("gaia_shell_nul_test");
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+    {
+        ShellSession session(dir.u8string(), std::string("\"") + bash + "\"");
+        for (const char* command : {"ls missing 2>nul", "ls missing > NUL", "exec 2>nul; ls missing"}) {
+            session.run(command, 30000);
+            const std::wstring stray = L"\\\\?\\" + fs::absolute(dir).wstring() + L"\\nul";
+            EXPECT_EQ(GetFileAttributesW(stray.c_str()), INVALID_FILE_ATTRIBUTES) << command;
+        }
+    }
+    EXPECT_TRUE(fs::is_empty(dir, ec));
+    fs::remove_all(dir, ec);
+}
+#endif
