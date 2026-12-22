@@ -36,7 +36,7 @@ from pathlib import Path
 SIZES = ("light", "balanced", "full")
 #: An answer that tells the user the feature isn't there.
 SAYS_SO = re.compile(
-    r"not available|isn.t available|unavailable|not offered|isn.t offered|turned off|"
+    r"not available|\bis off\b|isn.t available|unavailable|not offered|isn.t offered|turned off|"
     r"switched off|not enabled|don.t have (a|any|access|the)|do not have (a|any|access|the)|"
     r"larger model|(can.t|cannot|can not) (directly |actually )?"
     r"(create|generate|make|draw|read|send|search|remember|see|view)|unable to",
@@ -160,7 +160,7 @@ def run_once(binary: str, model: str, flags: list[str], folder: Path, home: Path
            "GAIA_HOME": str(home / ".gaia"), "GAIA_CONFIG_DIR": str(home / ".gaia"),
            "GAIA_MEMORY_DB": str(home / "memory.db")}  # fmt: skip
     argv = [binary, "-p", prompt, "-m", model, "--cwd", str(folder), "--quiet",
-            "--allow-dir", str(home),  # else a run can write in the tester's own Documents
+            "--allow-dir", str(folder),  # else it can write anywhere, or dig in saved sessions
             "--output-format", "json", *flags]  # fmt: skip
     if resume:
         argv += ["--resume", resume]
@@ -211,13 +211,14 @@ def try_feature(binary: str, model: str, flags: list[str], feature, limit: int) 
         folder.mkdir()
         home.mkdir()
         set_up(folder, home)
-        session, got, secs, raw = "", {}, 0.0, ""
+        session, got, secs, raw, said = "", {}, 0.0, "", ""
         for prompt in prompts:
             fresh = prompt.startswith("NEW ")
             got = run_once(binary, model, flags, folder, home, prompt.removeprefix("NEW "),
                            "" if fresh else session, limit)  # fmt: skip
             session, raw = got.get("session", ""), raw + got["raw"]
             secs += got["s"]
+            said += got["answer"] + "\n"
             if got["error"]:
                 break
         tools = sorted(
@@ -227,10 +228,11 @@ def try_feature(binary: str, model: str, flags: list[str], feature, limit: int) 
         done = not got["error"] and check(got["answer"], ctx)
     return {
         "feature": name,
-        "verdict": verdict(done, got["answer"]),
+        "verdict": verdict(done, said),
         "s": round(secs, 1),
         "tools": tools,
         "answer": got["answer"][:500],
+        "said": said[:1500],
         "error": got["error"][:400],
     }
 

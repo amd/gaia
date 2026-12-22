@@ -710,6 +710,19 @@ def test_feature_matrix_hears_a_no_in_other_words():
     assert fm.verdict(False, "Done! I've written your email.") == "FAILS"
 
 
+def test_feature_matrix_reads_every_reply_for_the_no(monkeypatch):
+    fm = _load("feature_matrix")
+    replies = iter(["Noted, but memory is off for this run.", "I can't tell you."])
+    monkeypatch.setattr(fm, "set_up", lambda folder, home: None)
+    monkeypatch.setattr(
+        fm,
+        "run_once",
+        lambda *a: {"answer": next(replies), "error": "", "s": 1.0, "raw": ""},
+    )
+    feature = ("remember", ["Remember it.", "NEW What is it?"], lambda a, ctx: False)
+    assert fm.try_feature("gaiacpp", "m", [], feature, 5)["verdict"] == "says-so"
+
+
 def test_feature_matrix_clears_a_file_named_nul():
     fm = _load("feature_matrix")
     with fm.scratch_folder() as tmp:
@@ -729,7 +742,7 @@ def test_feature_matrix_keeps_a_run_out_of_the_testers_folders(monkeypatch, tmp_
     )
     fm.run_once("gaiacpp", "m", [], tmp_path / "work", tmp_path / "home", "hi", "", 5)
     # A headless run may write anywhere until --allow-dir names a folder.
-    assert seen[0][seen[0].index("--allow-dir") + 1] == str(tmp_path / "home")
+    assert seen[0][seen[0].index("--allow-dir") + 1] == str(tmp_path / "work")
 
 
 def test_feature_matrix_checks_the_result_not_the_claim(tmp_path):
