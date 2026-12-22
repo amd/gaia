@@ -40,6 +40,39 @@ describe('NotificationSettings', () => {
         expect(screen.getByLabelText('On battery, let it sleep below')).toBeDisabled();
     });
 
+    it('sends a test banner in the desktop app and says where to allow it', async () => {
+        const show = vi.fn().mockResolvedValue(true);
+        window.gaiaAPI = { notification: { show } } as unknown as typeof window.gaiaAPI;
+        render(<NotificationSettings />);
+        fireEvent.click(screen.getByRole('button', { name: 'Send a test banner' }));
+        expect(show).toHaveBeenCalledWith({
+            title: 'GAIA test banner', body: 'Banners from GAIA look like this.', sessionId: '',
+        });
+        expect(await screen.findByRole('status')).toHaveTextContent('System Settings › Notifications › GAIA');
+    });
+
+    it('says so when the system has no banners', async () => {
+        window.gaiaAPI = { notification: { show: vi.fn().mockResolvedValue(false) } } as unknown as typeof window.gaiaAPI;
+        render(<NotificationSettings />);
+        fireEvent.click(screen.getByRole('button', { name: 'Send a test banner' }));
+        expect(await screen.findByRole('status')).toHaveTextContent("This system can't show banners");
+    });
+
+    it('in a browser, offers the test only once banners are allowed', () => {
+        delete window.gaiaAPI;
+        const made = vi.fn();
+        vi.stubGlobal('Notification', Object.assign(function Notification(title: string) { made(title); }, { permission: 'granted' }));
+        render(<NotificationSettings />);
+        fireEvent.click(screen.getByRole('button', { name: 'Send a test banner' }));
+        expect(made).toHaveBeenCalledWith('GAIA test banner');
+        vi.unstubAllGlobals();
+
+        vi.stubGlobal('Notification', Object.assign(function Notification() {}, { permission: 'default', requestPermission: vi.fn() }));
+        render(<NotificationSettings />);
+        expect(screen.getAllByRole('button', { name: 'Send a test banner' })).toHaveLength(1);
+        vi.unstubAllGlobals();
+    });
+
     it('in a browser, asks for banner permission and says keep-awake needs the app', () => {
         delete window.gaiaAPI;
         const requestPermission = vi.fn().mockResolvedValue('granted');

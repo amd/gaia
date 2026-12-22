@@ -1896,6 +1896,32 @@ std::vector<std::string> findProgramsOnPath(const std::string&) { return {}; }
 std::string systemProgramPath(const std::string&) { return ""; }
 #endif
 
+bool isAppleToolStub(const std::string& path, bool developerToolsPresent) {
+    static const std::set<std::string> stubs = {"git",   "python3", "pip3", "make",    "cc",    "c++",    "gcc",
+                                                "g++",   "clang",   "clang++", "swift", "swiftc", "lldb"};
+    const std::string prefix = "/usr/bin/";
+    return !developerToolsPresent && path.size() > prefix.size() && path.compare(0, prefix.size(), prefix) == 0 &&
+           stubs.count(path.substr(prefix.size())) > 0;
+}
+
+bool appleToolStub(const std::string& path) {
+#ifdef __APPLE__
+    // Only a yes is kept, so tools installed while GAIA runs are seen.
+    static std::atomic<bool> present{false};
+    if (isAppleToolStub(path, false) && !present) {
+        try {
+            // xcode-select -p only prints the tools' folder; it never opens the dialog.
+            present = ProcessRunner::run("/usr/bin/xcode-select -p", 10000).exitCode == 0;
+        } catch (const std::exception&) {
+        }
+    }
+    return isAppleToolStub(path, present);
+#else
+    (void)path;
+    return false;
+#endif
+}
+
 } // namespace gaia
 
 namespace gaia {
