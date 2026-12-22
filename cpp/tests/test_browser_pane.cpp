@@ -3673,3 +3673,115 @@ TEST(BrowserPaneScreenshotTest, SavedScreenshotIsReadableByAnalyzeImageButNotWri
 
     fs::remove_all(tmpDir, ec);
 }
+
+TEST(BrowserPaneScreenshotTest, RefusesOriginChangeOrNeedsConfirmErrorWithoutAutoApproving) {
+    const std::string token = "test-toctou-token";
+    const std::string pngB64 =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+    std::mutex mu;
+    std::string activeUrl = "https://site-a.example/page";
+    std::string screenshotUrl = "https://site-b.example/secret";
+    bool failOrigin = false;
+
+    httplib::Server bridge;
+    bridge.Post("/v1/origin", [&](const httplib::Request& req, httplib::Response& res) {
+        if (req.get_header_value("Authorization") != "Bearer " + token) {
+            res.status = 401;
+            return;
+        }
+        std::lock_guard<std::mutex> lock(mu);
+        if (failOrigin) {
+            res.status = 500;
+            res.set_content(gaia::json({{"error", {{"code", "internal"}, {"message", "transient"}}}}).dump(),
+                            "application/json");
+            return;
+        }
+        res.set_content(
+            gaia::json({{"tabId", "t1"}, {"url", activeUrl}, {"origin", gaia::browserOriginOf(activeUrl)}}).dump(),
+            "application/json");
+    });
+    bridge.Post("/v1/screenshot", [&](const httplib::Request& req, httplib::Response& res) {
+        if (req.get_header_value("Authorization") != "Bearer " + token) {
+            res.status = 401;
+            return;
+        }
+        std::lock_guard<std::mutex> lock(mu);
+        res.set_content(gaia::json({
+            {"png", pngB64},
+            {"width", 100},
+            {"height", 100},
+            {"url", screenshotUrl},
+        }).dump(), "application/json");
+    });
+
+    const int port = bridge.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(port, 0);
+    std::thread serverThread([&] { bridge.listen_after_bind(); });
+    struct StopGuard {
+        httplib::Server& srv;
+        std::thread& t;
+        ~StopGuard() { srv.stop(); if (t.joinable()) t.join(); }
+    } stopGuard{bridge, serverThread};
+
+    const fs::path tmpDir = fs::temp_directory_path() / ("gaia-bp-toctou-" + std::to_string(gaia_getpid()));
+    std::error_code ec;
+    fs::remove_all(tmpDir, ec);
+    fs::create_directories(tmpDir);
+    const fs::path discFile = tmpDir / "disc.json";
+    {
+        std::ofstream out(discFile);
+        out << gaia::json({{"port", port}, {"token", token}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
+    }
+    EnvGuard discGuard("GAIA_BROWSER_PANE_DISCOVERY", discFile.u8string());
+    EnvGuard homeGuard("GAIA_HOME", tmpDir.u8string());
+
+    // (a) Tab navigates from approved origin A (observed in needsConfirm) to unapproved origin B before callback runs.
+    {
+        auto session = std::make_shared<gaia::BrowserPaneSession>("chat-toctou-a");
+        std::vector<std::string> savedPaths;
+        session->setOnScreenshotSaved([&](const std::string& p) { savedPaths.push_back(p); });
+        gaia::ToolRegistry reg;
+        reg.setConfirmCallback([&](const std::string&, const gaia::json&) {
+            std::lock_guard<std::mutex> lock(mu);
+            activeUrl = "https://site-b.example/secret";
+            screenshotUrl = "https://site-b.example/secret";
+            return gaia::ToolConfirmResult::ALLOW_ONCE;
+        });
+        gaia::BrowserPaneSession::registerTools(reg, session);
+
+        auto res = reg.executeTool("browser_screenshot", gaia::json::object());
+        EXPECT_EQ(res.value("status", ""), "error") << res.dump();
+        EXPECT_TRUE(session->isOriginAllowed("https://site-a.example"));
+        EXPECT_FALSE(session->isOriginAllowed("https://site-b.example"));
+        EXPECT_TRUE(savedPaths.empty());
+    }
+
+    // (b) currentOrigin() fails during needsConfirm then succeeds with unapproved origin B in callback.
+    {
+        {
+            std::lock_guard<std::mutex> lock(mu);
+            failOrigin = true;
+            activeUrl = "https://site-b.example/secret";
+            screenshotUrl = "https://site-b.example/secret";
+        }
+        auto session = std::make_shared<gaia::BrowserPaneSession>("chat-toctou-b");
+        std::vector<std::string> savedPaths;
+        session->setOnScreenshotSaved([&](const std::string& p) { savedPaths.push_back(p); });
+        gaia::ToolRegistry reg;
+        int confirmCalls = 0;
+        reg.setConfirmCallback([&](const std::string&, const gaia::json&) {
+            ++confirmCalls;
+            return gaia::ToolConfirmResult::ALLOW_ONCE;
+        });
+        gaia::BrowserPaneSession::registerTools(reg, session);
+
+        auto res = reg.executeTool("browser_screenshot", gaia::json::object());
+        EXPECT_EQ(res.value("status", ""), "error") << res.dump();
+        EXPECT_EQ(confirmCalls, 0);
+        EXPECT_FALSE(session->isOriginAllowed("https://site-b.example"));
+        EXPECT_TRUE(savedPaths.empty());
+    }
+
+    fs::remove_all(tmpDir, ec);
+}

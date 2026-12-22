@@ -110,6 +110,7 @@ GaiaAgent::~GaiaAgent() {
     if (skills_) skills_->setBodyResolver({});
     // A subagent can hold the workspace past this agent; its skill folders go with this agent.
     if (workspace_) workspace_->setReadOnlyRoots({});
+    if (browserPane_) browserPane_->setOnScreenshotSaved({});
     releaseScratchDir(scratchDir_);
 }
 
@@ -4237,7 +4238,7 @@ std::optional<std::string> GaiaAgent::handBackNote(const std::string& answer, co
 std::optional<std::string> GaiaAgent::announcedStepNote(const std::string& answer, const std::vector<CallSeen>& calls) {
     static const std::regex namesFile(R"(\w\.[a-z][a-z0-9]{1,3}\b)", std::regex::icase);
     static const std::regex namesWebOrBrowser(
-        R"(\b(?:web_fetch|web_search|browser_(?:open|browse|snapshot|click|type|scroll|find)|gaia\s+browser)"
+        R"(\b(?:web_fetch|web_search|browser_(?:open|browse|snapshot|screenshot|click|type|scroll|find)|gaia\s+browser)"
         R"(|(?:these|those|the|each|top)\s+(?:web\s+)?(?:pages?|threads?|posts?|links?|urls?|sites?|articles?|results?))\b)",
         std::regex::icase);
     const std::string plain = plainPunctuation(answer, "-");

@@ -677,9 +677,6 @@ std::string writeScreenshotPngAtomic(const std::string& pngBytes) {
     }
     const std::filesystem::path dir = std::filesystem::u8path(home) / "screenshots" / "browser-pane";
     makePrivateDir(dir.u8string());
-#ifndef _WIN32
-    ::chmod(dir.c_str(), 0700);
-#endif
 
     const std::time_t now = std::time(nullptr);
     std::tm tmBuf{};
@@ -2321,6 +2318,12 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
 
     // 2b. browser_screenshot
     {
+        struct PendingOrigin {
+            std::mutex mu;
+            std::string origin;
+        };
+        auto pending = std::make_shared<PendingOrigin>();
+
         ToolInfo info;
         info.name = "browser_screenshot";
         info.description =
@@ -2333,15 +2336,27 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
         info.policy = ToolPolicy::CONFIRM;
         info.grantFamily = kBrowserSiteGrantFamily;
         info.allowAlways = true;
-        info.needsConfirm = [session](const json&) {
+        info.needsConfirm = [session, pending](const json&) {
+            {
+                std::lock_guard<std::mutex> lock(pending->mu);
+                pending->origin.clear();
+            }
             try {
                 const std::string origin = session->currentOrigin();
+                if (!origin.empty()) {
+                    std::lock_guard<std::mutex> lock(pending->mu);
+                    pending->origin = origin;
+                }
                 return !origin.empty() && !session->isOriginAllowed(origin);
             } catch (...) {
                 return false;
             }
         };
-        info.grantScope = [session](const json&) -> std::string {
+        info.grantScope = [session, pending](const json&) -> std::string {
+            {
+                std::lock_guard<std::mutex> lock(pending->mu);
+                if (!pending->origin.empty()) return "site:" + pending->origin;
+            }
             try {
                 const std::string origin = session->currentOrigin();
                 return origin.empty() ? "" : "site:" + origin;
@@ -2349,13 +2364,14 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
                 return "";
             }
         };
-        info.callback = [session](const json& args) -> json {
-            try {
-                const std::string origin = session->currentOrigin();
-                if (!origin.empty()) session->allowOrigin(origin);
-            } catch (...) {
-                // Let screenshot() surface any bridge/tab error directly.
+        info.callback = [session, pending](const json& args) -> json {
+            std::string approvedOrigin;
+            {
+                std::lock_guard<std::mutex> lock(pending->mu);
+                approvedOrigin = std::move(pending->origin);
+                pending->origin.clear();
             }
+            if (!approvedOrigin.empty()) session->allowOrigin(approvedOrigin);
             const auto it = args.find("ref");
             const std::string ref = (it != args.end() && it->is_string()) ? it->get<std::string>() : "";
             return session->screenshot(ref);
