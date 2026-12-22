@@ -123,3 +123,23 @@ def test_hub_agent_sidecars_inject(monkeypatch, module_name):
     monkeypatch.setattr(tls, "use_os_trust_store", mock.Mock(side_effect=_Stop))
     with pytest.raises(_Stop):
         module.main(["--help"])
+
+
+def test_shared_client_ssl_context_loads_certificates_once(monkeypatch):
+    import ssl
+
+    import httpx
+
+    monkeypatch.setattr(tls, "_client_ssl_context", None)
+    built = mock.Mock(wraps=ssl.create_default_context)
+    monkeypatch.setattr(ssl, "create_default_context", built)
+
+    context = tls.shared_client_ssl_context()
+    assert tls.shared_client_ssl_context() is context
+    for _ in range(3):
+        httpx.AsyncClient(verify=tls.shared_client_ssl_context(), timeout=5.0)
+    assert built.call_count == 1
+
+    # A client without it loads the CA list again: the cost being avoided.
+    httpx.AsyncClient(timeout=5.0)
+    assert built.call_count == 2

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import ssl
 import sys
+import threading
 
 _injected = False
 # Captured before use_os_trust_store() can swap ssl.SSLContext.
@@ -83,3 +84,24 @@ def use_os_trust_store() -> bool:
         return False
     _injected = True
     return True
+
+
+_client_ssl_context: ssl.SSLContext | None = None
+_client_ssl_context_lock = threading.Lock()
+
+
+def shared_client_ssl_context() -> ssl.SSLContext:
+    """One client ``SSLContext`` for short-lived ``httpx`` clients to reuse.
+
+    Building a context loads the whole CA list, which takes up to a second on
+    Windows; pass this as ``verify=`` so a client made per call skips that.
+    The context is cached on first call, so call this only after
+    :func:`use_os_trust_store` to have it verify through the OS store.
+    """
+    global _client_ssl_context
+    with _client_ssl_context_lock:
+        if _client_ssl_context is None:
+            import httpx  # pylint: disable=import-outside-toplevel
+
+            _client_ssl_context = httpx.create_ssl_context()
+        return _client_ssl_context
