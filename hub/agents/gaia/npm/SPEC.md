@@ -524,6 +524,9 @@ that request (its `x_lemonade_context`), `measured` carries the count and
 included, against `window`, the window one request gets on the server (with
 parallel requests, its share). The parts stay estimates, fitted to that total,
 with `thinking` and `other` (what the estimate cannot itemize) beside them.
+`measured.source` says who counted: `"lemonade"`, or `"provider"` when
+`gaiacpp` runs an online model, where `used` is the provider's own `usage` and
+`window` the one GAIA runs that model at.
 Until the next request goes out, every later `context_usage` and
 `final.context` shows that count. Without one, every number is the estimate.
 

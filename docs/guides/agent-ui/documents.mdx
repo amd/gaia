@@ -466,8 +466,9 @@ that later change. Undo the later turn first to keep it. To undo every turn at o
 Undo needs Full-featured. Fast and light (`gaiacpp`, the default agent) doesn't record file
 changes yet, so its answers show no Undo or Review changes buttons. For the
 same kind of reason, **Context & performance** says that Fast
-and light doesn't report what fills its context, unless Lemonade counted its
-requests: then it shows Lemonade's own count.
+and light doesn't report what fills its context, unless its requests were
+counted, by Lemonade for a local model or by the provider for an online one:
+then it shows that count.
 
 On macOS, undoing a change in Documents, Desktop or Downloads can need its own
 permission, separate from the one the agent got for making the change. If macOS

@@ -385,7 +385,7 @@ constexpr SectionEntry kSections[] = {
          "file changes can't be undone from the\n"
          "chat, document search matches words and not meaning, it can't\n"
          "transcribe audio, turn a document into speech, make music, read your mail or\n"
-         "use pages in the browser pane, and the context meter shows\n"
+         "use pages in the browser pane, and with a local model the context meter shows\n"
          "how full the conversation is only on a Lemonade Server that counts each request. Your pick is saved when you press **Continue**, before\n"
          "setup's test chat, so that chat talks to the agent you chose. If gaiacpp isn't\n"
          "on the PC, the **Download** step gets it first, with its own progress bar,\n"
@@ -1380,7 +1380,9 @@ constexpr SectionEntry kSections[] = {
          "in the meter and in **Context & performance** alike, not only when the turn\n"
          "starts or ends. The parts are then estimates fitted to that\n"
          "total, and **Formatting and other** is what Lemonade counted beyond them, such as\n"
-         "the chat template. Any other server keeps the estimate. As the window\n"
+         "the chat template. With an online model on Fast and light, the provider's own\n"
+         "count is shown the same way, against the window the provider sets or your\n"
+         "context limit if that is smaller. Any other server keeps the estimate. As the window\n"
          "fills, a one-line note above the message box says the oldest turns will soon\n"
          "be summarized, or, where summaries are off or can't run, that they will drop\n"
          "out of the model's view; **Details** names them by their question, and you\n"
@@ -1899,8 +1901,9 @@ constexpr SectionEntry kSections[] = {
          "Undo needs Full-featured. Fast and light (`gaiacpp`, the default agent) doesn't record file\n"
          "changes yet, so its answers show no Undo or Review changes buttons. For the\n"
          "same kind of reason, **Context & performance** says that Fast\n"
-         "and light doesn't report what fills its context, unless Lemonade counted its\n"
-         "requests: then it shows Lemonade's own count.\n"
+         "and light doesn't report what fills its context, unless its requests were\n"
+         "counted, by Lemonade for a local model or by the provider for an online one:\n"
+         "then it shows that count.\n"
          "\n"
          "On macOS, undoing a change in Documents, Desktop or Downloads can need its own\n"
          "permission, separate from the one the agent got for making the change. If macOS\n"
@@ -3619,7 +3622,7 @@ constexpr SectionEntry kSections[] = {
      "Settings and troubleshooting \342\200\272 Settings \342\200\272 Agent",
      "The agent program, the model in use, its context size and thinking level. Pick the model itself under **Model provider**.\n"
          "\n"
-         "**Agent**, at the top, picks the program that runs GAIA, each shown with its download size: **Fast and light** (the default where this PC has a gaiacpp build), or **Full-featured**, which has every tool and feature. Each row names its program after it in small type, `gaiapy` or `gaiacpp`, as the CLI and these docs call them. **Compare the two** opens their strengths and lists what changes on Fast and light: file changes can't be undone from the chat, document search matches words and not meaning, it can't transcribe audio, turn a document into speech, make music, read your mail or use pages in the browser pane, and the context meter shows how full the conversation is only on a Lemonade Server that counts each request. A gaiacpp that isn't on this PC has a **Download** button on its row; its row can't be picked until then. Download shows a progress bar in the card and switches to gaiacpp when it's in; a failed download says so in the card with **Retry**, and the agent stays as it was. A switch applies from the next message in every chat; GAIA restarts the agent for it. Where this release offers no gaiacpp, its row says **Not installed** and the reason is shown under it. A custom build of GAIA, run from source, never downloads one: a gaiacpp built from its `cpp/` is used and tagged **Built from this checkout**. While GAIA is answering in a chat, a switch waits: finish or stop the answer first.",
+         "**Agent**, at the top, picks the program that runs GAIA, each shown with its download size: **Fast and light** (the default where this PC has a gaiacpp build), or **Full-featured**, which has every tool and feature. Each row names its program after it in small type, `gaiapy` or `gaiacpp`, as the CLI and these docs call them. **Compare the two** opens their strengths and lists what changes on Fast and light: file changes can't be undone from the chat, document search matches words and not meaning, it can't transcribe audio, turn a document into speech, make music, read your mail or use pages in the browser pane, and with a local model the context meter shows how full the conversation is only on a Lemonade Server that counts each request. A gaiacpp that isn't on this PC has a **Download** button on its row; its row can't be picked until then. Download shows a progress bar in the card and switches to gaiacpp when it's in; a failed download says so in the card with **Retry**, and the agent stays as it was. A switch applies from the next message in every chat; GAIA restarts the agent for it. Where this release offers no gaiacpp, its row says **Not installed** and the reason is shown under it. A custom build of GAIA, run from source, never downloads one: a gaiacpp built from its `cpp/` is used and tagged **Built from this checkout**. While GAIA is answering in a chat, a switch waits: finish or stop the answer first.",
      "settings.agent",
      "settings.agent"},
     {"agent_ui",
@@ -5122,9 +5125,9 @@ constexpr SectionEntry kSections[] = {
          "are not available yet. They drop out of `/help` and the palette\n"
          "too, and typing one answers with a line that names the Python agent\n"
          "(`/agent gaiapy` switches to it). Every other command works on both programs.\n"
-         "On `gaiacpp`, `/context` and the status-bar meter show only what Lemonade\n"
-         "counted: they fill after the first model call Lemonade counts, and stay empty on\n"
-         "another model server.\n"
+         "On `gaiacpp`, `/context` and the status-bar meter show only what was counted:\n"
+         "by the provider for an online model, by Lemonade for a local one. They fill\n"
+         "after the first counted model call, and stay empty on another local model server.\n"
          "\n"
          "With the GAIA agent, a line that starts with `/` and one word is read as a command and is\n"
          "never sent to the model. If it is not a command or an installed skill, the answer\n"

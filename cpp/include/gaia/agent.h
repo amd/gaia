@@ -318,8 +318,9 @@ public:
         followupReturnedCallback_ = std::move(cb);
     }
 
-    /// Called after each model call the server counted (Lemonade's x_lemonade_context) with
-    /// what it held, in the Agent UI's ``context_usage`` shape (see gaia/context_load.h).
+    /// Called after each model call Lemonade counted (x_lemonade_context), or for an online
+    /// model its provider did (usage), with what it held, in the Agent UI's ``context_usage``
+    /// shape (see gaia/context_load.h).
     void setContextCallback(std::function<void(const json&)> cb) { contextCallback_ = std::move(cb); }
 
     /// Number of queued mid-turn follow-ups waiting to be drained.
@@ -958,7 +959,7 @@ private:
     std::function<void(const std::string&)> followupTakenCallback_;
     std::function<void(const std::vector<std::string>&)> followupReturnedCallback_;
     std::function<void(const json&)> contextCallback_;
-    /// Hand the call's server count to contextCallback_, when both are there.
+    /// Hand the call's own count to contextCallback_: Lemonade's, else an online provider's.
     void reportContext(const UsageStats& call, const std::vector<Message>& messages,
                        const std::string& systemPrompt, const AgentConfig& cfg);
     std::shared_ptr<EventInbox> events_ = std::make_shared<EventInbox>();

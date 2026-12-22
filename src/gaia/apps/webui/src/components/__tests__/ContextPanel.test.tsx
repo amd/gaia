@@ -123,6 +123,19 @@ describe('ContextPanel', () => {
         expect(screen.queryByText(/The last request carried/)).toBeNull();
     });
 
+    it("names the online provider, not Lemonade, as who counted an online model's request", async () => {
+        mockedApi.getContextUsage.mockResolvedValue({
+            available: true,
+            ...usage({
+                window: 200000, used: 58, history_budget: 0, history_used: 0,
+                measured: { source: 'provider', model: 'fireworks.deepseek', prompt_tokens: 32, completion_tokens: 26 },
+            }),
+        });
+        render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
+        expect(await screen.findByText(/online provider’s own count of the latest request: 32 tokens read and 26 written/)).toBeInTheDocument();
+        expect(screen.queryByText(/Lemonade/)).toBeNull();
+    });
+
     it('follows the reports a running turn streams, not only the fetch at its end', async () => {
         const fetched = usage({ window: 1048576, used: 100000, model: 'Qwen4-35B-A3B-Loom', categories: [{ key: 'messages', label: 'Messages', tokens: 100000 }] });
         mockedApi.getContextUsage.mockResolvedValue({ available: true, ...fetched });

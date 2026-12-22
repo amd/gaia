@@ -177,7 +177,7 @@ struct Run {
     std::function<bool(const std::string&)> enqueueFollowup;    // guarded by mu; live only during processQuery
     std::function<std::vector<std::string>()> takeFollowups;    // guarded by mu; drains untaken follow-ups on cancel
     std::vector<std::string> returnedFollowups;                 // guarded by mu; untaken follow-ups from cancel
-    json lastContext;  // guarded by mu; the latest context_usage Lemonade counted, for final.context
+    json lastContext;  // guarded by mu; the latest context_usage, for final.context
 
     // Under the lock, so a waiter between its check and its sleep can't miss it.
     void cancel() {
@@ -1808,7 +1808,7 @@ private:
         return terminal;
     }
 
-    // final.context: the latest call Lemonade counted; else why there is none.
+    // final.context: the latest counted call; else why there is none.
     static void withContext(Run& run, json& terminal) {
         std::lock_guard<std::mutex> lock(run.mu);
         if (run.lastContext.is_object()) {
@@ -2449,7 +2449,7 @@ private:
                 liveAgent->setFollowupReturnedCallback([run](const std::vector<std::string>& left) {
                     if (!left.empty()) run->push({{"type", "followup_returned"}, {"texts", left}});
                 });
-                // After every model call Lemonade counted, so the meter moves during a long turn.
+                // After every counted model call, so the meter moves during a long turn.
                 liveAgent->setContextCallback([run](const json& context) {
                     {
                         std::lock_guard<std::mutex> lock(run->mu);

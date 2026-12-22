@@ -1522,7 +1522,9 @@ Deleting a chat deletes its copies.
     that total, prompt plus reply with any thinking sent back, against the
     `window` one request gets on the server; the parts are estimates fitted to
     it, with `thinking` and `other` (what the estimate cannot itemize) beside
-    them. It stays until the next request, or until the chat's model or window
+    them. With `gaiacpp` on an online model the count is the provider's
+    (`measured.source` is `provider`, not `lemonade`), against the window GAIA
+    runs that model at. It stays until the next request, or until the chat's model or window
     changes.
   </Accordion>
 

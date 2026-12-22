@@ -1725,6 +1725,48 @@ TEST_F(GaiacppSidecar, EachCallLemonadeCountedMovesTheContextMeter) {
     EXPECT_TRUE(final["context"]["categories"].is_array()) << "the Context & performance panel's rows";
 }
 
+TEST_F(GaiacppSidecar, AnOnlineModelsOwnCountMovesTheContextMeter) {
+    // Lemonade sends no x_lemonade_context for a cloud model: the provider's usage is the count.
+    mock().setModelsList(R"({"data":[
+        {"id":"amd.big","recipe":"cloud","cloud_provider":"amd","max_context_window":200000}]})");
+    mock().enableSseStreaming(true);
+    const auto event = [](const json& e) { return "data: " + e.dump() + "\n\n"; };
+    const std::string text =
+        event({{"choices", json::array({{{"index", 0}, {"delta", {{"content", "Hello."}}}}})}}) +
+        event({{"choices", json::array({{{"index", 0}, {"delta", json::object()}, {"finish_reason", "stop"}}})}});
+    const json usage = {{"prompt_tokens", 32},
+                        {"completion_tokens", 26},
+                        {"total_tokens", 58},
+                        {"prompt_tokens_details", {{"cached_tokens", 0}}}};
+    mock().pushSseStream(text + event({{"choices", json::array()}, {"usage", usage}}) + "data: [DONE]\n\n");
+    mock().pushSseStream(text + "data: [DONE]\n\n");
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn counted(port_, queryBody("run-online", "hi", {{"session_id", "chat-online"}, {"model", "amd.big"}}));
+    ASSERT_TRUE(counted.waitDone()) << counted.describe();
+    auto events = counted.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << counted.describe();
+    const int at = indexOf(events, "context_usage");
+    ASSERT_GE(at, 0) << counted.describe();
+    EXPECT_EQ(events[at]["used"], 58);
+    ASSERT_TRUE(events.back().contains("context")) << events.back().dump();
+    const json& context = events.back()["context"];
+    EXPECT_EQ(context["window"], 200000);
+    EXPECT_EQ(context["measured"]["source"], "provider");
+    EXPECT_EQ(context["measured"]["prompt_tokens"], 32);
+    long long rows = 0;
+    for (const auto& row : context["categories"]) rows += row["tokens"].get<long long>();
+    EXPECT_EQ(rows, 58);
+
+    Turn uncounted(port_, queryBody("run-online-2", "hi", {{"session_id", "chat-online"}, {"model", "amd.big"}}));
+    ASSERT_TRUE(uncounted.waitDone()) << uncounted.describe();
+    events = uncounted.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << uncounted.describe();
+    EXPECT_EQ(indexOf(events, "context_usage"), -1) << uncounted.describe();
+    EXPECT_FALSE(events.back().contains("context")) << "no count is said as such, never guessed";
+    EXPECT_FALSE(events.back().value("context_error", "").empty());
+}
+
 TEST_F(GaiacppSidecar, ReadOnlyToolStreamsToolCallThenResultThenFinal) {
     const fs::path note = work_ / "note.txt";
     mock().pushResponse(toolReply("file_read", {{"path", note.string()}}));
