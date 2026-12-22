@@ -37,7 +37,7 @@ public:
 };
 const auto* const kSummariesOff = ::testing::AddGlobalTestEnvironment(new SummariesOffByDefault);
 
-constexpr const char* kModel = "Qwen4-35B-A3B-GGUF";  // thinks by default, so thinking-off shows
+constexpr const char* kModel = "Qwen4-35B-A3B-GGUF";  // a local model
 
 fs::path freshDir(const std::string& tag) {
     static std::mt19937 rng{std::random_device{}()};
@@ -82,7 +82,6 @@ std::string answer(const std::string& text, const std::string& finish = "stop") 
 class BigResultAgent : public Agent {
 public:
     using Agent::Agent;
-    using Agent::setPinsConversationSlot;
     using Agent::setToolResultFolder;
     void initForTest() { init(); }
     std::string output;
@@ -114,6 +113,14 @@ AgentConfig cfgFor(const bench::MockLlmServer& mock, int contextSize) {
     cfg.silentMode = true;
     cfg.streaming = false;
     cfg.llmRetries = 0;
+    return cfg;
+}
+
+// A hosted model, which reads fast enough for a summary to be worth its call.
+AgentConfig hostedCfgFor(const bench::MockLlmServer& mock, int contextSize) {
+    AgentConfig cfg = cfgFor(mock, contextSize);
+    cfg.modelId = "fireworks.test-model";
+    cfg.contextSizeChosen = true;
     return cfg;
 }
 
@@ -277,18 +284,16 @@ TEST(ToolResultSummaryTest, APlantedInstructionFlagSurvivesTheSummary) {
 
 // ---- Through the agent ----
 
-TEST(ToolResultSummaryAgentTest, ALargeResultIsSummarizedOnTheSideSlotAndStaysReadable) {
+TEST(ToolResultSummaryAgentTest, OnAHostedModelALargeResultIsSummarizedAndStaysReadable) {
     testsupport::EnvGuard guard(trs::kEnvVar);
     testsupport::setEnv(trs::kEnvVar, "on");
     bench::MockLlmServer mock;
-    mock.setHealth(health(32768));
     mock.pushResponse(call("c1", "big", "{}"));
     mock.pushResponse(answer("A build log: 3 errors, all in parser.cpp."));
     mock.pushResponse(call("c2", "read_tool_output", R"({"output_id":1,"offset":19990,"length":40})"));
     mock.pushResponse(answer("done"));
-    BigResultAgent agent(cfgFor(mock, 32768));
+    BigResultAgent agent(hostedCfgFor(mock, 32768));
     agent.initForTest();
-    agent.setPinsConversationSlot(true);
     auto* console = bench::RecordingConsole::attach(agent);
     agent.output = std::string(20000, 'a') + "NEEDLE-42" + std::string(20000, 'b');  // ~11K tokens
 
@@ -299,15 +304,9 @@ TEST(ToolResultSummaryAgentTest, ALargeResultIsSummarizedOnTheSideSlotAndStaysRe
 
     const json side = json::parse(bodies[1]);
     ASSERT_TRUE(isSummaryCall(side));
-    EXPECT_FALSE(side.contains("id_slot")) << "the summary must not overwrite the chat's cached prompt";
     EXPECT_FALSE(side.contains("tools"));
-    EXPECT_EQ(side["chat_template_kwargs"]["enable_thinking"], false);
     EXPECT_EQ(side["max_tokens"], trs::kSummaryMaxTokens + trs::kSummaryReplyHeadroom);
-    for (const size_t i : {size_t{0}, size_t{2}, size_t{3}}) {
-        const json turn = json::parse(bodies[i]);
-        EXPECT_FALSE(isSummaryCall(turn));
-        EXPECT_EQ(turn.value("id_slot", -1), 0) << "the chat keeps its slot";
-    }
+    for (const size_t i : {size_t{0}, size_t{2}, size_t{3}}) EXPECT_FALSE(isSummaryCall(json::parse(bodies[i])));
 
     const json view = json::parse(toolMessage(bodies, "c1"));
     EXPECT_TRUE(view["summarized"].get<bool>());
@@ -328,7 +327,7 @@ TEST(ToolResultSummaryAgentTest, AFailedSummaryIsSentClippedWithANoticeAndAWarni
     mock.pushResponse(call("c1", "big", "{}"));
     mock.pushResponse(answer("partial notes", "length"));
     mock.pushResponse(answer("done"));
-    BigResultAgent agent(cfgFor(mock, 32768));
+    BigResultAgent agent(hostedCfgFor(mock, 32768));
     agent.initForTest();
     auto* console = bench::RecordingConsole::attach(agent);
     agent.output = std::string(20000, 'a') + "MIDDLE" + std::string(20000, 'b') + "TAIL";
@@ -369,6 +368,46 @@ TEST(ToolResultSummaryAgentTest, AVeryLargeResultIsSavedToTheFolderNotSummarized
     EXPECT_EQ(fs::canonical(saved.parent_path()), fs::canonical(dir));
     EXPECT_GE(fs::file_size(saved), 70000u);
     fs::remove_all(dir);
+}
+
+TEST(ToolResultSummaryAgentTest, OnALocalModelALargeResultIsSavedToAFileWithNoSummaryCall) {
+    testsupport::EnvGuard guard(trs::kEnvVar);
+    testsupport::setEnv(trs::kEnvVar, "on");
+    const fs::path dir = freshDir("local_spill");
+    bench::MockLlmServer mock;
+    mock.setHealth(health(32768));
+    mock.pushResponse(call("c1", "big", "{}"));
+    mock.pushResponse(answer("done"));
+    BigResultAgent agent(cfgFor(mock, 32768));
+    agent.initForTest();
+    agent.setToolResultFolder(dir.u8string());
+    agent.output = std::string(20000, 'a') + "NEEDLE-42" + std::string(20000, 'b');  // ~11K tokens: summary band
+
+    agent.processQuery("go");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u) << "a local model is not asked to read the whole result";
+    for (const auto& b : bodies) EXPECT_FALSE(isSummaryCall(json::parse(b)));
+    const json notice = json::parse(toolMessage(bodies, "c1"));
+    EXPECT_FALSE(notice.contains("summarized"));
+    const fs::path saved = fs::u8path(notice["saved_to_file"].get<std::string>());
+    EXPECT_NE(readAll(saved).find("NEEDLE-42"), std::string::npos);
+    fs::remove_all(dir);
+}
+
+TEST(ToolResultSummaryAgentTest, OnALocalModelWithNoFolderTheNoticeNamesTheFileNotASummary) {
+    testsupport::EnvGuard guard(trs::kEnvVar);
+    testsupport::setEnv(trs::kEnvVar, "on");
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "big", "{}"));
+    mock.pushResponse(answer("done"));
+    BigResultAgent agent(cfgFor(mock, 32768));
+    agent.initForTest();
+    agent.output = std::string(40000, 'x');  // summary band
+
+    agent.processQuery("go");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    EXPECT_EQ(toolMessage(bodies, "c1").rfind("[notice: This result could not be saved to a searchable file", 0), 0u);
 }
 
 TEST(ToolResultSummaryAgentTest, NoFolderMeansClippedWithANoticeNotSilence) {

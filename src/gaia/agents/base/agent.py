@@ -11963,6 +11963,9 @@ Do NOT wrap conversational replies in JSON.
         tier = trs.Thresholds.for_window(self._summary_window_tokens()).tier(text)
         if tier == "verbatim":
             return None
+        # A local model takes minutes to read this much; a file search is free.
+        if tier == "summarize" and not self._hosted_model():
+            tier = "spill"
         if not hasattr(self, "_output_reader_entry"):
             self._register_output_reader()
         if tier == "spill":
