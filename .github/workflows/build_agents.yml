@@ -36,6 +36,7 @@ on:
       - 'tests/integration/test_ux_gates.py'
       - 'eval/ux_gates.json'
       - 'util/ux_gates.py'
+      - 'src/gaia/harness_modes.*'
       - 'tests/integration/harness_contract/**'
       - 'tests/fixtures/gaia/mcp_stub/**'
       # The suite reads the Agent UI's title prompt from here.
@@ -57,6 +58,7 @@ on:
       - 'tests/integration/test_ux_gates.py'
       - 'eval/ux_gates.json'
       - 'util/ux_gates.py'
+      - 'src/gaia/harness_modes.*'
       - 'tests/integration/harness_contract/**'
       - 'tests/fixtures/gaia/mcp_stub/**'
       # The suite reads the Agent UI's title prompt from here.
