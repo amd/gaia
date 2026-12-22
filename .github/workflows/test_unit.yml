@@ -35,6 +35,9 @@ on:
       # tests/unit tests most util/ scripts by importing them, and the root conftest
       # runs in every session.
       - 'util/**'
+      # Read by tests/unit/test_pc_evals_ci.py.
+      - 'workers/admin/src/evals.ts'
+      - 'workers/admin/src/pcevals.ts'
       - 'conftest.py'
       # Workflow-contract tests read workflow files, and the lane-coverage tests
       # run their checks over every workflow and action.
@@ -146,6 +149,9 @@ on:
       # tests/unit tests most util/ scripts by importing them, and the root conftest
       # runs in every session.
       - 'util/**'
+      # Read by tests/unit/test_pc_evals_ci.py.
+      - 'workers/admin/src/evals.ts'
+      - 'workers/admin/src/pcevals.ts'
       - 'conftest.py'
       # Workflow-contract tests read workflow files, and the lane-coverage tests
       # run their checks over every workflow and action.
