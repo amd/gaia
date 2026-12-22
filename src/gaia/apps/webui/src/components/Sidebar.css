@@ -147,7 +147,7 @@
     flex-shrink: 0;
 }
 
-.sb-nav-item svg:not(.duo) {
+.sb-nav-item > svg:not(.duo) {
     color: var(--text-secondary);
 }
 

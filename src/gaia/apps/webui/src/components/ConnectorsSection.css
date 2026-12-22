@@ -32,6 +32,12 @@
         min-width: 0;
         overflow-wrap: anywhere;
     }
+    /* On its own line it is as wide as the tile, so a pill would stretch. */
+    .connector-tile-header .connector-status.disabled {
+        padding: 0;
+        border: 0;
+        background: none;
+    }
 }
 
 .connector-tile-row {

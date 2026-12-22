@@ -13592,6 +13592,29 @@ for (const [theme, locale, width] of [
 }
 
 for (const locale of ['en', 'ar'] as const) {
+    test(`the collapsed sidebar marks a chat that needs you in its colour (${locale})`, async ({ page }) => {
+        await open(page, '', locale, async (p) => {
+            await p.addInitScript(() => window.localStorage.setItem('gaia-chat-sidebar-collapsed', 'true'));
+            await withWorkingChats(p, WORKING_CHATS, [5, 6]);
+        });
+        const ring = page.locator('.sb.is-collapsed .sb-runs .status-ring.is-needs');
+        const [drawn, wanted] = await ring.evaluate((el) => [getComputedStyle(el.querySelector('svg')!).color, getComputedStyle(el).color]);
+        expect(drawn, 'the icon rule greyed the ring').toBe(wanted);
+        await shot(page, `needs-you-collapsed-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+
+    test(`a paused connector is not a bar across the row on a phone (${locale})`, async ({ page }) => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await open(page, '', locale, (p) => withConnectors(p));
+        await page.locator('.sidebar-toggle').click();
+        await page.locator('.sb .sb-nav-item').nth(4).click();
+        const paused = page.locator('.connector-status.disabled').first();
+        await expect(paused).toBeVisible();
+        expect(await paused.evaluate((el) => getComputedStyle(el).backgroundColor), 'the pill stretched').toBe('rgba(0, 0, 0, 0)');
+        await shot(page, `connectors-paused-phone-${locale}`);
+    });
+
     test(`the collapsed sidebar says how many chats are at work (${locale})`, async ({ page }) => {
         const working = WORKING_CHATS.filter(([, , run]) => !run?.ask);
         await open(page, '', locale, async (p) => {
