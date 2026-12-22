@@ -438,9 +438,9 @@
             "app": "GAIA desktop app",
             "title": "Models, control and privacy › Choose where GAIA runs › How switching behaves",
             "where": [
-              "Settings › Models › Agent"
+              "Settings › Models › Model provider"
             ],
-            "text_bytes": 1405
+            "text_bytes": 1424
           }
         ],
         "app_card": {
@@ -509,9 +509,9 @@
             "app": "GAIA desktop app",
             "title": "Models, control and privacy › Choose where GAIA runs › How switching behaves",
             "where": [
-              "Settings › Models › Agent"
+              "Settings › Models › Model provider"
             ],
-            "text_bytes": 1405
+            "text_bytes": 1424
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."

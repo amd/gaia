@@ -339,7 +339,7 @@ it (**Step 6**). Until the per-agent grant lands, the agent surfaces:
 
 ```
 AGENT_NOT_GRANTED: this agent isn't granted these scopes on google: …
-Open Settings → Connectors → google → Per-agent grants and grant them.
+Open Settings → Connections → Connectors → google → Per-agent grants and grant them.
 ```
 
 Fix it in the UI (Google tile → **Per-agent grants**) or run the
@@ -397,7 +397,7 @@ fixes this without testing it.
 ### `Error 400: invalid_grant` after a long while
 
 Refresh tokens expire if your app stays in Testing mode for more than
-seven days without use. Reconnect from **Settings → Connectors** in the Agent UI — it will issue a new refresh token.
+seven days without use. Reconnect from **Settings → Connections → Connectors** in the Agent UI — it will issue a new refresh token.
 
 ### `client_secret is missing`
 
@@ -408,7 +408,7 @@ and reconnect from the UI to reset.
 ## More than one Google account
 
 You can connect several Google accounts at once, for example a personal
-Gmail and a work one. In the Agent UI, open Settings → Connectors → Google
+Gmail and a work one. In the Agent UI, open Settings → Connections → Connectors → Google
 and choose **Add another Google account**. With two or more, the card lists
 each account with its own state, **Make default** and **Disconnect**, and an
 account whose sign-in expired shows **Reconnect**. From the CLI:
@@ -437,7 +437,7 @@ GAIA tells you to remove its access at
 
 Two places — both work:
 
-- **From GAIA**: Settings → Connectors → Google → **Disconnect**.
+- **From GAIA**: Settings → Connections → Connectors → Google → **Disconnect**.
   With one account, removes its refresh token from the keyring; the next API
   call errors with `NOT_CONNECTED`. With several, each account has its own
   **Disconnect** and the others keep working. If a **Disconnect** would remove

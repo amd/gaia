@@ -29,7 +29,7 @@ never writes a token to a plaintext file.
 ## How to set up a connector
 
 1. Launch the Agent UI: `gaia chat --ui`.
-2. Click **Connectors** in the sidebar (also under Settings → Connectors).
+2. Click **Connectors** in the sidebar (also under Settings → Connections → Connectors).
    In the TUI, type `/connectors` to see what's connected.
 3. Find the connector you want and click its tile to expand it.
 4. Either click **Connect** (OAuth) or fill in the credentials form
@@ -106,7 +106,7 @@ yet. Track progress and request priorities at
 
 Run `gaia connectors test <id>` (for example `gaia connectors test google`)
 to run a connector's health check, or click **Check** on a connected tile in
-Settings → Connectors. GAIA also runs it right after you save a key.
+Settings → Connections → Connectors. GAIA also runs it right after you save a key.
 
 - **Accounts (OAuth):** GAIA refreshes the sign-in, so a revoked account fails.
 - **MCP servers:** GAIA starts the server once, the way chat does, and reports
@@ -119,7 +119,7 @@ Settings → Connectors. GAIA also runs it right after you save a key.
 
 Every agent that needs a connector
 declares it, so the connector's **Per-agent grants** section in Settings →
-Connectors lists each one with the scopes it asks for — the GAIA agent, for
+Connections → Connectors lists each one with the scopes it asks for — the GAIA agent, for
 example, appears under Google with its mailbox scopes.
 
 To give your own agent the same access, declare `REQUIRED_CONNECTORS` and
