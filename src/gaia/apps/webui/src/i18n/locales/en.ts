@@ -4787,6 +4787,7 @@ export const enMessages = {
     'schedules.title': 'Scheduled',
     'schedules.close': 'Close schedule manager',
     'schedules.new': 'New schedule',
+    'schedules.purpose': 'Work GAIA does on its own, at the times you choose.',
     'schedules.when': 'When to run',
     'schedules.whenPlaceholder': 'Describe your schedule in natural language...',
     'schedules.whenHint': 'Write it in English, like "every 30m", "daily at 9pm" or "every hour from 8am to 6pm on weekdays".',

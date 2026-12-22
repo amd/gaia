@@ -1482,9 +1482,8 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "The list shows the open chat's documents first, under **In this chat**, then the\n"
          "rest under **Other documents**. Each row has the name, then its size, when it\n"
-         "was added and which other chats use it. Hover over a row, or move to it with\n"
-         "the keyboard, for its buttons: open its folder, add it to the chat, or remove\n"
-         "it. A long name keeps its end, so the file type stays readable.",
+         "was added and which other chats use it. The buttons at the row's end open its\n"
+         "folder, add it to the chat, or remove it. A long name keeps its end, so the file type stays readable.",
      "",
      ""},
     {"agent_ui",

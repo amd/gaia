@@ -728,7 +728,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Ask about a document › Adding documents in the Document library",
-        "Open **Documents** in the sidebar. Drop files on the dashed box, click it to\npick files, or use **Browse files** inside it; hover over the box for the\nformats it takes. Pick where they go in **Add documents to** first.\n\nTo add by path, type or paste a file or folder into **Add a file or folder by\npath** and press **Add**. A folder adds only the files directly inside it unless\nyou tick **Include subfolders**.\n\nThe list shows the open chat's documents first, under **In this chat**, then the\nrest under **Other documents**. Each row has the name, then its size, when it\nwas added and which other chats use it. Hover over a row, or move to it with\nthe keyboard, for its buttons: open its folder, add it to the chat, or remove\nit. A long name keeps its end, so the file type stays readable.",
+        "Open **Documents** in the sidebar. Drop files on the dashed box, click it to\npick files, or use **Browse files** inside it; hover over the box for the\nformats it takes. Pick where they go in **Add documents to** first.\n\nTo add by path, type or paste a file or folder into **Add a file or folder by\npath** and press **Add**. A folder adds only the files directly inside it unless\nyou tick **Include subfolders**.\n\nThe list shows the open chat's documents first, under **In this chat**, then the\nrest under **Other documents**. Each row has the name, then its size, when it\nwas added and which other chats use it. The buttons at the row's end open its\nfolder, add it to the chat, or remove it. A long name keeps its end, so the file type stays readable.",
     ),
     (
         "agent_ui",
