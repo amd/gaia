@@ -9322,10 +9322,13 @@ test.describe('labels once left in English are in Arabic', () => {
     });
 });
 
-test('the agent notice and the memory chip are in Arabic', async ({ page }) => {
+test('the agent notice and the private-chat switch are in Arabic', async ({ page }) => {
     await open(page, '', 'ar', withoutFlagship);
     await expect(page.locator('.app-notice')).toContainText('غير مثبّت');
-    await expect(page.getByRole('button', { name: /الذاكرة لهذه المحادثة/ })).toContainText(/\p{Script=Arabic}/u);
+    await page.locator('.composer-add').click();
+    const item = page.locator('.add-menu [data-add="private"]');
+    await expect(item).toContainText('محادثة خاصة');
+    await expect(item.locator('.popover-item-note')).toContainText(/\p{Script=Arabic}/u);
 });
 
 /** POST /api/chat/send streams `events`, then stays open, as a turn waiting on the user does. */
