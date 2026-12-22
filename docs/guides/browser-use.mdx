@@ -63,7 +63,7 @@ saved sign-ins back as it opens each site.
 | `browser_sessions()` | List sites with a saved sign-in | no |
 | `browser_back()` | Go back a page | no |
 | `browser_find(text)` | Search the whole page for text | no |
-| `browser-pane/browser_screenshot(ref)` | Picture of the page or one element ([browser pane](/guides/agent-ui/desktop#gaia-uses-the-pane) only) | other sites |
+| `browser-pane/browser_screenshot(ref)` | Picture of the page or one element ([browser pane](/guides/agent-ui/desktop#gaia-uses-the-pane) only; native `gaiacpp` exposes it directly as `browser_screenshot`) | other sites |
 | `browser-pane/browser_logs(kind, errors_only, contains, new_only)` | Console messages or network requests ([browser pane](/guides/agent-ui/desktop#gaia-uses-the-pane) only) | other sites |
 | `browser-pane/browser_press(key, ref)` | Press one key such as Escape, Enter or PageDown (browser pane only) | other sites |
 | `browser-pane/browser_viewport(preset, width, height, color_scheme)` | Show the page at a phone, tablet or desktop size, or in dark mode (browser pane only) | no |

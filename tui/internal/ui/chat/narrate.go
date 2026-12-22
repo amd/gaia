@@ -112,6 +112,7 @@ var toolPhrases = map[string]toolPhrase{
 	"web_fetch":                 {With: "Reading %s", Without: "Fetching a page", Arg: "url"},
 	"browser_open":              {With: "Opening %s in GAIA Browser", Without: "Opening GAIA Browser", Arg: "url"},
 	"browser_snapshot":          {Without: "Reading the page in GAIA Browser"},
+	"browser_screenshot":        {Without: "Taking a screenshot in GAIA Browser"},
 	"browser_click":             {Without: "Clicking in GAIA Browser"},
 	"browser_type":              {Without: "Typing in GAIA Browser"},
 	"browser_upload":            {Without: "Uploading files in GAIA Browser"},

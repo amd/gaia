@@ -413,7 +413,7 @@ std::string toolCategory(const ToolInfo& t) {
         {"file_search", "file_search"}, {"bash_execute", "shell"}, {"wait_for_condition", "shell"}, {"env_inspect", "shell"},
         {"get_shell_state", "shell"}, {"reset_shell_session", "shell"},
         {"web_fetch", "browser"}, {"web_search", "browser"},
-        {"browser_open", "browser"}, {"browser_snapshot", "browser"}, {"browser_click", "browser"},
+        {"browser_open", "browser"}, {"browser_snapshot", "browser"}, {"browser_screenshot", "browser"}, {"browser_click", "browser"},
         {"browser_type", "browser"}, {"browser_upload", "browser"}, {"browser_scroll", "browser"}, {"browser_batch", "browser"},
         {"browser_find", "browser"}, {"browser_back", "browser"}, {"browser_tabs", "browser"},
         {"browser_browse", "browser"}, {"browser_wait_for_login", "browser"},
@@ -1245,6 +1245,17 @@ private:
                 }
             }
             browserSummary = origin.empty() ? "Read the page in GAIA Browser" : "Read " + origin + " in GAIA Browser";
+        } else if (tool == "browser_screenshot") {
+            std::string origin;
+            if (s.agent && s.agent->browserPane()) {
+                try {
+                    origin = visible(s.agent->browserPane()->currentOrigin(), Shown::Line);
+                } catch (...) {
+                    origin.clear();
+                }
+            }
+            browserSummary = origin.empty() ? "Take a screenshot in GAIA Browser"
+                                            : "Take a screenshot of " + origin + " in GAIA Browser";
         } else if (tool == "browser_click") {
             browserSummary = "Click " + visible(args.value("ref", ""), Shown::Name) + " in GAIA Browser";
         } else if (tool == "browser_type") {

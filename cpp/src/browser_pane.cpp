@@ -9,6 +9,8 @@
 #include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -25,10 +27,14 @@
 #endif
 #include <windows.h>
 #else
+#include <fcntl.h>
 #include <signal.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 #include "gaia/http_client.h"
+#include "gaia/media_tools.h"
 #include "gaia/secrets.h"
 #include "gaia/security.h"
 
@@ -664,6 +670,82 @@ std::string randomFenceTag() {
     return oss.str();
 }
 
+std::string writeScreenshotPngAtomic(const std::string& pngBytes) {
+    const std::string home = gaiaHome();
+    if (home.empty()) {
+        throw std::runtime_error("Cannot save browser screenshot: GAIA home directory is not set.");
+    }
+    const std::filesystem::path dir = std::filesystem::u8path(home) / "screenshots" / "browser-pane";
+    makePrivateDir(dir.u8string());
+#ifndef _WIN32
+    ::chmod(dir.c_str(), 0700);
+#endif
+
+    const std::time_t now = std::time(nullptr);
+    std::tm tmBuf{};
+#ifdef _WIN32
+    localtime_s(&tmBuf, &now);
+#else
+    localtime_r(&now, &tmBuf);
+#endif
+    char stamp[32];
+    std::strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", &tmBuf);
+    const std::string suffix = randomFenceTag().substr(0, 6);
+    const std::string name = std::string("pane_") + stamp + "_" + suffix + ".png";
+    const std::filesystem::path finalPath = dir / name;
+    const std::filesystem::path tmpPath = dir / ("." + name + ".tmp." + randomFenceTag());
+
+#ifndef _WIN32
+    const int fd = ::open(tmpPath.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        throw std::runtime_error("Could not create screenshot file " + tmpPath.u8string() + ": " + std::strerror(errno));
+    }
+    size_t written = 0;
+    while (written < pngBytes.size()) {
+        const ssize_t n = ::write(fd, pngBytes.data() + written, pngBytes.size() - written);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            const int err = errno;
+            ::close(fd);
+            std::error_code rmEc;
+            std::filesystem::remove(tmpPath, rmEc);
+            throw std::runtime_error("Could not write screenshot file " + tmpPath.u8string() + ": " + std::strerror(err));
+        }
+        written += static_cast<size_t>(n);
+    }
+    if (::close(fd) != 0) {
+        const int err = errno;
+        std::error_code rmEc;
+        std::filesystem::remove(tmpPath, rmEc);
+        throw std::runtime_error("Could not finish screenshot file " + tmpPath.u8string() + ": " + std::strerror(err));
+    }
+#else
+    {
+        std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            throw std::runtime_error("Could not create screenshot file " + tmpPath.u8string());
+        }
+        out.write(pngBytes.data(), static_cast<std::streamsize>(pngBytes.size()));
+        if (!out) {
+            std::error_code rmEc;
+            std::filesystem::remove(tmpPath, rmEc);
+            throw std::runtime_error("Could not write screenshot file " + tmpPath.u8string());
+        }
+    }
+#endif
+
+    std::error_code renEc;
+    std::filesystem::rename(tmpPath, finalPath, renEc);
+    if (renEc) {
+        std::error_code rmEc;
+        std::filesystem::remove(tmpPath, rmEc);
+        throw std::runtime_error("Could not save screenshot file " + finalPath.u8string() + ": " + renEc.message());
+    }
+    std::error_code canonEc;
+    const std::filesystem::path canon = std::filesystem::canonical(finalPath, canonEc);
+    return (canonEc ? finalPath : canon).u8string();
+}
+
 } // namespace
 
 std::string fenceBrowserPage(const std::string& url, const std::string& title, const std::string& body) {
@@ -947,6 +1029,90 @@ json BrowserPaneSession::snapshot(const std::string& cursorLabel) {
         }
     }
     return takeSnapshot(cursorLabel.empty() ? "Observing page..." : cursorLabel);
+}
+
+json BrowserPaneSession::screenshot(const std::string& ref) {
+    const std::string sid = requireSessionId();
+    const std::string targetRef = detail::trimAllSpace(ref);
+    if (!targetRef.empty() && !isValidRef(targetRef)) {
+        throw std::invalid_argument("Invalid element ref: " + targetRef);
+    }
+
+    std::function<bool(const std::string&)> grantCheck;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        touched_ = true;
+        grantCheck = isOriginAlwaysAllowed_;
+    }
+    if (grantCheck) {
+        try {
+            const std::string cur = currentOrigin();
+            if (!cur.empty() && !isOriginAllowed(cur) && grantCheck(cur)) {
+                allowOrigin(cur);
+            }
+        } catch (...) {
+            // Let postBridge("screenshot") report any bridge/tab error directly.
+        }
+    }
+
+    json clip = nullptr;
+    std::vector<std::string> origins;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (!targetRef.empty()) {
+            json frameId = nullptr;
+            if (auto meta = lookupRefMetaLocked(targetRef); meta && !meta->frameId.empty()) {
+                frameId = meta->frameId;
+            }
+            clip = {{"frameId", frameId}, {"selector", refSelector(targetRef)}};
+        }
+        origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
+    }
+
+    json res = postBridge("screenshot", {
+        {"sessionId", sid},
+        {"tabId", nullptr},
+        {"clip", clip},
+        {"maxWidth", 1280},
+        {"allowedOrigins", json(origins)},
+    });
+
+    const std::string url = res.contains("url") && res["url"].is_string() ? res["url"].get<std::string>() : "";
+    const std::string origin = browserOriginOf(url);
+    if (origin.empty() || (!isOriginAllowed(origin) && !(grantCheck && grantCheck(origin)))) {
+        throw std::runtime_error(
+            "Screenshot blocked: returned URL origin is not approved (" + (origin.empty() ? url : origin) + ").");
+    }
+
+    const std::string pngB64 = res.contains("png") && res["png"].is_string() ? res["png"].get<std::string>() : "";
+    if (pngB64.empty()) {
+        throw std::runtime_error("GAIA desktop returned an empty browser screenshot.");
+    }
+    const std::string pngBytes = MediaTools::base64Decode(pngB64);
+    if (pngBytes.empty()) {
+        throw std::runtime_error("Decoded browser screenshot PNG was empty.");
+    }
+
+    const std::string savedPath = writeScreenshotPngAtomic(pngBytes);
+    std::function<void(const std::string&)> savedCb;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        savedCb = onScreenshotSaved_;
+    }
+    if (savedCb) savedCb(savedPath);
+
+    const int width = res.contains("width") && res["width"].is_number() ? res["width"].get<int>() : 0;
+    const int height = res.contains("height") && res["height"].is_number() ? res["height"].get<int>() : 0;
+    const std::string what = targetRef.empty() ? "the visible page" : ("element " + targetRef);
+    return {
+        {"status", "success"},
+        {"message", "Took a picture of " + what + " at " + url + "."},
+        {"image_path", savedPath},
+        {"width", width},
+        {"height", height},
+        {"url", url},
+        {"next_step", "To see what it shows, call analyze_image with this image_path."},
+    };
 }
 
 json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
@@ -2064,6 +2230,11 @@ void BrowserPaneSession::setFilePathCheck(std::function<std::string(const std::s
     checkFilePath_ = std::move(check);
 }
 
+void BrowserPaneSession::setOnScreenshotSaved(std::function<void(const std::string& path)> cb) {
+    std::lock_guard<std::mutex> lock(mu_);
+    onScreenshotSaved_ = std::move(cb);
+}
+
 void BrowserPaneSession::registerTools(ToolRegistry& registry,
                                        std::shared_ptr<BrowserPaneSession> session,
                                        std::function<bool(const std::string& origin)> isOriginApproved,
@@ -2144,6 +2315,50 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
                 // Let snapshot() surface any bridge/tab error directly.
             }
             return session->snapshot();
+        };
+        registry.registerTool(std::move(info));
+    }
+
+    // 2b. browser_screenshot
+    {
+        ToolInfo info;
+        info.name = "browser_screenshot";
+        info.description =
+            "Take a PNG screenshot of the visible page or a single element ref in GAIA's side browser pane. "
+            "Returns image_path so you can inspect it with analyze_image.";
+        info.parameters = {
+            {"ref", ToolParamType::STRING, false,
+             "Optional element ref from browser_snapshot (e.g. g1e3 or f1g1e2) to crop to that element."},
+        };
+        info.policy = ToolPolicy::CONFIRM;
+        info.grantFamily = kBrowserSiteGrantFamily;
+        info.allowAlways = true;
+        info.needsConfirm = [session](const json&) {
+            try {
+                const std::string origin = session->currentOrigin();
+                return !origin.empty() && !session->isOriginAllowed(origin);
+            } catch (...) {
+                return false;
+            }
+        };
+        info.grantScope = [session](const json&) -> std::string {
+            try {
+                const std::string origin = session->currentOrigin();
+                return origin.empty() ? "" : "site:" + origin;
+            } catch (...) {
+                return "";
+            }
+        };
+        info.callback = [session](const json& args) -> json {
+            try {
+                const std::string origin = session->currentOrigin();
+                if (!origin.empty()) session->allowOrigin(origin);
+            } catch (...) {
+                // Let screenshot() surface any bridge/tab error directly.
+            }
+            const auto it = args.find("ref");
+            const std::string ref = (it != args.end() && it->is_string()) ? it->get<std::string>() : "";
+            return session->screenshot(ref);
         };
         registry.registerTool(std::move(info));
     }

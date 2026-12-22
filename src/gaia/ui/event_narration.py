@@ -211,6 +211,7 @@ _NARRATION_OVERRIDES = {
     "browser_login": "Signing in on a website",
     "app_help": "Checking the app guide",
     "browser_open": "Opening a page in the browser",
+    "browser_screenshot": "Taking a screenshot of the page",
     "browser_scroll": "Scrolling in the browser",
     "browser_sessions": "Checking browser sign-ins",
     "browser_snapshot": "Reading the page in the browser",
