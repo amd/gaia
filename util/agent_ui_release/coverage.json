@@ -48,6 +48,7 @@
     {"id": "DUR-1", "surface": "agent-ui", "area": "durability", "title": "Bad state on disk: broken config.json, a cut-off database file, a read-only home", "pass": "the app says which file is wrong and never silently resets the person's data"},
     {"id": "DUR-2", "surface": "agent-ui", "area": "durability", "title": "A full disk while saving a chat, indexing and downloading (small test volume)", "pass": "a plain message, earlier data intact, and it recovers once there is room"},
     {"id": "DUR-3", "surface": "agent-ui", "area": "durability", "title": "The network drops during a download, a web step and a cloud reply", "pass": "it says so within 30 seconds, resumes or offers a retry that works, and never blames the key or the model"},
-    {"id": "DUR-4", "surface": "agent-ui", "area": "durability", "title": "Left running for two hours, with sleep and wake where the machine allows", "pass": "the next turn works without a restart"}
+    {"id": "DUR-4", "surface": "agent-ui", "area": "durability", "title": "Left running for two hours, with sleep and wake where the machine allows", "pass": "the next turn works without a restart"},
+    {"id": "DUR-5", "surface": "agent-ui", "area": "durability", "title": "Local chat with the internet off, and with an internet connection that accepts and never answers", "pass": "the first, second and third messages are answered about as fast as online; no message blames the model"}
   ]
 }

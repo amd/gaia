@@ -120,6 +120,14 @@ a power cut would; a tray quit doesn't test that.
   registered on a throwaway Lemonade. The next message must work.
 - For DUR-3, also make one request to a cloud provider time out. The message must not blame a
   key that works, and there must be a way to retry without restarting the app.
+- For DUR-5, start the app with `HTTPS_PROXY` and `HTTP_PROXY` set, and
+  `NO_PROXY=127.0.0.1,localhost,::1`. "Off" is a port nobody listens on. "Hanging" is a small
+  socket server that accepts and never answers, which is what bad Wi-Fi and captive portals
+  do; it breaks things a clean disconnect doesn't. Time three messages in each case and
+  online, on the same home and model: "local" chat can still wait on an online lookup.
+- **Confirm each message was accepted before you read an answer.** Wait for the new user
+  message's id, then for its reply. Reading "the last answer" returns the previous chat's
+  when the send was refused or slow, and a failure then looks like a pass.
 
 ## Carrying a result over
 
