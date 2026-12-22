@@ -62,7 +62,6 @@
 }
 .flow-steps-time {
     flex-shrink: 0;
-    opacity: 0.75;
 }
 /* The icon slot holds GAIA's mood or the icon it left; with neither, it takes no room. */
 .flow-steps-summary .step-glyph:empty {
@@ -83,7 +82,7 @@
     color: var(--text-secondary);
 }
 /* Under a stage list, the live line sits on the same column. */
-.flow-stages + .flow-live .flow-live-row {
+.agent-activity.staged + .agent-activity .flow-live-row {
     column-gap: 12px;
     margin-block-start: 6px;
 }

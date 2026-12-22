@@ -535,7 +535,7 @@
             "app": "GAIA desktop app",
             "title": "Documents, files and history › Your chats › The sidebar",
             "where": [],
-            "text_bytes": 1402
+            "text_bytes": 1596
           },
           {
             "app": "GAIA desktop app",
@@ -585,15 +585,15 @@
         "sections": [
           {
             "app": "GAIA desktop app",
-            "title": "Documents, files and history › Your chats › The sidebar",
-            "where": [],
-            "text_bytes": 1402
-          },
-          {
-            "app": "GAIA desktop app",
             "title": "What you can do › The app itself › Updates on your terms",
             "where": [],
             "text_bytes": 136
+          },
+          {
+            "app": "GAIA desktop app",
+            "title": "Documents, files and history › Your chats › The sidebar",
+            "where": [],
+            "text_bytes": 1596
           },
           {
             "app": "GAIA desktop app",

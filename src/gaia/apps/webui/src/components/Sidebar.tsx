@@ -110,7 +110,7 @@ function readShowAutomated(): boolean {
 const resultRowId = (id: string) => `sb-result-${id}`;
 
 /** Memoised: a long list otherwise redraws every row when one chat opens or a dialog does. */
-const SessionRow = memo(function SessionRow({ session, active, phone, moved, focusPin, focusRow, contextOpen, startRename, status, asks, time, queuePlace, unsent, failed, onSelect, onDelete, onPin, onRename, onChangeIcon, onCopyId, onCopyTitle, onContextMenu, rowId, kbdActive, titleMatch, snippet }: {
+const SessionRow = memo(function SessionRow({ session, active, phone, moved, focusPin, focusRow, contextOpen, startRename, status, asks, time, isTwin, queuePlace, unsent, failed, onSelect, onDelete, onPin, onRename, onChangeIcon, onCopyId, onCopyTitle, onContextMenu, rowId, kbdActive, titleMatch, snippet }: {
     session: Session;
     active: boolean;
     /** Just pinned or unpinned from the phone menu: the row jumped groups, so scroll to it and mark it. */
@@ -134,8 +134,10 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
     status: RowStatus | null;
     /** What a waiting chat wants from you. */
     asks: AwaitingUser | null;
-    /** Shown at the end of the title: how long ago for a chat with a status, when for one of several with the same title. */
+    /** Beside the status: how long ago. Beside the title, where it has room: when, for one of several with the same title. */
     time: string;
+    /** Another chat has this title, so its spoken name needs the time too. */
+    isTwin: boolean;
     /** 1-based place in line for the GPU while queued; 0 otherwise. */
     queuePlace: number;
     /** Messages typed into this chat that have not gone out yet, and how many of them failed. */
@@ -257,7 +259,7 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
                     onClick={() => onSelect(session.id)}
                     onDoubleClick={startEdit}
                     aria-current={active ? 'page' : undefined}
-                    aria-label={[shownTitle, label, time, waiting, unread ? t('row.unread') : null, snippetText && markStrayDirection(snippetText)].filter(Boolean).join(', ')}
+                    aria-label={[shownTitle, label, isTwin ? time : null, waiting, unread ? t('row.unread') : null, snippetText && markStrayDirection(snippetText)].filter(Boolean).join(', ')}
                     title={shownTitle}
                 >
                     {/* The row's icon slot: its status while it has one, else the chat's icon. */}
@@ -266,14 +268,18 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
                         {drawsIcon && <ChatIcon name={session.icon} hue={session.icon_hue} arriving={!!arrival} onArrived={arrived} />}
                     </span>
                     <span className="sb-row-text">
-                        {session.private && <EyeOff size={12} className="sb-row-icon" aria-label={t('row.private')} />}
-                        {title}
-                        {time && <span className="sb-row-time" aria-hidden="true">{time}</span>}
+                        <span className="sb-row-head">
+                            <span className="sb-row-name">
+                                {session.private && <EyeOff size={12} className="sb-row-icon" aria-label={t('row.private')} />}
+                                {title}
+                            </span>
+                            {time && !says && <span className="sb-row-time" aria-hidden="true">{time}</span>}
+                        </span>
                         {snippet && <span className="sb-row-snippet" dir="auto"><Highlight parts={snippet} /></span>}
                         {says && statusKey && (
                             <span className="sb-row-status">
                                 <StatusWord status={RING[says]} word={t.bare(statusKey)} />
-                                {says === 'running' && active && <CurrentStep />}
+                                {says === 'running' && active ? <CurrentStep /> : time && <span className="sb-row-detail">{time}</span>}
                             </span>
                         )}
                         {/* Its own line, so the notes never cut a long title short; the second wraps rather than clip. */}
@@ -878,6 +884,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                                         startRename={renameTargetId === s.id}
                                         status={status}
                                         asks={status === 'waiting' ? awaitingBySession[s.id] ?? 'permission' : null}
+                                        isTwin={twinTimes.has(s.id)}
                                         time={twinTimes.get(s.id) ?? (timed ? shortAgo(s.updated_at, now, t) : '')}
                                         queuePlace={queuedSessionIds.indexOf(s.id) + 1}
                                         unsent={messageQueues[s.id]?.length ?? 0}

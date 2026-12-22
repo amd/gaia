@@ -7,7 +7,7 @@ import { memo } from 'react';
  * How a chat, a stage or a step stands. Each has its own shape as well as its
  * colour, so the ring reads the same in grey.
  */
-export type RingStatus = 'working' | 'queued' | 'needs' | 'ready' | 'failed' | 'stopped' | 'idle';
+export type RingStatus = 'working' | 'current' | 'queued' | 'needs' | 'ready' | 'failed' | 'stopped' | 'idle';
 
 const DOTS = { strokeDasharray: '0.01 4.189', strokeWidth: 1.9 };
 
@@ -16,6 +16,8 @@ function shape(status: RingStatus) {
         case 'working':
         case 'queued':
             return <circle className="ring-track" cx="10" cy="10" r="8" {...DOTS} />;
+        case 'current':
+            return <><circle cx="10" cy="10" r="8" /><circle cx="10" cy="10" r="2.4" fill="currentColor" stroke="none" /></>;
         case 'needs':
             return (
                 <>

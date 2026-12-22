@@ -996,6 +996,21 @@ def _title_secrets(text: str) -> list[str]:
     return sorted({v for v in stripped if len(v) >= 3}, key=len, reverse=True)
 
 
+def _capitalize_title(title: str) -> str:
+    """*title* with its first letter in upper case, when its first word is a plain one.
+
+    A name's own spelling stays: "iPhone", "main.py", "npm" (no vowel, so an
+    abbreviation).
+    """
+    start = len(title) - len(title.lstrip("¿¡\"'“‘«„"))
+    word = title[start:].split(" ", 1)[0].rstrip(",:;!?")
+    if not word.islower() or not word.replace("-", "").replace("'", "").isalpha():
+        return title
+    if word.isascii() and not set(word) & set("aeiouy"):
+        return title
+    return title[:start] + title[start].upper() + title[start + 1 :]
+
+
 def _mask_title_secrets(title: str, source: str) -> str:
     """*title* with every secret from *source* or the title itself masked."""
     from gaia.agents.base.memory import MemoryMixin
@@ -1292,7 +1307,7 @@ async def _generate_session_title(
             "/".join(sorted(foreign)).lower(),
         )
         return _title_from_question(user_msg)
-    named = _ModelTitle(_mask_title_secrets(title, source)[:64])
+    named = _ModelTitle(_capitalize_title(_mask_title_secrets(title, source))[:64])
     named.icon = icon
     return named
 

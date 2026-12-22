@@ -10,16 +10,15 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
-/** How long ago, as short as it goes: "now", "6m", "2h", "3d". Empty for a time that can't be read. */
+/** How long ago, in short words: "now", "6 min. ago", "3 days ago". Empty for a time that can't be read. */
 export function shortAgo(iso: string, now: number, t: Translate): string {
     const at = new Date(iso).getTime();
     if (Number.isNaN(at)) return '';
-    const locale = dateLocale(t);
     const ago = Math.max(0, now - at);
-    if (ago < MINUTE) return new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }).format(0, 'second');
-    const [n, unit] = ago < HOUR ? [ago / MINUTE, 'minute'] : ago < DAY ? [ago / HOUR, 'hour'] : [ago / DAY, 'day'];
-    return new Intl.NumberFormat(locale, { style: 'unit', unit: unit as string, unitDisplay: 'narrow', maximumFractionDigits: 0 })
-        .format(Math.floor(n as number));
+    const [size, unit]: [number, Intl.RelativeTimeFormatUnit] = ago < MINUTE ? [Infinity, 'second']
+        : ago < HOUR ? [MINUTE, 'minute'] : ago < DAY ? [HOUR, 'hour'] : [DAY, 'day'];
+    const past = Math.floor(ago / size);
+    return new Intl.RelativeTimeFormat(dateLocale(t), { numeric: past ? 'always' : 'auto', style: 'short' }).format(-past, unit);
 }
 
 const CLOCK: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-digit' };

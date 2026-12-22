@@ -499,7 +499,7 @@
     height: var(--sp-switch-h);
     flex-shrink: 0;
     border-radius: var(--radius-full);
-    background: var(--border);
+    background: var(--border-control);
     transition: background var(--duration-fast) var(--ease);
 }
 

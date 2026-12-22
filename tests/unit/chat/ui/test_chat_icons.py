@@ -130,6 +130,41 @@ def test_a_reply_without_an_icon_is_still_the_title():
     assert calls.call_count == 1
 
 
+@pytest.mark.parametrize(
+    "written, shown",
+    [
+        ("laptop for video editing", "Laptop for video editing"),
+        ("documentos para tirar passaporte", "Documentos para tirar passaporte"),
+        ("übung für morgen", "Übung für morgen"),
+        ("¿cómo quitar una mancha?", "¿Cómo quitar una mancha?"),
+        ("don't panic", "Don't panic"),
+        ("half-marathon plan", "Half-marathon plan"),
+        ("a trip", "A trip"),
+        # Already right, or a name with its own spelling.
+        ("Laptop for editing", "Laptop for editing"),
+        ("iPhone battery drain", "iPhone battery drain"),
+        ("eBay listing", "eBay listing"),
+        ("useEffect runs twice", "useEffect runs twice"),
+        ("main.py crashes", "main.py crashes"),
+        ("snake_case names", "snake_case names"),
+        ("npm install fails", "npm install fails"),
+        ("3 days in Lisbon", "3 days in Lisbon"),
+        ("[hidden] reset", "[hidden] reset"),
+        # No upper case to give.
+        ("السفر إلى لشبونة", "السفر إلى لشبونة"),
+        ("東京の夜", "東京の夜"),
+        ("", ""),
+    ],
+)
+def test_a_title_starts_with_a_capital(written, shown):
+    assert ch._capitalize_title(written) == shown
+
+
+def test_the_models_lower_case_title_is_shown_with_a_capital():
+    title, _ = _titled("laptop for video editing\ncomputer", "laptop for editing video")
+    assert (title, title.icon) == ("Laptop for video editing", "computer")
+
+
 def test_a_greeting_with_an_icon_still_has_no_topic():
     with pytest.raises(ch._NoTopicYet):
         _titled("none\nchat", "hi")
