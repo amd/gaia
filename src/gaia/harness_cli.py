@@ -262,6 +262,15 @@ def saved_hybrid_setting(args) -> Optional[str]:
     return setting if is_hybrid_model(getattr(config, setting)) else None
 
 
+def run_chose_reader(args) -> bool:
+    """Whether the run names its own image reader, or its server or settings
+    file isn't GAIA's, so GAIA picks none."""
+    if args.print_config or getattr(args, "print_other_server", False):
+        return True
+    switches = {"--vision-model", "--no-vision", "--bare"}
+    return bool(switches & set(passed_switch_names(args)))
+
+
 def vision_reader_switch(args, base_url: Optional[str]) -> List[str]:
     """``--vision-model`` naming the model GAIA reads pictures with, when that
     isn't the chat model gaiacpp would send them to, or ``--no-vision`` when no
@@ -273,9 +282,7 @@ def vision_reader_switch(args, base_url: Optional[str]) -> List[str]:
     is added when the run names its own reader, or its server or settings file
     isn't GAIA's.
     """
-    if args.print_config or getattr(args, "print_other_server", False):
-        return []
-    if {"--vision-model", "--no-vision", "--bare"} & set(passed_switch_names(args)):
+    if run_chose_reader(args):
         return []
     from gaia.config import GaiaConfig
     from gaia.llm.lemonade_client import (
@@ -486,6 +493,12 @@ def run_print(args, harness: str) -> int:
             busy = LemonadeManager.busy_notice()
             if busy:
                 # Picking an image reader would wait out two more timeouts.
+                if not run_chose_reader(args):
+                    busy += (
+                        " No image reader was chosen for this run, so any image "
+                        "goes to the chat model. Pass --vision-model <id> to "
+                        "choose one."
+                    )
                 print(f"⏳ gaia: {busy}", file=sys.stderr, flush=True)
             else:
                 vision = vision_reader_switch(args, reached or args.base_url)

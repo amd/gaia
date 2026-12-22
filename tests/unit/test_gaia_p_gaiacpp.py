@@ -1069,7 +1069,25 @@ def test_a_busy_model_server_skips_picking_a_reader_and_says_so(
     assert _main(monkeypatch, ["-p", "hi", "--model", _CLOUD]) == 0
     assert started == [[str(gaiacpp), "-p", "--model", _CLOUD, "--", "hi"]]
     assert reader.asked == []
-    assert "is busy" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert err.count("is busy") == 1
+    assert "No image reader was chosen for this run" in err
+    assert "Pass --vision-model <id> to choose one." in err
+
+
+def test_a_busy_model_server_still_passes_the_users_reader(
+    monkeypatch, capsys, gaiacpp, started, reader, server
+):
+    _busy_server(monkeypatch, server)
+    argv = ["-p", "hi", "--model", _CLOUD, "--vision-model", _GEMMA]
+    assert _main(monkeypatch, argv) == 0
+    assert started == [
+        [str(gaiacpp), "-p", "--model", _CLOUD, "--vision-model", _GEMMA, "--", "hi"]
+    ]
+    assert reader.asked == []
+    err = capsys.readouterr().err
+    assert err.count("is busy") == 1
+    assert "--vision-model" not in err
 
 
 def test_a_busy_model_server_keeps_stdout_for_the_answer(
