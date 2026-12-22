@@ -480,7 +480,8 @@ TEST_F(GaiacppCli, DisallowedToolsAreNeitherOfferedNorRunAndATypoStopsTheRun) {
     mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
     // Comma- and space-separated, repeatable, globs: as the Python agent's flag.
     const gaia::ProcessResult r =
-        run(mock, "", " --yolo --disallowed-tools \"file_w*,bash_execute\" --disallowed-tools \"git_log git_show\"");
+        run(mock, "", " --yolo --disallowed-tools \"file_w*,bash_execute\" --disallowed-tools \"git_log git_show\"",
+            {{"GAIA_DYNAMIC_TOOLS", "0"}});
     ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
     const auto bodies = mock.receivedBodies();
     ASSERT_EQ(bodies.size(), 2u);
