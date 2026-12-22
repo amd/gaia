@@ -12917,3 +12917,74 @@ for (const theme of ['light', 'dark'] as const) {
         expect(share, 'strong colour covers too much of the conversation').toBeLessThan(0.05);
     });
 }
+
+for (const locale of ['ar', 'en']) {
+    // A still picture misses this: the bright copy once slid across beside the word, not on it.
+    test(`the light sweeping over Working lies on the word (${locale})`, async ({ page }) => {
+        await open(page, '', locale, (p) => p.route('**/api/chat/active', (route) => route.fulfill({ json: { session_ids: [SESSIONS[1].id], queued: [], awaiting_user: {} } })).then(() => undefined));
+        await page.emulateMedia({ reducedMotion: 'no-preference' });
+        const word = page.locator('.sb .status-word.is-working');
+        await expect(word).toBeVisible();
+        await expect(word.locator('.status-sweep')).toHaveCSS('display', 'block');
+        // The two moves cancel at every moment, so the copy stays where it is laid out.
+        const drift = await page.evaluate(() => {
+            const sweep = document.querySelector('.sb .status-sweep')!;
+            const x = (pseudo?: string) => new DOMMatrix(getComputedStyle(sweep, pseudo).transform).m41;
+            return [0.1, 0.35, 0.5, 0.65, 0.9].map((part) => {
+                for (const a of sweep.getAnimations({ subtree: true })) {
+                    a.pause();
+                    a.currentTime = Number(a.effect!.getTiming().duration) * part;
+                }
+                return Math.abs(x() + x('::before'));
+            });
+        });
+        expect(Math.max(...drift)).toBeLessThan(0.1);
+        // Held still and unmasked, the copy must cover the word's own letters.
+        await page.addStyleTag({ content: '.status-sweep, .status-sweep::before { animation: none !important; } .status-sweep { mask-image: none !important; -webkit-mask-image: none !important; }' });
+        const box = (await word.boundingBox())!;
+        const clip = { x: box.x - 4, y: box.y, width: box.width + 8, height: box.height + 8 };
+        const shot = async () => (await page.screenshot({ clip })).toString('base64');
+        await page.evaluate(() => document.fonts.ready);
+        // Two equal pictures in a row: the last frame has been painted.
+        const still = async (take: () => Promise<string>) => {
+            let last = await take();
+            for (let n = 0; n < 20; n++) {
+                await page.waitForTimeout(100);
+                const next = await take();
+                if (next === last) return next;
+                last = next;
+            }
+            throw new Error('the word never held still');
+        };
+        const lit = await still(shot);
+        await word.locator('.status-sweep').evaluate((e) => { (e as HTMLElement).style.visibility = 'hidden'; });
+        const plain = await still(shot);
+        const m = await page.evaluate(async (shots) => {
+            const read = async (data: string) => {
+                const img = new Image();
+                img.src = `data:image/png;base64,${data}`;
+                await img.decode();
+                const c = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height });
+                const ctx = c.getContext('2d')!;
+                ctx.drawImage(img, 0, 0);
+                return ctx.getImageData(0, 0, img.width, img.height).data;
+            };
+            const [a, b] = [await read(shots[0]), await read(shots[1])];
+            let changed = 0;
+            let stray = 0;
+            let blank = 0;
+            const bare = (p: number) => [0, 1, 2].every((k) => Math.abs(b[p + k] - b[k]) < 12);
+            for (let i = 0; i < a.length; i += 4) {
+                if (bare(i)) blank++;
+                if (![0, 1, 2].some((k) => Math.abs(a[i + k] - b[i + k]) > 16)) continue;
+                changed++;
+                // Painted where the word itself has no ink.
+                if (bare(i)) stray++;
+            }
+            return { changed, stray, blank: blank / (a.length / 4) };
+        }, [lit, plain]);
+        expect(m.blank, 'the corner pixel is not the background').toBeGreaterThan(0.4);
+        expect(m.changed, 'the copy paints nothing').toBeGreaterThan(20);
+        expect(m.stray, `the bright copy is drawn beside the word: ${JSON.stringify(m)}`).toBeLessThanOrEqual(2);
+    });
+}

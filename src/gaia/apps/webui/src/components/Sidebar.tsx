@@ -19,7 +19,7 @@ import { useDeviceStore } from '../stores/deviceStore';
 import * as api from '../services/api';
 import { log } from '../utils/logger';
 import {
-    groupSessionsForList, hiddenAutomatedCount, sessionRowStatus, type ListGroup, type LiveRuns, type RowStatus,
+    groupSessionsForList, hiddenAutomatedCount, isAutomated, sessionRowStatus, type ListGroup, type LiveRuns, type RowStatus,
 } from '../utils/sessionGrouping';
 import { placeInLine } from '../utils/chatAlerts';
 import { formatShortcut } from '../utils/platform';
@@ -518,7 +518,10 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
     // Ticks once a minute, for the "6m" at the end of a row; the rows redraw only when their own text changes.
     const [now, setNow] = useState(() => Date.now());
     useEffect(() => setVisibleInterval(() => setNow(Date.now()), 60_000), []);
-    const twinTimes = useMemo(() => sameTitleTimes(shownSessions, today, t), [shownSessions, today, t]);
+    const twinTimes = useMemo(
+        () => sameTitleTimes(showAutomated ? shownSessions : shownSessions.filter((s) => !isAutomated(s)), today, t),
+        [shownSessions, showAutomated, today, t],
+    );
     const results = useMemo(() => (q ? groups.flatMap((g) => g.sessions) : []), [q, groups]);
     const picked = activeIdx >= 0 && results.length > 0 ? results[Math.min(activeIdx, results.length - 1)] : undefined;
 
