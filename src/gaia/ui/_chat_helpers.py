@@ -3404,7 +3404,9 @@ MODEL_UNAVAILABLE = "model_unavailable"
 REPLY_CUT = "reply_cut"
 
 #: Causes that switching to the other agent would not fix.
-_NOT_THE_AGENTS_FAULT = frozenset({MODEL_SERVER_DOWN, MODEL_UNAVAILABLE, REPLY_CUT})
+_NOT_THE_AGENTS_FAULT = frozenset(
+    {MODEL_SERVER_DOWN, MODEL_UNAVAILABLE, REPLY_CUT, DISK_FULL}
+)
 
 
 class ModelServerDownError(RuntimeError):

@@ -375,3 +375,11 @@ def test_a_message_that_cannot_be_saved_ends_the_stream_with_the_reason(client):
     # The chat is free again: a second send isn't refused as already running.
     with patch.object(ChatDatabase, "begin_turn", side_effect=_sqlite_full()):
         assert client.post("/api/chat/send", json=body).status_code == 200
+
+
+def test_a_full_disk_does_not_name_the_agent_as_what_failed():
+    from gaia.daemon.sidecars import fetch
+
+    with patch.object(helpers, "_turn_program", return_value=fetch.NATIVE_FLAGSHIP):
+        assert helpers._failed_turn_program("gaia", "agent_failed") == "gaiacpp"
+        assert helpers._failed_turn_program("gaia", DISK_FULL) is None
