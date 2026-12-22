@@ -791,6 +791,23 @@ error. To run the chat model in the cloud instead, see
     reach safe mode.
   </Accordion>
 
+  <Accordion title="GAIA says its chat list or settings file is damaged" icon="file-circle-exclamation">
+    `~/.gaia/chat/gaia_chat.db` or `~/.gaia/config.json` can't be read, often
+    after a power cut or a full disk. GAIA checks both each time the app starts and
+    stops there instead of retrying. Press the button on the screen, or close
+    GAIA and run `gaia repair chats` or `gaia repair settings`.
+
+    A damaged `~/.gaia/memory.db` doesn't stop GAIA from opening, but every
+    message fails with "GAIA's memory file is damaged". Press **Open Memory** under
+    the reply, then **Repair memory**, or run `gaia repair memory`.
+
+    The damaged file is kept under a dated name beside the new one. A chat list
+    gets back every row that can still be read; settings go back to defaults. A
+    database another program has locked, or a full disk, is not damage: close the
+    other program or free some space, then start GAIA again. More in the
+    [desktop app guide](/guides/agent-ui/settings#troubleshooting).
+  </Accordion>
+
   <Accordion title="GAIA can't write to its folder" icon="folder-closed">
     GAIA stops at launch with a "GAIA can't start" dialog that names its folder
     (`.gaia` in your home folder) and the error, often `EPERM` or `EACCES`.

@@ -1579,6 +1579,30 @@ for (const locale of ['ar', 'en']) {
         await reply.screenshot({ path: info.outputPath(`failed-turn-open-${locale}.png`) });
     });
 
+    test(`a turn that failed on damaged memory offers Open Memory (${locale})`, async ({ page }) => {
+        const said = "GAIA's memory file is damaged: C:\\Users\\you\\.gaia\\memory.db. Nothing was changed. "
+            + 'Open Memory and press Repair memory to set it aside and keep the memories that can still be read.';
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await withMemory(p);
+            await p.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) => route.fulfill({ json: {
+                messages: [
+                    { id: 1, session_id: ANSWER_SESSION, role: 'user', content: 'Say hello.', created_at: NOW.toISOString(), rag_sources: null },
+                    {
+                        id: 2, session_id: ANSWER_SESSION, role: 'assistant', content: said, created_at: NOW.toISOString(), rag_sources: null,
+                        agent_steps: [{ id: 1, type: 'error', label: 'Error', detail: said, active: false, success: false }],
+                    },
+                ],
+                total: 2,
+            } }));
+        });
+        const reply = page.locator('.msg-error');
+        await expect(reply.locator('.msg-failed-lead')).toBeVisible();
+        await shot(page, `chat-memory-damaged-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        await reply.locator('.msg-try-again', { hasText: 'Open Memory' }).click();
+        await expect(page.locator('.memory-dashboard-page')).toBeVisible();
+    });
+
     test(`a failed turn's Settings button lands on the setting it names (${locale})`, async ({ page }) => {
         const worded = "There is no model called `no-such-model-xyz-123` to download: the model server doesn't list it. "
             + 'If you typed this model ID yourself, clear it under Settings > Advanced > Custom model ID.';
@@ -8100,6 +8124,46 @@ for (const locale of ['ar', 'en']) {
         if (locale === 'ar') expect(await untranslated(page, '.connection-banner')).toEqual([]);
     });
 
+    for (const kind of ['chats', 'settings'] as const) {
+        test(`a damaged ${kind} file: named, repaired on a click, and where the old one is (${locale})`, async ({ page }) => {
+            await open(page, '', locale, async (p) => {
+                await withCrashedBackend(p, 'stopped', NOW.getTime());
+                await p.addInitScript((which) => {
+                    const bridge = (window as unknown as { gaiaAPI: { backend: Record<string, () => Promise<Record<string, unknown>>> } }).gaiaAPI.backend;
+                    const read = bridge.getState;
+                    const file = which === 'chats' ? 'chat\\gaia_chat' : 'config';
+                    const ext = which === 'chats' ? 'db' : 'json';
+                    const home = 'C:\\Users\\you\\.gaia\\';
+                    const damagedFile = { kind: which, path: `${home}${file}.${ext}`, reason: 'database disk image is malformed' };
+                    bridge.getState = async () => ({ ...(await read()), lastExit: null, damagedFile });
+                    let tries = 0;
+                    bridge.repairDamaged = async () => {
+                        tries += 1;
+                        if (tries === 1) throw new Error(`Could not set ${damagedFile.path} aside: another program may have it open.`);
+                        return { kind: which, keptAt: `${home}${file}.damaged-20261221-131500.${ext}`, chats: 12, messages: 340 };
+                    };
+                }, kind);
+                await p.route('**/api/**', (route) => route.abort('connectionrefused'));
+            });
+            const screen = page.locator('.startup--failed');
+            const button = screen.locator('.btn-primary');
+            await expect(button).toBeVisible();
+            await screen.locator('summary').click();
+            await shot(page, `damaged-${kind}-${locale}`);
+            expect(await audit(page)).toEqual([]);
+            await button.click();
+            await expect(screen.locator('.startup-failed-error')).toBeVisible();
+            await shot(page, `damaged-${kind}-failed-${locale}`);
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.startup--failed', 'pre, .startup-failed-error bdi')).toEqual([]);
+            await button.click();
+            await expect(screen.locator('pre')).toContainText('.damaged-20261221-131500.');
+            await shot(page, `damaged-${kind}-done-${locale}`);
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.startup--failed', 'pre')).toEqual([]);
+        });
+    }
+
     test(`a backend that never started: a plain heading, Restart GAIA, and the reason under Details (${locale})`, async ({ page }) => {
         const missing = "GAIA's backend program is missing, so GAIA can't start: the app's files are incomplete. Reinstall GAIA from https://amd-gaia.ai/#install. Looked for /Applications/GAIA.app/Contents/Resources/core/gaia, /Users/you/.gaia/venv/bin/gaia and for gaia on PATH.";
         await open(page, '', locale, async (p) => {
@@ -11028,6 +11092,37 @@ for (const locale of ['ar', 'en']) {
             await page.locator('.mem-goals-add-form .mem-goals-form-row .btn-primary').click();
             await expect(page.locator('.mem-goals-add-form [role="alert"]')).toContainText('file is not a database');
             await checkMemory(page, locale, 'goals-damaged');
+        });
+
+        test('a damaged memory file: named, a refused repair, then what came back', async ({ page }) => {
+            const home = 'C:\\Users\\you\\.gaia\\';
+            let repaired = false;
+            await openMemory(page, locale);
+            await page.route('**/api/memory/health', (route) => route.fulfill({
+                json: repaired ? { damaged: false, path: null, reason: null }
+                    : { damaged: true, path: `${home}memory.db`, reason: 'file is not a database' },
+            }));
+            await page.route('**/api/memory/knowledge?**', (route) => (repaired ? route.fallback()
+                : route.fulfill({ status: 500, json: { detail: 'Internal server error' } })));
+            let tries = 0;
+            await page.route('**/api/memory/repair', (route) => {
+                tries += 1;
+                if (tries === 1) return route.fulfill({ status: 409, json: { detail: 'A reply is running. Repair the memory once it finishes.' } });
+                repaired = true;
+                return route.fulfill({ json: { kept_at: `${home}memory.damaged-20261221-131500.db`, memories: 48 } });
+            });
+            await page.locator('.sb').getByRole('button', { name: /Usage|الاستخدام/ }).first().click();
+            await expect(page.locator('.memory-dashboard-page')).toHaveCount(0);
+            await page.locator('.sb').getByRole('button', { name: /Memory/ }).first().click();
+            const box = page.locator('.mem-damaged');
+            await expect(box.locator('.btn-primary')).toBeVisible();
+            await checkMemory(page, locale, 'damaged');
+            await box.locator('.btn-primary').click();
+            await expect(box.locator('.mem-damaged-error')).toBeVisible();
+            await checkMemory(page, locale, 'damaged-refused');
+            await box.locator('.btn-primary').click();
+            await expect(box).toContainText('memory.damaged-20261221-131500.db');
+            await checkMemory(page, locale, 'damaged-repaired');
         });
 
         test('profile setup, before and after a discovery run', async ({ page }) => {

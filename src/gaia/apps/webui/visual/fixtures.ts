@@ -448,6 +448,7 @@ const ROUTES: Record<string, unknown> = {
     'GET /schedules': SCHEDULES,
     'GET /automations': { automations: [], delivers: true },
     'GET /goals/health': { error: null },
+    'GET /memory/health': { damaged: false, path: null, reason: null },
     'GET /documents': DOCUMENTS,
     // The Documents dialog asks which folders are still being added when it opens.
     'GET /documents/index-jobs': { jobs: [] },

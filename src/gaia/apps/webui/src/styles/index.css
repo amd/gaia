@@ -1029,6 +1029,12 @@ textarea:focus-visible {
     gap: 8px;
 }
 
+.startup-failed-error {
+    color: var(--danger);
+    font-size: 13px;
+    overflow-wrap: anywhere;
+}
+
 .startup-failed-details {
     color: var(--text-secondary);
     font-size: 13px;

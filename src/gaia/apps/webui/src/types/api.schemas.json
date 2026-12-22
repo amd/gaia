@@ -9220,6 +9220,43 @@
     "title": "MemoryEntity",
     "type": "object"
   },
+  "MemoryHealthResponse": {
+    "additionalProperties": true,
+    "description": "The damaged memory file, or nulls when it is sound.",
+    "properties": {
+      "damaged": {
+        "title": "Damaged",
+        "type": "boolean"
+      },
+      "path": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Path"
+      },
+      "reason": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Reason"
+      }
+    },
+    "required": [
+      "damaged"
+    ],
+    "title": "MemoryHealthResponse",
+    "type": "object"
+  },
   "MemoryKnowledgeItem": {
     "additionalProperties": true,
     "description": "One knowledge row (the embedding BLOB is never sent).",
@@ -9674,6 +9711,26 @@
       "system_context"
     ],
     "title": "MemoryReinitializeResponse",
+    "type": "object"
+  },
+  "MemoryRepairResponse": {
+    "additionalProperties": true,
+    "description": "Where the damaged file is kept, and how many memories came back.",
+    "properties": {
+      "kept_at": {
+        "title": "Kept At",
+        "type": "string"
+      },
+      "memories": {
+        "title": "Memories",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "kept_at",
+      "memories"
+    ],
+    "title": "MemoryRepairResponse",
     "type": "object"
   },
   "MemorySession": {

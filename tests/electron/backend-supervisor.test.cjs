@@ -323,3 +323,35 @@ test("Restart GAIA from running that fails terminally stops at once, with no ret
   expect(onStopped).not.toHaveBeenCalled();
 });
 
+
+const DAMAGED = { kind: "chats", path: "/home/u/.gaia/chat/gaia_chat.db", reason: "database disk image is malformed" };
+
+test("a damaged file stops at once: no retry, no crash dialog, and the file is named", () => {
+  const onStopped = jest.fn();
+  const h = harness({ onStopped });
+  h.sup.running(5000);
+  h.sup.damaged(DAMAGED);
+  expect(h.last()).toMatchObject({ status: "stopped", port: null, damagedFile: DAMAGED, lastError: DAMAGED.reason });
+  expect(h.pending()).toHaveLength(0);
+  expect(onStopped).not.toHaveBeenCalled();
+});
+
+test("a restart that finds a damaged file stops there, and the next restart clears it", async () => {
+  const onStopped = jest.fn();
+  const h = harness({ onStopped });
+  h.sup.running(5000);
+  h.sup.restartNow();
+  h.sup.damaged(DAMAGED);
+  expect(h.last().status).toBe("restarting");
+  h.starts[0].reject(Object.assign(new Error(DAMAGED.reason), { terminal: true, damagedFile: DAMAGED }));
+  await h.settle();
+  expect(h.last()).toMatchObject({ status: "stopped", damagedFile: DAMAGED });
+  expect(h.pending()).toHaveLength(0);
+  expect(onStopped).not.toHaveBeenCalled();
+
+  h.sup.restartNow();
+  expect(h.last()).toMatchObject({ status: "restarting", damagedFile: null });
+  h.starts[1].resolve({ port: 6000 });
+  await h.settle();
+  expect(h.last()).toMatchObject({ status: "running", damagedFile: null });
+});

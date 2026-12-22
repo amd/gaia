@@ -4702,6 +4702,31 @@ the connector with `gaia connectors configure mcp-tavily --set TAVILY_API_KEY=tv
 
 ---
 
+### Repair Command
+
+Set a damaged GAIA file aside so GAIA can use a sound one. Close GAIA before you run it.
+
+```bash
+gaia repair chats      # ~/.gaia/chat/gaia_chat.db
+gaia repair settings   # ~/.gaia/config.json
+gaia repair memory     # ~/.gaia/memory.db
+```
+
+`chats` puts back every chat and message that can still be read. `settings` starts
+again with default settings. `memory` keeps the memories that can still be read. Either way the damaged file is kept beside the new one
+under a dated name, such as `gaia_chat.damaged-20261221-131500.db`, and a file that
+isn't damaged is left alone.
+
+| Option | Description |
+|--------|-------------|
+| `--json` | Print the result as JSON: `kind`, `kept_at` (`null` when nothing was damaged), `chats`, `messages` and `memories` |
+
+It exits 0 when it is done or nothing was damaged, and 1 when the repair could not
+finish; the error says why. `gaia chat --ui` and `gaia init --agent-only` exit 65
+when a damaged file stops them.
+
+---
+
 ### Diagnostics Command
 
 Bundle system info and logs into a tarball for bug reports. When GAIA uses a
@@ -4753,7 +4778,7 @@ Most commands support these options. They come from a shared parent parser, so
 despite the name they are **not** accepted by `gaia agent`, `gaia cache`,
 `gaia config`, `gaia connectors`, `gaia daemon`, `gaia diagnostics`, `gaia engineering`,
 `gaia gateway`, `gaia hub`, `gaia init`, `gaia knowledge`, `gaia lemonade`, `gaia memory`, `gaia model`,
-`gaia project`, `gaia skill` or `gaia trust` — passing one there fails with `unrecognized arguments`.
+`gaia project`, `gaia repair`, `gaia skill` or `gaia trust` — passing one there fails with `unrecognized arguments`.
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|

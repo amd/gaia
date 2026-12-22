@@ -7,7 +7,7 @@ import type { SettingsSection } from '../stores/chatStore';
 import { diskFullRef, localizeDiskFull } from './diskFull.core';
 
 /** What a failed turn's card is headed with. */
-export type FailedTurnKind = 'modelUnavailable' | 'modelLoad' | 'context' | 'unknown';
+export type FailedTurnKind = 'modelUnavailable' | 'modelLoad' | 'context' | 'memoryDamaged' | 'unknown';
 
 export interface FailedTurn {
     kind: FailedTurnKind;
@@ -45,7 +45,11 @@ const SECTION_LABELS: Record<string, SettingsSection> = {
 };
 const SECTION_RE = /Settings\s*(?:>|›|→)\s*(General|Setup|Agent & model|Agent|Model provider|Run mode|Model|Permissions|Skills|Connectors|Messaging|Automations|Memory|Privacy|Notifications|Read aloud|Advanced|Developer|About)\b/g;
 
+/** Both agents open with this (`DamagedMemoryError`, `gaia_agent.cpp`). */
+const MEMORY_DAMAGED_RE = /GAIA's memory file is damaged: /;
+
 function kindOf(text: string): FailedTurnKind {
+    if (MEMORY_DAMAGED_RE.test(text)) return 'memoryDamaged';
     if (MODEL_UNAVAILABLE_RE.test(text)) return 'modelUnavailable';
     if (MODEL_LOAD_RE.test(text)) return 'modelLoad';
     if (CONTEXT_RE.test(text)) return 'context';
@@ -57,7 +61,7 @@ export function describeFailedTurn(content: string): FailedTurn {
     const text = failedTurnDetails(content);
     const kind = kindOf(text);
     // Length-capped: a long answer that only mentions a command is not an error dump.
-    const raw = RAW_RE.test(text) || (text.length < RAW_MAX_CHARS && COMMAND_RE.test(text));
+    const raw = kind === 'memoryDamaged' || RAW_RE.test(text) || (text.length < RAW_MAX_CHARS && COMMAND_RE.test(text));
     const sections: SettingsSection[] = kind === 'modelUnavailable' || kind === 'modelLoad' ? ['model'] : [];
     for (const match of text.matchAll(SECTION_RE)) {
         const section = SECTION_LABELS[match[1].toLowerCase()];
