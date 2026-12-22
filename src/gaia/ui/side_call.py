@@ -54,9 +54,9 @@ def ask_resident_model(
     client.retry_policy = RetryPolicy(max_attempts=1)
     # A thinking model would spend a short budget reasoning and answer nothing.
     kwargs: Dict[str, Any] = dict(no_thinking_kwargs(model_id))
-    if local and not kwargs and model_id.upper().endswith("GGUF"):
-        # Gemma 4 registers no switch, yet reasons on a short prompt; llama.cpp
-        # ignores the field in a template that has no such switch.
+    if local and not kwargs and model_id.upper().endswith(("GGUF", "-LOOM")):
+        # Gemma 4 and an unregistered Loom build reason on a short prompt with no
+        # switch; llama.cpp ignores the field in a template that has no such switch.
         kwargs = {"chat_template_kwargs": {"enable_thinking": False}}
     budget = max_tokens + reasoning_headroom(model_id) if local else cloud_max_tokens
     # One lease over the residency check and the call, so the model can't be
