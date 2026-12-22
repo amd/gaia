@@ -20,6 +20,7 @@
 
 #include "gaia/clean_console.h"
 #include "gaia/secrets.h"
+#include "gaia/shell_guard.h"
 #include "long_option.h"
 #include "text_util.h"
 #include "path_utils.h"
@@ -502,9 +503,10 @@ bool splitShellCommand(const std::string& line, bool posixShell, std::vector<std
 }
 
 // Throwing away output or merging stderr writes nothing. Each shell has its
-// own null device; the other shell's name would be a real file.
+// own null device; the other shell's name would be a real file, save nul in
+// Git Bash, which bashCommandAsRun() sends to /dev/null.
 std::string dropQuietRedirects(const std::string& command, bool posixShell) {
-    std::string cmd = " " + command + " ";
+    std::string cmd = " " + (posixShell ? bashCommandAsRun(command) : command) + " ";
     if (!posixShell) {
         for (const char* q : {" 2>nul ", " >nul ", " 2>&1 "}) {
             for (size_t at; (at = cmd.find(q)) != std::string::npos;) cmd.replace(at, std::strlen(q), " ");

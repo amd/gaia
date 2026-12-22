@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/process.h"
+#include "gaia/shell_guard.h"
 #include "gaia/types.h"
 #include "gaia/utf8.h"
 
@@ -1477,7 +1478,7 @@ ProcessResult runSessionScript(
     // bookkeeping; on Windows it must be a .cmd for `call` to accept it.
     std::string commandFile;
     // Under cmd.exe the script calls this file from the temp folder: see buildScript.
-    if (!writeTempFile(scriptExt, (posixScript ? std::string() : std::string("@popd\r\n")) + command + "\n",
+    if (!writeTempFile(scriptExt, (posixScript ? bashCommandAsRun(command) : "@popd\r\n" + command) + "\n",
                        commandFile)) {
         result.exitCode = -1;
         result.stderr_output = tempError;

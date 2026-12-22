@@ -765,6 +765,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_native_tool_calls.cpp
         tests/test_decision.cpp
         tests/test_security.cpp
+        tests/test_null_redirects.cpp
         tests/test_gh_policy.cpp
         tests/test_sse_parser.cpp
         tests/test_process.cpp

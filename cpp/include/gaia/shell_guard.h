@@ -76,4 +76,12 @@ struct ShellJudgement {
 GAIA_API ShellJudgement judgeShellCommand(const std::string& command, const std::string& cwd,
                                           const std::map<std::string, std::string>& env, const Workspace* ws);
 
+/// `command` with each bash redirect to cmd.exe's null device (`2>nul`, `> NUL`, `&>nul:`) sent to
+/// /dev/null. Text in quotes and heredocs, and any other name (`nul.txt`, `dir/nul`), stays as written.
+GAIA_API std::string nulRedirectsToDevNull(const std::string& command);
+
+/// The line bash is given for `command`: on Windows nulRedirectsToDevNull(), because bash there would
+/// make a file named nul, which Explorer and `del` can't delete. Elsewhere `command`.
+GAIA_API std::string bashCommandAsRun(const std::string& command);
+
 }  // namespace gaia

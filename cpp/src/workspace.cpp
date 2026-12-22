@@ -5,6 +5,7 @@
 #include "gaia/ignore.h"
 #include "gaia/secrets.h"
 #include "gaia/security.h"
+#include "gaia/shell_guard.h"
 #include "long_option.h"
 #include "path_utils.h"
 #include "sha256.h"
@@ -1028,7 +1029,7 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
     if (written.size() > kMaxCommandBytes) return tooLong(written.size());
 #ifdef _WIN32
     // cmd.exe expands %NAME% before any program sees the line.
-    const std::string command = posixShell ? written : expandCmdVariables(written);
+    const std::string command = posixShell ? bashCommandAsRun(written) : expandCmdVariables(written);
     if (command.size() > kMaxCommandBytes) return tooLong(command.size());
 #else
     const std::string& command = written;

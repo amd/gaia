@@ -222,7 +222,9 @@ public:
 /// bash is present — Git Bash, MSYS, WSL, which `BashTools::detectShell()`
 /// prefers — none of this applies and commands run as ordinary shell script.
 ///
-/// Two further properties of the generated script are worth knowing:
+/// Three further properties of the generated script are worth knowing:
+///   - Under bash on Windows, a redirect to `nul` goes to `/dev/null`: bash
+///     would make a file of that name, which Windows can't easily delete.
 ///   - stdin is `/dev/null`. An interactive command (`git commit` opening an
 ///     editor, `sudo`, `npm login`) returns immediately instead of sitting
 ///     until the timeout, because a tool call has no way to answer it.
