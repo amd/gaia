@@ -74,7 +74,7 @@ SETTINGS_GROUPS: Dict[str, Tuple[str, ...]] = {
     "General": ("general", "about"),
     "Models": ("agent", "model", "images", "voice", "setup"),
     "Abilities": ("features", "skills", "automations", "browser"),
-    "Connections": ("connectors", "messaging", "devices"),
+    "Connectors": ("connectors", "messaging", "devices"),
     "Memory": ("memory",),
     "Notifications": ("notifications",),
     "Safety and privacy": ("permissions", "privacy"),

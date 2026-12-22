@@ -17,7 +17,7 @@ kinds of connectors:
 
 Three caller surfaces share the same vault, keyring, and grants file:
 **SDK** (direct Python import), **CLI** (`gaia connectors …`), and
-**Agent UI** (Settings → Connections → Connectors page).
+**Agent UI** (Settings → Connectors page).
 
 ## Catalog
 
@@ -390,7 +390,7 @@ class GmailAgent(Agent):
         return (
             "Call list_recent_messages when asked about the inbox. If it returns "
             "AGENT_NOT_GRANTED or NOT_CONNECTED, tell the user which grant or "
-            "connection to add in Settings → Connections → Connectors."
+            "connection to add in Settings → Connectors."
         )
 
     def _register_tools(self) -> None:
@@ -403,7 +403,7 @@ class GmailAgent(Agent):
 ```
 
 `format_connector_error` turns the two states a user can fix — `AGENT_NOT_GRANTED`
-and `NOT_CONNECTED` — into a message naming the Settings → Connections → Connectors step, so the
+and `NOT_CONNECTED` — into a message naming the Settings → Connectors step, so the
 model can relay it instead of guessing. An `mcp_server` connector (GitHub, Tavily, …)
 hands back its configured environment instead of a token:
 `get_credential_sync("mcp-github", required_scopes=["use"])["env"]["GITHUB_PERSONAL_ACCESS_TOKEN"]`
@@ -449,7 +449,7 @@ hatch. Pass `agent_id=` explicitly there if you want the grant enforced anyway.
 
 If instead your agent loads MCP servers dynamically at runtime (from
 `~/.gaia/mcp_servers.json`) rather than declaring specific connectors, set
-`CONSUMES_MCP_SERVERS = True` so the Settings → Connections → Connectors "Active for"
+`CONSUMES_MCP_SERVERS = True` so the Settings → Connectors "Active for"
 panel lists it for every `mcp_server` connector:
 
 ```python
@@ -495,10 +495,10 @@ Other agents still need an explicit activation.
 | Flagship sees its tools | After you activate it | Until you deactivate it |
 | Other agents see its tools | After you activate it | After you activate it |
 | Grant needed | Yes (auto-created on activate) | No — GAIA holds no credential for it |
-| Setup form and Disconnect | Settings → Connections → Connectors | Edit `mcp_servers.json` |
+| Setup form and Disconnect | Settings → Connectors | Edit `mcp_servers.json` |
 
 A server in the global `mcp_servers.json` is listed beside the catalog in
-Settings → Connections → Connectors, `gaia connectors list` (its row has `"custom": true`)
+Settings → Connectors, `gaia connectors list` (its row has `"custom": true`)
 and the TUI's `/connectors`, and is switched with the same calls:
 
 ```bash
@@ -533,7 +533,7 @@ for OAuth tiles for the same reason.
 
 **One-click activation:** activating an agent with no prior grant
 auto-creates a grant using the agent's declared `REQUIRED_CONNECTORS`
-scopes. This is the path Settings → Connections → Connectors → "Active for" takes when
+scopes. This is the path Settings → Connectors → "Active for" takes when
 the user ticks an agent that has never been granted access:
 
 ```python

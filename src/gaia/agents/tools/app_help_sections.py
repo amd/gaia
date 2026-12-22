@@ -1198,7 +1198,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Connect and extend › Connectors",
-        "A connector gives GAIA access to an account or service: Google or Microsoft for mail, calendar and files, GitHub, web search and more. Open **Connectors** in the sidebar (**Settings → Connections → Connectors**) to set one up. GAIA still asks before it acts for you.\n\nMail and calendar tools need a model that offers them. The smaller models GAIA picks for most PCs (Gemma 4 E4B and Qwen3.5) don't, so on those GAIA can't read your mail or calendar until you pick the large model or a cloud model.\n\nSee Connectors for each one's setup.",
+        "A connector gives GAIA access to an account or service: Google or Microsoft for mail, calendar and files, GitHub, web search and more. Open **Connectors** in the sidebar (**Settings → Connectors**) to set one up. GAIA still asks before it acts for you.\n\nMail and calendar tools need a model that offers them. The smaller models GAIA picks for most PCs (Gemma 4 E4B and Qwen3.5) don't, so on those GAIA can't read your mail or calendar until you pick the large model or a cloud model.\n\nSee Connectors for each one's setup.",
     ),
     (
         "agent_ui",
@@ -1268,7 +1268,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Connect and extend › Discord",
-        "Message GAIA from Discord on your phone, and it answers from this PC. Set it up in **Settings → Connections → Messaging**; see Discord for the steps.",
+        "Message GAIA from Discord on your phone, and it answers from this PC. Set it up in **Settings → Connectors → Messaging**; see Discord for the steps.",
     ),
     (
         "agent_ui",
@@ -1503,7 +1503,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Settings and troubleshooting › Settings",
-        "| Group | Section | What's there | Where it's explained |\n|---|---|---|---|\n| **General** | **General** | Language, appearance, colors, resource stats, shortcuts; in the desktop app the tray switches and updates | The tray, updates |\n|  | **About** | The version with **Copy version**; links to what's new, the documentation, the issue tracker and the license | Below |\n| **Models** | **Agent** | The agent program, the model in use, context size and thinking level | The model in use |\n|  | **Model provider** | Where chat runs (Local, AMD LLM Gateway, Cloud), models on this PC, cloud providers and keys, this month's cloud spend | Choose where GAIA runs, Choose a model |\n|  | **Image creation** | The model, size and steps GAIA uses to make pictures | Below |\n|  | **Read aloud** | The voice, the speed, and whether every reply is read | Read aloud |\n|  | **Setup** | What setup chose, and **Run setup again** | Setup in detail |\n| **Abilities** | **Features** | How much of GAIA runs: Automatic, Light, Balanced or Full | Features |\n|  | **Skills** | What GAIA can load and where each skill came from | Skills |\n|  | **Automations** | Reminders, summaries, alerts and triggers | Automations |\n|  | **Browser** | Logins and history imported from your browser, and **Clear browsing data** | Browser pane |\n| **Connections** | **Connectors** | Your accounts and services | Connectors |\n|  | **Messaging** | Discord | Discord |\n|  | **Phones and tablets** | Phones paired with the GAIA phone app; shown only when phone pairing is on | Phone App |",
+        "| Group | Section | What's there | Where it's explained |\n|---|---|---|---|\n| **General** | **General** | Language, appearance, colors, resource stats, shortcuts; in the desktop app the tray switches and updates | The tray, updates |\n|  | **About** | The version with **Copy version**; links to what's new, the documentation, the issue tracker and the license | Below |\n| **Models** | **Agent** | The agent program, the model in use, context size and thinking level | The model in use |\n|  | **Model provider** | Where chat runs (Local, AMD LLM Gateway, Cloud), models on this PC, cloud providers and keys, this month's cloud spend | Choose where GAIA runs, Choose a model |\n|  | **Image creation** | The model, size and steps GAIA uses to make pictures | Below |\n|  | **Read aloud** | The voice, the speed, and whether every reply is read | Read aloud |\n|  | **Setup** | What setup chose, and **Run setup again** | Setup in detail |\n| **Abilities** | **Features** | How much of GAIA runs: Automatic, Light, Balanced or Full | Features |\n|  | **Skills** | What GAIA can load and where each skill came from | Skills |\n|  | **Automations** | Reminders, summaries, alerts and triggers | Automations |\n|  | **Browser** | Logins and history imported from your browser, and **Clear browsing data** | Browser pane |\n| **Connectors** | **Connectors** | Your accounts and services | Connectors |\n|  | **Messaging** | Discord | Discord |\n|  | **Phones and tablets** | Phones paired with the GAIA phone app; shown only when phone pairing is on | Phone App |",
     ),
     (
         "agent_ui",
@@ -1603,7 +1603,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Settings and troubleshooting › Settings › Privacy",
-        "local only, where your data is kept, the **Troubleshooting report** (what GAIA saw when a model failed, saved on this PC and never sent anywhere until you attach it), **Undo history**, **Delete all chats** and **Delete chats older than** a number of days. See Privacy.",
+        "local only, where your data is kept, the **Troubleshooting report** (what GAIA saw when a model failed, saved on this PC and never sent anywhere until you attach it), **Undo history**, **Delete all chats** and **Delete chats older than** a number of days. The two limits, on undo copies and on old chats, change only when you press **Save**, since saving can delete old ones right away. See Privacy.",
     ),
     (
         "agent_ui",

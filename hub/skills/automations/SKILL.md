@@ -20,7 +20,7 @@ GAIA can act without being asked again, through `gaia automation` run with
 `run_shell_command`. Listing never asks; every change shows the user the exact
 command and waits for them to approve it. Results reach the user through
 Discord today, so if `add` says nothing delivers it yet, tell them to connect
-Discord under Settings → Connections → Messaging in the GAIA app.
+Discord under Settings → Connectors → Messaging in the GAIA app.
 
 ## Pick the kind by when GAIA should speak
 

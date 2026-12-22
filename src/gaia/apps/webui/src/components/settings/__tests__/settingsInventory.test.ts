@@ -136,7 +136,7 @@ describe('the options Settings had as 20 flat sections', () => {
     });
 
     it('has eight groups, each section in exactly one', () => {
-        expect(SETTINGS_GROUPS.map((g) => g.id)).toEqual(['general', 'models', 'abilities', 'connections', 'memory', 'notifications', 'safety', 'advanced']);
+        expect(SETTINGS_GROUPS.map((g) => g.id)).toEqual(['general', 'models', 'abilities', 'connectors', 'memory', 'notifications', 'safety', 'advanced']);
         for (const section of SETTINGS_SECTIONS) expect(SETTINGS_GROUPS.filter((g) => g.shown.includes(section)).length).toBeLessThanOrEqual(1);
     });
 });

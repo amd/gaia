@@ -243,6 +243,11 @@
     font-size: 15px;
 }
 
+/* Its list follows the rows to Messaging and phones; the page title already names it. */
+.settings-page[data-group='connectors'] > [data-pane='connectors'] > .settings-pane > .settings-pane-title {
+    display: none;
+}
+
 /* The section the page is named after needs no second heading, nor one its first card repeats. */
 .settings-page:is([data-group='general'], [data-group='models'], [data-group='memory'], [data-group='notifications'], [data-group='advanced'])
     > .settings-page-title + [data-pane] > .settings-pane > .settings-pane-title {

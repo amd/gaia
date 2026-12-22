@@ -1548,7 +1548,7 @@ gaia slack stop
 ### Discord Command
 
 <Card title="Discord" icon="discord" href="/guides/discord">
-  DM the flagship GAIA agent from Discord. Set up from Settings → Connections → Messaging in the Agent UI, or `/discord setup` in the terminal app.
+  DM the flagship GAIA agent from Discord. Set up from Settings → Connectors → Messaging in the Agent UI, or `/discord setup` in the terminal app.
 </Card>
 
 ```bash
@@ -1688,7 +1688,7 @@ Configure MCP servers that your agents can connect to. Servers are saved to `~/.
 
 <Note>
 `gaia mcp add` and `gaia mcp remove` were removed. Set up a catalog server in
-Settings → Connections → Connectors or with `gaia connectors configure <id> --set KEY=VALUE`.
+Settings → Connectors or with `gaia connectors configure <id> --set KEY=VALUE`.
 For a server outside the catalog, add an entry to `~/.gaia/mcp_servers.json`; a
 command for that is planned ([#977](https://github.com/amd/gaia/issues/977)).
 `gaia mcp list` (below) still lists configured servers.

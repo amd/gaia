@@ -215,7 +215,7 @@
             "app": "GAIA desktop app",
             "title": "Settings and troubleshooting › Settings › Connectors",
             "where": [
-              "Settings › Connections › Connectors"
+              "Settings › Connectors"
             ],
             "text_bytes": 43
           },
@@ -223,9 +223,9 @@
             "app": "GAIA desktop app",
             "title": "Connect and extend › Connectors",
             "where": [
-              "Settings › Connections › Connectors"
+              "Settings › Connectors"
             ],
-            "text_bytes": 539
+            "text_bytes": 523
           },
           {
             "app": "GAIA desktop app",
@@ -242,7 +242,7 @@
             }
           ]
         },
-        "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. The user is in the desktop app and may have no terminal: give the way inside the app, never a command to type. GAIA is showing this in the chat, with your answer: a button that opens \"Settings › Connections › Connectors\". Tell the user it is right here in the chat and they can use it now, and name where it lives in the app too. You changed nothing and cannot change app settings yourself."
+        "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. The user is in the desktop app and may have no terminal: give the way inside the app, never a command to type. GAIA is showing this in the chat, with your answer: a button that opens \"Settings › Connectors\". Tell the user it is right here in the chat and they can use it now, and name where it lives in the app too. You changed nothing and cannot change app settings yourself."
       }
     },
     {
@@ -283,7 +283,7 @@
             "app": "GAIA desktop app",
             "title": "Settings and troubleshooting › Settings › Connectors",
             "where": [
-              "Settings › Connections › Connectors"
+              "Settings › Connectors"
             ],
             "text_bytes": 43
           },
@@ -291,9 +291,9 @@
             "app": "GAIA desktop app",
             "title": "Connect and extend › Connectors",
             "where": [
-              "Settings › Connections › Connectors"
+              "Settings › Connectors"
             ],
-            "text_bytes": 539
+            "text_bytes": 523
           },
           {
             "app": "GAIA terminal app",
@@ -911,7 +911,7 @@
             "app": "GAIA desktop app",
             "title": "Settings and troubleshooting › Settings",
             "where": [],
-            "text_bytes": 1547
+            "text_bytes": 1546
           },
           {
             "app": "GAIA desktop app",
@@ -1001,7 +1001,7 @@
             "where": [
               "Settings › Safety and privacy › Privacy"
             ],
-            "text_bytes": 268
+            "text_bytes": 399
           },
           {
             "app": "GAIA desktop app",
@@ -1071,7 +1071,7 @@
             "where": [
               "Settings › Safety and privacy › Privacy"
             ],
-            "text_bytes": 268
+            "text_bytes": 399
           },
           {
             "app": "GAIA desktop app",
