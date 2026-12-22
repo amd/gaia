@@ -9,6 +9,7 @@
 #include "gaia/ignore.h"
 #include "gaia/json_utils.h"
 #include "gaia/local_only.h"
+#include "gaia/memory_store.h"
 #include "gaia/model_registry.h"
 #include "gaia/process.h"
 #include "gaia/secrets.h"
@@ -2825,6 +2826,8 @@ private:
 } // namespace
 
 namespace {
+constexpr const char* kMemoryNotLogged = "[not logged: memory tool]";
+
 // A tool call's arguments for the step log: enough to see what was asked, not a whole file body.
 std::string clippedArgs(const json& args) {
     constexpr size_t kMax = 300;
@@ -2996,14 +2999,17 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
     onToolCallRecorded(turnToolCalls_.back());
     if (stepLogger_) {
         const ToolCallRecord& call = turnToolCalls_.back();
+        const bool memory = MemoryStore::isMemoryCall(call.name, call.args);
         json line = {{"kind", "tool"},
                      {"step", call.step},
                      {"name", call.name},
-                     {"args", clippedArgs(call.args)},
+                     {"args", memory ? kMemoryNotLogged : clippedArgs(call.args)},
                      {"wall_s", std::round(wall * 1000) / 1000},
                      {"ok", call.ok()},
                      {"result_chars", call.output.size()}};
-        if (!call.ok()) line["error"] = call.output.substr(0, utf8Boundary(call.output, 600));
+        if (!call.ok()) {
+            line["error"] = memory ? kMemoryNotLogged : call.output.substr(0, utf8Boundary(call.output, 600));
+        }
         stepLogger_(line);
     }
     return result;
@@ -6023,7 +6029,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     json toolCallLog = json::array();
     for (const auto& call : turnToolCalls_) {
         // Arguments are what make a trace readable; capped so one huge write can't bloat the log.
-        std::string args = maskedArgsText(call.args);
+        std::string args = MemoryStore::isMemoryCall(call.name, call.args) ? kMemoryNotLogged : maskedArgsText(call.args);
         constexpr size_t kMaxLoggedArgs = 2000;
         if (args.size() > kMaxLoggedArgs) {
             // The size of the arguments as sent: masking clipped long strings already.

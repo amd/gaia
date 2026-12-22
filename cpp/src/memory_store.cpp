@@ -588,10 +588,10 @@ bool namesWhatItIs(const std::string& fact) {
 std::optional<json> bareValueRefusal(const std::string& fact) {
     if (fact.find_first_not_of(" \t\r\n") == std::string::npos || namesWhatItIs(fact)) return std::nullopt;
     return json{{"status", "error"},
-                {"error", "Not stored: \"" + fact +
-                              "\" has no words saying what it is, so a later chat could neither find nor use "
-                              "it. Call again with the user's full statement, e.g. \"The office printer is at "
-                              "10.0.0.7\"."}};
+                // The fact is not repeated: a refusal can end up in a logged review note.
+                {"error", "Not stored: the fact has no words saying what it is, so a later chat could neither find "
+                          "nor use it. Call again with the user's full statement, e.g. \"The office printer is at "
+                          "10.0.0.7\"."}};
 }
 
 }  // namespace
@@ -1361,6 +1361,18 @@ bool messageAsks(std::string text, const std::regex& verb) {
 }
 
 }  // namespace
+
+bool MemoryStore::isMemoryCall(const std::string& tool, const json& args) {
+    static const std::set<std::string> kTools = {"remember", "recall", "update_memory", "forget", "forget_everything",
+                                                 "search_past_conversations"};
+    const std::string name = detail::lowerAscii(tool);
+    if (kTools.count(name) > 0) return true;
+    // Recorded under the wrapper's name when it could not be matched to the tool it asks for.
+    if (name != "call_tool" || !args.is_object()) return false;
+    return std::any_of(args.begin(), args.end(), [](const json& v) {
+        return v.is_string() && kTools.count(detail::lowerAscii(v.get<std::string>())) > 0;
+    });
+}
 
 // A whole-memory wipe, not one fact: "forget my address" or "delete the temp files" must still ask.
 bool MemoryStore::asksToForgetEverything(const std::string& userText) {
