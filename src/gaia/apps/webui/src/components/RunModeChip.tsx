@@ -578,8 +578,10 @@ export function RunModeChip() {
             }
             if (connected.length === 0) {
                 // A key that found no models was rejected, or the provider didn't answer.
-                const keyed = inMode.some((g) => g.provider.key_source);
-                return { text: t(keyed ? 'runMode.keyNotWorking' : 'runMode.needsKey'), warning: keyed || currentMode === 'cloud' };
+                const keyed = inMode.find((g) => g.provider.key_source)?.provider;
+                return keyed
+                    ? { text: t('runMode.keyNotWorking', { provider: providerName(t, keyed) }), warning: true }
+                    : { text: t('runMode.needsKey'), warning: currentMode === 'cloud' };
             }
             const failed = connected.find((g) => g.error);
             if (failed && connected.every((g) => g.models.length === 0)) return { text: failed.error!, warning: true };

@@ -11,7 +11,7 @@ import { useChatStore } from '../../stores/chatStore';
 import { cloudProviderName, displayModelName, syncModelAfterSettingChange, useModelStore } from '../../stores/modelStore';
 import { MODE_ICONS, sameListedModel } from '../modelMeta';
 import { useT } from '../../i18n/useT';
-import { GATEWAY_PROVIDER, runModeOfProvider, shownInModelMenus } from '../../utils/providerText';
+import { GATEWAY_PROVIDER, providerName, runModeOfProvider, shownInModelMenus } from '../../utils/providerText';
 import type { ProviderInfo, ProviderModel, RunMode, RunModeId, RunModesView } from '../../types';
 import './RunModeSettings.css';
 
@@ -108,8 +108,9 @@ export function RunModeSettings() {
         const blocked = cloud && lists.some((l) => l.provider.blocked);
         const connected = lists.filter((l) => !l.provider.remote || l.provider.models_discovered);
         const needsKey = cloud && !blocked && connected.length === 0;
-        // A key is saved but found no models: rejected, or the provider is listing none.
-        const keyNotWorking = needsKey && lists.some((l) => l.provider.key_source);
+        // A key is saved but found no models: rejected, or the provider didn't answer.
+        const keyedProvider = needsKey ? lists.find((l) => l.provider.key_source)?.provider : undefined;
+        const keyNotWorking = !!keyedProvider;
         const choices = connected.map((l) => ({ ...l, models: l.models.filter((m) => usable(m, cloud)) }));
         const current = choices.flatMap((l) => l.models).find((m) => sameListedModel(mode.chat.model, m.id));
         const listsLoaded = connected.length > 0 && connected.every((l) => !l.error);
@@ -179,7 +180,9 @@ export function RunModeSettings() {
                 )}
                 {needsKey && (
                     <div className="settings-notice" role="status">
-                        <p>{t(gateway ? 'runMode.settings.gatewayNotConnected' : keyNotWorking ? 'runMode.settings.keyNotWorking' : 'runMode.settings.needsKey')}</p>
+                        <p>{gateway ? t('runMode.settings.gatewayNotConnected')
+                            : keyedProvider ? t('runMode.settings.keyNotWorking', { provider: providerName(t, keyedProvider) })
+                            : t('runMode.settings.needsKey')}</p>
                         <button
                             type="button"
                             className="btn-secondary"

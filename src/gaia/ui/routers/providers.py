@@ -2362,6 +2362,25 @@ def provider_models(
         _raise(e)
 
 
+def _no_models_on_refresh(provider: str) -> ProviderError:
+    # Lemonade reports a count, not why discovery failed, so name both causes.
+    return ProviderError(
+        f"{_name(provider)} found no models: the key may be wrong, "
+        f"or {_name(provider)} didn't answer. Try again, or check "
+        "the key in Settings.",
+        502,
+        reason=CLOUD_NO_MODELS,
+    )
+
+
+def _refreshed(provider: str) -> Dict[str, Any]:
+    """The provider's model list after a refresh; an empty one is a failed refresh."""
+    models = _list_models(provider)
+    if not models:
+        raise _no_models_on_refresh(provider)
+    return {"provider": provider, "models": models, "blocked": False}
+
+
 @router.post(
     "/api/providers/{provider}/refresh",
     response_model=ProviderModelsResponse,
@@ -2380,11 +2399,7 @@ def refresh_provider_models(provider: str) -> Dict[str, Any]:
         )
     if _uses_users_server():
         try:
-            return {
-                "provider": provider,
-                "models": _list_models(provider),
-                "blocked": False,
-            }
+            return _refreshed(provider)
         except ProviderError as e:
             _raise(e)
     from gaia.connectors.credential_wait import (
@@ -2397,11 +2412,7 @@ def refresh_provider_models(provider: str) -> Dict[str, Any]:
         _require_loopback(_base_url())
         # Re-auth would replace the known list with the outage's empty one.
         if _known_models_active(provider):
-            return {
-                "provider": provider,
-                "models": _list_models(provider),
-                "blocked": False,
-            }
+            return _refreshed(provider)
         try:
             key = _usable_key(provider)
         except CredentialStoreLocked as e:
@@ -2418,23 +2429,13 @@ def refresh_provider_models(provider: str) -> Dict[str, Any]:
             if status >= 400:
                 raise _cloud_error(provider, status, result, echo_body=False)
             if not result.get("models_discovered"):
-                raise ProviderError(
-                    f"{_name(provider)} found no models: the key may be wrong, "
-                    f"or {_name(provider)} didn't answer. Try again, or check "
-                    "the key in Settings.",
-                    502,
-                    reason=CLOUD_NO_MODELS,
-                )
+                raise _no_models_on_refresh(provider)
         elif not (_cloud_entry(provider) or {}).get("env_var_set"):
             raise ProviderError(
                 f"No saved key for {_name(provider)}. Connect it in Settings first.",
                 409,
             )
-        return {
-            "provider": provider,
-            "models": _list_models(provider),
-            "blocked": False,
-        }
+        return _refreshed(provider)
     except ProviderError as e:
         _raise(e)
 

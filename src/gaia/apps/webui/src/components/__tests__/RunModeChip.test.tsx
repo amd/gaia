@@ -1183,6 +1183,21 @@ describe('RunModeChip refresh cloud provider', () => {
         expect(within(dialog).getByRole('button', { name: 'Refresh Fireworks AI models' })).toBeEnabled();
     });
 
+    it('names the provider whose key found no models, not Fireworks', async () => {
+        const venice: ProviderInfo = {
+            id: 'venice', name: 'Venice', remote: true, custom: true, registered: true, models_discovered: false, key_source: 'stored',
+            privacy_notice: 'Sent to Venice.',
+        };
+        mockedApi.listProviders.mockResolvedValue({
+            providers: [LOCAL, venice], active: LOCAL_ACTIVE, lemonade_error: null,
+        });
+        render(<RunModeChip />);
+        const dialog = await openPicker();
+        const cloud = within(dialog).getByRole('option', { name: /^Cloud/ });
+        expect(cloud).toHaveTextContent("The Venice key found no models: the key may be wrong, or Venice didn't answer.");
+        expect(cloud).not.toHaveTextContent('Fireworks');
+    });
+
     it('offers no refresh for a provider with no key', async () => {
         mockedApi.listProviders.mockResolvedValue({
             providers: [LOCAL, { ...FIREWORKS, models_discovered: false, key_source: null }],

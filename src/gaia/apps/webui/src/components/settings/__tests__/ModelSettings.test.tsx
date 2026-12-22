@@ -618,6 +618,29 @@ describe('ModelSettings refresh cloud models', () => {
         await waitFor(() => expect(mockedProvidersApi.refreshProviderModels).toHaveBeenCalledWith('fireworks'));
         expect(await within(card).findByText('deepseek-v4.1-flash-1214')).toBeInTheDocument();
     });
+
+    it('says a refresh that found no models may be the key or the provider', async () => {
+        withProviders(fireworks({ models_discovered: true, key_source: 'stored' }));
+        mockedApi.listProviderModels.mockImplementation(async (id) => ({
+            provider: id,
+            models: id === 'fireworks'
+                ? [{ id: 'fireworks.old-model', context_length: null, downloaded: true, labels: [], rank: 1, note: null, evidence: null, display_name: 'old-model' }]
+                : [],
+        }));
+        mockedProvidersApi.refreshProviderModels.mockRejectedValue(
+            new api.ApiError('no models', 502, 'Fireworks AI found no models', 'cloud_no_models'),
+        );
+
+        render(<ModelSettings />);
+        fireEvent.click(await screen.findByRole('radio', { name: /Fireworks AI/ }));
+        const card = await screen.findByRole('region', { name: 'Fireworks AI' });
+        expect(await within(card).findByText('old-model')).toBeInTheDocument();
+
+        fireEvent.click(within(card).getByRole('button', { name: 'Refresh' }));
+        expect(await within(card).findByText(
+            "Fireworks AI found no models: the key may be wrong, or Fireworks AI didn't answer. Try again, or check the key.",
+        )).toBeInTheDocument();
+    });
 });
 
 describe('ModelSettings on the AMD LLM Gateway with Lemonade run by the user', () => {
