@@ -4,7 +4,7 @@
 /** A turn that pushes older turns out of the model's view says so, once, inline. */
 
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatView } from '../ChatView';
 import { useChatStore } from '../../stores/chatStore';
 import type { Session, StreamEvent } from '../../types';
@@ -28,6 +28,10 @@ const SESSION: Session = {
 };
 
 let callbacks: api.StreamCallbacks | null = null;
+
+afterEach(() => {
+    vi.useRealTimers();
+});
 
 beforeEach(() => {
     vi.clearAllMocks();
@@ -82,6 +86,8 @@ describe('ChatView history notice', () => {
         expect(notes()).toEqual([NOTICE]);
         expect(useChatStore.getState().agentSteps).toEqual([]);
 
+        // Keep the delayed DB refresh from racing the live snapshot on slow runners.
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
         await act(async () => {
             callbacks!.onDone({ type: 'done', content: 'answer', message_id: 7 } as StreamEvent);
         });
@@ -90,11 +96,16 @@ describe('ChatView history notice', () => {
         expect(messages[messages.length - 1]?.historyNotice).toBe(NOTICE);
 
         // A refetch replaces the messages with server copies that carry no notice.
-        act(() => {
-            useChatStore.setState({
-                messages: messages.map(({ historyNotice: _drop, ...m }) => m),
-            });
+        mockedApi.getMessages.mockResolvedValue({
+            messages: messages.map(({ historyNotice: _drop, ...m }) => m),
+            total: messages.length,
         });
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(300);
+        });
+        const refreshed = useChatStore.getState().messages;
+        expect(refreshed[refreshed.length - 1].id).toBe(7);
+        expect(refreshed[refreshed.length - 1].historyNotice).toBeUndefined();
         expect(notes()).toEqual([NOTICE]);
     });
 
