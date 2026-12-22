@@ -627,6 +627,8 @@ private:
     Options options_;
     bool dynamicTools_ = true;
     std::set<std::string> selectedTools_;
+    std::set<std::string> deferredTools_;  // Search hits absent from this turn's native schemas.
+    bool deferLocalSearchHits(json& result);
     const std::set<std::string>* nativeToolSelection() const override {
         return dynamicTools_ && tools().isEnabled("search_tools") ? &selectedTools_ : nullptr;
     }

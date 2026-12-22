@@ -174,7 +174,76 @@ TEST(SearchToolsTest, FollowUpsRequireStrongMatchesOrNamedTools) {
     EXPECT_NE(hits.at("tools").dump().find("zebra_inventory"), std::string::npos);
 }
 
-TEST(SearchToolsTest, NativeSearchAddsSchemaOnNextStep) {
+TEST(SearchToolsTest, DeferredNativeHitStillRequiresApprovalAndEnabledState) {
+    ToolRegistry r;
+    int approvals = 0, calls = 0;
+    auto guarded = tool("guarded", "Ask first");
+    guarded.policy = ToolPolicy::CONFIRM;
+    guarded.callback = [&](const json&) { ++calls; return json::object(); };
+    r.registerTool(guarded);
+    r.setConfirmCallback([&](const std::string& name, const json&) {
+        EXPECT_EQ(name, "guarded");
+        ++approvals;
+        return ToolConfirmResult::DENY;
+    });
+    const std::set<std::string> deferred{"guarded"};
+    const auto wrapper = callToolTool(r, &deferred);
+    const json args = {{"name", "guarded"}, {"arguments", {{"target", "west"}}}};
+    wrapper.callback(args);
+    EXPECT_EQ(approvals, 1);
+    r.setEnabled("guarded", false);
+    wrapper.callback(args);
+    EXPECT_EQ(approvals, 1);
+    EXPECT_EQ(calls, 0);
+}
+
+TEST(SearchToolsTest, LocalDiscoveryKeepsSchemasStableAndDispatchesOnlyThisTurnsHits) {
+    testsupport::EnvGuard mode(settingName(Setting::DynamicTools));
+    mode.set("yes");
+    bench::MockLlmServer mock;
+    AgentConfig c;
+    c.baseUrl = mock.baseUrl();
+    c.modelId = "Qwen4-35B-A3B-GGUF";
+    c.nativeToolCalls = NativeToolCalls::Always;
+    c.streaming = false;
+    c.silentMode = true;
+    c.llmRetries = 0;
+    GaiaAgent::Options o;
+    o.skills = false;
+    o.webTools = false;
+    o.memoryPath = ":memory:";
+    GaiaAgent agent(c, o);
+    int calls = 0;
+    auto rare = tool("zebra_inventory", "Count zebras");
+    rare.policy = ToolPolicy::ALLOW;
+    rare.callback = [&](const json& args) {
+        ++calls;
+        EXPECT_EQ(args.at("target"), "west");
+        return json{{"inventory_marker", 17}};
+    };
+    agent.toolRegistry().registerTool(rare);
+    const std::string call = R"({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"c","type":"function","function":{"name":"call_tool","arguments":"{\"name\":\"zebra_inventory\",\"arguments\":{\"target\":\"west\"}}"}}]}}]})";
+    const std::string done = R"({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Done."}}]})";
+    mock.pushResponse(R"({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"s","type":"function","function":{"name":"search_tools","arguments":"{\"query\":\"zebra_inventory\"}"}}]}}]})");
+    mock.pushResponse(call);
+    mock.pushResponse(done);
+    agent.processQuery("Hello");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    const auto schemas = [&](size_t i) { return json::parse(bodies[i]).at("tools"); };
+    EXPECT_EQ(schemas(0).dump().find("zebra_inventory"), std::string::npos);
+    EXPECT_EQ(schemas(0), schemas(1));
+    EXPECT_EQ(schemas(1), schemas(2));
+    EXPECT_NE(bodies[1].find("via_call_tool"), std::string::npos);
+    EXPECT_NE(bodies[2].find("inventory_marker"), std::string::npos);
+    EXPECT_EQ(calls, 1);
+    mock.pushResponse(call);
+    mock.pushResponse(done);
+    agent.processQuery("Again");
+    EXPECT_EQ(calls, 1);
+}
+
+TEST(SearchToolsTest, WithoutCallToolNativeSearchAddsSchemaAndRefitsHistory) {
     testsupport::EnvGuard mode(settingName(Setting::DynamicTools));
     mode.set("yes");
     bench::MockLlmServer mock;
@@ -193,6 +262,7 @@ TEST(SearchToolsTest, NativeSearchAddsSchemaOnNextStep) {
     o.memoryPath = ":memory:";
     GaiaAgent agent(c, o);
     auto rare = tool("zebra_inventory", "Count zebras");
+    agent.toolRegistry().setEnabled("call_tool", false);
     // Large schema, small search result. Older history fits only before discovery.
     rare.parameters.front().schema = {{"type", "string"}, {"enum", json::array({std::string(140000, 'z')})}};
     Message prior, reply;
@@ -235,13 +305,13 @@ TEST(SearchToolsTest, NativeSearchAddsSchemaOnNextStep) {
 }
 
 // The tools lead the prompt: a list that changed every turn would have the whole chat read again.
-TEST(SearchToolsTest, AFoundToolStaysForTheRestOfTheChatAndANewChatStartsShort) {
+TEST(SearchToolsTest, HostedSearchKeepsFoundToolForTheChatAndANewChatStartsShort) {
     testsupport::EnvGuard mode(settingName(Setting::DynamicTools));
     mode.set("1");
     bench::MockLlmServer mock;
     AgentConfig c;
     c.baseUrl = mock.baseUrl();
-    c.modelId = "mock-model";
+    c.modelId = "fireworks.mock-model";
     c.nativeToolCalls = NativeToolCalls::Always;
     c.streaming = false;
     c.silentMode = true;

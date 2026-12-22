@@ -826,7 +826,7 @@ void GaiaAgent::registerTools() {
     }
     if (options_.visionOff) toolRegistry().setOffNotice("analyze_image", visionOffNotice());
     if (automations_) automations_->registerTools(toolRegistry());
-    toolRegistry().registerTool(callToolTool(toolRegistry()));
+    toolRegistry().registerTool(callToolTool(toolRegistry(), &deferredTools_));
     toolRegistry().registerTool(searchToolsTool(
         toolRegistry(),
         [this] {
@@ -2238,9 +2238,33 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
     rebuildSystemPrompt();
 }
 
+bool GaiaAgent::deferLocalSearchHits(json& result) {
+    // A schema change forces local inference to prefill the entire chat.
+    // Keep the native list stable when the wrapper is actually available.
+    if (!selectedTools_.count("call_tool") || !tools().isEnabled("call_tool")) return false;
+    const auto cfg = config();
+    if (!cfg.useNativeToolCalls() || isHostedModel(cfg.modelId, cfg.baseUrl) ||
+        !cachedCloudProvider(cfg).empty()) return false;
+    json deferred = json::array();
+    for (const auto& hit : result.at("tools")) {
+        const auto& name = hit.get_ref<const std::string&>();
+        if (selectedTools_.count(name) || !tools().isEnabled(name)) continue;
+        deferredTools_.insert(name);
+        deferred.push_back(name);
+    }
+    if (!deferred.empty()) {
+        result["via_call_tool"] = std::move(deferred);
+        result["next_step"] = "For names in via_call_tool, use call_tool with name and arguments ({} if none). "
+                              "Call other tools directly. Use load_skill for a skill.";
+    }
+    return true;
+}
+
 void GaiaAgent::onToolResult(const std::string& name, const json& args, json& result) {
     if (nativeToolSelection() && name == "search_tools" && result.is_object() && result.contains("tools")) {
-        for (const auto& hit : result.at("tools")) selectedTools_.insert(hit.get<std::string>());
+        if (!deferLocalSearchHits(result)) {
+            for (const auto& hit : result.at("tools")) selectedTools_.insert(hit.get<std::string>());
+        }
     }
     // A lock whose owner the user confirmed stopped comes off only once its edit succeeded,
     // and the tool result says so, so the reply's claim about it is backed by the removal.
@@ -2356,6 +2380,7 @@ void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
 }
 
 void GaiaAgent::onTurnStart() {
+    deferredTools_.clear();
     {
         std::lock_guard<std::mutex> lock(turnListingMu_);
         ++turnCount_;

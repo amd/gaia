@@ -39,7 +39,8 @@ ToolInfo searchToolsTool(const ToolRegistry& registry,
 
 /// The one always-listed route to a held-back tool: runs it through the
 /// registry's own checks, so finding a tool never changes the sent list.
-ToolInfo callToolTool(ToolRegistry& registry);
+/// deferred, when supplied, must outlive the registered callback.
+ToolInfo callToolTool(ToolRegistry& registry, const std::set<std::string>* deferred = nullptr);
 
 /// The tools a run starts with: the critical set, plus held-back tools whose
 /// name shares a long-enough prefix with a word in the first request. Picked
