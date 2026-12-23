@@ -73,6 +73,13 @@ whenever a person finds a bug the pass missed.
 
 ## Chat
 
+- **Anything that replaces or deletes work, on a run that then fails.** Press Try again on a good
+  old answer, edit an old question, and resend from the middle of a chat, each time with the
+  next answer refused (monthly limit reached, provider down). The old answer and later turns
+  must still be there: rc13 deleted them first and kept only the error. Check the database too.
+- Set the monthly limit below what is spent, then try a new chat, Try again, Allow more and Remove.
+- Plant 400- and 3,000-message chats and time opening them. Scroll with real mouse-wheel events:
+  a script that searches the whole page for the scroller stalls by itself and looks like a hang.
 - Stop really stops, and the stopped reply doesn't come back on reload. It still says
   "Stopped" after a restart (#6537).
 - A path with a space links as one path (#6536).
