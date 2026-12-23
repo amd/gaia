@@ -30,7 +30,6 @@ import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
-import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 
@@ -195,13 +194,14 @@ internal class PinnedRequest(
     outgoing: Outgoing,
     idleSeconds: Long,
     upload: UploadBody? = null,
+    onProgress: ((Long, Long) -> Unit)? = null,
     setupSeconds: Long = minOf(idleSeconds, SETUP_SECONDS),
     onResponse: (Outcome<ResponseHead>) -> Unit,
   ) {
     synchronized(lock) { temporary = upload?.temporary }
     val request = try {
       val body: RequestBody? = when {
-        upload != null -> upload.file.asRequestBody(null)
+        upload != null -> ProgressFileBody(upload.file, onProgress)
         outgoing.body != null -> outgoing.body.toRequestBody(null)
         outgoing.method.uppercase(Locale.ROOT) in BODY_METHODS -> ByteArray(0).toRequestBody(null)
         else -> null
@@ -216,7 +216,7 @@ internal class PinnedRequest(
     synchronized(lock) { onHead = onResponse }
     val watch = SetupWatch(
       label,
-      originOf(outgoing.url),
+      if (label.route == "relay") originWithoutHost(outgoing.url) else originOf(outgoing.url),
       TimeUnit.SECONDS.toMillis(setupSeconds),
       log,
       canceledByApp = { synchronized(lock) { cancelled } },

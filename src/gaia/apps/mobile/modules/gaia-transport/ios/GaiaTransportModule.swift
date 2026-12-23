@@ -3,6 +3,7 @@
 
 import ExpoModulesCore
 import Foundation
+import Network
 
 private let pairRoute = "/api/devices/pair"
 private let probeRoute = "/api/health"
@@ -10,7 +11,7 @@ private let tokenPrefix = "gaiad_"
 private let probeSeconds: TimeInterval = 5
 private let redeemSeconds: TimeInterval = 30
 // Longer than the app's own longest wait for a quiet stream (a turn queued for the model).
-private let requestIdleSeconds: TimeInterval = 15 * 60
+private let requestIdleSeconds: TimeInterval = 17 * 60
 
 /// Talks to a paired PC over TLS pinned to its certificate. The device token stays in the
 /// Keychain: native code adds it to each request, and JavaScript never sees it.
@@ -20,10 +21,24 @@ public class GaiaTransportModule: Module {
   public func definition() -> ModuleDefinition {
     Name("GaiaTransport")
 
+    // An upload's bytes sent so far, by request id; never its body.
+    Events("onUploadProgress")
+
     // Redeems a pairing code; the PC's answer without the token, which is kept here.
     AsyncFunction("pair") {
       (pcId: String, origins: [String], pin: String, headers: [String: String], body: String, promise: Promise) in
       Pairing(pcId: pcId, pinHex: pin, headers: headers, body: body, promise: promise).run(origins)
+    }
+
+    // Why a home address gave no answer; it opens a bare TCP connection and sends nothing.
+    AsyncFunction("checkLocalNetwork") { (origin: String, promise: Promise) in
+      guard let home = homeNetworkOrigin(origin), let url = URL(string: home), let host = url.host,
+        let port = url.port.flatMap({ NWEndpoint.Port(rawValue: UInt16($0)) })
+      else {
+        promise.reject(transportError("invalid_origin", "\(origin) isn't a home network address, so it wasn't checked."))
+        return
+      }
+      LocalNetworkCheck(host: host, port: port).run { promise.resolve($0) }
     }
 
     AsyncFunction("start") {
@@ -83,6 +98,14 @@ public class GaiaTransportModule: Module {
       try DeviceVault.save(pcId, staged)
       try DeviceVault.delete(stagedId)
     }
+
+    // Replaces the addresses a paired PC answers at with the routes it reported, each checked by its kind.
+    AsyncFunction("setOrigins") { (pcId: String, json: String) throws in
+      guard let secret = try DeviceVault.load(pcId) else {
+        throw transportError("not_paired", "This phone isn't paired with that PC. Pair it again from the PC.")
+      }
+      try DeviceVault.save(pcId, DeviceSecret(origins: try checkedRoutes(json), pin: secret.pin, token: secret.token))
+    }
   }
 
   private func start(
@@ -114,43 +137,31 @@ public class GaiaTransportModule: Module {
       promise.reject(error)
       return
     }
-    send(id, pinned, request, upload: body, promise: promise)
+    send(id, pinned, request, upload: body, promise: promise) { [weak self] sent, total in
+      self?.sendEvent("onUploadProgress", ["id": id, "sent": Double(sent), "total": Double(total)])
+    }
   }
 
   /// The request to the paired PC with its device token, or nil once the promise is rejected.
   private func authorized(
     pcId: String, method: String, url: String, headers: [String: String], promise: Promise
   ) -> (URLRequest, Data)? {
-    let secret: DeviceSecret
     do {
-      guard let found = try DeviceVault.load(pcId) else {
-        promise.reject(transportError("not_paired", "This phone isn't paired with that PC. Pair it again from the PC."))
-        return nil
-      }
-      secret = found
+      let (authorized, pin) = try authorizedRequest(pcId: pcId, url: url, headers: headers)
+      var request = authorized
+      request.httpMethod = method
+      return (request, pin)
     } catch {
       promise.reject(error)
       return nil
     }
-    guard let target = URL(string: url), sameOrigin(target, secret.origin) else {
-      promise.reject(transportError("origin_mismatch", "That address isn't the paired PC's, so the request wasn't sent."))
-      return nil
-    }
-    guard let pin = pinBytes(secret.pin) else {
-      promise.reject(transportError("keychain", "The paired PC's saved pin is damaged. Pair the phone again."))
-      return nil
-    }
-    var request = URLRequest(url: target)
-    request.httpMethod = method
-    for (name, value) in headers where name.lowercased() != "authorization" {
-      request.setValue(value, forHTTPHeaderField: name)
-    }
-    request.setValue("Bearer \(secret.token)", forHTTPHeaderField: "Authorization")
-    return (request, pin)
   }
 
-  private func send(_ id: String, _ pinned: PinnedRequest, _ request: URLRequest, upload: UploadBody?, promise: Promise) {
-    pinned.start(request, idleSeconds: requestIdleSeconds, upload: upload) { result in
+  private func send(
+    _ id: String, _ pinned: PinnedRequest, _ request: URLRequest, upload: UploadBody?, promise: Promise,
+    onProgress: ((Int64, Int64) -> Void)? = nil
+  ) {
+    pinned.start(request, idleSeconds: requestIdleSeconds, upload: upload, onProgress: onProgress) { result in
       switch result {
       case .success(let response):
         promise.resolve(describe(response))
@@ -162,6 +173,55 @@ public class GaiaTransportModule: Module {
   }
 }
 
+/// `url` on the paired PC with `headers` and the device token as a bearer; JavaScript's own Authorization is dropped.
+func authorizedRequest(pcId: String, url: String, headers: [String: String]) throws -> (URLRequest, Data) {
+  guard let secret = try DeviceVault.load(pcId) else {
+    throw transportError("not_paired", "This phone isn't paired with that PC. Pair it again from the PC.")
+  }
+  guard let target = URL(string: url), secret.origins.contains(where: { sameOrigin(target, $0.origin) }) else {
+    throw transportError("origin_mismatch", "That address isn't the paired PC's, so the request wasn't sent.")
+  }
+  guard let pin = pinBytes(secret.pin) else {
+    throw transportError("keychain", "The paired PC's saved pin is damaged. Pair the phone again.")
+  }
+  guard isDeviceToken(secret.token) else {
+    throw transportError("keychain", "The paired PC's saved token is damaged. Pair the phone again.")
+  }
+  var request = URLRequest(url: target)
+  for (name, value) in headers where name.lowercased() != "authorization" {
+    request.setValue(value, forHTTPHeaderField: name)
+  }
+  request.setValue("Bearer \(secret.token)", forHTTPHeaderField: "Authorization")
+  return (request, pin)
+}
+
+/// Opens a WebSocket to the paired PC: `url` must be `wss://` on one of its saved origins, with no query or user
+/// info, and the device token goes only in the upgrade's Authorization header.
+func openPinnedSocket(pcId: String, url: String, events: PinnedSocketEvents) throws -> PinnedSocket {
+  guard var parts = URLComponents(string: url), parts.scheme?.lowercased() == "wss" else {
+    throw transportError("origin_mismatch", "A voice connection goes to the paired PC's wss:// address only.")
+  }
+  guard parts.query == nil, parts.user == nil, parts.password == nil, parts.fragment == nil else {
+    throw transportError(
+      "origin_mismatch", "A voice address carries no query or user info, so the connection wasn't opened.")
+  }
+  // The saved origins are https; the upgrade is checked against them under that scheme, then dialed as checked.
+  parts.scheme = "https"
+  guard let checked = parts.string else {
+    throw transportError("origin_mismatch", "That address isn't the paired PC's, so the connection wasn't opened.")
+  }
+  let (authorized, pin) = try authorizedRequest(pcId: pcId, url: checked, headers: [:])
+  parts.scheme = "wss"
+  guard let dialed = parts.url else {
+    throw transportError("origin_mismatch", "That address isn't a valid wss:// address, so the connection wasn't opened.")
+  }
+  var request = authorized
+  request.url = dialed
+  let socket = PinnedSocket(pin: pin, events: events)
+  socket.open(request)
+  return socket
+}
+
 private func describe(_ response: HTTPURLResponse) -> [String: Any] {
   var headers: [String: String] = [:]
   for (name, value) in response.allHeaderFields {
@@ -170,9 +230,36 @@ private func describe(_ response: HTTPURLResponse) -> [String: Any] {
   return ["status": response.statusCode, "headers": headers]
 }
 
+/// The routes JSON `[{kind, origin}]`, every one valid for its kind; any other entry refuses the whole set.
+private func checkedRoutes(_ json: String) throws -> [RouteOrigin] {
+  guard let entries = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [[String: Any]], !entries.isEmpty
+  else {
+    throw transportError("invalid_origin", "The PC's addresses for this phone weren't a list of routes, so none were saved.")
+  }
+  var routes: [RouteOrigin] = []
+  for entry in entries {
+    guard let kind = entry["kind"] as? String, let origin = entry["origin"] as? String,
+      let checked = routeOrigin(kind: kind, origin: origin)
+    else {
+      throw transportError(
+        "invalid_origin", "The PC reported an address this phone won't use (a \((entry["kind"] as? String) ?? "unnamed") route), so none were saved.")
+    }
+    let route = RouteOrigin(kind: kind, origin: checked)
+    if !routes.contains(route) { routes.append(route) }
+  }
+  return routes
+}
+
+/// Same scheme (https only), host and port, the port defaulted to 443 when the URL names none.
 private func sameOrigin(_ url: URL, _ origin: String) -> Bool {
   guard let expected = URL(string: origin), url.scheme == "https", expected.scheme == "https" else { return false }
-  return url.host?.lowercased() == expected.host?.lowercased() && url.port == expected.port
+  return url.host?.lowercased() == expected.host?.lowercased() && (url.port ?? 443) == (expected.port ?? 443)
+}
+
+/// Whether `token` is a device token as the PC issues them; anything else is refused before it is saved or sent.
+func isDeviceToken(_ token: String) -> Bool {
+  token.count > tokenPrefix.count && token.hasPrefix(tokenPrefix)
+    && token.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
 }
 
 private final class OpenRequests: @unchecked Sendable {
@@ -193,6 +280,7 @@ private final class Pairing: @unchecked Sendable {
   private let headers: [String: String]
   private let body: String
   private let promise: Promise
+  private var homeOrigins: [String] = []
   private let lock = NSLock()
   private var probes: [PinnedRequest] = []
   private var pending = 0
@@ -229,6 +317,7 @@ private final class Pairing: @unchecked Sendable {
       promise.reject(transportError("unreachable", "The pairing code offers no address this phone can use."))
       return
     }
+    homeOrigins = targets.map { $0.0 }
     lock.withLock { pending = targets.count }
     for (origin, url) in targets {
       let probe = PinnedRequest(pin: pin)
@@ -309,13 +398,14 @@ private final class Pairing: @unchecked Sendable {
       return
     }
     guard var answer = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-      let token = answer.removeValue(forKey: "token") as? String, token.hasPrefix(tokenPrefix)
+      let token = answer.removeValue(forKey: "token") as? String, isDeviceToken(token)
     else {
       promise.reject(transportError("bad_response", "The PC's pairing answer had no device token."))
       return
     }
     do {
-      try DeviceVault.save(pcId, DeviceSecret(origin: origin, pin: pinHex.lowercased(), token: token))
+      try DeviceVault.save(pcId, DeviceSecret(
+          origins: homeOrigins.map { RouteOrigin(kind: "home", origin: $0) }, pin: pinHex.lowercased(), token: token))
       let rest = try JSONSerialization.data(withJSONObject: answer)
       promise.resolve(["status": status, "origin": origin, "body": String(decoding: rest, as: UTF8.self)])
     } catch {

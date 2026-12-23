@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import type { ReactNode } from 'react';
+import { useCallback, type ReactNode } from 'react';
 import { Platform } from 'react-native';
 
 import { GaiaPinMismatchError } from '@/api/errors';
@@ -43,13 +43,18 @@ function CertificateGate({ children }: { children: ReactNode }) {
     const t = useT();
     const status = useSystemStatus();
     const held = useQueryFailure(status).error;
-    const pairAgain = usePairAgain();
+    const { refetch } = status;
+    const pairAgain = usePairAgain(useCallback(() => void refetch(), [refetch]));
     if (!((status.error ?? held) instanceof GaiaPinMismatchError)) return <>{children}</>;
+    const failure =
+        pairAgain.state === 'unreachable'
+            ? t('mobileApp.pairing.again.unreachable', { pc: pairAgain.pcName })
+            : pairAgain.state === 'otherDevice'
+              ? t('mobileApp.pairing.again.otherDevice.title', { pc: pairAgain.pcName })
+              : pairAgain.forgetError
+                ? describeError(pairAgain.forgetError, t)
+                : undefined;
     return (
-        <PinMismatchScreen
-            onPairAgain={() => pairAgain.mutate()}
-            busy={pairAgain.isPending}
-            failure={pairAgain.error ? describeError(pairAgain.error, t) : undefined}
-        />
+        <PinMismatchScreen onPairAgain={pairAgain.run} busy={pairAgain.state === 'checking'} failure={failure} />
     );
 }

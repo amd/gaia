@@ -73,11 +73,11 @@ PC. The simulator must reach the PC's home-network address, so run both on the s
   never backed up, so JavaScript never holds it. The Kotlin unit tests run with
   `./gradlew :gaia-transport:testDebugUnitTest` from a prebuilt `android/`. A pin that no longer matches shows `PinMismatchScreen`. The PC
   must also **Allow** each new phone before it can reach any chat.
-- **Route classes.** A paired phone reaches only the routes the PC's device allowlist
-  (`src/gaia/ui/devices/routes.py`) lists. `src/api/routeAccess.gen.ts` is generated from the PC's
-  route guards (`python -m gaia.ui.export_route_access` from the repo root) and classifies each
-  route as `pc`, `remote` and so on; do not edit it. `api/constants.test.ts` fails if the app
-  calls a route a paired phone can't reach.
+- **Route classes.** The PC's route guards define who may call what. `src/api/routeAccess.gen.ts`
+  is generated from them (`python -m gaia.ui.export_route_access` from the repo root) and
+  classifies each route as `pc`, `device`, `remote` and so on; do not edit it. `routeAccess.ts`
+  exposes `isDeviceRefused` and `useDeviceRefused`, so a screen can hide an action a paired phone
+  can't take.
 - **Running chats.** `state/chatRuns.ts` merges the PC's list of running chats (`GET /api/chat/active`,
   polled by `AppPolls.tsx`) with the turns this phone follows. The drawer's dots and
   `ChatAlertFeed.tsx` read only that, so a chat in both raises one alert.

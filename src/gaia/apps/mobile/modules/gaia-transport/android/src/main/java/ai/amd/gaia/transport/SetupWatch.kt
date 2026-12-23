@@ -40,7 +40,7 @@ internal object AndroidTransportLog : TransportLog {
   }
 }
 
-/** Names a request in diagnostic lines: the JavaScript request id and the kind of address it dialed. */
+/** Names a request in diagnostic lines: the JavaScript request id and the kind of route it dialed. */
 internal class RequestLabel(val id: String, val route: String)
 
 /** `url`'s scheme, host and port; never its path or query. */
@@ -48,6 +48,9 @@ internal fun originOf(url: HttpUrl): String {
   val host = if (':' in url.host) "[${url.host}]" else url.host
   return "${url.scheme}://$host:${url.port}"
 }
+
+/** As originOf without the host, so a relay's host stays out of logs. */
+internal fun originWithoutHost(url: HttpUrl): String = "${url.scheme}://-:${url.port}"
 
 
 private val watchdogTimer = ScheduledThreadPoolExecutor(1) { runnable ->

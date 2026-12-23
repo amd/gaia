@@ -19,17 +19,18 @@ import { Text, UIProvider } from '@/ui';
 
 import { PairingGate } from './PairingGate';
 import { setPairingService } from './registry';
-import type { PairedPc, PairingService } from './service';
+import type { PairedPc, PairingService, PcRecheck } from './service';
 
 const describeNative = Platform.OS === 'web' ? describe.skip : describe;
 const t = translator('en');
 const healthy = { lemonade_running: true, context_size_sufficient: true, init_state: 'ready', download_progress: null } as unknown as SystemStatus;
 const office: PairedPc = { id: 'office', name: 'Office PC', connection: { baseUrl: 'https://192.168.1.20:4243', pcId: 'office', pinned: true } };
-const home: PairedPc = { id: 'home', name: 'Home PC', connection: { baseUrl: 'https://192.168.1.30:4243', pcId: 'home', pinned: true } };
 
 type Answer = 'ok' | 'changed' | 'off';
 let answer: Answer;
 let pcs: PairedPc[];
+let recheckAnswer: PcRecheck;
+const recheck = jest.fn(async () => recheckAnswer);
 const forget = jest.fn(async (id: string) => {
     pcs = pcs.filter((p) => p.id !== id);
     if (pcs[0]) useConnectionStore.getState().setConnection(pcs[0].connection);
@@ -57,7 +58,7 @@ function Client({ children }: { children: ReactNode }) {
 
 async function open(first: Answer) {
     answer = first;
-    setPairingService({ list: async () => pcs, status: async () => ({ state: 'none' }), forget } as unknown as PairingService);
+    setPairingService({ list: async () => pcs, status: async () => ({ state: 'none' }), forget, recheck } as unknown as PairingService);
     useConnectionStore.setState({ connection: office.connection, restored: true });
     await render(
         <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: shouldRetryQuery } } })}>
@@ -84,7 +85,9 @@ describeNative('PairingGate with a PC connected', () => {
     afterAll(() => jest.useRealTimers());
     beforeEach(() => {
         pcs = [office];
+        recheckAnswer = { state: 'unreachable' };
         forget.mockClear();
+        recheck.mockClear();
     });
     afterEach(async () => {
         await act(async () => useConnectionStore.setState({ connection: null }));
@@ -114,29 +117,35 @@ describeNative('PairingGate with a PC connected', () => {
         expect({ app: appShown(), changed: changedShown() }).toEqual({ app: true, changed: false });
     });
 
-    it('forgets the PC and starts pairing when the person taps Pair again', async () => {
-        await open('changed');
+    const pairAgain = async () => {
         await act(async () => void fireEvent.press(screen.getByRole('button', { name: t('mobileApp.pairing.pinMismatch.action') })));
         await advance(1_000);
-        expect(forget).toHaveBeenCalledWith('office');
+    };
+
+    it('asks the PC first, and starts pairing when it no longer knows this phone', async () => {
+        await open('changed');
+        recheckAnswer = { state: 'unknown' };
+        await pairAgain();
+        expect(recheck).toHaveBeenCalledWith('office', expect.anything());
+        expect(forget).not.toHaveBeenCalled();
         expect(useConnectionStore.getState().connection).toBeNull();
         expect({ app: appShown(), changed: changedShown() }).toEqual({ app: false, changed: false });
     });
 
-    it("doesn't blame the next PC for the last one's certificate while it is still being reached", async () => {
-        pcs = [office, home];
+    it('changes nothing and says so when the PC gives no answer', async () => {
         await open('changed');
-        answer = 'off';
-        await act(async () => void fireEvent.press(screen.getByRole('button', { name: t('mobileApp.pairing.pinMismatch.action') })));
-        expect(useConnectionStore.getState().connection?.pcId).toBe('home');
-        expect({ app: appShown(), changed: changedShown() }).toEqual({ app: true, changed: false });
+        await pairAgain();
+        expect(screen.getByText(t('mobileApp.pairing.again.unreachable', { pc: office.name }))).toBeTruthy();
+        expect(useConnectionStore.getState().connection?.pcId).toBe('office');
+        expect(forget).not.toHaveBeenCalled();
     });
 
-    it('says why when the PC could not be forgotten', async () => {
+    it('says when a different device answered at the PC\'s address, and forgets nothing', async () => {
         await open('changed');
-        forget.mockRejectedValueOnce(new Error('The Keychain is locked.'));
-        await act(async () => void fireEvent.press(screen.getByRole('button', { name: t('mobileApp.pairing.pinMismatch.action') })));
-        await advance(1_000);
-        expect(screen.getByText(/Keychain is locked/)).toBeTruthy();
+        recheckAnswer = { state: 'otherDevice' };
+        await pairAgain();
+        expect(screen.getByText(t('mobileApp.pairing.again.otherDevice.title', { pc: office.name }))).toBeTruthy();
+        expect(useConnectionStore.getState().connection?.pcId).toBe('office');
+        expect(forget).not.toHaveBeenCalled();
     });
 });

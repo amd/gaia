@@ -4,7 +4,8 @@
 import { GaiaPinMismatchError, GaiaUploadUnsupportedError } from '@/api/errors';
 import { createUtf8Decoder } from '@/api/utf8';
 
-import { GaiaTransport } from '../../modules/gaia-transport';
+import { GaiaTransport, type NativeSubscription } from '../../modules/gaia-transport';
+import { isDeviceUnknown } from './deviceGate';
 import type { FetchRequestInit, FetchResponseLike } from './fetch.types';
 import { encodeBody } from './uploadBody';
 
@@ -16,10 +17,50 @@ export function onDeviceGone(handler: ((pcId: string) => void) | null): void {
     deviceGone = handler;
 }
 
-/** The listener's 401 for an unknown or revoked device token carries `WWW-Authenticate: Bearer`. */
-export function reportIfDeviceGone(pcId: string, res: FetchResponseLike): FetchResponseLike {
-    if (res.status === 401 && /^bearer\b/i.test(res.headers.get('www-authenticate') ?? '')) deviceGone?.(pcId);
-    return res;
+let networkFailure: (() => void) | null = null;
+
+/** Who hears that a request to the paired PC failed at the network level, so another of its addresses can be chosen. */
+export function onNetworkFailure(handler: (() => void) | null): void {
+    networkFailure = handler;
+}
+
+/** Tells the onNetworkFailure handler that a connection to the paired PC failed at the network level. */
+export function notifyNetworkFailure(): void {
+    networkFailure?.();
+}
+
+/** Tells the onNetworkFailure handler about a rejection that came from the network, not from the PC. */
+export function reportIfNetworkFailure(err: unknown): never {
+    if ((err as { code?: unknown } | null)?.code === 'network') notifyNetworkFailure();
+    throw err;
+}
+
+/**
+ * Tells the onDeviceGone handler when the PC's device gate refused this phone's token (see isDeviceUnknown).
+ * Any other 401 passes through untouched. The gate's refusal is small, so its body is read here and handed back
+ * through the response again, for a caller that reads `text()` or `body` afterwards.
+ */
+export async function reportIfDeviceGone(pcId: string, res: FetchResponseLike): Promise<FetchResponseLike> {
+    const challenge = res.headers.get('www-authenticate');
+    if (res.status !== 401 || !/^bearer\b/i.test(challenge ?? '')) return res;
+    const text = await res.text();
+    if (isDeviceUnknown(res.status, challenge, text)) {
+        console.warn(`The PC ${pcId} answered 401 device_unknown`);
+        deviceGone?.(pcId);
+    }
+    const bytes = new TextEncoder().encode(text);
+    return {
+        ok: res.ok,
+        status: res.status,
+        headers: res.headers,
+        body: new ReadableStream<Uint8Array>({
+            start(controller) {
+                controller.enqueue(bytes);
+                controller.close();
+            },
+        }),
+        text: () => Promise.resolve(text),
+    };
 }
 
 /** A native rejection as an Error the app can act on, with the native `code`; a pin mismatch is GaiaPinMismatchError. */
@@ -38,9 +79,23 @@ export async function pinnedFetch(pcId: string, url: string, init: FetchRequestI
     if (upload && !sendUpload) throw new GaiaUploadUnsupportedError();
     const id = `pinned-${++lastId}`;
     if (signal?.aborted) throw Object.assign(new Error('The request was canceled.'), { code: 'aborted' });
-    const abort = () => GaiaTransport.cancel(id);
+    const { onUploadProgress } = init;
+    let progress: NativeSubscription | undefined;
+    if (upload && onUploadProgress && GaiaTransport.addListener) {
+        progress = GaiaTransport.addListener('onUploadProgress', (e) => {
+            if (e.id === id) onUploadProgress(e.sent, e.total);
+        });
+    }
+    const done = () => {
+        signal?.removeEventListener('abort', abort);
+        progress?.remove();
+        progress = undefined;
+    };
+    const abort = () => {
+        done();
+        GaiaTransport.cancel(id);
+    };
     signal?.addEventListener('abort', abort);
-    const done = () => signal?.removeEventListener('abort', abort);
 
     let head;
     try {

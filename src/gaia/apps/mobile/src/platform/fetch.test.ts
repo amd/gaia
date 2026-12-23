@@ -29,3 +29,18 @@ describeNative('platformFetch outside a dev build', () => {
         expect(expoFetch).not.toHaveBeenCalled();
     });
 });
+
+describeNative('platformFetch in a dev build', () => {
+    it('asks for revalidation on both a JSON and a FormData body', async () => {
+        const call = (expoFetch as jest.Mock).mock.calls;
+        const form = new FormData();
+        form.append('note', 'hi');
+        await platformFetch('http://192.168.1.5:4200/api/sessions', { headers: { Accept: 'application/json' } });
+        await platformFetch('http://192.168.1.5:4200/api/upload', { method: 'POST', body: form });
+        for (const [, init] of call.slice(-2)) {
+            expect(init.headers).toMatchObject({ 'Cache-Control': 'no-cache', Pragma: 'no-cache' });
+        }
+        expect(call.at(-2)[1].headers.Accept).toBe('application/json');
+        expect(call.at(-1)[1].headers['Content-Type']).toMatch(/^multipart\/form-data/);
+    });
+});

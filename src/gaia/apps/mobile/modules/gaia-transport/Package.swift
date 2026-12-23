@@ -13,8 +13,7 @@ let package = Package(
       name: "GaiaTransportNative",
       dependencies: ["ExpoModulesCoreTestSupport"],
       path: "ios",
-      exclude: ["GaiaTransport.podspec", "GaiaTransportModule.swift", "HomeNetwork.swift", "UploadBody.swift"],
-      sources: ["DeviceVault.swift", "PinnedRequest.swift"]
+      sources: ["DeviceVault.swift", "Pin.swift"]
     ),
     .testTarget(
       name: "GaiaTransportNativeTests",

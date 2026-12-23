@@ -17,5 +17,7 @@ Pod::Spec.new do |s|
   s.dependency 'ExpoModulesCore'
 
   s.source_files = '**/*.swift'
+  # Tests/ builds on macOS with swiftc (Tests/run.sh); it isn't part of the app.
+  s.exclude_files = 'Tests/**/*'
   s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES' }
 end

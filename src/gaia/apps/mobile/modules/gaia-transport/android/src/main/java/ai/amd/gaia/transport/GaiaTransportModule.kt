@@ -4,6 +4,9 @@
 package ai.amd.gaia.transport
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.os.Build
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.exception.Exceptions
@@ -24,7 +27,7 @@ private const val PROBE_ROUTE = "/api/health"
 private const val PROBE_SECONDS = 5L
 private const val REDEEM_SECONDS = 30L
 // Longer than the app's own longest wait for a quiet stream (a turn queued for the model).
-private const val REQUEST_IDLE_SECONDS = 15 * 60L
+private const val REQUEST_IDLE_SECONDS = 17 * 60L
 private const val VAULT_DIR = "gaia-paired-pcs"
 
 private fun coded(error: TransportException) = CodedException(error.code, error.message, null)
@@ -47,9 +50,9 @@ class GaiaTransportModule : Module() {
   private val context: Context
     get() = appContext.reactContext ?: throw Exceptions.ReactContextLost()
 
-  private val vault: DeviceVault by lazy {
-    DeviceVault(File(context.noBackupFilesDir, VAULT_DIR), AesGcmCipher(KeystoreKey::get))
-  }
+  private val vault: DeviceVault by lazy { deviceVault(context) }
+
+  private val relayDomain: String? by lazy { builtInRelayDomain(context) }
 
   override fun definition() = ModuleDefinition {
     Name("GaiaTransport")
@@ -57,6 +60,9 @@ class GaiaTransportModule : Module() {
     OnCreate {
       sweepUploadTemporaries(context.cacheDir)
     }
+
+    // An upload's bytes sent so far, by request id; never its body.
+    Events("onUploadProgress")
 
     // Redeems a pairing code; the PC's answer without the token, which is kept here.
     AsyncFunction("pair") { pcId: String, origins: List<String>, pin: String, headers: Map<String, String>, body: String, promise: Promise ->
@@ -117,16 +123,25 @@ class GaiaTransportModule : Module() {
       rethrowCoded { vault.promote(stagedId, pcId) }
     }
 
+    // Replaces the addresses a paired PC answers at with the routes it reported, each checked by its kind.
+    AsyncFunction("setOrigins") { pcId: String, json: String ->
+      rethrowCoded {
+        if (vault.load(pcId) == null) {
+          throw transportError("not_paired", "This phone isn't paired with that PC. Pair it again from the PC.")
+        }
+        vault.replaceOrigins(pcId, checkedRoutes(json, relayDomain))
+      }
+    }
   }
 
   private fun start(
     id: String, pcId: String, method: String, url: String, headers: Map<String, String>, body: String?, promise: Promise,
   ) {
     val authorized = authorized(pcId, url, headers, promise) ?: return
-    val pinned = PinnedRequest(authorized.pin, label = RequestLabel(id, "home"))
+    val pinned = PinnedRequest(authorized.pin, label = RequestLabel(id, authorized.route))
     requests.add(id, pinned)
     val outgoing = Outgoing(authorized.url, method, authorized.headers, body?.toByteArray(Charsets.UTF_8))
-    send(id, pinned, outgoing, null, promise)
+    send(id, pinned, outgoing, null, promise, null)
   }
 
   private fun upload(
@@ -135,7 +150,7 @@ class GaiaTransportModule : Module() {
   ) {
     val authorized = authorized(pcId, url, headers, promise) ?: return
     // Open before the body is written, so a cancel while a large file is copied still lands.
-    val pinned = PinnedRequest(authorized.pin, label = RequestLabel(id, "home"))
+    val pinned = PinnedRequest(authorized.pin, label = RequestLabel(id, authorized.route))
     requests.add(id, pinned)
     val body = try {
       UploadBody.make(segments, UploadRoots(context.cacheDir, context.noBackupFilesDir))
@@ -148,50 +163,25 @@ class GaiaTransportModule : Module() {
       promise.reject(transportError("upload_file", "Couldn't read the file to send: ${e.message}"))
       return
     }
-    send(id, pinned, Outgoing(authorized.url, method, authorized.headers), body, promise)
+    send(id, pinned, Outgoing(authorized.url, method, authorized.headers), body, promise) { sent, total ->
+      sendEvent("onUploadProgress", mapOf("id" to id, "sent" to sent.toDouble(), "total" to total.toDouble()))
+    }
   }
-
-  private class Authorized(val url: HttpUrl, val headers: Headers, val pin: ByteArray)
 
   /** The request to the paired PC with its device token, or null once the promise is rejected. */
-  private fun authorized(pcId: String, url: String, headers: Map<String, String>, promise: Promise): Authorized? {
-    val secret = try {
-      vault.load(pcId)
+  private fun authorized(pcId: String, url: String, headers: Map<String, String>, promise: Promise): Authorized? =
+    try {
+      authorize(vault, pcId, url, headers)
     } catch (e: TransportException) {
       promise.reject(e)
-      return null
+      null
     }
-    if (secret == null) {
-      promise.reject(transportError("not_paired", "This phone isn't paired with that PC. Pair it again from the PC."))
-      return null
-    }
-    val target = url.toHttpUrlOrNull()
-    if (target == null || !sameOrigin(target, secret.origin)) {
-      promise.reject(transportError("origin_mismatch", "That address isn't the paired PC's, so the request wasn't sent."))
-      return null
-    }
-    val pin = pinBytes(secret.pin)
-    if (pin == null) {
-      promise.reject(transportError("keychain", "The paired PC's saved pin is damaged. Pair the phone again."))
-      return null
-    }
-    if (!isDeviceToken(secret.token)) {
-      promise.reject(transportError("keychain", "The paired PC's saved token is damaged. Pair the phone again."))
-      return null
-    }
-    val sent = try {
-      requestHeaders(
-        headers.filterKeys { it.lowercase(Locale.ROOT) != "authorization" } + ("Authorization" to "Bearer ${secret.token}"),
-      ).build()
-    } catch (e: TransportException) {
-      promise.reject(e)
-      return null
-    }
-    return Authorized(target, sent, pin)
-  }
 
-  private fun send(id: String, pinned: PinnedRequest, outgoing: Outgoing, upload: UploadBody?, promise: Promise) {
-    pinned.start(outgoing, REQUEST_IDLE_SECONDS, upload) { result ->
+  private fun send(
+    id: String, pinned: PinnedRequest, outgoing: Outgoing, upload: UploadBody?, promise: Promise,
+    onProgress: ((Long, Long) -> Unit)?,
+  ) {
+    pinned.start(outgoing, REQUEST_IDLE_SECONDS, upload, onProgress) { result ->
       when (result) {
         is Outcome.Ok -> promise.resolve(describe(result.value))
         is Outcome.Failed -> {
@@ -201,6 +191,33 @@ class GaiaTransportModule : Module() {
       }
     }
   }
+}
+
+/** The vault every module of this package reads paired PCs from. */
+internal fun deviceVault(context: Context) =
+  DeviceVault(File(context.noBackupFilesDir, VAULT_DIR), AesGcmCipher(KeystoreKey::get))
+
+/** `route` is the kind of the paired PC's address the request goes to: home, tailnet or relay. */
+internal class Authorized(val url: HttpUrl, val headers: Headers, val pin: ByteArray, val route: String)
+
+/** `url` on the paired PC with `headers` and the device token as a bearer; JavaScript's own Authorization is dropped. */
+internal fun authorize(vault: DeviceVault, pcId: String, url: String, headers: Map<String, String>): Authorized {
+  val secret = vault.load(pcId)
+    ?: throw transportError("not_paired", "This phone isn't paired with that PC. Pair it again from the PC.")
+  val target = url.toHttpUrlOrNull()
+  val route = target?.let { secret.origins.firstOrNull { origin -> sameOrigin(it, origin.origin) } }
+  if (target == null || route == null) {
+    throw transportError("origin_mismatch", "That address isn't the paired PC's, so the request wasn't sent.")
+  }
+  val pin = pinBytes(secret.pin)
+    ?: throw transportError("keychain", "The paired PC's saved pin is damaged. Pair the phone again.")
+  if (!isDeviceToken(secret.token)) {
+    throw transportError("keychain", "The paired PC's saved token is damaged. Pair the phone again.")
+  }
+  val sent = requestHeaders(
+    headers.filterKeys { it.lowercase(Locale.ROOT) != "authorization" } + ("Authorization" to "Bearer ${secret.token}"),
+  ).build()
+  return Authorized(target, sent, pin, route.kind)
 }
 
 private fun describe(head: ResponseHead): Map<String, Any?> = mapOf("status" to head.status, "headers" to head.headers)
@@ -222,6 +239,22 @@ private fun requestHeaders(headers: Map<String, String>): Headers.Builder {
 private fun sameOrigin(url: HttpUrl, origin: String): Boolean {
   val expected = origin.toHttpUrlOrNull() ?: return false
   return url.isHttps && expected.isHttps && url.host == expected.host && url.port == expected.port
+}
+
+/** The relay domain app.config built in, from the manifest meta-data; null when this build has none. */
+private fun builtInRelayDomain(context: Context): String? {
+  val value = applicationInfo(context).metaData?.getString(RELAY_DOMAIN_KEY)
+  return if (value.isNullOrEmpty()) null else value
+}
+
+@Suppress("DEPRECATION")
+private fun applicationInfo(context: Context): ApplicationInfo {
+  val manager = context.packageManager
+  return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    manager.getApplicationInfo(context.packageName, PackageManager.ApplicationInfoFlags.of(PackageManager.GET_META_DATA.toLong()))
+  } else {
+    manager.getApplicationInfo(context.packageName, PackageManager.GET_META_DATA)
+  }
 }
 
 private class OpenRequests {
@@ -249,6 +282,7 @@ private class Pairing(
   private val promise: Promise,
 ) {
   private val lock = Any()
+  private var homeOrigins: List<String> = emptyList()
   private val probes = ArrayList<PinnedRequest>()
   private var pending = 0
   private var decided = false
@@ -275,6 +309,7 @@ private class Pairing(
       promise.reject(transportError("unreachable", "The pairing code offers no address this phone can use."))
       return
     }
+    homeOrigins = targets.map { it.first }
     synchronized(lock) { pending = targets.size }
     for ((origin, url) in targets) {
       val probe = PinnedRequest(pin, label = RequestLabel("pair-probe", "home"))
@@ -369,7 +404,7 @@ private class Pairing(
     }
     answer.remove("token")
     try {
-      vault.save(pcId, DeviceSecret(origin, pinHex.lowercase(Locale.ROOT), token))
+      vault.save(pcId, DeviceSecret(homeOrigins.map { RouteOrigin("home", it) }, pinHex.lowercase(Locale.ROOT), token))
     } catch (e: TransportException) {
       promise.reject(e)
       return

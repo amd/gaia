@@ -11,6 +11,7 @@ import java.security.ProviderException
 import javax.crypto.Cipher
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -22,16 +23,27 @@ private val TOKEN_CHARACTERS = Regex("^[A-Za-z0-9_-]+$")
 internal fun isDeviceToken(token: String): Boolean =
   token.length > TOKEN_PREFIX.length && token.startsWith(TOKEN_PREFIX) && TOKEN_CHARACTERS.matches(token)
 
+/** One address the paired PC answers at, and the route it is on: home, tailnet or relay. */
+internal data class RouteOrigin(val kind: String, val origin: String)
+
 /** What this phone keeps for one paired PC. It never crosses into JavaScript. */
-internal data class DeviceSecret(val origin: String, val pin: String, val token: String) {
-  fun encode(): ByteArray =
-    JSONObject().put("origin", origin).put("pin", pin).put("token", token).toString().toByteArray(Charsets.UTF_8)
+internal data class DeviceSecret(val origins: List<RouteOrigin>, val pin: String, val token: String) {
+  fun encode(): ByteArray {
+    val origins = JSONArray()
+    for (route in this.origins) origins.put(JSONObject().put("kind", route.kind).put("origin", route.origin))
+    return JSONObject().put("origins", origins).put("pin", pin).put("token", token).toString().toByteArray(Charsets.UTF_8)
+  }
 
   companion object {
     @Throws(JSONException::class)
     fun decode(bytes: ByteArray): DeviceSecret {
       val json = JSONObject(String(bytes, Charsets.UTF_8))
-      return DeviceSecret(json.getString("origin"), json.getString("pin"), json.getString("token"))
+      val list = json.getJSONArray("origins")
+      val origins = (0 until list.length()).map { i ->
+        val route = list.getJSONObject(i)
+        RouteOrigin(route.getString("kind"), route.getString("origin"))
+      }
+      return DeviceSecret(origins, json.getString("pin"), json.getString("token"))
     }
   }
 }
@@ -118,6 +130,14 @@ internal class DeviceVault(private val dir: File, private val cipher: SecretCiph
       ?: throw transportError("not_paired", "The new pairing's key isn't on this phone anymore. Pair the phone again.")
     save(pcId, staged)
     delete(stagedId)
+  }
+
+  /** Replaces the addresses a paired PC answers at, keeping its pin and token. */
+  @Synchronized
+  fun replaceOrigins(pcId: String, origins: List<RouteOrigin>) {
+    val secret = load(pcId)
+      ?: throw transportError("not_paired", "This phone isn't paired with that PC. Pair it again from the PC.")
+    save(pcId, secret.copy(origins = origins))
   }
 
   private fun fileFor(pcId: String): File = File(dir, "${hex(sha256(pcId.toByteArray(Charsets.UTF_8)))}.secret")
