@@ -47,6 +47,7 @@
 #include "gaia/types.h"
 #include "support/child_process.h"
 #include "support/mock_llm_server.h"
+#include "support/mock_mcp_tools_server.h"
 #include "support/wait_until.h"
 
 using gaia::json;
@@ -9399,4 +9400,32 @@ TEST_F(GaiacppSidecar, AnMcpNoticeIsAKeyedWarning) {
     ASSERT_TRUE((*notice)["params"].is_object()) << notice->dump();
     EXPECT_EQ((*notice)["params"].value("namesSuffix", "?"), "") << notice->dump();
     EXPECT_FALSE((*notice)["params"].value("error", "").empty()) << notice->dump();
+}
+
+// A connector grant is chat-only, but the Permissions list still revokes one at a time.
+TEST_F(GaiacppSidecar, ASingleMcpGrantIsRevokedThroughTheGrantsRoute) {
+    // The mock's tools carry no read-only annotation, so a connector tool is
+    // CONFIRM-gated and its card can grant "always".
+    bench::MockMcpToolsServer tools({"do_it"});
+    std::ofstream(root_ / "home" / "mcp_servers.json")
+        << json{{"mcpServers", {{"h", tools.config()}}}}.dump();
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    mock().pushResponse(toolReply("mcp_h_do_it", json::object()));
+    mock().pushResponse(answerReply("done"));
+    auto card = runTurn(*this, port_, "run-mcp-grant", "chat-mcp-grant", json::array(), "always");
+    ASSERT_TRUE(card) << "the connector tool showed no card to grant";
+
+    auto grants = send("GET", "/v1/gaia/sessions/chat-mcp-grant/grants", bearer());
+    ASSERT_TRUE(grants);
+    ASSERT_EQ(grants->status, 200) << grants->body;
+    const json keys = grantKeys(json::parse(grants->body));
+    ASSERT_EQ(keys.size(), 1u) << grants->body;
+    const std::string key = keys[0].get<std::string>();
+    EXPECT_EQ(key.rfind("mcp:", 0), 0u) << key;
+
+    auto revoke = send("DELETE", "/v1/gaia/sessions/chat-mcp-grant/grants?key=" + key, bearer());
+    ASSERT_TRUE(revoke);
+    EXPECT_EQ(revoke->status, 200) << revoke->body;
+    EXPECT_EQ(grantKeys(json::parse(revoke->body)), json::array()) << revoke->body;
 }
