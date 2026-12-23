@@ -9,7 +9,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import type { SystemStatus } from '@/api/client.types';
 import { STATUS_IDLE_POLL_MS } from '@/api/constants';
-import { GaiaNetworkError, GaiaPinMismatchError } from '@/api/errors';
+import { GaiaApiError, GaiaNetworkError, GaiaPinMismatchError } from '@/api/errors';
 import { createFakeClient } from '@/api/fake';
 import { GaiaClientProvider } from '@/data';
 import { shouldRetryQuery } from '@/data/queryRetry';
@@ -26,7 +26,7 @@ const t = translator('en');
 const healthy = { lemonade_running: true, context_size_sufficient: true, init_state: 'ready', download_progress: null } as unknown as SystemStatus;
 const office: PairedPc = { id: 'office', name: 'Office PC', connection: { baseUrl: 'https://192.168.1.20:4243', pcId: 'office', pinned: true } };
 
-type Answer = 'ok' | 'changed' | 'off';
+type Answer = 'ok' | 'changed' | 'off' | 'erroring';
 let answer: Answer;
 let pcs: PairedPc[];
 let recheckAnswer: PcRecheck;
@@ -51,6 +51,7 @@ function Client({ children }: { children: ReactNode }) {
         fake.getSystemStatus = async () => {
             if (answer === 'ok') return healthy;
             if (answer === 'off') failedReads += 1;
+            if (answer === 'erroring') throw new GaiaApiError(503, 'Starting up');
             throw answer === 'changed' ? new GaiaPinMismatchError() : new GaiaNetworkError('https://pc', new Error('Connection refused'));
         };
         return fake;
@@ -264,5 +265,11 @@ describeNative('PairingGate with a PC connected', () => {
         expect(failedReads).toBeGreaterThanOrEqual(3);
         await press('pair-again-forget-confirm');
         expect(forget.mock.calls).toEqual([['office']]);
+    });
+
+    it('closes the screen once the PC answers over HTTP, even with an error', async () => {
+        await reset();
+        await poll('erroring');
+        expect({ app: appShown(), forget: forgetOffered() }).toEqual({ app: true, forget: false });
     });
 });

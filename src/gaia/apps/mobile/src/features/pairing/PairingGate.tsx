@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Platform } from 'react-native';
 
-import { GaiaPinMismatchError } from '@/api/errors';
+import { GaiaApiError, GaiaPinMismatchError } from '@/api/errors';
 import { useQueryFailure, useSystemStatus } from '@/data';
 import { pcOf, useConnectionStore } from '@/state/connection';
 import { Screen, Spinner, Stack } from '@/ui';
@@ -46,8 +46,9 @@ function CertificateGate({ children }: { children: ReactNode }) {
     const pc = useConnectionStore((s) => pcOf(s.connection));
     const [engaged, setEngaged] = useState<string | null>(null);
     const failure = status.error ?? held;
-    // A poll that fails another way must not drop a running check or an open confirmation; a good one ends it.
-    if (!pc || !(failure instanceof GaiaPinMismatchError || (failure && engaged === pc))) return <>{children}</>;
+    // A poll that gets no answer must not drop a running check or an open confirmation; an answer from the PC ends it.
+    const unanswered = !!failure && !(failure instanceof GaiaApiError);
+    if (!pc || !(failure instanceof GaiaPinMismatchError || (unanswered && engaged === pc))) return <>{children}</>;
     // Its own instance per mismatch and per PC, so no earlier answer can offer Forget.
     return <PairAgain key={pc} pc={pc} onKnown={onKnown} onEngaged={setEngaged} />;
 }
