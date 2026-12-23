@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/browser_pane.h"
+#include "browser_batch.h"
 #include "text_util.h"
 
 #include <algorithm>
@@ -1906,8 +1907,7 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
     if (!steps.is_array() || steps.empty()) {
         throw std::invalid_argument("steps must be a non-empty array");
     }
-    constexpr size_t kMaxBatchSteps = 20;
-    const size_t total = (std::min)(steps.size(), kMaxBatchSteps);
+    const size_t total = (std::min)(steps.size(), browser_batch::kMaxSteps);
 
     auto originApproved = [&](const std::string& origin) -> bool {
         if (origin.empty()) return false;
@@ -1930,15 +1930,14 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
             stoppedAt = static_cast<int>(i + 1);
             break;
         }
-        const json& step = steps[i];
-        if (!step.is_object() || !step.contains("tool") || !step["tool"].is_string()) {
+        const auto step = browser_batch::parseStep(steps[i]);
+        if (!step) {
             stoppedReason = "Step " + std::to_string(i + 1) + " is missing a string 'tool' field.";
             stoppedAt = static_cast<int>(i + 1);
             break;
         }
-        std::string toolName = detail::lowerAscii(detail::trimAllSpace(step["tool"].get<std::string>()));
-        if (toolName.rfind("browser_", 0) == 0) toolName = toolName.substr(8);
-        const json args = (step.contains("args") && step["args"].is_object()) ? step["args"] : json::object();
+        const std::string& toolName = step->tool;
+        const json& args = step->args;
 
         try {
             if (toolName == "open") {

@@ -122,7 +122,8 @@ run options:
                        Permit a non-https --base-url (a trusted local mirror)
   --cache-dir <dir>    Where to cache the TUI binary
   --sidecar-dir <dir>  Where to install the agent sidecar
-                       (default ~/.gaia/agents/gaia — the daemon's own cache)
+                       (default ~/.gaia/agents/gaia, or $GAIA_HOME/agents/gaia
+                       — the daemon's own cache)
   --force              Re-download even when a verified binary is already cached
   -- <tui args>        Forward everything after \`--\` to gaia-cli verbatim
 

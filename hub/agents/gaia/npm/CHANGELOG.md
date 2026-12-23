@@ -16,9 +16,18 @@ Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
   one `allow_path_access` with `args.paths`. The optional `changes_scope` is a
   second standing answer, given with the decision `always_changes`. A host that
   matched on `file_write` for these prompts should match `write_files` too.
+- **Fewer questions while `gaiacpp` checks its own work.** In a chat that asks, it
+  reads its files back instead of starting programs to inspect them, and says what
+  it did not check. It still asks to run code it wrote, or a check you ask for.
+  Full access and headless runs check as before.
 
 ### Fixed
 
+- **With `GAIA_HOME` set, the agent is installed where GAIA looks for it.** The
+  sidecar and its `.installed` record always went to `~/.gaia/agents/gaia`, so
+  the daemon, which follows `GAIA_HOME` (else `GAIA_CONFIG_DIR`), found no
+  agent. They now go to `$GAIA_HOME/agents/gaia`, with a leading `~` and
+  variables expanded. Without either variable nothing changes.
 - **A reply cut off part-way keeps its text.** When the model server stops while
   `gaiacpp` is answering, `final.answer` is what was already written plus a plain
   sentence, with `failure: "reply_cut"` (or `"model_server_down"` when the server

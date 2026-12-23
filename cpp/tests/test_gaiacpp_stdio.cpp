@@ -1815,6 +1815,42 @@ TEST_F(GaiacppStdio, FullAccessTurnsPromptsOffAndBackOn) {
     EXPECT_FALSE(fs::exists(two));
 }
 
+TEST_F(GaiacppStdio, OnlyASessionThatAsksIsToldToCheckItsWorkWithoutQuestions) {
+    for (int i = 0; i < 3; ++i) mock_.pushResponse(answer("Hi."));
+    start();
+    ask("one");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    control({{"gaia_control", "full_access"}, {"enabled", true}});
+    ask("two");
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    control({{"gaia_control", "full_access"}, {"enabled", false}});
+    ask("three");
+    ASSERT_TRUE(waitTerminal(3).is_object());
+    const auto bodies = mock_.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    for (size_t i = 0; i < 3; ++i) {
+        EXPECT_EQ(bodies[i].find("Verify, without asking the user") != std::string::npos, i != 1) << i;
+        EXPECT_EQ(bodies[i].find("5. Verify. After a change") != std::string::npos, i == 1) << i;
+    }
+}
+
+// With accept-edits on, a write over the user's file in the folder shows no card, so the prompt promises none.
+TEST_F(GaiacppStdio, AcceptEditsKeepsTheLookBeforeSavingStep) {
+    const fs::path theirs = work_ / "notes.txt";
+    std::ofstream(theirs) << "the user's";
+    mock_.pushResponse(toolCall("file_write", {{"path", theirs.string()}, {"content", "GAIA's"}}));
+    mock_.pushResponse(answer("Saved."));
+    start();
+    control({{"gaia_control", "accept_edits"}, {"enabled", true}});
+    ask("save notes.txt");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_EQ(count("needs_confirmation"), 0u) << "the write a promise of a card would cover went through silently";
+    const std::string body = mock_.receivedBodies().at(0);
+    EXPECT_NE(body.find("list that place with file_search first when it is in your folders"), std::string::npos);
+    EXPECT_NE(body.find("never save over a file you did not make or read"), std::string::npos);
+    EXPECT_EQ(body.find("the user is told when a file is already there"), std::string::npos);
+}
+
 TEST_F(GaiacppStdio, FullAccessAtLaunchSkipsPrompts) {
     const fs::path out = work_ / "out.txt";
     mock_.pushResponse(toolCall("file_write", {{"path", out.string()}, {"content", "hi"}}));

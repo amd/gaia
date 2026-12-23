@@ -2110,6 +2110,10 @@ Agent memory and the Agent UI's chat history do not follow `GAIA_CONFIG_DIR`;
 they stay under `~/.gaia` unless `GAIA_HOME` is set. `GAIA_MEMORY_DB` can
 separately override the memory database file.
 Set `GAIA_HOME` to relocate the state home explicitly.
+In `GAIA_HOME`, `GAIA_CONFIG_DIR`, `GAIA_CONFIG_FILE` and `GAIA_DAEMON_HOME`
+(the background service's own folder, `<GAIA_HOME>/host` by default), every GAIA
+program expands a leading `~` and variables such as `$NAME` (and `%NAME%` on
+Windows), and treats a blank value as unset.
 Use the config file to set a **default model** once instead of passing `--model` on every
 command.
 

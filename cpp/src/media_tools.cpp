@@ -66,35 +66,6 @@ bool isValidImageSize(const std::string& size) {
 
 using detail::trim;
 
-fs::path expandUserPath(const std::string& raw) {
-    if (raw == "~" || raw.rfind("~/", 0) == 0 || raw.rfind("~\\", 0) == 0) {
-#ifdef _WIN32
-        const std::string home = getEnvVar("USERPROFILE");
-#else
-        const std::string home = getEnvVar("HOME");
-#endif
-        if (!home.empty()) {
-            const fs::path base = fs::u8path(home);
-            return raw.size() <= 2 ? base : base / fs::u8path(raw.substr(2));
-        }
-    }
-    return fs::u8path(raw);
-}
-
-fs::path gaiaConfigDirPath() {
-    const std::string explicitDir = trim(getEnvVar("GAIA_CONFIG_DIR"));
-    if (!explicitDir.empty()) return expandUserPath(explicitDir);
-    const std::string home = trim(gaiaHome());
-    return home.empty() ? fs::path() : expandUserPath(home);
-}
-
-fs::path gaiaConfigFilePath() {
-    const std::string file = trim(getEnvVar("GAIA_CONFIG_FILE"));
-    if (!file.empty()) return expandUserPath(file);
-    const fs::path dir = gaiaConfigDirPath();
-    return dir.empty() ? fs::path() : dir / "config.json";
-}
-
 std::string sanitizeFilenameSegment(const std::string& raw, size_t maxLen, const std::string& fallback) {
     std::string out;
     bool lastUnderscore = false;
@@ -216,7 +187,7 @@ std::string serverMessage(const HttpError& e) {
 
 ImageSettings MediaTools::loadImageSettingsFromConfig() {
     ImageSettings out;
-    const fs::path path = gaiaConfigFilePath();
+    const fs::path path = paths::configFile();
     std::error_code ec;
     if (path.empty() || !fs::is_regular_file(path, ec)) return out;
     std::ifstream in(path, std::ios::binary);
@@ -256,7 +227,7 @@ ImageSettings MediaTools::loadImageSettingsFromConfig() {
 }
 
 std::string MediaTools::defaultImageOutputDir() {
-    const fs::path dir = gaiaConfigDirPath();
+    const fs::path dir = paths::configDir();
     return dir.empty() ? std::string() : (dir / "cache" / "sd" / "images").u8string();
 }
 

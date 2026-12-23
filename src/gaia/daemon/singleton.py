@@ -232,7 +232,7 @@ def split_home_problem() -> Optional[str]:
     if not override or os.environ.get("GAIA_HOME", "").strip():
         return None
     home = managed_home()
-    if _same_dir(Path(override), home / "host"):
+    if _same_dir(paths.host_dir(), home / "host"):
         return None
     return (
         f"GAIA_DAEMON_HOME is {override} but GAIA_HOME is unset, so this "
