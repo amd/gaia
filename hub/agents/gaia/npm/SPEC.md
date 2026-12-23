@@ -196,14 +196,19 @@ check.
 | `tui`     | `~/.gaia/npm-cache/gaia-<agentVersion>/` | `gaia-cli[.exe]` |
 
 The sidecar directory is a **cross-repo contract** with
-`gaia.daemon.sidecars.fetch.default_cache_dir("gaia")`. The daemon spawns and
+`gaia.daemon.sidecars.fetch.default_cache_dir("gaia")`, so it follows the GAIA
+home as the daemon does: `$GAIA_HOME/agents/gaia/` when `GAIA_HOME` is set, else
+`$GAIA_CONFIG_DIR/agents/gaia/` when that is set, else the default above. A blank
+value counts as unset, and a leading `~` and variables are expanded. The `tui`
+directory does not move. The daemon spawns and
 supervises the sidecar and does its own SHA-256 check on the binary it finds
 there; installing an already-verified binary at that path turns the daemon's fetch
 into a cache hit instead of a second multi-hundred-megabyte download.
 
 ### 4.1 The `.installed` sentinel
 
-Installing the sidecar also writes `~/.gaia/agents/gaia/.installed`, the record
+Installing the sidecar also writes `.installed` beside it
+(`~/.gaia/agents/gaia/.installed` by default), the record
 the daemon and the TUI both read to answer "is this agent installed?". It is
 written on a **cache hit as well as a fresh download**, so an install staged by
 an earlier release repairs itself on the next run, and only when the fetch
@@ -1130,7 +1135,7 @@ That is not an omission. The TUI reaches agents through the GAIA daemon's relay
 (`/v1/<agent>/*`) and holds only the daemon client token, never a sidecar bearer —
 `tui/internal/daemon` states this as an invariant. The TUI start-or-attaches the
 daemon under an advisory lock, and the daemon spawns and supervises the sidecar
-from `~/.gaia/agents/gaia/`. A sidecar spawned here would be a second process the
+from its own cache directory (§4). A sidecar spawned here would be a second process the
 TUI never talks to, competing for port `8141`.
 
 So `run`'s contribution to the sidecar is putting a **verified** binary where the
