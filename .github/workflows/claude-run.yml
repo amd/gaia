@@ -368,6 +368,8 @@ jobs:
       # for the Python install, keeps a broken build from silencing the review; the
       # prompt below tells the evidence run to quote a failed build as its evidence.
       - name: Install OpenSSL for the C++ build (evidence lane)
+        id: cpp_deps
+        continue-on-error: true
         if: steps.surface.outputs.testable == 'true' && steps.surface.outputs.cpp == 'true'
         run: sudo apt-get install -y libssl-dev
 
@@ -397,11 +399,15 @@ jobs:
 
       - name: Set up Go for the terminal app (evidence lane)
         id: tui_setup
+        continue-on-error: true
         if: steps.surface.outputs.testable == 'true' && steps.surface.outputs.tui == 'true'
         uses: actions/setup-go@v7
         with:
           go-version-file: tui/go.mod
-          cache-dependency-path: tui/go.sum
+          # No cache: this job runs PR code under pull_request_target, and setup-go's
+          # cache is keyed in the base branch's scope, so a PR could seed entries that
+          # later trusted builds on main restore. The module proxy is allowlisted.
+          cache: false
 
       - name: Build the terminal app (evidence lane)
         id: tui_build

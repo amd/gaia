@@ -133,12 +133,15 @@ def test_tui_evidence_reuses_the_build_tui_steps(steps):
         ), f"build_tui.yml changed; update the evidence lane: {command}"
     release = _run_text(_job_steps(WORKFLOWS / "build_tui.yml", "build"))
     assert "./cmd/gaia" in evidence and "./cmd/gaia" in release
+    # pull_request_target scope: a PR must not seed cache entries that main restores.
+    assert _step(steps, "tui_setup")["with"].get("cache") is False
 
 
 def test_the_evidence_builds_are_gated_like_the_rest_of_the_stage(steps):
     surface = _step(steps, SURFACE)
     assert "github.event.pull_request.head.repo.fork == false" in surface["if"]
     for step_id in (
+        "cpp_deps",
         "cpp_configure",
         "cpp_build",
         "cpp_test",
