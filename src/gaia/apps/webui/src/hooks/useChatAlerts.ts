@@ -21,11 +21,12 @@ import {
     chatAlertEvents,
     chatIsInView,
     chatPhases,
-    playChime,
     type BatteryState,
     type ChatPhases,
 } from '../utils/chatAlerts';
 import { useT } from '../i18n/useT';
+import { showBanner, soundAndFlash } from '../utils/alertUser';
+import { useAutomationAlerts } from './useAutomationAlerts';
 import { log } from '../utils/logger';
 import * as api from '../services/api';
 import type { Session } from '../types';
@@ -45,6 +46,10 @@ function useElectronNotifications(): void {
             electron.notification.onNotification(add),
             electron.notification.onPermissionRequest(add),
             electron.tray.onNavigate((target) => {
+                if (target === 'notifications') {
+                    useNotificationStore.getState().setShowPanel(true);
+                    return;
+                }
                 const id = typeof target === 'string' && target.startsWith('session:')
                     ? target.slice('session:'.length) : null;
                 if (!id) return;
@@ -55,29 +60,6 @@ function useElectronNotifications(): void {
         ];
         return () => offs.forEach((off) => off());
     }, []);
-}
-
-function showBanner(sessionId: string, title: string, body: string): void {
-    const electron = window.gaiaAPI;
-    if (electron) {
-        electron.notification.show({ title, body, sessionId })
-            .then((shown) => { if (!shown) log.system.warn('This OS has no desktop notifications; the badge still counts it.'); })
-            .catch((err) => log.system.error('Could not show the desktop notification', err));
-        return;
-    }
-    if (typeof Notification === 'undefined') {
-        log.system.warn('This browser has no notifications; the alert was not shown.');
-        return;
-    }
-    if (Notification.permission !== 'granted') {
-        log.system.warn(`Browser notifications are ${Notification.permission}; allow them in Settings → Notifications.`);
-        return;
-    }
-    const n = new Notification(title, { body, tag: `gaia-${sessionId}` });
-    n.onclick = () => {
-        window.focus();
-        useChatStore.getState().setCurrentSession(sessionId);
-    };
 }
 
 function useBattery(): BatteryState | null {
@@ -151,21 +133,11 @@ export function useChatAlerts(): void {
                     showBanner(sessionId, title, body);
                 });
         }
-        if (!fired) return;
-        if (settings.sound) {
-            try {
-                playChime();
-            } catch (err) {
-                log.system.warn('Alert sound not played', err);
-            }
-        }
-        if (settings.flash && !focused && window.gaiaAPI) {
-            window.gaiaAPI.notification.flash()
-                .catch((err) => log.system.error('Could not flash the taskbar button', err));
-        }
+        if (fired) soundAndFlash(settings, focused);
     }, [phasesKey, settings.modes, settings.sound, settings.flash, t]);
 
-    const badge = attentionCount(sessions, phases, settings.modes, currentSessionId);
+    const news = useAutomationAlerts();
+    const badge = attentionCount(sessions, phases, settings.modes, currentSessionId, news);
     useEffect(() => {
         window.gaiaAPI?.notification.setAttentionCount(badge)
             .catch((err) => log.system.error('Could not update the taskbar badge', err));

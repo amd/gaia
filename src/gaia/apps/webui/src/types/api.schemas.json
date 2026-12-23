@@ -188,10 +188,224 @@
     "title": "ActiveModelResponse",
     "type": "object"
   },
+  "ActiveRunActivity": {
+    "additionalProperties": true,
+    "description": "How long a turn has run, and its step when known.",
+    "properties": {
+      "ask": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/ActiveRunAsk"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "elapsed_ms": {
+        "title": "Elapsed Ms",
+        "type": "integer"
+      },
+      "step": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/ActiveRunStep"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "elapsed_ms"
+    ],
+    "title": "ActiveRunActivity",
+    "type": "object"
+  },
+  "ActiveRunAsk": {
+    "additionalProperties": true,
+    "description": "What a paused turn wants from the user.",
+    "properties": {
+      "model_title": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Model Title"
+      },
+      "narration": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Narration"
+      },
+      "path_kind": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Path Kind"
+      },
+      "question": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Question"
+      },
+      "tool": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Tool"
+      }
+    },
+    "title": "ActiveRunAsk",
+    "type": "object"
+  },
+  "ActiveRunStep": {
+    "additionalProperties": true,
+    "description": "The step a turn is on, with what the chat's own live line needs to word it.",
+    "properties": {
+      "detail": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Detail"
+      },
+      "kind": {
+        "enum": [
+          "thinking",
+          "writing",
+          "tool",
+          "status"
+        ],
+        "title": "Kind",
+        "type": "string"
+      },
+      "mcp_server": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Mcp Server"
+      },
+      "mcp_server_label": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Mcp Server Label"
+      },
+      "mcp_tool": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Mcp Tool"
+      },
+      "model_title": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Model Title"
+      },
+      "narration": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Narration"
+      },
+      "status": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Status"
+      },
+      "tool": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Tool"
+      }
+    },
+    "required": [
+      "kind"
+    ],
+    "title": "ActiveRunStep",
+    "type": "object"
+  },
   "ActiveRunsResponse": {
     "additionalProperties": true,
     "description": "Chats with a turn in flight, those waiting in line, and those paused on the user.",
     "properties": {
+      "activity": {
+        "additionalProperties": {
+          "$ref": "#/components/schemas/ActiveRunActivity"
+        },
+        "title": "Activity",
+        "type": "object"
+      },
       "awaiting_user": {
         "additionalProperties": {
           "enum": [
@@ -221,7 +435,8 @@
     "required": [
       "session_ids",
       "queued",
-      "awaiting_user"
+      "awaiting_user",
+      "activity"
     ],
     "title": "ActiveRunsResponse",
     "type": "object"
@@ -1263,6 +1478,47 @@
     "title": "ArtifactList",
     "type": "object"
   },
+  "ArtifactPreview": {
+    "properties": {
+      "path": {
+        "title": "Path",
+        "type": "string"
+      },
+      "status": {
+        "description": "'ok', or why there is no text.",
+        "title": "Status",
+        "type": "string"
+      },
+      "text": {
+        "default": "",
+        "description": "The file's first lines.",
+        "title": "Text",
+        "type": "string"
+      }
+    },
+    "required": [
+      "path",
+      "status"
+    ],
+    "title": "ArtifactPreview",
+    "type": "object"
+  },
+  "ArtifactPreviews": {
+    "properties": {
+      "items": {
+        "items": {
+          "$ref": "#/components/schemas/ArtifactPreview"
+        },
+        "title": "Items",
+        "type": "array"
+      }
+    },
+    "required": [
+      "items"
+    ],
+    "title": "ArtifactPreviews",
+    "type": "object"
+  },
   "ArtifactSave": {
     "properties": {
       "base_version": {
@@ -1365,9 +1621,97 @@
     "title": "AuthorizeRequest",
     "type": "object"
   },
+  "AutomationDeliveryList": {
+    "additionalProperties": true,
+    "properties": {
+      "deliveries": {
+        "items": {
+          "$ref": "#/components/schemas/AutomationDeliveryRow"
+        },
+        "title": "Deliveries",
+        "type": "array"
+      }
+    },
+    "required": [
+      "deliveries"
+    ],
+    "title": "AutomationDeliveryList",
+    "type": "object"
+  },
+  "AutomationDeliveryRow": {
+    "additionalProperties": true,
+    "description": "One message an automation delivered in the app.",
+    "properties": {
+      "announced": {
+        "title": "Announced",
+        "type": "boolean"
+      },
+      "delivered_at": {
+        "title": "Delivered At",
+        "type": "number"
+      },
+      "due_at": {
+        "title": "Due At",
+        "type": "number"
+      },
+      "failed": {
+        "title": "Failed",
+        "type": "boolean"
+      },
+      "id": {
+        "title": "Id",
+        "type": "string"
+      },
+      "kind": {
+        "title": "Kind",
+        "type": "string"
+      },
+      "late": {
+        "title": "Late",
+        "type": "boolean"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "read": {
+        "title": "Read",
+        "type": "boolean"
+      },
+      "session_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Session Id"
+      },
+      "text": {
+        "title": "Text",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "name",
+      "kind",
+      "text",
+      "due_at",
+      "delivered_at",
+      "late",
+      "failed",
+      "session_id",
+      "announced",
+      "read"
+    ],
+    "title": "AutomationDeliveryRow",
+    "type": "object"
+  },
   "AutomationList": {
     "additionalProperties": true,
-    "description": "Every automation; ``delivers`` is null when Discord's state can't be read.",
     "properties": {
       "automations": {
         "items": {
@@ -1375,24 +1719,41 @@
         },
         "title": "Automations",
         "type": "array"
-      },
-      "delivers": {
-        "anyOf": [
-          {
-            "type": "boolean"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "title": "Delivers"
       }
     },
     "required": [
-      "automations",
-      "delivers"
+      "automations"
     ],
     "title": "AutomationList",
+    "type": "object"
+  },
+  "AutomationOrigin": {
+    "description": "The automation a message came from, and when it was due (epoch seconds).",
+    "properties": {
+      "due_at": {
+        "title": "Due At",
+        "type": "number"
+      },
+      "kind": {
+        "title": "Kind",
+        "type": "string"
+      },
+      "late": {
+        "title": "Late",
+        "type": "boolean"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      }
+    },
+    "required": [
+      "name",
+      "kind",
+      "due_at",
+      "late"
+    ],
+    "title": "AutomationOrigin",
     "type": "object"
   },
   "AutomationRow": {
@@ -4027,6 +4388,21 @@
     "title": "DefaultPermissionModeResponse",
     "type": "object"
   },
+  "DeliveryMarked": {
+    "additionalProperties": true,
+    "description": "``first`` is false when it was marked before, e.g. by another window.",
+    "properties": {
+      "first": {
+        "title": "First",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "first"
+    ],
+    "title": "DeliveryMarked",
+    "type": "object"
+  },
   "DeviceAccessStatus": {
     "description": "What the PC shows about access from the home network. Carries no secret.",
     "properties": {
@@ -4598,6 +4974,46 @@
       "content"
     ],
     "title": "DiscoveryCommitItem",
+    "type": "object"
+  },
+  "DiskShort": {
+    "description": "A drive setup needs more free space on, in decimal GB.",
+    "properties": {
+      "free_gb": {
+        "title": "Free Gb",
+        "type": "number"
+      },
+      "free_up_gb": {
+        "title": "Free Up Gb",
+        "type": "number"
+      },
+      "model": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Model"
+      },
+      "need_gb": {
+        "title": "Need Gb",
+        "type": "number"
+      },
+      "path": {
+        "title": "Path",
+        "type": "string"
+      }
+    },
+    "required": [
+      "need_gb",
+      "free_gb",
+      "free_up_gb",
+      "path"
+    ],
+    "title": "DiskShort",
     "type": "object"
   },
   "DismissDownloadRequest": {
@@ -10206,6 +10622,16 @@
         ],
         "title": "Agent Steps"
       },
+      "automation": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/AutomationOrigin"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "content": {
         "title": "Content",
         "type": "string"
@@ -11386,6 +11812,16 @@
           }
         ],
         "title": "Disk Free Gb"
+      },
+      "disk_short": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/DiskShort"
+          },
+          {
+            "type": "null"
+          }
+        ]
       },
       "gpu_name": {
         "anyOf": [
@@ -14017,6 +14453,21 @@
           }
         ],
         "title": "Effective Model"
+      },
+      "icon": {
+        "default": "chat",
+        "title": "Icon",
+        "type": "string"
+      },
+      "icon_hue": {
+        "default": "neutral",
+        "title": "Icon Hue",
+        "type": "string"
+      },
+      "icon_is_custom": {
+        "default": false,
+        "title": "Icon Is Custom",
+        "type": "boolean"
       },
       "id": {
         "title": "Id",
@@ -18711,7 +19162,7 @@
     "type": "object"
   },
   "ToolConfirmRequest": {
-    "description": "Request body for the tool confirmation endpoint.\n\n``always`` answers \"allow\" and grants this exact invocation for the rest of\nthe chat (see ``gaia.agents.base.tool_grants``); with ``everywhere`` the\ngrant is kept for every chat, across restarts, instead\n(``gaia.ui.saved_grants``). ``confirm_id`` echoes the prompt being\nanswered, so a late click cannot approve a newer prompt.",
+    "description": "Request body for the tool confirmation endpoint.\n\n``always`` answers \"allow\" and grants this exact invocation for the rest of\nthe chat (see ``gaia.agents.base.tool_grants``); with ``everywhere`` the\ngrant is kept for every chat, across restarts, instead\n(``gaia.ui.saved_grants``). ``changes`` picks the wider \"changes to files\nin the folder\" where a prompt also offers it. ``confirm_id`` echoes the\nprompt being answered, so a late click cannot approve a newer prompt.",
     "properties": {
       "always": {
         "default": false,
@@ -18720,6 +19171,11 @@
       },
       "approved": {
         "title": "Approved",
+        "type": "boolean"
+      },
+      "changes": {
+        "default": false,
+        "title": "Changes",
         "type": "boolean"
       },
       "confirm_id": {
@@ -19688,6 +20144,30 @@
           }
         ],
         "title": "Document Ids"
+      },
+      "icon": {
+        "anyOf": [
+          {
+            "maxLength": 32,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Icon"
+      },
+      "icon_hue": {
+        "anyOf": [
+          {
+            "maxLength": 32,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Icon Hue"
       },
       "mail_provider": {
         "anyOf": [

@@ -157,8 +157,13 @@ std::string unreachable(const std::string& url, const ServerOrigin& origin, std:
         case ServerSource::Default:
             return "No model server answered at " + url + " (" + why +
                    "), and GAIA's own model server isn't set up for this user (nothing in " + origin.label +
-                   "). Run `gaia init` to set GAIA up, or pass --base-url (or set LEMONADE_BASE_URL) to a "
-                   "model server that is running.";
+                   (origin.envUrlOverridden
+                        ? "). LEMONADE_BASE_URL was not used: GAIA_LEMONADE_EMBEDDED=1 marks it as GAIA's own "
+                          "export, which follows the server recorded under GAIA_HOME. Unset "
+                          "GAIA_LEMONADE_EMBEDDED to use LEMONADE_BASE_URL, or set GAIA_HOME to the one that "
+                          "started that server."
+                        : "). Run `gaia init` to set GAIA up, or pass --base-url (or set LEMONADE_BASE_URL) to a "
+                          "model server that is running.");
         default:
             return "The model server at " + url + ", set by " + origin.label + ", did not answer (" + why +
                    "). Check that it is running and that the address is right.";
@@ -454,7 +459,7 @@ std::string savedThinkingLevel(const std::string& modelId) {
     const json cfg = readJsonObject(path);
     const auto levels = cfg.find("thinking_levels");
     if (levels == cfg.end() || levels->is_null() || modelId.empty()) return "";
-    const std::string fix = " Choose a thinking level under Settings > Agent, or remove \"thinking_levels\" "
+    const std::string fix = " Choose a thinking level under Settings > Models, or remove \"thinking_levels\" "
                             "from the file.";
     if (!levels->is_object()) {
         throw std::runtime_error("GAIA's settings at " + path.u8string() +
@@ -474,7 +479,7 @@ std::string savedThinkingLevel(const std::string& modelId) {
             for (const auto& l : taken) list += (list.empty() ? "" : ", ") + l;
             throw std::runtime_error("The thinking level saved for " + name + " (\"" + chosen +
                                      "\") is not one it takes (" + (list.empty() ? "it offers no choice" : list) +
-                                     "). Reset it, or choose another level, in Settings > Agent.");
+                                     "). Reset it, or choose another level, in Settings > Models.");
         }
         return chosen;
     }
@@ -587,6 +592,7 @@ bool daemonStartedServer() {
 
 GaiaServer resolveGaiaServer() {
     GaiaServer s = runningGaiaServer();
+    const bool exported = s.envKeyForeign;
     s.configFile = gaiaConfigFile();
     const json cfg = readJsonObject(s.configFile);
 
@@ -634,6 +640,8 @@ GaiaServer resolveGaiaServer() {
 
     s.baseUrl = kStandardUrl;
     s.origin = {ServerSource::Default, s.lemonadeDir.empty() ? std::string("~/.gaia/lemonade") : s.lemonadeDir.u8string()};
+    s.origin.envUrlOverridden =
+        exported && !gaia::detail::trim(gaia::setting(gaia::Setting::LemonadeBaseUrl)).empty();
     return s;
 }
 

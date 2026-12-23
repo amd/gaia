@@ -7,6 +7,8 @@ import { createPortal } from 'react-dom';
 /** The bar at the bottom of setup; undefined outside setup, null until it mounts. */
 const FooterSlot = createContext<HTMLElement | null | undefined>(undefined);
 export const SetupFooterSlot = FooterSlot.Provider;
+/** Whether this is drawn on the setup screen, not in Settings. */
+export const useInSetup = () => useContext(FooterSlot) !== undefined;
 
 /**
  * A screen's actions, in the same place on every screen: the bar at the bottom

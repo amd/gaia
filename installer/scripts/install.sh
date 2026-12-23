@@ -687,11 +687,38 @@ remove_stale_gaiacpp() {
     fi
 }
 
-# gaiacpp, the native GAIA agent. gaia-cli runs it from beside itself once the
-# user picks it, so it comes from the same release as gaia-cli into $GAIA_BIN.
+# True when the user chose the Python agent, which runs without a gaiacpp.
+python_agent_is_saved() {
+    grep -Eiq '"flagship_agent" *: *"gaiapy"' "$GAIA_HOME/config.json" 2>/dev/null
+}
+
+# No gaiacpp landed on a machine it is built for. GAIA never swaps in the Python
+# agent by itself, so say what to run. $1 is the reason; $2 is "retry" when
+# trying again can help.
+gaiacpp_missing() {
+    remove_stale_gaiacpp
+    print_warning "$1."
+    if python_agent_is_saved; then
+        echo "  You chose the Python GAIA agent, so GAIA keeps running that one."
+        return 0
+    fi
+    GAIACPP_MISSING=1
+    echo "  gaiacpp is the default GAIA agent on this machine, and GAIA cannot answer without it."
+    if [ "${2:-}" = "retry" ]; then
+        echo "  Retry:  run this installer again, or open gaia-cli, which offers the download."
+    fi
+    _switch="gaia config set flagship_agent gaiapy"
+    if [ "${FLAGSHIP_INSTALLED:-0}" != "1" ]; then
+        _switch="$_switch && gaia init"
+    fi
+    echo "  Use the Python GAIA agent instead:  $_switch"
+}
+
+# gaiacpp, the native GAIA agent and the default where it is built. gaia-cli runs
+# it from beside itself, so it comes from the same release into $GAIA_BIN.
 #
-# A machine or release with no gaiacpp keeps the Python agent, and says so. A
-# checksum mismatch, or a binary from another release, fails the install.
+# A machine with no gaiacpp build uses the Python agent. A checksum mismatch, or
+# a binary from another release, fails the install.
 install_gaiacpp() {
     print_step "Installing the native GAIA agent (gaiacpp)"
 
@@ -706,18 +733,15 @@ install_gaiacpp() {
     tmp="$SCRATCH"
     release_url="$GAIA_RELEASES_URL/download/$RELEASE_TAG"
     if ! fetch_file "$release_url/$GAIACPP_SUMS_FILE" "$tmp/$GAIACPP_SUMS_FILE"; then
-        remove_stale_gaiacpp
-        print_warning "Could not fetch the native GAIA agent's checksums for $RELEASE_TAG, so only the Python GAIA agent (the default) is available."
+        gaiacpp_missing "Could not fetch the native GAIA agent's checksums for $RELEASE_TAG" retry
         echo "  URL:  $release_url/$GAIACPP_SUMS_FILE"
-        echo "  A release from before the native agent shipped has none. Otherwise check your"
-        echo "  network and re-run this installer."
+        echo "  Releases before v0.28.1 run the Python GAIA agent by default and need none of this."
         return 0
     fi
 
     if ! awk -v f="$filename" '$2 == f || $2 == "*" f { found = 1 } END { exit !found }' \
             "$tmp/$GAIACPP_SUMS_FILE"; then
-        remove_stale_gaiacpp
-        print_warning "$RELEASE_TAG publishes no native GAIA agent for this machine ($filename), so only the Python GAIA agent (the default) is available."
+        gaiacpp_missing "$RELEASE_TAG publishes no native GAIA agent for this machine ($filename)"
         return 0
     fi
     # Listed, so from here it is verified or refused, like gaia-cli.
@@ -740,18 +764,16 @@ install_gaiacpp() {
         echo "  Look: $release_url/$GAIACPP_SUMS_FILE"
         exit 1
     elif [ "$_rc" -ne 0 ]; then
-        remove_stale_gaiacpp
-        print_warning "The native GAIA agent did not install, so only the Python GAIA agent (the default) is available. Re-run this installer to retry."
+        gaiacpp_missing "The native GAIA agent did not install" retry
         return 0
     fi
 
-    # A user can switch gaia-cli to this gaiacpp, so one that cannot start on
-    # this machine must not be put there.
+    # gaia-cli runs this gaiacpp, so one that cannot start on this machine must
+    # not be put there.
     expected="$(printf '%s\n' "${RELEASE_TAG#v}" | sed 's/-rc\([0-9][0-9]*\)$/-rc.\1/')"
     got=""
     if ! got="$("$tmp/gaiacpp" --version 2>/dev/null)"; then
-        remove_stale_gaiacpp
-        print_warning "The native GAIA agent $RELEASE_TAG does not start on this machine, so only the Python GAIA agent (the default) is available."
+        gaiacpp_missing "The native GAIA agent $RELEASE_TAG does not start on this machine"
         echo "  Report it at https://github.com/amd/gaia/issues with your OS version."
         return 0
     fi
@@ -767,7 +789,7 @@ install_gaiacpp() {
         echo "  Fix:  check you own $GAIA_BIN and that it is writable, then retry."
         exit 1
     fi
-    print_success "Native GAIA agent $RELEASE_TAG installed to $GAIA_BIN/gaiacpp. The Python GAIA agent stays the default; switch with /agent gaiacpp in the GAIA Terminal UI"
+    print_success "Native GAIA agent $RELEASE_TAG installed to $GAIA_BIN/gaiacpp. Switch between it and the Python GAIA agent with /agent in the GAIA Terminal UI"
 }
 
 # Link GAIA's own commands to the frozen gaia from $GAIA_BIN, the one directory on PATH
@@ -990,6 +1012,10 @@ show_next_steps() {
         printf '     %sThe GAIA agent was skipped — see the warning above — so this\n' "$COLOR_YELLOW"
         printf '     opens the agent list, not a chat. Re-run this installer to retry.%s\n' "$COLOR_RESET"
     fi
+    if [ "${GAIACPP_MISSING:-0}" = "1" ]; then
+        printf '  %sBefore chatting: gaiacpp, the native GAIA agent, is not installed.\n' "$COLOR_YELLOW"
+        printf '  The warning above says what to run.%s\n' "$COLOR_RESET"
+    fi
     echo ""
 
     printf '%sDocumentation:%s https://amd-gaia.ai\n' "$COLOR_CYAN" "$COLOR_RESET"
@@ -1052,7 +1078,7 @@ main() {
     # directory, which is where the hub looks for it first.
     install_flagship_agent
 
-    # The native agent the hub can switch to (/agent gaiacpp), from the same release.
+    # The native agent, the default where it is built, from the same release.
     install_gaiacpp
 
     # Show next steps

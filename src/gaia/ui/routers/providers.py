@@ -175,7 +175,11 @@ def _require_loopback(base_url: str) -> None:
 
 
 def _lemonade(
-    method: str, path: str, payload: Optional[Dict[str, Any]] = None
+    method: str,
+    path: str,
+    payload: Optional[Dict[str, Any]] = None,
+    *,
+    timeout: Any = _TIMEOUT,
 ) -> Tuple[int, Dict[str, Any]]:
     from gaia.llm.lemonade_choice import setup_change_refusal
     from gaia.llm.lemonade_client import lemonade_auth_headers, resolve_lemonade_api_key
@@ -193,7 +197,7 @@ def _lemonade(
                 "Content-Type": "application/json",
                 **lemonade_auth_headers(resolve_lemonade_api_key(base_url=base)),
             },
-            timeout=_TIMEOUT,
+            timeout=timeout,
             allow_redirects=False,
         )
     except requests.RequestException as e:
@@ -245,7 +249,7 @@ def _cloud_error(
         if not install and isinstance(message, str) and "is not installed" in message:
             return ProviderError(
                 f"Lemonade has no cloud provider registered for {name}, so it "
-                "cannot accept a key yet. Open Settings > Model provider and connect it "
+                "cannot accept a key yet. Open Settings > Models > Model provider and connect it "
                 "again, then try again.",
                 409,
             )
@@ -768,12 +772,9 @@ def _optional_models_that_fit(
     from gaia.llm.lemonade_client import optional_chat_models_that_fit
     from gaia.llm.model_fit import ModelFitError, capacity_from_system_info
 
-    status, info = _lemonade("GET", "system-info")
     try:
-        if status >= 400:
-            raise ModelFitError(f"Lemonade answered /system-info with HTTP {status}")
-        capacity = capacity_from_system_info(info)
-    except ModelFitError as e:
+        capacity = capacity_from_system_info(_read_hardware())
+    except (ModelFitError, ProviderError) as e:
         # Not offering what may not fit; downloaded models still list.
         logger.warning("Not offering optional local models: %s", e)
         return []
@@ -2234,7 +2235,7 @@ def _undo_add(provider: str, consented: bool = False) -> Optional[str]:
         return None
     return (
         f"GAIA could not remove {', '.join(left)}; remove the provider under "
-        "Settings > Model provider."
+        "Settings > Models > Model provider."
     )
 
 
@@ -2451,6 +2452,47 @@ def _read_system_info() -> Dict[str, Any]:
     return info
 
 
+def _read_hardware() -> Dict[str, Any]:
+    """This PC's devices, memory and engines, within seconds even with no internet.
+
+    See :mod:`gaia.llm.hardware_facts`. It may lack disk, download and cloud
+    state; :func:`_read_system_info` has those.
+    """
+    from gaia.llm.hardware_facts import read_system_info
+    from gaia.llm.lemonade_client import (
+        LemonadeAuthError,
+        LemonadeClientError,
+        LemonadeUnresponsiveError,
+    )
+
+    def fetch(timeout: Any) -> Dict[str, Any]:
+        # A chat may be waiting on this same request, so it fails with the
+        # client's own errors, not this router's.
+        try:
+            status, body = _lemonade("GET", "system-info", timeout=timeout)
+        except ProviderError as e:
+            unanswered = isinstance(e.__cause__, requests.ReadTimeout)
+            kind = LemonadeUnresponsiveError if unanswered else LemonadeClientError
+            raise kind(str(e)) from (e.__cause__ or e)
+        if status >= 400:
+            refused = status in (401, 403)
+            error = (LemonadeAuthError if refused else LemonadeClientError)(
+                f"Lemonade answered /system-info with HTTP {status}."
+            )
+            error.http_status = status
+            raise error
+        return body
+
+    try:
+        info, _live = read_system_info(_base_url(), fetch)
+    except LemonadeClientError as e:
+        answered = getattr(e, "http_status", None)
+        raise ProviderError(
+            str(e), 502 if answered is not None and answered < 500 else 503
+        ) from e
+    return info
+
+
 def _read_health() -> Dict[str, Any]:
     status, health = _lemonade("GET", "health")
     if status >= 400:
@@ -2484,7 +2526,7 @@ def _annotate_local(
 
     from ..local_models import annotate_local_models
 
-    system_info = _read_system_info()
+    system_info = _read_hardware()
     health = _read_health()
     capacity, capacity_error = None, None
     try:
@@ -2543,7 +2585,7 @@ def device_unavailable_reason(recipe: str) -> Optional[str]:
         npu_not_ready_reason,
     )
 
-    system_info = _read_system_info()
+    system_info = _read_hardware()
     if recipe == "flm":
         try:
             capacity = capacity_from_system_info(system_info)
@@ -2883,7 +2925,7 @@ def _context_view(model_id: str) -> Dict[str, Any]:
     if _is_cloud(model_id):
         raise HTTPException(status_code=422, detail=_CLOUD_CONTEXT_DETAIL)
     try:
-        capacity = capacity_from_system_info(_read_system_info())
+        capacity = capacity_from_system_info(_read_hardware())
         loaded_ctx = _loaded_ctx(_read_health(), model_id)
         chosen = saved_context_size(model_id)
         trained = _trained_window(model_id)
@@ -2950,7 +2992,7 @@ def set_context(body: ContextRequest) -> Dict[str, Any]:
     if _is_cloud(model_id):
         raise HTTPException(status_code=422, detail=_CLOUD_CONTEXT_DETAIL)
     try:
-        capacity = capacity_from_system_info(_read_system_info())
+        capacity = capacity_from_system_info(_read_hardware())
         trained = _trained_window(model_id) if body.ctx_size is not None else None
         save_context_size(model_id, body.ctx_size, capacity, trained)
     except ProviderError as e:
@@ -3497,7 +3539,7 @@ def local_status(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
         view["base_url"] = _base_url()
         view["owner"] = _server_owner(view["base_url"])
         health = _read_health()
-        system_info = _read_system_info()
+        system_info = _read_hardware()
     except ProviderError as e:
         down = e.status == 503 and view["base_url"]
         view["error"] = (

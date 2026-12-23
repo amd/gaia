@@ -11960,9 +11960,12 @@ Do NOT wrap conversational replies in JSON.
             )
         ):
             return None
-        tier = trs.Thresholds.for_window(self._context_window_tokens()).tier(text)
+        tier = trs.Thresholds.for_window(self._summary_window_tokens()).tier(text)
         if tier == "verbatim":
             return None
+        # A local model takes minutes to read this much; a file search is free.
+        if tier == "summarize" and not self._hosted_model():
+            tier = "spill"
         if not hasattr(self, "_output_reader_entry"):
             self._register_output_reader()
         if tier == "spill":
@@ -12013,6 +12016,12 @@ Do NOT wrap conversational replies in JSON.
         )
         return trs.fallback_notice(condensed, tier, reason)
 
+    def _summary_window_tokens(self) -> int:
+        """The window the model is loaded with, which the summary call must fit in."""
+        from gaia.agents.base.history import context_window
+
+        return context_window(self)
+
     def _summarize_tool_text(
         self, tool_name: str, text: str, tool_args: Optional[Dict[str, Any]]
     ) -> str:
@@ -12046,7 +12055,7 @@ Do NOT wrap conversational replies in JSON.
             and not backend.cloud_model_provider(model)
             and backend.slot_count(model) > SIDE_SLOT
         ):
-            # Off the conversation's slot, so its prompt cache survives.
+            # Spares the chat's slot; a --kv-unified preset still shares one KV pool.
             kwargs["id_slot"] = SIDE_SLOT
         response = chat.send_messages(
             messages=messages,

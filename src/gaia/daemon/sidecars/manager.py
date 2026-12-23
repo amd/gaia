@@ -378,14 +378,14 @@ class AgentSidecarManager:
         except IntegrityError as e:
             raise SidecarSpawnError(
                 f"Cannot start the GAIA agent: {e} Or switch back to the Python "
-                f"agent in Settings › Agent. Sidecar logs: {self.log_dir}."
+                f"agent in Settings › Models. Sidecar logs: {self.log_dir}."
             ) from e
         if binary is None:
             looked = ", ".join(str(p) for p in fetch.native_flagship_candidates())
             raise SidecarSpawnError(
                 "Cannot start the GAIA agent: it is gaiacpp, which is not "
                 f"installed on this PC (looked in: {looked}). Download it in "
-                "Settings › Agent or run `gaia init`, or switch to the "
+                "Settings › Models or run `gaia init`, or switch to the "
                 f"Python agent there. Sidecar logs: {self.log_dir}."
             )
         try:
@@ -393,7 +393,7 @@ class AgentSidecarManager:
         except PlatformError as e:
             raise SidecarSpawnError(
                 f"Cannot start the GAIA agent: {e}. Switch back to the Python "
-                f"agent in Settings › Agent. Sidecar logs: {self.log_dir}."
+                f"agent in Settings › Models. Sidecar logs: {self.log_dir}."
             ) from e
         # A binary of its own: the dev-mode source launch does not apply to it.
         self.resolved_mode = "user"
@@ -495,7 +495,7 @@ class AgentSidecarManager:
                 raise SidecarSpawnError(
                     f"Cannot start the GAIA agent: this version of GAIA has no way to "
                     f"start {harness} yet. Choose another agent program in Settings › "
-                    f"Agent. Sidecar logs: {self.log_dir}.",
+                    f"Models. Sidecar logs: {self.log_dir}.",
                     kind=KIND_HARNESS_UNAVAILABLE,
                 )
         if self.mode == "user":

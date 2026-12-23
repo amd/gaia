@@ -15,6 +15,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `gaiacpp` | A person at a terminal (full-screen chat that saves and resumes conversations) | None: a terminal UI |
 | `gaiacpp -p "prompt"` | Scripts, CI, eval harnesses | [Headless](/spec/gaiacpp-wire-protocol#headless-p): answer or one JSON record on stdout, exit code |
 | `gaiacpp --stdio` | The GAIA terminal UI, or your own program | [JSON Lines](/spec/gaiacpp-wire-protocol#json-lines-stdio) on stdin and stdout |
+| `gaiacpp acp` | An Agent Client Protocol client (Zed, Open WebUI through Open Terminal) | [Agent Client Protocol](/spec/gaiacpp-wire-protocol#agent-client-protocol-acp): JSON-RPC on stdin and stdout |
 | `gaiacpp` started by the GAIA daemon | The Agent UI | [Sidecar HTTP and Server-Sent Events](/spec/gaiacpp-wire-protocol#daemon-sidecar-http-and-sse) |
 | `gaiacpp serve` | Any OpenAI client | [OpenAI-compatible HTTP](/spec/gaiacpp-wire-protocol#serve-openai-compatible-http) |
 | `gaiacpp --mcp` | Another program's agent, which brings its own model | [MCP over stdio](/spec/gaiacpp-wire-protocol#mcp-server-mcp) |
@@ -31,17 +32,17 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--allow-dir DIR` (repeatable) or `GAIA_ALLOWED_PATHS` | Holds the run to the working folder plus those folders, with the shell guardrails back on (credential files, protected folders and paths outside are refused). A command GAIA can't check (`python`, a script) still runs and is not held to the folders. `--allow-dir .` holds a run to just its working folder |
 | `--max-steps`, `--max-turn-seconds` | Bound the run by steps or time |
 
-`-p`, `--stdio`, `serve` and `--mcp` are different modes: pass one. `serve` must be the first argument. The daemon mode starts when `GAIA_GAIA_SIDECAR_TOKEN_FILE` or `GAIA_GAIA_SIDECAR_TOKEN` is set and no other mode is given; you don't start it by hand.
+`-p`, `--stdio`, `acp`, `serve` and `--mcp` are different modes: pass one. `serve` and `acp` must be the first argument. `acp` runs each session as `--stdio` does, so every flag that names `--stdio` on this page means the same with `acp`, except `--dev`. The daemon mode starts when `GAIA_GAIA_SIDECAR_TOKEN_FILE` or `GAIA_GAIA_SIDECAR_TOKEN` is set and no other mode is given; you don't start it by hand.
 
 ## Subcommands
 
 | Command | What it does |
 |---|---|
 | `gaiacpp skills list` | Lists installed `SKILL.md` skills with their folder and description. Unreadable and shadowed skills go to stderr |
-| `gaiacpp skills install <folder>` | Installs a skill from a local folder, after checking its signature if it has one |
-| `gaiacpp skills install <name>[@version]` | Downloads a skill from the hub (`GAIA_HUB_URL`, default `https://hub.amd-gaia.ai`), checks its SHA-256 and signature, and installs it |
+| `gaiacpp skills install <folder>` | Installs a skill from a local folder, after checking its signature if it has one. No install record is kept |
+| `gaiacpp skills install <name>[@version]` | Downloads a skill from the hub (`GAIA_HUB_URL`, default `https://hub.amd-gaia.ai`), checks its SHA-256 and signature, installs it, and records the install in `skill-lock.json` as `gaia skill install` does |
 | `gaiacpp skills install … --allow-experimental` | Also installs an unsigned skill, or one signed by a key you don't trust |
-| `gaiacpp skills remove <name>` | Removes an installed skill. Exit 1 when there is none by that name |
+| `gaiacpp skills remove <name>` | Removes an installed skill and its install record. Exit 1 when there is none by that name |
 | `gaiacpp models list` | Lists the model server's models |
 | `gaiacpp models pull <name>` | Downloads a model through Lemonade, showing its progress. It gives the size and asks first; `--yes` (`-y`) downloads without asking, and with no terminal to ask at it exits 1 without downloading. A model already on disk isn't asked about. `--checkpoint C --recipe R` register a new `user.*` model |
 
@@ -49,7 +50,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 
 ## Flags
 
-"Modes" says where a flag matters. **All** means interactive, `-p`, `--stdio`, `serve` and `--mcp`. The daemon mode reads only `--host`, `--port`, `-m`, `--feature-tier`, `--ctx-size`, `--max-helpers`, `--skill-manifest`, `--skill-set`, `--config` and the `--no-*` feature flags. `--mcp` contacts no model, so the model flags do nothing there.
+"Modes" says where a flag matters. **All** means interactive, `-p`, `--stdio`, `acp`, `serve` and `--mcp`. The daemon mode reads only `--host`, `--port`, `-m`, `--feature-tier`, `--ctx-size`, `--max-helpers`, `--skill-manifest`, `--skill-set`, `--config` and the `--no-*` feature flags. `--mcp` contacts no model, so the model flags do nothing there.
 
 ### Model and endpoint
 
@@ -120,7 +121,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--dangerously-skip-permissions` | Interactive, `-p`, `--stdio`, `--mcp` | Runs gated tools (shell commands that change things, file writes) without asking. `-p` does this on its own, so the flag changes nothing there. Without it, `--mcp` denies them, and each denial is reported on stderr. With it, the REPL also runs a shell command GAIA can't check (`-p` always does); `--mcp` and `serve` still need `--full-access` for one; with `--stdio` this flag turns approval prompts off as `--full-access` does there |
 | `--full-access` | All | Interactive, `serve`, `--mcp`: lifts the folder confinement and runs shell commands GAIA can't check. On `-p` it adds nothing, because a plain `-p` run already has full access. **With `--stdio` it only turns approval prompts off,** except for a shell command GAIA can't check, which still asks; the tools stay in the folders |
 | `--yolo` | All | `--full-access` plus `--dangerously-skip-permissions`. Only in a sandbox you can throw away. With `--stdio` a command GAIA can't check still asks |
-| `--accept-edits` | `-p`, `--stdio` | File edits inside the working folder run without asking. With `--stdio` every other gated tool still asks; with `-p` it is a restricted mode: only those edits run and every other gated tool is refused. Writes under `.git`, a dotfile or dot-folder, or a folder on `PATH` are not covered |
+| `--accept-edits` | `-p`, `--stdio`, `acp` | File edits inside the working folder run without asking. With `--stdio` every other gated tool still asks; with `-p` it is a restricted mode: only those edits run and every other gated tool is refused. Writes under `.git`, a dotfile or dot-folder, or a folder on `PATH` are not covered |
 | `--dev` | `--stdio` | Step-by-step `status` events and debug lines on stderr |
 
 `serve` never asks: whoever holds its key owns the decision to run tools.
@@ -293,6 +294,7 @@ Every variable the shipped code names. **Read by** says where: `library` is `gai
 | `GAIA_STREAMING` | library | off | `1` streams replies; the default for `AgentConfig::streaming` |
 | `GAIA_TAVILY_SEARCH_URL` | library | `https://api.tavily.com/search` | Endpoint `web_search` asks with `TAVILY_API_KEY` once DuckDuckGo turns a search away |
 | `GAIA_TIME_LIMIT` | gaiacpp | `0` (none) | The whole task's time limit in seconds, as `--time-limit` |
+| `GAIA_TOOL_RESULT_SUMMARIES` | library | `on` | `off` keeps every large tool result clipped instead of summarizing it (over a quarter of the loaded window, hosted models only) or saving it to a file (over half, or over a quarter on a local model). Read at each turn's start |
 | `GAIA_TURN_LOG` | gaiacpp | - | File that `-p` appends one JSON line per run to |
 | `GAIA_VAULT_FILE` | library | `~/.gaia/connectors/vault.enc` | GAIA's encrypted credential store, where a saved key is read from |
 | `GAIA_WEB_ALLOWED_HOSTS` | library | - | Comma-separated host names the web tools may reach on this machine, as the Python agent reads it |

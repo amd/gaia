@@ -17,7 +17,7 @@ import pytest
 
 from gaia.agents.base import tool_result_summary as trs
 from gaia.agents.base.agent import Agent
-from gaia.agents.base.context_eviction import CHARS_PER_TOKEN
+from gaia.agents.base.context_eviction import CHARS_PER_TOKEN, estimate_tokens
 from gaia.agents.base.tools import _TOOL_REGISTRY
 from gaia.agents.tools.file_tools import FileSearchToolsMixin
 from gaia.chat.sdk import LLMCallCancelled
@@ -63,9 +63,12 @@ def summaries_on(monkeypatch):
     monkeypatch.setattr(GaiaConfig, "load", lambda: GaiaConfig(default_device="npu"))
 
 
-def make_agent(chat=None, window=WINDOW):
+def make_agent(chat=None, window=WINDOW, hosted=True):
+    """A summary is only written on a hosted model, so that is the default here."""
     agent = _TestAgent(silent_mode=True, skip_lemonade=True)
     agent._context_window_tokens = lambda: window
+    agent._summary_window_tokens = lambda: window
+    agent._hosted_model = lambda: hosted
     agent.fake_chat = chat or FakeChat()
     agent._make_extraction_chat = lambda: agent.fake_chat
     return agent
@@ -142,17 +145,81 @@ class TestThresholds:
     def test_floors_hold_for_a_tiny_window(self):
         tiny = trs.Thresholds.for_window(4096)
         assert tiny.summarize_tokens == trs.SUMMARIZE_FLOOR_TOKENS
-        assert tiny.spill_tokens == trs.SPILL_FLOOR_TOKENS > tiny.summarize_tokens
+        # No summary call fits a 4K window, so everything over the floor is saved.
+        assert tiny.spill_tokens == tiny.summarize_tokens
+
+    @pytest.mark.parametrize("tokens_per_byte", [trs.GUESSED_TOKENS_PER_BYTE, 0.5, 1.0])
+    @pytest.mark.parametrize("window", [4096, 8192, 16384, 24576, 32768, 262144])
+    def test_a_summary_request_always_fits_the_window(self, window, tokens_per_byte):
+        t = trs.Thresholds.for_window(window, tokens_per_byte)
+        assert t.spill_tokens >= t.summarize_tokens
+        if t.spill_tokens > t.summarize_tokens:
+            # The largest summarized result, in bytes, at its real cost.
+            text_bytes = t.spill_tokens * CHARS_PER_TOKEN
+            assert (
+                text_bytes * tokens_per_byte + trs.SUMMARY_REQUEST_OVERHEAD_TOKENS
+                <= window
+            )
+
+    def test_small_windows_save_what_a_summary_call_cannot_read(self):
+        assert trs.SUMMARY_REQUEST_OVERHEAD_TOKENS == 3072
+        assert trs.Thresholds.for_window(8192).spill_tokens == 4266
+        assert trs.Thresholds.for_window(16384).spill_tokens == 11093
+        text = log_text(14000)
+        assert trs.Thresholds.for_window(16384).tier(text) == "spill"
+        assert trs.Thresholds.for_window(32768).tier(text) == "summarize"
+
+    def test_dense_text_at_16k_is_saved_not_summarized_past_the_window(self):
+        window = 16384
+        t = trs.Thresholds.for_window(window, trs.GUESSED_TOKENS_PER_BYTE)
+        # 45,000 bytes of base64: 12,500 tokens by the 3.6-chars estimate, which
+        # once passed as summarizable at 16K, but about 15,000 real tokens, so
+        # the request would have been 18K in a 16K window.
+        b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        dense = "".join(b64[(i * 37 + i // 64) % 64] for i in range(45000))
+        assert estimate_tokens(dense) < window - trs.SUMMARY_REQUEST_OVERHEAD_TOKENS
+        assert (
+            len(dense) * trs.GUESSED_TOKENS_PER_BYTE
+            + trs.SUMMARY_REQUEST_OVERHEAD_TOKENS
+            > window
+        )
+        assert t.tier(dense) == "spill"
+
+        # CJK in a chat the server measured at half a token a byte: 10,000
+        # characters are 30,000 bytes, so the measured rate lowers the cap.
+        cjk = "文字" * 5000
+        assert t.tier(cjk) == "summarize"
+        assert trs.Thresholds.for_window(window, 0.5).tier(cjk) == "spill"
+
+        # Plain text the same size as the guessed cap still gets its summary.
+        assert t.tier("x" * 20000) == "summarize"
 
     def test_a_bad_window_fails_loudly(self):
         for bad in (0, -1, None, 1.5):
             with pytest.raises(ValueError, match="context window"):
                 trs.Thresholds.for_window(bad)
 
+    def test_a_bad_rate_fails_loudly(self):
+        for bad in (0, -0.5, float("nan"), float("inf"), None, "0.3", True):
+            with pytest.raises(ValueError, match="tokens per byte"):
+                trs.Thresholds.for_window(16384, bad)
+
     def test_the_same_result_is_summarized_on_a_small_window_only(self):
         text = log_text(10000)
         assert trs.Thresholds.for_window(32768).tier(text) == "summarize"
         assert trs.Thresholds.for_window(131072).tier(text) == "verbatim"
+
+    def test_sized_from_the_loaded_window_not_the_device_profile(self, monkeypatch):
+        """A GPU model loaded at 32K must not get the 64K profile's thresholds."""
+        from gaia.agents.base import history
+
+        agent = make_agent()
+        agent._context_window_tokens = lambda: 65536
+        del agent._summary_window_tokens
+        monkeypatch.setattr(history, "context_window", lambda _agent: 32768)
+        text = log_text(10000)
+        assert trs.Thresholds.for_window(65536).tier(text) == "verbatim"
+        assert handle(agent, "run_shell_command", text)["summarized"] is True
 
     def test_env_switch(self, monkeypatch):
         monkeypatch.setenv(trs.SUMMARIES_ENV_VAR, "off")
@@ -308,6 +375,17 @@ class TestSpill:
         assert path.parent == scratch.resolve()
         assert agent.path_validator.is_path_allowed(str(path), prompt_user=False)
 
+    def test_dense_text_at_16k_is_saved_not_summarized(self, tmp_path):
+        agent = make_agent(window=16384)
+        with_scratch(agent, tmp_path)
+        # 45,000 bytes of base64: under the old cap by its 3.6-chars estimate,
+        # but ~15K real tokens, so no summary call could fit a 16K window.
+        b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        dense = "".join(b64[(i * 37 + i // 64) % 64] for i in range(45000))
+        shown = handle(agent, "run_shell_command", dense)
+        assert agent.fake_chat.calls == []
+        assert Path(shown["saved_to_file"]).read_text(encoding="utf-8") == dense
+
     def test_a_search_on_the_file_finds_a_needle_from_the_middle(
         self, tmp_path, search_tool
     ):
@@ -355,6 +433,41 @@ class TestSpill:
         scratch = with_scratch(agent, tmp_path)
         shown = handle(agent, "mcp_../../evil\\x", log_text(20000))
         assert Path(shown["saved_to_file"]).parent == scratch.resolve()
+
+
+# ---------------------------------------------------------------------------
+# Local model: a result in the summary band goes to a file, with no model call
+# ---------------------------------------------------------------------------
+
+
+class TestLocalModel:
+    def test_a_summary_band_result_is_saved_to_a_file_not_summarized(self, tmp_path):
+        agent = make_agent(hosted=False)
+        scratch = with_scratch(agent, tmp_path)
+        text = log_text(10000)
+        assert trs.Thresholds.for_window(WINDOW).tier(text) == "summarize"
+        shown = handle(agent, "run_shell_command", text, {"command": "pytest"})
+        assert agent.fake_chat.calls == []
+        assert "summarized" not in shown
+        path = Path(shown["saved_to_file"])
+        assert path.parent == scratch.resolve()
+        assert path.read_text(encoding="utf-8") == text
+
+    def test_without_a_scratch_folder_the_notice_names_the_file_not_a_summary(
+        self,
+    ):
+        agent = make_agent(hosted=False)
+        text = log_text(10000)
+        shown = handle(agent, "run_shell_command", text)
+        assert agent.fake_chat.calls == []
+        assert "could not be saved to a searchable file" in shown["notice"]
+
+    def test_the_same_result_is_summarized_on_a_hosted_model(self, tmp_path):
+        agent = make_agent(hosted=True)
+        with_scratch(agent, tmp_path)
+        shown = handle(agent, "run_shell_command", log_text(10000))
+        assert shown["summarized"] is True
+        assert len(agent.fake_chat.calls) == 1
 
 
 # ---------------------------------------------------------------------------

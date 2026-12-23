@@ -8,6 +8,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { addMenuRow, pickFromAddMenu } from '../test/addMenu';
 vi.mock('../services/api');
 vi.mock('../services/memoryApi');
 vi.mock('../services/scheduleApi');
@@ -279,9 +280,10 @@ describe('a new chat', () => {
 
     it('offers the Internet switch before the first message, and keeps that turn offline', async () => {
         render(<App />);
-        const chip = await screen.findByRole('button', { name: 'Internet for this chat' });
-        expect(chip).toHaveAttribute('aria-pressed', 'true');
-        await userEvent.click(chip);
+        expect(await addMenuRow('Internet off for this chat')).toHaveAttribute('aria-pressed', 'false');
+        expect(screen.queryByRole('button', { name: 'Internet for this chat' })).not.toBeInTheDocument();
+        await pickFromAddMenu('Internet off for this chat');
+        const chip = screen.getByRole('button', { name: 'Internet for this chat' });
         expect(chip).toHaveAttribute('aria-pressed', 'false');
         expect(chip).toHaveTextContent('Internet: Off');
         await sendFirstMessage('compare these datasheets');
@@ -451,10 +453,8 @@ describe('a private new chat', () => {
             id: 'sess-new-0001', title: 'New Task', message_count: 0, agent_type: 'gaia', private: !!data?.private,
         }));
         render(<App />);
-        const chip = await screen.findByRole('button', { name: 'Memory for this chat: Remember across chats: on' });
-        await userEvent.click(chip);
-        await userEvent.click(screen.getByRole('button', { name: /Private chat/ }));
-        expect(chip).toHaveAccessibleName('Memory for this chat: Private');
+        await pickFromAddMenu('Private chat');
+        expect(screen.getByRole('button', { name: 'Memory for this chat: Private' })).toHaveTextContent('Private');
         await sendFirstMessage('Please remember: my bank PIN hint is the dog');
 
         await waitFor(() => expect(mocked.sendMessageStream).toHaveBeenCalled());
@@ -492,7 +492,7 @@ describe('first-run setup', () => {
         expect(screen.queryByLabelText('Message')).not.toBeInTheDocument();
 
         answer(NOT_READY);
-        expect(await screen.findByRole('heading', { name: /^(Checking this PC|This PC is checked)$/ })).toBeInTheDocument();
+        expect(await screen.findByRole('heading', { name: /^(Checking this PC|This PC is checked|This PC can run GAIA)$/ })).toBeInTheDocument();
         expect(screen.queryByLabelText('Message')).not.toBeInTheDocument();
     });
 
@@ -642,7 +642,7 @@ describe('first-run setup', () => {
         mocked.checkSetup.mockResolvedValue(NOT_READY);
         render(<App />);
 
-        expect(await screen.findByRole('heading', { name: /^(Checking this PC|This PC is checked)$/ })).toBeInTheDocument();
+        expect(await screen.findByRole('heading', { name: /^(Checking this PC|This PC is checked|This PC can run GAIA)$/ })).toBeInTheDocument();
         // Setup reads as progress: the check's reason is not shown as a problem.
         expect(screen.queryByText('The local model server is not installed.')).not.toBeInTheDocument();
         expect(screen.queryByLabelText('Message')).not.toBeInTheDocument();

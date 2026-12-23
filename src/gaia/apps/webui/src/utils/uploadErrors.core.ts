@@ -211,6 +211,10 @@ export function describeUploadError(t: Translate, { filename, error, status, kin
     if (kind === 'folder_job_expired') {
         return { title: t('docs.job.expired', { name: filename }), detail: t('docs.job.expiredDetail'), icon: 'warning', report: null };
     }
+    // The file is in the library; only the chat doesn't have it, and the sentence says why.
+    if (kind === 'attach_failed') {
+        return { title: error, detail: '', icon: 'warning', report: null };
+    }
     // The detail already carries the reason; matching words in it must not retitle it.
     if (kind === 'folder_job_failed') {
         return { title: t('docs.uploadError.failed', { name: filename }), detail: error, icon: 'bug', report: { kind: 'bug', title: 'Folder indexing job failed' } };

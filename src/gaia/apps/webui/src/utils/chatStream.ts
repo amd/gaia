@@ -118,6 +118,12 @@ export function persistedQuestion(server: Message[], local: Message[], target: M
     return saved[next]?.content === target.content ? saved[next] : null;
 }
 
+/** The chat's last message that belongs to a turn: a reminder after an answer doesn't replace it. */
+export function lastTurnMessage(messages: readonly Message[]): Message | undefined {
+    for (let i = messages.length - 1; i >= 0; i--) if (!messages[i].automation) return messages[i];
+    return undefined;
+}
+
 /** Whether *row* is the server's saved copy of the failure *reply* stands in for. */
 export function isSavedFailure(row: Message | undefined, reply: Message): boolean {
     return !!row && row.role === 'assistant' && !!reply.failureText
@@ -131,7 +137,7 @@ export function isSavedFailure(row: Message | undefined, reply: Message): boolea
  * window, or a run that finished after the view lost it).
  */
 export function onlyFailureAfter(server: Message[], question: Message, reply: Message): boolean {
-    const after = server.slice(server.findIndex((m) => m.id === question.id) + 1);
+    const after = server.slice(server.findIndex((m) => m.id === question.id) + 1).filter((m) => !m.automation);
     return after.length === 0
         || (after.length === 1 && (after[0].id === reply.id || isSavedFailure(after[0], reply)));
 }

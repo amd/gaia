@@ -41,6 +41,7 @@ from gaia.llm.retry import (
     stream_idle_timeout,
 )
 from gaia.logger import get_logger
+from gaia.tls import blocking_verify
 from gaia.utils import awake_clock
 
 T = TypeVar("T")
@@ -234,10 +235,10 @@ class _ActivityTransport(httpx.BaseTransport):
         self._inner.close()
 
 
-def activity_http_client(activity: ByteActivity) -> httpx.Client:
-    """An ``httpx.Client`` for the OpenAI SDK that feeds *activity* and whose
-    reads end once *activity* is aborted."""
-    transport = httpx.HTTPTransport()
+def activity_http_client(activity: ByteActivity, base_url: str) -> httpx.Client:
+    """An ``httpx.Client`` for the OpenAI SDK at *base_url* that feeds
+    *activity* and whose reads end once *activity* is aborted."""
+    transport = httpx.HTTPTransport(verify=blocking_verify(base_url))
     pool = getattr(transport, "_pool", None)
     if not isinstance(getattr(pool, "_network_backend", None), httpcore.NetworkBackend):
         raise RuntimeError(

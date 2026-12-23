@@ -370,6 +370,8 @@ struct UsageStats {
     int serverPromptTokens = 0;
     /// The window one request gets on that server (capacity_tokens); 0 when not sent.
     int serverWindow = 0;
+    /// GAIA's own guess for a stopped reply whose server sent no count.
+    bool estimated = false;
 
     void operator+=(const UsageStats& other) {
         promptTokens += other.promptTokens;
@@ -521,6 +523,11 @@ struct AgentConfig {
     /// GAIA_EVICT_THRESHOLD and GAIA_EVICT_MIN_BATCH win.
     long evictThresholdTokens = 0;
     long evictMinBatchTokens = 0;
+    /// On a hosted model, a tool result over a quarter of the loaded window reaches the model as
+    /// a summary plus its read_tool_output id; one over half of it, or over a quarter on a local
+    /// model, is saved to the folder set with Agent::setToolResultFolder().
+    /// GAIA_TOOL_RESULT_SUMMARIES=on|off wins. Not JSON.
+    bool toolResultSummaries = true;
     /// The server is the user's own (GAIA's saved `external` choice): GAIA never reloads a
     /// model there, so the window it is loaded with is the budget. Set by the host, not JSON.
     bool usersServer = false;

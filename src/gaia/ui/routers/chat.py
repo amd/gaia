@@ -395,14 +395,16 @@ class ToolConfirmRequest(BaseModel):
     ``always`` answers "allow" and grants this exact invocation for the rest of
     the chat (see ``gaia.agents.base.tool_grants``); with ``everywhere`` the
     grant is kept for every chat, across restarts, instead
-    (``gaia.ui.saved_grants``). ``confirm_id`` echoes the prompt being
-    answered, so a late click cannot approve a newer prompt.
+    (``gaia.ui.saved_grants``). ``changes`` picks the wider "changes to files
+    in the folder" where a prompt also offers it. ``confirm_id`` echoes the
+    prompt being answered, so a late click cannot approve a newer prompt.
     """
 
     session_id: str
     approved: bool
     always: bool = False
     everywhere: bool = False
+    changes: bool = False
     confirm_id: Optional[str] = None
 
 
@@ -449,6 +451,14 @@ async def _answer_tool_prompt(request: ToolConfirmRequest, http_request: Request
         require_local_pc(http_request)
     if handler.relay_confirmation_pending():
         return await _confirm_relayed_tool(handler, request, stale)
+    if request.changes:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "This prompt doesn't offer allowing every change in the folder; "
+                "answer it with allow once, always or deny."
+            ),
+        )
     always = request.always and request.approved
     with handler._confirm_lock:
         live_id = handler._confirm_id
@@ -550,7 +560,7 @@ def _forget_saved(gid: str) -> None:
             detail=(
                 "That prompt closed before your answer reached it, and the rule "
                 f"saved for every chat couldn't be taken back ({exc}). Remove it "
-                "in Settings › Permissions."
+                "in Settings › Safety and privacy."
             ),
         ) from exc
     session_permissions.saved_grants_changed(
@@ -570,9 +580,11 @@ async def _confirm_relayed_tool(
 
     from gaia.daemon.sidecars.errors import SidecarError
     from gaia.ui.sidecar import grants as relayed_grants
+    from gaia.ui.sidecar.native_tools import is_changes_scope, is_chat_only_scope
 
     always = request.always and request.approved
-    scope = handler.relay_always_scope(request.confirm_id)
+    changes = always and request.changes
+    scope = handler.relay_always_scope(request.confirm_id, changes)
     if always and scope is None:
         if not handler.relay_confirmation_pending(request.confirm_id or ""):
             raise stale
@@ -586,15 +598,29 @@ async def _confirm_relayed_tool(
     proxy = handler.active_relay_proxy
     path_access = handler.relay_path_access(request.confirm_id)
     everywhere = always and request.everywhere
+    if everywhere and is_chat_only_scope(scope):
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "This answer opens a folder outside the chat's own, so it can be "
+                "allowed for this chat but not kept for every chat."
+            ),
+        )
     undo_id = None
+    # A saved grant never answers a warned card, so this chat's agent needs it too.
+    in_agent = (
+        everywhere
+        and is_changes_scope(scope)
+        and handler.relay_warned(request.confirm_id)
+    )
     if everywhere:
-        call = handler.relay_saved_grant(request.confirm_id)
+        call = handler.relay_saved_grant(request.confirm_id, changes)
         if call is None:
             raise stale
         # Saved here, not in the agent's session, so this chat answers once
         # and every chat's later prompt for the same call is answered for it.
         undo_id = await run_in_threadpool(_save_everywhere, *call)
-        always = False
+        always = in_agent
     try:
         # Off the event loop: this is an HTTP round trip to the sidecar.
         delivered = await run_in_threadpool(
@@ -602,6 +628,7 @@ async def _confirm_relayed_tool(
             request.approved,
             request.confirm_id,
             always,
+            changes=changes and always,
         )
     except SidecarError as exc:
         if undo_id is not None:
@@ -617,12 +644,30 @@ async def _confirm_relayed_tool(
         run = run_manager.get(request.session_id)
         if run is not None:
             run.resolve_permission(request.confirm_id, approved=True)
+        if in_agent:
+            session_permissions.for_session(request.session_id).note_relayed_from_saved(
+                scope
+            )
+            try:
+                await run_in_threadpool(
+                    relayed_grants.refresh, proxy, request.session_id
+                )
+            except SidecarError as exc:
+                # Allowed already; the next turn revokes what this chat can't list.
+                logger.error(
+                    "Allowed for every chat, but could not list the agent's "
+                    "grants for session %s: %s",
+                    request.session_id[:8],
+                    exc,
+                )
         return {"status": "ok", "approved": True, "granted": scope, "everywhere": True}
     run = run_manager.get(request.session_id)
     if run is not None:
         run.resolve_permission(request.confirm_id, approved=request.approved)
-    if request.approved and path_access:
-        session_environment.note_approved_path(request.session_id, path_access)
+    # A lasting read answer is a grant the agent keeps; it opens no path of its own.
+    if request.approved and not always:
+        for path in path_access:
+            session_environment.note_approved_path(request.session_id, path)
     if always:
         try:
             await run_in_threadpool(relayed_grants.refresh, proxy, request.session_id)
@@ -788,6 +833,18 @@ async def remove_saved_grants(key: Optional[str] = None):
     """
     from gaia.automations.files import StateFileError
 
+    scopes = {
+        r["scope"]
+        for r in await asyncio.to_thread(saved_grants.saved_or_none_on_error)
+        if key in (None, r["key"])
+    }
+    for session_id, perms in session_permissions.all_sessions().items():
+        for held in perms.relayed_from_saved(scopes):
+            if _live_proxy(session_id, perms.relayed_agent) is not None:
+                await _revoke_relayed(session_id, perms.relayed_agent, held)
+            else:
+                # No turn runs; the next one revokes what the chat doesn't list.
+                perms.forget_relayed(held)
     try:
         removed = await asyncio.to_thread(saved_grants.remove, key)
     except (StateFileError, OSError) as exc:
@@ -1017,6 +1074,15 @@ async def revoke_grants(
     return _permissions_view(session_id)
 
 
+def _live_proxy(session_id: str, agent_id: Optional[str]):
+    """The sidecar connection of the chat's running turn, or None."""
+    from .._chat_helpers import _active_sse_handlers
+
+    handler = _active_sse_handlers.get(session_id)
+    proxy = getattr(handler, "active_relay_proxy", None)
+    return proxy if getattr(proxy, "agent_id", None) == agent_id else None
+
+
 async def _revoke_relayed(session_id: str, agent_id: str, key: Optional[str]) -> None:
     """Revoke a grant the chat's relayed agent holds, through its sidecar."""
     from starlette.concurrency import run_in_threadpool
@@ -1025,12 +1091,9 @@ async def _revoke_relayed(session_id: str, agent_id: str, key: Optional[str]) ->
     from gaia.ui.sidecar import daemon_client
     from gaia.ui.sidecar import grants as relayed_grants
 
-    from .._chat_helpers import _active_sse_handlers
-
     def _revoke() -> None:
-        handler = _active_sse_handlers.get(session_id)
-        proxy = getattr(handler, "active_relay_proxy", None)
-        if getattr(proxy, "agent_id", None) != agent_id:
+        proxy = _live_proxy(session_id, agent_id)
+        if proxy is None:
             proxy = daemon_client.acquire_handle(agent_id).proxy()
         relayed_grants.revoke(proxy, session_id, key)
 
@@ -1176,12 +1239,45 @@ async def cancel_stream(request: CancelStreamRequest):
     )
 
 
+class ActiveRunStep(WireModel):
+    """The step a turn is on, with what the chat's own live line needs to word it."""
+
+    kind: Literal["thinking", "writing", "tool", "status"]
+    tool: Optional[str] = None
+    detail: Optional[str] = None
+    narration: Optional[str] = None
+    mcp_server: Optional[str] = None
+    mcp_server_label: Optional[str] = None
+    mcp_tool: Optional[str] = None
+    model_title: Optional[bool] = None
+    status: Optional[str] = None
+
+
+class ActiveRunAsk(WireModel):
+    """What a paused turn wants from the user."""
+
+    question: Optional[str] = None
+    tool: Optional[str] = None
+    narration: Optional[str] = None
+    model_title: Optional[bool] = None
+    path_kind: Optional[str] = None
+
+
+class ActiveRunActivity(WireModel):
+    """How long a turn has run, and its step when known."""
+
+    elapsed_ms: int
+    step: Optional[ActiveRunStep] = None
+    ask: Optional[ActiveRunAsk] = None
+
+
 class ActiveRunsResponse(WireModel):
     """Chats with a turn in flight, those waiting in line, and those paused on the user."""
 
     session_ids: List[str]
     queued: List[str]
     awaiting_user: Dict[str, Literal["permission", "question"]]
+    activity: Dict[str, ActiveRunActivity]
 
 
 @router.get(
@@ -1200,19 +1296,25 @@ async def list_active_runs():
     * ``queued`` — chats waiting for the model, first to run next first.
     * ``awaiting_user`` — chat id → ``"permission"`` or ``"question"`` for
       turns paused on the user (#5221).
+    * ``activity`` — chat id → how long the turn has run, the step it is on
+      (left out while unknown) and what it asks while paused.
     """
     session_ids = run_manager.active_sessions()
     awaiting = {}
+    activity = {}
     for sid in session_ids:
         run = run_manager.get(sid)
         handler = run.handler if run is not None else None
         waiting_on = handler.waiting_on() if handler is not None else None
         if waiting_on:
             awaiting[sid] = waiting_on
+        if run is not None:
+            activity[sid] = run.activity.snapshot(waiting=bool(waiting_on))
     return {
         "session_ids": session_ids,
         "queued": [sid for sid in turn_queue.waiting() if run_manager.is_running(sid)],
         "awaiting_user": awaiting,
+        "activity": activity,
     }
 
 
@@ -1622,7 +1724,7 @@ async def retry_with(
         raise HTTPException(
             status_code=400,
             detail="Local only is on, so Retry with… can't use a cloud model. "
-            "Turn it off in Settings › Privacy, or pick a model on this PC.",
+            "Turn it off in Settings › Safety and privacy, or pick a model on this PC.",
         )
     try:
         local = same_cloud or await asyncio.to_thread(_runs_on_this_pc, request.model)
@@ -1634,7 +1736,7 @@ async def retry_with(
             status_code=503,
             detail="Retry with… couldn't confirm the model runs on this PC because "
             "Lemonade's model list didn't load. Check that Lemonade is running in "
-            "Settings > Setup, then try again.",
+            "Settings > Models > Setup, then try again.",
         ) from exc
     if not local:
         raise HTTPException(
@@ -1669,7 +1771,7 @@ async def retry_with(
         await turn_queue.acquire(sid)
         try:
             earlier, question, recorded = answer_retry.split_latest_turn(
-                model_context_messages(db, sid), record
+                model_context_messages(db, sid, automations=False), record
             )
             messages = answer_retry.build_retry_messages(
                 earlier, question, resolve_ctx_size(request.model)

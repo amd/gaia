@@ -170,6 +170,13 @@ bool editIsInside(const std::string& target, const std::vector<std::string>& roo
 }
 
 bool acceptsEdit(const std::string& tool, const json& args, const std::vector<std::string>& roots) {
+    if (tool == kWriteFilesPrompt) {
+        if (!args.is_object() || !args.contains("files") || !args["files"].is_array()) return false;
+        const json& files = args["files"];
+        return !files.empty() && std::all_of(files.begin(), files.end(), [&](const json& file) {
+            return acceptsEdit("file_write", file, roots);
+        });
+    }
     if (tool != "file_write" && tool != "file_edit") return false;
     if (!args.is_object() || !args.contains("path") || !args["path"].is_string()) return false;
     return editIsInside(paths::expandUser(args["path"].get<std::string>()), roots);
@@ -225,7 +232,8 @@ std::ostream& StdioServer::log() { return options_.log ? *options_.log : std::ce
 void StdioServer::write(const json& event) {
     const std::string type = event.value("type", "");
     const auto& known = eventTypes();
-    if (std::find(known.begin(), known.end(), type) == known.end()) {
+    const bool embedderOnly = type == "reasoning" && options_.reasoningDeltas;  // never sent to the TUI
+    if (!embedderOnly && std::find(known.begin(), known.end(), type) == known.end()) {
         throw std::logic_error("gaiacpp --stdio tried to write a '" + type + "' event, which the TUI can't read");
     }
     if (hostGone_) return;
@@ -566,6 +574,19 @@ bool StdioServer::askForPath(const std::string& path) {
     return granted;
 }
 
+ToolConfirmResult StdioServer::askToRead(const std::vector<std::string>& files, const std::string& grant) {
+    json args = {{"path", files.front()}, {"kind", "file"}};
+    if (files.size() > 1) args = {{"paths", files}, {"kind", "files"}};
+    readGrant_ = grant;
+    const ToolConfirmResult answer =
+        events_->requestConfirmation(kPathAccessPrompt, args, [this] { return agent_.isCancelled(); });
+    readGrant_.clear();
+    if (answer != ToolConfirmResult::ALLOW_ONCE && answer != ToolConfirmResult::ALWAYS_ALLOW) {
+        declinedPaths_.insert(files.begin(), files.end());
+    }
+    return answer;
+}
+
 // gaiacpp's policy around a card: what runs unasked, and when nobody is left to ask.
 ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
                                       const std::function<ToolConfirmResult()>& ask) {
@@ -587,7 +608,8 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
         std::lock_guard<std::mutex> lock(mutex_);
         // Full access here turns tool prompts off; it never opens another folder unasked. A command GAIA
         // can't check could reach one, so its card still shows.
-        if (fullAccess_ && !pathAccess && !needsPersonToApprove(tool) && unchecked.empty()) {
+        if (fullAccess_ && !pathAccess && !agent_.fileCard().outside && !needsPersonToApprove(tool) &&
+            unchecked.empty()) {
             return ToolConfirmResult::ALLOW_ONCE;
         }
         if (acceptEdits_ && acceptable) return ToolConfirmResult::ALLOW_ONCE;
@@ -603,7 +625,7 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
     const ToolConfirmResult result = ask();
     std::lock_guard<std::mutex> lock(mutex_);
     --openCards_;
-    if (result == ToolConfirmResult::ALLOW_ONCE && answered_ == "always" && !pathAccess) {
+    if (result == ToolConfirmResult::ALLOW_ONCE && answered_ == "always" && !pathAccess && agent_.fileCard().grant.empty()) {
         note("'always' was not offered for " + tool + ": allowed this one call");
     } else if (result == ToolConfirmResult::UNATTENDED) {
         // The turn's own stop (its time or token limit) ends the wait too, and is not a timeout.
@@ -618,12 +640,14 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
     return result;
 }
 
-json StdioServer::switchableModels() {
+json StdioServer::switchableModels() { return switchableChatModels(agent_); }
+
+json switchableChatModels(GaiaAgent& agent) {
     static const std::set<std::string> notChat = {"embeddings", "image", "reranker", "reranking", "transcription",
                                                   "realtime-transcription", "tts", "audio-generation",
                                                   "voice-design", "classification", "upscaling", "3d",
                                                   "video", "image-to-video"};
-    const json catalog = agent_.lemonade().listModels(true);
+    const json catalog = agent.lemonade().listModels(true);
     if (!catalog.is_object() || !catalog.contains("data") || !catalog["data"].is_array()) {
         throw std::runtime_error("its model list had no 'data' array");
     }
@@ -864,16 +888,23 @@ int StdioServer::run() {
         JsonEventOptions wire;
         wire.schema = JsonEventSchema::Stdio;
         wire.confirmTimeout = options_.confirmTimeout;
+        wire.reasoningDeltas = options_.reasoningDeltas;
         wire.sink = [this](const json& event) { write(event); };
         wire.shellNote = [this](const std::string& command) { return agent_.shellApprovalNote(command); };
         wire.toolNote = [this](const std::string& tool) { return agent_.automationDeliveryWarning(tool); };
+        wire.grantOffer = [this](const std::string& tool) -> std::optional<std::string> {
+            if (tool == kPathAccessPrompt) return readGrant_;
+            const GaiaAgent::FileCard& card = agent_.fileCard();
+            if (card.outside || !card.grant.empty()) return card.grant;
+            return std::nullopt;
+        };
         wire.confirmPolicy = [this](const std::string& tool, const json& args,
                                     const std::function<ToolConfirmResult()>& ask) { return decide(tool, args, ask); };
         auto events = std::make_unique<StdioEvents>(std::move(wire), options_.dev);
         events_ = events.get();
         events_->attach(agent_);
         agent_.setOutputHandler(std::move(events));
-        // After every model call Lemonade counted: the terminal UI's context meter.
+        // After every counted model call: the terminal UI's context meter.
         agent_.setContextCallback([this](const json& context) {
             json event = context;
             event["type"] = "context_usage";
@@ -881,6 +912,16 @@ int StdioServer::run() {
         });
         agent_.setAllowedToolsStore(grants_);
         agent_.setPathAccessPrompt([this](const std::string& path) { return askForPath(path); });
+        GaiaAgent::FileCards cards;
+        cards.shown = [this] {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return !fullAccess_;
+        };
+        cards.covers = [this](const std::string& path) { return !declinedThisTurn(path); };
+        cards.askReads = [this](const std::vector<std::string>& files, const std::string& grant) {
+            return askToRead(files, grant);
+        };
+        agent_.setFileCards(std::move(cards));
         // With nobody asked, the audit log is the only record of what the shell ran.
         agent_.toolRegistry().setRunObserver(shellAuditObserver(
             [this] {

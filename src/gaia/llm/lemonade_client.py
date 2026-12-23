@@ -55,6 +55,7 @@ from gaia.harness_modes import (
 )
 from gaia.llm import call_ledger, stream_watchdog
 from gaia.llm.degenerate_output import DegenerateOutput, DegenerateOutputGuard
+from gaia.llm.hardware_facts import read_system_info
 from gaia.llm.lazy_openai import OpenAI, loaded_openai_errors, openai
 from gaia.llm.lemonade_launcher import (
     build_start_command,
@@ -507,7 +508,7 @@ SMALL_DEFAULT_MODEL_NAME = "Qwen3.5-4B-GGUF"
 # built-in, pulled by name.
 TINY_DEFAULT_MODEL_NAME = "Qwen3.5-2B-GGUF"
 #: The same weights registered without the vision projector, about 1 GB lighter
-#: once loaded. The chat model while Settings › Features has image reading off.
+#: once loaded. The chat model while Settings › Abilities has image reading off.
 SMALL_TEXT_MODEL_NAME = "user.Qwen3.5-4B-Text-GGUF"
 TINY_TEXT_MODEL_NAME = "user.Qwen3.5-2B-Text-GGUF"
 
@@ -602,14 +603,14 @@ VISION_CHAT_MODELS = frozenset(
 VISION_OFF_ON_NPU = (
     "GAIA can't read images with this chat model: it runs on the NPU and "
     "doesn't read images. To read images, pick Gemma 4 E4B NPU, or a model on "
-    "the GPU, as the chat model in Settings > Model provider."
+    "the GPU, as the chat model in Settings > Models > Model provider."
 )
 
 #: Why there is no vision model on the NPU when none that reads images is downloaded.
 VISION_NOT_INSTALLED = (
     "No image-reading model is installed on this PC, and the chat model runs on "
     "the NPU and doesn't read images. To read images, pick Gemma 4 E4B as the "
-    "chat model in Settings > Model provider (GAIA offers to download it), then ask again."
+    "chat model in Settings > Models > Model provider (GAIA offers to download it), then ask again."
 )
 
 
@@ -1175,7 +1176,7 @@ FULL_TOOLS_SLOT = 2
 
 
 def full_model_server_on() -> bool:
-    """Whether Settings › Features runs the full-size model server."""
+    """Whether Settings › Abilities runs the full-size model server."""
     from gaia import harness_modes
 
     return harness_modes.current().on("full_model_server")
@@ -1203,7 +1204,7 @@ def without_gpu_token_embd(args: str) -> str:
 
 
 def chat_llamacpp_args() -> str:
-    """GAIA's llama.cpp flags for a chat model: compact when Settings › Features says so."""
+    """GAIA's llama.cpp flags for a chat model: compact when Settings › Abilities says so."""
     return CHAT_LLAMACPP_ARGS if full_model_server_on() else COMPACT_LLAMACPP_ARGS
 
 
@@ -1931,13 +1932,19 @@ _CAPACITY_LOCK = threading.Lock()
 
 
 def _system_info(url: str) -> Dict[str, Any]:
-    """Lemonade's ``/system-info`` at *url*, read once per process."""
+    """Lemonade's ``/system-info`` at *url*, read once per process.
+
+    While Lemonade does not answer, the hardware it last reported, which is not
+    cached here so its next answer replaces it.
+    """
     with _CAPACITY_LOCK:
         if url in _SYSTEM_INFO_CACHE:
             return _SYSTEM_INFO_CACHE[url]
-    info = LemonadeClient(base_url=url, verbose=False).get_system_info(timeout=15)
-    with _CAPACITY_LOCK:
-        _SYSTEM_INFO_CACHE[url] = info
+    client = LemonadeClient(base_url=url, verbose=False)
+    info, live = read_system_info(url, client.get_system_info)
+    if live:
+        with _CAPACITY_LOCK:
+            _SYSTEM_INFO_CACHE[url] = info
     return info
 
 
@@ -1957,7 +1964,8 @@ def machine_capacity(base_url: Optional[str] = None):
             return _CAPACITY_CACHE[url]
     capacity = capacity_from_system_info(_system_info(url))
     with _CAPACITY_LOCK:
-        _CAPACITY_CACHE[url] = capacity
+        if url in _SYSTEM_INFO_CACHE:
+            _CAPACITY_CACHE[url] = capacity
     return capacity
 
 
@@ -2462,7 +2470,7 @@ def _chosen_ctx_size(model: str, base_url: Optional[str]) -> Optional[int]:
         raise LemonadeClientError(
             f"GAIA can't read this PC's memory ({e}), so it can't check that the "
             f"{tokens // 1024}K context size you chose for {model} fits, and won't "
-            "load it unchecked. Choose Automatic in Settings › Agent, or set "
+            "load it unchecked. Choose Automatic in Settings › Models, or set "
             "GAIA_CTX_SIZE to pin a size yourself."
         ) from e
     try:
@@ -2552,7 +2560,7 @@ def resolve_ctx_size(
         compact = not runs_on_npu(model) and not full_model_server_on()
         if chosen is None and not pinned and compact:
             ctx = min(ctx, COMPACT_CONTEXT)
-            how += ", capped by the compact model server (Settings › Features)"
+            how += ", capped by the compact model server (Settings › Abilities)"
     else:
         if device is None:
             from gaia.config import GaiaConfig
@@ -5045,7 +5053,7 @@ def _unknown_user_model_message(model_id: str) -> str:
     return (
         f"Can't download '{model_id}': GAIA doesn't know where it comes from. "
         "Add it from its Hugging Face link, then download it: in the Agent UI "
-        "use Settings > Model provider > Add a model from Hugging Face; in the terminal "
+        "use Settings > Models > Model provider > Add a model from Hugging Face; in the terminal "
         "app use /provider, choose Local, then ctrl+a."
     )
 
@@ -5274,7 +5282,7 @@ def _chosen_backend_hint(backend: Optional[str]) -> str:
         return (
             f" GAIA ran llama.cpp on {backend}, the GPU backend it has tested, "
             "and it couldn't load this model. Pick a smaller model in Settings → "
-            "Model, or update your graphics driver."
+            "Models → Model provider, or update your graphics driver."
         )
     return (
         f" GAIA asked for llama.cpp's {backend} backend, which GAIA hasn't "
@@ -7061,7 +7069,7 @@ class LemonadeClient:
             self.log.warning(
                 f"The restarted Lemonade Server still lists no {provider} models; "
                 f"reconnect {provider} in the TUI's /provider panel or the Agent "
-                "UI's Settings > Model provider."
+                "UI's Settings > Models > Model provider."
             )
         return bool(usable)
 
@@ -8023,7 +8031,7 @@ class LemonadeClient:
         None when the server does not say; the load then omits the backend.
         """
         try:
-            info = self.get_system_info(timeout=15)
+            info = self.get_hardware_info()
         except LemonadeAuthError:
             raise
         except LemonadeClientError as e:
@@ -8048,7 +8056,7 @@ class LemonadeClient:
         if self.is_users_server() or not _is_local_url(self.base_url):
             return False
         try:
-            info = self.get_system_info(timeout=15)
+            info = self.get_hardware_info()
         except LemonadeAuthError:
             raise
         except LemonadeClientError as e:
@@ -8907,7 +8915,7 @@ class LemonadeClient:
             """One attempt: open the stream and convert its chunks, ending it
             once it has been silent longer than *limits* allow."""
             activity = ByteActivity()
-            http_client = activity_http_client(activity)
+            http_client = activity_http_client(activity, self.base_url)
             # ``api_key`` is required by the OpenAI SDK (rejects None/""); the
             # placeholder is ignored by an unauthenticated Lemonade.
             # ``max_retries=0``: transient failures are retried by
@@ -12538,6 +12546,20 @@ class LemonadeClient:
         if verbose:
             url += "?verbose=true"
         return self._send_request("get", url, timeout=timeout)
+
+    def get_hardware_info(self, first_wait: Optional[float] = None) -> Dict[str, Any]:
+        """This PC's devices, memory and default llama.cpp backend, within seconds.
+
+        Like :meth:`get_system_info`, but when Lemonade does not answer (it can
+        take a minute with no internet) this returns the hardware it last
+        reported. Use it for anything a chat waits on; use
+        :meth:`get_system_info` for install, disk or cloud state.
+        *first_wait* caps the wait when nothing was reported before.
+        """
+        info, _live = read_system_info(
+            self.base_url, self.get_system_info, first_wait=first_wait
+        )
+        return info
 
     def validate_context_size(
         self,

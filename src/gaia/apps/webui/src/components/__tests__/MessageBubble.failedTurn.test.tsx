@@ -50,7 +50,7 @@ describe('a turn that failed on a model the server does not have', () => {
         expect(outside.textContent).not.toMatch(/gaia lemonade|re-run your/);
     });
 
-    it('offers Settings > Model provider as a button', () => {
+    it('offers Settings > Models > Model provider as a button', () => {
         renderFailed(RAW);
         fireEvent.click(screen.getByRole('button', { name: 'Open Settings › Model provider' }));
         expect(useChatStore.getState().settingsSection).toBe('model');
@@ -68,7 +68,9 @@ describe('a turn that failed on a model the server does not have', () => {
 
     it('reads the tab by its new name and its old one', () => {
         expect(describeFailedTurn('Pick a smaller model in Settings › Agent & model.').sections).toEqual(['model']);
-        expect(describeFailedTurn('Pick a smaller model in Settings > Model.').sections).toEqual(['model']);
+        expect(describeFailedTurn('Pick a smaller model in Settings > Models > Model provider.').sections).toEqual(['model']);
+        expect(describeFailedTurn('Pick a smaller model in Settings › Models › Model provider.').sections).toEqual(['model']);
+        expect(describeFailedTurn('Unpin it in Settings → General → Updates.').sections).toEqual(['general']);
     });
 
     it('lands on the setting the sentence names, with no way "back" to a Settings tab it never came from', () => {
@@ -89,7 +91,7 @@ describe('describeFailedTurn', () => {
 
     it('does not call an assistant that failed to load a model problem', () => {
         for (const text of [
-            "GAIA's assistant failed to load: the package is missing. Open Settings > Setup and press Run setup again, then try again.",
+            "GAIA's assistant failed to load: the package is missing. Open Settings > Models > Setup and press Run setup again, then try again.",
             "I couldn't load the agent for this chat.",
         ]) {
             expect(describeFailedTurn(text).kind).toBe('unknown');
@@ -99,12 +101,12 @@ describe('describeFailedTurn', () => {
     });
 
     it('finds a tab by the label it shows, including one that differs from its id', () => {
-        const text = 'Turn it on under Settings > Read aloud, then check Settings > Automations and Settings > About.';
-        expect(describeFailedTurn(text).sections).toEqual(['voice', 'automations', 'about']);
+        const text = 'Turn it on under Settings > Models > Read aloud, then check Settings > Abilities > Automations and Settings > General.';
+        expect(describeFailedTurn(text).sections).toEqual(['voice', 'automations', 'general']);
     });
 
     it('finds the Developer tab, where dynamic tools now live', () => {
-        expect(describeFailedTurn('Turn it off under Settings › Developer › Dynamic tools.').sections).toEqual(['developer']);
+        expect(describeFailedTurn('Turn it off under Settings › Advanced › Dynamic tools.').sections).toEqual(['developer']);
     });
 
     it('puts an exception dump under Details', () => {
@@ -185,7 +187,7 @@ describe('a turn that failed because the model server is down', () => {
 
     it('reads in the UI language, in the card and its error step', () => {
         const english = "The model server isn't answering, so GAIA can't reply yet. It normally starts again on its own, "
-            + 'so send your message again in a moment. If it keeps happening, open Settings > Setup and press Run setup again.';
+            + 'so send your message again in a moment. If it keeps happening, open Settings > Models > Setup and press Run setup again.';
         useChatStore.setState({ locale: 'ar' });
         const { container } = render(
             <MessageBubble message={{ ...baseMessage, content: english, failed: true }} agentSteps={[errorStep(english)]} />,
