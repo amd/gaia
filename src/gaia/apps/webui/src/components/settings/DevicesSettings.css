@@ -40,7 +40,7 @@
 
 .devices-waiting .settings-note {
     color: var(--text-primary);
-    font-weight: 600;
+    font-weight: var(--fw-title);
 }
 
 .devices-row-icon {
