@@ -38,8 +38,12 @@ EVENT_GATE = "github.event_name == 'pull_request_target'"
 
 # Remote actions allowed after a checkout. Anything else must be added here
 # deliberately, by someone who has checked it does not run the workspace.
+# setup-go only selects a Go toolchain and restores the module cache (it reads
+# go.mod/go.sum, it never executes the tree); the Go build steps it serves are
+# gated to same-repo PRs, so a fork's go.mod never reaches it either.
 _ALLOWED_ACTIONS = re.compile(
-    r"^(?:actions/checkout@\S+|actions/setup-python@\S+|actions/upload-artifact@\S+"
+    r"^(?:actions/checkout@\S+|actions/setup-python@\S+|actions/setup-go@\S+"
+    r"|actions/upload-artifact@\S+"
     r"|anthropics/claude-code-action@[0-9a-f]{40})$"
 )
 

@@ -127,6 +127,8 @@ jobs:
     steps:
       # Egress allowlist: a fooled agent has nowhere to send a secret. Keep it the first
       # step. To switch it off without a merge, set repo variable CLAUDE_EGRESS_POLICY=audit.
+      # proxy.golang.org / sum.golang.org: the Go module proxy and checksum database the
+      # tui build below needs (it runs only for same-repo PRs, after the fork gate).
       - name: Block network egress outside the allowlist
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
         with:
@@ -147,6 +149,7 @@ jobs:
             productionresultssa16.blob.core.windows.net:443 productionresultssa17.blob.core.windows.net:443
             productionresultssa18.blob.core.windows.net:443 productionresultssa19.blob.core.windows.net:443
             registry.npmjs.org:443 pypi.org:443 files.pythonhosted.org:443 astral.sh:443
+            proxy.golang.org:443 sum.golang.org:443
             azure.archive.ubuntu.com:80 archive.ubuntu.com:80 security.ubuntu.com:80
             esm.ubuntu.com:443 packages.microsoft.com:443
 
@@ -322,15 +325,26 @@ jobs:
           # HTTP routes, but the old cli.py|api|mcp list skipped it — #2390). The gaia-testing
           # skill is the source of truth for surface→evidence and writes "N/A" itself when
           # nothing runnable changed, so this only decides "is there product code in the diff".
-          if grep -E '^[AM]' pr-files.txt 2>/dev/null \
-             | grep -vE '(/tests/|/test_|_test\.|\.md$|\.mdx$)' \
-             | grep -qE '(src/gaia/|hub/agents/)'; then
+          # cpp/ and tui/ are product code too: the C++ agent is the flagship and the
+          # terminal app is a shipped surface (#10789).
+          changed=$(grep -E '^[AM]' pr-files.txt 2>/dev/null \
+                    | grep -vE '(/tests/|/test_|_test\.|\.md$|\.mdx$)' || true)
+          if printf '%s\n' "$changed" | grep -qE '(src/gaia/|hub/agents/|cpp/|tui/)'; then
             echo "testable=true" >> "$GITHUB_OUTPUT"
             echo "Runnable source changed → evidence stage runs; the skill picks the surface."
           else
             echo "testable=false" >> "$GITHUB_OUTPUT"
             echo "No runnable source changed (docs/tests/CI only) → skipping evidence (review-only)."
           fi
+          # Each native tree builds with its own toolchain, so its build is gated on
+          # its own tree: a Python-only PR pays for neither.
+          for tree in cpp tui; do
+            if printf '%s\n' "$changed" | grep -qE "^[AM][[:space:]]+${tree}/"; then
+              echo "${tree}=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "${tree}=false" >> "$GITHUB_OUTPUT"
+            fi
+          done
 
       - name: Set up GAIA for evidence
         id: evidence_setup
@@ -345,6 +359,67 @@ jobs:
         if: steps.surface.outputs.testable == 'true'
         continue-on-error: true
         run: pip install -e ".[dev]"
+
+      # The C++ agent and the terminal app are first-class surfaces too, but their PRs
+      # used to skip evidence entirely: the surface filter counted only the Python trees
+      # (#10789). These are the same build steps build_cpp.yml and build_tui.yml run,
+      # gated on the tree the PR changed and on the surface step above, which carries the
+      # same-repo fork gate: a fork's C++/Go is never built here. continue-on-error, as
+      # for the Python install, keeps a broken build from silencing the review; the
+      # prompt below tells the evidence run to quote a failed build as its evidence.
+      - name: Install OpenSSL for the C++ build (evidence lane)
+        if: steps.surface.outputs.testable == 'true' && steps.surface.outputs.cpp == 'true'
+        run: sudo apt-get install -y libssl-dev
+
+      - name: Configure the C++ agent (evidence lane)
+        id: cpp_configure
+        continue-on-error: true
+        if: steps.surface.outputs.testable == 'true' && steps.surface.outputs.cpp == 'true'
+        run: |
+          cmake -B cpp/build -S cpp -DCMAKE_BUILD_TYPE=Release -DGAIA_BUILD_INTEGRATION_TESTS=OFF | tee cpp-configure.log
+          grep -q "GAIA SSL: enabled" cpp-configure.log || { echo "::error::OpenSSL not found; gaia_core would build without HTTPS"; exit 1; }
+
+      - name: Build the C++ agent (evidence lane)
+        id: cpp_build
+        continue-on-error: true
+        if: steps.surface.outputs.testable == 'true' && steps.surface.outputs.cpp == 'true'
+        run: |
+          cmake --build cpp/build --config Release --parallel 4
+          bin="$(find cpp/build -type f -name gaiacpp | head -n1)"
+          [ -n "$bin" ] || { echo "::error::the build produced no gaiacpp binary"; exit 1; }
+          echo "GAIA_CPP_BIN=$(realpath "$bin")" >> "$GITHUB_ENV"
+
+      - name: Test the C++ agent (evidence lane)
+        id: cpp_test
+        continue-on-error: true
+        if: steps.surface.outputs.testable == 'true' && steps.surface.outputs.cpp == 'true' && steps.cpp_build.outcome == 'success'
+        run: ctest --test-dir cpp/build -C Release --output-on-failure
+
+      - name: Set up Go for the terminal app (evidence lane)
+        id: tui_setup
+        if: steps.surface.outputs.testable == 'true' && steps.surface.outputs.tui == 'true'
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: tui/go.mod
+          cache-dependency-path: tui/go.sum
+
+      - name: Build the terminal app (evidence lane)
+        id: tui_build
+        continue-on-error: true
+        if: steps.surface.outputs.testable == 'true' && steps.surface.outputs.tui == 'true'
+        working-directory: tui
+        run: |
+          go build -o "$RUNNER_TEMP/gaia-cli" ./cmd/gaia
+          echo "GAIA_TUI_BIN=$RUNNER_TEMP/gaia-cli" >> "$GITHUB_ENV"
+
+      - name: Test the terminal app (evidence lane)
+        id: tui_test
+        continue-on-error: true
+        if: steps.surface.outputs.testable == 'true' && steps.surface.outputs.tui == 'true' && steps.tui_build.outcome == 'success'
+        working-directory: tui
+        run: |
+          go test ./... -v -count=1 -race -timeout=15m
+          go vet ./...
 
       # Generate evidence with a cheaper model; it ONLY writes the bundle, never comments.
       # Run the Claude CLI DIRECTLY (not claude-code-action): the action always initializes
@@ -370,6 +445,21 @@ jobs:
             CLI (the real `gaia <subcommand>` + its output), HTTP-API contract, and MCP tool
             responses. Actually RUN the commands and capture their real output — never fabricate.
 
+            The C++ agent and the terminal app are built above when the PR changes
+            cpp/ or tui/. Drive the real artifacts, do not describe them:
+            - gaiacpp ($GAIA_CPP_BIN, set when the build succeeded): no model is
+              available here, so cover startup, --version, --help, flags, and a
+              --stdio handshake under `timeout`, and defer real chat turns with the
+              one line "pending strix-halo lane (real inference not available on this
+              runner)". Fold in the ctest result as the C++ unit evidence.
+            - gaia-cli ($GAIA_TUI_BIN, set when the build succeeded): drive it
+              through its loopback control API per the driving-the-tui skill (start
+              it with --control-port, wait on state, read /control/v1/screen as text
+              or SVG). Defer only the chat turns that need a model, with that same
+              line. Fold in the go test result as the Go unit evidence.
+            A failed build is itself the evidence: quote the failing command and its
+            output, and never claim a binary ran that did not.
+
             A UI-backed change is NOT wholly deferrable here. The Agent UI surface the PR touches
             is almost always driven by an HTTP route (`src/gaia/ui/routers/**`), a CLI command, or
             an API this runner CAN boot and hit with no model. Exercise that underlying layer for
@@ -394,8 +484,8 @@ jobs:
 
             Write the result as GitHub-flavoured markdown to `evidence-bundle.md` in the repo root.
             If nothing testable on this lane changed, write exactly:
-            "N/A — no CLI/API/MCP surface changed in this PR." Do NOT review the code, and do NOT
-            post any PR comment — writing the file is your only output.
+            "N/A, no CLI/API/MCP/gaiacpp/TUI surface changed in this PR." Do NOT review the code, and
+            do NOT post any PR comment: writing the file is your only output.
         run: |
           # pipefail: the default `bash -e` would report tee's status, not claude's.
           set -o pipefail

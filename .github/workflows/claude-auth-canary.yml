@@ -56,6 +56,7 @@ jobs:
             productionresultssa16.blob.core.windows.net:443 productionresultssa17.blob.core.windows.net:443
             productionresultssa18.blob.core.windows.net:443 productionresultssa19.blob.core.windows.net:443
             registry.npmjs.org:443 pypi.org:443 files.pythonhosted.org:443 astral.sh:443
+            proxy.golang.org:443 sum.golang.org:443
             azure.archive.ubuntu.com:80 archive.ubuntu.com:80 security.ubuntu.com:80
             esm.ubuntu.com:443 packages.microsoft.com:443
 
