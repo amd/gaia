@@ -575,7 +575,7 @@ canonical choices list):
 A bare `gaia init` runs the `gaia` profile: Lemonade, the chat model, the RAG/memory
 embedder, and the flagship [GAIA agent](/guides/gaia) itself, installed from GAIA's download server if it is missing. When `gaiacpp` is the agent program (the default on Windows x64, Linux x64 and Apple-silicon macOS), it downloads `gaiacpp` from this GAIA release too, checked against the release's SHA-256 list. It does
 **not** install the terminal UI (`gaia-cli`) — get that with `npx @amd-gaia/gaia`, which
-fetches and verifies both binaries with no Python required.
+fetches and verifies the terminal UI and the agent GAIA starts on this PC.
 
 If the download server cannot be reached, `gaia init` still finishes the other steps, then
 reports the setup incomplete and exits `1`, naming the URL and the error. Fix the
