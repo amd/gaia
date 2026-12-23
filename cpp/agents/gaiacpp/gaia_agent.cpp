@@ -524,6 +524,12 @@ std::vector<std::string> GaiaAgent::imageFiles(const std::vector<std::string>& p
 
 namespace {
 
+// Whether a file was written at or after `start`. FAT32 keeps write times in 2 s steps and a
+// MinGW build reads them in whole seconds, so a file written just after `start` can read older.
+bool writtenSince(fs::file_time_type written, fs::file_time_type start) {
+    return written + std::chrono::seconds(2) >= start;
+}
+
 // Each file's size and write time, so a server turned on or off shows as a change.
 std::string fileStamps(const std::vector<std::string>& paths) {
     std::string out;
@@ -6910,7 +6916,7 @@ std::string GaiaAgent::unreadTable(const std::string& command, const std::vector
             if (!fs::is_regular_file(place, ec) || fs::file_size(place, ec) > kWholeRead) continue;
             // One this turn wrote is the agent's own output: checking it is not analysis.
             const fs::file_time_type written = fs::last_write_time(place, ec);
-            if (!ec && written >= turnBegan && turnBegan != fs::file_time_type::min()) continue;
+            if (!ec && turnBegan != fs::file_time_type::min() && writtenSince(written, turnBegan)) continue;
             return table;
         }
     }
@@ -8383,7 +8389,7 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
                 const fs::path candidate = folder / name;
                 if (!fs::is_regular_file(candidate, ec)) continue;
                 const auto written = fs::last_write_time(candidate, ec);
-                if (!ec && written >= run->started) return candidate;
+                if (!ec && writtenSince(written, run->started)) return candidate;
             }
         }
         return std::nullopt;

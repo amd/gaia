@@ -270,6 +270,19 @@ TEST(LongInput, AnInlinePythonScriptIsFoundAsBefore) {
     EXPECT_GT(others, 6);
 }
 
+TEST_F(UnreadTable, ATableWrittenThisTurnCountsOnADriveWithTwoSecondTimes) {
+    using namespace std::chrono_literals;
+    const fs::file_time_type turnBegan = fs::file_time_type::clock::now();
+    // FAT32 rounds a write time down to a 2 s step, so a file written now can read up to 2 s older.
+    const auto sinceEpoch = turnBegan.time_since_epoch();
+    const fs::file_time_type rounded(sinceEpoch - sinceEpoch % std::chrono::duration_cast<fs::file_time_type::duration>(2s));
+    fs::last_write_time(dir_ / "sales.csv", rounded);
+    EXPECT_EQ(gaia::GaiaAgent::unreadTable("head -5 sales.csv", {}, {dir_.u8string()}, turnBegan), "");
+
+    fs::last_write_time(dir_ / "sales.csv", turnBegan - 10s);
+    EXPECT_EQ(gaia::GaiaAgent::unreadTable("head -5 sales.csv", {}, {dir_.u8string()}, turnBegan), "sales.csv");
+}
+
 TEST_F(UnreadTable, IsLinear) {
     const size_t bytes = 1 << 16;  // a longer command is cut to this before the check
     auto shapes = pathologicalShapes(bytes);
