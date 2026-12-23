@@ -459,7 +459,7 @@ export function PairingFlow({ initialStep = 'welcome', initialText: sceneText, o
                 maxLines={4}
                 returnKeyType="done"
                 literal
-                secret
+                unlearned
                 disabled={busy}
                 testID="pairing-input"
             />

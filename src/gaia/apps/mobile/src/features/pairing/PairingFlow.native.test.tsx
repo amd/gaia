@@ -182,6 +182,7 @@ describeNative('PairingFlow', () => {
         expect(input.props.autoComplete).toBe('off');
         expect(input.props.importantForAutofill).toBe('no');
         expect(input.props.textContentType).toBe('none');
+        expect(input.props.secureTextEntry).toBeFalsy();
     });
 
     it('forgets the pasted code when the person backs out of the confirm step', async () => {

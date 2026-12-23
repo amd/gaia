@@ -41,8 +41,10 @@ export interface TextFieldProps {
     secureTextEntry?: boolean;
     /** With `secureTextEntry`: an eye button that shows the text. */
     revealable?: boolean;
-    /** A key or password: masked, with no reveal, never suggested, corrected, autofilled or offered to a password manager. */
+    /** A key or password: `unlearned` and masked, with no reveal. */
     secret?: boolean;
+    /** For one-time codes and keys the keyboard must not learn. */
+    unlearned?: boolean;
     /** A value typed exactly: an id, address or path. */
     literal?: boolean;
     /** Decoration inside the field's start edge (a search icon). */
@@ -81,6 +83,7 @@ export function TextField({
     secureTextEntry,
     revealable,
     secret,
+    unlearned: unlearnedProp,
     literal,
     leading,
     trailing,
@@ -101,7 +104,8 @@ export function TextField({
     const uiRtl = useDirection() === 'rtl';
     // Typed text sets its own side, like a bubble; secrets and empty fields follow the UI, and a literal reads LTR.
     const rtl = secureTextEntry || secret ? uiRtl : !literal && contentDir(value, uiRtl ? 'rtl' : 'ltr') === 'rtl';
-    const exact = url || literal || secret;
+    const unlearned = unlearnedProp || secret;
+    const exact = url || literal || unlearned;
     const valueRtl = url && !value ? uiRtl : false;
     const [focused, setFocused] = useState(false);
     const inner = useRef<ComponentRef<typeof TextInput> | null>(null);
@@ -191,7 +195,7 @@ export function TextField({
                 // react-native-web reports scrollHeight, which already holds the padding added again below, so the box would ratchet up to its max.
                 onContentSizeChange={multiline ? (e) => setContentHeight(Math.ceil(e.nativeEvent.contentSize.height) - (Platform.OS === 'web' ? paddingV * 2 : 0)) : undefined}
                 returnKeyType={returnKeyType}
-                keyboardType={url ? 'url' : (keyboardType ?? (literal && Platform.OS === 'android' ? 'visible-password' : undefined))}
+                keyboardType={url ? 'url' : (keyboardType ?? ((literal || (unlearnedProp && !secret)) && Platform.OS === 'android' ? 'visible-password' : undefined))}
                 onSubmitEditing={onSubmitEditing}
                 submitBehavior={multiline ? 'newline' : 'blurAndSubmit'}
                 secureTextEntry={secret || (secureTextEntry && !revealed)}
@@ -199,7 +203,7 @@ export function TextField({
                 autoCapitalize={exact ? 'none' : undefined}
                 autoCorrect={exact ? false : undefined}
                 spellCheck={exact ? false : undefined}
-                {...(secret ? { textContentType: 'none' as const, autoComplete: 'off' as const, importantForAutofill: 'no' as const } : null)}
+                {...(unlearned ? { textContentType: 'none' as const, autoComplete: 'off' as const, importantForAutofill: 'no' as const } : null)}
                 accessibilityLabel={accessibilityLabel ?? label}
                 accessibilityHint={accessibilityHint}
                 onFocus={() => {
