@@ -8,6 +8,7 @@
 #include "gaia/tool_registry.h"
 #include "masked_or_withheld.h"
 
+#include <chrono>
 #include <iostream>
 #include <string>
 #include <utility>
@@ -106,8 +107,11 @@ json McpStdioServer::handleToolsCall(const json& params) {
 
     // Masked as on every other way out of the agent: the calling program's model reads this.
     const std::string resolved = agent_.tools().hasTool(name) ? name : agent_.tools().resolveName(name);
-    const auto masked =
-        detail::maskedToolResult(resolved.empty() ? name : resolved, agent_.toolRegistry().executeTool(name, arguments));
+    const std::string tool = resolved.empty() ? name : resolved;
+    const auto started = std::chrono::steady_clock::now();
+    const auto masked = detail::maskedToolResult(tool, agent_.toolRegistry().executeTool(name, arguments));
+    agent_.logHostToolCall(tool, arguments, masked ? *masked : json{{"error", detail::kToolOutputWithheld}},
+                           std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
     if (!masked) {
         return json{{"content", json::array({json{{"type", "text"}, {"text", detail::kToolOutputWithheld}}})},
                     {"isError", true}};
