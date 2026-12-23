@@ -34,7 +34,9 @@ import { RenderCard } from './render/RenderCard';
 import * as api from '../services/api';
 import { log } from '../utils/logger';
 import { plainAnswerText } from '../utils/plainText';
+import { calendarDaysAgo } from '../utils/format';
 import { AnswerStats } from './AnswerStats';
+import { PathLink } from './PathLink';
 import { dropErrorsEchoedInAnswer, isErrorContent, isModelFailure, namesAgentLog } from '../utils/answerErrors.core';
 import { SERVER_CANCELLED_TEXT, splitCutOff, turnEnding } from '../utils/turnEnding.core';
 export { SERVER_CANCELLED_TEXT };
@@ -223,8 +225,7 @@ export function formatShortTimestamp(iso: string, t: Translate, now: Date = new 
     const when = new Date(iso);
     const locale = dateLocale(t);
     const time = dateFormat(locale, SHORT_TIME).format(when);
-    const dayStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-    const daysAgo = Math.round((dayStart(now) - dayStart(when)) / 86_400_000);
+    const daysAgo = calendarDaysAgo(when, now);
     if (daysAgo === 0) return time;
     if (daysAgo === 1) return t('msg.yesterdayAt', { time });
     return dateFormat(locale, when.getFullYear() === now.getFullYear() ? SHORT_DATE : SHORT_DATE_YEAR).format(when);
@@ -904,25 +905,11 @@ function breakableAtFolders(text: string): React.ReactNode {
 
 function FilePathLink({ path, label }: { path: string; label?: string }) {
     const t = useT();
-    const handleClick = (e: React.MouseEvent) => {
-        e.preventDefault();
-        api.openFileOrFolder(path).catch((err) => {
-            log.ui.error('Failed to open path', err);
-        });
-    };
     return (
-        <span
-            className="file-path-link"
-            dir="ltr"
-            onClick={handleClick}
-            title={t('msg.openInExplorer', { path: visibleName(path) })}
-            role="button"
-            tabIndex={0}
-            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleClick(e as unknown as React.MouseEvent); } }}
-        >
+        <PathLink path={path} className="file-path-link" dir="ltr" title={t('msg.openInExplorer', { path: visibleName(path) })} t={t}>
             <FolderOpen size={12} className="file-path-icon" />
             {breakableAtFolders(visibleName(label ?? path))}
-        </span>
+        </PathLink>
     );
 }
 

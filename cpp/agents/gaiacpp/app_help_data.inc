@@ -1071,7 +1071,8 @@ constexpr SectionEntry kSections[] = {
          "  Files the answer names by full path,\n"
          "  such as a saved deliverable, open in your file explorer when clicked. So does\n"
          "  a file the answer names only by file name, in code formatting, when it is one\n"
-         "  of the files that turn wrote; two written files with the same name stay plain.",
+         "  of the files that turn wrote; two written files with the same name stay plain.\n"
+         "  When a path can't be opened, the reason shows beside it.",
      "",
      ""},
     {"agent_ui",
@@ -1544,6 +1545,11 @@ constexpr SectionEntry kSections[] = {
          "To add by path, type or paste a file or folder into **Add a file or folder by\n"
          "path** and press **Add**. A folder adds only the files directly inside it unless\n"
          "you tick **Include subfolders**.\n"
+         "\n"
+         "If a file reaches the library but can't be attached to the chat, GAIA names it\n"
+         "and says why. **Ask GAIA about these** in the file browser asks only about the\n"
+         "files that were attached, and sends nothing when none were. The file stays\n"
+         "selected, so you can press it again.\n"
          "\n"
          "The list shows the open chat's documents first, under **In this chat**, then the\n"
          "rest under **Other documents**. Each row has the name, then its size, when it\n"
@@ -2909,7 +2915,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Connect and extend \342\200\272 Memory",
-     "GAIA remembers facts, preferences and decisions across chats. It is on by default (beta). Open **Memory** in the sidebar to search, edit or forget what it remembers, and turn it off in **Settings \342\206\222 Memory**. See the Agent Memory guide.",
+     "GAIA remembers facts, preferences and decisions across chats. It is on by default (beta). Open **Memory** in the sidebar to search, edit or forget what it remembers, and turn it off in **Settings \342\206\222 Memory**. When stored memories can't be read, the **Advanced** tab says so and offers **Retry**, so a failed read never looks like an empty memory. See the Agent Memory guide.",
      "",
      "settings.memory"},
     {"agent_ui",
@@ -4242,8 +4248,8 @@ constexpr SectionEntry kSections[] = {
          "amd-gaia.ai (the page picks your platform). Each puts\n"
          "`gaia-cli` (this app) and `gaia-agent` (the Python GAIA agent) on disk and on your PATH,\n"
          "so there is nothing to unzip and nothing to `chmod`. On Windows x64, Linux x64 and Apple\n"
-         "silicon it also puts `gaiacpp` there, the native GAIA agent, which the terminal runs once\n"
-         "you choose it. See Which agent program answers.\n"
+         "silicon it also puts `gaiacpp` there, the native GAIA agent and the one the terminal runs\n"
+         "unless you choose the other. See Which agent program answers.\n"
          "\n"
          "| Platform | File | How to install | Installs to |\n"
          "| --- | --- | --- | --- |\n"
@@ -4256,16 +4262,18 @@ constexpr SectionEntry kSections[] = {
          "On macOS and Linux the package carries only those binaries. The first time you\n"
          "open GAIA, setup installs the rest of GAIA (its Python part, the `gaia` command) into\n"
          "`~/.gaia`. That takes about two minutes and needs internet. The one-line installer\n"
-         "(`curl -fsSL https://amd-gaia.ai/install.sh | sh`) installs it up front instead.\n"
-         "\n"
-         "On Windows this is the one GAIA installer: on **Choose Components**, tick\n"
-         "**Terminal** \342\200\224 and the desktop app too, if you want both. Install GAIA\n"
-         "covers the choice and silent installs (`/S /COMPONENTS=tui`).",
+         "(`curl -fsSL https://amd-gaia.ai/install.sh | sh`) installs it up front instead. If its\n"
+         "`gaiacpp` download fails, it says so and how to retry or\n"
+         "use the Python agent instead.",
      "",
      ""},
     {"tui",
      "Terminal UI \342\200\272 Installing",
-     "The Windows setup is per-user: it needs no administrator rights and shows no UAC\n"
+     "On Windows this is the one GAIA installer: on **Choose Components**, tick\n"
+         "**Terminal** \342\200\224 and the desktop app too, if you want both. Install GAIA\n"
+         "covers the choice and silent installs (`/S /COMPONENTS=tui`).\n"
+         "\n"
+         "The Windows setup is per-user: it needs no administrator rights and shows no UAC\n"
          "prompt. The install itself needs no network; GAIA sets up its own Lemonade Server\n"
          "and models the first time you open it. Start Menu\n"
          "and desktop shortcuts are created; open a **new** terminal afterwards, because an\n"

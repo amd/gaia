@@ -119,7 +119,7 @@
             "where": [
               "Settings › Memory"
             ],
-            "text_bytes": 237
+            "text_bytes": 375
           },
           {
             "app": "GAIA desktop app",
@@ -191,7 +191,7 @@
             "where": [
               "Settings › Memory"
             ],
-            "text_bytes": 237
+            "text_bytes": 375
           },
           {
             "app": "GAIA desktop app",
@@ -845,7 +845,7 @@
             "app": "GAIA terminal app",
             "title": "Terminal UI › Installing",
             "where": [],
-            "text_bytes": 1274
+            "text_bytes": 1484
           },
           {
             "app": "GAIA terminal app",

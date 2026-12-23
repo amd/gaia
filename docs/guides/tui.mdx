@@ -60,8 +60,8 @@ Every release publishes a native installer per platform at
 [amd-gaia.ai](https://amd-gaia.ai/#install) (the page picks your platform). Each puts
 `gaia-cli` (this app) and `gaia-agent` (the Python GAIA agent) on disk and on your PATH,
 so there is nothing to unzip and nothing to `chmod`. On Windows x64, Linux x64 and Apple
-silicon it also puts `gaiacpp` there, the native GAIA agent, which the terminal runs once
-you choose it. See [Which agent program answers](#which-agent-program-answers).
+silicon it also puts `gaiacpp` there, the native GAIA agent and the one the terminal runs
+unless you choose the other. See [Which agent program answers](#which-agent-program-answers).
 
 | Platform | File | How to install | Installs to |
 | --- | --- | --- | --- |
@@ -74,7 +74,9 @@ you choose it. See [Which agent program answers](#which-agent-program-answers).
 On macOS and Linux the package carries only those binaries. The first time you
 open GAIA, setup installs the rest of GAIA (its Python part, the `gaia` command) into
 `~/.gaia`. That takes about two minutes and needs internet. The one-line installer
-(`curl -fsSL https://amd-gaia.ai/install.sh | sh`) installs it up front instead.
+(`curl -fsSL https://amd-gaia.ai/install.sh | sh`) installs it up front instead. If its
+`gaiacpp` download fails, it says so and how to retry or
+[use the Python agent instead](#when-the-saved-gaiacpp-cant-start).
 
 On Windows this is the one GAIA installer: on **Choose Components**, tick
 **Terminal** — and the desktop app too, if you want both. [Install GAIA](/guides/install)
