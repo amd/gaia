@@ -7,9 +7,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import shlex
 import subprocess
 import time
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -915,3 +918,41 @@ def test_other_gaia_commands_keep_their_always_offer(command):
     from gaia.agents.base.tool_grants import grant_scope
 
     assert grant_scope("run_shell_command", {"command": command}) is not None
+
+
+# ----------------------------------------------------------------------
+# What the automations skill teaches
+# ----------------------------------------------------------------------
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _skill() -> str:
+    path = ROOT / "hub" / "skills" / "automations" / "SKILL.md"
+    return path.read_text(encoding="utf-8")
+
+
+def test_the_skill_prefers_the_tools_that_know_the_chat():
+    """gaiacpp's tools tie a reminder to its chat; the shell command cannot."""
+    fixture = ROOT / "tests" / "fixtures" / "gaiacpp_tools.json"
+    tools = json.loads(fixture.read_text(encoding="utf-8"))["tools"]
+    body = _skill()
+
+    assert "create_automation" in tools
+    assert "If you have a `create_automation` tool, use it" in body
+    assert body.index("`create_automation`") < body.index("`gaia automation")
+
+
+def test_the_skills_repeating_reminder_works_the_first_time():
+    """A model sent --say for it, was refused, and had to ask the user again."""
+    row = next(
+        line for line in _skill().splitlines() if "**repeating reminder**" in line
+    )
+    flags = shlex.split(" ".join(re.findall(r"`(--(?:every|prompt)[^`]*)`", row)))
+    given = {k[2:]: v for k, v in zip(flags[::2], flags[1::2])}
+    assert set(given) == {"every", "at", "days", "prompt"}
+
+    code, message = _add(name="Greenhouse", **given)
+
+    assert code == 0, message
+    assert store.load()[0].days == "mon,tue,wed,thu,fri"
