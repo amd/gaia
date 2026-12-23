@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Settings › Voice: how replies are read aloud (Speaking), how GAIA hears you
+ * Settings › Models › Voice: how replies are read aloud (Speaking), how GAIA hears you
  * (Listening), and how voice mode takes turns (Voice mode). The microphone is
  * remembered per device; everything else is shared with the TUI.
  */

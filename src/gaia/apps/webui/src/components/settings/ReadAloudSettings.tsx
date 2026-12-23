@@ -14,7 +14,7 @@ function errorText(err: unknown): string {
     return err instanceof api.ApiError ? err.detail || err.message : String(err);
 }
 
-/** The voice and speed replies are read in, and whether every reply is read. `embedded`: a group inside Settings › Voice. */
+/** The voice and speed replies are read in, and whether every reply is read. `embedded`: a group inside Settings › Models › Voice. */
 export function ReadAloudSettings({ embedded = false }: { embedded?: boolean } = {}) {
     const t = useT();
     const settings = useReadAloudStore((s) => s.settings);

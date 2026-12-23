@@ -102,7 +102,7 @@ def _audio_errors(sd) -> tuple:
 def _privacy_pane() -> str:
     if sys.platform == "win32":
         return (
-            "Settings › Privacy & security › Microphone, and turn on "
+            "Windows Settings › Privacy & security › Microphone, and turn on "
             "'Let desktop apps access your microphone'"
         )
     if sys.platform == "darwin":

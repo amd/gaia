@@ -56,7 +56,7 @@ export function micSupported(): boolean {
 
 const MIC_KEY = 'gaia:voice:mic';
 
-/** The microphone picked in Settings › Voice, per device. */
+/** The microphone picked in Settings › Models › Voice, per device. */
 export function savedMicId(): string {
     try {
         return localStorage.getItem(MIC_KEY) ?? '';
