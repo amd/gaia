@@ -55,6 +55,7 @@ GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
     "--skill-manifest": True,
     "--skill-set": True,
     "--temperature": True,
+    "--thinking": True,
     "--transcribe-model": True,
     "--vision-model": True,
     "--yolo": False,

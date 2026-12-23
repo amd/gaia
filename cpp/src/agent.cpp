@@ -1228,16 +1228,24 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     requestBody["model"] = cfg.modelId;
     requestBody["max_tokens"] = cfg.replyTokenLimit();
     requestBody["temperature"] = cfg.temperature;
-    if (!cfg.reasoningEffort.empty() && cfg.thinking != "off") requestBody["reasoning_effort"] = cfg.reasoningEffort;
-    const std::optional<bool> thinking = thinkingOverride.has_value() ? thinkingOverride : cfg.requestedThinking();
+    // A hosted model takes no template switch, and its provider may refuse a request that has one.
+    const bool switchable = cfg.thinking == "auto" || resolveCloudProvider(cfg).empty();
+    if (!cfg.reasoningEffort.empty() && !(switchable && cfg.thinking == "off")) {
+        requestBody["reasoning_effort"] = cfg.reasoningEffort;
+    }
+    const std::optional<bool> thinking = thinkingOverride.has_value() ? thinkingOverride
+                                         : switchable               ? cfg.requestedThinking()
+                                                                    : knownThinking(cfg.modelId, cfg.reasoningEffort);
     if (cfg.cardSampling) {
         if (const auto sampling = knownSampling(cfg.modelId, thinking)) {
             for (const auto& [key, value] : sampling->items()) requestBody[key] = value;
         }
     }
-    if (thinking.has_value()) {
-        // A summary call wants its few hundred tokens of notes, not a reasoning run.
-        requestBody["chat_template_kwargs"] = {{"enable_thinking", sideCallTimeoutSec_ > 0 ? false : *thinking}};
+    // A summary call wants its few hundred tokens of notes: a model that reasons first, listed here
+    // or not, can spend them all and return nothing, and the older turns are lost.
+    const bool summaryCall = sideCallTimeoutSec_ > 0 && (thinking.has_value() || resolveCloudProvider(cfg).empty());
+    if (summaryCall || thinking.has_value()) {
+        requestBody["chat_template_kwargs"] = {{"enable_thinking", !summaryCall && *thinking}};
     }
 
     json msgArray = json::array();

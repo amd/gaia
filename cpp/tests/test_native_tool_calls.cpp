@@ -443,6 +443,7 @@ TEST(ModelRegistryTest, KnownThinkingAndSamplingFollowReasoningEffort) {
     EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", ""), std::optional<bool>(true));
     EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", "off"), std::optional<bool>(false));
     EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", " OFF "), std::optional<bool>(false));
+    EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", "none"), std::optional<bool>(false));
     EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", "low"), std::optional<bool>(true));
     EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", "high"), std::optional<bool>(true));
     EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", "xhigh"), std::optional<bool>(true));
@@ -471,7 +472,7 @@ TEST(ModelRegistryTest, KnownThinkingAndSamplingFollowReasoningEffort) {
 
 TEST(NativeToolCallsTest, TheThinkingSettingWorksOnAModelGaiaDoesNotList) {
     bench::MockLlmServer mock;
-    for (int i = 0; i < 4; ++i) mock.pushResponse(kPlainAnswer);
+    for (int i = 0; i < 5; ++i) mock.pushResponse(kPlainAnswer);
     ToolAgent agent(makeCfg(mock.baseUrl(), "user.Some-Hybrid-3B-GGUF"));
     agent.initForTest();
     const auto run = [&](const std::string& model, const std::string& thinking, const std::string& effort) {
@@ -490,6 +491,11 @@ TEST(NativeToolCallsTest, TheThinkingSettingWorksOnAModelGaiaDoesNotList) {
     EXPECT_EQ(run("user.Some-Hybrid-3B-GGUF", "on", "")["chat_template_kwargs"], (json{{"enable_thinking", true}}));
     // This model thinks on a turn's first reply by default; the setting wins over that too.
     EXPECT_EQ(run("Qwen3.5-2B-GGUF", "off", "")["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+
+    // A provider can refuse a field it doesn't know, so a hosted model keeps only its effort.
+    const json hosted = run("fireworks.some-model", "off", "high");
+    EXPECT_FALSE(hosted.contains("chat_template_kwargs"));
+    EXPECT_EQ(hosted.value("reasoning_effort", ""), "high");
 
     EXPECT_EQ(AgentConfig::fromJson(json{{"thinking", "off"}}).thinking, "off");
     EXPECT_THROW(AgentConfig::fromJson(json{{"thinking", "maybe"}}), std::invalid_argument);
