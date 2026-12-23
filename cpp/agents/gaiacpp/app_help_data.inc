@@ -2674,7 +2674,9 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Notifications",
-     "**Settings \342\206\222 Notifications** picks, for each event (needs your approval, has a question, finished, a reminder or other automation), a **Banner**, a **Badge** only, or **Off**.",
+     "**Settings \342\206\222 Notifications** picks, for each event (needs your approval, has a question, finished, a reminder or other automation), a **Banner**, a **Badge** only, or **Off**.\n"
+         "\n"
+         "Banners only appear for a chat you aren't looking at, so use **Send a test banner** to see that they work. If nothing appears, allow GAIA in your system's notification settings; on a Mac, that's **System Settings \342\206\222 Notifications \342\206\222 GAIA**. In a browser, the button shows once you've allowed banners for the site.",
      "",
      "settings.notifications"},
     {"agent_ui",

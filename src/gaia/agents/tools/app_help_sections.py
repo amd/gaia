@@ -1168,7 +1168,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Notifications",
-        "**Settings → Notifications** picks, for each event (needs your approval, has a question, finished, a reminder or other automation), a **Banner**, a **Badge** only, or **Off**.",
+        "**Settings → Notifications** picks, for each event (needs your approval, has a question, finished, a reminder or other automation), a **Banner**, a **Badge** only, or **Off**.\n\nBanners only appear for a chat you aren't looking at, so use **Send a test banner** to see that they work. If nothing appears, allow GAIA in your system's notification settings; on a Mac, that's **System Settings → Notifications → GAIA**. In a browser, the button shows once you've allowed banners for the site.",
     ),
     (
         "agent_ui",

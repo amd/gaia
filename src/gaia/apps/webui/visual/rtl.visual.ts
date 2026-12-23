@@ -7338,6 +7338,27 @@ for (const locale of ['ar', 'en']) {
         expect(await audit(page)).toEqual([]);
         if (locale === 'ar') expect(await untranslated(page)).toEqual([]);
     });
+
+    test(`notifications test banner sent (${locale})`, async ({ page }) => {
+        await open(page, '', locale, async (p) => {
+            await withSettingsPanes(p);
+            await withDesktopBridges(p);
+            await p.addInitScript(() => {
+                const api = (window as unknown as { gaiaAPI: Record<string, Record<string, unknown>> }).gaiaAPI;
+                const stubbed = api.notification;
+                api.notification = new Proxy({ show: async () => true }, {
+                    get: (t, key) => (key in t ? t[key as keyof typeof t] : stubbed[key as string]),
+                });
+            });
+        });
+        await page.getByRole('button', { name: /Settings/ }).first().click();
+        await openSection(page.getByRole('dialog'), 'notifications');
+        await page.getByRole('button', { name: locale === 'ar' ? 'إرسال إشعار تجريبي' : 'Send a test banner' }).click();
+        await expect(page.locator('.settings-pane [role="status"]')).toContainText('GAIA');
+        await shot(page, `notifications-${locale}-test-sent`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page)).toEqual([]);
+    });
 }
 
 /** Visible text left in English on an Arabic screen; names and paths sit in <bdi>. */

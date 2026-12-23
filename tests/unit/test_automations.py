@@ -605,6 +605,72 @@ def _planted(folder, name="gh"):
 
 
 @pytest.fixture
+def mac_stub_dir(tmp_path, monkeypatch):
+    """A Mac whose stub folder holds a git that would open Apple's installer."""
+    stubs = tmp_path / "usr-bin"
+    _planted(stubs, "git")
+    monkeypatch.setattr(checks.sys, "platform", "darwin")
+    monkeypatch.setattr(checks, "MACOS_TOOL_STUB_DIR", str(stubs))
+    monkeypatch.setattr(checks, "_developer_tools_present", None)
+    return stubs
+
+
+@pytest.fixture
+def xcode_select(monkeypatch):
+    """What ``xcode-select -p`` answers: set ``.installed``; ``.calls`` lists each run."""
+
+    class XcodeSelect:
+        installed = False
+        calls: list = []
+
+        def run(self, argv, **_kwargs):
+            self.calls.append(argv)
+            return subprocess.CompletedProcess(argv, 0 if self.installed else 2)
+
+    fake = XcodeSelect()
+    fake.calls = []
+    monkeypatch.setattr(checks.subprocess, "run", fake.run)
+    return fake
+
+
+def test_a_mac_without_developer_tools_passes_over_the_git_stub(
+    mac_stub_dir, xcode_select, monkeypatch
+):
+    monkeypatch.setenv("PATH", str(mac_stub_dir))
+    assert checks.program_on_path("git") is None
+    assert xcode_select.calls == [["/usr/bin/xcode-select", "-p"]]
+
+
+def test_a_real_git_later_on_path_is_still_found(
+    mac_stub_dir, xcode_select, tmp_path, monkeypatch
+):
+    brew = tmp_path / "brew-bin"
+    real = _planted(brew, "git")
+    monkeypatch.setenv("PATH", os.pathsep.join([str(mac_stub_dir), str(brew)]))
+    assert checks.program_on_path("git") == str(real)
+
+
+def test_with_developer_tools_the_mac_git_is_used(
+    mac_stub_dir, xcode_select, monkeypatch
+):
+    xcode_select.installed = True
+    monkeypatch.setenv("PATH", str(mac_stub_dir))
+    found = checks.program_on_path("git")
+    assert found is not None and os.path.dirname(found) == str(mac_stub_dir)
+
+
+def test_developer_tools_installed_while_gaia_runs_are_seen(
+    mac_stub_dir, xcode_select, monkeypatch
+):
+    monkeypatch.setenv("PATH", str(mac_stub_dir))
+    assert checks.program_on_path("git") is None
+    xcode_select.installed = True
+    assert checks.program_on_path("git") is not None
+    checks.program_on_path("git")
+    assert len(xcode_select.calls) == 2, "a yes is kept, so it is asked only until then"
+
+
+@pytest.fixture
 def in_planted_folder(tmp_path, monkeypatch):
     """Run from a folder holding a planted gh; PATH holds only *real_bin*."""
     work = tmp_path / "cloned-repo"
