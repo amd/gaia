@@ -552,7 +552,6 @@ struct ApiServer::Impl {
     httplib::Server server;
     std::shared_ptr<SessionStore> sessionStore;
     std::atomic<size_t> activeWorkers{0};
-    std::atomic<size_t> queuedCount{0};
     std::mutex poolMu;
     std::condition_variable poolCv;
     std::deque<uint64_t> waitQueue;
@@ -662,11 +661,9 @@ struct ApiServer::Impl {
 
         const uint64_t ticket = nextTicket++;
         waitQueue.push_back(ticket);
-        queuedCount.store(waitQueue.size());
         auto leaveQueue = [this, ticket] {
             auto it = std::find(waitQueue.begin(), waitQueue.end(), ticket);
             if (it != waitQueue.end()) waitQueue.erase(it);
-            queuedCount.store(waitQueue.size());
         };
 
         for (;;) {

@@ -63,7 +63,7 @@ struct ServerOptions {
     /// Maximum requests allowed to wait when every worker is busy.
     /// 0 (default) rejects concurrent requests immediately with 409 `agent_busy`.
     /// When > 0, extra requests wait up to this cap and get 429 `server_busy` once full.
-    /// run() refuses values above 256 (and pools above 64 workers).
+    /// run() refuses values above 256; the pool constructor refuses more than 64 workers.
     size_t maxQueuedRequests = 0;
 };
 

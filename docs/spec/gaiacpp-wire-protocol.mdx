@@ -247,7 +247,7 @@ gaiacpp sends `context_usage` only after a counted model call, as on stdio. It d
 SERVE_KEY=$(openssl rand -hex 32) gaiacpp serve --port 0 --server-key-env SERVE_KEY
 ```
 
-Pass `--workers N` (`1`–`64`, default `1`) to serve up to `N` independent conversations in parallel from one process, each with its own shell session and temp scratch folder (pass `--no-memory --no-documents` when requests should not share `memory.db` or hit separate in-memory document indexes). Pass `--max-queue M` (`0`–`256`, default `0`) to queue up to `M` extra requests when every worker is busy (`429 server_busy` once full; `409 agent_busy` when `M` is `0`).
+Pass `--workers N` (`1`–`64`, default `1`) to serve up to `N` independent conversations in parallel from one process, each with its own shell session and MCP connections (when `N > 1`, each also gets its own temp scratch folder and leaves the model slot unpinned; pass `--no-memory --no-documents` when requests should not share `memory.db` or hit separate in-memory document indexes). Pass `--max-queue M` (`0`–`256`, default `0`) to queue up to `M` extra requests when every worker is busy (`429 server_busy` once full; `409 agent_busy` when `M` is `0`).
 
 Once bound it prints one line on stdout: `{"event": "ready", "url": "http://127.0.0.1:55884", "model": "…", "version": "…", "workers": 1, "max_queue": 0}`.
 
@@ -265,9 +265,9 @@ The request carries the whole conversation; the server keeps nothing between req
 
 A successful reply has `finish_reason: "stop"` and a `gaia` object with `status`, `worker`, `duration_ms`, `steps_taken` and `steps_limit` (included on the `finish_reason: "stop"` chunk when streaming). **A turn that doesn't succeed is never a `stop`:** it is HTTP 500 with `type` `agent_error`, `code` the turn's status, the agent's summary as `message`, and `gaia` carrying `status`, `worker`, `duration_ms`, `steps_taken`, and `usage`.
 
-With `stream: true`, content chunks carry the answer. Steps and tool activity arrive as chunks with an empty `delta` and a `gaia` field (`step`, `state`, `thought`, `goal`, `plan`, `tool_start`, `tool_end`, `answer_check`, `error`, `warning`). When the agent checks answers before accepting them (the flagship always does, and an unattended run does once), a reply's text is held until a tool starts or the turn ends, and only the accepted answer is sent: a draft the check sends back never reaches the client, and `answer_check` says only that a check runs, never what it found. The stream ends with a `finish_reason: "stop"` chunk, a usage chunk when `stream_options.include_usage` is set, and `data: [DONE]`. A failed turn sends one error frame and no `[DONE]`. A client that disconnects cancels the run.
+With `stream: true`, content chunks carry the answer. Steps and tool activity arrive as chunks with an empty `delta` and a `gaia` field (`step`, `state`, `thought`, `goal`, `plan`, `tool_start`, `tool_end`, `answer_check`, `error`, `warning`). When the agent checks answers before accepting them (the flagship always does, and an unattended run does once), a reply's text is held until a tool starts or the turn ends, and only the accepted answer is sent: a draft the check sends back never reaches the client, and `answer_check` says only that a check runs, never what it found. The stream ends with a `finish_reason: "stop"` chunk, a usage chunk when `stream_options.include_usage` is set, and `data: [DONE]`. A failed turn sends one error frame and no `[DONE]`. A client that disconnects cancels its run (or leaves the queue).
 
-SIGTERM or Ctrl+C stops the server and cancels a run in flight; on Linux and macOS it exits 10 seconds later if it hasn't stopped.
+SIGTERM or Ctrl+C stops the server and cancels any runs in flight; on Linux and macOS it exits 10 seconds later if it hasn't stopped.
 
 ## Agent Client Protocol (`acp`)
 

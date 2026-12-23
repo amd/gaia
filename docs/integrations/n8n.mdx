@@ -58,8 +58,11 @@ tools included, on your PC.
 - The server accepts only `localhost` and loopback addresses, so run n8n on the
   same machine (`npx n8n`), not in a container that reaches it by another
   host name.
-- It runs one request at a time and answers a second with 409; each request
-  carries its whole conversation. See [Server mode](/cpp/gaia-agent#server-mode).
+- By default it runs one request at a time and answers a second with 409
+  `agent_busy`; pass `--workers N` (`1`–`64`) for parallel workers and
+  `--max-queue M` (`0`–`256`) to queue extra requests before returning 429
+  `server_busy`. Each request carries its whole conversation. See
+  [Server mode](/cpp/gaia-agent#server-mode).
 
 ## The Python agents through the MCP bridge
 
