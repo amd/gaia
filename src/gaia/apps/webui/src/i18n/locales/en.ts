@@ -579,6 +579,7 @@ export const enMessages = {
     'msg.confirmDeleteAria': 'Confirm delete message',
     'msg.error': 'Something went wrong',
     'msg.tryAgain': 'Try again',
+    'msg.earlierKept': 'Your earlier answer is still above.',
     'failedTurn.modelUnavailable.title': 'This model isn\'t available',
     'failedTurn.modelUnavailable.body': 'GAIA couldn\'t find or download the model this chat is set to use. Choose another model, or clear the custom model ID if you typed one.',
     'failedTurn.modelLoad.title': 'The model couldn\'t load',

@@ -578,6 +578,7 @@ const messages: Messages = {
     'msg.confirmDeleteAria': 'تأكيد حذف الرسالة',
     'msg.error': 'حدث خطأ ما',
     'msg.tryAgain': 'حاول مجددًا',
+    'msg.earlierKept': 'إجابتك السابقة لا تزال في الأعلى.',
     'failedTurn.modelUnavailable.title': 'هذا النموذج غير متاح',
     'failedTurn.modelUnavailable.body': 'تعذّر على GAIA العثور على النموذج المحدد لهذه المحادثة أو تنزيله. اختر نموذجًا آخر، أو امسح معرّف النموذج المخصص إن كنت قد كتبته.',
     'failedTurn.modelLoad.title': 'تعذّر تحميل النموذج',
