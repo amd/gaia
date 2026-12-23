@@ -2501,6 +2501,66 @@ std::tm GaiaAgent::turnLocalTime() const {
     return local;
 }
 
+// Worded and matched as the Python harness does (gaiapy/agent.py); advice_requests.json pins the two.
+const char* const kAdviceNote =
+    "The user is asking for advice. Unless they want short answers, give a full, considered answer, not a "
+    "short one. Fit it to the people and occasion exactly as described. Offer a few specific options under "
+    "short headings, each with why it suits them, and the practical points people forget (a typical amount, "
+    "etiquette, what to check first). Finish with the one you would pick and a question that would let you "
+    "narrow it.";
+
+bool GaiaAgent::asksForAdvice(const std::string& request) {
+    static const std::regex advice(
+        R"(\b(?:recommend(?:ation)?s?|suggest(?:ion)?s?|advice|advise|)"
+        R"((?:gift|present|birthday|party|date|dinner|name)\s+ideas?|ideas?\s+for|)"
+        R"(what\s+(?:should|could|can|do)\s+(?:i|we)\s+)"
+        R"((?:get|buy|give|bring|say|write|wear|cook|make|serve|do\s+(?:for|about))|)"
+        R"(should\s+(?:i|we)\b[^.?!]*\bor|what\s+(?:gift|present)|)"
+        R"(help\s+me\s+(?:choose|decide|pick)|)"
+        R"(how\s+much\s+(?:should|do)\s+(?:i|we)\s+(?:tip|give|spend)|should\s+(?:i|we)\s+tip|)"
+        R"(what\s+would\s+you\s+(?:pick|choose|get|buy|give))\b)",
+        std::regex::icase);
+    // A path, a link or a word for the agent's own work: that request is a task.
+    static const std::regex work(
+        R"([\\`]|://|\w\.[A-Za-z]{2,5}\b|/\w+/|(?:^|\s)[~.]*/\w|)"
+        R"(\b(?:files?|folders?|director(?:y|ies)|repo\w*|code|scripts?|functions?|class|)"
+        R"(bugs?|errors?|tests?|commit\w*|branch\w*|database|sql|server|logs?|csv|pdf|)"
+        R"(spreadsheets?|workbook|deck|slides?|documents?|docs?|reports?|emails?|inbox|)"
+        R"(skills?|tools?|settings?|models?|gaia|pc|machine|computer|apps?|programs?|regex\w*|)"
+        R"(api|librar(?:y|ies)|framework|python|javascript|typescript|postgres\w*|sqlite|)"
+        R"(mysql|tabs|spaces|summar\w*|translat\w*|sentences?|paragraphs?|notes)\b)",
+        std::regex::icase);
+    // The model reads "unless they want short answers" past the note's other asks, so a short ask gets none.
+    static const std::regex wantsItShort(
+        R"(\b(?:keep\s+it\s+(?:short|brief)|short\s+(?:answer|version|list)|briefly|)"
+        R"(in\s+brief|quick\s+(?:answer|list|ideas?|suggestions?)|tl;?dr|)"
+        R"(one[-\s](?:line|word|sentence)|in\s+(?:a|one)\s+(?:word|sentence|line)|)"
+        R"(concise(?:ly)?|be\s+brief|just\s+(?:one|a\s+name|the\s+name))\b)",
+        std::regex::icase);
+    std::istringstream words(request);
+    std::string word;
+    size_t count = 0;
+    while (words >> word) ++count;
+    return count <= 80 && std::regex_search(request, advice) && !std::regex_search(request, work) &&
+           !std::regex_search(request, wantsItShort);
+}
+
+bool GaiaAgent::prefersShortAnswers(const std::string& preference) {
+    static const std::regex shortAnswers(
+        R"(\b(?:short(?:er)?|brief(?:ly)?|concise|terse|succinct|to\s+the\s+point|)"
+        R"((?:one|two|three|a\s+few|[1-3])\s+sentences?)\b)",
+        std::regex::icase);
+    return std::regex_search(preference, shortAnswers);
+}
+
+bool GaiaAgent::savedPreferenceWantsShort() const {
+    if (!memory_ || memoryOff()) return false;
+    for (const auto& entry : memory_->recall("", "preference", 50, false)) {
+        if (prefersShortAnswers(entry.content)) return true;
+    }
+    return false;
+}
+
 std::string GaiaAgent::turnContext() const {
     // Fixed for the turn's steps. Unlike the Python harness, it also names the time zone.
     const std::tm local = turnLocalTime();
@@ -2517,6 +2577,8 @@ std::string GaiaAgent::turnContext() const {
     // written would make the model read the whole conversation again.
     std::string context = note + "Current time: " + current;
     if (zone[0] != '\0') context += std::string(", ") + zone;
+    // Beside the question, as a small model skips it in the system prompt; a saved "keep it short" wins.
+    if (asksForAdvice(turnRequest()) && !savedPreferenceWantsShort()) context += std::string("\n") + kAdviceNote;
     // So the model doesn't tell the user a server they set up doesn't exist.
     if (!mcpNotice_.empty()) {
         context += "\nMCP servers the user set up that have no tools this session (the user was shown this): " +
