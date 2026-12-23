@@ -193,6 +193,13 @@ agent.wait()
 - **Show progress** with the `plan` some `status` events carry: a multi-step ask's
   steps, and which one it is on.
 - **An approval waits 15 minutes,** then counts as refused and the turn goes on.
+- **To ask on another device,** such as a phone or a small touchscreen, your app
+  passes the question on: send it `confirm_id`, `action`, `risk` and `summary`, show
+  `summary` with an Allow and a Deny button, and write the answer back with the same
+  `confirm_id`. The first answer stands, and one for a question that has ended is
+  dropped, so a late tap runs nothing. If the device goes away, answer `deny`: until
+  you answer, the turn waits. Set your own shorter limit the same way, with `timeout`
+  as the decision, and check on your side who is allowed to answer.
 - **Keep reading stdout,** on a thread of its own if need be. When the pipe fills,
   the agent stops until you read again.
 - The process stays up between questions, so the next one starts at once.
