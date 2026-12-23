@@ -36,7 +36,7 @@
     padding: 4px 10px;
     border-radius: var(--radius-sm);
     color: var(--accent);
-    font-weight: 600;
+    font-weight: var(--fw-title);
 }
 
 .undo-bar-action:hover {

@@ -19,6 +19,13 @@ import * as api from '../services/api';
 import * as memoryApi from '../services/memoryApi';
 import { useChatStore } from '../stores/chatStore';
 import { useModelStore } from '../stores/modelStore';
+import type { Session } from '../types';
+
+const CHAT: Session = {
+    id: 'sess-fade-0001', title: 'Trip plan', created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:00:00Z', model: '', system_prompt: null, message_count: 0,
+    document_ids: [], agent_type: 'gaia',
+};
 
 const mocked = vi.mocked(api);
 beforeEach(() => {
@@ -27,12 +34,14 @@ beforeEach(() => {
         close() { /* noop */ }
         addEventListener() { /* noop */ }
     });
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
 
     mocked.getActiveModel.mockResolvedValue({
         provider: 'local', model: 'Gemma-4-E4B-it-GGUF', label: 'Gemma', remote: false, is_default: true,
     });
     mocked.checkSetup.mockResolvedValue({ ready: true, steps: [] });
     mocked.requestWarmUp.mockResolvedValue({ state: 'ready' });
+    mocked.getWarmUp.mockResolvedValue({ state: 'ready' });
     mocked.getStartScreen.mockResolvedValue({ cards: [], working_folder: { path: '/w', name: 'w', gaia_folder: false, choosable: true } });
     mocked.getSetupPlan.mockRejectedValue(new Error('no plan'));
     mocked.getSystemStatus.mockResolvedValue({
@@ -40,13 +49,13 @@ beforeEach(() => {
         model_loaded: 'Gemma-4-E4B-it-GGUF',
     } as never);
     mocked.listAgents.mockResolvedValue({ agents: [], total: 0 });
-    mocked.listSessions.mockResolvedValue({ sessions: [], total: 0 });
+    mocked.listSessions.mockResolvedValue({ sessions: [CHAT], total: 1 });
     mocked.getActiveRuns.mockResolvedValue({ session_ids: [], queued: [], awaiting_user: {} });
     mocked.getContextUsage.mockResolvedValue({ available: false, reason: 'No answer yet.' });
     mocked.getTunnelStatus.mockResolvedValue({ active: false } as never);
     mocked.createSession.mockRejectedValue(new Error('not used'));
     mocked.getMessages.mockResolvedValue({ messages: [] } as never);
-    mocked.getPermissions.mockResolvedValue({ session_id: 'sess-new-0001', mode: 'ask', grants: [] });
+    mocked.getPermissions.mockResolvedValue({ session_id: CHAT.id, mode: 'ask', grants: [] });
     mocked.setPermissionMode.mockResolvedValue({ session_id: 'sess-new-0001', mode: 'full_access', grants: [] });
     mocked.listAllPermissions.mockResolvedValue({ default_mode: 'ask', sessions: [] });
     mocked.sendMessageStream.mockImplementation(() => new AbortController());
@@ -67,7 +76,7 @@ beforeEach(() => {
 
     useModelStore.setState({ active: null, error: null, restoreNotice: null });
     useChatStore.setState({
-        sessions: [], currentSessionId: null, messages: [], agents: [], pendingPrompt: null,
+        sessions: [CHAT], currentSessionId: CHAT.id, messages: [], agents: [], pendingPrompt: null,
         draftPermissionMode: 'ask', defaultPermissionMode: 'ask', showMemoryDashboard: false, showSchedules: false, settingsSection: null,
         draftDocumentIds: [], draftPrivate: false, locale: 'en',
     });
