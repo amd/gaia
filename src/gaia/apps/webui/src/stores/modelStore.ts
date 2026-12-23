@@ -39,7 +39,7 @@ interface ModelState {
     /** Friendly names the backend gave, by model id. */
     names: Record<string, string>;
     pickLoad: PickLoad | null;
-    /** What the last model switch changed under Settings › Features, until the user closes it. */
+    /** What the last model switch changed under Settings › Abilities › Features, until the user closes it. */
     featuresChanged: FeaturesChanged | null;
     refresh: () => Promise<void>;
     retryNow: () => void;

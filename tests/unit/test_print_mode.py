@@ -1302,7 +1302,7 @@ def test_an_unknown_model_is_called_unknown_not_undownloaded(
     err = capsys.readouterr().err
     assert "Gemma-4-E4B-typo isn't a model the model server knows" in err
     assert "not downloaded" not in err
-    assert "Settings > Model" not in err
+    assert "Settings > Models > Model provider" not in err
     assert _StubAgent.instances == []
 
 
@@ -1685,7 +1685,7 @@ def test_a_relayed_turn_refuses_a_service_set_to_another_harness(
     out, err = capsys.readouterr()
     assert json.loads(out)["is_error"] is True
     assert "set to run gaiacpp" in err
-    assert "Settings › Agent" in err
+    assert "Settings › Models" in err
     assert "gaia config set flagship_agent gaiapy" in err
     assert relay == []
     downloads.assert_not_called()

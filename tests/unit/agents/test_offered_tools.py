@@ -86,7 +86,9 @@ def test_a_part_the_user_turned_off_is_not_blamed_on_the_model(config_file):
     assert features.turned_off == {"web"} and not features.offers("web")
     block = withheld_features_prompt(features)
     assert "**TURNED OFF:**" in block and PART_LABELS["web"] in block
-    assert "Settings › Features" in block and "NOT ON THIS MODEL" not in block
+    assert (
+        "Settings › Abilities › Features" in block and "NOT ON THIS MODEL" not in block
+    )
 
 
 def test_a_full_model_is_told_of_no_missing_feature():

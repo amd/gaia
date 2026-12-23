@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { MessageKey } from '@webui/i18n/registry';
-import type { AlertEvent, AlertMode } from '@webui/utils/alertSettings.core';
+import type { ChatAlertEvent, AlertMode } from '@webui/utils/alertSettings.core';
 
 import { useT } from '@/i18n/useT';
 import { useAlertSettings } from '@/state/alertSettings';
@@ -10,7 +10,7 @@ import { Card, SegmentedControl, Stack, Switch, Text } from '@/ui';
 
 import { SettingsAnchor } from '../targets';
 
-const EVENTS: { id: AlertEvent; label: MessageKey }[] = [
+const EVENTS: { id: ChatAlertEvent; label: MessageKey }[] = [
     { id: 'needs_approval', label: 'settings.alerts.approval' },
     { id: 'question', label: 'settings.alerts.question' },
     { id: 'finished', label: 'settings.alerts.finished' },

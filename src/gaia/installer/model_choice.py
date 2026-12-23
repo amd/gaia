@@ -216,6 +216,13 @@ def creates_images(model_id: str) -> bool:
     return "pictures" not in harness_modes.auto_parts_off(model_id)
 
 
+def reads_mail(model_id: str) -> bool:
+    """Whether automatic features include email on *model_id*."""
+    from gaia import harness_modes
+
+    return "email" not in harness_modes.auto_parts_off(model_id)
+
+
 def purpose(roles: Iterable[str]) -> str:
     return "; ".join(_PURPOSE[r] for r in roles)
 

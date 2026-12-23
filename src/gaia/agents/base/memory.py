@@ -1919,7 +1919,7 @@ MEMORY_UNAVAILABLE_TURNED_OFF = "turned_off"
 
 
 def _memory_feature_on() -> bool:
-    """Whether Settings › Features (``harness_mode``/``harness_parts``) runs memory."""
+    """Whether Settings › Abilities (``harness_mode``/``harness_parts``) runs memory."""
     from gaia import harness_modes
 
     return harness_modes.current().on("memory")
@@ -2700,7 +2700,7 @@ class MemoryMixin(ProceduralMemoryMixin):
             )
         if reason == MEMORY_UNAVAILABLE_TURNED_OFF:
             return (
-                "Memory is turned off under Settings › Features in the Agent UI "
+                "Memory is turned off under Settings › Abilities in the Agent UI "
                 "(or /features in the terminal app). Turn it on there to use it; "
                 "new chats pick it up.",
                 None,

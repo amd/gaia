@@ -42,6 +42,7 @@ struct StdioOptions {
     bool acceptEdits = false;  // file edits inside editRoots run without asking
     bool preApproveTools = false;  // GAIA_AUTO_APPROVE_TOOLS; full access, which goes further, wins while on
     bool dev = false;          // step-by-step status lines
+    bool reasoningDeltas = false;  // also send `reasoning` events (acp's thought chunks)
     std::string agentVersion;
     std::vector<std::string> editRoots;  // empty = the working directory
     bool memory = true;                  // false = the memory dump says memory is off
@@ -71,6 +72,10 @@ std::string cloudProviderOf(const std::string& modelId);
 /// Point `cfg` at `modelId` the way this transport runs it: cloud models call
 /// tools natively, and the answer streams only when tool calls are native.
 void applyStdioModel(AgentConfig& cfg, const std::string& modelId, NativeToolCalls launchMode, bool cloud = false);
+
+/// Ids of the chat models this agent's server can run now.
+/// @throws std::runtime_error when its model list is unusable.
+json switchableChatModels(GaiaAgent& agent);
 
 /// The working directory in UTF-8, the spelling editIsInside() reads.
 std::string workingFolderUtf8();
@@ -142,6 +147,7 @@ private:
                              const std::function<ToolConfirmResult()>& ask);
     /// The terminal UI's folder prompt: true when the user let `path` in.
     bool askForPath(const std::string& path);
+    ToolConfirmResult askToRead(const std::vector<std::string>& files, const std::string& grant);
     /// Whether the user said no to `path`, or to a place it is in, in this turn.
     bool declinedThisTurn(const std::string& path) const;
     json statusEvent();
@@ -175,6 +181,7 @@ private:
     std::atomic<bool> cancelled_{false};
     int openCards_ = 0;     // approvals this server let through to a card, for the log
     std::string answered_;  // the last decision a card took, for the log
+    std::string readGrant_;  // what "always" covers on the read card being asked
     std::set<std::string> declinedPaths_;  // folder prompts answered no in this turn
 };
 

@@ -52,7 +52,7 @@ class ImageSettings(BaseModel):
     chat_model: str
     #: False when the chat model is too small to be offered image creation.
     chat_model_creates_images: bool
-    #: Pictures are off under Settings › Features, whatever the chat model.
+    #: Pictures are off under Settings › Abilities › Features, whatever the chat model.
     pictures_turned_off: bool
 
 

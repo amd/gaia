@@ -1,9 +1,9 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { Check, Circle, Loader2, X } from 'lucide-react';
 import { useT, type Translate } from '../../i18n/useT';
 import type { SetupCatalogEntry, SetupComponent, SetupPlan, SetupRunStatus } from '../../types';
+import { StatusRing } from '../StatusRing';
 import { formatSize } from './format';
 import { CopyPre } from './CopyPre';
 
@@ -23,10 +23,7 @@ function sizeText(gb: number | null): string {
 }
 
 function Icon({ state }: { state: RunState }) {
-    if (state === 'done') return <Check size={13} aria-hidden="true" />;
-    if (state === 'active') return <Loader2 size={13} className="spin" aria-hidden="true" />;
-    if (state === 'failed') return <X size={13} aria-hidden="true" />;
-    return <Circle size={13} aria-hidden="true" />;
+    return <StatusRing status={state === 'done' ? 'ready' : state === 'active' ? 'working' : state === 'failed' ? 'failed' : 'idle'} size={18} />;
 }
 
 interface Props {

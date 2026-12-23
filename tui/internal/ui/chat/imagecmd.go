@@ -161,7 +161,8 @@ func showImageSettings(base, chatModel string, api setupapi.API) tea.Msg {
 	return imageResultMsg{text: text}
 }
 
-// chatModelImageNote warns when image creation is off, for the chat model or by choice, as Settings › Image creation does. An unreadable setup
+// chatModelImageNote warns when image creation is off, for the chat model or by
+// choice, as Settings › Models › Image creation does. An unreadable setup
 // catalog leaves the note out; the settings still show and save.
 func chatModelImageNote(api setupapi.API, chatModel string) string {
 	if setup, _, err := preflight.ReadHarnessSetup(); err == nil && setup.Decided() {

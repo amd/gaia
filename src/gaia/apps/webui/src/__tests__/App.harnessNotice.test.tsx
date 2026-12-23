@@ -96,7 +96,7 @@ describe('the Features mode notice in the app', () => {
         mocked.checkSetup.mockResolvedValue(MISSING);
         render(<App />);
         await advance(3_000);
-        expect(text()).toMatch(/Checking this PC|This PC is checked/);
+        expect(text()).toMatch(/Checking this PC|This PC is checked|This PC can run GAIA/);
         expect(text()).not.toContain(TITLE);
         expect(mocked.getHarness).not.toHaveBeenCalled();
     });

@@ -123,6 +123,8 @@ export interface SetupCatalogEntry {
     image_choice?: boolean;
     /** False when this chat model isn't offered image creation. */
     creates_images: boolean;
+    /** False when this chat model isn't offered email. */
+    reads_mail: boolean;
     /** Where it downloads from; null when the server doesn't say. */
     source: string | null;
     /** null when this PC's memory couldn't be read: no invented numbers. */

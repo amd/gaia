@@ -173,7 +173,7 @@ def workspace_refusal(agent_type: Optional[str]) -> Optional[str]:
     if _native_flagship_chosen():
         return (
             "Workspace access isn't available for the native (C++) GAIA agent "
-            "yet. Switch to the Python agent in Settings › Agent, or use "
+            "yet. Switch to the Python agent in Settings › Models, or use "
             "Ask or Full access."
         )
     return (

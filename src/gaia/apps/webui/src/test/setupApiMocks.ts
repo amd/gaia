@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Answers for the model-setup and GPU-memory calls Settings > Model makes, for
+ * Answers for the model-setup and GPU-memory calls Settings > Models > Model provider makes, for
  * suites that mock `services/api` but aren't about those sections: a model
  * server that isn't answering, no GPU split, nothing downloading.
  */

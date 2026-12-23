@@ -21,6 +21,7 @@ import { ModelRow } from './ModelRow';
 import { RunModeSettings } from './RunModeSettings';
 import { ConfirmSheet } from '../setup/ConfirmSheet';
 import { SettingsDisclosure } from './SettingsDisclosure';
+import { ADD_PROVIDER_TARGET } from './settingsGroups';
 import { isDownloading } from '../modelMeta';
 import { groupModels } from '../../utils/modelList.core';
 import { modelServerHealth } from '../../services/statusPoll';
@@ -160,6 +161,9 @@ export function ModelSettings() {
     }, [awaitingPermission, loadProviders]);
     const activeProvider = active?.provider;
     useEffect(() => { if (activeProvider && !requested) setChosen(activeProvider); }, [activeProvider, requested, setChosen]);
+    // A link to the form for adding a provider opens it, since the form is on a tab of its own.
+    const jumpTarget = useChatStore((s) => (s.settingsJump?.section === 'model' ? s.settingsJump.target : null));
+    useEffect(() => { if (jumpTarget) setAdding(jumpTarget === ADD_PROVIDER_TARGET); }, [jumpTarget]);
     useEffect(() => {
         setKey('');
         setReplacingKey(false);
@@ -618,6 +622,7 @@ export function ModelSettings() {
                                             count={toDownload.length}
                                             defaultOpen={onThisPc.length === 0}
                                             forceOpen={searching || justAdded || toDownload.some(isDownloading)}
+                                            targetId="models-to-download"
                                         >
                                             <ul className="model-list">{toDownload.map(renderRow)}</ul>
                                         </SettingsDisclosure>

@@ -362,7 +362,7 @@ std::string unavailableFeaturesPrompt(const std::string& modelId, const std::vec
                         ": only GAIA's Full-featured agent (gaiapy) can, and the user switches to it from the "
                         "agent menu under the message box in the app, or with /agent in the terminal app. "
                         "You can't search for or install new skills from the skill library either: the user "
-                        "adds them in Settings > Skills > Add skills.";
+                        "adds them in Settings > Abilities > Skills > Add skills.";
     // email is absent: gaiacpp has none on any model, and says so above.
     static const std::vector<std::pair<std::string, std::string>> kPartLabels = {
         {"memory", "remembering things across chats"},
@@ -384,7 +384,7 @@ std::string unavailableFeaturesPrompt(const std::string& modelId, const std::vec
         return std::find(notOffered.begin(), notOffered.end(), part) != notOffered.end();
     };
     const auto turnOn = [](const std::string& part) {
-        return " on in Settings > Features in the app, or with /features on " + part + " in the terminal app.";
+        return " on in Settings > Abilities > Features in the app, or with /features on " + part + " in the terminal app.";
     };
     if (picturesOff && !isLimited("pictures")) {
         block += " Creating pictures is turned off: the user turns it" + turnOn("pictures");

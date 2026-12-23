@@ -370,6 +370,8 @@ struct UsageStats {
     int serverPromptTokens = 0;
     /// The window one request gets on that server (capacity_tokens); 0 when not sent.
     int serverWindow = 0;
+    /// GAIA's own guess for a stopped reply whose server sent no count.
+    bool estimated = false;
 
     void operator+=(const UsageStats& other) {
         promptTokens += other.promptTokens;

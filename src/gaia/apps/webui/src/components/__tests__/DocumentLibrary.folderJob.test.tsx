@@ -91,6 +91,20 @@ describe('adding a folder from the library', () => {
         expect(useChatStore.getState().draftDocumentIds).toEqual(['doc-a', 'doc-b']);
     });
 
+    it('says which file of a folder could not be attached to the chat', async () => {
+        useChatStore.setState({ currentSessionId: 's1', sessions: [{ id: 's1', title: 'Budget', document_ids: [] } as never] });
+        mockedApi.indexFolder.mockResolvedValue(DONE);
+        mockedApi.attachDocument.mockImplementation(async (_session, id) => {
+            if (id === 'doc-b') throw new Error('API 500');
+        });
+        render(<DocumentLibrary />);
+
+        submitPath('C:\\reports');
+        const alert = await screen.findByRole('alert');
+        expect(stripIsolates(alert.textContent ?? '')).toContain("Couldn't attach b.txt to “Budget”: API 500");
+        expect(useChatStore.getState().sessions[0].document_ids).toEqual(['doc-a']);
+    });
+
     it('stops the job from its button and says what was kept', async () => {
         let report: (j: IndexJob) => void = () => {};
         let finish: (j: IndexJob) => void = () => {};

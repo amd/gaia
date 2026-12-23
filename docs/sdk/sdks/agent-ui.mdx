@@ -379,6 +379,8 @@ class UpdateSessionRequest(BaseModel):
     """PUT /api/sessions/{session_id}"""
     title: Optional[str] = None
     system_prompt: Optional[str] = None
+    icon: Optional[str] = None              # an icon name, or "auto" to let GAIA pick
+    icon_hue: Optional[str] = None          # needs icon; omitted = the icon's own hue
 
 class SessionResponse(BaseModel):
     """Returned by session endpoints."""
@@ -403,6 +405,9 @@ class SessionResponse(BaseModel):
     unread: bool = False                    # a turn finished since the chat was last opened
     last_run_status: Optional[str] = None   # "done" | "failed" | "stopped"
     kind: str = "chat"                      # "chat" | "eval" | "scheduled"
+    icon: str = "chat"                      # drawn beside the title in the chat list
+    icon_hue: str = "neutral"
+    icon_is_custom: bool = False            # the user picked it, so GAIA leaves it alone
 
 class SessionListResponse(BaseModel):
     sessions: List[SessionResponse]
@@ -759,7 +764,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     }
     ```
 
-    **Response (400):** the model cannot be pulled — it is hosted on a gateway (no weights to download), it is a `user.` model GAIA has no checkpoint and recipe for and Lemonade doesn't list either, or Lemonade's model list couldn't be read to check such a model (`detail` asks the user to try again). A `user.` model Lemonade already lists is pulled by name instead. `detail` says which case applies, and for an unknown model tells the user to add it from its Hugging Face link: **Settings > Model provider > Add a model from Hugging Face** in the Agent UI, or `/provider` → **Local** → `ctrl+a` in the terminal app. The Agent UI shows `detail` next to the Download button that was pressed.
+    **Response (400):** the model cannot be pulled — it is hosted on a gateway (no weights to download), it is a `user.` model GAIA has no checkpoint and recipe for and Lemonade doesn't list either, or Lemonade's model list couldn't be read to check such a model (`detail` asks the user to try again). A `user.` model Lemonade already lists is pulled by name instead. `detail` says which case applies, and for an unknown model tells the user to add it from its Hugging Face link: **Settings > Models > Model provider > Add a model from Hugging Face** in the Agent UI, or `/provider` → **Local** → `ctrl+a` in the terminal app. The Agent UI shows `detail` next to the Download button that was pressed.
   </Accordion>
 
   <Accordion title="POST /api/system/download-progress/dismiss">
@@ -981,14 +986,21 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
   </Accordion>
 
   <Accordion title="PUT /api/sessions/{session_id}">
-    Update session title or system prompt.
+    Update session title, system prompt or icon.
 
     **Request:**
     ```json
     {
-      "title": "Sprint 42 Review"
+      "title": "Sprint 42 Review",
+      "icon": "travel",
+      "icon_hue": "moss"
     }
     ```
+
+    `icon` and `icon_hue` take the names in `ICONS` and `HUES` in
+    `src/gaia/ui/chat_icons.py`; `"icon": "auto"` hands the choice back to GAIA.
+    An unknown name, or an `icon_hue` sent without an icon or with `"auto"`, is a
+    **400** that says what is accepted.
 
     Changing `agent_type`, `device`, or `mail_provider` while a chat turn is running on the session returns **409**; retry once the turn finishes. Renames are accepted mid-turn. A `title` longer than 200 characters is a **422**; the Agent UI's rename box stops at 200.
   </Accordion>
@@ -1273,7 +1285,7 @@ Deleting a chat deletes its copies.
     "model_available": true, "chat_model": "Qwen4-35B-A3B-GGUF",
     "chat_model_creates_images": true, "pictures_turned_off": false}`.
     `pictures_turned_off` is true when Pictures is off under Settings ›
-    Features. `null` size or steps is the model's
+    Abilities › Features. `null` size or steps is the model's
     own default. Models are the downloaded image models plus the legacy SD
     models that download on first use; sizes stay under each model's
     `soft_pixel_cap`. A model being downloaded (through
@@ -1434,13 +1446,36 @@ Deleting a chat deletes its copies.
     {
       "session_ids": ["a", "b"],
       "queued": ["b"],
-      "awaiting_user": {"a": "permission"}
+      "awaiting_user": {"a": "permission"},
+      "activity": {
+        "a": {
+          "elapsed_ms": 64000,
+          "step": {"kind": "tool", "tool": "write_file", "narration": "Writing file: tides.svg"},
+          "ask": {"tool": "write_file", "narration": "Writing file: tides.svg"}
+        },
+        "b": {"elapsed_ms": 4000}
+      }
     }
     ```
 
     `queued` lists chats waiting for the model, next to run first.
     `awaiting_user` maps a chat paused on the user to `permission` or
-    `question`.
+    `question`. `activity` says what each chat is doing:
+
+    | Field | Meaning |
+    |---|---|
+    | `elapsed_ms` | How long the turn has run, any wait in line included. |
+    | `step` | The step under way; left out while unknown, so show only "Working". |
+    | `step.kind` | `thinking`, `writing`, `tool` or `status`. |
+    | `step.tool`, `step.narration`, `step.detail` | The call, and the call in plain English. |
+    | `step.mcp_server`, `step.mcp_server_label`, `step.mcp_tool` | Set for a connector's tool. |
+    | `step.model_title` | `true` when `narration` is the model's own words. |
+    | `step.status` | The latest progress line; the whole step when `kind` is `status`. |
+    | `ask` | Only while paused: `question`, or the call to approve as `tool` and `narration` (with `model_title`), plus `path_kind` (`file` or `folder`) for a folder-access request. |
+
+    Texts are cut at 200 characters. A chat still titled "New Chat" may be one GAIA
+    left unnamed to keep a private fact out of the list, so a list should show its
+    state and time but not its `step` or `ask` text.
   </Accordion>
 
   <Accordion title="GET /api/chat/attach">
@@ -1524,7 +1559,9 @@ Deleting a chat deletes its copies.
     that total, prompt plus reply with any thinking sent back, against the
     `window` one request gets on the server; the parts are estimates fitted to
     it, with `thinking` and `other` (what the estimate cannot itemize) beside
-    them. It stays until the next request, or until the chat's model or window
+    them. With `gaiacpp` on an online model the count is the provider's
+    (`measured.source` is `provider`, not `lemonade`), against the window GAIA
+    runs that model at. It stays until the next request, or until the chat's model or window
     changes.
   </Accordion>
 
@@ -1570,7 +1607,10 @@ Deleting a chat deletes its copies.
     `kv_cache_gb` and `free_gb`. `latest_message_id` is the newest answer, so
     a client can tell when it has no record. A value nobody measured is
     `null`, never 0: token totals are `null` unless every model call reported
-    them. Turns answered before
+    them. A writing speed needs a model call that wrote at least 16 tokens over at
+    least 0.25 seconds, and a reading speed one that read at least 256 new
+    tokens; otherwise the speed is `null` and `unknown` holds the reason under
+    its name. Turns answered before
     this existed have no entry.
   </Accordion>
 
@@ -1989,6 +2029,19 @@ agent at once, so they take effect on its next step.
     point somewhere other than where the chat wrote.
   </Accordion>
 
+  <Accordion title="GET /api/sessions/{session_id}/artifacts/previews">
+    The first lines of several of the chat's documents, for the small pages in a
+    file group. Query: `path`, repeated, at most 50.
+
+    ```json
+    {"items": [{"path": "C:\\work\\plan.md", "status": "ok", "text": "# Plan\n..."}]}
+    ```
+
+    At most the first 2 KB of each file is read. A file that can't be shown has an
+    empty `text` and, in `status`, `gone`, `not_in_chat`, or the reason
+    `artifacts/content` would give; it never fails the others.
+  </Accordion>
+
   <Accordion title="PUT /api/sessions/{session_id}/artifacts/content">
     Save the user's edit of one of the chat's documents. Only from the PC
     running GAIA.
@@ -2246,6 +2299,7 @@ one else's:
       "approved": true,
       "always": false,
       "everywhere": false,
+      "changes": false,
       "confirm_id": "6f1c…"
     }
     ```
@@ -2255,7 +2309,9 @@ one else's:
     keeps that grant for every chat instead, across restarts, in
     `~/.gaia/always_allow.json` (`GAIA_ALWAYS_ALLOW_FILE` moves it); it is saved
     before the answer goes out, and dropped again if the prompt was no longer
-    waiting. `confirm_id` echoes the prompt being answered.
+    waiting. `changes: true` (with `always`) gives the prompt's `changes_scope`
+    answer ("changes to files in" a folder) instead of its `always_scope`.
+    `confirm_id` echoes the prompt being answered.
 
     **Response:** `{"status": "ok", "approved": true, "granted": "gh issue list"}`
     — `granted` is the new grant's label, or `null`. A grant kept for every
@@ -2264,24 +2320,30 @@ one else's:
     **Errors:** **404** when the chat has no running turn; **409** when
     `confirm_id` no longer matches the live prompt, or `always` was requested
     for a call with no scope narrow enough to grant, or for a re-run of a
-    declined call, which is allowed once at most; **403** for `everywhere` over
+    declined call, which is allowed once at most, `changes` for a prompt that
+    didn't offer it, or `everywhere` for an answer that lasts one chat only (new
+    files in, or reading files in, a folder outside the chat's); **403** for `everywhere` over
     mobile access or from another computer; **500** when a grant for every chat
     couldn't be saved, in which case the prompt is still waiting.
 
     A turn relayed to the GAIA agent sidecar offers `always_scope` only from
     agent contract 2.26, and never for a call that needs fresh consent each
-    time (folder access, engineering-context sharing, skill capture). Its
+    time (engineering-context sharing, skill capture). Folder access offers only
+    reading the files beside the one asked about. Its
     "always" is granted in the sidecar's session; the chat then re-reads the
     sidecar's grants so they are listed and revocable here. A grant kept for
     every chat is the exception: the sidecar is answered "allow" once, and the
     Agent UI answers its later prompts for the same tool and scope itself,
-    with no card, in every chat.
+    with no card, in every chat. A prompt that carries a risk note is never
+    answered that way, so for "changes to files in" a folder outside the chat's
+    the sidecar gets the grant as well, for this chat; removing the saved grant
+    revokes it there too.
   </Accordion>
 
   <Accordion title="GET /api/chat/permissions">
     Every chat in this backend run that is in `auto`, `workspace` or
     `full_access`, or has at least one "always allow" grant, for the Settings →
-    Permissions pane.
+    Safety and privacy → Permissions pane.
 
     **Response:** `{"default_mode", "sessions": [{"session_id", "mode", "grants": [{"key", "label"}]}], "saved": [{"key", "label", "at"}]}`
     — `default_mode` is the mode a new chat starts in: `full_access` when it is
@@ -3054,7 +3116,7 @@ OAuth and MCP-server connections for the Settings page and per-agent grants
 
 ### Messaging
 
-Settings → Messaging: connect, pair and run the Discord bridge
+Settings → Connectors → Messaging: connect, pair and run the Discord bridge
 ([Discord guide](/guides/discord)). The routes call the same functions as
 `gaia discord`. **Every route is local-PC only, reads included:** the status
 carries the pairing code, so a request over mobile access or from another
@@ -3110,7 +3172,7 @@ computer gets a 403. Mutating routes also require the `X-Gaia-UI: 1` header.
 
 ### Automations
 
-Settings → Automations: list, pause, resume and remove the reminders,
+Settings → Abilities → Automations: list, pause, resume and remove the reminders,
 summaries, alerts and triggers GAIA runs on its own
 ([Automations guide](/guides/automations)). The routes read and write the same
 store as `gaia automation`. **Every route is local-PC only, reads included:** a
@@ -3119,12 +3181,25 @@ private detail. Mutating routes also require the `X-Gaia-UI: 1` header.
 
 <AccordionGroup>
   <Accordion title="GET /api/automations">
-    `{automations, delivers}`. Each automation has `id`, `name`, `kind`
+    `{automations}`. Each automation has `id`, `name`, `kind`
     (`reminder`, `summary`, `alert` or `trigger`), `heartbeat`, `paused`,
     `every_seconds`, `next_at`, `last_run_at`, `runs`, `prompt`, `say`, `check`,
-    `quiet`, `days` and `failures`. `delivers` is whether a paired Discord DM
-    receives what they send, or `null` when that could not be checked. 500 when
-    the store can't be read.
+    `quiet`, `days` and `failures`. 500 when the store can't be read.
+  </Accordion>
+
+  <Accordion title="GET /api/automations/deliveries">
+    What automations delivered in the app that still needs showing: `{deliveries}`,
+    oldest first. Each has `id`, `name`, `kind`, `text`, `due_at`, `delivered_at`
+    (epoch seconds), `late`, `failed`, `announced`, `read` and `session_id`: the
+    chat it is a message in, or `null` for a notification. A notification is listed
+    until it is dismissed; a chat message until it is announced and its chat opened.
+    The message itself comes with the chat's messages, with `automation` set to its
+    `name`, `kind`, `due_at` and `late`.
+  </Accordion>
+
+  <Accordion title="POST /api/automations/deliveries/{delivery_id}/{mark}">
+    `mark` is `announce`, `read` or `dismiss`. Returns `{first}`: `false` when it was
+    marked before, so only one window alerts the user.
   </Accordion>
 
   <Accordion title="POST /api/automations/{ref}/{action}">
@@ -3955,7 +4030,7 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
     the next message; follow it with `GET /api/system/warm-up`. The pick also
     saves `run_mode` (`cloud` for a cloud model, else `local`) and that mode's
     chat model, and the mode being left keeps the model it was on. When the
-    switch changed what Automatic picks under Settings › Features, the reply
+    switch changed what Automatic picks under Settings › Abilities › Features, the reply
     carries `features_changed`: `mode`, `reason`, and the parts `turned_on` and
     `turned_off`.
   </Accordion>
@@ -4162,7 +4237,7 @@ input or output count is counted in `uncounted` rather than as zero.
     model: `local`, `place`, tokens, `tokens_per_second` weighted by tokens
     written, median `first_token_seconds`, `usd` for a cloud model, and `time`,
     the average seconds per answer spent `loading`, in the `model`, in `tools`
-    and `other`, never time spent waiting for the user's approval), `speed_by_day` (each local model's median writing speed per
+    and `other`, never time spent waiting for the user's approval; answers too short to time count toward no speed), `speed_by_day` (each local model's median writing speed per
     day within its most common `prompt_band`, with `slower` set on a day more
     than 15% below the 14 days before it), `rate_cards` (cloud list prices per
     million tokens, cheapest input first) and `price_source`. Savings aren't

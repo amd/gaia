@@ -38,6 +38,7 @@ from gaia.utils.hashing import sha256_file
 from gaia.utils.image_formats import IMAGE_EXTENSIONS
 from gaia.utils.user_folders import documents_dir
 
+from .chat_icons import icon_of
 from .models import (
     DocumentResponse,
     FileEntry,
@@ -178,10 +179,14 @@ def session_to_response(
     session: dict, effective_model: Optional[str] = None
 ) -> SessionResponse:
     """Convert database session dict to response model."""
+    icon = icon_of(session)
     return SessionResponse(
         id=session["id"],
         title=session["title"],
         title_is_custom=bool(session.get("title_is_custom", 0)),
+        icon=icon.name,
+        icon_hue=icon.hue,
+        icon_is_custom=icon.chosen,
         created_at=session["created_at"],
         updated_at=session["updated_at"],
         model=session["model"],
@@ -344,6 +349,7 @@ def message_to_response(msg: dict) -> MessageResponse:
         agent_program=msg.get("agent_program"),
         failure=msg.get("failure"),
         retryable=(None if msg.get("retryable") is None else bool(msg["retryable"])),
+        automation=msg.get("automation"),
     )
 
 

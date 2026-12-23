@@ -409,10 +409,10 @@ src/vscode/gaia/
 The extension communicates with the GAIA API server (see [API documentation](/reference/api)):
 
 #### GET /v1/models
-Returns list of available GAIA models with metadata.
+Returns list of available GAIA models with metadata. The extension passes the server's `max_input_tokens` and `max_output_tokens` on to VS Code, so the size of a request follows the model GAIA runs.
 
 #### POST /v1/chat/completions
-Sends chat requests. Supports streaming via Server-Sent Events (SSE).
+Sends chat requests. Supports streaming via Server-Sent Events (SSE). Status lines get an icon based on the chunk's `gaia_event`; answer text is shown as written. If GAIA fails partway, the chat shows its error message.
 
 ### Building for Distribution
 

@@ -524,6 +524,9 @@ that request (its `x_lemonade_context`), `measured` carries the count and
 included, against `window`, the window one request gets on the server (with
 parallel requests, its share). The parts stay estimates, fitted to that total,
 with `thinking` and `other` (what the estimate cannot itemize) beside them.
+`measured.source` says who counted: `"lemonade"`, or `"provider"` when
+`gaiacpp` runs an online model, where `used` is the provider's own `usage` and
+`window` the one GAIA runs that model at.
 Until the next request goes out, every later `context_usage` and
 `final.context` shows that count. Without one, every number is the estimate.
 
@@ -608,7 +611,10 @@ file is not opened. A file that changes after the
 prompt was built is not run; the call returns an error and the agent asks
 again. A prompt
 the agent raises on its own, such as `allow_path_access`, has the path it asks
-about in `args`.
+about in `args`, or `args.paths` when `gaiacpp` asks about several files at once.
+`gaiacpp` asks about new files written in one step outside the folders as one
+`write_files` prompt, with every file in `args.files`. Its prompt may also carry
+`changes_scope`, a second standing answer given with the decision `always_changes`.
 
 `/health` is liveness only. It says nothing about whether Lemonade is up or a
 model is loaded — `/v1/gaia/init` answers that.
@@ -617,7 +623,7 @@ model is loaded — `/v1/gaia/init` answers that.
 `/memory` view: `{ "available", "reason", "stats", "contexts", "shown",
 "total", "items" }`. `available: false` means the session has no live memory
 store (Lemonade down, embedding model not pulled, disabled via env, or turned
-off under Settings › Features) — `reason`
+off under Settings › Abilities › Features) — `reason`
 names why, so an outage never renders as "you have no memories". This is the
 daemon-transport counterpart of the stdio `MEMORY_DUMP_QUERY` sentinel; both
 paths call the same `build_memory_dump()` and return the identical shape.
@@ -712,8 +718,11 @@ server, not the provider. Offer to start the server. Older binaries never send
 `"reply_cut"` (from `gaiacpp`) means the reply broke off part-way, for example
 because the model server stopped. Its `answer` is the text already written, a
 blank line, then a plain sentence saying what happened, so show all of it. A
-cloud provider that drops the connection is a `reply_cut` too, even before any
-text: `answer` is then only the sentence, which names the provider. It is
+cloud provider that drops the connection, takes too long to answer or can't be
+reached (this PC offline, nothing accepting the connection, a secure connection
+that fails) is a `reply_cut` too, even before any text: `answer` is then only
+the sentence, which names the provider and what went wrong, quoting the
+connection error itself for a network fault it has no plain words for. It is
 sent even when the server then answers its health check with an error. If
 nothing answers there, `failure` is `"model_server_down"` and `answer` still
 keeps the text. Either way `failure_detail` holds the technical reason,

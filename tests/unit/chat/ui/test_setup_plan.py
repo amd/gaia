@@ -1130,7 +1130,7 @@ def image_box(flm_box, monkeypatch):
 
 
 def test_catalog_lists_every_downloaded_image_model_for_settings(image_box):
-    """Settings > Image creation offers them, so Manage downloads must list them."""
+    """Settings > Models > Image creation offers them, so Manage downloads must list them."""
     catalog = sp.build_plan()["catalog"]
     for model_id in ("SD-Turbo", "SDXL-Base-1.0"):
         row = next(e for e in catalog if e["id"] == model_id)

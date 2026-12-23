@@ -7,7 +7,7 @@ import type { Translate } from '../i18n/translator';
 
 const NETWORK_ERROR_RE = /failed to fetch|networkerror|load failed/i;
 
-/** The backend's refusal to add a document while Document search is off under Settings › Features. */
+/** The backend's refusal to add a document while Document search is off under Settings › Abilities. */
 export const DOCUMENTS_OFF = 'features_documents_off';
 
 /** A keyed cloud provider listed no models on refresh: a wrong key or a provider that didn't answer. */

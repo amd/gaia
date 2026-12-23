@@ -205,6 +205,40 @@ def test_a_choice_offers_what_the_app_labels_it():
     assert '"Appearance" (Light, Dark, Match system)' in app_help.describe_card(card)
 
 
+def test_settings_groups_match_the_app():
+    source = (WEBUI / "components" / "settings" / "settingsGroups.ts").read_text(
+        encoding="utf-8"
+    )
+    english = _english()
+    groups = re.findall(
+        r"id: '(\w+)',\s+label: '([\w.]+)',\s+shown: \[([^\]]+)\]", source
+    )
+    own_page = source[source.index("const OWN_PAGE") :]
+    own_page = re.findall(r"(\w+): '(\w+)'", own_page[: own_page.index("};")])
+    want = {
+        english[label]: re.findall(r"'(\w+)'", shown)
+        + [tab for tab, home in own_page if home == group]
+        for group, label, shown in groups
+    }
+    assert {name: list(tabs) for name, tabs in app_help.SETTINGS_GROUPS.items()} == want
+
+
+@pytest.mark.parametrize(
+    "text, tabs",
+    [
+        ("**Settings → Models → Model provider** picks it", ("settings.model",)),
+        ("Settings › Model provider, by its older path", ("settings.model",)),
+        ("Settings › Models", ("settings.agent",)),
+        ("Settings → General → Updates", ("settings.general",)),
+        ("Settings → Safety and privacy → Privacy", ("settings.privacy",)),
+        ("Settings › Advanced › Custom model ID", ("settings.advanced",)),
+        ("Settings → Apps → Installed apps", ()),
+    ],
+)
+def test_a_path_in_the_guide_names_its_tab(text, tabs):
+    assert app_help._tabs_named(text) == tabs
+
+
 def test_every_settings_tab_is_a_place_a_button_can_open():
     """A tab the guides name but the card can't open made app_help raise."""
     missing = [

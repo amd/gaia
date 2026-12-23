@@ -249,7 +249,7 @@ def _cloud_error(
         if not install and isinstance(message, str) and "is not installed" in message:
             return ProviderError(
                 f"Lemonade has no cloud provider registered for {name}, so it "
-                "cannot accept a key yet. Open Settings > Model provider and connect it "
+                "cannot accept a key yet. Open Settings > Models > Model provider and connect it "
                 "again, then try again.",
                 409,
             )
@@ -1236,7 +1236,7 @@ class ProviderActiveView(WireModel):
     config_error: Optional[str]
     inference_remote: Optional[bool] = None
     inference_description: Optional[str] = None
-    #: Set by a switch that moved Settings › Features.
+    #: Set by a switch that moved Settings › Abilities › Features.
     features_changed: Optional[FeaturesChanged] = None
 
 
@@ -2246,7 +2246,7 @@ def _undo_add(provider: str, consented: bool = False) -> Optional[str]:
         return None
     return (
         f"GAIA could not remove {', '.join(left)}; remove the provider under "
-        "Settings > Model provider."
+        "Settings > Models > Model provider."
     )
 
 

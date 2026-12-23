@@ -6,6 +6,7 @@ import { X } from 'lucide-react';
 import * as api from '../services/api';
 import { ref } from '../i18n/registry';
 import { useT, type Translate } from '../i18n/useT';
+import { useActiveAgentStore } from '../stores/activeAgentStore';
 import { useChatStore } from '../stores/chatStore';
 import { syncModelAfterSettingChange, useModelStore } from '../stores/modelStore';
 import { harnessSaveErrorText } from '../utils/harnessErrors';
@@ -96,6 +97,10 @@ export function HarnessNotice({ ready }: { ready: boolean }) {
     }, [ready, load]);
 
     const shown = view?.notice === true;
+    // The message box names the mode too, from this one read.
+    useEffect(() => {
+        if (view) useActiveAgentStore.getState().setMode(view.mode);
+    }, [view]);
 
     // A change made in Settings clears the notice on the server.
     const settingsWasOpen = useRef(settingsOpen);

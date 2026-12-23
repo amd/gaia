@@ -355,7 +355,7 @@ export const AUTO_LIGHT_16GB = harness('light', {}, {
     auto: true, auto_reason: 'ram', recommended: 'light', recommended_reason: 'ram', ram_gb: 15.6, chat_model: 'Qwen3.5 4B', image_reading_available: true,
 });
 
-/** Settings > Features answering *view*; PUT answers *put* (a status and body). */
+/** Settings > Abilities answering *view*; PUT answers *put* (a status and body). */
 export async function withHarness(page: Page, view: Record<string, unknown>, put: { status: number; json: unknown } = { status: 200, json: view }): Promise<void> {
     await page.route((url) => url.pathname === '/api/harness', (route) =>
         route.request().method() === 'PUT' ? route.fulfill(put) : route.fulfill({ json: view }));
@@ -372,7 +372,7 @@ export const CHAT_CONTEXT_FIT = {
     overhead_measured: true, summaries: { available: true, blocker: null },
 };
 
-/** Settings › Image creation's Reading images: a chat model that reads images, and another reader picked. */
+/** Settings › Models › Image creation's Reading images: a chat model that reads images, and another reader picked. */
 const VISION_PLAN = {
     profile: 'gaia',
     lemonade: { mode: 'gaia', url: 'http://127.0.0.1:13305/api/v1', reachable: true },
@@ -382,6 +382,15 @@ const VISION_PLAN = {
         { id: 'Gemma-4-E4B-it-GGUF', name: 'Gemma 4 E4B (Multimodal)', roles: ['chat', 'vision'], downloaded: true, reads_images: true },
         { id: 'Qwen3-VL-4B-Instruct-GGUF', name: 'Qwen3 VL 4B Instruct', roles: ['vision'], downloaded: true, reads_images: true },
     ],
+};
+
+export const CONTEXT_CAP = {
+    max_context_tokens: null, min: 8192, max: 16777216, options: [32768, 65536, 131072, 262144, 524288, 1048576], note: null,
+};
+
+export const MODEL_THINKING = {
+    model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B (Multimodal)', chosen: null, stale: null,
+    options: ['low', 'high', 'xhigh'],
 };
 
 const ROUTES: Record<string, unknown> = {
@@ -424,6 +433,9 @@ const ROUTES: Record<string, unknown> = {
     [`GET /chat/performance/${ANSWER_SESSION}`]: CHAT_PERFORMANCE,
     [`GET /chat/context-fit/${ANSWER_SESSION}`]: CHAT_CONTEXT_FIT,
     'GET /providers/local/context': MODEL_CONTEXT,
+    'GET /providers/local/thinking': MODEL_THINKING,
+    'GET /providers/context-cap': CONTEXT_CAP,
+    'GET /gpu-memory': { applies: false },
     // A model on this PC: the composer shows no spending.
     [`GET /spending/chat/${ANSWER_SESSION}`]: {
         paid: false, model: 'Gemma-4-E4B-it-GGUF', price_source: 'list price',
@@ -447,7 +459,8 @@ const ROUTES: Record<string, unknown> = {
     'GET /tunnel/status': { active: false, url: null, token: null, startedAt: null, error: null },
     'GET /mcp/status': { servers: [] },
     'GET /schedules': SCHEDULES,
-    'GET /automations': { automations: [], delivers: true },
+    'GET /automations': { automations: [] },
+    'GET /automations/deliveries': { deliveries: [] },
     'GET /goals/health': { error: null },
     'GET /memory/health': { damaged: false, path: null, reason: null },
     'GET /documents': DOCUMENTS,
@@ -608,15 +621,6 @@ const FIREWORKS_MODELS = [
     { id: 'fireworks.other-model', context_length: 65536, downloaded: true, labels: [], rank: null, note: null, evidence: null, price: null },
 ];
 
-export const CONTEXT_CAP = {
-    max_context_tokens: null, min: 8192, max: 16777216, options: [32768, 65536, 131072, 262144, 524288, 1048576], note: null,
-};
-
-export const MODEL_THINKING = {
-    model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B (Multimodal)', chosen: null, stale: null,
-    options: ['low', 'high', 'xhigh'],
-};
-
 export const FAILED_LINK_CHECK = {
     ok: false, url: 'https://huggingface.co/unsloth/flint-GGUF',
     checks: [
@@ -627,7 +631,7 @@ export const FAILED_LINK_CHECK = {
     warnings: ['This repository has no license file.'], variants: [],
 };
 
-/** Settings > Model with `models` on the Local tab; every other answer stays as in ROUTES. */
+/** Settings > Models > Model provider with `models` on the Local tab; every other answer stays as in ROUTES. */
 /** What serves everything but chat; Cloud says why each stays on this PC. */
 function runModeCapabilities(cloud: boolean): unknown[] {
     const NAMES: Record<string, string> = {
@@ -819,7 +823,7 @@ const DISCORD_BOT = {
     bot_profile_url: 'https://discord.com/users/1300000000000000002',
 };
 
-/** Settings > Messaging, one answer per Discord bridge state. */
+/** Settings > Connectors > Messaging, one answer per Discord bridge state. */
 export const DISCORD_STATES: Record<string, Record<string, unknown>> = {
     none: DISCORD_BASE,
     pairing: { ...DISCORD_BASE, ...DISCORD_BOT, state: 'pairing', pairing_code: 'K7QX4M9P', pairing_expires_at: 1e10, detail: 'DM the code to the bot to pair it with your Discord account.' },
@@ -837,7 +841,7 @@ const AT_ISO = (minutesAgo: number) => new Date(NOW.getTime() - minutesAgo * 60_
 const IPAD = { id: 'dev-ipad', name: "Someone's iPad Pro with a rather long name", platform: 'ipados', status: 'allowed', created_at: AT_ISO(9000), last_seen_at: AT_ISO(1500), expires_at: null };
 const PHONE = { id: 'dev-phone', name: 'هاتف سارة', platform: 'ios', status: 'pending', created_at: AT_ISO(1), last_seen_at: null, expires_at: new Date(NOW.getTime() + 9 * 60_000).toISOString() };
 
-/** Settings > Phones and tablets, one answer per state the pane shows. */
+/** Settings > Connectors > Phones and tablets, one answer per state the pane shows. */
 export const DEVICE_STATES: Record<string, { status: Record<string, unknown>; devices: unknown[] }> = {
     off: { status: { ...DEVICE_STATUS_BASE, listening: false }, devices: [] },
     empty: { status: DEVICE_STATUS_BASE, devices: [] },
@@ -879,7 +883,7 @@ const AUTOMATION = {
     prompt: '', say: '', check: '', quiet: '', days: '', failures: 0,
 };
 
-/** Settings > Automations: one of each kind, a paused one and a failing check. */
+/** Settings > Abilities > Automations: one of each kind, a paused one and a failing check. */
 export const AUTOMATIONS = [
     { ...AUTOMATION, id: 'a1b2c3d4', name: 'Inbox digest', kind: 'summary', every_seconds: 86400, next_at: AT + 61200, prompt: 'Summarize what landed in my inbox overnight and flag anything that needs a reply today.', days: 'mon,tue,wed,thu,fri' },
     { ...AUTOMATION, id: 'e5f6a7b8', name: 'Heartbeat', kind: 'alert', heartbeat: true, every_seconds: 1800, next_at: AT + 1200, prompt: 'Check my calendar, my inbox and CI on main. Only message me if something needs me.', quiet: '22:00-07:00' },
@@ -889,8 +893,8 @@ export const AUTOMATIONS = [
     { ...AUTOMATION, id: 'b4b4b4b4', name: 'Mount Rainier weekend weather window for a two-day climb', kind: 'alert', paused: true, every_seconds: 21600, next_at: AT + 3600, prompt: 'Tell me when a two-day window opens with low wind and no storms.' },
 ];
 
-export async function withAutomations(page: Page, automations: unknown[], delivers: boolean | null = true): Promise<void> {
-    await page.route('**/api/automations', (route) => route.fulfill({ json: { automations, delivers } }));
+export async function withAutomations(page: Page, automations: unknown[]): Promise<void> {
+    await page.route('**/api/automations', (route) => route.fulfill({ json: { automations } }));
 }
 
 /** The desktop app's backend as services/backend-supervisor.cjs reports it; no apiBase, so requests stay mocked. */

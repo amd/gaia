@@ -26,7 +26,7 @@ export function entry(over: Partial<SetupCatalogEntry> & { id: string }): SetupC
         chat_choice: true,
         support: 'verified',
         reads_images: false,
-        creates_images: true,
+        creates_images: true, reads_mail: true,
         source: null,
         fits: true,
         need_gb: 2,
@@ -57,7 +57,7 @@ export const FLM = entry({
 
 /** As the backend reports them: Qwen reads images itself; Gemma E4B chats, reads images, and is compact. */
 export const QWEN_READS = { ...QWEN, reads_images: true };
-export const GEMMA_CHAT = entry({ ...GEMMA, roles: ['chat', 'vision'], reads_images: true, creates_images: false });
+export const GEMMA_CHAT = entry({ ...GEMMA, roles: ['chat', 'vision'], reads_images: true, creates_images: false, reads_mail: false });
 
 /** Optional extras carry no support label and aren't chat choices. */
 export const optional = (over: Partial<SetupCatalogEntry> & { id: string }) => entry({ support: null, chat_choice: false, ...over });

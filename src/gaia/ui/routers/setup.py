@@ -187,6 +187,8 @@ class SetupCatalogEntry(WireModel):
     reads_images: bool
     # Whether creating pictures is offered with it as the chat model.
     creates_images: bool
+    # Whether email is offered with it as the chat model.
+    reads_mail: bool
     source: Optional[str]
     fits: Optional[bool]
     need_gb: Optional[_Number]

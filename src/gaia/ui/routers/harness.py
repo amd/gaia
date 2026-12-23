@@ -1,7 +1,7 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 
-"""Settings › Features: how much of the agent runs (see :mod:`gaia.harness_modes`).
+"""Settings › Abilities: how much of the agent runs (see :mod:`gaia.harness_modes`).
 
 A change applies from the next message. Cached agents are dropped and the running sidecar
 is stopped, so the next message starts the agent with the new parts; the
@@ -493,7 +493,7 @@ def refuse_documents_when_off() -> None:
         detail={
             "status": "features_documents_off",
             "message": (
-                "The document library is turned off under Settings › Features. "
+                "The document library is turned off under Settings › Abilities. "
                 "Turn Document search on there to add documents."
             ),
         },

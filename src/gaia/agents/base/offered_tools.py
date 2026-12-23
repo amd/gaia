@@ -140,7 +140,7 @@ def withheld_features_prompt(features: ModelFeatures) -> str:
     if turned_off:
         text += (
             f"\n**TURNED OFF:** {', '.join(turned_off)}. Asked for one → say it is off "
-            "and that the user can turn it on in Settings › Features (or with /features "
+            "and that the user can turn it on in Settings › Abilities › Features (or with /features "
             "in the terminal app), then stop. Never work around it or make up a result.\n"
         )
     return text

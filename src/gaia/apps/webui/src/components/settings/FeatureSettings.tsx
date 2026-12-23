@@ -90,7 +90,7 @@ function recommendedText(view: HarnessView, t: Translate): ReactNode {
     return t('features.tag.recommended');
 }
 
-/** Settings › Features: Automatic, Light, Balanced or Full, and each part on its own. */
+/** Settings › Abilities: Automatic, Light, Balanced or Full, and each part on its own. */
 export function FeatureSettings() {
     const t = useT();
     const [view, setView] = useState<HarnessView | null>(null);

@@ -702,6 +702,34 @@ TEST(CredentialReadTest, SecretFoldersAndTheAgentUiTokenAreRefused) {
     EXPECT_EQ(credentialFolderOf((home.dir / ".sshx" / "config").u8string()), "");
 }
 
+TEST(CredentialReadTest, AContentSearchSkipsWhatFileReadRefuses) {
+    TempHome home;
+    const auto write = [](const fs::path& p) {
+        fs::create_directories(p.parent_path());
+        std::ofstream(p) << "region = needle-value\n";
+    };
+    write(home.dir / ".aws" / "config");
+    write(home.dir / ".aws" / "sso" / "cache" / "config");
+    write(home.dir / "projects" / "config");
+    const auto search = FileIOTools::fileSearch().callback;
+    const json args = {{"pattern", "config"}, {"path", home.dir.u8string()}, {"content_pattern", "needle"}};
+    const json found = search(args);
+    ASSERT_FALSE(found.contains("error")) << found.dump();
+    EXPECT_EQ(found["total"], 1) << found.dump();
+    EXPECT_EQ(found.value("credential_files_skipped", 0), 2) << found.dump();
+
+    const json inside = search({{"pattern", "config"}, {"path", (home.dir / ".aws").u8string()},
+                                {"content_pattern", "needle"}});
+    EXPECT_EQ(inside.dump().find("needle-value"), std::string::npos) << inside.dump();
+
+#ifndef _WIN32
+    fs::create_symlink(home.dir / ".aws" / "config", home.dir / "projects" / "config-link");
+    const json linked = search({{"pattern", "config-link"}, {"path", home.dir.u8string()},
+                                {"content_pattern", "needle"}});
+    EXPECT_EQ(linked.dump().find("needle-value"), std::string::npos) << linked.dump();
+#endif
+}
+
 // ---- 6. A shell command may not read a credential file --------------------------------
 
 TEST(ShellCredentialTest, RefusesReadsCopiesUploadsAndRedirects) {

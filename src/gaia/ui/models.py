@@ -611,6 +611,10 @@ class UpdateSessionRequest(BaseModel):
     # (a rename is explicit). The webui's client-side auto-title sends False
     # so the server-side LLM titler can still improve the title later.
     title_is_custom: Optional[bool] = None
+    # The user's own icon, or "auto" to let GAIA pick again; names and hues
+    # are in chat_icons.py. No icon_hue = the icon's own hue.
+    icon: Optional[str] = Field(None, max_length=32)
+    icon_hue: Optional[str] = Field(None, max_length=32)
     system_prompt: Optional[str] = None
     document_ids: Optional[List[str]] = None
     private: Optional[bool] = None
@@ -627,6 +631,11 @@ class SessionResponse(BaseModel):
     # True when the title was explicitly set (user rename / API caller) and
     # is therefore pinned against auto-retitling (#2165).
     title_is_custom: bool = False
+    # What the chat list draws beside the title, always resolved (chat_icons.py).
+    icon: str = "chat"
+    icon_hue: str = "neutral"
+    # True when the user picked it, so nothing automatic changes it.
+    icon_is_custom: bool = False
     created_at: str
     updated_at: str
     # The chat model: what this chat is set to use, not what answered. The
@@ -945,6 +954,16 @@ class TurnSummaryResponse(BaseModel):
     error: Optional[str] = None
 
 
+class AutomationOrigin(BaseModel):
+    """The automation a message came from, and when it was due (epoch seconds)."""
+
+    name: str
+    #: One of ``gaia.automations.store.KINDS``; "" for a notice from GAIA itself.
+    kind: str
+    due_at: float
+    late: bool
+
+
 class MessageResponse(BaseModel):
     """A single message."""
 
@@ -970,6 +989,8 @@ class MessageResponse(BaseModel):
     failure: Optional[str] = None
     # Whether asking again could succeed, when the failure was classified; None is unknown.
     retryable: Optional[bool] = None
+    # Set when an automation delivered this message rather than a turn.
+    automation: Optional[AutomationOrigin] = None
 
 
 class MessageListResponse(BaseModel):
