@@ -11,7 +11,6 @@ import { Check, Info, Keyboard, List, Mic, MicOff, Pause, Square, Volume2, Wrenc
 import { useEscapeToClose } from '../../hooks/useEscapeToClose';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { useT } from '../../i18n/useT';
-import { dominantDirection } from '../../i18n/textDirection.core';
 import { VoiceQuickSettings } from './VoiceQuickSettings';
 import { useVoiceStore, type VoiceLogRow, type VoicePhase } from '../../stores/voiceStore';
 import {
@@ -20,6 +19,7 @@ import {
 import { RenderedContent } from '../MessageBubble';
 import { VoiceErrorCard } from './VoiceErrorCard';
 import { VoiceViz, type VizState } from './VoiceViz';
+import { dominantDirection } from '../../voice/direction';
 import './VoiceScreen.css';
 
 /** Close voice mode and put the cursor in the message box. */

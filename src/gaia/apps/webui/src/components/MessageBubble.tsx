@@ -75,7 +75,7 @@ import { WIN_PATH_ONLY_RE, findFilePaths } from '../utils/windowsPaths';
 import { cleanToolCallContent } from '../utils/toolCallContent';
 export { cleanToolCallContent, escapeBareNumberLines } from '../utils/toolCallContent';
 import { leadLine } from '../voice/spoken';
-import { dominantDirection } from '../i18n/textDirection.core';
+import { dominantDirection } from '../voice/direction';
 import './MessageBubble.css';
 import { visibleName, markStrayDirection } from './CalendarApproval';
 import { pageLabel } from './settings/settingsGroups';

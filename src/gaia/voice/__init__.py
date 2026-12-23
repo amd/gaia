@@ -3,10 +3,6 @@
 """Dictation and voice mode: the audio half of a voice session.
 
 See docs/plans/voice.mdx. The apps run voice turns through their normal chat
-path; this package listens, transcribes, speaks and interrupts.
+path; this package listens, transcribes, speaks and interrupts. Import its
+modules directly: an idle Agent UI backend must not load numpy.
 """
-
-from gaia.voice.errors import VoiceError
-from gaia.voice.session import VoiceOptions, VoiceSession
-
-__all__ = ["VoiceError", "VoiceOptions", "VoiceSession"]

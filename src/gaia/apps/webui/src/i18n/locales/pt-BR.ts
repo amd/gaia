@@ -2458,7 +2458,7 @@ const messages: Messages = {
     'settings.search.words.automations': 'agendar agendado lembrete lembretes recorrente temporizador cron',
     'settings.search.words.memory': 'lembrar esquecer personalização histórico sobre você longo prazo',
     'settings.search.words.alerts': 'notificar notificação aviso alerta pop-up selo',
-    'settings.search.words.voice': 'tts texto para fala falar alto-falante narrador áudio reprodução automática',
+    'settings.search.words.voice': 'tts texto para fala falar alto-falante narrador áudio reprodução automática leitura em voz alta microfone ditado ditar modo de voz palavra de ativação hey gaia',
     'settings.search.words.developer': 'dev depurar autocorreção melhorar código-fonte programar',
     'settings.search.words.about': 'versão número da versão notas da versão mudanças changelog',
     'settings.search.words.language': 'idioma tradução traduzir inglês árabe espanhol português',

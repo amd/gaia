@@ -609,10 +609,10 @@
     color: var(--text-muted);
 }
 
-/* Dictation: a red ring, the words as they are heard, a level meter and a timer. */
+/* Dictation: an accent ring, the words as they are heard, a level meter and a timer. */
 .composer.is-recording::before,
 .composer.is-recording:focus-within::before {
-    box-shadow: var(--shadow-sm), inset 0 0 0 1.5px color-mix(in srgb, var(--danger) 55%, transparent);
+    box-shadow: var(--shadow-sm), inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
 .composer-livebox {
@@ -637,7 +637,7 @@
     height: 1.05em;
     margin-inline-start: 2px;
     vertical-align: -2px;
-    background: var(--danger);
+    background: var(--accent);
     animation: composer-caret var(--duration-blink) var(--ease-step) infinite;
 }
 
@@ -646,13 +646,13 @@
 }
 
 .composer-mic.is-recording {
-    background: color-mix(in srgb, var(--danger) 12%, transparent);
-    color: var(--danger);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    color: var(--accent);
 }
 
 .composer-mic.is-recording:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--danger) 18%, transparent);
-    color: var(--danger);
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+    color: var(--accent);
 }
 
 .composer-rec {
@@ -675,7 +675,7 @@
 .composer-rec-time {
     font-family: var(--font-mono);
     font-size: var(--fs-label);
-    color: var(--danger);
+    color: var(--accent);
     font-variant-numeric: tabular-nums;
 }
 
@@ -713,7 +713,7 @@
 
 .composer-dictation-text strong {
     color: var(--text-primary);
-    font-weight: 600;
+    font-weight: var(--fw-strong);
 }
 
 .composer-dictation-action {

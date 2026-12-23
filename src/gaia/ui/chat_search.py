@@ -118,6 +118,7 @@ def snippet(text: str, needle: str) -> Optional[Dict[str, str]]:
     UI can highlight ``match`` without re-implementing the folding, or None
     when *text* does not contain *needle*.
     """
+    text = without_tags(text)
     if not needle:
         return None
     if len(text) <= WHOLE_TEXT_MAX:

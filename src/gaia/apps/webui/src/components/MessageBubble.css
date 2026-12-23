@@ -991,6 +991,6 @@
     margin: 0 0 6px;
     color: var(--text-primary);
     font-size: var(--fs-prose);
-    font-weight: 600;
+    font-weight: var(--fw-strong);
     line-height: 1.5;
 }

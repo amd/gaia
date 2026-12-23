@@ -2502,7 +2502,7 @@ const messages: Messages = {
     'settings.search.words.automations': 'جدولة مجدول تذكير تذكيرات متكرر مؤقت cron',
     'settings.search.words.memory': 'تذكر نسيان تخصيص السجل عنك المدى الطويل',
     'settings.search.words.alerts': 'تنبيه تنبيهات إشعار شريط شارة نافذة منبثقة',
-    'settings.search.words.voice': 'تحويل النص إلى كلام نطق مكبر الصوت قارئ صوت تشغيل تلقائي tts',
+    'settings.search.words.voice': 'تحويل النص إلى كلام نطق مكبر الصوت قارئ صوت تشغيل تلقائي tts القراءة بصوت عالٍ ميكروفون إملاء وضع الصوت كلمة التنبيه hey gaia',
     'settings.search.words.developer': 'تصحيح إصلاح ذاتي تحسين الشيفرة المصدرية برمجة',
     'settings.search.words.about': 'الإصدار رقم الإصدار ملاحظات الإصدار سجل التغييرات',
     'settings.search.words.language': 'لغة ترجمة الإنجليزية العربية الإسبانية البرتغالية من اليمين إلى اليسار',

@@ -5628,7 +5628,7 @@ const messages: Messages = {
     'settings.search.words.automations': 'zeitplan geplant cron erinnerung wiederkehrend timer auslöser',
     'settings.search.words.memory': 'merken vergessen personalisierung verlauf über dich langfristig abrufen',
     'settings.search.words.alerts': 'benachrichtigung melden banner badge toast popup desktop alarm',
-    'settings.search.words.voice': 'tts text-zu-sprache sprechen lautsprecher erzähler vortragen audio autoplay kokoro',
+    'settings.search.words.voice': 'tts text-zu-sprache sprechen lautsprecher erzähler vortragen audio autoplay kokoro vorlesen mikrofon diktieren diktat sprachmodus aktivierungswort hey gaia',
     'settings.search.words.developer': 'dev debug selbst beheben verbessern gaia quellcode programmieren coding',
     'settings.search.words.about': 'version build nummer release notes änderungsprotokoll welche version',
     'settings.search.words.language': 'sprache übersetzung locales übersetzen english arabic spanisch portugiesisch rtl von rechts nach links',

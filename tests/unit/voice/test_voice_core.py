@@ -624,3 +624,14 @@ def test_without_tags_keeps_the_summary_as_lead():
     assert without_tags("<spoken>Done.</spoken>\n\nDetail.") == "Done.\n\nDetail."
     assert without_tags("Plain answer.") == "Plain answer."
     assert without_tags("Mentions <spoken> later") == "Mentions <spoken> later"
+
+
+def test_chat_search_shows_a_voice_answer_without_its_tags():
+    from gaia.ui.chat_search import snippet
+
+    hit = snippet(
+        "<spoken>Four invoices.</spoken>\n\nNorthwind is the biggest.", "northwind"
+    )
+    assert hit is not None
+    assert "<spoken>" not in hit["before"] + hit["match"] + hit["after"]
+    assert hit["match"] == "Northwind"

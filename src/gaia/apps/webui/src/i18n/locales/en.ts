@@ -2504,7 +2504,7 @@ export const enMessages = {
     'settings.search.words.automations': 'schedule scheduled cron reminder reminders recurring timer trigger',
     'settings.search.words.memory': 'remember forget personalization history about you long term recall',
     'settings.search.words.alerts': 'notify notification banner badge toast popup pop-up desktop alert',
-    'settings.search.words.voice': 'tts text to speech speak speaker narrator narration audio autoplay kokoro',
+    'settings.search.words.voice': 'tts text to speech speak speaker narrator narration audio autoplay kokoro read aloud microphone mic dictation dictate voice mode wake word hey gaia',
     'settings.search.words.developer': 'dev debug self fix improve gaia source code coding',
     'settings.search.words.about': 'version build number release notes changelog which version',
     'settings.search.words.language': 'locale translation translate english arabic spanish portuguese rtl right to left',

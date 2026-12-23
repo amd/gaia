@@ -101,7 +101,7 @@ def test_a_voice_turn_on_fast_and_light_names_full_featured(monkeypatch):
     assert bodies == []
     [error] = [e for e in events if e["type"] == "agent_error"]
     assert error["content"] == VOICE_NEEDS_FULL_FEATURED_MESSAGE
-    assert "Settings › Agent & model" in error["content"]
+    assert "Settings › Models › Agent" in error["content"]
     assert "Update" not in error["content"]
 
 

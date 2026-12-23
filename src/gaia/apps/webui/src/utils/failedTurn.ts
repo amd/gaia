@@ -85,7 +85,7 @@ export const SERVER_SENTENCES: ReadonlyArray<readonly [string, MessageKey]> = [
     ["The model server isn't answering, so GAIA couldn't reply.", 'server.serverDown'],
     ["Send your message again and GAIA will start its model server. If it keeps happening, close GAIA and open it again.", 'server.serverDownHint'],
     ["GAIA doesn't run this model server, so it can't start it. Start it the way you usually do, then send your message again.", 'server.otherServerDownHint'],
-    ["Voice mode needs the Full-featured agent: Fast and light doesn't give spoken replies yet. Switch to Full-featured in Settings › Models › Agent, then try again.", 'server.voiceNeedsFullFeatured'],
+    ["Voice mode needs the Full-featured agent: Fast and light doesn't give spoken replies yet. Switch to Full-featured in Settings › Models › Agent, then try again.", 'server.voiceNeedsFullFeatured'], // english: matched against the backend's text
 ];
 
 /** *text* in the app's language when it is only the backend's outage sentences, else as written. */

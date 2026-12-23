@@ -323,7 +323,7 @@ export function Composer({
         <div className="composer-stack">
         <div
             ref={boxRef}
-            className={`composer${disabled ? ' composer-disabled' : ''}`}
+            className={`composer${disabled ? ' composer-disabled' : ''}${recording ? ' is-recording' : ''}`}
             onDrop={handleDrop}
             onDragOver={(e) => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); }}
         >
@@ -355,10 +355,11 @@ export function Composer({
                             >
                                 <X size={12} />
                             </button>
-                        </>
-                    );
-                }}
-            />
+                        </li>
+                        );
+                    })}
+                </ul>
+            )}
             {offerPaste && (
                 <div className="composer-paste-offer">
                     <span>{t('composer.pasteLines', { n: largePaste.lines })}</span>
