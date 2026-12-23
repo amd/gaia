@@ -35,6 +35,7 @@ PIN_KIND=""
 TUI_SUMS_FILE="gaia-tui-SHA256SUMS.txt"
 CORE_SUMS_FILE="gaia-core-SHA256SUMS.txt"
 GAIACPP_SUMS_FILE="gaiacpp-SHA256SUMS.txt"
+GAIACPP_RECORD_FILE="gaiacpp.install.json"
 
 # The flagship agent ships on its own cadence through the Agent Hub, the same
 # place `gaia init` and `gaia hub install` take it from.
@@ -685,6 +686,40 @@ remove_stale_gaiacpp() {
         fi
         print_step "Removed the native GAIA agent an earlier install left in $GAIA_BIN"
     fi
+    if ! rm -f "$GAIA_BIN/$GAIACPP_RECORD_FILE"; then
+        print_error "Could not remove $GAIA_BIN/$GAIACPP_RECORD_FILE, left by an earlier install."
+        echo "  Fix:  check you own $GAIA_BIN, then retry."
+        exit 1
+    fi
+}
+
+# Puts the verified gaiacpp $1 (version $2, SHA-256 $3) in $GAIA_BIN with the
+# record GAIA checks it against before every run (gaia.daemon.sidecars.gaiacpp_fetch
+# writes the same one). Stopped at any point, it leaves a program with its own
+# record or with none, never with another version's.
+publish_gaiacpp() {
+    _record="$GAIA_BIN/$GAIACPP_RECORD_FILE"
+    # GAIA's own download clears gaiacpp-part-* files left behind.
+    _part="$GAIA_BIN/gaiacpp-part-install"
+    _old="$GAIA_BIN/gaiacpp-part-previous.json"
+    _rc=0
+    # Both written in full first, so a full disk changes nothing.
+    if ! install -m 0755 "$1" "$_part" ||
+            ! printf '{"version": "%s", "sha256": "%s", "tag": "%s"}\n' \
+                "$2" "$3" "$RELEASE_TAG" > "$_part.json"; then
+        _rc=1
+    elif [ -e "$_record" ] && ! mv -f "$_record" "$_old"; then
+        _rc=1
+    elif ! mv -f "$_part" "$GAIA_BIN/gaiacpp"; then
+        _rc=1
+        if [ -e "$_old" ]; then
+            mv -f "$_old" "$_record" || print_error "Could not put back $_record."
+        fi
+    elif ! mv -f "$_part.json" "$_record"; then
+        _rc=1
+    fi
+    rm -f "$_part" "$_part.json" "$_old"
+    return "$_rc"
 }
 
 # True when the user chose the Python agent, which runs without a gaiacpp.
@@ -784,8 +819,8 @@ install_gaiacpp() {
         exit 1
     fi
 
-    if ! install -m 0755 "$tmp/gaiacpp" "$GAIA_BIN/gaiacpp"; then
-        print_error "Downloaded and verified the native GAIA agent, but could not write $GAIA_BIN/gaiacpp."
+    if ! publish_gaiacpp "$tmp/gaiacpp" "$expected" "$want"; then
+        print_error "Downloaded and verified the native GAIA agent, but could not put it and its install record in $GAIA_BIN."
         echo "  Fix:  check you own $GAIA_BIN and that it is writable, then retry."
         exit 1
     fi

@@ -1868,6 +1868,12 @@ def test_ps1_gaiacpp_installs_beside_gaia_tui_from_its_release(tmp_path, fake_hu
     assert f'echo "gaiacpp {want}"' in (bin_dir / "gaiacpp.exe").read_text(
         encoding="utf-8"
     )
+    # Off Windows too: a path only cmdlets understand would strand the record.
+    names = {p.name for p in bin_dir.iterdir()}
+    assert names == {"gaiacpp.exe", "gaiacpp.install.json"}
+    record = json.loads((bin_dir / "gaiacpp.install.json").read_text(encoding="utf-8"))
+    program = (bin_dir / "gaiacpp.exe").read_bytes()
+    assert record["sha256"] == hashlib.sha256(program).hexdigest()
 
 
 @needs_powershell
@@ -1968,6 +1974,175 @@ def test_ps1_another_releases_gaiacpp_fails_the_install(tmp_path, fake_hub):
     assert result.returncode != 0
     assert "not 'gaiacpp 0.99.0'" in result.stdout
     assert not (bin_dir / "gaiacpp.exe").exists()
+
+
+# ── functional: gaiacpp's install record, which GAIA checks before every run ──
+
+_ON_WINDOWS = sys.platform == "win32"
+# Each script on the system it installs on, where verified_native_flagship runs.
+this_pcs_script = pytest.mark.skipif(
+    _PS_EXE is None if _ON_WINDOWS else shutil.which("curl") is None,
+    reason="needs PowerShell on Windows, curl elsewhere",
+)
+
+
+def _install_gaiacpp_here(tmp_path, base_url, tag=None, shadow=""):
+    """This system's script installs gaiacpp into a scratch ~/.gaia/bin."""
+    if not _ON_WINDOWS:
+        env = _channel_env(base_url)
+        env.update({"GAIA_RELEASE_TAG": tag} if tag else {})
+        result, _ = _run_sh_function(
+            tmp_path,
+            'DOWNLOAD_CMD=curl; resolve_release_tag; mkdir -p "$GAIA_BIN"; '
+            "gaiacpp_asset_name() { printf 'gaiacpp-linux-x64\\n'; }; "
+            f"{shadow}\ninstall_gaiacpp",
+            env,
+        )
+        return result
+    want = _gaiacpp_version(tag or RELEASE_TAG)
+    result, _ = _run_ps1(
+        tmp_path,
+        base_url,
+        '$GAIA_BIN = Join-Path $env:USERPROFILE ".gaia\\bin"\n'
+        f"function Get-GaiacppVersion {{ param($Path) return 'gaiacpp {want}' }}\n"
+        f"{shadow}\nInstall-Gaiacpp",
+        tag=tag,
+    )
+    return result
+
+
+@pytest.fixture
+def native_bin(tmp_path, monkeypatch):
+    """The scratch ~/.gaia/bin GAIA and this system's script both use."""
+    from gaia.daemon.sidecars import fetch
+
+    gaia_dir = tmp_path / ("profile" if _ON_WINDOWS else "home") / ".gaia"
+    (gaia_dir / "bin").mkdir(parents=True)
+    monkeypatch.setenv("GAIA_HOME", str(gaia_dir))
+    monkeypatch.delenv(fetch.NATIVE_FLAGSHIP_PATH_ENV, raising=False)
+    monkeypatch.setattr(fetch, "checkout_native_flagships", lambda: [])
+    return gaia_dir / "bin"
+
+
+def _earlier_gaiacpp(bin_dir, *, record_of=b"earlier"):
+    """An earlier gaiacpp; its record names `record_of`, or is absent for None."""
+    from gaia.daemon.sidecars import fetch
+
+    binary = bin_dir / fetch.native_flagship_executable_name()
+    binary.write_bytes(b"earlier")
+    binary.chmod(0o755)
+    record = bin_dir / fetch.NATIVE_INSTALL_RECORD_NAME
+    if record_of is not None:
+        sha = hashlib.sha256(record_of).hexdigest()
+        record.write_text(
+            json.dumps({"version": "0.1.0", "sha256": sha, "tag": "v0.1.0"}),
+            encoding="utf-8",
+        )
+    return binary, record
+
+
+@this_pcs_script
+@pytest.mark.parametrize("tag", [None, RC_TAG])
+@pytest.mark.parametrize(
+    "record_of", [None, b"earlier", b"broken"], ids=["no-record", "recorded", "broken"]
+)
+def test_gaia_runs_the_gaiacpp_an_installer_replaced(
+    tmp_path, fake_hub, native_bin, record_of, tag
+):
+    from gaia.daemon.sidecars import fetch, gaiacpp_fetch
+    from gaia.daemon.sidecars.errors import IntegrityError
+
+    binary, record = _earlier_gaiacpp(native_bin, record_of=record_of)
+
+    result = _install_gaiacpp_here(tmp_path, fake_hub.base, tag)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert binary.read_bytes() != b"earlier"
+    assert fetch.verified_native_flagship() == binary
+    release = tag or RELEASE_TAG
+    assert gaiacpp_fetch.installed_version(binary) == _gaiacpp_version(release)
+    assert json.loads(record.read_text(encoding="utf-8")) == {
+        "version": gaiacpp_fetch.stamped_version(release),
+        "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+        "tag": release,
+    }
+    assert {p.name for p in native_bin.iterdir()} == {binary.name, record.name}
+
+    binary.write_bytes(b"swapped in later")
+    with pytest.raises(IntegrityError, match="does not match"):
+        fetch.verified_native_flagship()
+
+
+@this_pcs_script
+@pytest.mark.parametrize("orphan", [False, True], ids=["pair", "record-only"])
+def test_a_removed_gaiacpp_takes_its_record_with_it(
+    tmp_path, fake_hub, native_bin, orphan
+):
+    fake_hub.release(gaiacpp=False)
+    binary, _ = _earlier_gaiacpp(native_bin)
+    if orphan:
+        binary.unlink()
+
+    result = _install_gaiacpp_here(tmp_path, fake_hub.base)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert list(native_bin.iterdir()) == []
+
+
+def _failing_move(source: str) -> str:
+    """Shadow the move so that only the one from `source` fails."""
+    if _ON_WINDOWS:
+        return f"""function Move-Item {{
+    param($Path, $LiteralPath, $Destination, [switch]$Force)
+    if ("$LiteralPath" -like "*\\{source}") {{ throw "simulated: the file is locked" }}
+    $from = if ($LiteralPath) {{ $LiteralPath }} else {{ $Path }}
+    Microsoft.PowerShell.Management\\Move-Item -LiteralPath $from -Destination $Destination -Force:$Force
+}}"""
+    return f'mv() {{ case "$2" in */{source}) return 1 ;; esac; command mv "$@"; }}'
+
+
+@this_pcs_script
+def test_a_gaiacpp_that_cannot_be_replaced_keeps_its_own_record(
+    tmp_path, fake_hub, native_bin
+):
+    from gaia.daemon.sidecars import fetch
+
+    binary, record = _earlier_gaiacpp(native_bin)
+    part = "gaiacpp-part-install" + (".exe" if _ON_WINDOWS else "")
+
+    result = _install_gaiacpp_here(tmp_path, fake_hub.base, shadow=_failing_move(part))
+
+    assert result.returncode != 0
+    assert "Fix:" in result.stdout
+    assert binary.read_bytes() == b"earlier"
+    assert fetch.verified_native_flagship() == binary
+    assert {p.name for p in native_bin.iterdir()} == {binary.name, record.name}
+
+
+@this_pcs_script
+def test_a_record_that_cannot_be_written_leaves_none_not_the_old_one(
+    tmp_path, fake_hub, native_bin
+):
+    from gaia.daemon.sidecars import fetch
+
+    binary, _ = _earlier_gaiacpp(native_bin)
+
+    result = _install_gaiacpp_here(
+        tmp_path, fake_hub.base, shadow=_failing_move("gaiacpp-part-install.json")
+    )
+
+    assert result.returncode != 0
+    assert "install record" in result.stdout
+    assert binary.read_bytes() != b"earlier"
+    assert [p.name for p in native_bin.iterdir()] == [binary.name]
+    assert fetch.verified_native_flagship() == binary
+
+
+def test_both_installers_name_the_record_gaia_reads(sh_text, ps1_text):
+    from gaia.daemon.sidecars.fetch import NATIVE_INSTALL_RECORD_NAME
+
+    assert f'GAIACPP_RECORD_FILE="{NATIVE_INSTALL_RECORD_NAME}"' in sh_text
+    assert f'$GAIACPP_RECORD_FILE = "{NATIVE_INSTALL_RECORD_NAME}"' in ps1_text
 
 
 # ── a pinned release: core, terminal and agent from the same release ───────

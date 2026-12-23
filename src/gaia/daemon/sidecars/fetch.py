@@ -350,7 +350,7 @@ def native_flagship() -> Optional[Path]:
 
 
 def native_install_record(binary: Path) -> Optional[dict]:
-    """The record the in-app download wrote beside *binary*, else ``None``."""
+    """The record the download or installer wrote beside *binary*, else ``None``."""
     record = binary.parent / NATIVE_INSTALL_RECORD_NAME
     if binary.name != native_flagship_executable_name() or not record.is_file():
         return None
