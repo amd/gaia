@@ -1033,7 +1033,8 @@ constexpr SectionEntry kSections[] = {
          "  Files the answer names by full path,\n"
          "  such as a saved deliverable, open in your file explorer when clicked. So does\n"
          "  a file the answer names only by file name, in code formatting, when it is one\n"
-         "  of the files that turn wrote; two written files with the same name stay plain.",
+         "  of the files that turn wrote; two written files with the same name stay plain.\n"
+         "  When a path can't be opened, the reason shows beside it.",
      "",
      ""},
     {"agent_ui",
@@ -1473,6 +1474,11 @@ constexpr SectionEntry kSections[] = {
          "To add by path, type or paste a file or folder into **Add a file or folder by\n"
          "path** and press **Add**. A folder adds only the files directly inside it unless\n"
          "you tick **Include subfolders**.\n"
+         "\n"
+         "If a file reaches the library but can't be attached to the chat, GAIA names it\n"
+         "and says why. **Ask GAIA about these** in the file browser asks only about the\n"
+         "files that were attached, and sends nothing when none were. The file stays\n"
+         "selected, so you can press it again.\n"
          "\n"
          "The list shows the open chat's documents first, under **In this chat**, then the\n"
          "rest under **Other documents**. Each row has the name, then its size, when it\n"
@@ -2764,7 +2770,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Connect and extend \342\200\272 Memory",
-     "GAIA remembers facts, preferences and decisions across chats. It is on by default (beta). Open **Memory** in the sidebar to search, edit or forget what it remembers, and turn it off in **Settings \342\206\222 Memory**. See the Agent Memory guide.",
+     "GAIA remembers facts, preferences and decisions across chats. It is on by default (beta). Open **Memory** in the sidebar to search, edit or forget what it remembers, and turn it off in **Settings \342\206\222 Memory**. When stored memories can't be read, the **Advanced** tab says so and offers **Retry**, so a failed read never looks like an empty memory. See the Agent Memory guide.",
      "",
      "settings.memory"},
     {"agent_ui",

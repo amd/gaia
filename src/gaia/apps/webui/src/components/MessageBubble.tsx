@@ -36,6 +36,7 @@ import { log } from '../utils/logger';
 import { plainAnswerText } from '../utils/plainText';
 import { calendarDaysAgo } from '../utils/format';
 import { AnswerStats } from './AnswerStats';
+import { PathLink } from './PathLink';
 import { dropErrorsEchoedInAnswer, isErrorContent, isModelFailure, namesAgentLog } from '../utils/answerErrors.core';
 import { SERVER_CANCELLED_TEXT, splitCutOff, turnEnding } from '../utils/turnEnding.core';
 export { SERVER_CANCELLED_TEXT };
@@ -859,25 +860,11 @@ function inlineCodePath(children: React.ReactNode): string | null {
 
 function FilePathLink({ path, label }: { path: string; label?: string }) {
     const t = useT();
-    const handleClick = (e: React.MouseEvent) => {
-        e.preventDefault();
-        api.openFileOrFolder(path).catch((err) => {
-            log.ui.error('Failed to open path', err);
-        });
-    };
     return (
-        <span
-            className="file-path-link"
-            dir="ltr"
-            onClick={handleClick}
-            title={t('msg.openInExplorer', { path: visibleName(path) })}
-            role="button"
-            tabIndex={0}
-            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleClick(e as unknown as React.MouseEvent); } }}
-        >
+        <PathLink path={path} className="file-path-link" dir="ltr" title={t('msg.openInExplorer', { path: visibleName(path) })} t={t}>
             <FolderOpen size={12} className="file-path-icon" />
             {visibleName(label ?? path)}
-        </span>
+        </PathLink>
     );
 }
 
