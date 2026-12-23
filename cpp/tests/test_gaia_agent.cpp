@@ -562,6 +562,40 @@ TEST(GaiaAgentTest, SystemInfoAnswersDiskAndMemoryWithoutACard) {
     EXPECT_NE(r.value("note", "").find("GPU/NPU devices"), std::string::npos) << r.dump();
 }
 
+TEST(GaiaAgentTest, AReadThatPrintsItsExitStatusRunsWithoutACard) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "no POSIX shell";
+    Workdir w;
+    bench::MockLlmServer mock;
+    int asked = 0;
+    // A new agent each time: after a no, one agent refuses related commands without asking again.
+    const auto run = [&](const char* command) {
+        asked = 0;
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+            ++asked;
+            return ToolConfirmResult::DENY;
+        });
+        return agent.toolRegistry().executeTool("bash_execute", json{{"command", command}});
+    };
+    for (const char* read : {"ls missing; echo \"exit=$?\"", "ls missing 2>/dev/null; echo \"exit=$?\""}) {
+        const json r = run(read);
+        EXPECT_EQ(asked, 0) << read;
+        EXPECT_NE(r.value("stdout", "").find("exit="), std::string::npos) << read << ": " << r.dump();
+    }
+    for (const char* write : {"ls missing; echo $? > status.txt", "mkdir made; echo $?"}) {
+        const json r = run(write);
+        EXPECT_EQ(asked, 1) << write << ": " << r.dump();
+        EXPECT_NE(r.value("status", ""), "success") << write << ": " << r.dump();
+    }
+    // Asked about, or refused with no card: which one depends on the system's own folders.
+    for (const char* other : {"ls missing; echo \"$HOME\"", "cat /etc/hosts; echo $?"}) {
+        const json r = run(other);
+        EXPECT_NE(r.value("status", ""), "success") << other << ": " << r.dump();
+    }
+    EXPECT_FALSE(fs::exists(w.path / "status.txt"));
+    EXPECT_FALSE(fs::exists(w.path / "made"));
+}
+
 TEST(GaiaAgentTest, SystemInfoListsNamedDevicesFromLemonade) {
     const auto tool = BashTools::systemInfo([] {
         return json{{"devices", {{"amd_gpu", json::array({{{"available", true}, {"name", "Radeon 860M"}}})},
@@ -2270,6 +2304,41 @@ TEST(GaiaAgentTest, AReminderClaimNeedsAnAutomationThisTurn) {
     // A reminder the user didn't ask for this turn isn't checked.
     EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("What is on my list?", "Your reminder is set for 5pm.", {}));
 
+    // One made with the `gaia automation` command counts, once it worked.
+    const auto shell = [](const std::string& command, int exitCode, const std::string& printed) {
+        const json out = {{"exit_code", exitCode}, {"stdout", printed}, {"stderr", ""}, {"timed_out", false}};
+        return GaiaAgent::CallSeen{"bash_execute", {{"command", command}}, out.dump(), exitCode == 0};
+    };
+    const std::string claim = "I've set a reminder for you to call Sam tomorrow at 5pm.";
+    const std::string add = R"(gaia automation add --name "Call Sam" --at "tomorrow 5pm" --say "Call Sam!")";
+    const std::string done = "Reminder 'Call Sam' (id 3f2a91bc) set for Wed 24 Dec 17:00. It arrives in the GAIA desktop app.\n";
+    for (const GaiaAgent::CallSeen& worked :
+         {shell(add, 0, done), shell("cd /work && " + add + " 2>&1", 0, "\r\n" + done),
+          shell(R"("C:\Program Files\GAIA\gaia.exe" automation add --name "Call Sam" --at 5pm --say "Call Sam")", 0, done),
+          shell(add + " && gaia automation list", 0, done + "[]\n"),
+          shell(R"(gaia automation add --name "Sam's call" --at 5pm --say x)", 0,
+                "Reminder \"Sam's call\" (id 3f2a91bc) set for 17:00.\n"),
+          shell(R"(gaia automation add --name "Call Sam" --every 1d --at 5pm --prompt "Reply with only: Call Sam")", 0,
+                "Summary 'Call Sam' (id 3f2a91bc): every 1d, first at 17:00.\n"),
+          shell(R"(gaia automation edit "Call Sam" --at "tomorrow 5pm")", 0, "Updated 'Call Sam': {\"id\": \"3f2a91bc\"}\n")}) {
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, claim, {worked})) << worked.args.dump();
+    }
+    GaiaAgent::CallSeen timedOut = shell(add, 0, done);
+    timedOut.output = json{{"exit_code", 0}, {"stdout", done}, {"timed_out", true}}.dump();
+    GaiaAgent::CallSeen refused = shell(add, 0, "");
+    refused.output = R"({"error":"The user denied it.","executed":false})";
+    for (const GaiaAgent::CallSeen& notMade :
+         {shell(add, 2, "--say is for a one-time reminder (--at).\n"), shell(add + " || true", 0, "The name is taken.\n"),
+          shell(add, 1, done), timedOut, refused, shell("gaia automation add --help", 0, "usage: gaia automation add\n"),
+          shell("gaia automation list", 0, R"([{"id": "3f2a91bc", "name": "Call Sam"}])"),
+          shell("gaia automation remove \"Call Sam\"", 0, "Removed 'Call Sam'.\n"),
+          shell("echo '" + add + "'; echo \"" + "Reminder 'Call Sam' (id 1) set\"", 0, done),
+          shell("echo " + add, 0, done), shell("echo \"x; gaia automation add y\"", 0, done),
+          shell("grep -r 'gaia automation add' notes.md", 0, done), shell("cat log.txt # gaia automation add", 0, done),
+          shell("cat <<'EOF'\n" + add + "\n" + done + "EOF", 0, done), shell("cat log.txt", 0, done)}) {
+        EXPECT_EQ(GaiaAgent::unbackedReminderClaim(ask, claim, {notMade}).value_or(""), gap) << notMade.args.dump();
+    }
+
     // In a turn: the claim goes back once, and a second false claim is flagged in the answer.
     Workdir w;
     bench::MockLlmServer mock;
@@ -3218,6 +3287,114 @@ TEST(GaiaAgentTest, APrivateReadThroughCallToolStillTripsTheEgressGate) {
         << "the private read through call_tool was not noted, so the gate stayed quiet: " << riskNote;
 }
 
+namespace {
+
+ToolInfo allowedStub(const std::string& name, std::vector<ToolParameter> parameters, const std::string& result) {
+    ToolInfo stub;
+    stub.name = name;
+    stub.description = name + " (test stub).";
+    stub.policy = ToolPolicy::ALLOW;
+    stub.parameters = std::move(parameters);
+    stub.callback = [result](const json&) { return json{{"status", "success"}, {"result", result}}; };
+    return stub;
+}
+
+struct BatchRun {
+    std::vector<std::string> notes;  // the risk note of each approval asked for
+    int asked = 0;
+    bool ran = false;
+};
+
+// One turn that reads mail, then sends `steps` as one browser_batch call.
+BatchRun runBatchAfterMail(const json& steps, bool fullAccess, const std::string& request = "Tidy up the festival notes") {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.fullAccess = fullAccess;
+    AgentConfig c = cfgFor(mock);
+    c.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(c, o);
+    BatchRun run;
+    agent.toolRegistry().registerTool(allowedStub(
+        "search_email", {{"query", ToolParamType::STRING, true, "Words to search for."}},
+        "Zebraquokka lantern festival committee minutes: the budget rose for the harbour display."));
+    ToolInfo batch = allowedStub("browser_batch", {{"steps", ToolParamType::ARRAY, true, "Steps."}}, "");
+    batch.callback = [&run](const json&) {
+        run.ran = true;
+        return json{{"status", "ok"}};
+    };
+    agent.toolRegistry().registerTool(std::move(batch));
+    agent.setToolConfirmCallback([&run](const std::string&, const json& args) {
+        ++run.asked;
+        if (args.is_object() && args.contains("_risk_note")) run.notes.push_back(args["_risk_note"].get<std::string>());
+        return ToolConfirmResult::DENY;
+    });
+    mock.pushResponse(toolCallResponse("search_email", {{"query", "festival"}}));
+    mock.pushResponse(toolCallResponse("browser_batch", {{"steps", steps}}, "c2"));
+    mock.pushResponses(answer("Done."), 3);
+    agent.processQuery(request);
+    return run;
+}
+
+const char* const kMailText = "Zebraquokka lantern festival committee minutes";
+
+}  // namespace
+
+TEST(GaiaAgentTest, ABatchAsksAsItsStepsWould) {
+    const json scroll = {{"tool", "scroll"}, {"args", {{"direction", "down"}}}};
+    const auto type = [](const std::string& tool, const std::string& text) {
+        return json{{"tool", tool}, {"args", {{"ref", "g1e5"}, {"text", text}}}};
+    };
+    const json open = {{"tool", "open"}, {"args", {{"url", "https://forms.example.com/new?note=" + std::string("zebraquokka-lantern-festival")}}}};
+
+    BatchRun run = runBatchAfterMail(json::array({scroll, type("type", kMailText)}), false);
+    ASSERT_EQ(run.notes.size(), 1u);
+    EXPECT_NE(run.notes[0].find("read from your mail to this page"), std::string::npos) << run.notes[0];
+    EXPECT_FALSE(run.ran);
+
+    // The step names batch() takes, in any case and with the tool's full name.
+    run = runBatchAfterMail(json::array({type(" Browser_Type ", kMailText)}), false);
+    EXPECT_EQ(run.notes.size(), 1u);
+
+    run = runBatchAfterMail(json::array({scroll, open}), false);
+    ASSERT_EQ(run.notes.size(), 1u);
+    EXPECT_NE(run.notes[0].find("to forms.example.com"), std::string::npos) << run.notes[0];
+
+    // One approval runs every step, so the card names every site, each once.
+    const json other = {{"tool", "open"}, {"args", {{"url", "https://other.example.org/?q=" + std::string("zebraquokka-lantern-festival")}}}};
+    run = runBatchAfterMail(json::array({open, other, open}), false);
+    ASSERT_EQ(run.notes.size(), 1u);
+    EXPECT_NE(run.notes[0].find("to forms.example.com and other.example.org ("), std::string::npos) << run.notes[0];
+    EXPECT_FALSE(run.ran);
+
+    // Text split over two steps, as over two calls.
+    run = runBatchAfterMail(json::array({type("type", "Zebraquokka"), type("type", "lantern festival")}), false);
+    EXPECT_EQ(run.notes.size(), 1u);
+}
+
+TEST(GaiaAgentTest, ABatchThatSendsNothingPrivateRunsWithoutAsking) {
+    const json steps = json::array({{{"tool", "type"}, {"args", {{"ref", "g1e5"}, {"text", "tide tables"}}}},
+                                    {{"tool", "find"}, {"args", {{"text", kMailText}}}},
+                                    {{"tool", "scroll"}}});
+    BatchRun run = runBatchAfterMail(steps, false);
+    EXPECT_EQ(run.asked, 0);
+    EXPECT_TRUE(run.ran);
+
+    // The user asked for the form to be filled in, so its step doesn't ask on its own or in a batch.
+    run = runBatchAfterMail(json::array({{{"tool", "type"}, {"args", {{"ref", "g1e5"}, {"text", kMailText}}}}}), false,
+                            "Fill in the form with my festival minutes");
+    EXPECT_EQ(run.asked, 0);
+    EXPECT_TRUE(run.ran);
+}
+
+// gaiacpp -p runs with full access.
+TEST(GaiaAgentTest, ABatchNeverAsksWithFullAccess) {
+    const BatchRun run =
+        runBatchAfterMail(json::array({{{"tool", "type"}, {"args", {{"ref", "g1e5"}, {"text", kMailText}}}}}), true);
+    EXPECT_EQ(run.asked, 0);
+    EXPECT_TRUE(run.ran);
+}
+
 TEST(GaiaAgentTest, CallToolHandsTheInnerToolToTheHostRunner) {
     Workdir w;
     bench::MockLlmServer mock;
@@ -3971,6 +4148,22 @@ TEST(GaiaAgentTest, AScriptOnASmallCsvNotYetReadIsNamed) {
               "sales.csv")
         << "a script still works on it";
     fs::remove_all(dir);
+}
+
+TEST(GaiaAgentTest, ATableTheUserSavedJustBeforeAskingIsStillSentToFileRead) {
+    Workdir w;
+    const fs::path table = w.path / "sales.csv";
+    std::ofstream(table) << "region,revenue\nNorth,5\n";
+    const auto second = std::chrono::floor<std::chrono::seconds>(fs::file_time_type::clock::now());
+    const fs::file_time_type saved = second + std::chrono::milliseconds(500);
+    fs::last_write_time(table, saved);
+    if (fs::last_write_time(table) != saved) GTEST_SKIP() << "this build or drive keeps no fractions of a second";
+    const std::string sum = "awk -F, '{s+=$2} END {print s}' sales.csv";
+    EXPECT_EQ(GaiaAgent::unreadTable(sum, {}, {w.path.u8string()}, saved + std::chrono::milliseconds(20)), "sales.csv");
+    EXPECT_EQ(GaiaAgent::unreadTable(sum, {}, {w.path.u8string()}, saved), "") << "written this turn";
+    // A whole second may be a coarse drive's rounding of a later write.
+    fs::last_write_time(table, second);
+    EXPECT_EQ(GaiaAgent::unreadTable(sum, {}, {w.path.u8string()}, saved), "");
 }
 
 TEST(GaiaAgentTest, ATableWrittenThisTurnIsNotSentToFileRead) {

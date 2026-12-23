@@ -11,6 +11,8 @@ import re
 import sqlite3
 from pathlib import Path
 
+import pytest
+
 from gaia.agents.base import memory_store
 from gaia.agents.base.memory_store import MemoryStore
 
@@ -140,3 +142,103 @@ def test_gaiacpp_stamps_the_schema_version_python_writes():
     match = re.search(r"constexpr int kSchemaVersion = (\d+);", _cpp_source())
     assert match, f"no kSchemaVersion in {CPP}"
     assert int(match.group(1)) == memory_store._SCHEMA_VERSION
+
+
+def _cpp_added_columns() -> list:
+    match = re.search(r"kAddedColumns\[\] = \{(.*?)\n\};", _cpp_source(), re.S)
+    assert match, f"no kAddedColumns in {CPP}"
+    return re.findall(r'\{"(\w+)", "(\w+)", "([^"]+)"\}', match.group(1))
+
+
+#: What each schema version added, newest first: (version, statements undoing it).
+_UNDO = [
+    (9, ["DROP INDEX idx_knowledge_fact", "ALTER TABLE knowledge DROP COLUMN fact_id"]),
+    (8, ["ALTER TABLE tool_history DROP COLUMN executed"]),
+    (7, ["ALTER TABLE knowledge DROP COLUMN decayed_at"]),
+    (6, ["DROP TABLE forgotten", "DROP TABLE deleted_sessions"]),
+    (5, ["DROP TABLE synthesis_marks"]),
+    (4, ["DROP TABLE skill_deltas"]),
+    (3, ["DROP TABLE procedures"]),
+]
+
+
+def _old_store(db: Path, version: int) -> None:
+    """A memory file at schema *version*, with a fact, a turn and a denied call."""
+    store = MemoryStore(db_path=db)
+    store.store(category="fact", content="The kayak is in Astoria", source="tool")
+    store.store_turn("old-chat", "user", "Plan the Astoria trip")
+    store.log_tool_call(
+        "old-chat", "write_file", {}, "{'status': 'denied'}", False, error="denied"
+    )
+    store.close()
+    con = sqlite3.connect(db)
+    for added_in, statements in _UNDO:
+        if added_in > version:
+            for sql in statements:
+                con.execute(sql)
+    con.execute("UPDATE schema_version SET version = ?", (version,))
+    con.commit()
+    con.close()
+
+
+def _open_as_gaiacpp(db: Path) -> None:
+    """What gaiacpp's ensureSchema does to a file that already has a stamp."""
+    con = sqlite3.connect(db)
+    con.executescript(_cpp_schema())
+    for table, name, kind in _cpp_added_columns():
+        if name not in [r[1] for r in con.execute(f"PRAGMA table_info('{table}')")]:
+            con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+    con.commit()
+    con.close()
+
+
+def test_gaiacpp_adds_every_column_an_older_file_lacks(tmp_path):
+    _old_store(tmp_path / "old.db", 2)
+    _open_as_gaiacpp(tmp_path / "old.db")
+    python = MemoryStore(db_path=tmp_path / "py.db")
+    old = sqlite3.connect(tmp_path / "old.db")
+    py = sqlite3.connect(tmp_path / "py.db")
+    try:
+        old_shape, py_shape = _shape(old), _shape(py)
+        for name, columns in old_shape.items():
+            assert sorted(columns) == sorted(
+                py_shape[name]
+            ), f"gaiacpp leaves {name} in an older file unlike the Python store's"
+    finally:
+        old.close()
+        py.close()
+        python.close()
+
+
+@pytest.mark.parametrize("version", [2, 5, 7, 8, memory_store._SCHEMA_VERSION])
+def test_python_still_upgrades_an_older_file_gaiacpp_used(tmp_path, version):
+    db = tmp_path / "memory.db"
+    _old_store(db, version)
+    _open_as_gaiacpp(db)
+    con = sqlite3.connect(db)
+    with con:
+        con.execute(
+            "INSERT INTO tool_history (session_id, tool_name, success, executed, timestamp) "
+            "VALUES ('cpp-chat', 'bash_execute', 1, 1, '2026-12-01T10:00:00-08:00')"
+        )
+    con.close()
+
+    store = MemoryStore(db_path=db)
+    try:
+        assert [h["content"] for h in store.search("kayak")] == [
+            "The kayak is in Astoria"
+        ]
+        assert store.search_conversations("Astoria")[0]["session_id"] == "old-chat"
+    finally:
+        store.close()
+    con = sqlite3.connect(db)
+    try:
+        stamp = con.execute("SELECT version FROM schema_version").fetchall()
+        calls = con.execute(
+            "SELECT tool_name, success, executed FROM tool_history ORDER BY id"
+        ).fetchall()
+    finally:
+        con.close()
+    assert stamp == [(memory_store._SCHEMA_VERSION,)]
+    denied = 0 if version < 8 else 1  # the v8 step marks an old denial as not run
+    assert calls == [("write_file", 0, denied), ("bash_execute", 1, 1)]

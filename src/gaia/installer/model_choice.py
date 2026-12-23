@@ -83,6 +83,8 @@ NON_CHAT_LABELS = frozenset(
         "image-to-video",
         "3d",
         "audio-generation",
+        "voice-design",
+        "upscaling",
     }
 )
 _NETWORK_RE = re.compile(

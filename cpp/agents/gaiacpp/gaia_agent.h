@@ -37,6 +37,8 @@
 
 namespace gaia {
 
+class TurnMarker;
+
 class GaiaAgent : public Agent {
 public:
     struct Options {
@@ -763,7 +765,7 @@ private:
     bool cardsShown() const;
     bool refusedThisTurn(const std::string& path) const;
     bool madeHere(const std::string& target) const;
-    /// Points a shell read of GAIA's own files outside this chat's folders to the file tools; "" otherwise.
+    /// Points a shell look at GAIA's own files outside this chat's folders to the file tools; "" otherwise.
     std::string ownFilesReadNote(const std::string& command, const std::function<std::string()>& outsidePlace);
     /// Whether every entry of `folder` is a file madeHere(): listing it tells GAIA nothing new.
     bool holdsOnlyOurs(const std::string& folder) const;
@@ -800,6 +802,9 @@ private:
     HelperTotals helperTotals_;
 
     void registerVisionTool(std::shared_ptr<const Workspace> ws);
+
+    // Held while a turn runs: another gaiacpp holds off its idle review meanwhile.
+    std::shared_ptr<TurnMarker> turnMarker_;
 };
 
 } // namespace gaia

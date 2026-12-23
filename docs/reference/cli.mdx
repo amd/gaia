@@ -575,7 +575,7 @@ canonical choices list):
 A bare `gaia init` runs the `gaia` profile: Lemonade, the chat model, the RAG/memory
 embedder, and the flagship [GAIA agent](/guides/gaia) itself, installed from GAIA's download server if it is missing. When `gaiacpp` is the agent program (the default on Windows x64, Linux x64 and Apple-silicon macOS), it downloads `gaiacpp` from this GAIA release too, checked against the release's SHA-256 list. It does
 **not** install the terminal UI (`gaia-cli`) — get that with `npx @amd-gaia/gaia`, which
-fetches and verifies both binaries with no Python required.
+fetches and verifies the terminal UI and the agent GAIA starts on this PC.
 
 If the download server cannot be reached, `gaia init` still finishes the other steps, then
 reports the setup incomplete and exits `1`, naming the URL and the error. Fix the
@@ -2110,6 +2110,10 @@ Agent memory and the Agent UI's chat history do not follow `GAIA_CONFIG_DIR`;
 they stay under `~/.gaia` unless `GAIA_HOME` is set. `GAIA_MEMORY_DB` can
 separately override the memory database file.
 Set `GAIA_HOME` to relocate the state home explicitly.
+In `GAIA_HOME`, `GAIA_CONFIG_DIR`, `GAIA_CONFIG_FILE` and `GAIA_DAEMON_HOME`
+(the background service's own folder, `<GAIA_HOME>/host` by default), every GAIA
+program expands a leading `~` and variables such as `$NAME` (and `%NAME%` on
+Windows), and treats a blank value as unset.
 Use the config file to set a **default model** once instead of passing `--model` on every
 command.
 
@@ -3792,8 +3796,11 @@ also sends them to your DM. What neither has delivered yet waits in
 `~/.gaia/automations/outbox.json` (shown by `list`; removing or pausing its automation
 drops it, as does `remove "waiting:<id>"`), and with no daemon running the app or the
 bridge runs them itself. Ask GAIA in plain words ("remind
-me at 5pm", "alert me if main breaks", "what are you watching?") and it uses
-these commands through the `automations` skill, asking before every change.
+me at 5pm", "alert me if main breaks", "what are you watching?") and it sets
+them up, asking before every change. One asked for in a chat arrives in that chat
+when the default agent (`gaiacpp`) makes it with its own tools. One made with these
+commands, as the Python agent does, belongs to no chat and arrives in
+**Notifications**.
 
 ```bash
 gaia automation add --name "Stretch" --at 10m --say "Time to stretch"

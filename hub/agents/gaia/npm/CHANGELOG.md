@@ -10,6 +10,15 @@ Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
 
 ### Changed
 
+- **The terminal UI is 0.28.1, up from 0.25.0.** Each release of this package now
+  pins the newest published terminal UI and `gaiacpp` instead of repeating the last
+  pin.
+- **`gaia fetch` lists the agent GAIA will start.** Its JSON names `gaiacpp` or
+  `sidecar`, with `kept` when an installed `gaiacpp` was left in place. For the
+  Python agent whatever is configured, use `gaia fetch --component sidecar`;
+  `fetchAll()` and `gaia serve` still use it. `--sidecar-dir` with `gaiacpp` as the
+  agent is an error. New: `--component gaiacpp`, `fetchForRun`, `fetchGaiacpp`,
+  `ConfigError`.
 - **One question for several files outside the chat's folders.** `gaiacpp` asks
   once for the new files of one step (`write_files`, listed in `args.files`), and
   "always" covers new files in that folder for the chat. Reading several files is
@@ -23,6 +32,17 @@ Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
 
 ### Fixed
 
+- **`npx @amd-gaia/gaia` installs the agent GAIA starts.** It downloaded only the
+  150 MB Python agent, while GAIA starts `gaiacpp` on Windows x64, Linux x64 and
+  Apple-silicon macOS, so setup stopped at "gaiacpp, which is not installed on this
+  PC". It now installs `gaiacpp` into `~/.gaia/bin`, never over a newer one, and
+  skips the Python agent. With `flagship_agent` set to `gaiapy`, and on an Intel Mac,
+  it installs the Python agent as before.
+- **With `GAIA_HOME` set, the agent is installed where GAIA looks for it.** The
+  sidecar and its `.installed` record always went to `~/.gaia/agents/gaia`, so
+  the daemon, which follows `GAIA_HOME` (else `GAIA_CONFIG_DIR`), found no
+  agent. They now go to `$GAIA_HOME/agents/gaia`, with a leading `~` and
+  variables expanded. Without either variable nothing changes.
 - **A reply cut off part-way keeps its text.** When the model server stops while
   `gaiacpp` is answering, `final.answer` is what was already written plus a plain
   sentence, with `failure: "reply_cut"` (or `"model_server_down"` when the server

@@ -908,7 +908,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "What you can do \342\200\272 The app itself \342\200\272 Make it yours",
-     "Light or dark, eight color palettes or your own, and the app in English, Arabic, German, Latin American Spanish or Brazilian Portuguese. **Search settings** finds any option by name. `Ctrl+/` (`\342\214\230/` on macOS) lists every keyboard shortcut.\n"
+     "Light or dark, eight color palettes or your own, and the app in English, Arabic, German, Latin American Spanish or Brazilian Portuguese. **Search settings** finds any option by name. In the desktop app, `Ctrl` and `+` (`\342\214\230` and `+` on macOS) makes everything bigger. `Ctrl+/` (`\342\214\230/` on macOS) lists every keyboard shortcut.\n"
          "\n"
          "Settings",
      "",
@@ -1107,7 +1107,8 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Type while GAIA works \342\200\272 Stopped answers: Continue and Try again",
      "A stopped answer keeps what it wrote so far. **Continue** asks GAIA to carry on\n"
-         "from there, and **Try again** asks the question afresh.\n"
+         "from there, and **Try again** asks the question afresh. The stopped answer goes away only\n"
+         "once the new one is finished.\n"
          "\n"
          "If the model server stops while GAIA is answering, the reply also keeps what it\n"
          "wrote, with a line under it saying the model server stopped. Send your message\n"
@@ -1125,16 +1126,23 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Edit a message or try again",
-     "Hover a sent message and choose **Edit message**, change it and press Enter: GAIA answers the edited message. **Try again** on the latest answer asks the same question again.",
+     "Hover a sent message and choose **Edit message**, change it and press Enter: GAIA answers the edited message. **Try again** on the latest answer asks the same question again. The answer you had stays until the new one is finished.",
      "",
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Edit a message or try again \342\200\272 Edit shortcuts and what gets replaced",
      "To fix a sent message, hover it and choose **Edit message**, or press the up\n"
          "arrow in an empty message box to open your last one. Change the text and press\n"
-         "Enter: GAIA answers the edited message, and the turns after it are replaced.\n"
-         "Escape leaves the message as it was. **Try again** on the latest answer asks\n"
-         "the same question again with the same model.",
+         "Enter: once GAIA has answered the edited message, that answer replaces the old\n"
+         "one and the turns after it. Escape leaves the message as it was. **Try again** on\n"
+         "the latest answer asks the same question again with the same model.\n"
+         "\n"
+         "If the new answer never finishes, nothing is lost: your spending limit was\n"
+         "reached, the provider or your connection failed, you pressed Stop, or GAIA\n"
+         "closed. The earlier answer and the turns after it come back, with their file\n"
+         "changes still undoable, and the failed try is shown under them with the reason\n"
+         "and \"Your earlier answer is still above.\" Press **Try again** there to ask once\n"
+         "more. An answer you stop partway is kept too, below the earlier one.",
      "",
      ""},
     {"agent_ui",
@@ -1989,7 +1997,8 @@ constexpr SectionEntry kSections[] = {
          "\"Timed out\" means nobody answered it, \"Not run, not needed for this request\"\n"
          "means GAIA judged the step unnecessary, and \"Blocked by GAIA\" means one of\n"
          "GAIA's own rules stopped it without asking. A finished turn's line says how many\n"
-         "steps failed, for example \"Ran 3 commands, 1 failed\".",
+         "steps failed, for example \"Ran 3 commands, 1 failed\". It counts only the files\n"
+         "GAIA really wrote. A save cut off when GAIA closed says it \"didn't finish\".",
      "",
      ""},
     {"agent_ui",
@@ -2010,7 +2019,8 @@ constexpr SectionEntry kSections[] = {
          "  **Documents** and **Skills**, then your chats. Memory opens as a page;\n"
          "  Scheduled and Documents open as dialogs over your chat; Connectors and\n"
          "  Skills open their tabs in Settings.\n"
-         "  **Needs you** at the top holds chats waiting on a permission or a question;\n"
+         "  **Needs you** at the top holds chats waiting on a permission or a question, and a chat\n"
+         "  leaves it once there is nothing left to answer: you answered, the time ran out, or the turn ended;\n"
          "  **Pinned** comes next, then Today, Yesterday, Previous 7 days\n"
          "  and older. A mark and a word on each chat say how it stands: **Working**,\n"
          "  **Needs your OK**, **Has a question**, **Ready**, **Stopped** or **Failed**. A finished chat keeps\n"
@@ -2025,8 +2035,12 @@ constexpr SectionEntry kSections[] = {
          "  menu with **Rename**, **Change icon**, **Pin**, **Copy session ID**, **Copy title** and\n"
          "  **Delete**. Deleting a chat hides it at once and shows a toast with **Undo**\n"
          "  for 10 seconds; Undo brings it back where it was. On a phone, each chat has one\n"
-         "  **\342\213\257** button instead of the pencil, pin and delete icons; it opens the same\n"
-         "  menu, and Delete acts at once the same way.",
+         "  **\342\213\257** button instead of the pencil, pin and delete icons; it opens the same",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 Your chats \342\200\272 The sidebar",
+     "  menu, and Delete acts at once the same way.",
      "",
      ""},
     {"agent_ui",
@@ -2112,6 +2126,7 @@ constexpr SectionEntry kSections[] = {
          "| `Ctrl+Shift+B` | Show or hide the browser pane (desktop app) |\n"
          "| `Ctrl+Shift+S` | Select an element in the browser pane |\n"
          "| `` Ctrl+` `` | Show or hide the terminal (desktop app) |\n"
+         "| `Ctrl` and `+`, `-` or `0` | Zoom in, out or back to normal size (desktop app) |\n"
          "\n"
          "On macOS, press `\342\214\230` where this table says `Ctrl`; the app labels its shortcuts that way there. `Ctrl+/` lists every shortcut.",
      "",
@@ -3121,7 +3136,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Close, quit and restart \342\200\272 What happens to work in progress, by case",
-     "A command the reply ran may have started work that keeps going without GAIA, such as a job running in the background. Such a reply says so and offers **Continue** beside Try again. Continue keeps the reply and asks GAIA to pick up from what it already did: GAIA reads the commands it ran and the end of what each printed, so it can check on that job instead of starting a second one. Try again deletes the reply and asks the question from the start.",
+     "A command the reply ran may have started work that keeps going without GAIA, such as a job running in the background. Such a reply says so and offers **Continue** beside Try again. Continue keeps the reply and asks GAIA to pick up from what it already did: GAIA reads the commands it ran and the end of what each printed, so it can check on that job instead of starting a second one. Try again asks the question from the start, and the new answer replaces the reply once it is finished.",
      "",
      ""},
     {"agent_ui",
@@ -3430,6 +3445,21 @@ constexpr SectionEntry kSections[] = {
          "started. Quitting while a command runs asks first. PowerShell, bash and zsh report\n"
          "when a command ends; with another shell the terminal shows no Finished or Failed\n"
          "line and offers **Send what's on screen to GAIA** instead.",
+     "",
+     ""},
+    {"agent_ui",
+     "The desktop app \342\200\272 Text size and zoom",
+     "If GAIA's text is too small to read, zoom in: press `Ctrl` and `+` to make everything bigger. `Ctrl` and `-` makes everything smaller, and `Ctrl` and `0` puts it back to normal size. On a Mac, use `\342\214\230` in place of `Ctrl`. Zoom is also how you change the font size; there is no separate setting for it.",
+     "",
+     ""},
+    {"agent_ui",
+     "The desktop app \342\200\272 Text size and zoom \342\200\272 How far it zooms, and what it leaves alone",
+     "- Zoom changes the whole window, not only the text.\n"
+         "- On Windows and Linux, `Ctrl` and `=` also zooms in, so you don't need `Shift`. Each press is a step of about 10%, from about 60% to 250% of normal size.\n"
+         "- On a Mac, the same three are in the **View** menu: **Zoom In**, **Zoom Out** and **Actual Size**.\n"
+         "- GAIA remembers the size you chose, so it looks the same when you quit and reopen it.\n"
+         "- Pages in the browser pane keep their own size. If the keys do nothing, click in GAIA's own part of the window first.\n"
+         "- These keys belong to the desktop app. If you use GAIA in a web browser, use the browser's own zoom.",
      "",
      ""},
     {"agent_ui",

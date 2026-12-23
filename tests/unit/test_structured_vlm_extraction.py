@@ -476,6 +476,23 @@ def test_a_corrupt_pdf_fails_loudly_naming_the_file(extractor, tmp_path):
     extractor.vlm.extract_from_image.assert_not_called()
 
 
+def test_an_encrypted_pdf_asks_for_the_password(extractor, tmp_path):
+    plain = _write_pdf(tmp_path / "plain.pdf", pages=1)
+    pypdf = pytest.importorskip("pypdf")
+    writer = pypdf.PdfWriter(clone_from=str(plain))
+    writer.encrypt(user_password="secret", owner_password="owner")
+    locked = tmp_path / "locked.pdf"
+    with open(locked, "wb") as f:
+        writer.write(f)
+
+    with pytest.raises(PdfRenderError) as excinfo:
+        extractor.extract(str(locked))
+
+    # The model reads this: it must ask, not try passwords of its own.
+    assert "save an unlocked copy" in str(excinfo.value)
+    assert "Never guess or try passwords" in str(excinfo.value)
+
+
 def test_a_page_that_will_not_render_is_failed_with_its_reason(
     extractor, tmp_path, mocker
 ):
