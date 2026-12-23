@@ -368,6 +368,12 @@
     color: var(--text-primary);
 }
 
+/* Markdown that could not be drawn, shown as it was written. */
+.md-raw {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
 /* Prose keeps a readable line; tables and code may use the whole column. */
 .md-content > :is(p, ul, ol, blockquote, hr, h1, h2, h3, h4, h5, h6, .md-math-display) {
     max-width: var(--read-measure);

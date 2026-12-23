@@ -1290,6 +1290,32 @@ function parseMarkdown(options: MarkdownOptions, cacheKey: string | null): React
     return tree;
 }
 
+/** Text whose Markdown could not be drawn, shown as it was written. */
+function RawMarkdown({ text }: { text: string }) {
+    return <p className="md-p md-raw" dir="auto">{text}</p>;
+}
+
+/** Keeps a message whose Markdown fails to render from taking the whole chat down with it. */
+class MarkdownErrorBoundary extends React.Component<{ text: string; children: React.ReactNode }, { failedText: string | null }> {
+    state: { failedText: string | null } = { failedText: null };
+
+    static getDerivedStateFromError(): { failedText: string | null } {
+        return { failedText: '' };
+    }
+
+    componentDidCatch(error: unknown): void {
+        console.error('[RenderedContent] markdown render failed, showing the raw text:', error);
+        this.setState({ failedText: this.props.text });
+    }
+
+    render(): React.ReactNode {
+        const { failedText } = this.state;
+        // A streaming answer gets a fresh try once its text changes.
+        if (failedText === '' || failedText === this.props.text) return <RawMarkdown text={this.props.text} />;
+        return this.props.children;
+    }
+}
+
 export function RenderedContent({ content, sessionId = null, showCursor, isStreaming = false, writtenFiles = NO_WRITTEN_FILES, skills = null, file = false, keepIndent = false }: {
     content: string;
     /** The chat the content belongs to, so a file link it holds opens with that chat's grants. */
@@ -1314,14 +1340,22 @@ export function RenderedContent({ content, sessionId = null, showCursor, isStrea
     // A streaming reply changes every frame and a skill map is per-chat, so neither is kept.
     // Upload links carry the API base, which moves when the desktop app restarts the backend on a new port.
     const cacheKey = isStreaming || skills ? null : `${getApiBase()}\n${file ? 'f' : '-'}${keepIndent ? 'k' : '-'}${markdown}`;
-    const tree = useMemo(() => parseMarkdown({
-        remarkPlugins,
-        disallowedElements: DISALLOWED,
-        rehypePlugins: REHYPE_PLUGINS,
-        urlTransform: safeUrlTransform,
-        components: skills ? USER_MARKDOWN_COMPONENTS : MARKDOWN_COMPONENTS,
-        children: markdown,
-    }, cacheKey), [remarkPlugins, skills, markdown, cacheKey]);
+    const tree = useMemo(() => {
+        try {
+            return parseMarkdown({
+                remarkPlugins,
+                disallowedElements: DISALLOWED,
+                rehypePlugins: REHYPE_PLUGINS,
+                urlTransform: safeUrlTransform,
+                components: skills ? USER_MARKDOWN_COMPONENTS : MARKDOWN_COMPONENTS,
+                children: markdown,
+            }, cacheKey);
+        } catch (error) {
+            // Deeply nested input (a thousand `>`) overflows the stack while it is parsed.
+            console.error('[RenderedContent] markdown parse failed, showing the raw text:', error);
+            return <RawMarkdown text={content} />;
+        }
+    }, [remarkPlugins, skills, markdown, cacheKey, content]);
     if (!content && !showCursor) return null;
     if (!content && showCursor) return <span className="cursor" />;
 
@@ -1331,7 +1365,7 @@ export function RenderedContent({ content, sessionId = null, showCursor, isStrea
         <CitationChatContext.Provider value={sessionId}>
         <WrittenFilesContext.Provider value={writtenFiles}>
         <div className="md-content">
-            {tree}
+            <MarkdownErrorBoundary text={content}>{tree}</MarkdownErrorBoundary>
             {showCursor && <span className="cursor" />}
         </div>
         </WrittenFilesContext.Provider>
