@@ -4,7 +4,8 @@
 .new-chat {
     position: relative;
     display: flex;
-    align-items: center;
+    /* Safe: too tall for the space left, it runs down, never up over a notice. */
+    align-items: safe center;
     justify-content: center;
     flex: 1;
     min-height: 0;

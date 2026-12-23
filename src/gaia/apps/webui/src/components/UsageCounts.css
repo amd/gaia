@@ -14,7 +14,7 @@
     margin-block-end: 4px;
     color: var(--text-primary);
     font-size: 13px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .usage-counts-fields {
@@ -77,7 +77,7 @@
 }
 
 .usage-counts-card-title {
-    font-weight: 500;
+    font-weight: var(--fw-title);
 }
 
 .usage-counts-card-text,
@@ -100,6 +100,12 @@
 .usage-counts-card .btn-secondary {
     background: var(--bg-card);
     box-shadow: 0 0 0 1px var(--border-light);
+}
+
+/* The shared opening motion clips to its box, and this panel sits outside it. */
+.usage-counts-card details::details-content {
+    overflow: visible;
+    transition: none;
 }
 
 /* Opens over the page: in the flow it would squeeze the chat below it. */
