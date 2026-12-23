@@ -1807,6 +1807,11 @@ SECTIONS = (
     ),
     (
         "agent_ui",
+        "Settings and troubleshooting › Troubleshooting › The disk is full",
+        "When there's no room left, GAIA says **The disk is full**, names the drive, and tells you it couldn't save what you just did: a new chat, a message, a setting, a memory or a document. Nothing already saved is lost.\n\n- **Free some space on that drive**, then do it again. You don't need to restart GAIA. A document that failed for this reason has **Retry**\n- **An answer that couldn't be saved stays on screen** with a note under it. Copy it before you send another message or leave the chat, because GAIA has no other copy\n- **Models take the most room.** Remove ones you don't use in **Settings → Models → Model provider**, under **Manage downloads and disk space**",
+    ),
+    (
+        "agent_ui",
         "Settings and troubleshooting › Troubleshooting › Document indexing fails",
         "- The reason shows under the document in the library. A damaged, password-protected or scanned (no text) PDF is marked **Can't be read**: retrying won't help until you re-export the file, remove the password or run OCR on it\n- Ensure the file is a supported format and does not need a password to open (PDFs with only permission restrictions index fine)\n- A document added while GAIA's model server is stopped stays in the library marked **Waiting**, and GAIA indexes it by itself once the server is back. One added while the server was too busy, or stopped partway through reading it, is marked **Failed** with **Retry**\n- Keep file size under 100MB\n- For PDF image extraction, download the VLM model: `gaia download --agent chat`\n- Two large documents index at a time and the rest wait their turn; small files (under 20 MB) have their own two slots, so they never wait behind big ones. A document that keeps making progress indexes to the end however long it takes. One that makes no progress for 10 minutes stops with an error that says so; to allow longer stalls, set `GAIA_INDEX_TIMEOUT` (seconds without progress) before GAIA starts, e.g. `export GAIA_INDEX_TIMEOUT=1200`",
     ),

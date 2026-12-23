@@ -618,6 +618,8 @@ const messages: Messages = {
     'chatError.unknown': 'Algo salió mal mientras GAIA respondía. Inténtalo de nuevo; si sigue pasando, repórtalo con el enlace de abajo.',
     'chatError.unexpected': '¿Error inesperado?',
     'chatError.report': 'Repórtalo en GitHub',
+    'diskFull.message': 'El disco está lleno ({drive}), así que GAIA no pudo guardar esto; libera espacio en él y podrás continuar.',
+    'diskFull.answerNotSaved': 'El disco está lleno ({drive}), así que GAIA no pudo guardar esta respuesta; cópiala si la necesitas, luego libera espacio y podrás continuar.',
     'chatError.gaiaStopped': 'GAIA se detuvo antes de terminar esta respuesta. Cuando GAIA vuelva a estar en ejecución, presiona Intentar de nuevo.',
     'chatError.liveViewLost': 'Se perdió la vista en vivo de esta respuesta: la conexión con GAIA se cayó {n} veces. Es posible que la respuesta igual termine. Vuelve a abrir este chat en un minuto para verla.',
     'msg.cutOff.interrupted': 'Esta respuesta se interrumpió cuando GAIA se cerró.',
