@@ -19,6 +19,7 @@ from gaia.automations import checks, files, store
 from gaia.automations.timing import (
     TimingError,
     format_interval,
+    on_allowed_day,
     parse_days,
     parse_interval,
     parse_quiet,
@@ -141,6 +142,7 @@ def run_add(
             if not item.repeats:
                 raise store.AutomationError("--days is for a repeating automation.")
             item.days = parse_days(days)
+            item.next_at = on_allowed_day(item.next_at, item.every_seconds, item.days)
         baseline = None
         if item.check:
             # Tried now, so a check that cannot work fails here, not silently later.
@@ -303,6 +305,12 @@ def run_edit(
             changes["days"] = parse_days(days) if days.strip() else ""
         if not changes:
             raise store.AutomationError("Nothing to change; pass what should change.")
+        if item.repeats and changes.keys() & {"every_seconds", "next_at", "days"}:
+            changes["next_at"] = on_allowed_day(
+                changes.get("next_at", item.next_at),
+                changes.get("every_seconds", item.every_seconds),
+                changes.get("days", item.days),
+            )
         item = store.update(item.id, **changes)
     except (store.AutomationError, TimingError, checks.CheckError) as e:
         emit(f"❌ {e}")

@@ -32,6 +32,7 @@ from gaia.automations.timing import (
     day_allowed,
     in_quiet_hours,
     next_slot,
+    on_allowed_day,
 )
 from gaia.logger import get_logger
 
@@ -221,7 +222,7 @@ def take_due(now: float) -> List[Automation]:
                 ready = False
             if ready and item.repeats and not day_allowed(item.days, local):
                 # Not one of its days: on to the next slot, without running.
-                item.next_at = _after(item.next_at, item.every_seconds, now)
+                item.next_at = _next_run(item, now)
                 changed = True
                 ready = False
             if not ready:
@@ -233,7 +234,7 @@ def take_due(now: float) -> List[Automation]:
             if not item.repeats:
                 continue
             # Skip missed slots: one run on return, not one per interval missed.
-            item.next_at = _after(item.next_at, item.every_seconds, now)
+            item.next_at = _next_run(item, now)
             kept.append(item)
         if changed:
             save(kept)
@@ -247,6 +248,11 @@ def _quiet(item: Automation, local: datetime) -> bool:
         # Only a hand edit gets here; the CLI checks quiet hours on the way in.
         log.error("Automation %r has unreadable quiet hours, ignored: %s", item.name, e)
         return False
+
+
+def _next_run(item: Automation, now: float) -> float:
+    slot = _after(item.next_at, item.every_seconds, now)
+    return on_allowed_day(slot, item.every_seconds, item.days)
 
 
 def _after(slot: float, every: int, now: float) -> float:

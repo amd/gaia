@@ -28,6 +28,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
 #include <thread>
 #include <type_traits>
 
@@ -626,6 +627,34 @@ std::string AutomationStore::parseQuiet(const std::string& raw) {
         throw std::invalid_argument("'" + raw + "' is not quiet hours; write it like 22:00-07:00.");
     }
     return text;
+}
+
+double AutomationStore::onAllowedDay(double slot, std::int64_t every, const std::string& days) {
+    if (days.empty() || every <= 0) return slot;
+    constexpr std::int64_t kDay = 86400;
+    const auto allowed = [&](double at) {
+        static const char* const kNames[] = {"sun", "mon", "tue", "wed", "thu", "fri", "sat"};
+        const std::tm tm = toLocalTm(static_cast<std::time_t>(std::floor(at)));
+        return days.find(kNames[tm.tm_wday]) != std::string::npos;
+    };
+    // Whole days are counted on the local clock, so 8am stays 8am across a clock change.
+    const auto next = [&](double at, std::int64_t step) {
+        if (step % kDay != 0) return at + static_cast<double>(step);
+        const double whole = std::floor(at);
+        std::tm tm = toLocalTm(static_cast<std::time_t>(whole));
+        tm.tm_mday += static_cast<int>(step / kDay);
+        tm.tm_isdst = -1;
+        return static_cast<double>(std::mktime(&tm)) + (at - whole);
+    };
+    // A repeat that never lands on one of its days (weekly from a Saturday, mon-fri) moves day by day.
+    const std::int64_t tries = std::max<std::int64_t>(7, 7 * kDay / every + 1);
+    for (const auto& [step, limit] : {std::pair{every, tries}, std::pair{kDay, std::int64_t{7}}}) {
+        double at = slot;
+        for (std::int64_t i = 0; i < limit; ++i, at = next(at, step)) {
+            if (allowed(at)) return at;
+        }
+    }
+    return slot;
 }
 
 std::string AutomationStore::parseDays(const std::string& raw) {
@@ -1511,6 +1540,7 @@ Automation AutomationStore::create(const CreateRequest& req, double nowEpoch) co
         } else {
             item.nextAt = now + static_cast<double>(item.kind == kKindAlert ? 60 : seconds);
         }
+        item.nextAt = onAllowedDay(item.nextAt, seconds, item.days);
     }
 
     // Try the trigger check outside the file lock so broken checks fail on the spot and record a baseline.
@@ -1643,6 +1673,9 @@ Automation AutomationStore::edit(const EditRequest& req, double nowEpoch) const 
     }
     if (!changed) {
         throw std::invalid_argument("Nothing to change; pass at least one field to update.");
+    }
+    if (updated.repeats() && (req.every.has_value() || req.at.has_value() || req.days.has_value())) {
+        updated.nextAt = onAllowedDay(updated.nextAt, updated.everySeconds, updated.days);
     }
 
     items[static_cast<size_t>(idx)] = updated;

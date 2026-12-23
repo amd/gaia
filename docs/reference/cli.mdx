@@ -3812,7 +3812,7 @@ gaia automation edit "main CI" --every 30m
 | `gaia automation add` | `--check` | – | Make it a trigger: one GitHub read run every interval without the AI; the prompt runs only when its output changes. Runs once when added, prints what it shows, and starts from that. Refused if it could change anything. |
 | `gaia automation add` | `--alert` | false | Make it an alert: GAIA judges the prompt every interval and messages only when something needs you. |
 | `gaia automation add` / `gaia automation edit` | `--quiet` | – | Quiet hours like `22:00-07:00`: a run due inside waits until they end. Empty on `edit` removes them. |
-| `gaia automation add` / `gaia automation edit` | `--days` | every day | Only on these days: `mon-fri`, `weekends`, `mon,wed,fri`. A run due on another day is skipped. Empty on `edit` means every day. |
+| `gaia automation add` / `gaia automation edit` | `--days` | every day | Only on these days: `mon-fri`, `weekends`, `mon,wed,fri`. A run that would fall on another day moves to the next allowed one. Empty on `edit` means every day. |
 | `gaia automation edit` | `--rename`, `--prompt`, `--say`, `--every`, `--at`, `--check` | – | Change one, by name or id. |
 | `gaia automation pause` / `gaia automation resume` | – | – | Stop running it without removing it, and start again. |
 | `gaia automation run` | – | – | Run it now, once, on the next upkeep tick. |
