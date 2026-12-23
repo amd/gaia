@@ -179,11 +179,6 @@ bool Agent::queueFollowup(const std::string& text) {
     return true;
 }
 
-void Agent::clearPendingFollowups() {
-    std::lock_guard<std::mutex> lock(followupMutex_);
-    pendingFollowups_.clear();
-}
-
 std::vector<std::string> Agent::takePendingFollowups() {
     std::lock_guard<std::mutex> lock(followupMutex_);
     std::vector<std::string> left(pendingFollowups_.begin(), pendingFollowups_.end());
@@ -4450,9 +4445,6 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
     // Reset state
     executionState_ = AgentState::PLANNING;
-    currentPlan_ = json();
-    currentStep_ = 0;
-    totalPlanSteps_ = 0;
     planIterations_ = 0;
 
     // Build conversation

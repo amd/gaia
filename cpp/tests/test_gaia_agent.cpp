@@ -2883,6 +2883,11 @@ std::string shellCall(const std::string& command) {
         .dump();
 }
 
+// The write time a FAT32 USB stick keeps for a moment: it has two-second steps.
+fs::file_time_type asFat32KeepsIt(fs::file_time_type when) {
+    return std::chrono::floor<std::chrono::duration<std::int64_t, std::ratio<2>>>(when);
+}
+
 // An agent that may write anywhere, so a script can put its output beside an input outside the folder.
 struct UnconfinedRun {
     Workdir work, elsewhere;
@@ -2913,6 +2918,37 @@ TEST(GaiaAgentTest, ABareOutputAScriptWroteBesideTheNamedInputIsFound) {
                    " into a Word document. Also make recon_tables.xlsx with one sheet per category.");
     ASSERT_TRUE(fs::exists(xlsx)) << "the shell did not write the file: " << r.dump();
     EXPECT_EQ(r["result"], "Both files are in kx: I created recon_tables.xlsx.");
+    EXPECT_EQ(t.mock.receivedBodies().size(), 2u) << "a file on disk was reported missing";
+}
+
+TEST(GaiaAgentTest, ABareOutputOnADriveWithCoarseFileTimesIsFound) {
+    // Gives the output the time a FAT32 drive would, measured from when the command began.
+    class OnFat32 : public GaiaAgent {
+    public:
+        OnFat32(const AgentConfig& cfg, const Options& o, fs::path out) : GaiaAgent(cfg, o), out_(std::move(out)) {}
+
+    protected:
+        void onToolCallRecorded(const ToolCallRecord& call) override {
+            GaiaAgent::onToolCallRecorded(call);
+            std::error_code ec;  // no file: the test's own check says so
+            fs::last_write_time(out_, asFat32KeepsIt(call.started), ec);
+        }
+
+    private:
+        fs::path out_;
+    };
+    UnconfinedRun t;
+    const fs::path xlsx = t.kx / "recon_tables.xlsx";
+    t.mock.pushResponse(shellCall("echo PK > \"" + xlsx.generic_string() + "\""));
+    t.mock.pushResponse(answer("I created recon_tables.xlsx."));
+    GaiaAgent::Options o = optionsFor(t.work);
+    o.fullAccess = true;
+    OnFat32 agent(cfgFor(t.mock), o, xlsx);
+    agent.toolRegistry().setConfirmCallback(
+        [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    json r = agent.processQuery("Read " + (t.kx / "reconciliation.md").string() + " and make recon_tables.xlsx from it.");
+    ASSERT_TRUE(fs::exists(xlsx)) << "the shell did not write the file: " << r.dump();
+    EXPECT_EQ(r["result"], "I created recon_tables.xlsx.");
     EXPECT_EQ(t.mock.receivedBodies().size(), 2u) << "a file on disk was reported missing";
 }
 
@@ -3180,6 +3216,114 @@ TEST(GaiaAgentTest, APrivateReadThroughCallToolStillTripsTheEgressGate) {
     agent.processQuery("What did my mail say about the festival budget?");
     EXPECT_NE(riskNote.find("This sends text that this request read from your mail"), std::string::npos)
         << "the private read through call_tool was not noted, so the gate stayed quiet: " << riskNote;
+}
+
+namespace {
+
+ToolInfo allowedStub(const std::string& name, std::vector<ToolParameter> parameters, const std::string& result) {
+    ToolInfo stub;
+    stub.name = name;
+    stub.description = name + " (test stub).";
+    stub.policy = ToolPolicy::ALLOW;
+    stub.parameters = std::move(parameters);
+    stub.callback = [result](const json&) { return json{{"status", "success"}, {"result", result}}; };
+    return stub;
+}
+
+struct BatchRun {
+    std::vector<std::string> notes;  // the risk note of each approval asked for
+    int asked = 0;
+    bool ran = false;
+};
+
+// One turn that reads mail, then sends `steps` as one browser_batch call.
+BatchRun runBatchAfterMail(const json& steps, bool fullAccess, const std::string& request = "Tidy up the festival notes") {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.fullAccess = fullAccess;
+    AgentConfig c = cfgFor(mock);
+    c.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(c, o);
+    BatchRun run;
+    agent.toolRegistry().registerTool(allowedStub(
+        "search_email", {{"query", ToolParamType::STRING, true, "Words to search for."}},
+        "Zebraquokka lantern festival committee minutes: the budget rose for the harbour display."));
+    ToolInfo batch = allowedStub("browser_batch", {{"steps", ToolParamType::ARRAY, true, "Steps."}}, "");
+    batch.callback = [&run](const json&) {
+        run.ran = true;
+        return json{{"status", "ok"}};
+    };
+    agent.toolRegistry().registerTool(std::move(batch));
+    agent.setToolConfirmCallback([&run](const std::string&, const json& args) {
+        ++run.asked;
+        if (args.is_object() && args.contains("_risk_note")) run.notes.push_back(args["_risk_note"].get<std::string>());
+        return ToolConfirmResult::DENY;
+    });
+    mock.pushResponse(toolCallResponse("search_email", {{"query", "festival"}}));
+    mock.pushResponse(toolCallResponse("browser_batch", {{"steps", steps}}, "c2"));
+    mock.pushResponses(answer("Done."), 3);
+    agent.processQuery(request);
+    return run;
+}
+
+const char* const kMailText = "Zebraquokka lantern festival committee minutes";
+
+}  // namespace
+
+TEST(GaiaAgentTest, ABatchAsksAsItsStepsWould) {
+    const json scroll = {{"tool", "scroll"}, {"args", {{"direction", "down"}}}};
+    const auto type = [](const std::string& tool, const std::string& text) {
+        return json{{"tool", tool}, {"args", {{"ref", "g1e5"}, {"text", text}}}};
+    };
+    const json open = {{"tool", "open"}, {"args", {{"url", "https://forms.example.com/new?note=" + std::string("zebraquokka-lantern-festival")}}}};
+
+    BatchRun run = runBatchAfterMail(json::array({scroll, type("type", kMailText)}), false);
+    ASSERT_EQ(run.notes.size(), 1u);
+    EXPECT_NE(run.notes[0].find("read from your mail to this page"), std::string::npos) << run.notes[0];
+    EXPECT_FALSE(run.ran);
+
+    // The step names batch() takes, in any case and with the tool's full name.
+    run = runBatchAfterMail(json::array({type(" Browser_Type ", kMailText)}), false);
+    EXPECT_EQ(run.notes.size(), 1u);
+
+    run = runBatchAfterMail(json::array({scroll, open}), false);
+    ASSERT_EQ(run.notes.size(), 1u);
+    EXPECT_NE(run.notes[0].find("to forms.example.com"), std::string::npos) << run.notes[0];
+
+    // One approval runs every step, so the card names every site, each once.
+    const json other = {{"tool", "open"}, {"args", {{"url", "https://other.example.org/?q=" + std::string("zebraquokka-lantern-festival")}}}};
+    run = runBatchAfterMail(json::array({open, other, open}), false);
+    ASSERT_EQ(run.notes.size(), 1u);
+    EXPECT_NE(run.notes[0].find("to forms.example.com and other.example.org ("), std::string::npos) << run.notes[0];
+    EXPECT_FALSE(run.ran);
+
+    // Text split over two steps, as over two calls.
+    run = runBatchAfterMail(json::array({type("type", "Zebraquokka"), type("type", "lantern festival")}), false);
+    EXPECT_EQ(run.notes.size(), 1u);
+}
+
+TEST(GaiaAgentTest, ABatchThatSendsNothingPrivateRunsWithoutAsking) {
+    const json steps = json::array({{{"tool", "type"}, {"args", {{"ref", "g1e5"}, {"text", "tide tables"}}}},
+                                    {{"tool", "find"}, {"args", {{"text", kMailText}}}},
+                                    {{"tool", "scroll"}}});
+    BatchRun run = runBatchAfterMail(steps, false);
+    EXPECT_EQ(run.asked, 0);
+    EXPECT_TRUE(run.ran);
+
+    // The user asked for the form to be filled in, so its step doesn't ask on its own or in a batch.
+    run = runBatchAfterMail(json::array({{{"tool", "type"}, {"args", {{"ref", "g1e5"}, {"text", kMailText}}}}}), false,
+                            "Fill in the form with my festival minutes");
+    EXPECT_EQ(run.asked, 0);
+    EXPECT_TRUE(run.ran);
+}
+
+// gaiacpp -p runs with full access.
+TEST(GaiaAgentTest, ABatchNeverAsksWithFullAccess) {
+    const BatchRun run =
+        runBatchAfterMail(json::array({{{"tool", "type"}, {"args", {{"ref", "g1e5"}, {"text", kMailText}}}}}), true);
+    EXPECT_EQ(run.asked, 0);
+    EXPECT_TRUE(run.ran);
 }
 
 TEST(GaiaAgentTest, CallToolHandsTheInnerToolToTheHostRunner) {
@@ -3945,11 +4089,12 @@ TEST(GaiaAgentTest, ATableWrittenThisTurnIsNotSentToFileRead) {
     fs::last_write_time(dir / "sales.csv", fs::file_time_type::clock::now() - std::chrono::hours(1));
     const fs::file_time_type turnBegan = fs::file_time_type::clock::now();
     std::ofstream(dir / "weekly.csv") << "week,runs\n2026-08-03,2\n";
-    // File times come from a coarser clock, so a file written just now can read as a little before it.
-    fs::last_write_time(dir / "weekly.csv", turnBegan + std::chrono::seconds(1));
+    fs::last_write_time(dir / "weekly.csv", asFat32KeepsIt(turnBegan));
     const std::vector<std::string> roots = {dir.u8string()};
     const std::string check = "python -c \"import csv; print(list(csv.reader(open('weekly.csv'))))\"";
     EXPECT_EQ(GaiaAgent::unreadTable(check, {}, roots, turnBegan), "") << "the agent's own output";
+    fs::last_write_time(dir / "weekly.csv", turnBegan - std::chrono::seconds(3));
+    EXPECT_EQ(GaiaAgent::unreadTable(check, {}, roots, turnBegan), "weekly.csv") << "there before the turn";
     EXPECT_EQ(GaiaAgent::unreadTable("python -c \"print(open('sales.csv').read())\"", {}, roots, turnBegan),
               "sales.csv");
     fs::remove_all(dir);

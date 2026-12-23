@@ -347,7 +347,8 @@ def test_a_packer_freezes_no_core_only_when_its_run_holds_them(filename, job):
 def test_the_terminal_packages_read_the_runs_cores_by_their_own_name():
     text = (WORKFLOWS / "tui_installers.yml").read_text(encoding="utf-8")
     prefix = "${{ inputs.artifact_prefix }}${{ !inputs.core_from_run && 'tui-' || '' }}"
-    assert text.count(f"pattern: {prefix}gaia-core-*") == 2  # the try and its retry
+    pattern = f"pattern: {prefix}gaia-core-${{{{ matrix.artifacts }}}}"
+    assert text.count(pattern) == 2  # the try and its retry
     assert "tui-gaia-core" not in text
 
 

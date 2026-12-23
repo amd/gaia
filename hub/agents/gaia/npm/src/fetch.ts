@@ -26,6 +26,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { IntegrityError, PlatformError } from "./errors.js";
+import { gaiaHome } from "./home.js";
 import { createLogger } from "./logger.js";
 import { joinUrl } from "./url.js";
 import {
@@ -58,13 +59,13 @@ export const SIDECAR_AGENT_ID = "gaia";
 export const INSTALLED_SENTINEL_NAME = ".installed";
 
 /**
- * The daemon's own sidecar cache — `~/.gaia/agents/gaia/`, mirroring
+ * The daemon's own sidecar cache — `<GAIA home>/agents/gaia/`, mirroring
  * `gaia.daemon.sidecars.fetch.default_cache_dir("gaia")`. Staging the verified
  * sidecar here means the daemon's own fetch is a SHA-256 cache hit instead of a
  * second download. This path is a cross-repo contract with the daemon.
  */
 export function daemonSidecarCacheDir(agentId = SIDECAR_AGENT_ID): string {
-  return path.join(os.homedir(), ".gaia", "agents", agentId);
+  return path.join(gaiaHome(), "agents", agentId);
 }
 
 /**
@@ -443,7 +444,7 @@ export async function fetchBinary(opts: FetchOptions): Promise<FetchResult> {
 export interface FetchAllOptions extends Omit<FetchOptions, "component" | "outDir"> {
   /** Cache dir for the TUI. Defaults to `defaultCacheDir(lock.agentVersion)`. */
   tuiDir?: string;
-  /** Cache dir for the sidecar. Defaults to the daemon's `~/.gaia/agents/gaia`. */
+  /** Cache dir for the sidecar. Defaults to `daemonSidecarCacheDir()`. */
   sidecarDir?: string;
 }
 
