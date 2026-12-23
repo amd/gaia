@@ -182,7 +182,7 @@
 .model-badge.is-device {
     background: var(--accent-dim);
     color: var(--text-primary);
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .model-badge.is-rank {
@@ -252,7 +252,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .model-status-dot {

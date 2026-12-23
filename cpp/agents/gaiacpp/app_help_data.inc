@@ -3648,7 +3648,7 @@ constexpr SectionEntry kSections[] = {
      "settings.general"},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 Settings \342\200\272 General",
-     "**Colors** uses Slate, a neutral gray, by default. Pick one of eight palettes\n"
+     "**Colors** uses Slate, a soft, slightly warm gray, by default. Pick one of eight palettes\n"
          "instead (Stone and ink, Blue marble, Glacier, Forest floor, Sage and mist,\n"
          "Basalt and lichen, Graphite and gold, Dusk), or **Custom** to choose your own\n"
          "accent and background tint. Each works in light and dark, and with custom\n"

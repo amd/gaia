@@ -23,7 +23,7 @@
     padding: 6px 8px 4px;
     color: var(--text-muted);
     font-size: var(--fs-caption);
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .popover-item {

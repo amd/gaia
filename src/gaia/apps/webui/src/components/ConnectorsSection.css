@@ -82,7 +82,7 @@
 
 .connector-tile-name {
     font-size: 13px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .connector-tile-type {
@@ -205,7 +205,7 @@
 
 .oauth-setup-label {
     color: var(--text-primary);
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .oauth-setup-input {
@@ -245,7 +245,7 @@
 .oauth-grant-onconnect-label {
     color: var(--text-primary);
     font-size: 12px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     margin: 0;
 }
 
@@ -334,7 +334,7 @@
 
 .grants-header {
     font-size: var(--fs-label);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     color: var(--text-muted);
     margin-bottom: 8px;
@@ -360,7 +360,7 @@
 
 .grant-agent-card-name {
     font-size: 12px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     color: var(--text-primary);
     margin-bottom: 10px;
@@ -587,7 +587,7 @@
 
 .agent-mcp-server-name {
     font-size: 13px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .agent-mcp-agent-label {
@@ -732,7 +732,7 @@
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-size: 18px;
     letter-spacing: 2px;
-    font-weight: 500;
+    font-weight: var(--fw-title);
     padding: 4px 10px;
     border-radius: 6px;
     background: var(--bg-tertiary);
@@ -890,7 +890,7 @@ p.connector-check { flex-direction: row; align-items: center; gap: 6px; }
 .connector-revealed-title {
     margin: 0;
     font-size: 12.5px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-primary);
 }
 .connector-revealed-body {

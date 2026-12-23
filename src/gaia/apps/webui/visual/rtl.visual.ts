@@ -1108,7 +1108,8 @@ for (const locale of ['en', 'ar']) {
             const gaps = groups.slice(1).map((g, i) => g.getBoundingClientRect().top - groups[i].getBoundingClientRect().bottom);
             const row = css('.sb-row.is-active');
             return {
-                titleSize: css('.sb-row-title').fontSize, titleWeight: css('.sb-row:not(.is-unread) .sb-row-title').fontWeight,
+                titleSize: css('.sb-row-title').fontSize, titleWeight: css('.sb-row:not(.is-unread, .is-active) .sb-row-title').fontWeight,
+                selectedWeight: css('.sb-row.is-active .sb-row-title').fontWeight,
                 navSize: css('.sb-nav-item').fontSize, navWeight: css('.sb-nav-item').fontWeight,
                 labelSize: css('.sb-group-label').fontSize,
                 word: css('.sb-row.is-unread .status-word').color, ready,
@@ -1119,10 +1120,11 @@ for (const locale of ['en', 'ar']) {
             };
         });
         expect(m.titleSize, 'chat title size').toBe('14px');
-        expect(Number(m.titleWeight), 'chat title weight').toBeGreaterThanOrEqual(500);
+        expect(Number(m.titleWeight), 'chat title weight').toBe(400);
         expect(Number(m.unreadWeight), 'an unread chat is no heavier than a read one').toBeGreaterThan(Number(m.titleWeight));
         expect(m.navSize, 'nav label size').toBe('14px');
-        expect(Number(m.navWeight), 'nav label weight').toBeGreaterThanOrEqual(500);
+        expect(Number(m.navWeight), 'nav label weight').toBe(400);
+        expect(Number(m.selectedWeight), 'the selected chat is no heavier than the rest').toBeGreaterThan(Number(m.titleWeight));
         expect(m.labelSize, 'group label size').toBe('11px');
         expect(m.word, 'an unread answer does not say Ready in the ready colour').toBe(m.ready);
         expect(m.pillFill, 'selected row is not the selected surface').toBe(m.pill);
@@ -4035,19 +4037,19 @@ for (const locale of ['en', 'ar']) {
         const titles = modal.locator('.library-group-title');
         await expect(titles).toHaveCount(2);
         await expect(modal.locator('.library-group').first().locator('.doc-row')).toHaveCount(1);
-        // Rows: no border, a bolder name than the muted line under it, and its actions in view without a hover.
+        // Rows: no border, a larger name than the muted line under it, and its actions in view without a hover.
         const look = await modal.locator('.doc-row').first().evaluate((row) => {
             const name = getComputedStyle(row.querySelector('.doc-name')!);
             const meta = getComputedStyle(row.querySelector('.doc-meta')!);
             return {
                 border: getComputedStyle(row).borderTopWidth,
-                nameWeight: Number(name.fontWeight), metaWeight: Number(meta.fontWeight),
+                nameSize: parseFloat(name.fontSize), metaSize: parseFloat(meta.fontSize),
                 nameColor: name.color, metaColor: meta.color,
                 actions: getComputedStyle(row.querySelector('.doc-row-actions')!).opacity,
             };
         });
         expect(look.border).toBe('0px');
-        expect(look.nameWeight).toBeGreaterThan(look.metaWeight);
+        expect(look.nameSize).toBeGreaterThan(look.metaSize);
         expect(look.nameColor).not.toBe(look.metaColor);
         expect(look.actions).toBe('1');
         // A long name loses its middle, so the extension stays in view.

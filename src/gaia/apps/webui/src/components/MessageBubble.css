@@ -323,7 +323,7 @@
     background: color-mix(in srgb, var(--danger) 8%, transparent);
     color: var(--danger);
     font-size: 13px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
 }
 
@@ -601,7 +601,7 @@
     vertical-align: bottom;
     padding-block: 0 0.6em;
     padding-inline: 0 var(--cell-gap);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-secondary);
     white-space: nowrap;
 }
@@ -670,7 +670,7 @@
 .md-content details summary {
     padding: 8px 14px;
     font-size: 13px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-mono);
     color: var(--accent);
     cursor: pointer;
@@ -963,7 +963,7 @@
     text-decoration-style: solid;
 }
 .citation-link {
-    font-weight: 500;
+    font-weight: var(--fw-text);
     overflow-wrap: anywhere;
 }
 .citation-icon {

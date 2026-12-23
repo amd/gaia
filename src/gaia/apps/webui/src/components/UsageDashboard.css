@@ -20,7 +20,7 @@
     flex-shrink: 0;
 }
 .usage-header-left { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
-.usage-header h1 { margin: 0; font-size: 18px; font-weight: 600; color: var(--text-primary); }
+.usage-header h1 { margin: 0; font-size: 18px; font-weight: var(--fw-title); color: var(--text-primary); }
 .usage-private { font-size: 12px; color: var(--text-muted); }
 
 .usage-body { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 20px 24px 40px; }
@@ -32,7 +32,7 @@
 .usage-seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--bg-input); }
 .usage-seg button { padding: 6px 12px; border: 0; background: none; color: var(--text-secondary); font: inherit; font-size: 13px; cursor: pointer; }
 .usage-seg button + button { border-inline-start: 1px solid var(--border); }
-.usage-seg button.is-on { background: var(--bg-active); color: var(--text-primary); font-weight: 600; }
+.usage-seg button.is-on { background: var(--bg-active); color: var(--text-primary); font-weight: var(--fw-title); }
 .usage-seg button:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: -2px; }
 .usage-price-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; max-width: 100%; font-size: 13px; color: var(--text-secondary); }
 .usage-price-pick select {
@@ -57,7 +57,7 @@
     min-width: 0;
 }
 .usage-kpi-label { font-size: 12px; color: var(--text-secondary); }
-.usage-kpi-value { font-size: 24px; font-weight: 650; color: var(--text-primary); justify-self: start; }
+.usage-kpi-value { font-size: 24px; font-weight: var(--fw-title); color: var(--text-primary); justify-self: start; }
 .usage-kpi-sub { font-size: 12px; color: var(--text-muted); }
 .usage-kpi.is-saved .usage-kpi-value { color: var(--accent-green); }
 
@@ -71,7 +71,7 @@
     border-block-start: 1px solid var(--border-light);
 }
 .usage-panel-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; }
-.usage-panel h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--text-primary); }
+.usage-panel h2 { margin: 0; font-size: 15px; font-weight: var(--fw-title); color: var(--text-primary); }
 .usage-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--text-secondary); }
 .usage-dot { display: inline-block; width: 8px; height: 8px; margin-inline-end: 6px; border-radius: 2px; }
 .usage-two { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 24px; }
@@ -96,7 +96,7 @@
 .usage-dot.tone-blue { background: var(--accent-blue); }
 .usage-dot.tone-purple { background: var(--accent-purple); }
 .usage-slower { fill: var(--accent-yellow-dim); }
-.usage-chart .usage-slower-label { fill: var(--accent-yellow); font-weight: 600; }
+.usage-chart .usage-slower-label { fill: var(--accent-yellow); font-weight: var(--fw-title); }
 
 .usage-split { display: grid; gap: 10px; }
 .usage-split-row { display: grid; grid-template-columns: minmax(0, 17em) minmax(0, 1fr) 4.5em; align-items: center; gap: 10px; font-size: 13px; color: var(--text-primary); }
@@ -119,12 +119,12 @@
 .usage-math div { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
 .usage-math dt { color: var(--text-secondary); overflow-wrap: anywhere; }
 .usage-math dd { margin: 0; color: var(--text-primary); overflow-wrap: anywhere; }
-.usage-math-total { padding-top: 4px; border-top: 1px solid var(--border-light); font-weight: 600; }
+.usage-math-total { padding-top: 4px; border-top: 1px solid var(--border-light); font-weight: var(--fw-title); }
 
 .usage-table-wrap { overflow-x: auto; border-block: 1px solid var(--border-light); }
 .usage-table { width: 100%; border-collapse: collapse; font-size: 13px; color: var(--text-primary); }
 .usage-table th, .usage-table td { padding: 9px 12px; border-top: 1px solid var(--border-light); text-align: start; white-space: nowrap; }
-.usage-table thead th { border-top: 0; font-size: 12px; font-weight: 600; color: var(--text-muted); }
+.usage-table thead th { border-top: 0; font-size: 12px; font-weight: var(--fw-text); color: var(--text-muted); }
 .usage-table .num { text-align: end; }
 
 .usage-info {
@@ -139,7 +139,7 @@
     border-radius: 50%;
     background: none;
     color: var(--text-muted);
-    font: 600 10px var(--font-sans);
+    font: var(--fw-title) 10px var(--font-sans);
     vertical-align: 2px;
     cursor: help;
 }

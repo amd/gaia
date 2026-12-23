@@ -64,7 +64,7 @@
 
 .new-chat-setup-failed-title {
     color: var(--danger);
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .new-chat-setup-failed-error {

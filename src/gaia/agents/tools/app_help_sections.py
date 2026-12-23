@@ -1568,7 +1568,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Settings and troubleshooting › Settings › General",
-        "**Colors** uses Slate, a neutral gray, by default. Pick one of eight palettes\ninstead (Stone and ink, Blue marble, Glacier, Forest floor, Sage and mist,\nBasalt and lichen, Graphite and gold, Dusk), or **Custom** to choose your own\naccent and background tint. Each works in light and dark, and with custom\ncolors the text shades adjust on their own so everything stays readable.",
+        "**Colors** uses Slate, a soft, slightly warm gray, by default. Pick one of eight palettes\ninstead (Stone and ink, Blue marble, Glacier, Forest floor, Sage and mist,\nBasalt and lichen, Graphite and gold, Dusk), or **Custom** to choose your own\naccent and background tint. Each works in light and dark, and with custom\ncolors the text shades adjust on their own so everything stays readable.",
     ),
     (
         "agent_ui",
