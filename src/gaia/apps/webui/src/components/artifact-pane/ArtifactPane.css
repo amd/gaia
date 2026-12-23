@@ -154,7 +154,7 @@
     min-width: 0;
     padding: 6px 8px;
     font: inherit;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: inherit;
     border-radius: var(--radius-md);
 }
@@ -223,7 +223,7 @@
     padding: 3px 10px;
     font: inherit;
     font-size: 12px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-secondary);
     border-radius: 6px;
 }
@@ -437,7 +437,7 @@
     font-size: 12px;
     line-height: 1.5;
 }
-.doc-group-count { font-size: 15px; font-weight: 600; }
+.doc-group-count { font-size: 15px; font-weight: var(--fw-title); }
 .doc-group-shown { color: var(--accent); }
 .doc-group-note { color: var(--text-muted); }
 .doc-group-failed {

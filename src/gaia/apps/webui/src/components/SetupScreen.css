@@ -23,7 +23,7 @@
     margin-inline-start: 10px;
     color: var(--text-primary);
     font-size: 15px;
-    font-weight: 600;
+    font-weight: var(--fw-title);
 }
 
 .setup-rail-list {
@@ -61,7 +61,7 @@ button.setup-rail-step:hover,
 .setup-rail-step.is-shown {
     background: var(--bg-selected);
     color: var(--text-primary);
-    font-weight: 500;
+    font-weight: var(--fw-title);
 }
 
 .setup-rail-num {
@@ -248,7 +248,7 @@ button.setup-rail-step:hover,
 .setup-eyebrow {
     color: var(--accent);
     font-size: 12.5px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .setup-hero-title {
@@ -257,7 +257,7 @@ button.setup-rail-step:hover,
     gap: 10px;
     color: var(--text-primary);
     font-size: 16px;
-    font-weight: 600;
+    font-weight: var(--fw-title);
 }
 
 .setup-hero-title svg {
@@ -287,7 +287,7 @@ button.setup-rail-step:hover,
     grid-area: 1 / 2;
     color: var(--text-primary);
     font-size: 14px;
-    font-weight: 600;
+    font-weight: var(--fw-title);
     overflow-wrap: anywhere;
 }
 
@@ -358,7 +358,7 @@ button.setup-rail-step:hover,
     justify-content: space-between;
     gap: 12px;
     color: var(--text-primary);
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .setup-rows {
@@ -499,7 +499,7 @@ button.setup-rail-step:hover,
 .setup-content-name {
     color: var(--text-primary);
     font-size: 13.5px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .setup-content-note,
@@ -548,7 +548,7 @@ button.setup-rail-step:hover,
 .setup-key-label {
     color: var(--text-primary);
     font-size: 13px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .setup-key-row {
@@ -695,7 +695,7 @@ button.setup-rail-step:hover,
 .setup-title {
     color: var(--text-primary);
     font-size: 27px;
-    font-weight: 600;
+    font-weight: var(--fw-title);
     letter-spacing: -0.01em;
     line-height: 1.2;
     text-wrap: balance;
@@ -768,7 +768,7 @@ button.setup-rail-step:hover,
 .setup-choice-title {
     display: block;
     font-size: 14px;
-    font-weight: 500;
+    font-weight: var(--fw-title);
 }
 
 .setup-choice-note {
@@ -833,7 +833,7 @@ label.setup-choice {
     border-radius: var(--radius-full);
     color: var(--accent);
     font-size: 11px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     vertical-align: 1px;
 }
 
@@ -961,7 +961,7 @@ div.setup-error > details {
 
 .setup-first-title {
     font-size: 16px;
-    font-weight: 600;
+    font-weight: var(--fw-title);
 }
 
 .setup-first .start-cards {
@@ -1010,7 +1010,7 @@ div.setup-error > details {
 .setup-help-title {
     color: var(--text-primary);
     font-size: 14px;
-    font-weight: 600;
+    font-weight: var(--fw-title);
 }
 
 .setup-report {
@@ -1115,7 +1115,7 @@ div.setup-error > details {
     margin: 8px 0 0;
     color: var(--text-secondary);
     font-size: 11px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     letter-spacing: 0.04em;
     text-transform: uppercase;
 }
@@ -1217,7 +1217,7 @@ div.setup-error > details {
 
 .found-glance dd {
     font-size: 14.5px;
-    font-weight: 600;
+    font-weight: var(--fw-title);
 }
 
 .found-muted {
@@ -1233,7 +1233,7 @@ div.setup-error > details {
     background: var(--bg-tertiary);
     color: var(--text-secondary);
     font-size: 11px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     vertical-align: 1px;
 }
 

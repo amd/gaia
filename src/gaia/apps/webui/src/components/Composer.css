@@ -253,7 +253,7 @@
     background: var(--action-fill);
     color: var(--action-fill-text);
     font-size: var(--fs-label);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     white-space: nowrap;
     flex-shrink: 0;
     transition: background var(--duration-fast) var(--ease), transform var(--duration) var(--ease-spring);
@@ -277,7 +277,7 @@
     border-radius: var(--radius-full);
     color: var(--text-secondary);
     font-size: var(--fs-label);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     white-space: nowrap;
 }
 
@@ -481,7 +481,7 @@
     border-radius: var(--radius-md);
     color: var(--text-secondary);
     font-size: var(--fs-label);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     white-space: nowrap;
 }
 
@@ -594,7 +594,7 @@
 
 .skill-menu-row.is-selected { background: var(--bg-hover); }
 
-.skill-menu-name { flex: none; font-weight: 500; }
+.skill-menu-name { flex: none; font-weight: var(--fw-text); }
 
 .skill-menu-desc {
     min-width: 0;

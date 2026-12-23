@@ -124,7 +124,7 @@
 
 .resource-label {
     font-size: 12px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: clip;
@@ -141,7 +141,7 @@
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
 }
-.resource-value { color: var(--text-primary); font-weight: 600; }
+.resource-value { color: var(--text-primary); font-weight: var(--fw-title); }
 .resource-sr-only {
     position: absolute;
     width: 1px;

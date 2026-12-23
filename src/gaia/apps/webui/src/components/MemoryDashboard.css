@@ -40,7 +40,7 @@
     display: flex; align-items: center; gap: 12px;
 }
 .memory-dashboard-header h1 {
-    font-size: 15px; font-weight: 500; font-family: var(--font-sans);
+    font-size: 15px; font-weight: var(--fw-title); font-family: var(--font-sans);
     color: var(--text-primary);
 }
 .memory-dashboard-header-actions {
@@ -68,7 +68,7 @@
 
 .mem-section-title {
     font-size: 13px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     letter-spacing: 0;
     color: var(--text-secondary);
@@ -102,7 +102,7 @@
     border: 1px solid var(--border);
     border-radius: var(--radius-full);
     font-size: 10px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-secondary);
     letter-spacing: 0;
     font-family: var(--font-sans);
@@ -111,7 +111,7 @@
     display: inline-flex; align-items: center; gap: 5px;
     padding: 4px 10px;
     font-size: 11px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     letter-spacing: 0.5px;
     border-radius: var(--radius-md);
@@ -137,7 +137,7 @@
 .mem-range-tab {
     padding: 3px 10px;
     font-size: 10px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     letter-spacing: 0.5px;
     border: none;
@@ -166,14 +166,14 @@
 
 .mem-stat-value {
     font-size: 28px;
-    font-weight: 500;
+    font-weight: var(--fw-title);
     font-family: var(--font-display);
     color: var(--text-primary);
     line-height: 1.1;
 }
 .mem-stat-label {
     font-size: 12px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-secondary);
     margin-top: 4px;
     font-family: var(--font-sans);
@@ -309,7 +309,7 @@
 .mem-category-pill {
     padding: 4px 11px;
     font-size: 11px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     letter-spacing: 0.5px;
     border-radius: var(--radius-full);
@@ -395,7 +395,7 @@
     text-align: start;
     padding: 8px 12px;
     font-size: 10px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     letter-spacing: 0;
     color: var(--text-muted);
@@ -428,7 +428,7 @@
     display: inline-block;
     padding: 2px 8px;
     font-size: 10px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     letter-spacing: 0.5px;
     border-radius: var(--radius-full);
@@ -539,7 +539,7 @@
 .mem-row-action-btn.delete:hover,
 .mem-row-action-btn.delete.is-confirm { color: var(--danger); }
 .mem-row-action-btn.is-confirm { width: auto; padding: 0 6px; }
-.mem-row-delete-label { font-size: 11px; font-weight: 500; }
+.mem-row-delete-label { font-size: 11px; font-weight: var(--fw-text); }
 
 /* Pagination */
 .mem-pagination {
@@ -584,7 +584,7 @@
     text-align: start;
     padding: 8px 12px;
     font-size: 10px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     letter-spacing: 0;
     color: var(--text-muted);
@@ -608,12 +608,12 @@
 }
 
 .mem-tool-name {
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-primary);
 }
 
 .mem-success-rate {
-    font-weight: 500;
+    font-weight: var(--fw-title);
 }
 .mem-success-rate.high { color: var(--accent-green); }
 .mem-success-rate.medium { color: var(--accent-yellow); }
@@ -703,7 +703,7 @@
 }
 .mem-conv-session-id {
     font-size: 12px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-primary);
     overflow: hidden;
     text-overflow: clip;
@@ -782,7 +782,7 @@
 }
 .mem-conv-turn-role {
     font-size: 10px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     letter-spacing: 0;
     margin-bottom: 4px;
@@ -908,7 +908,7 @@
 }
 .mem-inline-form-row label {
     font-size: 11px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     letter-spacing: 0;
     color: var(--text-muted);
@@ -978,7 +978,7 @@
 }
 .mem-detail-label {
     font-size: 10px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     letter-spacing: 0;
     color: var(--text-muted);
@@ -1224,7 +1224,7 @@
 }
 .mem-setting-label {
     font-size: 12px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-primary);
 }
 .mem-setting-desc {
@@ -1239,7 +1239,7 @@
     padding: 5px 12px;
     border-radius: 6px;
     font-size: 11px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     border: 1px solid var(--danger);
     color: var(--danger);
     background: transparent;
@@ -1282,7 +1282,7 @@
     border: none;
     background: none;
     font-size: 13px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     color: var(--text-muted);
     cursor: pointer;
@@ -1313,7 +1313,7 @@
 }
 .mem-profile-card-title {
     font-size: 13px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     color: var(--text-primary);
     display: flex;
@@ -1401,7 +1401,7 @@
 }
 .mem-review-header {
     font-size: 11px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     letter-spacing: 0;
     color: var(--text-muted);
@@ -1467,7 +1467,7 @@
     flex-shrink: 0;
     font-size: 10px;
     font-family: var(--font-sans);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     padding: 2px 8px;
     border-radius: var(--radius-sm);
 }
@@ -1582,13 +1582,13 @@
 }
 .mem-goals-stat-pill {
     display: flex; align-items: center; gap: 6px;
-    font-size: 12px; font-weight: 500;
+    font-size: 12px; font-weight: var(--fw-text);
 }
 .mem-goals-stat-pill::before {
     content: ''; width: 8px; height: 8px; border-radius: 50%;
     background: var(--text-muted);
 }
-.mem-goals-stat-n { font-size: 16px; font-weight: 500; }
+.mem-goals-stat-n { font-size: 16px; font-weight: var(--fw-title); }
 .mem-goals-stat-label { opacity: 0.7; text-transform: capitalize; }
 
 /* Status colors */
@@ -1607,13 +1607,13 @@
 }
 .mem-goals-approval-title {
     display: flex; align-items: center; gap: 6px;
-    font-size: 12px; font-weight: 500; opacity: 0.85;
+    font-size: 12px; font-weight: var(--fw-text); opacity: 0.85;
 }
 .mem-goals-approval-item {
     display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
 }
 .mem-goals-approval-text { display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
-.mem-goals-approval-text strong { font-weight: 500; }
+.mem-goals-approval-text strong { font-weight: var(--fw-title); }
 .mem-goals-approval-text span { opacity: 0.7; font-size: 12px; }
 .mem-goals-approval-actions { display: flex; gap: 6px; flex-shrink: 0; }
 
@@ -1689,11 +1689,11 @@ textarea.mem-input { resize: vertical; }
 .mem-goal-status-dot.status-failed      { background: var(--danger); }
 
 .mem-goal-title {
-    font-size: 13px; font-weight: 500;
+    font-size: 13px; font-weight: var(--fw-text);
     white-space: nowrap; overflow: hidden; text-overflow: clip; animation: fade-cut-inline both; animation-timeline: scroll(self inline);
 }
 .mem-goal-priority {
-    font-size: 11px; padding: 1px 6px; border-radius: 10px; font-weight: 500; flex-shrink: 0;
+    font-size: 11px; padding: 1px 6px; border-radius: 10px; font-weight: var(--fw-text); flex-shrink: 0;
 }
 .mem-priority-high   { background: color-mix(in srgb, var(--danger) 15%, transparent); }
 .mem-priority-medium { background: color-mix(in srgb, var(--accent-yellow) 15%, transparent); }
@@ -1761,7 +1761,7 @@ textarea.mem-input { resize: vertical; }
 .mem-tab-badge {
     display: inline-flex; align-items: center; justify-content: center;
     min-width: 16px; height: 16px; padding: 0 4px;
-    border-radius: 8px; font-size: 10px; font-weight: 500;
+    border-radius: 8px; font-size: 10px; font-weight: var(--fw-text);
     background: var(--accent-yellow); color: var(--text-inverse);
     margin-inline-start: 2px;
 }
@@ -1790,7 +1790,7 @@ textarea.mem-input { resize: vertical; }
 /* ── About you: what GAIA knows about the user ─────────────────────── */
 .mem-about-title {
     font-size: 20px;
-    font-weight: 500;
+    font-weight: var(--fw-title);
     color: var(--text-primary);
     margin: 4px 0 6px;
 }
@@ -1820,7 +1820,7 @@ textarea.mem-input { resize: vertical; }
 }
 .mem-about-group-title {
     font-size: 12px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     letter-spacing: 0.5px;
     color: var(--text-muted);
     margin: 0 0 8px;
@@ -1855,7 +1855,7 @@ textarea.mem-input { resize: vertical; }
     display: block;
     margin-top: 2px;
     font-size: 12px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-secondary);
 }
 .mem-about-due.is-overdue { color: var(--danger); }
@@ -1918,7 +1918,7 @@ textarea.mem-input { resize: vertical; }
     border: none;
     padding: 0;
     font: inherit;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--accent);
     cursor: pointer;
     white-space: nowrap;
