@@ -29,6 +29,8 @@ app.whenReady().then(async () => {
   await win.loadURL("data:text/html,<!doctype html><title>Page</title><h1>Page</h1>");
   win.showInactive();
   const cdp = new TabCdp(win.webContents);
+  // A CI machine may ask for reduced motion, which stills the cursor.
+  await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "no-preference" }] });
   const cursor = new AgentCursor(cdp);
 
   const look = async () => {
