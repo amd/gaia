@@ -26,7 +26,7 @@ const STATUS_LABEL: Record<Schedule['status'], MessageKey> = {
     cancelled: 'schedules.status.cancelled',
 };
 
-import { describeSchedule, formatClock, formatNextRun, formatTime, formatTimeOfDay, isCountdownRange } from '../utils/scheduleText';
+import { describeSchedule, formatClock, formatNextRun, formatTime, formatTimeOfDay, isCountdownRange, nextRunLine } from '../utils/scheduleText';
 import { setVisibleInterval } from '../utils/visibleInterval';
 import { StatusEyes } from './StatusEyes';
 
@@ -160,7 +160,7 @@ function ScheduleCard({ schedule, onEdit, onDelete }: { schedule: Schedule; onEd
                 <span>{t('schedules.card.runs', { n: schedule.run_count })}</span>
                 {schedule.error_count > 0 && <span>{t('schedules.card.errors', { n: schedule.error_count })}</span>}
                 <span>{t.compose((say, code) => say('schedules.card.last', { when: formatTime(schedule.last_run_at, say, undefined, dateLocale(translator(code))) }))}</span>
-                <span>{t.compose((say, code) => say('schedules.card.next', { when: schedule.status === 'paused' ? say('schedules.status.paused') : formatNextRun(schedule.next_run_at, now, say, dateLocale(translator(code))) }))}</span>
+                <span>{t.compose((say, code) => schedule.status === 'paused' ? say('schedules.card.next', { when: say('schedules.status.paused') }) : nextRunLine(schedule.next_run_at, now, say, dateLocale(translator(code))))}</span>
             </div>
             {schedule.last_error && !(isSelected && !resultsLoading && results.some((r) => r.error)) && (
                 <div className="schedule-card-error">{t('schedules.card.lastFailed', { error: schedule.last_error })}</div>
@@ -249,7 +249,7 @@ function AutomationCard({ item, onDelete }: { item: Automation; onDelete: (item:
                 {repeat && <span title={repeat}><Clock size={11} /> {repeat}</span>}
                 <span>{t('schedules.card.runs', { n: item.runs })}</span>
                 <span>{t.compose((say, code) => say('schedules.card.last', { when: formatTime(epochIso(item.last_run_at), say, undefined, dateLocale(translator(code))) }))}</span>
-                <span>{t.compose((say, code) => say('schedules.card.next', { when: item.paused ? say('schedules.status.paused') : formatNextRun(epochIso(item.next_at), undefined, say, dateLocale(translator(code))) }))}</span>
+                <span>{t.compose((say, code) => item.paused ? say('schedules.card.next', { when: say('schedules.status.paused') }) : nextRunLine(epochIso(item.next_at), undefined, say, dateLocale(translator(code))))}</span>
             </div>
             {item.failures > 0 && (
                 <div className="schedule-card-error">{t.plural('settings.automations.failing', item.failures)}</div>

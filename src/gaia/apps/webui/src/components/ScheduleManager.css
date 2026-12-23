@@ -532,3 +532,4 @@
     font-size: 12px;
     color: var(--text-muted);
 }
+.schedule-delivery-note .btn-sm { flex-shrink: 0; white-space: nowrap; }
