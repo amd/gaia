@@ -904,7 +904,7 @@ def _warn_below_floor(agent: Any, budget: int) -> None:
         "_compaction_floor_warned",
         "Chat summaries are on, but this model's history budget (%d tokens) is "
         "under the %d a summary needs, so older turns are dropped instead. "
-        "Raise the context window (Settings > Agent) to summarize them.",
+        "Raise the context window (Settings > Models) to summarize them.",
         budget,
         MIN_BUDGET,
     )

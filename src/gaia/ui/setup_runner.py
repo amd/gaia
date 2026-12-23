@@ -1960,7 +1960,7 @@ class SetupRunner:
             try:
                 features.settle(free_models=True)
             except (GaiaConfigError, ValueError) as e:
-                run.note(f"Settings › Features could not be applied: {e}")
+                run.note(f"Settings › Abilities could not be applied: {e}")
 
     def _test_agent(self, run: SetupRun) -> Optional[str]:
         """One real turn through the agent, on the model chat will open on:

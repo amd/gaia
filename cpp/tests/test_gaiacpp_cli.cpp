@@ -1411,6 +1411,20 @@ SentPrompt sentPrompt(const std::string& body) {
 }
 }  // namespace
 
+TEST_F(GaiacppCli, HeadlessRunsKeepTheirFullChecking) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(finalAnswer("plain"), 50, 0, 5));
+    ASSERT_EQ(run(mock, "").exitCode, 0);
+    const std::string system = sentPrompt(mock.receivedBodies().at(0)).system;
+    EXPECT_NE(system.find("5. Verify. After a change, re-read the file, run the test or the program, and look at the "
+                          "output.\n6. Keep going"), std::string::npos);
+    EXPECT_NE(system.find("it is where the user asked, it opens (load a workbook, deck or document with its library; "
+                          "parse a CSV or JSON), and it holds what was asked. Make or fix"), std::string::npos);
+    EXPECT_NE(system.find("1. Look before you answer. If the request names files or a folder, list and read them first. "
+                          "Never say a file or fact does not exist without checking."), std::string::npos);
+    EXPECT_EQ(system.find("without asking the user for more"), std::string::npos);
+}
+
 TEST_F(GaiacppCli, AppendSystemPromptGoesLastAndLeavesTheAgentsOwnPromptAndToolsAsTheyWere) {
     bench::MockLlmServer mock;
     mock.pushResponse(withUsage(finalAnswer("plain"), 50, 0, 5));
@@ -2975,6 +2989,23 @@ TEST_F(GaiacppCli, AHostedModelThatRefusesTheSavedEffortRunsWithoutIt) {
     EXPECT_EQ(sent, (std::vector<std::string>{"high", "-", "-"})) << "asked once, then left out for the run";
     EXPECT_NE((r.stdout_output + r.stderr_output).find("cloud_reasoning_effort"), std::string::npos)
         << "the user is told: " << r.stderr_output;
+}
+
+// Only a refusal that names the effort is the effort's doing; any other 400 is the user's to see.
+TEST_F(GaiacppCli, AHostedModelsOther400KeepsTheSavedEffortAndSurfaces) {
+    fs::create_directories(dir_ / "gaia-home");
+    std::ofstream(dir_ / "gaia-home" / "config.json") << json{{"cloud_reasoning_effort", "high"}}.dump();
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"error":{"message":"tools[0].function.parameters is not a valid schema"}})", 400);
+    mock.pushResponse(withUsage(finalAnswer("never asked"), 100, 0, 5));
+    const gaia::ProcessResult r = run(mock, "", " -m fireworks.some-model --no-final-check");
+    const std::string said = r.stdout_output + r.stderr_output;
+    EXPECT_NE(r.exitCode, 0) << said;
+    std::vector<std::string> sent;
+    for (const auto& b : mock.receivedBodies()) sent.push_back(json::parse(b).value("reasoning_effort", "-"));
+    EXPECT_EQ(sent, (std::vector<std::string>{"high"})) << "not asked again without the effort";
+    EXPECT_NE(said.find("not a valid schema"), std::string::npos) << said;
+    EXPECT_EQ(said.find("runs without one"), std::string::npos) << "the effort is not blamed: " << said;
 }
 
 TEST_F(GaiacppCli, PrintModeHonorsSavedThinkingLevelAndFlagOverridesIt) {

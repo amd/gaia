@@ -63,7 +63,7 @@ from gaia.stream_timeout import (
     STREAM_TIMEOUT_ENV,
     stream_timeout_from_env,
 )
-from gaia.tls import client_ssl_context
+from gaia.tls import blocking_verify, client_ssl_context
 from gaia.ui.error_wording import connection_dropped, plain_error
 from gaia.ui.memory_settings import memory_enabled
 from gaia.ui.security import FLAGSHIP_AGENT_ID
@@ -442,8 +442,8 @@ def writing_tool_registry(handler=None):
                 raise TimeoutError(
                     "Another chat has been setting up its agent for over "
                     f"{_REGISTRY_WAIT_LIMIT_S:.0f}s, most likely waiting on an "
-                    "MCP server that does not answer. Check Settings -> MCP "
-                    "servers, then send the message again."
+                    "MCP server that does not answer. Check Settings > "
+                    "Connectors, then send the message again."
                 )
     try:
         yield
@@ -604,7 +604,7 @@ def _refuse_unrunnable_model(model_id: str) -> None:
     raise LemonadeModelUnavailableError(
         user_message=(
             f"{display_name(model_id)} can't run on this PC: {reason.rstrip('.')}. "
-            "Open Settings › Model provider to fix it on the model's card, or switch to "
+            "Open Settings › Models › Model provider to fix it on the model's card, or switch to "
             "another model there."
         )
     )
@@ -1860,7 +1860,7 @@ def _runs_on_this_pc(model_id: Optional[str]) -> bool:
             raise LemonadeClientError(
                 "Lemonade's model list came back in an unexpected shape, so GAIA "
                 f"can't confirm '{model_id}' runs on this PC. Restart Lemonade in "
-                "Settings > Setup and try again."
+                "Settings > Models > Setup and try again."
             )
         return catalog
 
@@ -3115,10 +3115,35 @@ def _marked_stopped_reply(model_messages: Optional[list]) -> Optional[str]:
     return None
 
 
-def model_context_messages(db, session_id: str) -> list:
-    """The session's messages as a model reads them: stopped replies withdrawn."""
+def _automation_turn(message: dict) -> list:
+    """What an automation posted in the chat, as a turn, so the user can ask about it."""
+    name = json.loads(message["automation"])["name"]
+    return [
+        {
+            "role": "user",
+            "content": f"(GAIA's automation {name!r} posted the next message by "
+            "itself; the user typed nothing.)",
+        },
+        {"role": "assistant", "content": message["content"]},
+    ]
+
+
+def model_context_messages(db, session_id: str, *, automations: bool = True) -> list:
+    """The session's messages as a model reads them: stopped replies withdrawn.
+
+    What automations posted is included unless *automations* is false.
+    """
     messages = []
+    waiting: list = []
     for message in db.get_context_messages(session_id):
+        if message.get("automation"):
+            if automations:
+                waiting += _automation_turn(message)
+            # One that landed mid-turn goes after that turn's reply.
+            if not (messages and messages[-1].get("role") == "user"):
+                messages += waiting
+                waiting = []
+            continue
         if message.get("role") == "assistant":
             reply = _withdrawn_reply(
                 message.get("content") or ""
@@ -3132,7 +3157,10 @@ def model_context_messages(db, session_id: str) -> list:
                     ),
                 }
         messages.append(message)
-    return messages
+        if message.get("role") == "assistant":
+            messages += waiting
+            waiting = []
+    return messages + waiting
 
 
 def model_turns(agent, db, session_id: str) -> list:
@@ -3284,7 +3312,7 @@ def _cloud_not_connected_text(model_id: str) -> str:
 
     return (
         f"{display_name(model_id)} isn't connected, so GAIA can't answer. "
-        f"Reconnect {cloud_provider_name(model_id)} under Settings > Model provider, "
+        f"Reconnect {cloud_provider_name(model_id)} under Settings > Models > Model provider, "
         "or pick another model."
     )
 
@@ -3308,20 +3336,20 @@ def _missing_local_model_text(init_body: dict) -> str:
         if cloud_blocked():
             return (
                 f"Local only is on, so {name} can't answer. Pick a local model "
-                "under Settings > Model provider, or turn off Local only under Settings > "
-                "Privacy."
+                "under Settings > Models > Model provider, or turn off Local only under Settings > "
+                "Safety and privacy."
             )
         return _cloud_not_connected_text(model_id)
     name = friendly_name(model_id)
     if cloud_blocked():
         return (
             f"Local only is on and {name} isn't downloaded yet, so GAIA can't "
-            "answer. Get a local model under Settings > Model provider, or turn off Local "
-            "only under Settings > Privacy to use a cloud model."
+            "answer. Get a local model under Settings > Models > Model provider, or turn off Local "
+            "only under Settings > Safety and privacy to use a cloud model."
         )
     return (
         f"{name} isn't downloaded yet, so GAIA can't answer. Get it, or pick "
-        "another model, under Settings > Model provider."
+        "another model, under Settings > Models > Model provider."
     )
 
 
@@ -3364,7 +3392,7 @@ def _replay_cloud_key_for_relay(sse_handler, model_id: str | None) -> bool:
                 "type": "status",
                 "message": _agent_ui_wording(
                     f"Could not reconnect {cloud_provider_name(model_id)}: {exc}. If the answer says "
-                    "the model is unavailable, reconnect it in Settings > Model provider."
+                    "the model is unavailable, reconnect it in Settings > Models > Model provider."
                 ),
             }
         )
@@ -3561,8 +3589,7 @@ def _relayed_thinking_level(proxy, agent_type: str, model_id: str | None) -> str
     if level is not None and proxy.capabilities().get("reasoning_effort") is not True:
         raise ThinkingChoiceError(
             f"{model_id} is set to the {level} thinking level, which this version "
-            "of the agent can't apply. Choose Automatic under Settings › Agent & "
-            "model, or update GAIA."
+            "of the agent can't apply. Choose Automatic under Settings › Models, or update GAIA."
         )
     return level
 
@@ -5033,6 +5060,7 @@ def _preflight_health(model_id: str, sse_handler):
             f"{base_url}/health",
             timeout=5.0,
             headers=lemonade_auth_headers(api_key),
+            verify=blocking_verify(base_url),
         )
         return base_url, api_key, resp
 
@@ -5270,7 +5298,12 @@ def _preflight_load(
                 # Re-check after acquiring the lock: another thread may have
                 # already loaded the expected model with sufficient context.
                 resident_chat_models = []
-                resp2 = httpx.get(f"{base_url}/health", timeout=5.0, headers=_auth)
+                resp2 = httpx.get(
+                    f"{base_url}/health",
+                    timeout=5.0,
+                    headers=_auth,
+                    verify=blocking_verify(base_url),
+                )
                 if resp2.status_code == 200:
                     resident_chat_models = [
                         m
@@ -5316,7 +5349,7 @@ def _preflight_load(
                                 "needs; reloading it would cut that app off. "
                                 "Let it finish (or close it), then send the "
                                 "message again, or reload the model from "
-                                "Settings -> Load."
+                                "Settings > Models."
                             )
                         client.unload_model(m["model_name"], ignore_if_not_loaded=True)
                         replaced.append(m["model_name"])
@@ -7138,7 +7171,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     for k, v in route.items()
                 }
                 inference_stats = {**(inference_stats or {}), "route": shown}
-            # Settings › Model provider shows each model's speed measured on this PC.
+            # Settings › Models › Model provider shows each model's speed measured on this PC.
             if inference_stats is not None and ran_on:
                 inference_stats["measured_model"] = ran_on
             # The model that wrote this answer, so a later model switch can't relabel it.

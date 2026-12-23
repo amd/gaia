@@ -21,7 +21,7 @@
             "where": [
               "Settings › Models › Model provider"
             ],
-            "text_bytes": 757
+            "text_bytes": 752
           },
           {
             "app": "GAIA desktop app",
@@ -87,7 +87,7 @@
             "where": [
               "Settings › Models › Model provider"
             ],
-            "text_bytes": 757
+            "text_bytes": 752
           },
           {
             "app": "GAIA terminal app",
@@ -119,7 +119,7 @@
             "where": [
               "Settings › Memory"
             ],
-            "text_bytes": 237
+            "text_bytes": 375
           },
           {
             "app": "GAIA desktop app",
@@ -191,7 +191,7 @@
             "where": [
               "Settings › Memory"
             ],
-            "text_bytes": 237
+            "text_bytes": 375
           },
           {
             "app": "GAIA desktop app",
@@ -533,7 +533,7 @@
             "app": "GAIA desktop app",
             "title": "Documents, files and history › Your chats › The sidebar",
             "where": [],
-            "text_bytes": 1474
+            "text_bytes": 1512
           },
           {
             "app": "GAIA desktop app",
@@ -583,15 +583,15 @@
         "sections": [
           {
             "app": "GAIA desktop app",
-            "title": "Documents, files and history › Your chats › The sidebar",
-            "where": [],
-            "text_bytes": 1474
-          },
-          {
-            "app": "GAIA desktop app",
             "title": "What you can do › The app itself › Updates on your terms",
             "where": [],
             "text_bytes": 136
+          },
+          {
+            "app": "GAIA desktop app",
+            "title": "Documents, files and history › Your chats › The sidebar",
+            "where": [],
+            "text_bytes": 1512
           },
           {
             "app": "GAIA desktop app",
@@ -717,7 +717,7 @@
             "app": "GAIA desktop app",
             "title": "Documents, files and history › The document pane › Writing, editing and reopening a document",
             "where": [],
-            "text_bytes": 1386
+            "text_bytes": 1413
           },
           {
             "app": "GAIA desktop app",
@@ -783,7 +783,7 @@
             "app": "GAIA desktop app",
             "title": "Documents, files and history › The document pane › Writing, editing and reopening a document",
             "where": [],
-            "text_bytes": 1386
+            "text_bytes": 1413
           },
           {
             "app": "GAIA terminal app",
@@ -815,7 +815,7 @@
             "app": "GAIA desktop app",
             "title": "Documents, files and history › Shortcuts",
             "where": [],
-            "text_bytes": 751
+            "text_bytes": 775
           },
           {
             "app": "GAIA desktop app",
@@ -845,7 +845,7 @@
             "app": "GAIA terminal app",
             "title": "Terminal UI › Installing",
             "where": [],
-            "text_bytes": 1274
+            "text_bytes": 1484
           },
           {
             "app": "GAIA terminal app",
@@ -881,7 +881,7 @@
             "app": "GAIA desktop app",
             "title": "Documents, files and history › Shortcuts",
             "where": [],
-            "text_bytes": 751
+            "text_bytes": 775
           },
           {
             "app": "GAIA desktop app",
@@ -983,7 +983,7 @@
             "app": "GAIA desktop app",
             "title": "Chatting with GAIA › While GAIA works › GAIA's eyes and how they react",
             "where": [],
-            "text_bytes": 373
+            "text_bytes": 554
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."

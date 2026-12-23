@@ -2110,6 +2110,10 @@ Agent memory and the Agent UI's chat history do not follow `GAIA_CONFIG_DIR`;
 they stay under `~/.gaia` unless `GAIA_HOME` is set. `GAIA_MEMORY_DB` can
 separately override the memory database file.
 Set `GAIA_HOME` to relocate the state home explicitly.
+In `GAIA_HOME`, `GAIA_CONFIG_DIR`, `GAIA_CONFIG_FILE` and `GAIA_DAEMON_HOME`
+(the background service's own folder, `<GAIA_HOME>/host` by default), every GAIA
+program expands a leading `~` and variables such as `$NAME` (and `%NAME%` on
+Windows), and treats a blank value as unset.
 Use the config file to set a **default model** once instead of passing `--model` on every
 command.
 
@@ -3658,6 +3662,10 @@ signature covered, so the tier badge no longer means anything. An `experimental`
 or locally-authored skill warns and keeps working; nothing attested it, and
 editing a skill you wrote is the normal workflow.
 
+`gaiacpp` shares the file: `gaiacpp skills install <name>` writes the same entry,
+and it runs the same checks when a skill loads
+([gaiacpp skills](/cpp/gaia-agent#skills)).
+
 <Note>
 `skill-lock.json` has no integrity protection of its own — anyone who can write
 to it can rewrite a digest. It defends against tampering with the *skill
@@ -3783,10 +3791,11 @@ skipped. Set `AUTOLOAD_DECLARED_SKILLS = False` on the class to opt out and call
 
 Reminders, alerts, triggers and summaries GAIA runs on its own and reports
 later. Stored in `~/.gaia/automations/automations.json`. `gaia daemon` runs them on
-its clock and the Discord bridge delivers them to your Discord DM; with the bridge
-stopped, what ran waits in `~/.gaia/automations/outbox.json` (shown by `list`; removing
-or pausing its automation drops it, as does `remove "waiting:<id>"`), and
-with no daemon running the bridge runs them itself. Ask GAIA in plain words ("remind
+its clock and the GAIA desktop app shows them; with Discord paired, the Discord bridge
+also sends them to your DM. What neither has delivered yet waits in
+`~/.gaia/automations/outbox.json` (shown by `list`; removing or pausing its automation
+drops it, as does `remove "waiting:<id>"`), and with no daemon running the app or the
+bridge runs them itself. Ask GAIA in plain words ("remind
 me at 5pm", "alert me if main breaks", "what are you watching?") and it uses
 these commands through the `automations` skill, asking before every change.
 
@@ -3812,7 +3821,7 @@ gaia automation edit "main CI" --every 30m
 | `gaia automation add` | `--check` | – | Make it a trigger: one GitHub read run every interval without the AI; the prompt runs only when its output changes. Runs once when added, prints what it shows, and starts from that. Refused if it could change anything. |
 | `gaia automation add` | `--alert` | false | Make it an alert: GAIA judges the prompt every interval and messages only when something needs you. |
 | `gaia automation add` / `gaia automation edit` | `--quiet` | – | Quiet hours like `22:00-07:00`: a run due inside waits until they end. Empty on `edit` removes them. |
-| `gaia automation add` / `gaia automation edit` | `--days` | every day | Only on these days: `mon-fri`, `weekends`, `mon,wed,fri`. A run due on another day is skipped. Empty on `edit` means every day. |
+| `gaia automation add` / `gaia automation edit` | `--days` | every day | Only on these days: `mon-fri`, `weekends`, `mon,wed,fri`. A run that would fall on another day moves to the next allowed one. Empty on `edit` means every day. |
 | `gaia automation edit` | `--rename`, `--prompt`, `--say`, `--every`, `--at`, `--check` | – | Change one, by name or id. |
 | `gaia automation pause` / `gaia automation resume` | – | – | Stop running it without removing it, and start again. |
 | `gaia automation run` | – | – | Run it now, once, on the next upkeep tick. |

@@ -322,7 +322,7 @@ std::string unavailableFeaturesPrompt(const std::string& modelId, bool compact, 
                         ": only GAIA's Full-featured agent (gaiapy) can, and the user switches to it from the "
                         "agent menu under the message box in the app, or with /agent in the terminal app. "
                         "You can't search for or install new skills from the skill library either: the user "
-                        "adds them in Settings > Skills > Add skills.";
+                        "adds them in Settings > Abilities > Skills > Add skills.";
     if (compact && !imageModelSet) {
         block += " The model in use, " + modelId +
                  ", isn't offered creating pictures: that needs a larger model, which the user picks in the "

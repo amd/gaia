@@ -419,7 +419,7 @@ def _catalog(
 ) -> List[Dict[str, Any]]:
     """Every model setup can pull or use: the plan, GAIA's chat models, each
     chat model already downloaded in this Lemonade (FLM included), and each
-    image model Settings › Image creation offers that is on this PC.
+    image model Settings › Models › Image creation offers that is on this PC.
 
     *system_info* is Lemonade's ``/system-info``: a model whose backend can't
     run on this PC doesn't fit. None when it couldn't be read. A chat model on
@@ -935,7 +935,7 @@ def choose_chat_model(
         raise UnknownModel(
             f"{_display_name(model_id)} is an NPU build GAIA hasn't tested, so it "
             "can't be the chat model. Choose another chat model in Settings → "
-            "Model provider."
+            "Models → Model provider."
         )
     if entry is None and runs_on_npu(model_id):
         # The plan lists NPU models only on a PC whose NPU can run them.
@@ -946,7 +946,7 @@ def choose_chat_model(
     if entry is None or not entry["chat_choice"]:
         raise UnknownModel(
             f"{model_id} is not a chat model GAIA knows or one this Lemonade "
-            "Server has downloaded. Download it first (Settings → Model provider in the "
+            "Server has downloaded. Download it first (Settings → Models → Model provider in the "
             "Agent UI), then pick it."
         )
     model_id = entry["id"]
@@ -1272,7 +1272,7 @@ def _download_entry(model_id: str):
     if entry is None:
         raise UnknownModel(
             f"{model_id} is not a model GAIA knows or one in this Lemonade "
-            "Server. Add it in Settings → Model provider first."
+            "Server. Add it in Settings → Models → Model provider first."
         )
     return plan, entry
 

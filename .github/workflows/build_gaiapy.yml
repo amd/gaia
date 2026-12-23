@@ -346,7 +346,7 @@ jobs:
       - uses: actions/download-artifact@v8
         id: download_try_1
         continue-on-error: true
-        timeout-minutes: 5
+        timeout-minutes: 10
         with:
           name: gaia-agent-linux-x64
           path: agent
@@ -354,7 +354,7 @@ jobs:
       - name: Download (second try)
         uses: actions/download-artifact@v8
         if: steps.download_try_1.outcome == 'failure'
-        timeout-minutes: 5
+        timeout-minutes: 10
         with:
           name: gaia-agent-linux-x64
           path: agent

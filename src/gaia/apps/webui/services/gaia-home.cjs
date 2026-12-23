@@ -17,22 +17,31 @@ const os = require("os");
 const path = require("path");
 
 /** Python's os.path.expanduser: a leading `~` alone or before a separator. */
-function expandUser(p, homedir) {
+function expandUser(p, homedir, platform) {
   if (p === "~") return homedir;
-  if (/^~[\\/]/.test(p)) return path.join(homedir, p.slice(2));
+  if (p.startsWith("~/") || (platform === "win32" && p.startsWith("~\\"))) return path.join(homedir, p.slice(2));
   return p;
 }
 
+const POSIX_VAR = /\$\{([^}]*)\}|\$\{[^}]*$|\$(\w+)/g;
+// Windows also takes %VAR% and '-' in a name, and leaves single-quoted text alone.
+const WINDOWS_VAR = /'[^']*'?|\$\{([^}]*)\}|\$\{[^}]*$|\$([-\w]+)|%([^%]+)%|%[^%]+$|\$\$|%%/g;
+
 /** Python's os.path.expandvars: unknown variables stay as written. */
 function expandVars(p, env, platform) {
-  const lookup = (name, whole) => (env[name] !== undefined ? env[name] : whole);
-  let out = p.replace(/\$\{([^}]+)\}|\$(\w+)/g, (whole, braced, bare) => lookup(braced || bare, whole));
-  if (platform === "win32") out = out.replace(/%([^%]+)%/g, (whole, name) => lookup(name, whole));
-  return out;
+  return p.replace(platform === "win32" ? WINDOWS_VAR : POSIX_VAR, (whole, ...groups) => {
+    if (whole === "$$" || whole === "%%") return whole[0];
+    const name = groups.slice(0, 3).find((g) => typeof g === "string");
+    return (name === undefined ? undefined : env[name]) ?? whole;
+  });
 }
 
+/**
+ * A path from the environment, as Python's gaia.home.env_path() expands it.
+ * Held to tests/fixtures/gaia_home_expand_cases.json.
+ */
 function expand(raw, { env, homedir, platform }) {
-  return expandVars(expandUser(raw, homedir), env, platform);
+  return expandVars(expandUser(raw, homedir, platform), env, platform);
 }
 
 /** GAIA's home folder. Python: gaia.home.gaia_home(). */
@@ -50,11 +59,12 @@ function gaiaAgentsDir(opts = {}) {
 }
 
 /**
- * The daemon's folder. Python: gaia.daemon.paths.host_dir(), which reads
- * GAIA_DAEMON_HOME as written and, unlike gaia_home(), ignores GAIA_CONFIG_DIR.
+ * The daemon's folder. Python: gaia.daemon.paths.host_dir(), which, unlike
+ * gaia_home(), ignores GAIA_CONFIG_DIR.
  */
 function daemonHostDir({ env = process.env, homedir = os.homedir(), platform = process.platform } = {}) {
-  if (env.GAIA_DAEMON_HOME) return env.GAIA_DAEMON_HOME;
+  const override = (env.GAIA_DAEMON_HOME || "").trim();
+  if (override) return expand(override, { env, homedir, platform });
   const raw = (env.GAIA_HOME || "").trim();
   if (raw) return path.join(expand(raw, { env, homedir, platform }), "host");
   return path.join(homedir, ".gaia", "host");

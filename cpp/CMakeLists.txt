@@ -317,6 +317,7 @@ add_library(gaia_core
     src/gh_policy.cpp
     src/internet_refusal.cpp
     src/sse_parser.cpp
+    src/null_redirects.cpp
     src/process.cpp
     src/child_env.cpp
     src/file_tools.cpp
@@ -346,6 +347,7 @@ add_library(gaia_core
     src/memory_store.cpp
     src/automation_store.cpp
     src/replace_file.cpp
+    src/user_folders.cpp
     src/media_tools.cpp
     src/keyring.cpp
     src/mcp_stdio_server.cpp
@@ -555,6 +557,7 @@ if(GAIA_BUILD_GAIA_AGENT)
     add_executable(gaiacpp
         agents/gaiacpp/main.cpp
         agents/gaiacpp/gaia_agent.cpp
+        agents/gaiacpp/file_answers.cpp
         agents/gaiacpp/delegation.cpp
         agents/gaiacpp/learning.cpp
         agents/gaiacpp/sidecar.cpp
@@ -742,6 +745,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_settings.cpp
         tests/test_narrowed_catches.cpp
         agents/gaiacpp/gaia_agent.cpp
+        agents/gaiacpp/file_answers.cpp
         agents/gaiacpp/delegation.cpp
         agents/gaiacpp/learning.cpp
         agents/gaiacpp/embedded_skills.cpp
@@ -766,6 +770,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_native_tool_calls.cpp
         tests/test_decision.cpp
         tests/test_security.cpp
+        tests/test_null_redirect_checks.cpp
         tests/test_gh_policy.cpp
         tests/test_sse_parser.cpp
         tests/test_process.cpp

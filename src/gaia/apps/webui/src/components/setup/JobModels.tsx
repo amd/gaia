@@ -137,6 +137,8 @@ export function JobModels({ plan, selection, onSelection, disabled }: Props) {
     const untested = chatRows.filter((e) => e.support !== 'verified');
     const visionPick = resolveVision(catalog, selection);
     const builtIn = !!chat?.reads_images;
+    // The one GAIA would pick, whatever the user picks.
+    const visionAdvice = builtIn ? null : resolveVision(catalog, { ...selection, vision: null });
     const visionRows = catalog
         .filter((e) => (isVisionChoice(e, !!plan.experimental_backends) || e.id === plan.vision_model) && (!builtIn || e.id !== chat?.id))
         .sort((a, b) => Number(isVision(b) || b.reads_images) - Number(isVision(a) || a.reads_images));
@@ -206,7 +208,7 @@ export function JobModels({ plan, selection, onSelection, disabled }: Props) {
                 {!onNpu && (!builtIn || showVision) && (
                     <ul className="mc-list" role="radiogroup" aria-labelledby={`${groupId}-vision`}>
                         {visionRows.map((e) => (
-                            <RadioRow key={e.id} name={`${groupId}-vision-model`} entry={e} checked={visionPick === e.id} recommended={!builtIn && e.gaia_model && e.support === 'verified'} disabled={disabled} remote={remote} onPick={() => chooseVision(e.id)} />
+                            <RadioRow key={e.id} name={`${groupId}-vision-model`} entry={e} checked={visionPick === e.id} recommended={e.id === visionAdvice && e.support === 'verified'} disabled={disabled} remote={remote} onPick={() => chooseVision(e.id)} />
                         ))}
                         <li className={`mc-row${visionPick === null ? ' is-ticked' : ''}`}>
                             <label className="mc-row-main">

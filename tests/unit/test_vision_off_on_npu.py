@@ -172,7 +172,7 @@ def test_npu_chat_with_no_vision_model_names_both_causes_and_every_step(
     assert (
         "NPU" in error
         and "Gemma 4 E4B" in error
-        and "Settings > Model provider" in error
+        and "Settings > Models > Model provider" in error
     )
     assert "`" not in error and "gaia " not in error
 

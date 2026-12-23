@@ -11,8 +11,7 @@ import { useChatStore } from '../stores/chatStore';
 import { ChatIcon, useIconArrival } from './ChatIcon';
 import { IconPicker } from './IconPicker';
 import { ModelStatusPill } from './ModelStatusPill';
-import { StatusRing, StatusWord, type RingStatus } from './StatusRing';
-import { toolRowText } from './AgentActivity';
+import { CollapsedRuns, RowStatusLine, RowStatusMark, STATUS_LABEL, placeText } from './SessionRowStatus';
 import { DownloadChip } from './setup/DownloadChip';
 import { useNotificationStore, selectUnreadCount, selectPromptingSessionIds } from '../stores/notificationStore';
 import { useDeviceStore } from '../stores/deviceStore';
@@ -21,16 +20,14 @@ import { log } from '../utils/logger';
 import {
     groupSessionsForList, hiddenAutomatedCount, isAutomated, sessionRowStatus, type ListGroup, type LiveRuns, type RowStatus,
 } from '../utils/sessionGrouping';
-import { placeInLine } from '../utils/chatAlerts';
 import { formatShortcut } from '../utils/platform';
 import { cleanupAbandonedDraft } from '../utils/sessionCleanup';
 import { CHAT_DELETE_UNDO_MS } from '../utils/undo';
 import { APP_NAME, MAX_SESSION_TITLE_CHARS, MOBILE_MAX_PX } from '../utils/constants';
 import { requestErrorParam, requestErrorText } from '../utils/requestErrors';
-import { shownTitle as shownChatTitle } from '../utils/sessionTitle';
+import { isPlaceholderTitle, shownTitle as shownChatTitle } from '../utils/sessionTitle';
 import { CLAIMS_ESCAPE } from '../hooks/useEscapeToClose';
 import { useMediaQuery } from '../hooks/useMediaQuery';
-import { useOutOfView } from '../hooks/useOutOfView';
 import { useToday } from '../hooks/useToday';
 import { sameTitleTimes, shortAgo } from '../utils/rowTime';
 import { setVisibleInterval } from '../utils/visibleInterval';
@@ -52,29 +49,6 @@ interface SidebarProps {
     onNewChat: () => void;
     onMobileAccess?: () => void;
     tunnelActive?: boolean;
-}
-
-const STATUS_LABEL: Record<RowStatus, MessageKey> = {
-    running: 'row.status.running',
-    queued: 'row.status.queued',
-    waiting: 'row.status.waiting',
-    done: 'row.status.done',
-    stopped: 'row.status.stopped',
-    failed: 'row.status.failed',
-};
-
-const RING: Record<RowStatus, RingStatus> = {
-    running: 'working', queued: 'queued', waiting: 'needs', done: 'ready', stopped: 'stopped', failed: 'failed',
-};
-
-/** The step the open chat is on. Its own component, so a new step redraws this line and not the list. */
-function CurrentStep() {
-    const t = useT();
-    const text = useChatStore((s) => {
-        const step = s.agentSteps[s.agentSteps.length - 1];
-        return step?.type === 'tool' && step.active ? toolRowText(step, t, false) : '';
-    });
-    return text ? <span className="sb-row-detail" dir="auto">{text}</span> : null;
 }
 
 const GROUP_LABEL: Record<ListGroup['label'], MessageKey> = {
@@ -189,7 +163,6 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
         if (focusRow) mainRef.current?.focus();
     }, [focusRow]);
     const rowRef = useRef<HTMLLIElement>(null);
-    const outOfView = useOutOfView(rowRef, status === 'running');
     useEffect(() => {
         if (moved) rowRef.current?.scrollIntoView?.({ block: 'nearest' });
     }, [moved]);
@@ -200,17 +173,16 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
     // How a turn ended is news only until read; a failure keeps its ring until the next turn.
     const ended = status === 'done' || status === 'stopped' || status === 'failed';
     const dot = ended && status !== 'failed' && !unread ? null : status;
-    // A quiet chat stays one plain line; a queued one says its place in line instead.
-    const says = dot && dot !== 'queued' && (!ended || unread) ? dot : null;
+    // A quiet chat stays one plain line.
+    const says = dot && (!ended || unread) ? dot : null;
     const statusKey = dot === 'waiting' && asks === 'question' ? 'row.status.question' : dot && STATUS_LABEL[dot];
     // A status takes the icon's place, so an icon that came meanwhile arrives when the status leaves.
     const autoIcons = useChatStore((s) => s.chatIcons);
     const drawsIcon = !dot && (autoIcons || !!session.icon_is_custom);
     const [arrival, arrived] = useIconArrival(session.id, session.icon, !!session.icon_is_custom, !drawsIcon);
-    const place = queuePlace > 0 ? placeInLine(t, 'row.queuePlace', queuePlace) : null;
+    const place = placeText(t, queuePlace);
     const label = statusKey ? [t(statusKey), place].filter(Boolean).join(', ') : undefined;
     const waiting = failed > 0 ? t.plural('row.notSent', failed) : unsent > 0 ? t.plural('row.toSend', unsent) : null;
-    const note = [place, waiting].filter(Boolean).join(' · ');
     const snippetText = snippet ? `${snippet.before}${snippet.match}${snippet.after}` : null;
     const shownTitle = shownChatTitle(t, session);
     const title = <span className="sb-row-title" dir="auto">{titleMatch ? <Highlight parts={titleMatch} /> : shownTitle}</span>;
@@ -218,7 +190,7 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
     return (
         <li
             ref={rowRef}
-            className={`sb-row${active ? ' is-active' : ''}${unread ? ' is-unread' : ''}${moved ? ' is-moved' : ''}${kbdActive ? ' is-kbd-active' : ''}${contextOpen ? ' is-menu-open' : ''}${outOfView ? ' is-out-of-view' : ''}${arrival === 'with-title' ? ' is-arriving' : ''}`}
+            className={`sb-row${active ? ' is-active' : ''}${unread ? ' is-unread' : ''}${moved ? ' is-moved' : ''}${kbdActive ? ' is-kbd-active' : ''}${contextOpen ? ' is-menu-open' : ''}${arrival === 'with-title' ? ' is-arriving' : ''}`}
             data-status={dot ?? undefined}
             onContextMenu={!phone && !editing ? (e) => {
                 e.preventDefault();
@@ -264,7 +236,7 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
                 >
                     {/* The row's icon slot: its status while it has one, else the chat's icon. */}
                     <span className="sb-row-lead" title={label}>
-                        {dot && <StatusRing status={RING[dot]} />}
+                        {dot && <RowStatusMark id={session.id} open={active} status={dot} />}
                         {drawsIcon && <ChatIcon name={session.icon} hue={session.icon_hue} arriving={!!arrival} onArrived={arrived} />}
                     </span>
                     <span className="sb-row-text">
@@ -276,17 +248,11 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
                             {time && !says && <span className="sb-row-time" aria-hidden="true">{time}</span>}
                         </span>
                         {snippet && <span className="sb-row-snippet" dir="auto"><Highlight parts={snippet} /></span>}
-                        {says && statusKey && (
-                            <span className="sb-row-status">
-                                <StatusWord status={RING[says]} word={t.bare(statusKey)} />
-                                {says === 'running' && active ? <CurrentStep /> : time && <span className="sb-row-detail">{time}</span>}
-                            </span>
-                        )}
-                        {/* Its own line, so the notes never cut a long title short; the second wraps rather than clip. */}
-                        {note && (
-                            <span className={`sb-row-queue${failed > 0 ? ' is-failed' : ''}`} title={note}>
-                                {place && <span className="sb-row-note">{place}</span>}
-                                {waiting && <span className="sb-row-note">{waiting}</span>}
+                        {says && <RowStatusLine id={session.id} open={active} status={says} asks={asks} place={queuePlace} time={time} wordOnly={isPlaceholderTitle(session.title)} />}
+                        {/* Its own line, so the note never cuts a long title short. */}
+                        {waiting && (
+                            <span className={`sb-row-queue${failed > 0 ? ' is-failed' : ''}`} title={waiting}>
+                                <span className="sb-row-note">{waiting}</span>
                             </span>
                         )}
                     </span>
@@ -860,6 +826,9 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                 ))}
             </div>
 
+            {isCollapsed && (
+                <CollapsedRuns statuses={groups.flatMap((g) => g.sessions.map((s) => sessionRowStatus(s, live)))} onOpen={toggleCollapsed} />
+            )}
             {!isCollapsed && (
                 <nav className="sb-list" id="sb-chat-list" aria-label={t('sidebar.recent')}>
                     {groups.length === 0 && (

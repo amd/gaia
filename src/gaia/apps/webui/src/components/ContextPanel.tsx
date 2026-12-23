@@ -153,7 +153,7 @@ function TurnStats({ turn }: { turn: TurnPerformance }) {
                         </span>
                     )}
                 </Row>
-                <Row label={t('rail.cost')}><Cost cost={turn.cost} /></Row>
+                <Row label={t(turn.cost.kind === 'local' ? 'ctx.where' : 'rail.cost')}><Cost cost={turn.cost} /></Row>
             </dl>
         </>
     );
@@ -174,8 +174,18 @@ function Cost({ cost }: { cost: TurnPerformance['cost'] }) {
     return <span className="cp-unknown">{t('ctx.unknown')}</span>;
 }
 
-function ChatTotals({ totals }: { totals: ChatPerformance['totals'] }) {
+const isLocal = (x: TurnPerformance): boolean => x.cost.kind === 'local';
+
+/** Whether the chat ran on this PC, so it has no amount of money to show; a failed turn with no reply costs nothing. */
+function allLocal({ turns, totals }: ChatPerformance): boolean {
+    return totals.usd === 0 && totals.unpriced_turns === 0
+        && turns.some(isLocal) && turns.every((x) => isLocal(x) || x.cost.kind === 'no_reply');
+}
+
+function ChatTotals({ perf }: { perf: ChatPerformance }) {
     const t = useT();
+    const { totals } = perf;
+    const local = allLocal(perf);
     const hit = hitRate(totals.tokens_cached, totals.tokens_in);
     const unknown = <span className="cp-unknown">{t('ctx.unknown')}</span>;
     return (
@@ -190,12 +200,14 @@ function ChatTotals({ totals }: { totals: ChatPerformance['totals'] }) {
             </Row>
             <Row label={t('ctx.toolCalls')}>{totals.tool_calls ?? unknown}</Row>
             <Row label={t('ctx.loads')}>{totals.loads === 0 ? t('ctx.none') : <>{totals.loads} · <Seconds s={totals.load_seconds} /></>}</Row>
-            <Row label={t('rail.cost')}>
-                {totals.usd == null
+            <Row label={t(local ? 'ctx.where' : 'rail.cost')}>
+                {local
+                    ? t('ctx.costLocal')
+                    : totals.usd == null
                     ? unknown
                     : totals.unpriced_turns > 0
                     ? <span title={t('ctx.unpricedTitle', { n: totals.unpriced_turns })}>{t('ctx.unpriced', { usd: totals.usd.toFixed(2), n: totals.unpriced_turns })}</span>
-                    : totals.usd === 0 ? '$0' : t('ctx.about', { usd: totals.usd.toFixed(2) })}
+                    : totals.usd === 0 ? t('ctx.costZero') : t('ctx.about', { usd: totals.usd.toFixed(2) })}
             </Row>
         </dl>
     );
@@ -353,7 +365,7 @@ export function ContextDetails({ sessionId, busy, onUsage, live }: ContextDetail
                         </dl>
                         <p className="cp-note">
                             {usage.measured
-                                ? t('ctx.measured', {
+                                ? t(usage.measured.source === 'provider' ? 'ctx.measuredProvider' : 'ctx.measured', {
                                     prompt: exact(usage.measured.prompt_tokens),
                                     written: exact(usage.measured.completion_tokens),
                                 })
@@ -418,7 +430,7 @@ export function ContextDetails({ sessionId, busy, onUsage, live }: ContextDetail
                             ? t('ctx.afterNext')
                             : <>{t.bare('ctx.latestAnswer')} <span className="cp-unknown">{t('ctx.unknown')}</span>. {t.bare('ctx.notMeasured')}</>}
                     </p>)}
-                {perf && scope === 'chat' && <ChatTotals totals={perf.totals} />}
+                {perf && scope === 'chat' && <ChatTotals perf={perf} />}
             </section>
         </>
     );

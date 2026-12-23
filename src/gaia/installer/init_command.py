@@ -2316,7 +2316,7 @@ class InitCommand:
                     "   Skipped the llama.cpp backend: chat runs in the cloud and the "
                     "memory model is turned off, so nothing runs on this PC. Memory "
                     "and document search stay off until you add the memory model "
-                    "(Agent UI: Settings > Model provider)."
+                    "(Agent UI: Settings > Models > Model provider)."
                 )
             else:
                 self._component("backend", "active")
@@ -4452,7 +4452,7 @@ class InitCommand:
                 self.console.print(
                     "   [dim]Close memory-heavy apps and re-run, or choose a cloud "
                     "model or a smaller local model in the Agent UI (Settings > "
-                    "Model).[/dim]"
+                    "Models > Model provider).[/dim]"
                 )
             if stuck:
                 names = ", ".join(m for m, _ in stuck)

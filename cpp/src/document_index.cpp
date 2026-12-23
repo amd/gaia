@@ -1464,7 +1464,7 @@ std::string MissingDocumentReader::remedy(const std::string& file, const std::st
 #else
            "; on Debian or Ubuntu: sudo apt install poppler-utils) and attach the file again, or switch to "
 #endif
-           "Full-featured (gaiapy), which reads PDFs itself (Settings > Agent in the GAIA app, "
+           "Full-featured (gaiapy), which reads PDFs itself (Settings > Models in the GAIA app, "
            "--agent-program gaiapy in the terminal).";
 }
 
