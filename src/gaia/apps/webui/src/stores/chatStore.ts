@@ -60,7 +60,7 @@ function sameIds(a: readonly string[], b: readonly string[]): boolean {
     return a.length === b.length && a.every((id) => b.includes(id));
 }
 
-function readPref(key: string, fallback: string): string {
+export function readPref(key: string, fallback: string): string {
     if (typeof window === 'undefined') return fallback;
     try {
         return localStorage.getItem(key) || fallback;
@@ -119,7 +119,7 @@ export function readLocale(): string {
 }
 
 /** Persist a UI preference. Never throws: a zustand setter must still update state. */
-function writePref(key: string, value: string): boolean {
+export function writePref(key: string, value: string): boolean {
     try {
         localStorage.setItem(key, value);
         return true;
@@ -361,7 +361,7 @@ interface ChatState {
     /** Setup was asked to run again from Settings. */
     setupAgain: boolean;
     runSetupAgain: (on: boolean) => void;
-    /** Provider tab Settings > Model opens on; null follows the active model. */
+    /** Provider tab Settings > Models > Model provider opens on; null follows the active model. */
     settingsProvider: ProviderId | null;
     /** The connector Settings › Connectors opens at, if one was asked for. */
     settingsConnector: string | null;

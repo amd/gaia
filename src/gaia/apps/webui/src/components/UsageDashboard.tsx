@@ -8,12 +8,15 @@ import { X } from 'lucide-react';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
 import { dateLocale, useT, type Translate } from '../i18n/useT';
 import * as api from '../services/api';
-import { useChatStore } from '../stores/chatStore';
+import { readPref, useChatStore, writePref } from '../stores/chatStore';
 import { displayModelName } from '../stores/modelStore';
 import type { RateCard, UsageReport, UsageSpeedSeries, UsageTimeSplit, UsageTokens } from '../types';
 import { formatUsd } from '../utils/format';
 import { log } from '../utils/logger';
 import './UsageDashboard.css';
+
+/** The cloud model local work is priced as; empty until the person picks one. */
+const PRICE_KEY = 'gaia-usage-price-as';
 
 export const WINDOWS = [7, 30, 90] as const;
 
@@ -235,7 +238,7 @@ export function UsageDashboard() {
     const [days, setDays] = useState<(typeof WINDOWS)[number]>(30);
     const [report, setReport] = useState<UsageReport | null>(null);
     const [error, setError] = useState<string | null>(null);
-    const [cardId, setCardId] = useState<string | null>(null);
+    const [cardId, setCardId] = useState(() => readPref(PRICE_KEY, ''));
     const [confirmClear, setConfirmClear] = useState(false);
     const [clearing, setClearing] = useState(false);
     const [clearError, setClearError] = useState<string | null>(null);
@@ -260,10 +263,11 @@ export function UsageDashboard() {
         return () => { latest.current++; };
     }, [load]);
 
-    const card = useMemo(() => {
-        const cards = report?.rate_cards ?? [];
-        return cards.find((c) => c.model === cardId) ?? cards[0] ?? null;
-    }, [report, cardId]);
+    const card = useMemo(() => report?.rate_cards.find((c) => c.model === cardId) ?? null, [report, cardId]);
+    const priceAs = (model: string) => {
+        setCardId(model);
+        writePref(PRICE_KEY, model);
+    };
 
     const clearHistory = async () => {
         setClearing(true);
@@ -283,6 +287,11 @@ export function UsageDashboard() {
     const totals = report?.totals;
     const answers = totals ? totals.local.answers + totals.cloud.answers : 0;
     const saved = totals && card ? localSavings(totals.local, card) : null;
+    const localTokens = totals ? totals.local.tokens_in + totals.local.tokens_out : 0;
+    const allTokens = totals ? localTokens + totals.cloud.tokens_in + totals.cloud.tokens_out : 0;
+    const uncounted = totals && totals.local.uncounted > 0
+        ? <p className="usage-note">{t.plural('usage.saved.uncounted', totals.local.uncounted)}</p>
+        : null;
     const modelLabel = (m: string | null) => (m ? displayModelName(m) : t('resources.theModel'));
 
     return (
@@ -309,7 +318,8 @@ export function UsageDashboard() {
                         {report && report.rate_cards.length > 0 && (
                             <label className="usage-price-pick">
                                 <span>{t('usage.priceAs')}</span>
-                                <select value={card?.model ?? ''} onChange={(e) => setCardId(e.target.value)}>
+                                <select value={card?.model ?? ''} onChange={(e) => priceAs(e.target.value)}>
+                                    <option value="">{t.bare('usage.noPrice')}</option>
                                     {report.rate_cards.map((c, i) => (
                                         <option key={c.model} value={c.model}>
                                             {/* An option shows plain text, so no English gloss beside the translation. */}
@@ -358,12 +368,21 @@ export function UsageDashboard() {
                                         {totals!.cloud.unpriced > 0 && ` · ${t.plural('usage.kpi.cloudUnpriced', totals!.cloud.unpriced)}`}
                                     </span>
                                 </div>
-                                <div className="usage-kpi is-saved">
-                                    <span className="usage-kpi-label">{t('usage.kpi.saved')}</span>
-                                    <bdi dir="ltr" className="usage-kpi-value">{saved ? `${totals!.local.tokens_reuse_unknown > 0 ? '≥ ' : ''}${formatUsd(saved.usd)}` : '–'}</bdi>
-                                    <span className="usage-kpi-sub">{card && t('usage.kpi.savedSub', { model: card.model })}</span>
-                                </div>
+                                {saved && card ? (
+                                    <div className="usage-kpi is-saved">
+                                        <span className="usage-kpi-label">{t('usage.kpi.saved')}</span>
+                                        <bdi dir="ltr" className="usage-kpi-value">{`${totals!.local.tokens_reuse_unknown > 0 ? '≥ ' : ''}${formatUsd(saved.usd)}`}</bdi>
+                                        <span className="usage-kpi-sub">{t('usage.kpi.savedSub', { model: card.model })}</span>
+                                    </div>
+                                ) : (
+                                    <div className="usage-kpi">
+                                        <span className="usage-kpi-label">{t('usage.kpi.localTokens')}</span>
+                                        <bdi dir="ltr" className="usage-kpi-value">{formatTokens(localTokens)}</bdi>
+                                        <span className="usage-kpi-sub">{t('usage.kpi.localTokensSub', { pct: allTokens ? Math.round((localTokens / allTokens) * 100) : 0 })}</span>
+                                    </div>
+                                )}
                             </div>
+                            {!saved && uncounted}
 
                             <section className="usage-panel" aria-labelledby="usage-tokens">
                                 <div className="usage-panel-head">
@@ -387,7 +406,7 @@ export function UsageDashboard() {
                                 <TimeSplit models={report.models.map((m) => ({ label: `${modelLabel(m.model)} · ${t(m.local ? 'usage.table.thisPc' : 'usage.table.cloud')}`, time: m.time }))} t={t} />
                             </section>
 
-                            <div className="usage-two">
+                            <div className={saved ? 'usage-two' : undefined}>
                                 <section className="usage-panel" aria-labelledby="usage-speed">
                                     <div className="usage-panel-head">
                                         <h2 id="usage-speed">{t('usage.speed')}<Info text={t('usage.speed.tip')} label={t('usage.speed')} /></h2>
@@ -404,11 +423,10 @@ export function UsageDashboard() {
                                         ? <SpeedChart report={report} series={report.speed_by_day} t={t} />
                                         : <p className="usage-note">{t('usage.speed.none')}</p>}
                                 </section>
-                                <section className="usage-panel" aria-labelledby="usage-saved">
+                                {saved && card && <section className="usage-panel" aria-labelledby="usage-saved">
                                     <div className="usage-panel-head">
                                         <h2 id="usage-saved">{t('usage.saved')}<Info text={t('usage.saved.tip', { source: report.price_source })} label={t('usage.saved')} /></h2>
                                     </div>
-                                    {saved && card && (
                                         <dl className="usage-math">
                                             {([
                                                 ['usage.saved.new', saved.fresh, card.input],
@@ -425,10 +443,9 @@ export function UsageDashboard() {
                                                 <dd><bdi dir="ltr">{formatUsd(saved.usd)}</bdi></dd>
                                             </div>
                                         </dl>
-                                    )}
                                     {totals!.local.tokens_reuse_unknown > 0 && <p className="usage-note">{t('usage.saved.reuseUnknown')}</p>}
-                                    {totals!.local.uncounted > 0 && <p className="usage-note">{t.plural('usage.saved.uncounted', totals!.local.uncounted)}</p>}
-                                </section>
+                                    {uncounted}
+                                </section>}
                             </div>
 
                             <div className="usage-table-wrap">
