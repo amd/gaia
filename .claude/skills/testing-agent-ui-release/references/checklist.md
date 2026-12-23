@@ -231,6 +231,13 @@ whenever a person finds a bug the pass missed.
   fetched an agent GAIA no longer starts and an old terminal app, so new users got
   "Could not start the GAIA agent" while its package tests passed. Also compare every version
   such a package pins with the release being tested.
+- **Update across install methods, not only within one.** Let GAIA download its own agent,
+  then replace it the way `install.ps1` or `install.sh` does, and start it. Do the same
+  from npm. A record one method leaves behind can make GAIA refuse the next one's file.
+  Use copied files in a throwaway home; the scripts change the real PATH.
+- **Type and press Enter within a second of the window opening.** Do it on the new-chat
+  page and in an open chat. The text must be kept and sent once GAIA is ready. Drivers
+  that wait for the box to be ready never see this.
 - Run every command `/help` lists, and close each panel with Esc. `/connectors` and
   `/automations` can show the person's real account even from an isolated home (the
   sign-in store is shared), so keep those screens out of evidence.
