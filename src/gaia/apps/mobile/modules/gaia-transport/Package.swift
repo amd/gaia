@@ -9,11 +9,17 @@ let package = Package(
       name: "ExpoModulesCoreTestSupport",
       path: "tests/SwiftSupport/ExpoModulesCore"
     ),
+    // Sources that ship in the app import ExpoModulesCore by name; here that is the stub.
+    .target(
+      name: "ExpoModulesCore",
+      dependencies: ["ExpoModulesCoreTestSupport"],
+      path: "tests/SwiftSupport/ExpoModulesCoreName"
+    ),
     .target(
       name: "GaiaTransportNative",
-      dependencies: ["ExpoModulesCoreTestSupport"],
+      dependencies: ["ExpoModulesCore", "ExpoModulesCoreTestSupport"],
       path: "ios",
-      sources: ["DeviceVault.swift", "Pin.swift"]
+      sources: ["DeviceVault.swift", "Pin.swift", "PinnedRequest.swift"]
     ),
     .testTarget(
       name: "GaiaTransportNativeTests",
