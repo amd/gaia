@@ -466,7 +466,7 @@ class TestConfirmEverywhere:
         monkeypatch.setattr(saved_grants, "remove", broken)
         resp = _everywhere(client, live_prompt, confirm_id)
         assert resp.status_code == 500
-        assert "Settings › Permissions" in resp.json()["detail"]
+        assert "Settings › Safety and privacy" in resp.json()["detail"]
 
     def test_a_declined_call_asked_again_is_allowed_once_at_most(
         self, client, live_prompt

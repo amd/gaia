@@ -7404,7 +7404,7 @@ def handle_config_command(args):
     if action == "set" and args.key in ("run_profiles", "remote_profiles"):
         print(
             f"❌ {args.key} holds each run mode's chat model. Change it in the "
-            "Agent UI under Settings › Model provider, or edit config.json by hand.",
+            "Agent UI under Settings › Models › Model provider, or edit config.json by hand.",
             file=sys.stderr,
         )
         sys.exit(1)

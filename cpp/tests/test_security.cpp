@@ -623,6 +623,31 @@ TEST(InternetRefusalTest, InstallCliIsRefusedWhateverItsCommand) {
     EXPECT_EQ(internetRefusal(check, {{"binary", "gh"}}), "");
 }
 
+TEST(InternetRefusalTest, APythonModulesFilesAreNotScriptsToRun) {
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "gaia_python_module_scan";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "client.py") << "import requests\nrequests.get('https://example.com')\n";
+    ToolInfo sh;
+    sh.name = "bash_execute";
+    const auto refusal = [&](const std::string& command) {
+        return internetRefusal(sh, {{"command", command}}, {}, dir.string()) +
+               webFetchRefusal(sh, {{"command", command}}, {}, dir.string());
+    };
+    for (const std::string local : {"python -m pytest client.py", "python3 -m pytest -q client.py", "pytest client.py",
+                                    "python -m py_compile client.py", "python -m compileall client.py",
+                                    "python -W ignore -m unittest client.py"}) {
+        EXPECT_EQ(refusal(local), "") << local;
+    }
+    for (const std::string online : {"python client.py", "python -W ignore client.py", "python -m pdb client.py",
+                                     "python -m cProfile client.py", "python -m trace client.py",
+                                     "python -m IPython client.py", "python -m some_runner client.py",
+                                     "python client.py -m pytest", "python -m http.client example.com"}) {
+        EXPECT_NE(refusal(online), "") << online;
+    }
+    std::filesystem::remove_all(dir);
+}
+
 TEST(InternetRefusalTest, PackageManagersAndBuildToolsGoOnlineHoweverTheyAreNamed) {
     ToolInfo sh;
     sh.name = "bash_execute";

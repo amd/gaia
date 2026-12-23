@@ -167,7 +167,7 @@ public:
     /// Whether the tools reach anywhere the user can (Options::fullAccess, as the run was started).
     bool fullAccess() const { return options_.fullAccess; }
 
-    /// Private scratch folder created for this agent, or "" when disabled, fullAccess, or excluded by GAIA_ALLOWED_PATHS.
+    /// Private scratch folder created for this agent, or "" when disabled, unusable, or excluded by GAIA_ALLOWED_PATHS.
     const std::string& scratchDir() const { return scratchDir_; }
 
     /// Files the user took off this chat; the prompt names them so the model leaves them alone.
@@ -206,8 +206,8 @@ public:
     /// The approval line for an automation call, naming the automation an id points to; "" for any other tool.
     std::string automationConfirmSummary(const std::string& tool, const json& args) const;
 
-    /// For create_automation while Discord isn't paired, the line that says before
-    /// approval that nothing will deliver it; "" otherwise.
+    /// For create_automation outside the GAIA app while Discord isn't paired, the line that
+    /// says before approval where it will show up; "" otherwise.
     std::string automationDeliveryWarning(const std::string& tool) const;
 
     /// delegate_task for this agent: runs read-only helpers on stated tasks.
@@ -538,6 +538,10 @@ public:
 
     /// text with every path-like token (one holding a slash) blanked out.
     static std::string withoutPaths(const std::string& text);
+    /// True when the request asks what to buy, give, say or choose in the user's life.
+    static bool asksForAdvice(const std::string& request);
+    /// True when a saved preference asks for short answers.
+    static bool prefersShortAnswers(const std::string& preference);
 
     /// The answer says something is absent while files under roots that could
     /// hold it were never opened: names them.
@@ -651,6 +655,7 @@ private:
     bool memoryOff() const { return options_.memoryOff && options_.memoryOff->load(); }
     /// True when a connected tool (an MCP mail server) reads or sends mail.
     bool hasMailTool() const;
+    bool savedPreferenceWantsShort() const;
     bool memoryPrivate() const { return options_.memoryPrivate && options_.memoryPrivate->load(); }
 
     Options options_;

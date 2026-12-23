@@ -53,7 +53,7 @@ export function SetupSettings() {
     useEffect(() => {
         api.getSetupPlan().then(setPlan).catch((err) => setError(err instanceof Error ? err.message : String(err)));
         api.getOnboardingPreflight().then(setHardware).catch((err) => setError(err instanceof Error ? err.message : String(err)));
-        // Settings > Model reports this failure under its own GPU memory heading.
+        // Settings > Models > Model provider reports this failure under its own GPU memory heading.
         api.getGpuMemory().then((status) => setGpu(status ?? null)).catch((err) => setGpuError(err instanceof Error ? err.message : String(err)));
         api.listProviderModels('local').then((r) => setLocalModels(r.models)).catch((err) => {
             const text = err instanceof Error ? err.message : String(err);

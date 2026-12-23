@@ -8,6 +8,7 @@
     margin: 0 0 6px;
     padding: 0;
     list-style: none;
+    container: queued-messages / inline-size;
 }
 
 .queued-message {
@@ -121,7 +122,7 @@
     color: var(--text-primary);
 }
 
-@media (max-width: 560px) {
+@container queued-messages (max-width: 620px) {
     .queued-message {
         flex-wrap: wrap;
     }
@@ -130,4 +131,11 @@
         flex-basis: 100%;
         order: 3;
     }
+
+    /* The words get the first line; what can be done with them, the second. */
+    .queued-message-text { flex: 1 0 calc(100% - 60px); }
+    .queued-message-remove { order: 1; }
+    .queued-message-chip { order: 2; }
+    .queued-message-state { flex: 1 1 120px; order: 3; }
+    .queued-message-steer { order: 4; }
 }

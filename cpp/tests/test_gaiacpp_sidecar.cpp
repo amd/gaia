@@ -1491,7 +1491,7 @@ TEST_F(GaiacppSidecar, VersionReportsWhatTheLaunchFlagsSet) {
 
 // Where the refusals send the user to turn a part back on.
 void expectNamesFeatures(const std::string& said) {
-    EXPECT_NE(said.find("Features"), std::string::npos) << said;
+    EXPECT_NE(said.find("Abilities"), std::string::npos) << said;
     EXPECT_NE(said.find("/features"), std::string::npos) << said;
 }
 
@@ -1723,6 +1723,48 @@ TEST_F(GaiacppSidecar, EachCallLemonadeCountedMovesTheContextMeter) {
     EXPECT_EQ(final["context"]["window"], 262144);
     EXPECT_EQ(final["context"]["measured"]["prompt_tokens"], 1500);
     EXPECT_TRUE(final["context"]["categories"].is_array()) << "the Context & performance panel's rows";
+}
+
+TEST_F(GaiacppSidecar, AnOnlineModelsOwnCountMovesTheContextMeter) {
+    // Lemonade sends no x_lemonade_context for a cloud model: the provider's usage is the count.
+    mock().setModelsList(R"({"data":[
+        {"id":"amd.big","recipe":"cloud","cloud_provider":"amd","max_context_window":200000}]})");
+    mock().enableSseStreaming(true);
+    const auto event = [](const json& e) { return "data: " + e.dump() + "\n\n"; };
+    const std::string text =
+        event({{"choices", json::array({{{"index", 0}, {"delta", {{"content", "Hello."}}}}})}}) +
+        event({{"choices", json::array({{{"index", 0}, {"delta", json::object()}, {"finish_reason", "stop"}}})}});
+    const json usage = {{"prompt_tokens", 32},
+                        {"completion_tokens", 26},
+                        {"total_tokens", 58},
+                        {"prompt_tokens_details", {{"cached_tokens", 0}}}};
+    mock().pushSseStream(text + event({{"choices", json::array()}, {"usage", usage}}) + "data: [DONE]\n\n");
+    mock().pushSseStream(text + "data: [DONE]\n\n");
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn counted(port_, queryBody("run-online", "hi", {{"session_id", "chat-online"}, {"model", "amd.big"}}));
+    ASSERT_TRUE(counted.waitDone()) << counted.describe();
+    auto events = counted.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << counted.describe();
+    const int at = indexOf(events, "context_usage");
+    ASSERT_GE(at, 0) << counted.describe();
+    EXPECT_EQ(events[at]["used"], 58);
+    ASSERT_TRUE(events.back().contains("context")) << events.back().dump();
+    const json& context = events.back()["context"];
+    EXPECT_EQ(context["window"], 200000);
+    EXPECT_EQ(context["measured"]["source"], "provider");
+    EXPECT_EQ(context["measured"]["prompt_tokens"], 32);
+    long long rows = 0;
+    for (const auto& row : context["categories"]) rows += row["tokens"].get<long long>();
+    EXPECT_EQ(rows, 58);
+
+    Turn uncounted(port_, queryBody("run-online-2", "hi", {{"session_id", "chat-online"}, {"model", "amd.big"}}));
+    ASSERT_TRUE(uncounted.waitDone()) << uncounted.describe();
+    events = uncounted.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << uncounted.describe();
+    EXPECT_EQ(indexOf(events, "context_usage"), -1) << uncounted.describe();
+    EXPECT_FALSE(events.back().contains("context")) << "no count is said as such, never guessed";
+    EXPECT_FALSE(events.back().value("context_error", "").empty());
 }
 
 TEST_F(GaiacppSidecar, ReadOnlyToolStreamsToolCallThenResultThenFinal) {
@@ -2075,27 +2117,21 @@ TEST_F(GaiacppSidecar, AnUncheckedShellCommandCarriesARiskNote) {
 }
 #endif
 
-// #9784: the desktop card says before approval that nothing delivers a reminder until Discord is paired.
-TEST_F(GaiacppSidecar, AnAutomationNothingCanDeliverCarriesARiskNote) {
-    const json call = {{"name", "Stretch"}, {"at", "2m"}, {"say", "Stretch"}};
-    for (int i = 0; i < 2; ++i) {
-        mock().pushResponse(toolReply("create_automation", call));
-        mock().pushResponse(answerReply("ok"));
-    }
+// #11300: the app shows an automation itself, so its card carries no warning, and the saved record names the chat.
+TEST_F(GaiacppSidecar, AnAutomationRemembersTheChatItWasAskedForIn) {
+    mock().pushResponse(toolReply("create_automation", {{"name", "Stretch"}, {"at", "2m"}, {"say", "Stretch"}}));
+    mock().pushResponse(answerReply("ok"));
     ASSERT_NO_FATAL_FAILURE(startSidecar());
-    const json allowed = json::array({work_.string()});
 
-    auto unpaired = runTurn(*this, port_, "run-auto1", "chat-auto", allowed, "deny");
-    ASSERT_TRUE(unpaired);
-    const std::string note = (*unpaired)["prompt_context"].value("risk_note", "");
-    EXPECT_NE(note.find("only through Discord, which isn't connected"), std::string::npos) << unpaired->dump();
+    auto card = runTurn(*this, port_, "run-auto1", "chat-auto", json::array({work_.string()}), "allow");
+    ASSERT_TRUE(card);
+    EXPECT_FALSE(card->contains("prompt_context") && (*card)["prompt_context"].contains("risk_note")) << card->dump();
 
-    fs::create_directories(root_ / "home" / "discord");
-    std::ofstream(root_ / "home" / "discord" / "bridge.json") << R"({"owner_id": "1234"})";
-    auto paired = runTurn(*this, port_, "run-auto2", "chat-auto", allowed, "deny");
-    ASSERT_TRUE(paired);
-    EXPECT_FALSE(paired->contains("prompt_context") && (*paired)["prompt_context"].contains("risk_note"))
-        << paired->dump();
+    std::ifstream in(root_ / "home" / "automations" / "automations.json");
+    ASSERT_TRUE(in);
+    const json saved = json::parse(in);
+    ASSERT_EQ(saved["automations"].size(), 1u) << saved.dump();
+    EXPECT_EQ(saved["automations"][0].value("session_id", ""), "chat-auto") << saved.dump();
 }
 
 TEST_F(GaiacppSidecar, AlwaysOnAShellCommandCoversThatScopeInThatChatOnly) {
@@ -4546,9 +4582,18 @@ TEST_F(GaiacppSidecar, ACloudProviderThatDropsTheConnectionIsNamedAndTheSocketEr
     writeGaiaServer(server.port(), "k");
     server.setModelsList(R"({"data":[{"id":"fireworks.some-model","recipe":"cloud","cloud_provider":"fireworks"}]})");
     server.pushSseStream(broke("CURL error: Server returned nothing (no headers, no data)"));
+    server.pushSseStream("data: " + json{{"choices", json::array({{{"delta", {{"content", "Hello."}}}}})}}.dump() + "\n\ndata: [DONE]\n\n");
+    for (int i = 0; i < 4; ++i) server.pushSseStream(broke("CURL error: Server returned nothing (no headers, no data)"));
     server.pushSseStream(text + broke("backend connection failed during SSE stream before DONE: CURL error: Failure when "
                                       "receiving data from the peer"));
     ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
+
+    Turn once(port_, queryBody("run-drop-0", "Say hello.",
+                               {{"session_id", "run-drop-0"}, {"surface", "agent_ui"}, {"model", "fireworks.some-model"}}));
+    ASSERT_TRUE(once.waitDone(seconds(120))) << once.describe();
+    EXPECT_EQ(once.events().back().value("answer", ""), "Hello.") << once.describe();
+    EXPECT_NE(once.describe().find("Fireworks AI closed the connection before it finished. Retry 1/3 in "), std::string::npos)
+        << once.describe();
 
     const std::pair<const char*, std::string> cases[] = {
         {"run-drop-1", "Fireworks AI closed the connection before it finished. Try again."},
@@ -5159,7 +5204,7 @@ TEST_F(GaiacppSidecar, ASavedThinkingLevelTheModelNoLongerTakesStopsTheTurnWithT
         ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "error")) << t.describe();
         const std::string told = t.events().back().value("detail", "");
         EXPECT_NE(told.find(why), std::string::npos) << told;
-        EXPECT_NE(told.find("in Settings > Agent."), std::string::npos) << told;
+        EXPECT_NE(told.find("in Settings > Models."), std::string::npos) << told;
     }
     EXPECT_TRUE(modelRequests().empty()) << "a level the model refuses never reaches it";
 }
@@ -5169,7 +5214,7 @@ TEST_F(GaiacppSidecar, WithNoModelToReadImagesThePictureGoesNowhereAndTheUserIsT
     fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", pic);
     const std::string why =
         "GAIA can't read this image yet: it reads images with Gemma-4-E4B-it-GGUF, which isn't downloaded. "
-        "Download it under Settings > Model provider > Manage downloads and disk space, then ask again.";
+        "Download it under Settings > Models > Model provider > Manage downloads and disk space, then ask again.";
     mock().pushResponse(toolReply("analyze_image", {{"path", pic.string()}, {"question", "What is it?"}}));
     mock().pushResponse(answerReply("I can't read it: the image model isn't downloaded."));
     ASSERT_NO_FATAL_FAILURE(startSidecar());

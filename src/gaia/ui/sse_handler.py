@@ -948,7 +948,8 @@ class SSEOutputHandler(OutputHandler):
                 event.get("content") or "", self._shown_fence, self._shown_line_start
             )
             self._text_since_tool += event.get("content") or ""
-        elif etype == "tool_start":
+        elif etype in ("tool_start", "plan"):
+            # gaiacpp sends its checklist call as the plan alone, with no tool_start.
             self._flush_commentary()
         elif etype == "answer":
             self._text_since_tool = ""

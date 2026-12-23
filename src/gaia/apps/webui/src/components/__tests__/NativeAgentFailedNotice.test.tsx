@@ -94,7 +94,7 @@ describe('NativeAgentFailedNotice', () => {
 
     it('opens Settings on Agent', async () => {
         render(<NativeAgentFailedNotice />);
-        await userEvent.click(screen.getByRole('button', { name: 'Open Settings › Agent' }));
+        await userEvent.click(screen.getByRole('button', { name: 'Open Settings › Models' }));
         await waitFor(() => expect(useChatStore.getState().settingsSection).toBe('agent'));
     });
 });

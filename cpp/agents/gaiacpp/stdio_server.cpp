@@ -905,7 +905,7 @@ int StdioServer::run() {
         events_ = events.get();
         events_->attach(agent_);
         agent_.setOutputHandler(std::move(events));
-        // After every model call Lemonade counted: the terminal UI's context meter.
+        // After every counted model call: the terminal UI's context meter.
         agent_.setContextCallback([this](const json& context) {
             json event = context;
             event["type"] = "context_usage";

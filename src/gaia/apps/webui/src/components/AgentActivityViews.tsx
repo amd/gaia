@@ -14,13 +14,12 @@ import {
     ShieldAlert,
 } from 'lucide-react';
 import type { AgentStep, CommandOutput, RetrievalChunk } from '../types';
-import * as api from '../services/api';
-import { log } from '../utils/logger';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { argRows, argsAreRows } from '../utils/agentActivity.core';
 import { tEn, useT, type Translate } from '../i18n/useT';
 import { serverMessageText } from '../utils/failedTurn';
 import { visibleName, markStrayDirection } from './CalendarApproval';
+import { PathLink } from './PathLink';
 
 // ── Path Linkification (for tool results) ────────────────────────────────
 
@@ -42,22 +41,11 @@ export function linkifyPaths(text: string, t: Translate = tEn): React.ReactNode 
         }
         const rawMatch = quote ? match[2] : match[0];
         const filePath = rawMatch.replace(/[)}\]]+$/, ''); // trim trailing brackets
-        const handleClick = () => {
-            api.openFileOrFolder(filePath).catch((err) => log.ui.error('Failed to open path', err));
-        };
         parts.push(
-            <span
-                key={match.index}
-                className="tool-result-path"
-                onClick={handleClick}
-                title={t('activity.openPath', { path: visibleName(filePath) })}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => { if (e.key === 'Enter') handleClick(); }}
-            >
+            <PathLink key={match.index} path={filePath} className="tool-result-path" title={t('activity.openPath', { path: visibleName(filePath) })} t={t}>
                 <FolderOpen size={10} style={{ flexShrink: 0, opacity: 0.7 }} />
                 {visibleName(filePath)}
-            </span>
+            </PathLink>
         );
         // Advance past the full raw match; push trimmed trailing brackets as plain text
         if (filePath.length < rawMatch.length || quote) {

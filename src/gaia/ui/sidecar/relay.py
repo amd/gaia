@@ -102,7 +102,7 @@ AGENT_FAILED = "agent_failed"
 ENGINE_START_FAILED_MESSAGE = (
     "The model server isn't answering, so GAIA can't reply yet. It normally "
     "starts again on its own, so send your message again in a moment. If it "
-    "keeps happening, open Settings > Setup and press Run setup again."
+    "keeps happening, open Settings > Models > Setup and press Run setup again."
 )
 
 #: Connection/timeout-shaped fragments of requests/urllib3 error reprs.
