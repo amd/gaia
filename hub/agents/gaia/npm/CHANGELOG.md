@@ -28,6 +28,10 @@ Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
   one `allow_path_access` with `args.paths`. The optional `changes_scope` is a
   second standing answer, given with the decision `always_changes`. A host that
   matched on `file_write` for these prompts should match `write_files` too.
+- **Fewer questions while `gaiacpp` checks its own work.** In a chat that asks, it
+  reads its files back instead of starting programs to inspect them, and says what
+  it did not check. It still asks to run code it wrote, or a check you ask for.
+  Full access and headless runs check as before.
 
 ### Removed
 

@@ -666,6 +666,7 @@ private:
     std::time_t turnStartedAt_ = 0;           // the clock time the turn states; 0 until the first turn starts
     std::filesystem::file_time_type turnFileClockAt_ = std::filesystem::file_time_type::min();  // the same moment on the file clock
     std::set<std::string> turnTablesPointedAt_;  // CSVs a command was sent to file_read for, once each
+    std::set<std::string> turnOwnPlacesPointedAt_;  // places of GAIA's own files a command was sent to the file tools for
     std::set<std::string> turnIndexedDocsPointedAt_;  // indexed PDFs/.docx a command was sent to query_documents for, once each
     std::set<std::string> turnRefusedPaths_;  // outside paths the user refused this turn, normalized
     // Guarded-file refusals a later short yes may answer, as RefusedSaves does in memory_store.cpp:
@@ -768,6 +769,8 @@ private:
     bool cardsShown() const;
     bool refusedThisTurn(const std::string& path) const;
     bool madeHere(const std::string& target) const;
+    /// Points a shell read of GAIA's own files outside this chat's folders to the file tools; "" otherwise.
+    std::string ownFilesReadNote(const std::string& command, const std::function<std::string()>& outsidePlace);
     /// Whether every entry of `folder` is a file madeHere(): listing it tells GAIA nothing new.
     bool holdsOnlyOurs(const std::string& folder) const;
     bool folderAnswered(const char* family, const std::string& target) const;

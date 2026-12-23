@@ -16,6 +16,7 @@ proven here instead.
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import re
@@ -1041,9 +1042,12 @@ def test_the_installer_legs_follow_the_platforms_asked_for(
     assert code == 0
     assert [(leg["label"], leg["platforms"]) for leg in legs] == expected
     for leg in legs:
-        # About twice a healthy run for the Intel-only leg; today's for the rest.
-        want = (15, 10) if leg["label"] == "macos-intel" else (45, 30)
-        assert (leg["build_timeout"], leg["smoke_timeout"]) == want
+        # Whole minutes per leg; test_release_download_limits.py checks they fit.
+        want = {"macos": (75, 50), "macos-intel": (65, 35), "linux": (75, 80)}
+        assert (leg["build_timeout"], leg["smoke_timeout"]) == want[leg["label"]]
+        # Each leg downloads every platform it packages.
+        for platform in leg["platforms"].split():
+            assert fnmatch.fnmatch(platform, leg["artifacts"])
 
 
 def test_the_installer_jobs_take_their_legs_timeouts():
