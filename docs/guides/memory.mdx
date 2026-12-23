@@ -544,7 +544,7 @@ A learned procedure keeps a track record after it is first used. When GAIA recal
 
 **Off switches:**
 
-- `GAIA_MEMORY_DISABLED=1` turns off both synthesis and recall.
+- `GAIA_MEMORY_DISABLED=1` turns off all of memory, synthesis and recall included, for either agent program. `gaiacpp` also takes `--no-memory`.
 - `"skill_synthesis": { "enabled": false }` in `memory_settings.json` skips synthesis while leaving the rest of memory active.
 - A procedure you disable (`enabled = 0`) or that has been superseded is never recalled.
 

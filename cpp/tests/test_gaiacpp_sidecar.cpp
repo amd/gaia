@@ -318,6 +318,8 @@ protected:
                 {"GAIA_LEMONADE_EMBEDDED", std::nullopt},
                 {"GAIA_CONFIG_FILE", std::nullopt},
                 {"GAIA_CONFIG_DIR", std::nullopt},
+                {"GAIA_CTX_SIZE", std::nullopt},
+                {"GAIA_MEMORY_DISABLED", std::nullopt},
                 {"GAIA_BASE_URL", std::nullopt},
                 {"GAIA_CPP_BASE_URL", std::nullopt},
                 {"GAIA_API_KEY", std::nullopt},
@@ -3445,6 +3447,37 @@ TEST_F(FewerCards, AShellListingOfFilesJustWrittenGoesToTheFileToolsInsteadOfAsk
     EXPECT_EQ(!run("r4", kDeny).empty(), shellAsksHere) << "a folder holding a file GAIA didn't write still asks";
 }
 
+// Checking what was just saved with awk or a checksum is still only a look; a write or a program isn't.
+TEST_F(FewerCards, ALookAtFilesJustSavedDoesNotAskForTheirFolderAgain) {
+    const std::string at = "cd \"" + tabs_.generic_string() + "\" && ";
+    const std::vector<std::string> looks = {
+        "ls -l && echo \"--- one ---\" && cat note1.md && awk -F, 'NR>1{s+=$2} END{print s}' note2.md",
+        "md5sum *.md | sort", "stat -c %s note1.md; echo \"exit=$?\""};
+    const std::vector<std::string> works = {"awk '{print}' note1.md > sum.txt", "sed -i s/text/other/ note1.md",
+                                            "rm note1.md", "python -c \"print(1)\"", "cat note1.md | sh"};
+    mock().pushResponse(nativeBatchReply(writes(tabs_, 2)));
+    mock().pushResponse(answerReply("Done."));
+    for (const auto& list : {looks, works}) {
+        for (const auto& command : list) oneByOne({{"bash_execute", {{"command", at + command}}}});
+    }
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    ASSERT_EQ(run("r1", kAllowOnce).size(), 1u);
+    int turn = 1;
+    const auto next = [&] { return run("r" + std::to_string(++turn), kDeny); };
+#ifdef _WIN32
+    for (const auto& command : looks) {
+        const auto cards = next();
+        EXPECT_TRUE(cards.empty()) << command << cardList(cards);
+    }
+#else
+    // The temp folder, where these tests run, is open to the shell here: no folder is asked for.
+    for (size_t i = 0; i < looks.size(); ++i) next();
+#endif
+    for (const auto& command : works) EXPECT_GE(next().size(), 1u) << command;
+    EXPECT_EQ(made(tabs_, 2), 2);
+    EXPECT_FALSE(fs::exists(tabs_ / "sum.txt"));
+}
+
 // Ask mode tells the model to check its work with what asks nothing, and still to run code it wrote.
 TEST_F(FewerCards, OnlyAChatThatAsksIsToldToCheckItsWorkWithoutQuestions) {
     const std::string asking = "5. Verify, without asking the user for more than the job needs.";
@@ -5164,6 +5197,56 @@ TEST_F(GaiacppSidecar, ATurnsContextWindowSizesThatTurnAndDoesNotCarryIntoTheNex
     EXPECT_EQ(sent[0].value("max_tokens", 0), 8192) << sent[0].dump();
     EXPECT_EQ(sent[1].value("max_tokens", 0), 32768) << sent[1].dump();
     EXPECT_EQ(sent[2].value("max_tokens", 0), 8192) << "the turn before named a window";
+}
+
+TEST_F(GaiacppSidecar, ATurnThatNamesNoWindowUsesTheContextSizeAndCloudEffortChosenInGaia) {
+    fs::create_directories(root_ / "home");
+    std::ofstream(root_ / "home" / "config.json")
+        << R"({"context_sizes": {"mock-model": 65536}, "cloud_reasoning_effort": "low"})";
+    for (int i = 0; i < 6; ++i) mock().pushResponse(answerReply("ok"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    const auto turn = [&](const std::string& run, json extra) {
+        extra["session_id"] = "chat-chosen";
+        Turn t(port_, queryBody(run, "hi", extra));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    };
+    ASSERT_NO_FATAL_FAILURE(turn("run-chosen-1", json::object()));
+    ASSERT_NO_FATAL_FAILURE(turn("run-chosen-2", {{"ctx_size", 20000}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-chosen-3", {{"model", "fireworks.fast"}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-chosen-4", {{"model", "fireworks.fast"}, {"reasoning_effort", "high"}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-chosen-5", {{"model", "another-model"}}));
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 5u);
+    // The reply limit follows the window: a quarter of it, at most 32768.
+    EXPECT_EQ(sent[0].value("max_tokens", 0), 16384) << "the size saved for this model: " << sent[0].dump();
+    EXPECT_EQ(sent[1].value("max_tokens", 0), 8192) << "the window the Agent UI sends still wins";
+    EXPECT_EQ(sent[2].value("max_tokens", 0), 32768) << "a hosted model keeps its provider's window";
+    EXPECT_EQ(sent[4].value("max_tokens", 0), 8192) << "no size is saved for this model";
+    EXPECT_FALSE(sent[0].contains("reasoning_effort"));
+    EXPECT_EQ(sent[2].value("reasoning_effort", ""), "low");
+    EXPECT_EQ(sent[3].value("reasoning_effort", ""), "high") << "the turn's own level wins";
+    EXPECT_FALSE(sent[4].contains("reasoning_effort"));
+}
+
+TEST_F(GaiacppSidecar, MemoryDisabledInTheEnvironmentStopsMemoryAndLearning) {
+    writeBacklogSkill(root_ / "home");
+    mock().pushResponse(toolReply("load_skill", {{"name", "morning-brief"}}));
+    mock().pushResponse(answerReply("brief written"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_MEMORY_DISABLED", std::string("1")},
+                                          {"GAIA_MEMORY_DB", std::nullopt},
+                                          {"GAIA_LEARNING_IDLE_SECONDS", std::string("1")}},
+                                         "", {"--learning"}));
+    auto v = client().Get("/v1/gaia/version");
+    ASSERT_TRUE(v && v->status == 200);
+    EXPECT_EQ(json::parse(v->body)["harness_settings"]["memory"], false) << v->body;
+
+    Turn t(port_, queryBody("run-nomem", "write my morning brief", {{"session_id", "chat-nomem"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    EXPECT_EQ(modelRequests().at(0).dump().find("\"remember\""), std::string::npos);
+    EXPECT_FALSE(waitUntil([&] { return mock().requestCount() > 2; }, seconds(4))) << "the turn was reviewed anyway";
+    EXPECT_FALSE(fs::exists(root_ / "home" / "memory.db"));
 }
 
 TEST_F(GaiacppSidecar, TheThinkingLevelSavedForTheTurnsModelIsSentWhenTheRequestNamesNone) {
