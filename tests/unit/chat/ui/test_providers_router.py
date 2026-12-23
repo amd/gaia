@@ -204,7 +204,7 @@ def _write_config(data):
 def test_side_effecting_reads_need_the_ui_header(client, monkeypatch, path):
     """A cross-site GET carries no X-Gaia-UI, so it must not push a key or restore."""
     called = []
-    monkeypatch.setattr(providers, "_cloud_entry", lambda p: called.append(p))
+    monkeypatch.setattr(providers, "_cloud_entries", lambda: called.append("read"))
     monkeypatch.setattr(providers, "restore_last_model", lambda db: called.append(db))
     resp = client.get(path, headers={"X-Gaia-UI": ""})
     assert resp.status_code == 403
@@ -256,6 +256,9 @@ def test_unreachable_user_run_lemonade_is_theirs_to_start_with_no_command(
 def test_list_does_not_repeat_a_provider_when_a_later_lookup_fails(
     client, lemonade, keys, monkeypatch
 ):
+    """The read after a key replay fails: said on that provider, listed once."""
+    lemonade.cloud["fireworks"] = {"name": "fireworks"}
+    keys["stored"]["fireworks"] = KEY
     seen = []
     real = lemonade.request
 
@@ -267,8 +270,41 @@ def test_list_does_not_repeat_a_provider_when_a_later_lookup_fails(
 
     monkeypatch.setattr(providers.requests, "request", flaky)
     body = client.get("/api/providers").json()
-    assert body["lemonade_error"]
     assert [p["id"] for p in body["providers"]] == ["local", "fireworks", "amd"]
+    assert "not reachable" in body["providers"][1]["error"]
+    assert KEY not in json.dumps(body)
+
+
+def test_list_asks_the_model_server_once_for_every_provider(client, lemonade, keys):
+    """/system-info can take seconds; one read per provider made Customize wait for each."""
+    lemonade.cloud["fireworks"] = {"name": "fireworks", "models_discovered": True}
+    lemonade.cloud["amd"] = {"name": "amd", "base_url": "https://gw.example/v1"}
+    body = client.get("/api/providers").json()
+    assert [p.get("registered") for p in body["providers"]] == [None, True, True]
+    assert lemonade.paths("GET").count("system-info") == 1
+
+
+def test_local_models_read_the_model_server_once_each_and_together(
+    client, lemonade, keys, monkeypatch
+):
+    """The list, the hardware and the health check overlap instead of queueing."""
+    lemonade.answers[("GET", "system-info")] = (200, _STRIX_128)
+    together = threading.Barrier(3, timeout=20)
+    real = lemonade.request
+
+    def meet(method, url, **kwargs):
+        # Breaks, and fails the request, unless all three are in flight at once.
+        together.wait()
+        return real(method, url, **kwargs)
+
+    monkeypatch.setattr(providers.requests, "request", meet)
+    resp = client.get("/api/providers/local/models")
+    assert resp.status_code == 200, resp.text
+    assert sorted(lemonade.paths("GET")) == [
+        "health",
+        "models?show_all=true",
+        "system-info",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -490,7 +526,7 @@ def test_an_env_key_is_not_registered_on_a_remote_lemonade(
 ):
     monkeypatch.setenv("FIREWORKS_API_KEY", ENV_KEY)
     monkeypatch.setattr(providers, "_base_url", lambda: "http://10.0.0.5:13305/api/v1")
-    monkeypatch.setattr(providers, "_cloud_entry", lambda p: lemonade.cloud.get(p))
+    monkeypatch.setattr(providers, "_cloud_entries", lambda: lemonade.cloud)
     fw = client.get("/api/providers").json()["providers"][1]
     assert lemonade.calls == []
     assert replay == []
@@ -1327,7 +1363,7 @@ def test_provider_summaries_read_only_and_carry_no_secret(client, lemonade, keys
         ],
         "lemonade_error": None,
     }
-    assert lemonade.paths() == ["system-info", "system-info"]
+    assert lemonade.paths() == ["system-info"]
     assert keys["ensure"] == []
     assert KEY not in resp.text and "gw.example" not in resp.text
 
@@ -2643,7 +2679,7 @@ def test_list_never_replays_a_stored_key_to_a_remote_lemonade(
     lemonade.cloud["fireworks"] = {"name": "fireworks"}
     keys["stored"]["fireworks"] = KEY
     monkeypatch.setattr(providers, "_base_url", lambda: "http://10.0.0.5:13305/api/v1")
-    monkeypatch.setattr(providers, "_cloud_entry", lambda p: lemonade.cloud.get(p))
+    monkeypatch.setattr(providers, "_cloud_entries", lambda: lemonade.cloud)
     fw = client.get("/api/providers").json()["providers"][1]
     assert keys["ensure"] == []
     assert "not on this PC" in fw["error"]
@@ -3065,7 +3101,7 @@ def test_cloud_provider_views_are_marked_and_do_not_list_models_under_local_only
         "blocked": True,
         "blocked_reason": "Local only is on; turn it off in Settings to use cloud models.",
     }
-    assert lemonade.paths("GET") == ["system-info", "system-info"]
+    assert lemonade.paths("GET") == ["system-info"]
     assert keys["ensure"] == []
 
 
