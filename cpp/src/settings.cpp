@@ -34,6 +34,7 @@ constexpr SettingInfo kSettings[] = {
     {Setting::NoLearnedSkills, "GAIA_NO_LEARNED_SKILLS", "", false, "1 hides learned skills"},
     {Setting::ConfirmTimeoutMs, "GAIA_CONFIRM_TIMEOUT_MS", "", false, "How long a tool approval waits, in ms"},
     {Setting::GaiacppConfig, "GAIACPP_CONFIG", "", false, "gaiacpp's config.json path"},
+    {Setting::GaiacppIsolated, "GAIACPP_ISOLATED", "", false, "1 keeps gaiacpp's settings and skills to GAIA_HOME"},
     {Setting::SidecarTokenFile, "GAIA_GAIA_SIDECAR_TOKEN_FILE", "", false, "File holding the sidecar's bearer token"},
     {Setting::DaemonPid, "GAIA_DAEMON_PID", "", false, "The daemon's process id; its agent stops when that ends"},
     {Setting::HostKeychainSecretFile, "GAIA_HOST_KEYCHAIN_SECRET_FILE", "", false,

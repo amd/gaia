@@ -103,6 +103,12 @@ ENV_VARS: dict[str, EnvVar] = {
         "`%APPDATA%\\gaiacpp\\config.json`, else `~/.config/gaiacpp/config.json`",
         "gaiacpp's settings file. The file tools refuse to write it",
     ),
+    "GAIACPP_ISOLATED": EnvVar(
+        "-",
+        "`1` keeps gaiacpp's settings and skills to `GAIA_HOME`, which must be set: "
+        "`$GAIA_HOME/gaiacpp.json` in place of the per-user settings file, and no skills "
+        "from `~/.claude`",
+    ),
     "GAIA_AGENT_CHILD": EnvVar(
         "-",
         "Not read. gaiacpp sets it to `1` for every process a tool starts, except with "
@@ -117,8 +123,8 @@ ENV_VARS: dict[str, EnvVar] = {
         "Path to the Electron browser-pane bridge discovery file (`url` and bearer `token`)",
     ),
     "GAIA_BROWSER_TRACE_LOG": EnvVar(
-        "-",
-        "Set to `1` to write per-step JSONL diagnostics for `browser_browse` runs under `<gaiaHome>/logs/browser-trace.jsonl`",
+        "`<gaiaHome>/logs/browser-actions.jsonl`",
+        "File `browser_browse` appends its per-step JSONL diagnostics to. `off` writes none",
     ),
     "GAIA_ALLOWED_PATHS": EnvVar(
         "-",

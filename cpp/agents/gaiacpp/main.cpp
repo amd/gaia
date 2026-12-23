@@ -56,6 +56,7 @@
 #include "gaia_agent.h"
 #include "gaia_setup.h"
 #include "learning.h"
+#include "path_utils.h"
 #include "result_schema.h"
 #include "sidecar.h"
 #include "stdio_server.h"
@@ -306,7 +307,8 @@ void printUsage() {
         "  --config FILE             Settings file (default $GAIACPP_CONFIG, else\n"
         "                            $XDG_CONFIG_HOME/gaiacpp/config.json or\n"
         "                            ~/.config/gaiacpp/config.json when present;\n"
-        "                            %APPDATA%\\gaiacpp\\config.json on Windows)\n"
+        "                            %APPDATA%\\gaiacpp\\config.json on Windows;\n"
+        "                            with GAIACPP_ISOLATED=1, $GAIA_HOME/gaiacpp.json only)\n"
         "  --no-web                  No web access: leave out web_search/web_fetch and refuse shell fetches\n"
         "  --no-skills               Leave out installed SKILL.md skills (a skill set named by\n"
         "                            --skill-manifest / --skill-set still loads)\n"
@@ -714,6 +716,7 @@ Cli parseArgs(int argc, char** argv) {
 fs::path defaultConfigPath() {
     const std::string& env = startupEnv()[gaia::Setting::GaiacppConfig];
     if (!env.empty()) return fs::u8path(env);
+    if (gaia::paths::isolated()) return fs::u8path(gaia::paths::gaiaHome()) / "gaiacpp.json";
 #ifdef _WIN32
     const std::string base = gaia::getEnvVar("APPDATA");
     return base.empty() ? fs::path() : fs::u8path(base) / "gaiacpp" / "config.json";

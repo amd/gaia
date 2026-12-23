@@ -46,6 +46,7 @@ enum class Setting : std::size_t {
     NoLearnedSkills,
     ConfirmTimeoutMs,
     GaiacppConfig,
+    GaiacppIsolated,
     SidecarTokenFile,
     DaemonPid,
     HostKeychainSecretFile,

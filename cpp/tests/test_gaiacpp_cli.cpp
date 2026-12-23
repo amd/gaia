@@ -3766,6 +3766,65 @@ TEST_F(GaiacppCli, TheDefaultSettingsFileIsFoundWhereThisOsKeepsIt) {
 #endif
 }
 
+// An app with its own GAIA_HOME: this user's own gaiacpp settings and Claude Code skills stay out.
+TEST_F(GaiacppCli, IsolatedReadsSettingsAndSkillsFromGaiaHomeOnly) {
+    bench::MockLlmServer mock;
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const fs::path user = dir_ / "user", own = dir_ / "own";
+    std::map<std::string, std::string> env = isolated();
+    env["GAIACPP_CONFIG"] = "";
+    env["GAIA_CONFIG_DIR"] = "";
+    env["GAIA_HOME"] = own.string();
+    for (const char* var : {"USERPROFILE", "HOME"}) env[var] = user.string();
+    for (const char* var : {"APPDATA", "XDG_CONFIG_HOME"}) env[var] = (user / "settings").string();
+    const auto write = [](const fs::path& file, const std::string& text) {
+        fs::create_directories(file.parent_path());
+        std::ofstream(file) << text;
+    };
+    write(user / "settings" / "gaiacpp" / "config.json", json{{"temperature", 1.25}}.dump());
+    write(user / ".claude" / "skills" / "users-own" / "SKILL.md", "---\nname: users-own\ndescription: The user's.\n---\nx\n");
+    write(own / "skills" / "apps-own" / "SKILL.md", "---\nname: apps-own\ndescription: The app's.\n---\nx\n");
+
+    const auto temperature = [&] {
+        mock.pushResponse(withUsage(finalAnswer("ok"), 10, 0, 2));
+        const size_t before = mock.receivedBodies().size();
+        const auto r = gaia::ProcessRunner::run(bin + " -p hi -m mock-model --base-url " + mock.baseUrl() +
+                                                    " --native-tools always --no-memory --no-skills --no-web",
+                                                60000, (dir_ / "work").string(), env);
+        EXPECT_EQ(r.exitCode, 0) << r.stderr_output;
+        return mock.receivedBodies().size() > before
+                   ? json::parse(mock.receivedBodies().at(before)).value("temperature", -1.0)
+                   : -1.0;
+    };
+    const auto skills = [&] {
+        return gaia::ProcessRunner::run(bin + " skills", 60000, (dir_ / "work").string(), env).stdout_output;
+    };
+
+    EXPECT_DOUBLE_EQ(temperature(), 1.25);
+    EXPECT_NE(skills().find("users-own"), std::string::npos);
+
+    env["GAIACPP_ISOLATED"] = "1";
+    EXPECT_NE(temperature(), 1.25);
+    write(own / "gaiacpp.json", json{{"temperature", 0.5}}.dump());
+    EXPECT_DOUBLE_EQ(temperature(), 0.5);
+    const std::string listed = skills();
+    EXPECT_EQ(listed.find("users-own"), std::string::npos) << listed;
+    EXPECT_NE(listed.find("apps-own"), std::string::npos) << listed;
+
+    const auto refused = [&](const std::string& expected) {
+        const auto r = gaia::ProcessRunner::run(bin + " -p hi -m mock-model --base-url " + mock.baseUrl(), 60000,
+                                                (dir_ / "work").string(), env);
+        EXPECT_NE(r.exitCode, 0);
+        EXPECT_NE(r.stderr_output.find(expected), std::string::npos) << r.stderr_output;
+    };
+    env["GAIACPP_ISOLATED"] = "maybe";
+    refused("neither on nor off");
+    env["GAIACPP_ISOLATED"] = "1";
+    env["GAIA_HOME"] = "";
+    refused("GAIACPP_ISOLATED needs GAIA_HOME");
+}
+
 // A user:password@ part in the model-server address authenticates requests and never reaches output.
 TEST_F(GaiacppCli, TheModelServerAddressIsShownWithoutItsSignInPart) {
     std::string bin = GAIACPP_BIN;

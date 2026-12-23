@@ -8974,11 +8974,11 @@ void appendBrowserBrowseTrace(const json& entry) {
             pathStr = trimBrowseStr(envPath);
             if (pathStr.empty() || pathStr == "0" || pathStr == "off" || pathStr == "OFF") return;
         } else {
-            const char* home = std::getenv("HOME");
-            if (!home || !*home) return;
-            pathStr = (std::filesystem::path(home) / ".gaia" / "logs" / "browser-actions.jsonl").string();
+            const std::string home = paths::gaiaHome();
+            if (home.empty()) return;
+            pathStr = (std::filesystem::u8path(home) / "logs" / "browser-actions.jsonl").u8string();
         }
-        std::filesystem::path p(pathStr);
+        const std::filesystem::path p = std::filesystem::u8path(pathStr);
         std::error_code ec;
         std::filesystem::create_directories(p.parent_path(), ec);
         constexpr std::uintmax_t kMaxBytes = 5ULL * 1024ULL * 1024ULL;
