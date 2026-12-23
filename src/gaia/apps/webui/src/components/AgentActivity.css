@@ -225,6 +225,8 @@
     font-size: 13px;
     color: var(--text-secondary);
 }
+/* An English sentence in the Arabic UI sits beside its icon, not across the row. */
+[dir='rtl'] .flow-warning > span { text-align: right; }
 .flow-warning > svg {
     flex-shrink: 0;
     color: var(--accent-yellow);

@@ -28,13 +28,13 @@
     background: var(--bg-input);
     border-radius: 20px;
     /* The edge of the one thing on the page you type in: 3:1 in every palette. */
-    box-shadow: inset 0 0 0 1px var(--border-control);
+    box-shadow: inset 0 0 0 1px var(--border-control), var(--shadow-md);
     pointer-events: none;
     transition: box-shadow var(--duration-fast) var(--ease);
 }
 
 .composer:focus-within::before {
-    box-shadow: inset 0 0 0 1.5px var(--accent);
+    box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--text-primary) 25%, var(--border-control)), var(--shadow-md);
 }
 
 /* Above the surface. No specificity, so the menus keep their own position. */
@@ -302,7 +302,7 @@
     cursor: default;
 }
 
-/* Stop is neutral: brass is for starting things, not halting them. */
+/* Stop is neutral: the accent is for starting things, not halting them. */
 .composer-send.is-stop {
     background: none;
     box-shadow: inset 0 0 0 1px var(--border-control);

@@ -2652,6 +2652,7 @@ const messages: Messages = {
     'settings.chatIconsHint': 'GAIA le da un icono a cada chat al ponerle nombre. Si lo desactivas, solo se ven los iconos que elegiste.',
     'settings.colors': 'Colores',
     'palette.default': 'Pizarra',
+    'palette.brass': 'Pizarra y latón',
     'palette.stone': 'Piedra y tinta',
     'palette.marble': 'Mármol azul',
     'palette.glacier': 'Glaciar',

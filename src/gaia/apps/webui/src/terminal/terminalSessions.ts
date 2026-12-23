@@ -300,7 +300,13 @@ export function attach(key: string, container: HTMLElement) {
         session.fitted = true;
         takeOffer(session);
     });
-    void document.fonts.ready.then(() => refit(key));
+    // Nothing else on screen may use the code font yet, so ask for it, then measure its letters again.
+    const { fontFamily, fontSize } = session.term.options;
+    void document.fonts.load(`${fontSize}px ${fontFamily}`).then(() => {
+        session.term.options.fontFamily = 'monospace';
+        session.term.options.fontFamily = fontFamily;
+        refit(key);
+    });
     session.term.focus();
 }
 

@@ -451,7 +451,7 @@
 
 /* News carries more weight until it is read. */
 .sb-row.is-unread .sb-row-title {
-    font-weight: var(--fw-strong);
+    font-weight: var(--fw-title);
 }
 
 .sb-row-snippet {

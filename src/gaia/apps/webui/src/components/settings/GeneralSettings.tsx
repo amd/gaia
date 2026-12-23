@@ -23,6 +23,7 @@ const THEMES: Array<{ value: ThemePreference; label: MessageKey }> = [
 
 const PALETTE_NAME: Record<PaletteId, MessageKey> = {
     default: 'palette.default',
+    brass: 'palette.brass',
     stone: 'palette.stone',
     marble: 'palette.marble',
     glacier: 'palette.glacier',

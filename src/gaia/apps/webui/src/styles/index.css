@@ -1,7 +1,7 @@
 /* Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved. */
 /* SPDX-License-Identifier: MIT */
 /* GAIA Agent UI - Global Styles
- * Implements the warm-gray / brass design language of the Agent UI.
+ * Implements the warm-gray and teal design language of the Agent UI.
  * Spec: docs/spec/gaia-design-language.mdx — that page is the contract;
  * the role tokens below are its Agent UI implementation and are held to
  * its contrast floors by src/styles/__tests__/contrast.test.ts.
@@ -15,18 +15,18 @@
 /* ── Self-hosted Fonts (privacy-first, no external CDN) ──────────── */
 
 @font-face {
-    font-family: 'Inter';
-    src: url('../assets/fonts/inter-latin.woff2') format('woff2');
-    font-weight: 100 900;
+    font-family: 'Source Sans 3';
+    src: url('../assets/fonts/source-sans-3-latin.woff2') format('woff2');
+    font-weight: 300 700;
     font-style: normal;
     font-display: swap;
     unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+2074, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
 @font-face {
-    font-family: 'Inter';
-    src: url('../assets/fonts/inter-latin-ext.woff2') format('woff2');
-    font-weight: 100 900;
+    font-family: 'Source Sans 3';
+    src: url('../assets/fonts/source-sans-3-latin-ext.woff2') format('woff2');
+    font-weight: 300 700;
     font-style: normal;
     font-display: swap;
     unicode-range: U+0100-02AF, U+0304, U+0308, U+0329, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
@@ -56,27 +56,27 @@
      * surfaces, and a deeper sidebar whose chosen row is white. The steps
      * between them are held in styles/__tests__/palettes.test.ts. */
 
-    /* Accent — Muted brass. Marks only what can be acted on: actions,
+    /* Accent — the teal of GAIA's eyes. Marks only what can be acted on: actions,
      * links, focus, an on switch, a chosen option. Status keeps its own
-     * hues, and nothing decorative is brass. The light value is the
-     * deeper brass that reads as text; the raw brass is --accent-solid. */
-    --accent: #7A5A22;
-    --accent-light: #B59B71;         /* chrome only: borders, hover emphasis */
-    --accent-dim: rgba(165, 133, 82, 0.16);
-    --accent-dim2: rgba(165, 133, 82, 0.08);
-    --accent-selection: rgba(165, 133, 82, 0.26);
-    /* Raw brass for marks that carry no text: an on switch track, a
+     * hues, and nothing decorative is teal. The light value is the
+     * deeper teal that reads as text; the raw teal is --accent-solid. */
+    --accent: #0A625E;
+    --accent-light: #3F918C;         /* chrome only: borders, hover emphasis */
+    --accent-dim: rgba(14, 122, 117, 0.13);
+    --accent-dim2: rgba(14, 122, 117, 0.06);
+    --accent-selection: rgba(14, 122, 117, 0.22);
+    /* Raw teal for marks that carry no text: an on switch track, a
      * native checkbox, the chosen radio. Chrome, held to 1.5:1. */
-    --accent-solid: #A58552;
+    --accent-solid: #0E7A75;
     /* The soft focus halo drawn outside a focused field. A spread ring
      * with no blur, so it is a ring and never a glow. */
-    --accent-ring: rgba(165, 133, 82, 0.38);
+    --accent-ring: rgba(14, 122, 117, 0.32);
 
-    /* The brass wash: a chosen option or a pressed toggle, carrying brass
+    /* The teal wash: a chosen option or a pressed toggle, carrying teal
      * text, judged against itself. */
-    --accent-fill: #F2EEE7;
-    --accent-fill-text: #7A5A22;
-    --accent-fill-hover: #EBE4D9;
+    --accent-fill: #DFECE9;
+    --accent-fill-text: #0A5551;
+    --accent-fill-hover: #CFE2DE;
 
     /* The one action a screen is asking for: the accent as a fill, carrying
      * the canvas colour. Everything beside it stays quiet until hovered. */
@@ -84,12 +84,12 @@
     --action-fill-text: var(--bg-primary);
     --action-fill-hover: color-mix(in srgb, var(--accent) 82%, var(--text-primary));
 
-    /* Semantic status keeps its conventional hues. Warning amber sits next
-     * to brass in hue, so every warning also carries an icon and a word. */
+    /* Semantic status keeps its conventional hues. Warning orange sits near
+     * the failed red, so every warning also carries an icon and a word. */
     --accent-green: #04702B;
     --accent-green-dim: rgba(4, 112, 43, 0.08);
-    --accent-yellow: #875601;
-    --accent-yellow-dim: rgba(135, 86, 1, 0.08);
+    --accent-yellow: #99431A;
+    --accent-yellow-dim: rgba(153, 67, 26, 0.08);
     --accent-orange: #A73D0E;
     --accent-orange-dim: rgba(167, 61, 14, 0.09);
     --accent-blue: #1D60AE;
@@ -128,7 +128,7 @@
     /* Status ON a code surface. Not --accent-yellow/--danger: those flip to
      * their light-theme variants, which are unreadable on a pane that stays
      * dark in both themes. */
-    --code-accent: #D4B47E;          /* the `$` prompt, focus */
+    --code-accent: #7FD3CC;          /* the `$` prompt, focus */
     --code-success: #5CC96E;
     --code-warning: #E5B567;
     --code-danger: #F2787C;
@@ -163,8 +163,9 @@
     /* Theme-aware overlay tints */
     --tint-subtle: rgba(31, 29, 26, 0.03);
     --tint-hover: rgba(31, 29, 26, 0.05);
+    --code-chip: rgba(31, 29, 26, 0.06);   /* a file, command or path inside a sentence */
 
-    --text-primary: #1E1D1A;
+    --text-primary: #141312;
     --text-secondary: #5C5A57;
     --text-muted: #5C5A57;
     --text-inverse: #FFFFFF;
@@ -196,8 +197,8 @@
     /* Left inset that keeps top-row content clear of the floating .sidebar-toggle. */
     --sidebar-toggle-clearance: 58px;
 
-    /* Inter has no Arabic; the system faces after it supply the glyphs, offline. */
-    --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'Noto Sans Arabic', 'Noto Naskh Arabic', Roboto, Helvetica, Arial, Tahoma, sans-serif;
+    /* Source Sans 3 has no Arabic; the system faces after it supply the glyphs, offline. */
+    --font-sans: 'Source Sans 3', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'Noto Sans Arabic', 'Noto Naskh Arabic', Roboto, Helvetica, Arial, Tahoma, sans-serif;
     --font-mono: 'JetBrains Mono', 'SF Mono', 'Fira Code', 'Consolas', 'Monaco', monospace;
     --font-display: var(--font-sans);
     --font-greeting: 'Fraunces', Georgia, 'Times New Roman', serif;
@@ -205,11 +206,11 @@
     /* Type scale; sans for everything a person reads, mono only for
      * machine text (paths, code, commands). Page and greeting sizes join
      * when their screens adopt the scale. */
-    --fs-caption: 11px;   /* badges, times */
-    --fs-label: 12px;     /* section labels, help text */
-    --fs-ui: 13px;        /* rows, buttons, menus */
-    --fs-body: 14px;      /* UI emphasis, card titles */
-    --fs-prose: 16px;   /* answers, your messages and the message box */
+    --fs-caption: 12.5px;   /* badges, times */
+    --fs-label: 13.5px;     /* section labels, help text */
+    --fs-ui: 14.5px;        /* rows, buttons, menus */
+    --fs-body: 15px;      /* UI emphasis, card titles */
+    --fs-prose: 17.5px;   /* answers, your messages and the message box */
     --fs-title: 18px;     /* dialog titles */
 
     /* Weights: everything is --fw-text unless it has to stand out from the text beside it. */
@@ -220,11 +221,10 @@
     /* Reading text: answers, your messages, notes and document previews. With --fs-prose
      * above, these are the only place its type is set, so a new face is one change here. */
     --read-font: var(--font-sans);
-    --read-weight: 400;
+    --read-weight: 440;
     --read-strong: 600;
-    --read-leading: 1.65;
-    --read-measure: calc(var(--fs-prose) * 34.5);   /* about 74 characters of Inter */
-    --read-code: max(12px, 0.86em);   /* a code word inside a sentence */
+    --read-leading: 1.7;
+    --read-measure: calc(var(--fs-prose) * 31.5);   /* about 80 characters */
     --read-code-block: 13.5px;
 
     /* The smallest height a text button takes. */
@@ -267,22 +267,22 @@
      * that step clearly lighter: a shadow alone disappears on a dark
      * ground. The steps are held in styles/__tests__/palettes.test.ts. */
 
-    --accent: #D9B77C;
-    --accent-light: #E0C494;
-    --accent-dim: rgba(217, 183, 124, 0.16);
-    --accent-dim2: rgba(217, 183, 124, 0.08);
-    --accent-selection: rgba(217, 183, 124, 0.26);
-    --accent-solid: #D9B77C;
-    --accent-ring: rgba(217, 183, 124, 0.38);
+    --accent: #7FD3CC;
+    --accent-light: #A5E3DD;
+    --accent-dim: rgba(79, 179, 171, 0.16);
+    --accent-dim2: rgba(79, 179, 171, 0.08);
+    --accent-selection: rgba(79, 179, 171, 0.26);
+    --accent-solid: #4FB3AB;
+    --accent-ring: rgba(79, 179, 171, 0.38);
 
-    --accent-fill: #544E45;
-    --accent-fill-text: #E7D1AB;
-    --accent-fill-hover: #61594A;
+    --accent-fill: #23403D;
+    --accent-fill-text: #A5E3DD;
+    --accent-fill-hover: #2B4C49;
 
     --accent-green: #6ACE7C;
     --accent-green-dim: rgba(106, 206, 124, 0.14);
-    --accent-yellow: #EBA440;
-    --accent-yellow-dim: rgba(235, 164, 64, 0.14);
+    --accent-yellow: #F0A27E;
+    --accent-yellow-dim: rgba(240, 162, 126, 0.13);
     --accent-orange: #FF936D;
     --accent-orange-dim: rgba(255, 147, 109, 0.16);
     --accent-blue: #80B7FE;
@@ -301,31 +301,31 @@
     --hue-teal: #5CC9C2;
     --hue-moss: #B2BD5F;
 
-    --bg-primary: #20201E;       /* canvas */
-    --bg-secondary: #2A2927;     /* header / composer band */
-    --bg-tertiary: #363534;      /* badges, tool panels */
-    --bg-sidebar: #141312;       /* sidebar, one step below the canvas */
-    --bg-input: #32312F;         /* raised */
-    --bg-card: #32312F;          /* raised */
-    --bg-hover: #3A3938;
-    --bg-active: #403F3E;
-    --bg-selected: #403F3E;       /* the chosen row in the sidebar */
-    --bg-user-msg: #32312F;
+    --bg-primary: #1D1C1B;       /* canvas */
+    --bg-secondary: #252423;     /* header / composer band */
+    --bg-tertiary: #32312F;      /* badges, tool panels */
+    --bg-sidebar: #121110;       /* sidebar, one step below the canvas */
+    --bg-input: #2F2E2C;         /* raised */
+    --bg-card: #2F2E2C;          /* raised */
+    --bg-hover: #363533;
+    --bg-active: #3C3B39;
+    --bg-selected: #3A3937;       /* the chosen row in the sidebar */
+    --bg-user-msg: #2F2E2C;
     --bg-modal-overlay: rgba(8, 8, 7, 0.62);
-    --bg-recessed: #1B1A19;      /* sunk below the canvas */
-    --switch-knob: #F3F1EE;
+    --bg-recessed: #181716;      /* sunk below the canvas */
+    --switch-knob: #EFEDEA;
 
-    --text-primary: #F3F1EE;
-    --text-secondary: #B2B0AE;
-    --text-muted: #B2B0AE;
+    --text-primary: #EFEDEA;
+    --text-secondary: #ACA9A5;
+    --text-muted: #ACA9A5;
     /* Sits on a surface of the opposite polarity, so it flips with the theme:
      * pairing it with a semantic token (--danger, --accent-yellow) stays
      * legible in both, because those tokens flip too. */
-    --text-inverse: #20201E;
+    --text-inverse: #1D1C1B;
 
-    --border: #403F3E;           /* against the canvas */
-    --border-light: #4E4D4C;     /* against a raised surface */
-    --border-recessed: #3C3B39;  /* against a sunk one */
+    --border: #3D3C3A;           /* against the canvas */
+    --border-light: #4B4A48;     /* against a raised surface */
+    --border-recessed: #383735;  /* against a sunk one */
     --border-control: #7D7C79;    /* the edge of what you type in or press: 3:1 */
 
     --shadow-sm: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 0 1px rgba(255, 255, 255, 0.04), 0 1px 2px rgba(0, 0, 0, 0.35), 0 4px 10px rgba(0, 0, 0, 0.25);
@@ -336,14 +336,17 @@
 
     --tint-subtle: rgba(239, 236, 230, 0.03);
     --tint-hover: rgba(239, 236, 230, 0.07);
+    --code-chip: rgba(239, 236, 230, 0.08);
 
     /* Windows draws light text on dark about a third heavier than dark on light. */
-    --read-weight: 360;
+    --read-weight: 380;
 }
 
 /* Reset */
 *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
 html { scroll-behavior: smooth; }
+/* Form controls ignore the page's face unless told. */
+:where(button, input, select, textarea) { font-family: inherit; }
 
 html, body, #root {
     height: 100%;
@@ -446,7 +449,7 @@ a:hover { text-decoration: underline; }
     letter-spacing: normal;
     text-transform: none;
     overflow-wrap: break-word;
-    /* 0.49, not 0.5: the brass label on a hovered primary button needs it for 4.5:1. */
+    /* 0.49, not 0.5: the accent label on a hovered primary button needs it for 4.5:1. */
     color: oklch(from currentColor max(l, 0.49) c h);
 }
 [data-theme="dark"] .i18n-gloss.i18n-gloss {
@@ -856,7 +859,7 @@ textarea:focus-visible {
     font-size: var(--fs-ui);
 }
 
-/* Warning amber sits next to brass in hue, so a warning always carries its
+/* Warning orange sits near the failed red, so a warning always carries its
  * icon as well as its words. Drawn here so the markup stays as it is. */
 .app-notice.is-warning {
     background: var(--accent-yellow-dim);

@@ -17,24 +17,44 @@ DEFAULT = (
     dict(
         bg="#F2F1EE",
         side="#E4E3E0",
-        text="#1E1D1A",
+        text="#141312",
         muted="#5C5A57",
         tint="#5D5743",
-        solid="#B08D57",
-        atext="#7A5A22",
+        solid="#0E7A75",
+        atext="#0A625E",
     ),
     dict(
-        bg="#20201E",
-        side="#141312",
-        text="#F3F1EE",
-        muted="#B2B0AE",
-        solid="#D9B77C",
-        atext="#D9B77C",
+        bg="#1D1C1B",
+        side="#121110",
+        text="#EFEDEA",
+        muted="#ACA9A5",
+        solid="#4FB3AB",
+        atext="#7FD3CC",
     ),
 )
 
 PALETTES = {
     # id: (name, light{bg, side, text, muted, accent_solid, accent_text}, dark{...})
+    "brass": (
+        "Slate and brass",
+        dict(
+            bg="#F2F1EE",
+            side="#E4E3E0",
+            text="#1E1D1A",
+            muted="#5C5A57",
+            tint="#5D5743",
+            solid="#A58552",
+            atext="#7A5A22",
+        ),
+        dict(
+            bg="#20201E",
+            side="#141312",
+            text="#F3F1EE",
+            muted="#B2B0AE",
+            solid="#D9B77C",
+            atext="#D9B77C",
+        ),
+    ),
     "stone": (
         "Stone and ink",
         dict(

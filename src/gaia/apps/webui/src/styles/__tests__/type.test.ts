@@ -48,7 +48,7 @@ describe('text weight', () => {
     });
 
     it.each([
-        ['.sb-row.is-unread .sb-row-title', 'strong'],
+        ['.sb-row.is-unread .sb-row-title', 'title'],
         ['.sb-row.is-active .sb-row-title', 'title'],
         ['.settings-pane-title', 'title'],
         ['.task-title', 'title'],

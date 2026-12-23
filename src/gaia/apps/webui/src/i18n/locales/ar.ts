@@ -2696,6 +2696,7 @@ const messages: Messages = {
     'settings.chatIconsHint': 'تمنح GAIA كل محادثة أيقونة عند تسميتها. عند الإيقاف تظهر فقط الأيقونات التي اخترتها.',
     'settings.colors': 'الألوان',
     'palette.default': 'أردوازي',
+    'palette.brass': 'أردواز ونحاس',
     'palette.stone': 'حجر وحبر',
     'palette.marble': 'رخام أزرق',
     'palette.glacier': 'جليد',

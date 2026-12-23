@@ -2698,6 +2698,7 @@ export const enMessages = {
     'settings.chatIconsHint': 'GAIA gives each chat an icon when it names it. Off, only icons you picked show.',
     'settings.colors': 'Colors',
     'palette.default': 'Slate',
+    'palette.brass': 'Slate and brass',
     'palette.stone': 'Stone and ink',
     'palette.marble': 'Blue marble',
     'palette.glacier': 'Glacier',

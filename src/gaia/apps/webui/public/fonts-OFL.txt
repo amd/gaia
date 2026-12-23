@@ -1,7 +1,7 @@
 Fonts bundled with the GAIA desktop app (src/assets/fonts/):
 
-Inter (inter-latin.woff2, inter-latin-ext.woff2)
-Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
+Source Sans 3 (source-sans-3-latin.woff2, source-sans-3-latin-ext.woff2)
+Copyright 2010-2020 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'. All Rights Reserved. Source is a trademark of Adobe in the United States and/or other countries.
 
 JetBrains Mono (jetbrains-mono-latin.woff2)
 Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)

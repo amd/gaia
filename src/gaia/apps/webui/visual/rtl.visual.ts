@@ -1119,13 +1119,13 @@ for (const locale of ['en', 'ar']) {
                 kbd: document.querySelectorAll('.sb-nav-kbd').length,
             };
         });
-        expect(m.titleSize, 'chat title size').toBe('14px');
+        expect(m.titleSize, 'chat title size').toBe('15px');
         expect(Number(m.titleWeight), 'chat title weight').toBe(400);
         expect(Number(m.unreadWeight), 'an unread chat is no heavier than a read one').toBeGreaterThan(Number(m.titleWeight));
-        expect(m.navSize, 'nav label size').toBe('14px');
+        expect(m.navSize, 'nav label size').toBe('15px');
         expect(Number(m.navWeight), 'nav label weight').toBe(400);
         expect(Number(m.selectedWeight), 'the selected chat is no heavier than the rest').toBeGreaterThan(Number(m.titleWeight));
-        expect(m.labelSize, 'group label size').toBe('11px');
+        expect(m.labelSize, 'group label size').toBe('12.5px');
         expect(m.word, 'an unread answer does not say Ready in the ready colour').toBe(m.ready);
         expect(m.pillFill, 'selected row is not the selected surface').toBe(m.pill);
         expect(m.pillBorder, 'selected row has a border').toBe('0px');
@@ -1143,7 +1143,7 @@ for (const locale of ['en', 'ar']) {
         await expect(snippet).toBeVisible();
         await shot(page, `sidebar-hierarchy-snippet-${locale}`);
         const line = await snippet.evaluate((el) => ({ size: getComputedStyle(el).fontSize, weight: getComputedStyle(el).fontWeight }));
-        expect(line.size, 'second line size').toBe('12px');
+        expect(line.size, 'second line size').toBe('13.5px');
         expect(Number(line.weight), 'second line weight').toBeLessThan(500);
         expect(await audit(page)).toEqual([]);
     });
@@ -10215,7 +10215,7 @@ for (const locale of ['ar', 'en']) {
                 : li.getBoundingClientRect().left - ul.getBoundingClientRect().left;
             return { indent: Math.round(indent), ul: getComputedStyle(ul).display, table: getComputedStyle(el.querySelector('table')!.closest('.md-content > *')!).display };
         });
-        expect(shape).toEqual({ indent: 26, ul: 'block', table: 'block' });
+        expect(shape).toEqual({ indent: 28, ul: 'block', table: 'block' });
     });
 }
 
