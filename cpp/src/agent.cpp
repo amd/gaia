@@ -1140,7 +1140,8 @@ void Agent::reportContext(const UsageStats& call, const std::vector<Message>& me
     if (!contextCallback_) return;
     if (call.serverPromptTokens > 0) {
         contextCallback_(
-            measuredContextUsage(call, messages, systemPrompt, cfg.contextSize, cfg.maxTokens, cfg.modelId));
+            measuredContextUsage(call, messages, systemPrompt, cfg.contextSize, cfg.maxTokens, cfg.modelId,
+                                 ContextCount::Lemonade, lastToolSchemaBytes_));
         return;
     }
     if (call.promptTokens <= 0 || call.estimated) return;
@@ -1148,7 +1149,7 @@ void Agent::reportContext(const UsageStats& call, const std::vector<Message>& me
     const bool hosted = runsOnHostedProvider(cfg) || !resolveCloudProvider(cfg).empty();
     if (!hosted && cloudServerName(cfg.baseUrl).empty()) return;
     contextCallback_(measuredContextUsage(call, messages, systemPrompt, turnWindow(cfg, hosted), cfg.maxTokens,
-                                          cfg.modelId, ContextCount::Provider));
+                                          cfg.modelId, ContextCount::Provider, lastToolSchemaBytes_));
 }
 
 Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std::string& sysPrompt,
@@ -1156,6 +1157,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                                 std::optional<bool> thinkingOverride) {
     lastReasoning_.clear();
     lastReasoningField_.clear();
+    lastToolSchemaBytes_ = 0;
     // Two agents on the NPU at once each run several times slower than in turn, and taking
     // turns per request still makes each re-read its whole prompt. So the NPU is kept for
     // the turn. Taken before the load, so one agent can't swap the model under another's reply.
@@ -1265,6 +1267,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     if (cfg.useNativeToolCalls()) {
         json toolSchemas = tools_.buildOpenAiToolSchemas();
         if (!toolSchemas.empty()) {
+            lastToolSchemaBytes_ = toolSchemas.dump(-1, ' ', false, json::error_handler_t::replace).size();
             requestBody["tools"] = std::move(toolSchemas);
             // A tool-free call still declares the tools: strict servers reject a
             // history holding tool_calls when the request has no `tools` field.
@@ -1432,9 +1435,11 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             // Only thinking had arrived: no answer text would repeat, so it can be sent again.
             if (!dropped.empty() && stripReasoning(accumulated).empty()) throw;
             throw PartialStreamError(
-                std::string("The model's reply was cut off after part of it was already shown (") + e.what() +
-                "). The request was not sent again, because the text already shown would repeat. "
-                "Check the connection to the model server, then send your message again.",
+                // Unattended, nobody saw the text, and the request is sent again.
+                cfg.headless ? std::string("The model's reply was cut off before it was finished (") + e.what() + ")"
+                             : std::string("The model's reply was cut off after part of it was already shown (") + e.what() +
+                                   "). The request was not sent again, because the text already shown would repeat. "
+                                   "Check the connection to the model server, then send your message again.",
                 accumulated, dropped.empty() ? replyCutCause(e, cfg.baseUrl) : dropped, !dropped.empty());
         }
 
@@ -1722,6 +1727,19 @@ std::string unsupportedEffortRemedy(const HttpError& e, const std::string& effor
     levels.erase(0, levels.find_first_not_of(' '));
     levels.erase(levels.find_last_not_of(' ') + 1);
     return levels.empty() ? "Set a level it takes" + how : "It takes: " + levels + ". Set one of those" + how;
+}
+
+// A refusal that names the effort or reasoning parameter; `reasoning_content` and the like are the history's.
+bool namesReasoningEffort(const HttpError& e) {
+    const std::string said = detail::lowerAscii(e.body().empty() ? std::string(e.what()) : e.body());
+    if (said.find("effort") != std::string::npos) return true;
+    for (size_t at = said.find("reasoning"); at != std::string::npos; at = said.find("reasoning", at + 1)) {
+        const size_t after = at + std::string("reasoning").size();
+        if (after >= said.size() || (said[after] != '_' && !std::isalpha(static_cast<unsigned char>(said[after])))) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // Many lines of comma- or tab-separated values: rows copied out of a data file.
@@ -2021,6 +2039,13 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
     // The reasoning taken out of the history to see whether it was what the server refused.
     std::vector<std::pair<size_t, std::string>> withheld;
     bool triedWithout = false;
+    std::optional<AgentConfig> plain;  // cfg without its optional effort, once the model refused it
+    const auto dropEffort = [&] {
+        plain = cfg;
+        plain->reasoningEffort.clear();
+    };
+    const bool effortOptional = cfg.reasoningEffortOptional && !cfg.reasoningEffort.empty();
+    if (effortOptional && effortRefusedBy_ == cfg.modelId) dropEffort();
     // Free more each time: the reasoning sent back with earlier replies (the newest kept, then none),
     // which the model can work out again; then older tool output, then all of it, then long replies.
     const auto freeRoom = [&] {
@@ -2051,7 +2076,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
     for (;;) {
         const auto attemptStarted = std::chrono::steady_clock::now();
         try {
-            LlmResult r = callLlm(messages, sysPrompt, cfg, allowTools, thinkingOverride);
+            LlmResult r = callLlm(messages, sysPrompt, plain ? *plain : cfg, allowTools, thinkingOverride);
             // Asking again with the history as it is would leave the reply no more room than this one had.
             // Text someone watched arrive stands; so does a call that came through whole.
             const bool wholeCall = std::any_of(r.toolCalls.begin(), r.toolCalls.end(), [](const auto& call) {
@@ -2067,6 +2092,11 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 countDiscarded(r.usage);
                 lastReasoning_.clear();
                 continue;
+            }
+            if (plain && withheld.empty() && effortRefusedBy_ != cfg.modelId) {
+                effortRefusedBy_ = cfg.modelId;
+                console_->printWarning(cfg.modelId + " refused a request with the reasoning effort \"" + cfg.reasoningEffort +
+                                       "\" set in GAIA (cloud_reasoning_effort), so it runs without one.");
             }
             if (!withheld.empty()) {
                 // Answered without it: the reasoning was what the server refused.
@@ -2144,6 +2174,12 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 cut.finishReason = "length";
                 cut.cutOffReport = "the server reported it as HTTP 500: " + http->body().substr(0, 200);
                 return cut;
+            }
+            if (const auto* http = dynamic_cast<const HttpError*>(&e);
+                http && (http->status() == 400 || http->status() == 422) && !isContextOverflow(e) &&
+                effortOptional && !plain && namesReasoningEffort(*http)) {
+                dropEffort();
+                continue;
             }
             // A request carrying reasoning that the server rejects as malformed (400 or 422, not a full
             // context; a body may name only the message) is sent again without it, once. Only if that
@@ -3145,7 +3181,9 @@ json withinTimeLimit(const std::string& tool, const json& args,
 }  // namespace
 
 std::string Agent::askModelPlain(const std::vector<Message>& messages, const std::string& systemPrompt) {
-    return callLlm(messages, systemPrompt, config(), /*allowTools=*/false, /*thinkingOverride=*/false).content;
+    AgentConfig cfg = config();
+    if (cfg.reasoningEffortOptional) cfg.reasoningEffort.clear();
+    return callLlm(messages, systemPrompt, cfg, /*allowTools=*/false, /*thinkingOverride=*/false).content;
 }
 
 std::vector<std::pair<std::string, json>> Agent::stepCallsLeft() const {
@@ -4178,7 +4216,10 @@ std::string Agent::providerDropCause(const std::exception& e, const AgentConfig&
     if (!who.empty()) {
         // The provider's own address: the connection that broke was the one to it.
         const auto* http = dynamic_cast<const HttpError*>(&e);
-        if (!http || http->transport() != TransportFailure::Dropped) return "";
+        if (!http || (http->transport() != TransportFailure::Dropped &&
+                      http->transport() != TransportFailure::EndedEarly)) {
+            return "";
+        }
         if (who == "Fireworks") who = cloudProviderPhrase("fireworks");
     } else {
         const RelayedFault* fault = relayedFault(e);
@@ -4387,6 +4428,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     } else {
         resolveCloudProvider(cfg);
     }
+    if (cfg.streamNativeOnly && !cfg.useNativeToolCalls()) cfg.streaming = false;
 
     if (cfg.maxTokensFromWindow || cfg.usersServer) {
         // Another client may have loaded the model with a larger window than the configured one.

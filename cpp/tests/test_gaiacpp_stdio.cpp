@@ -396,6 +396,7 @@ struct Start {
     NativeToolCalls nativeTools = NativeToolCalls::Always;
     std::string launchEffort;
     int unsetWindow = 0;
+    bool asLaunched = false;  // the model settings main.cpp gives --stdio
 };
 
 class GaiacppStdio : public ::testing::Test {
@@ -434,6 +435,7 @@ protected:
         c.maxSteps = 6;
         c.llmRetries = 0;
         c.nativeToolCalls = s.nativeTools;
+        if (s.asLaunched) applyStdioModel(c, s.model, s.nativeTools);
         GaiaAgent::Options o;
         o.skills = false;
         o.webTools = s.webTools;
@@ -801,6 +803,25 @@ TEST_F(GaiacppStdio, AnOnlineReplyWithNoCountReportsNoContext) {
     EXPECT_TRUE(contextReports(events()).empty());
 }
 
+TEST_F(GaiacppStdio, AReplyThatEndsUnfinishedEndsTheTurnWithAnErrorAndKeepsItsText) {
+    mock_.enableSseStreaming(true);
+    mock_.pushSseStream("data: " + json{{"choices", json::array({{{"delta", {{"content", "The heron walked"}}}}})}}.dump() + "\n\n");
+    Start s;
+    s.streaming = true;
+    start(s);
+    ask("Write a story.");
+    const json terminal = waitTerminal(1);
+    ASSERT_TRUE(terminal.is_object());
+    EXPECT_EQ(terminal.value("type", ""), "error") << terminal.dump();
+    EXPECT_EQ(terminal.value("detail", ""), "This answer was cut off before it was finished. What was already written is "
+                                            "kept above. Send your message again.");
+    std::string shown;
+    for (const auto& e : events()) {
+        if (e.value("type", "") == "token") shown += e.value("delta", "");
+    }
+    EXPECT_EQ(shown, "The heron walked");
+}
+
 TEST_F(GaiacppStdio, ALocalServersUsageIsNotTakenForItsContext) {
     // It can leave out what it served from cache, and doesn't say what window it runs.
     mock_.setModelsList(kOnlineModels);
@@ -1075,6 +1096,43 @@ TEST_F(GaiacppStdio, AnUnparseableJsonLineIsAnErrorNotAPrompt) {
     EXPECT_EQ(asked["answer"], "asked");
 }
 
+TEST_F(GaiacppStdio, AModelOnlyTheServerCallsToolCallingStreamsItsAnswer) {
+    mock_.setModelsList(R"({"data":[{"id":"mock-model","labels":["chat","tool-calling"]}]})");
+    mock_.enableSseStreaming(true);
+    mock_.pushSseStream(sse({"Paris ", "is the ", "capital."}));
+    Start s;
+    s.nativeTools = NativeToolCalls::Auto;
+    s.asLaunched = true;
+    start(s);
+    ask("What is the capital of France?");
+    const json final = waitTerminal(1);
+    ASSERT_TRUE(final.is_object());
+    EXPECT_EQ(final["answer"], "Paris is the capital.");
+    const json body = json::parse(mock_.receivedBodies().back());
+    EXPECT_TRUE(body.contains("tools"));
+    EXPECT_EQ(body.value("stream", false), true);
+    std::string streamed;
+    for (const auto& e : events()) {
+        if (e["type"] == "token") streamed += e["delta"].get<std::string>();
+    }
+    EXPECT_EQ(streamed, "Paris is the capital.");
+}
+
+TEST_F(GaiacppStdio, AModelThatCallsToolsInTextIsStillNotStreamed) {
+    mock_.setModelsList(R"({"data":[{"id":"mock-model","labels":["chat"]}]})");
+    mock_.pushResponse(answer(R"({"thought":"t","answer":"Paris."})"));
+    Start s;
+    s.nativeTools = NativeToolCalls::Auto;
+    s.asLaunched = true;
+    start(s);
+    ask("What is the capital of France?");
+    const json final = waitTerminal(1);
+    ASSERT_TRUE(final.is_object());
+    EXPECT_EQ(final["answer"], "Paris.");
+    EXPECT_FALSE(json::parse(mock_.receivedBodies().back()).value("stream", false));
+    for (const auto& e : events()) EXPECT_NE(e["type"], "token") << e.dump();
+}
+
 // ---- approvals ----
 
 // #11300: a terminal can't show a reminder, so its card says where it arrives, before approval.
@@ -1084,6 +1142,11 @@ TEST_F(GaiacppStdio, AnAutomationATerminalCannotShowSaysWhereItArrives) {
     mock_.pushResponse(answer("Set."));
     mock_.pushResponse(toolCall("create_automation", call));
     mock_.pushResponse(answer("Set again."));
+    mock_.pushResponse(toolCall("create_automation", call));
+    mock_.pushResponse(answer("Saved."));
+    const fs::path appData = work_ / "chat" / "gaia_chat.db";
+    fs::create_directories(appData.parent_path());
+    std::ofstream(appData) << "";
     start();
     ask("remind me in 2 minutes to stretch");
     const json prompt = waitFor("needs_confirmation");
@@ -1101,6 +1164,16 @@ TEST_F(GaiacppStdio, AnAutomationATerminalCannotShowSaysWhereItArrives) {
     EXPECT_EQ(paired.value("summary", "").find(warning), std::string::npos) << paired.dump();
     decide("allow", paired["confirm_id"]);
     ASSERT_TRUE(waitTerminal(2).is_object());
+
+    fs::remove(work_ / "discord" / "bridge.json");
+    fs::remove(appData);
+    ask("once more");
+    const json nowhere = waitFor("needs_confirmation", 3);
+    ASSERT_TRUE(nowhere.is_object());
+    EXPECT_NE(nowhere.value("summary", "").find("Nothing here can deliver this yet"), std::string::npos)
+        << nowhere.dump();
+    decide("deny", nowhere["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(3).is_object());
 }
 
 TEST_F(GaiacppStdio, AllowRunsTheToolOnce) {
@@ -2971,6 +3044,48 @@ TEST_F(GaiacppStdio, ModelCommandResolvesHybrid) {
     finish();
 }
 
+TEST_F(GaiacppStdio, ModelSwitchTakesTheContextSizeAndCloudEffortTheUserChoseInGaia) {
+    const fs::path cfg = work_ / "gaia-config.json";
+    std::ofstream(cfg) << json{{"context_sizes", {{"other-model", 49152}, {"tiny-model", 1024}}},
+                               {"cloud_reasoning_effort", "low"}}.dump();
+    configGuard_.set(cfg.string());
+    testsupport::EnvGuard pin("GAIA_CTX_SIZE");
+    pin.clear();
+    mock_.setModelsList(R"({"data":[
+        {"id":"mock-model","downloaded":true},{"id":"other-model","downloaded":true},
+        {"id":"tiny-model","downloaded":true},{"id":"fireworks.fast","recipe":"cloud","downloaded":false}]})");
+    for (int i = 0; i < 2; ++i) mock_.pushResponse(answer("ok"));
+    Start s;
+    s.unsetWindow = 32768;
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+
+    ask("/model other-model");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(agent_->config().contextSize, 49152);
+
+    ask("/model tiny-model");
+    const json refused = waitTerminal(queries_);
+    EXPECT_EQ(refused["type"], "error");
+    EXPECT_NE(refused.value("detail", "").find("below its 32768-token minimum"), std::string::npos) << refused.dump();
+    EXPECT_EQ(agent_->config().modelId, "other-model") << "a refused switch changes nothing";
+
+    ask("/model fireworks.fast");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(agent_->config().contextSize, 131072);
+    ask("hello");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(json::parse(mock_.receivedBodies().back()).value("reasoning_effort", ""), "low");
+
+    ask("/model mock-model");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(agent_->config().contextSize, 32768) << "no size is saved for this model";
+    ask("hello");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_FALSE(json::parse(mock_.receivedBodies().back()).contains("reasoning_effort"));
+    finish();
+}
+
 TEST_F(GaiacppStdio, HonorsSavedThinkingLevelsAcrossModelSwitches) {
     const fs::path cfg = work_ / "gaia-config.json";
     std::ofstream(cfg) << json{{"thinking_levels", {{"Qwen4-35B-A3B-GGUF", "low"}}}}.dump();
@@ -3929,14 +4044,18 @@ TEST_F(GaiacppStdioBinary, AShellReadOfACredentialFileByAPatternIsRefused) {
 
 TEST_F(GaiacppStdioBinary, AClosedStdoutPipeEndsTheProcessCleanly) {
     bench::MockLlmServer mock;
-    auto child = spawn(mock.baseUrl());
+    const std::string temp = (dir_ / "temp").string();
+    fs::create_directories(temp);
+    auto child = spawn(mock.baseUrl(), {}, {}, {{"TEMP", temp}, {"TMP", temp}, {"TMPDIR", temp}});
     ASSERT_TRUE(waitEvent(child->out, [](const json& e) { return e.is_object() && e.contains("model_id"); })
                     .is_object());
+    ASSERT_FALSE(fs::is_empty(temp)) << "no scratch folder to clean up: " << stderrText();
     child->closeStdout();
     child->send(json{{"gaia_query", "is anyone reading?"}}.dump());
     ASSERT_TRUE(child->waitExit(kWait)) << "stdin is still open: " << stderrText();
     EXPECT_EQ(child->exitCode(), 0) << "an exit, not a signal";
     EXPECT_NE(stderrText().find("the host left"), std::string::npos) << stderrText();
+    EXPECT_TRUE(fs::is_empty(temp)) << "the scratch folder was left behind";
     EXPECT_EQ(mock.requestCount(), 0);
 }
 

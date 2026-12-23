@@ -1000,8 +1000,11 @@ private:
     /// The reasoning of the reply callLlm() last read (streamed or not), for resendReasoning.
     std::string lastReasoning_;
     std::string lastReasoningField_;  // the field it came in
+    size_t lastToolSchemaBytes_ = 0;  // the latest request's `tools` field as sent; 0 when it had none
     /// A server turned a request away for a reasoning field: nothing is sent back for the rest of the run.
     bool reasoningRefused_ = false;
+    /// The model that refused an optional reasoning effort; it is sent none for the rest of the run.
+    std::string effortRefusedBy_;
     /// When the turn's time limit (cfg.timeLimitSec) runs out; a tool's own timeout is cut to it.
     std::optional<std::chrono::steady_clock::time_point> turnDeadline_;
     /// The clock the time limit is measured on: the steady clock, moved on by `clockSkew_`, which

@@ -334,6 +334,22 @@ CREATE TABLE IF NOT EXISTS unfinished_turns (
 CREATE INDEX IF NOT EXISTS idx_unfinished_turns_owner
     ON unfinished_turns(session_id, owner);
 
+-- What a resent question takes the place of, out of the chat while it runs.
+-- They return if it ends without a finished answer. With answered = 1 they are
+-- gone for good and wait only for their copy in Memory to be deleted.
+CREATE TABLE IF NOT EXISTS replaced_messages (
+    message_id INTEGER PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    question_id INTEGER NOT NULL,
+    -- The whole messages row, as JSON.
+    saved_row TEXT NOT NULL,
+    -- When the message's turn ended, which is when Memory stored it.
+    turn_ended_at TEXT,
+    answered INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_replaced_messages_question
+    ON replaced_messages(question_id);
+
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -439,12 +455,14 @@ _CHAT_SCHEMA_OBJECTS = frozenset(
         "idx_documents_hash",
         "idx_messages_session",
         "idx_messages_unfolded",
+        "idx_replaced_messages_question",
         "idx_schedule_results_task",
         "idx_session_docs",
         "idx_unfinished_turns_owner",
         "idx_usage_turns_created",
         "messages",
         "messages_search_stale",
+        "replaced_messages",
         "schedule_results",
         "scheduled_tasks",
         "session_documents",
@@ -474,7 +492,9 @@ _CHAT_SCHEMA_COLUMNS = {
         "inference_stats",
         "library_notices",
         "model_messages",
+        "no_answer",
         "page_elements",
+        "retry_of",
         "retryable",
         "search_text",
         "stopped",
@@ -497,6 +517,30 @@ _CHAT_SCHEMA_COLUMNS = {
         "last_run_status",
     },
 }
+
+
+def _without_empty_tries(
+    rows: List[Dict[str, Any]], question: str
+) -> List[Dict[str, Any]]:
+    """*rows* less the earlier tries of *question* that got no answer.
+
+    Such a try is a question and a reply that only says why it failed. One that
+    ran a tool stays: the reply is the record of what it did.
+    """
+    dropped = set()
+    for asked, reply in zip(rows, rows[1:]):
+        if (
+            asked["role"] == "user"
+            and reply["role"] == "assistant"
+            and reply["no_answer"]
+            and (asked["retry_of"] is not None or asked["content"] == question)
+            and not any(
+                step.get("type") in ("tool", "policy_alert")
+                for step in json.loads(reply["agent_steps"] or "[]")
+            )
+        ):
+            dropped |= {asked["id"], reply["id"]}
+    return [row for row in rows if row["id"] not in dropped]
 
 
 class ChatDatabase:
@@ -722,6 +766,10 @@ class ChatDatabase:
         # Whether asking again could succeed (1/0), or NULL when unknown: a reload
         # hides Try again only on a recorded no, so older rows keep offering it.
         self._add_column("messages", "retryable", "INTEGER")
+        # On a resent question that got no finished answer: the question it stands for.
+        self._add_column("messages", "retry_of", "INTEGER")
+        # 1 when this reply holds only the reason its question got no answer.
+        self._add_column("messages", "no_answer", "INTEGER NOT NULL DEFAULT 0")
         # A new table is created with it; only a table from before needs it added.
         if self._conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' "
@@ -1429,11 +1477,16 @@ class ChatDatabase:
         agent_program: str | None = None,
         failure: str | None = None,
         retryable: bool | None = None,
+        answered: bool = True,
+        no_answer: bool = False,
     ) -> int:
         """Add a message to a session. Returns message ID.
 
         ``ends_turn`` marks it as the reply of this process's running turn in
-        the session, whose unfinished-turn row is deleted with it.
+        the session, whose unfinished-turn row is deleted with it. If that
+        turn resent a question, *answered* says whether this reply takes the
+        place of the old turns or they come back. *no_answer* marks a reply
+        that holds only the reason there is none.
         """
         sources_json = json.dumps(rag_sources) if rag_sources else None
         steps_json = json.dumps(agent_steps) if agent_steps else None
@@ -1448,8 +1501,8 @@ class ChatDatabase:
                    (session_id, role, content, created_at, rag_sources,
                     agent_steps, tokens_prompt, tokens_completion, inference_stats, model_messages,
                     turn_summary, library_notices, stopped, failed, agent_program, failure,
-                    retryable)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    retryable, no_answer)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     session_id,
                     role,
@@ -1468,6 +1521,7 @@ class ChatDatabase:
                     agent_program,
                     failure if failed else None,
                     int(retryable) if failed and retryable is not None else None,
+                    int(no_answer),
                 ),
             )
 
@@ -1479,7 +1533,7 @@ class ChatDatabase:
             msg_id = cursor.lastrowid
             self._record_usage(msg_id, session_id, inference_stats)
             if ends_turn:
-                self._end_own_turn(session_id)
+                self._end_own_turn(session_id, answered)
 
         return msg_id or 0
 
@@ -1503,6 +1557,8 @@ class ChatDatabase:
         agent_program: str | None = None,
         failure: str | None = None,
         retryable: bool | None = None,
+        answered: bool = True,
+        no_answer: bool = False,
     ) -> int:
         """Atomically replace a message with a fresh row. Returns the new ID.
 
@@ -1513,7 +1569,8 @@ class ChatDatabase:
         reusing ``msg_id`` to keep the delete-then-insert id semantics.
 
         ``ends_turn`` marks it as the reply of this process's running turn,
-        as in :meth:`add_message`.
+        and ``answered`` and ``no_answer`` say how it ended, as in
+        :meth:`add_message`.
         """
         sources_json = json.dumps(rag_sources) if rag_sources else None
         steps_json = json.dumps(agent_steps) if agent_steps else None
@@ -1534,8 +1591,8 @@ class ChatDatabase:
                    (session_id, role, content, created_at, rag_sources,
                     agent_steps, tokens_prompt, tokens_completion, inference_stats, model_messages,
                     turn_summary, library_notices, stopped, failed, agent_program, failure,
-                    retryable)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    retryable, no_answer)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     session_id,
                     role,
@@ -1554,6 +1611,7 @@ class ChatDatabase:
                     agent_program,
                     failure if failed else None,
                     int(retryable) if failed and retryable is not None else None,
+                    int(no_answer),
                 ),
             )
 
@@ -1569,7 +1627,7 @@ class ChatDatabase:
                 )
             self._record_usage(new_id, session_id, inference_stats)
             if ends_turn:
-                self._end_own_turn(session_id)
+                self._end_own_turn(session_id, answered)
 
         return new_id or 0
 
@@ -1849,7 +1907,7 @@ class ChatDatabase:
         with self._transaction():
             cursor = self._conn.execute(
                 "UPDATE messages SET content = ?, model_messages = ?, "
-                "inference_stats = ? "
+                "inference_stats = ?, no_answer = 0 "
                 "WHERE session_id = ? AND id = ? AND role = 'assistant'",
                 (content, model_json, stats_json, session_id, message_id),
             )
@@ -1863,7 +1921,7 @@ class ChatDatabase:
     def get_conversation_messages(
         self, session_id: str, message_id: int, and_below: bool = False
     ) -> List[Dict[str, Any]]:
-        """``role``, ``content`` and ``turn_ended_at`` of the user and
+        """``id``, ``role``, ``content`` and ``turn_ended_at`` of the user and
         assistant messages a delete would remove: *message_id*, and with
         *and_below* every later one too.
 
@@ -1894,7 +1952,12 @@ class ChatDatabase:
                     else None
                 )
             out.append(
-                {"role": row["role"], "content": row["content"], "turn_ended_at": ended}
+                {
+                    "id": row["id"],
+                    "role": row["role"],
+                    "content": row["content"],
+                    "turn_ended_at": ended,
+                }
             )
         return out
 
@@ -1977,23 +2040,37 @@ class ChatDatabase:
         session_id: str,
         question: str,
         page_elements: List[Dict] | None = None,
+        replace_from: int | None = None,
     ) -> int:
         """Save the user's *question* and mark its reply as started, together.
 
         The row is this process's: only this process saves into or closes it,
         and another server closes it only once this process has exited.
         ``page_elements`` are the elements the user picked in the browser pane.
+        *replace_from* is an earlier question this one resends: that message
+        and everything after it leave the chat until this turn ends, and come
+        back unless it ends with a finished answer.
         Returns the question's message id.
         """
         now = self._now()
         picked_json = json.dumps(page_elements) if page_elements else None
         with self._transaction():
+            # A resend a full disk kept from saving never ended: this turn's
+            # answer must not count as its own and drop what it set aside.
+            for turn in self._conn.execute(
+                "SELECT question_id FROM unfinished_turns "
+                "WHERE session_id = ? AND owner = ?",
+                (session_id, current_owner()),
+            ).fetchall():
+                self._settle_replaced(turn["question_id"], False)
             cursor = self._conn.execute(
                 "INSERT INTO messages (session_id, role, content, created_at, page_elements) "
                 "VALUES (?, 'user', ?, ?, ?)",
                 (session_id, question, now, picked_json),
             )
             question_id = cursor.lastrowid
+            if replace_from is not None:
+                self._set_aside(session_id, replace_from, question_id)
             self._conn.execute(
                 """INSERT INTO unfinished_turns
                    (question_id, session_id, owner, started_at, updated_at)
@@ -2005,13 +2082,141 @@ class ChatDatabase:
             )
         return question_id
 
-    def _end_own_turn(self, session_id: str) -> None:
+    def _end_own_turn(self, session_id: str, answered: bool) -> None:
         # Inside the caller's transaction. A session runs one turn at a time
         # per process, so this is the turn the reply belongs to.
+        ended = self._conn.execute(
+            "SELECT question_id FROM unfinished_turns "
+            "WHERE session_id = ? AND owner = ?",
+            (session_id, current_owner()),
+        ).fetchall()
         self._conn.execute(
             "DELETE FROM unfinished_turns WHERE session_id = ? AND owner = ?",
             (session_id, current_owner()),
         )
+        for row in ended:
+            self._settle_replaced(row["question_id"], answered)
+
+    def _set_aside(self, session_id: str, message_id: int, question_id: int) -> None:
+        # Inside the caller's transaction. What automations delivered stays:
+        # asking again must not take a reminder away.
+        ended_at = {
+            m["id"]: m["turn_ended_at"]
+            for m in self.get_conversation_messages(session_id, message_id, True)
+        }
+        rows = self._conn.execute(
+            "SELECT * FROM messages WHERE session_id = ? AND id >= ? AND id < ? "
+            "AND automation IS NULL",
+            (session_id, message_id, question_id),
+        ).fetchall()
+        if not rows or rows[0]["id"] != message_id or rows[0]["role"] != "user":
+            raise LookupError(
+                f"Message {message_id} is not a question in chat {session_id}"
+            )
+        self._conn.executemany(
+            "INSERT INTO replaced_messages "
+            "(message_id, session_id, question_id, saved_row, turn_ended_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            [
+                (
+                    row["id"],
+                    session_id,
+                    question_id,
+                    json.dumps(dict(row)),
+                    ended_at.get(row["id"]),
+                )
+                for row in rows
+            ],
+        )
+        self._conn.executemany(
+            "DELETE FROM messages WHERE id = ?", [(row["id"],) for row in rows]
+        )
+        self._conn.execute(
+            "UPDATE messages SET retry_of = ? WHERE id = ?", (message_id, question_id)
+        )
+
+    def _settle_replaced(self, question_id: int, answered: bool) -> None:
+        # Inside the caller's transaction: drop what the question replaced, or
+        # put it back.
+        saved = self._conn.execute(
+            "SELECT saved_row FROM replaced_messages "
+            "WHERE question_id = ? AND answered = 0 ORDER BY message_id",
+            (question_id,),
+        ).fetchall()
+        if not saved:
+            return
+        rows = [json.loads(row["saved_row"]) for row in saved]
+        question = self._conn.execute(
+            "SELECT content, retry_of FROM messages WHERE id = ?", (question_id,)
+        ).fetchone()
+        back = [] if answered else rows
+        if back and question:
+            back = _without_empty_tries(rows, question["content"])
+        for row in back:
+            columns = ", ".join(row)
+            marks = ", ".join("?" * len(row))
+            self._conn.execute(
+                f"INSERT INTO messages ({columns}) VALUES ({marks})",
+                tuple(row.values()),
+            )
+        kept = {row["id"] for row in back}
+        self._conn.executemany(
+            "DELETE FROM replaced_messages WHERE message_id = ?", [(i,) for i in kept]
+        )
+        self._conn.execute(
+            "UPDATE replaced_messages SET answered = 1 WHERE question_id = ?",
+            (question_id,),
+        )
+        if question and question["retry_of"] not in kept:
+            self._conn.execute(
+                "UPDATE messages SET retry_of = NULL WHERE id = ?", (question_id,)
+            )
+
+    def restore_stranded_messages(self) -> int:
+        """Put back what a resend set aside if its turn is no longer recorded.
+
+        Returns how many resends were settled.
+        """
+        with self._transaction():
+            stranded = self._conn.execute(
+                "SELECT DISTINCT question_id FROM replaced_messages "
+                "WHERE answered = 0 AND question_id NOT IN "
+                "(SELECT question_id FROM unfinished_turns)"
+            ).fetchall()
+            for row in stranded:
+                self._settle_replaced(row["question_id"], False)
+        return len(stranded)
+
+    def replaced_for_good(self) -> List[Dict[str, Any]]:
+        """Replaced messages whose copy in Memory is still to be deleted:
+        ``message_id``, ``session_id``, ``role``, ``content``, ``turn_ended_at``.
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT message_id, session_id, saved_row, turn_ended_at "
+                "FROM replaced_messages WHERE answered = 1 ORDER BY message_id"
+            ).fetchall()
+        out = []
+        for row in rows:
+            message = json.loads(row["saved_row"])
+            out.append(
+                {
+                    "message_id": row["message_id"],
+                    "session_id": row["session_id"],
+                    "role": message["role"],
+                    "content": message["content"],
+                    "turn_ended_at": row["turn_ended_at"],
+                }
+            )
+        return out
+
+    def forget_replaced(self, message_ids: List[int]) -> None:
+        """Delete replaced messages once Memory no longer holds them."""
+        with self._transaction():
+            self._conn.executemany(
+                "DELETE FROM replaced_messages WHERE message_id = ? AND answered = 1",
+                [(i,) for i in message_ids],
+            )
 
     def own_turn(self, session_id: str) -> Optional[int]:
         """The question id of this process's unfinished turn in the session."""
@@ -2066,6 +2271,7 @@ class ChatDatabase:
                 "DELETE FROM unfinished_turns WHERE question_id = ? AND owner = ?",
                 (question_id, current_owner()),
             )
+            self._settle_replaced(question_id, False)
 
     def turns_in_progress(self) -> List[Dict[str, Any]]:
         """Unfinished turns: ``question_id``, ``session_id`` and ``owner``."""
@@ -2137,19 +2343,22 @@ class ChatDatabase:
                 replied_at = row["updated_at"] or row["started_at"]
             cursor = self._conn.execute(
                 "INSERT INTO messages (session_id, role, content, created_at, "
-                "agent_steps) VALUES (?, 'assistant', ?, ?, ?)",
+                "agent_steps, no_answer) VALUES (?, 'assistant', ?, ?, ?, ?)",
                 (
                     row["session_id"],
                     content,
                     replied_at,
                     json.dumps(steps) if steps else None,
+                    int(not parts[0] and not tools),
                 ),
             )
+            closed_id = cursor.lastrowid
+            self._settle_replaced(question_id, False)
             self._conn.execute(
                 "UPDATE sessions SET updated_at = ? WHERE id = ?",
                 (now, row["session_id"]),
             )
-            return cursor.lastrowid
+            return closed_id
 
     # ── Documents ───────────────────────────────────────────────────────
 

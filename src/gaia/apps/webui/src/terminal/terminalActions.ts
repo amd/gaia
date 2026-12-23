@@ -6,6 +6,7 @@
  * loads on the first call, so a chat that never opens the panel never pays for it.
  */
 
+import { TerminalPanelPage } from '../components/terminal/terminalPanelPage';
 import { useTerminalStore } from '../stores/terminalStore';
 import { log } from '../utils/logger';
 
@@ -17,7 +18,7 @@ function report(err: unknown) {
 
 /** Show the panel, starting a first tab when there is none. */
 export function showTerminal() {
-    sessions().then(({ openTab, focusTab }) => {
+    Promise.all([sessions(), TerminalPanelPage.load()]).then(([{ openTab, focusTab }]) => {
         const { tabs, activeKey, setOpen } = useTerminalStore.getState();
         if (tabs.length === 0) openTab();
         setOpen(true);

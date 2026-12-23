@@ -20,6 +20,12 @@
     color: var(--text-secondary);
 }
 
+.earlier-kept-notice {
+    margin-block: 4px 8px;
+    font-size: 12px;
+    color: var(--text-secondary);
+}
+
 .library-notices {
     color: var(--text-primary);
 }

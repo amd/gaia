@@ -534,6 +534,9 @@ struct AgentConfig {
     bool debug = false;
     bool showPrompts = false;
     bool streaming = defaultStreaming();  // also controlled by GAIA_STREAMING=1
+    /// Stream only on a turn whose model calls tools natively: a prompt-JSON model writes its
+    /// calls as text, which is not an answer. Set by the host, not JSON.
+    bool streamNativeOnly = false;
     bool silentMode = false;
     bool structuredEvents = false;  // Always emit structured events (thought, goal, answer)
                                     // even during streaming. Used by JsonEventOutputHandler
@@ -570,6 +573,9 @@ struct AgentConfig {
     /// ...: whichever levels the model takes). Empty sends nothing, and the
     /// server uses its own default. Also set by GAIA_REASONING_EFFORT.
     std::string reasoningEffort;
+    /// reasoningEffort is a preference for every hosted model (GAIA's cloud_reasoning_effort): a
+    /// model that refuses it is asked again without it, instead of ending the turn.
+    bool reasoningEffortOptional = false;
 
     /// Reply shape requested on the prompt-JSON path. Ignored under native
     /// tool calling.
