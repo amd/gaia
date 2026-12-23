@@ -24,6 +24,7 @@ from gaia.harnesses import HARNESSES
 from gaia.home import (  # noqa: F401  pylint: disable=unused-import
     default_gaia_home,
     devices_dir,
+    env_path,
     gaia_home,
 )
 from gaia.utils.file_lock import (
@@ -49,13 +50,9 @@ def gaia_agents_dir() -> Path:
 # Location is overridable for tests / non-standard installs. GAIA_CONFIG_FILE
 # wins outright, then GAIA_CONFIG_DIR; otherwise config.json lives in
 # ``gaia_home()``, so a run with its own GAIA_HOME never touches ~/.gaia/config.json.
-GAIA_CONFIG_DIR = (
-    Path(os.path.expanduser(os.environ["GAIA_CONFIG_DIR"].strip()))
-    if os.environ.get("GAIA_CONFIG_DIR", "").strip()
-    else gaia_home()
-)
-GAIA_CONFIG_FILE = Path(
-    os.getenv("GAIA_CONFIG_FILE", str(GAIA_CONFIG_DIR / "config.json"))
+GAIA_CONFIG_DIR = env_path(os.environ.get("GAIA_CONFIG_DIR")) or gaia_home()
+GAIA_CONFIG_FILE = (
+    env_path(os.environ.get("GAIA_CONFIG_FILE")) or GAIA_CONFIG_DIR / "config.json"
 )
 
 #: Where the image tool saves what it generates, below ``GAIA_CONFIG_DIR``.

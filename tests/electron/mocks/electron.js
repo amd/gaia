@@ -49,11 +49,17 @@ class MockBrowserWindow extends EventEmitter {
   }
 
   show() {
+    this._isHidden = false;
     this.emit('show');
   }
 
   hide() {
+    this._isHidden = true;
     this.emit('hide');
+  }
+
+  isVisible() {
+    return !this._isHidden;
   }
 
   close() {

@@ -394,6 +394,8 @@ export const MODEL_THINKING = {
 
 const ROUTES: Record<string, unknown> = {
     'GET /setup/plan': VISION_PLAN,
+    // Settings opens Connectors on the way to Messaging and Devices.
+    'GET /connectors/agent-mcps': { agent_mcps: [] },
     'GET /sessions': { sessions: SESSIONS, total: SESSIONS.length },
     // Typing in the sidebar search asks for matches after a short pause.
     'GET /sessions/search': { query: '', results: [], truncated: false },
@@ -545,6 +547,11 @@ export async function mockApi(page: Page): Promise<string[]> {
         }
         if (key === 'POST /speech') {
             await route.fulfill({ status: 200, contentType: 'audio/wav', body: silentWav() });
+            return;
+        }
+        // The pointer resting on any chat's row reads that chat ahead of the click.
+        if (!(key in ROUTES) && /^GET \/sessions\/[^/]+\/messages$/.test(key)) {
+            await route.fulfill({ json: { messages: [], total: 0 } });
             return;
         }
         if (!(key in ROUTES)) {

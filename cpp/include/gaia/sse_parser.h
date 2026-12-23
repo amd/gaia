@@ -62,6 +62,12 @@ public:
     /// Return true if the [DONE] sentinel has been received.
     bool done() const { return done_; }
 
+    /// Return true if the server said the reply is over: a ``finish_reason`` or [DONE].
+    bool finished() const { return done_ || hasFinishReason_; }
+
+    /// Return true if any reasoning text has arrived.
+    bool hasReasoning() const { return hasReasoning_; }
+
     /// Return true if at least one token has been emitted via the callback.
     bool hasTokens() const { return hasTokens_; }
 
@@ -132,7 +138,9 @@ private:
     TokenCallback reasoning_;
     std::function<void(const ToolCall&)> toolCallProgress_;
     bool          done_      = false;
+    bool          hasFinishReason_ = false;
     bool          hasTokens_ = false;
+    bool          hasReasoning_ = false;
     json          errorEvent_;
     size_t        malformedEvents_ = 0;
     std::string   firstMalformed_;

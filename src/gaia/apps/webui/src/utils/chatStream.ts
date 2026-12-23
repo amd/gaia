@@ -90,6 +90,8 @@ export function fromApiMessages(raw: unknown[] | undefined): Message[] {
             stopState: m.stopState ?? (m.stopped ? 'stopped' : undefined),
             agentProgram: m.agentProgram || m.agent_program || undefined,
             retryable: typeof m.retryable === 'boolean' ? m.retryable : undefined,
+            retryOf: m.retryOf ?? m.retry_of ?? undefined,
+            noAnswer: m.noAnswer || m.no_answer || undefined,
         };
     });
 }
@@ -122,6 +124,36 @@ export function persistedQuestion(server: Message[], local: Message[], target: M
 export function lastTurnMessage(messages: readonly Message[]): Message | undefined {
     for (let i = messages.length - 1; i >= 0; i--) if (!messages[i].automation) return messages[i];
     return undefined;
+}
+
+/**
+ * The question a resend of *question* replaces from. A try that got no answer
+ * stands for the one it repeated, unless the chat has gone on since.
+ */
+export function resendStart(messages: readonly Message[], question: Message): Message {
+    const original = question.retryOf == null ? undefined
+        : messages.find((m) => m.id === question.retryOf && m.role === 'user');
+    const goneOn = messages.slice(messages.findIndex((m) => m.id === question.id) + 1).some((m) => m.role === 'user');
+    return original && !goneOn ? original : question;
+}
+
+/**
+ * What stays of the *replaced* turns when asking *text* again got no answer: all
+ * but its own earlier tries that got none either. The server applies the same rule
+ * (`_without_empty_tries` in database.py).
+ */
+export function keptAfterFailedResend(replaced: readonly Message[], text: string): Message[] {
+    const dropped = new Set<Message>();
+    replaced.forEach((asked, i) => {
+        const reply = replaced[i + 1];
+        if (asked.role === 'user' && reply?.role === 'assistant'
+            && (reply.noAnswer || reply.failureText)
+            && (asked.retryOf != null || asked.content === text)
+            && !reply.agentSteps?.some((s) => s.type === 'tool' || s.type === 'policy_alert')) {
+            dropped.add(asked).add(reply);
+        }
+    });
+    return replaced.filter((m) => !dropped.has(m));
 }
 
 /** Whether *row* is the server's saved copy of the failure *reply* stands in for. */

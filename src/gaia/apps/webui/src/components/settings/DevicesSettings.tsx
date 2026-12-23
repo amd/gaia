@@ -413,7 +413,6 @@ export function DevicesSettings() {
                             </button>
                         </div>
                         {expired && <p className="settings-hint" role="status">{t('settings.devices.expired')}</p>}
-                        {!listening && !waiting && <p className="settings-hint">{t('settings.devices.pairOffHint', { label: connectLabel })}</p>}
                     </div>
                 )}
                 {offer && (

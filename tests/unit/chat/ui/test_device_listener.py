@@ -987,6 +987,8 @@ def test_a_table_that_breaks_while_access_is_on_says_why(
     reply = client.request(method, path)
     assert reply.status_code == 409, reply.text
     assert "Reset pairing" in reply.json()["detail"]["message"]
+
+
 def test_listener_that_cannot_finish_tls_does_not_report_listening(
     tmp_path, monkeypatch
 ):

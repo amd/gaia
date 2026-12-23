@@ -423,6 +423,7 @@ class ChatRequest(BaseModel):
     message: str
     document_ids: Optional[List[str]] = None
     stream: bool = True   # SSE streaming by default
+    replace_from: Optional[int] = None  # id of the question this one asks again
 
 class ChatResponse(BaseModel):
     """Non-streaming response from POST /api/chat/send."""
@@ -452,6 +453,8 @@ class MessageResponse(BaseModel):
     created_at: str
     rag_sources: Optional[List[SourceInfo]] = None
     agent_steps: Optional[List[AgentStepResponse]] = None
+    retry_of: Optional[int] = None  # on a repeated question whose earlier answer was kept
+    no_answer: bool = False         # the reply is only a refusal, an error or a stop
 
 class MessageListResponse(BaseModel):
     messages: List[MessageResponse]
@@ -1358,6 +1361,13 @@ Deleting a chat deletes its copies.
       "stream": true
     }
     ```
+
+    To ask a question again, send `replace_from` with the id of that user
+    message (**404** if this chat has no such user message). That message and
+    everything after it leave the chat while the turn runs, and are removed for
+    good only when the new answer finishes. If the turn is refused, fails, is
+    stopped, or the server closes, they come back with the same ids, and the
+    repeated question carries `retry_of`.
 
     **Streaming response** (SSE events):
 
@@ -2604,8 +2614,9 @@ one else's:
   </Accordion>
 
   <Accordion title="DELETE /api/sessions/{session_id}/messages/{message_id}/and-below">
-    Delete a message and every message after it (the "resend from here"
-    pattern).
+    Delete a message and every message after it, for good. To ask a question
+    again, use `replace_from` on `POST /api/chat/send` instead, which keeps the
+    old answer until the new one is finished.
   </Accordion>
 </AccordionGroup>
 

@@ -1720,8 +1720,16 @@ fs::path homeFolder() {
     return home.empty() ? fs::path() : fs::u8path(home);
 }
 
+// GAIA's documents folder is where chats save by default, and sits in the hidden ~/.gaia: judged from there down.
 bool hiddenPart(const fs::path& p) {
-    for (const auto& part : p) {
+    fs::path judged = p;
+    for (const std::string& home : {paths::gaiaHome(), paths::defaultGaiaHome()}) {
+        bool same = false;
+        const std::string below =
+            home.empty() ? "" : partBelow(foldedKey(p), foldedKey(fs::u8path(home) / "documents"), same);
+        if (!below.empty()) judged = fs::u8path(below);
+    }
+    for (const auto& part : judged) {
         const std::string name = part.u8string();
         if (name.size() > 1 && name[0] == '.' && name != "..") return true;
     }
