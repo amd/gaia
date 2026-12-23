@@ -12,6 +12,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
+from gaia.llm.lemonade_client import (
+    DEFAULT_MODEL_NAME,
+    LARGE_DEFAULT_MODEL_NAME,
+    NPU_DEFAULT_MODEL_NAME,
+    SMALL_DEFAULT_MODEL_NAME,
+    SMALL_TEXT_MODEL_NAME,
+    TINY_DEFAULT_MODEL_NAME,
+    TINY_TEXT_MODEL_NAME,
+)
 from gaia.ui import _chat_helpers as ch
 from gaia.ui import chat_icons
 from gaia.ui.database import ChatDatabase
@@ -99,22 +108,18 @@ def test_a_runaway_reply_is_cut():
     assert icon is None
 
 
-def _titled(content, question=QUESTION):
+def _titled(content, question=QUESTION, model="Gemma-4-E4B-it-GGUF"):
     """What the titler returns for a model that replied *content*, and the calls made."""
     llm = MagicMock()
     llm.health_check.return_value = {
-        "all_models_loaded": [
-            {"model_name": "Gemma-4-E4B-it-GGUF", "recipe": "llamacpp"}
-        ]
+        "all_models_loaded": [{"model_name": model, "recipe": "llamacpp"}]
     }
     llm.slot_count.return_value = 1
     llm.chat_completions.return_value = {
         "choices": [{"message": {"content": content}, "finish_reason": "stop"}]
     }
     with patch("gaia.llm.lemonade_client.LemonadeClient", return_value=llm):
-        title = asyncio.run(
-            ch._generate_session_title(LEMONADE, "Gemma-4-E4B-it-GGUF", question, "ok")
-        )
+        title = asyncio.run(ch._generate_session_title(LEMONADE, model, question, "ok"))
     return title, llm.chat_completions
 
 
@@ -122,6 +127,43 @@ def test_title_and_icon_come_from_one_request():
     title, calls = _titled("Lisbon trip plan\ntravel")
     assert (title, title.icon) == ("Lisbon trip plan", "travel")
     assert calls.call_count == 1
+
+
+def _prompt(calls):
+    return calls.call_args.args[1][0]["content"]
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        LARGE_DEFAULT_MODEL_NAME,
+        DEFAULT_MODEL_NAME,
+        NPU_DEFAULT_MODEL_NAME,
+        "a-model-gaia-does-not-list",
+    ],
+)
+def test_a_model_that_can_is_asked_for_a_title_and_an_icon(model):
+    _title, calls = _titled("Lisbon trip plan\ntravel", model=model)
+    assert f"{ch._TITLE_INSTRUCTION}\n{chat_icons.PROMPT}\n\n" in _prompt(calls)
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        SMALL_DEFAULT_MODEL_NAME,
+        SMALL_TEXT_MODEL_NAME,
+        TINY_DEFAULT_MODEL_NAME,
+        TINY_TEXT_MODEL_NAME,
+    ],
+)
+def test_a_model_that_cannot_is_asked_for_the_title_alone(model):
+    title, calls = _titled("4-day Lisbon trip with partner", model=model)
+    prompt = _prompt(calls)
+    assert prompt.startswith(f"{ch._TITLE_INSTRUCTION}\n\n")
+    assert "icon" not in prompt and "spreadsheet" not in prompt
+    assert (title, title.icon) == ("4-day Lisbon trip with partner", None)
+    # The title's own words still find the picture.
+    assert chat_icons.icon_of({"title": title}).name == "travel"
 
 
 def test_a_reply_without_an_icon_is_still_the_title():
