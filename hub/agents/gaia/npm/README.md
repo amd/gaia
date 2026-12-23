@@ -46,7 +46,7 @@ however you arrive at the terminal UI, it behaves identically.
   with `ldd --version`. Speaker labelling in transcripts also needs the system
   ALSA library (`libasound2`, `libasound2t64` on Ubuntu 24.04+, or `alsa-lib`);
   without it the agent still runs and the error names the package.
-- The `gaia` Python CLI **0.28.1 or newer** on `PATH` for the daemon the terminal
+- The `gaia` Python CLI **0.28.2 or newer** on `PATH` for the daemon the terminal
   UI starts. An earlier core cannot run this agent, so the UI comes up with
   nothing behind it. Install it with
   `curl -fsSL https://amd-gaia.ai/install.sh | sh` (Windows:
@@ -110,7 +110,7 @@ Common options:
 | --------------------- | ------------------------------------------------------------- | ----------- |
 | `--base-url <url>`    | Override the download base URL from `binaries.lock.json`. Must be `https:` | `run`, `fetch`, `serve` |
 | `--allow-insecure-base-url` | Permit a non-`https` `--base-url` (a trusted local mirror) | `run`, `fetch`, `serve` |
-| `--sidecar-dir <dir>` | Where to install the agent sidecar (default `~/.gaia/agents/gaia`) | `run`, `fetch`, `serve` |
+| `--sidecar-dir <dir>` | Where to install the agent sidecar (default `~/.gaia/agents/gaia`, or `$GAIA_HOME/agents/gaia`) | `run`, `fetch`, `serve` |
 | `--cache-dir <dir>`   | Where to cache the terminal UI binary                          | `run`, `fetch` |
 | `--force`             | Re-download even when a verified binary is already cached      | `run`, `fetch`, `serve` |
 | `--platform <key>`    | Fetch for another platform                                     | `fetch` |
@@ -132,6 +132,12 @@ never touch stdout, which the terminal UI owns.
 | Agent sidecar   | `~/.gaia/agents/gaia/gaia-agent[.exe]`   |
 | Install record  | `~/.gaia/agents/gaia/.installed`         |
 | Terminal UI     | `~/.gaia/npm-cache/gaia-<version>/gaia-cli[.exe]` |
+
+With `GAIA_HOME` set (or `GAIA_CONFIG_DIR`, when `GAIA_HOME` isn't), the sidecar
+and its install record go under that folder instead of `~/.gaia`, where the GAIA
+CLI and daemon look for them. A leading `~` and variables in the value are
+expanded. The terminal UI's cache stays under `~/.gaia`; move it with
+`--cache-dir`.
 
 The sidecar goes into the GAIA daemon's own cache directory on purpose: the daemon
 is what spawns and supervises it, and it does its own SHA-256 check on the way. By
@@ -329,6 +335,17 @@ end of a turn and writes it again, a `status` with `retracts_answer: true`
 (phase `answer_check`) comes before the new text or the check's next tool
 call: drop the `token` text since the last tool call, so the turn shows one
 answer. A check that keeps the answer sends no retraction.
+
+**A running command shows what it prints.** While a shell command runs, a
+`status` with phase `command_output` carries `lines`, its last few lines
+(masked like its result), at most four times a second; `message` is the last
+one. Each replaces the one before, and the call's `tool_result` ends them. Show
+them on the running call's row, not as the live line.
+
+**Showing warnings in the user's language?** A warning `status`
+(`level: "warning"`) may carry `key`, a locale message key, and `params`, its
+string values. Render the key in your own language and show `message`, the
+English sentence, for a key you don't know.
 
 **Showing how full the model's window is?** From contract 2.21 the `final`
 event carries `context`: the window size, the tokens the next call will take,

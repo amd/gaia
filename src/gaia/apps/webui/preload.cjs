@@ -72,6 +72,8 @@ contextBridge.exposeInMainWorld("gaiaAPI", {
   backend: {
     getState: () => ipcRenderer.invoke("backend:get-state"),
     restart: () => ipcRenderer.invoke("backend:restart"),
+    // Sets the damaged file keeping GAIA from starting aside: { kind, keptAt, chats, messages }.
+    repairDamaged: () => ipcRenderer.invoke("backend:repair-damaged"),
     onState: (cb) => onEvent("backend:state", cb),
   },
 });
@@ -127,6 +129,13 @@ contextBridge.exposeInMainWorld("gaiaBrowserPane", {
   history: (tabId, action) => ipcRenderer.invoke("pane:history", tabId, action),
   toggleDevTools: (tabId) => ipcRenderer.invoke("pane:toggle-devtools", tabId),
   clearBrowsingData: () => ipcRenderer.invoke("pane:clear-data"),
+  listSignedInSites: () => ipcRenderer.invoke("pane:list-signed-in-sites"),
+  signOutSite: (site) => ipcRenderer.invoke("pane:sign-out-site", site),
+  onSignedInSitesChanged: (cb) => onEvent("pane:signed-in-sites-changed", cb),
+  previewChromeLogins: (profileDir) => ipcRenderer.invoke("pane:preview-chrome-logins", profileDir),
+  importChromeLogins: (sites, profileDir, options) => ipcRenderer.invoke("pane:import-chrome-logins", sites, profileDir, options),
+  getImportStatus: () => ipcRenderer.invoke("pane:get-import-status"),
+  searchHistory: (query, limit) => ipcRenderer.invoke("pane:search-history", query, limit),
   openExternal: (tabId) => ipcRenderer.invoke("pane:open-external", tabId),
   setControl: (tabId, control) => ipcRenderer.invoke("pane:set-control", tabId, control),
   setViewport: (tabId, choice) => ipcRenderer.invoke("pane:set-viewport", tabId, choice),

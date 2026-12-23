@@ -33,6 +33,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.real_model]
 MODEL = os.environ.get("GAIA_LIVE_MODEL", "").strip() or LARGE_DEFAULT_MODEL_NAME
 # Thinking spends tokens before the answer; leave it room so a reply is not cut off.
 REPLY_TOKENS = 4096
+# Greedy and seeded, so a failure means the model can't do it, not one unlucky sample.
+SAMPLING = {"temperature": 0.0, "seed": 42}
 
 WEATHER_TOOL = {
     "type": "function",
@@ -85,6 +87,7 @@ def _chat(client, messages, **kwargs):
         model=MODEL,
         messages=messages,
         max_completion_tokens=REPLY_TOKENS,
+        **SAMPLING,
         **kwargs,
     )
     return response["choices"][0]["message"]

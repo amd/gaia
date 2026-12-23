@@ -57,6 +57,16 @@ export async function getMemoryStore(): Promise<MemoryStore> {
 
 // ── Stats & Activity ────────────────────────────────────────────────────────
 
+/** The damaged memory file no retry can load; `damaged` is false when it is sound. */
+export function getMemoryHealth() {
+    return apiFetch<{ damaged: boolean; path: string | null; reason: string | null }>('GET', '/memory/health');
+}
+
+/** Set a damaged memory file aside and keep the memories it still holds. */
+export function repairMemory() {
+    return apiFetch<{ kept_at: string; memories: number }>('POST', '/memory/repair');
+}
+
 export function getMemoryStats() {
     return apiFetch<any>('GET', '/memory/stats');
 }
@@ -124,8 +134,28 @@ export function editKnowledge(id: string, body: KnowledgeUpdateBody) {
     return apiFetch<KnowledgeSaveResult>('PUT', `/memory/knowledge/${encodeURIComponent(id)}`, body);
 }
 
+export interface KnowledgeDeleteResult {
+    status: string;
+    knowledge_id?: string;
+    /** Every row erased, when copies of the fact went with it. */
+    knowledge_ids?: string[];
+    /** One of the erased rows was sensitive. */
+    sensitive?: boolean;
+    /** The other rows erased, to restore on Undo; absent when any was sensitive. */
+    copies?: ForgottenCopy[];
+}
+
+export interface ForgottenCopy {
+    content: string;
+    category: string;
+    domain?: string | null;
+    context?: string | null;
+    entity?: string | null;
+    due_at?: string | null;
+}
+
 export function deleteKnowledge(id: string) {
-    return apiFetch<any>('DELETE', `/memory/knowledge/${encodeURIComponent(id)}`);
+    return apiFetch<KnowledgeDeleteResult>('DELETE', `/memory/knowledge/${encodeURIComponent(id)}`);
 }
 
 // ── Entities & Contexts ─────────────────────────────────────────────────────

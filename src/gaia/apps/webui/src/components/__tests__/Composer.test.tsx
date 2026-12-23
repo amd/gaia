@@ -202,7 +202,7 @@ describe('Composer', () => {
         const box = screen.getByLabelText('Message');
         expect(box).toBeDisabled();
         expect(box).toHaveAttribute('placeholder', 'GAIA is starting…');
-        expect(screen.getByRole('button', { name: 'Attach files' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Add files, a folder or a skill' })).toBeDisabled();
     });
 
     it('uploads attached files, lists them, and allows sending a file alone', async () => {
@@ -245,7 +245,7 @@ describe('Composer', () => {
         fireEvent.change(input, { target: { files: [new File(['x'], 'a.txt')] } });
 
         fireEvent.click(await screen.findByRole('button', { name: 'Remove a.txt' }));
-        await waitFor(() => expect(screen.queryByRole('list', { name: 'Attached files' })).not.toBeInTheDocument());
+        expect(screen.queryByRole('list', { name: 'Attached files' })).not.toBeInTheDocument();
     });
 });
 

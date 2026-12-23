@@ -1,0 +1,63 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+#
+# Every committed generated file is checked against a fresh regeneration, on every
+# pull request, with no `paths:` filter. Each generator used to be checked in its
+# own workflow behind its own filter, or inside a unit test the coverage map might
+# not select; #10854 hand-edited two generated doc rows and left main red for a
+# day (#10917). The list of generators is util/check_generated.py.
+name: Generated Files
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    # No `branches:` filter: it matches the PR base, so `[ main ]` skipped stacked PRs (#2767).
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+  merge_group:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Generated files are current
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install uv
+        uses: ./.github/actions/setup-venv
+        with:
+          uv-only: 'true'
+
+      # The OpenAPI and route-access exports import the Agent UI server (fastapi).
+      - name: Install GAIA with the UI extras and the flagship package
+        run: uv pip install --system -e ".[ui]" -e hub/agents/gaia/python
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: src/gaia/apps/webui/package-lock.json
+
+      # gen-api-types.mjs compiles the schemas with a webui dev dependency.
+      - name: Install Agent UI dependencies
+        working-directory: src/gaia/apps/webui
+        run: npx -y npm@11 ci
+
+      - name: Check every generated file
+        run: python util/check_generated.py

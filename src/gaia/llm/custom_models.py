@@ -773,7 +773,8 @@ def _inspect_npu_repo(
 ) -> Dict[str, Any]:
     """:func:`inspect_link` for a FastFlowLM repo, which resolves to a built-in."""
     from gaia.llm.lemonade_client import (
-        NPU_MODEL_LADDER,
+        NPU_OFFERED_MODELS,
+        NPU_OPTIONAL_CHAT_MODELS,
         _model_ids_match,
         find_model_requirement,
     )
@@ -782,6 +783,7 @@ def _inspect_npu_repo(
         ModelFitError,
         capacity_from_system_info,
         check_fit,
+        kv_cache_gb,
         npu_capacity,
     )
 
@@ -845,6 +847,13 @@ def _inspect_npu_repo(
             "https://github.com/amd/gaia/issues.",
         )
     tool_calling = "tool-calling" in build["labels"]
+    offered = next(
+        (m for m in NPU_OFFERED_MODELS if _model_ids_match(m, build["model_id"])), None
+    )
+    # GAIA's own figure counts what the model reads from disk as well.
+    known = find_model_requirement(offered) if offered else None
+    size = (known.size_gb if known else None) or size
+    kv = kv_cache_gb(known.kv_bytes_per_token, known.min_ctx_size) if known else 0.0
     report.update(
         {
             "model_id": build["model_id"],
@@ -863,7 +872,7 @@ def _inspect_npu_repo(
             "context_length": build["context_length"],
         }
     )
-    fit = check_fit(size, npu)
+    fit = check_fit(size, npu, kv)
     if not fit.fits:
         return fail("fit", "Fits this PC", f"{size} GB {fit.reason}.")
     _check(checks, "fit", "Fits this PC", True, f"{size} GB, in system RAM")
@@ -879,9 +888,6 @@ def _inspect_npu_repo(
             "tools can fill on their own, so its answers may fail or cut off."
         )
 
-    offered = next(
-        (m for m in NPU_MODEL_LADDER if _model_ids_match(m, build["model_id"])), None
-    )
     name = (
         find_model_requirement(offered).display_name
         if offered
@@ -896,6 +902,17 @@ def _inspect_npu_repo(
                 "Not already listed",
                 f"{name} is already downloaded. Pick it from your model list.",
             )
+    if offered in NPU_OPTIONAL_CHAT_MODELS:
+        # The list shows it only where this PC and its Lemonade can run it.
+        return fail(
+            "new",
+            "Not already listed",
+            f"{name} is one of GAIA's own models, so it is not added from a link. "
+            "GAIA hasn't tested it, so your model list shows it only with "
+            "Experimental backends on (Settings → Advanced → Model server), when "
+            "this PC's NPU memory holds it and its Lemonade lists it; download it "
+            "from there.",
+        )
     if offered:
         return fail(
             "new",

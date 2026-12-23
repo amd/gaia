@@ -19,7 +19,6 @@ import { AlertTriangle, PanelRight, X } from 'lucide-react';
 import { useSessionPanelStore, clampWidth, isFreshFocus, PANEL_DEFAULT_WIDTH, PANEL_MAX_WIDTH, PANEL_MIN_WIDTH } from '../../stores/sessionPanelStore';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { useEscapeToClose } from '../../hooks/useEscapeToClose';
-import { useDialogFocus } from '../../hooks/useDialogFocus';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { useDockedResize } from '../../hooks/useDockedResize';
 import { liveDataFailed, railState, ThisAnswer } from '../SideRail';
@@ -116,7 +115,10 @@ export function SessionPanel({ sessionId, messages, busy, usage, onUsage, onJump
     const panelRef = useRef<HTMLElement>(null);
     useFocusTrap(panelRef, open && overlay);
 
-    useDialogFocus(panelRef, open && overlay, () => closeRef.current);
+    // An overlay takes focus when it opens, as a dialog does.
+    useEffect(() => {
+        if (open && overlay) closeRef.current?.focus();
+    }, [open, overlay]);
 
     // Asked to show a section (e.g. the context meter's "Details"): open where we are.
     useEffect(() => {
@@ -205,7 +207,7 @@ function PanelBody({ sessionId, messages, busy, usage, onUsage, onJumpToMessage 
                 >
                     <div className="sp-context">
                         <ChatContextSize sessionId={sessionId} busy={busy} />
-                        <ContextDetails sessionId={sessionId} busy={busy} onUsage={onUsage} />
+                        <ContextDetails sessionId={sessionId} busy={busy} onUsage={onUsage} live={usage} />
                     </div>
                 </PanelSection>
                 <AgentInfoSection sessionId={sessionId} busy={busy} />

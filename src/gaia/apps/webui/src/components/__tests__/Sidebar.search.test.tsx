@@ -153,7 +153,7 @@ describe('Sidebar chat search', () => {
         expect(box).toHaveAttribute('aria-activedescendant', 'sb-result-c');
         fireEvent.keyDown(box, { key: 'ArrowDown' });
         expect(box).toHaveAttribute('aria-activedescendant', 'sb-result-c');
-        expect(document.getElementById('sb-result-c')!.closest('.sb-row')).toHaveClass('is-kbd-active');
+        expect(document.getElementById('sb-result-c')!.closest('li')).toHaveClass('is-kbd-active');
         fireEvent.keyDown(box, { key: 'ArrowUp' });
         expect(box).toHaveAttribute('aria-activedescendant', 'sb-result-b');
 

@@ -12,19 +12,19 @@ const CAUSE_RE = new RegExp(`(?<subject>${SUBJECT_RE})${AT_URL_RE} isn't answeri
 const FULL_RE = new RegExp(
     `(?<subject>${SUBJECT_RE})${AT_URL_RE} isn't answering${REACHED_RE}\\. Start the model server, then send the message again\\.`,
 );
-const START_AGAIN = 'Start the model server, then send the message again.'; // english: matched against the backend's text
-const PRESS_START_AGAIN = 'Press Start the model server below, then send your message again.'; // english: matched against the backend's text
-const NOTHING_RUN = 'Nothing had run yet.'; // english: matched against the backend's text
-const SERVER_STOPPED_OPENING = 'The model server stopped while answering, and GAIA could not restart it, so this request is unfinished.'; // english: matched against the backend's text
-const NATIVE_STOPPED = "GAIA's model server stopped, so this message wasn't answered. " // english: matched against the backend's text
-    + 'Press Start the model server below, then send your message again.'; // english: matched against the backend's text
+const START_AGAIN = 'Start the model server, then send the message again.';
+const PRESS_START_AGAIN = 'Press Start the model server below, then send your message again.';
+const NOTHING_RUN = 'Nothing had run yet.';
+const SERVER_STOPPED_OPENING = 'The model server stopped while answering, and GAIA could not restart it, so this request is unfinished.';
+const NATIVE_STOPPED = "GAIA's model server stopped, so this message wasn't answered. "
+    + 'Press Start the model server below, then send your message again.';
 const OPENING_RE = /^The model (stopped responding|call failed) at step (\d+), so this request is unfinished\./;
 const DONE_BEFORE_RE = /Done before it stopped: (\d+) tool calls? \(([^)]+)\); what they changed is kept\./;
 
 type CauseGroups = { subject: string; url?: string; provider?: string };
 
 function subjectKey(subject: string): MessageKey {
-    if (subject.startsWith('The local')) return 'server.reply.subject.local'; // english: matched against the backend's text
+    if (subject.startsWith('The local')) return 'server.reply.subject.local';
     if (subject.startsWith('GAIA')) return 'server.reply.subject.gaiaEngine';
     if (subject.startsWith('Your')) return 'server.reply.subject.your';
     return 'server.reply.subject.model';

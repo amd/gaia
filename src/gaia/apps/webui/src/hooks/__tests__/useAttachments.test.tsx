@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAttachments } from '../useAttachments';
 import * as api from '../../services/api';
 import { useChatStore } from '../../stores/chatStore';
-import { flushUndo, resetUndo, undoNow, useUndoStore } from '../../stores/undoStore';
 
 vi.mock('../../services/api', async (importOriginal) => ({
     ...(await importOriginal<typeof import('../../services/api')>()),
@@ -25,7 +24,7 @@ async function attachRefused(name: string, err: unknown): Promise<string | undef
     return result.current.attachments[0].error;
 }
 
-beforeEach(() => { vi.clearAllMocks(); resetUndo(); });
+beforeEach(() => vi.clearAllMocks());
 afterEach(() => useChatStore.setState({ locale: 'en' }));
 
 describe('useAttachments upload refusals', () => {
@@ -85,46 +84,5 @@ describe('useAttachments old Office files', () => {
         const msg = await attachRefused(`old${ext}`, refusal('unsupported_type', 400, { message: 'server english', extension: ext }));
         expect(msg).toContain(`save it as ${modern}`);
         expect(msg).not.toContain('Attach an image');
-    });
-});
-
-describe('useAttachments remove with Undo', () => {
-    function files(...names: string[]) {
-        return names.map((n, i) => new File(['x'.repeat(i + 1)], n));
-    }
-
-    it('takes the chip out at once and Undo restores exactly it, in place', async () => {
-        vi.mocked(api.uploadFile).mockResolvedValue({ url: '/u/x' } as never);
-        const { result } = renderHook(() => useAttachments());
-        act(() => result.current.addFiles(files('a.txt', 'b.txt', 'c.txt')));
-        await waitFor(() => expect(result.current.attachments.every((a) => a.uploaded)).toBe(true));
-        const before = result.current.attachments;
-        act(() => result.current.remove(before[1].id));
-        expect(result.current.attachments.map((a) => a.name)).toEqual(['a.txt', 'c.txt']);
-        expect(useUndoStore.getState().entry?.message.key).toBe('undo.attachmentRemoved');
-        act(() => undoNow());
-        expect(result.current.attachments).toEqual(before);
-    });
-
-    it('lets an upload that finishes during the hold land on the restored chip', async () => {
-        let finish: (v: { url: string }) => void = () => {};
-        vi.mocked(api.uploadFile).mockReturnValue(new Promise((r) => { finish = r as never; }));
-        const { result } = renderHook(() => useAttachments());
-        act(() => result.current.addFiles(files('slow.txt')));
-        act(() => result.current.remove(result.current.attachments[0].id));
-        await act(async () => { finish({ url: '/u/slow' }); });
-        act(() => undoNow());
-        expect(result.current.attachments[0]).toMatchObject({ name: 'slow.txt', uploaded: true, serverUrl: '/u/slow' });
-    });
-
-    it('lets the removal stand when the hold ends', async () => {
-        vi.mocked(api.uploadFile).mockResolvedValue({ url: '/u/x' } as never);
-        const { result } = renderHook(() => useAttachments());
-        act(() => result.current.addFiles(files('a.txt')));
-        await waitFor(() => expect(result.current.hasUploaded).toBe(true));
-        act(() => result.current.remove(result.current.attachments[0].id));
-        act(() => flushUndo());
-        act(() => undoNow());
-        expect(result.current.attachments).toEqual([]);
     });
 });

@@ -82,6 +82,9 @@ public:
     /// Return true if any tool_calls delta has been seen.
     bool hasToolCalls() const { return !toolCallsByIndex_.empty(); }
 
+    /// Number of distinct tool calls begun so far, complete or not.
+    size_t toolCallCount() const { return toolCallsByIndex_.size(); }
+
     /// Process a final line the server sent without a trailing newline.
     ///
     /// Call once after the transport reports end-of-body. Without it an

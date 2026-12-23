@@ -62,13 +62,6 @@
     border-radius: var(--radius-sm);
     color: var(--text-code-dim);
 }
-
-.terminal-tab-close::before,
-.terminal-bar-btn::before {
-    content: '';
-    position: absolute;
-    inset: -1px;
-}
 .terminal-tab.is-active {
     background: var(--bg-code);
     color: var(--text-code);
@@ -84,7 +77,6 @@
 }
 .terminal-tab-close,
 .terminal-bar-btn {
-    position: relative;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -161,7 +153,7 @@
     background: var(--code-accent);
     color: var(--bg-code);
     font-size: var(--fs-caption);
-    font-weight: 600;
+    font-weight: var(--fw-text);
 }
 .terminal-send:hover { filter: brightness(1.08); }
 

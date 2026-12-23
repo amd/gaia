@@ -1,30 +1,36 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { ChevronLeft, Loader2, X } from 'lucide-react';
-import { useChatStore } from '../../stores/chatStore';
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { Bell, Brain, ChevronLeft, ChevronRight, Cpu, Loader2, Plug, ShieldCheck, SlidersHorizontal, Sparkles, Wrench, X, type LucideIcon } from 'lucide-react';
+import { useChatStore, type SettingsJump, type SettingsSection } from '../../stores/chatStore';
 import { CLAIMS_ESCAPE, useEscapeToClose } from '../../hooks/useEscapeToClose';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { useDialogFocus } from '../../hooks/useDialogFocus';
+import { useMediaQuery } from '../../hooks/useMediaQuery';
+import { MOBILE_MAX_PX } from '../../utils/constants';
 import { GeneralSettings } from './GeneralSettings';
 import { ModelSettings } from './ModelSettings';
 import { ImageSettings } from './ImageSettings';
-import { RunModeSettings } from './RunModeSettings';
+import { AgentSettings } from './AgentSettings';
 import { FeatureSettings } from './FeatureSettings';
 import { PermissionsSettings } from './PermissionsSettings';
+import { SkillsSettings } from './SkillsSettings';
 import { MemorySettings } from './MemorySettings';
+import { BrowserSettings } from './BrowserSettings';
 import { PrivacySettings } from './PrivacySettings';
 import { NotificationSettings } from './NotificationSettings';
 import { VoiceSettings } from './VoiceSettings';
 import '../SettingsModal.css';
 import './SettingsDialog.css';
-import { useT } from '../../i18n/useT';
+import { useT, type Translate } from '../../i18n/useT';
 import { SetupSettings } from './SetupSettings';
 import { AboutSettings } from './AboutSettings';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { useDeviceStore } from '../../stores/deviceStore';
-import { searchSettings, SETTINGS_SECTIONS as SECTIONS, type SearchEntry } from './settingsSearch';
+import { searchSettings, type SearchEntry } from './settingsSearch';
+import { groupOf, hasOwnPage, pageLabel, sectionLabel, SETTINGS_GROUPS, type SettingsGroupId } from './settingsGroups';
+import { SettingsLinkRows } from './SettingsLinkRows';
 
 // The heaviest panes, and ones most people never open, load on first open.
 const ConnectorsPane = lazy(() => import('./ConnectorsPane').then((m) => ({ default: m.ConnectorsPane })));
@@ -34,8 +40,37 @@ const AdvancedPane = lazy(() => import('./AdvancedSettings').then((m) => ({ defa
 const DevicesPane = lazy(() => import('./DevicesSettings').then((m) => ({ default: m.DevicesSettings })));
 const DeveloperPane = lazy(() => import('./DeveloperSettings').then((m) => ({ default: m.DeveloperSettings })));
 
-/** One settings window with a section list on the left. */
-export function SettingsDialog() {
+const ICONS: Record<SettingsGroupId, { Icon: LucideIcon; hue?: string }> = {
+    general: { Icon: SlidersHorizontal, hue: 'coral' },
+    models: { Icon: Cpu, hue: 'teal' },
+    abilities: { Icon: Sparkles, hue: 'rose' },
+    connectors: { Icon: Plug, hue: 'moss' },
+    memory: { Icon: Brain, hue: 'violet' },
+    notifications: { Icon: Bell, hue: 'sky' },
+    safety: { Icon: ShieldCheck, hue: 'moss' },
+    advanced: { Icon: Wrench },
+};
+
+const PANE_TITLE = '.settings-pane-title';
+/** The menu entry a section is under: entries carry the id of the section they open. */
+const navFor = (section: SettingsSection) => `.settings-nav [data-section="${groupOf(section).shown[0]}"]`;
+
+/** The label of the row that opens a setting, or its section; the row carries it as `data-link`. */
+function linkTo(section: SettingsSection, target = PANE_TITLE): string | undefined {
+    const links = SETTINGS_GROUPS.flatMap((g) => g.links).flatMap((g) => g.links).filter((l) => l.section === section);
+    return (links.find((l) => (l.target ?? PANE_TITLE) === target) ?? links[0])?.label;
+}
+
+/** Where a search result lives: its group, and its section where that has a name of its own. */
+function whereText(t: Translate, hit: SearchEntry): string {
+    const group = groupOf(hit.section).label;
+    const section = sectionLabel(hit.section);
+    const parts = [group, section].filter((key, at, all) => key !== hit.label && all.indexOf(key) === at);
+    return t.compose((say) => parts.map((key) => say(key)).join(' · '));
+}
+
+/** One settings window with eight groups on the left. On a phone the list and a page take turns. */
+export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => void }) {
     const t = useT();
     const section = useChatStore((s) => s.settingsSection);
     const open = useChatStore((s) => s.openSettings);
@@ -43,34 +78,71 @@ export function SettingsDialog() {
     const jump = useChatStore((s) => s.settingsJump);
     // Paired devices stay out of sight unless device_pairing is on and this is the PC.
     const devicesAvailable = useDeviceStore((s) => s.available === true);
-    const sections = devicesAvailable ? SECTIONS : SECTIONS.filter((id) => id !== 'devices');
     const jumpToSetting = useChatStore((s) => s.jumpToSetting);
-    const setShowSkills = useChatStore((s) => s.setShowSkills);
+    const showList = useChatStore((s) => s.showSettingsList);
+    const phone = useMediaQuery(`(max-width: ${MOBILE_MAX_PX}px)`);
+    const listOnly = useChatStore((s) => s.settingsList) && phone;
     const [query, setQuery] = useState('');
     const panel = useRef<HTMLDivElement>(null);
     const scroller = useRef<HTMLDivElement>(null);
 
     const isOpen = section !== null;
+    // A read that ran before the backend answered left the tab hidden; opening Settings asks again.
+    useEffect(() => { if (isOpen) void useDeviceStore.getState().refreshIfUnknown(); }, [isOpen]);
     // The next open starts with the section list, not the last search.
     useEffect(() => { if (!isOpen) setQuery(''); }, [isOpen]);
     useEscapeToClose(isOpen, close);
     useFocusTrap(panel, isOpen);
-    // Focus starts on the active section's nav item and returns on close.
+    // Focus starts on the active group's nav item and returns on close. A phone starts on the
+    // list's title, since focusing the search box would raise the keyboard, or on the way back.
     useDialogFocus(panel, isOpen, () =>
-        panel.current?.querySelector<HTMLElement>('.settings-nav-item.is-active'),
+        panel.current?.querySelector<HTMLElement>(phone ? '.settings-nav-title, .settings-back' : '.settings-nav-item.is-active'),
     );
 
-    // One scroller serves every tab, so a new tab would open at the last one's offset.
+    // On a phone the control just used leaves with its view; hand its focus to the view that replaced it.
+    const view = isOpen ? `${phone}:${listOnly}:${section}` : null;
+    const lastView = useRef<string | null>(null);
+    useEffect(() => {
+        const changed = lastView.current !== null && view !== null && lastView.current !== view;
+        lastView.current = view;
+        if (!changed || !phone || panel.current?.contains(document.activeElement)) return;
+        panel.current?.querySelector<HTMLElement>(listOnly ? navFor(section!) : '.settings-back')?.focus();
+    }, [view, phone, listOnly, section]);
+
+    // One scroller serves every page, so a new page would open at the last one's offset.
     useLayoutEffect(() => {
         if (scroller.current) scroller.current.scrollTop = 0;
     }, [section]);
 
+    // The way back lands on the row that led away, not at the top of the page.
+    const leftBy = useRef<{ page: SettingsSection; link: string } | null>(null);
+    useEffect(() => {
+        if (leftBy.current && leftBy.current.page !== section) leftBy.current = null;
+        const row = leftBy.current && panel.current?.querySelector<HTMLElement>(`[data-link="${leftBy.current.link}"]`);
+        if (!row) return;
+        leftBy.current = null;
+        row.focus();
+    });
+
+    // A section further down its group's page is scrolled to, as a setting is.
+    const landing = useMemo<SettingsJump | null>(() => {
+        if (!section) return null;
+        if (jump?.section === section) return jump;
+        const { shown } = groupOf(section);
+        return shown.indexOf(section) > 0 ? { section, target: PANE_TITLE } : null;
+    }, [jump, section]);
+
     // Panes load their data first, so wait for the setting to appear before landing on it.
     useEffect(() => {
         const root = scroller.current;
-        if (!jump || jump.section !== section || !root) return;
+        if (!landing || !section || !root) return;
+        const jump = landing;
+        // The first section on a page is headed by the page's own title.
+        const titled = jump.target === PANE_TITLE && groupOf(section).shown[0] === section;
+        const find = () => (titled ? root.querySelector<HTMLElement>('.settings-page-title')
+            : root.querySelector<HTMLElement>(`[data-pane="${section}"]`)?.querySelector<HTMLElement>(jump.target) ?? null);
         // The ring leaves the tab that was left, even when the setting never shows up.
-        panel.current?.querySelector<HTMLElement>(`[data-section="${section}"]`)?.focus();
+        panel.current?.querySelector<HTMLElement>(navFor(section))?.focus();
         let unflash: ReturnType<typeof setTimeout> | undefined;
         let box: HTMLElement | null = null;
         const align = () => box?.scrollIntoView({ block: 'start' });
@@ -79,20 +151,21 @@ export function SettingsDialog() {
         const release = () => settle?.disconnect();
         const TAKES_OVER = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
         const land = (): boolean => {
-            const hit = root.querySelector<HTMLElement>(jump.target);
+            const hit = find();
             // A switch stays disabled until its pane has read its value, and can't take focus before.
             if (!hit || (hit as HTMLInputElement).disabled) return false;
             for (let d = hit.closest('details'); d; d = d.parentElement?.closest('details') ?? null) d.open = true;
             box = hit.closest<HTMLElement>('.model-in-use-field, .settings-field, details, .settings-card') ?? hit;
-            box.classList.add('settings-target-hit');
+            // A page or section title needs no mark: the page itself is what was asked for.
+            if (jump.target !== PANE_TITLE) box.classList.add('settings-target-hit');
             align();
             const focusTo = hit instanceof HTMLDetailsElement ? hit.querySelector('summary') : hit.closest('summary') ?? hit;
             if (focusTo) {
                 if (!focusTo.matches('summary, button, input, select, textarea, a[href], [tabindex]')) focusTo.tabIndex = -1;
                 focusTo.focus({ preventScroll: true });
             }
-            const pane = hit.closest('.settings-pane');
-            if (pane) settle?.observe(pane);
+            const page = root.firstElementChild;
+            if (page) settle?.observe(page);
             unflash = setTimeout(() => box?.classList.remove('settings-target-hit'), 1600);
             return true;
         };
@@ -108,52 +181,55 @@ export function SettingsDialog() {
             clearTimeout(giveUp);
             clearTimeout(unflash);
         };
-    }, [jump, section]);
+    }, [landing, section]);
 
     if (!section) return null;
-    const backTo = jump && jump.section === section ? jump.from : undefined;
+    const group = groupOf(section);
+    const ownPage = hasOwnPage(section);
+    const cameFrom = jump && jump.section === section ? jump.from : undefined;
+    const backTo = cameFrom ?? (ownPage ? group.shown[0] : undefined);
 
     const searching = query.trim() !== '';
-    const hits = searching ? searchSettings(query, t.locale).filter((hit) => !hit.section || sections.includes(hit.section)) : [];
+    const hits = searching ? searchSettings(query, t.locale) : [];
     const pick = (hit: SearchEntry) => {
         setQuery('');
-        if (!hit.section) {
-            close();
-            if (hit.page === 'skills') setShowSkills(true);
-            return;
-        }
         jumpToSetting({ section: hit.section, target: hit.target ?? '.settings-pane-title' }, hit.provider);
     };
 
     const moveInNav = (e: KeyboardEvent<HTMLElement>) => {
         // The arrow keys belong to the search field and its results while they are in use.
         if (searching || e.target instanceof HTMLInputElement) return;
-        const at = sections.indexOf(section);
-        const to = e.key === 'ArrowDown' ? (at + 1) % sections.length
-            : e.key === 'ArrowUp' ? (at - 1 + sections.length) % sections.length
+        const homes = SETTINGS_GROUPS.map((g) => g.shown[0]);
+        // Moving through a phone's list only moves focus: opening a page would replace the list.
+        const at = listOnly ? homes.findIndex((id) => id === (e.target as HTMLElement).dataset.section) : homes.indexOf(group.shown[0]);
+        if (at < 0) return;
+        const to = e.key === 'ArrowDown' ? (at + 1) % homes.length
+            : e.key === 'ArrowUp' ? (at - 1 + homes.length) % homes.length
                 : e.key === 'Home' ? 0
-                    : e.key === 'End' ? sections.length - 1
+                    : e.key === 'End' ? homes.length - 1
                         : null;
         if (to === null) return;
         e.preventDefault();
-        open(sections[to]);
-        panel.current?.querySelector<HTMLElement>(`[data-section="${sections[to]}"]`)?.focus();
+        if (!listOnly) open(homes[to]);
+        panel.current?.querySelector<HTMLElement>(navFor(homes[to]))?.focus();
     };
 
-    const pane = (() => {
-        switch (section) {
+    const paneFor = (id: SettingsSection) => {
+        switch (id) {
             case 'general': return <GeneralSettings />;
             case 'setup': return <SetupSettings />;
+            case 'agent': return <AgentSettings />;
             case 'model': return <ModelSettings />;
-            case 'mode': return <RunModeSettings />;
             case 'features': return <FeatureSettings />;
             case 'images': return <ImageSettings />;
             case 'permissions': return <PermissionsSettings />;
+            case 'skills': return <SkillsSettings onUseSkill={(name) => { close(); onUseSkill(name); }} />;
             case 'connectors': return <ConnectorsPane />;
             case 'messaging': return <MessagingPane />;
             case 'devices': return devicesAvailable ? <DevicesPane /> : null;
             case 'automations': return <AutomationsPane />;
             case 'memory': return <MemorySettings />;
+            case 'browser': return <BrowserSettings />;
             case 'notifications': return <NotificationSettings />;
             case 'voice': return <VoiceSettings />;
             case 'privacy': return <PrivacySettings />;
@@ -161,85 +237,107 @@ export function SettingsDialog() {
             case 'developer': return <DeveloperPane />;
             case 'about': return <AboutSettings />;
         }
-    })();
+    };
+    const panes = (ownPage ? [section] : group.shown).map((id) => (
+        // Keyed so a crashed section clears when another is picked, and one crash leaves the rest of the page.
+        <div key={id} data-pane={id}>
+            <ErrorBoundary area={`settings.${id}`}>
+                <Suspense fallback={<p className="settings-hint"><Loader2 size={13} className="spin" /> {t('settings.loading')}</p>}>
+                    {paneFor(id)}
+                </Suspense>
+            </ErrorBoundary>
+        </div>
+    ));
+    const links = !ownPage && group.links.length > 0 && <SettingsLinkRows group={group} />;
+
+    const closeButton = (
+        <button type="button" className="settings-close" onClick={close} aria-label={t('settings.close')}>
+            <X size={18} />
+        </button>
+    );
 
     return (
         <div className="settings-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) close(); }}>
             <div ref={panel} className="settings-dialog" role="dialog" aria-modal="true" aria-label={t('settings.title')}>
-                <nav className="settings-nav" aria-label={t('settings.sections')} onKeyDown={moveInNav}>
-                    <h1 className="settings-nav-title">{t('settings.title')}</h1>
-                    <input
-                        className="settings-input settings-nav-search"
-                        type="search"
-                        value={query}
-                        onChange={(e) => setQuery(e.target.value)}
-                        onKeyDown={(e) => { if (e.key === 'Escape' && query) { e.preventDefault(); setQuery(''); } }}
-                        {...CLAIMS_ESCAPE}
-                        placeholder={t('settings.search.placeholder')}
-                        aria-label={t('settings.search')}
-                    />
+                {(!phone || listOnly) && <nav className="settings-nav" aria-label={t('settings.sections')} onKeyDown={moveInNav}>
+                    <div className="settings-nav-head">
+                        <h1 className="settings-nav-title" tabIndex={phone ? -1 : undefined}>{t('settings.title')}</h1>
+                        {phone && closeButton}
+                        <input
+                            className="settings-input settings-nav-search"
+                            type="search"
+                            value={query}
+                            onChange={(e) => setQuery(e.target.value)}
+                            onKeyDown={(e) => { if (e.key === 'Escape' && query) { e.preventDefault(); setQuery(''); } }}
+                            {...CLAIMS_ESCAPE}
+                            placeholder={t('settings.search.placeholder')}
+                            aria-label={t('settings.search')}
+                        />
+                    </div>
                     {searching && hits.map((hit) => (
                         <button
-                            key={`${hit.section ?? hit.page}:${hit.label}`}
+                            key={`${hit.section}:${hit.label}`}
                             type="button"
                             className="settings-nav-item settings-nav-hit"
                             onClick={() => pick(hit)}
                         >
                             {t(hit.label, hit.params)}
-                            {hit.section && hit.label !== `settings.section.${hit.section}` && (
-                                <span className="settings-nav-hit-section">{t(`settings.section.${hit.section}`)}</span>
-                            )}
-                            {hit.page && hit.label !== `settings.section.${hit.page}` && (
-                                <span className="settings-nav-hit-section">{t(`settings.section.${hit.page}`)}</span>
-                            )}
+                            {whereText(t, hit) && <span className="settings-nav-hit-section">{whereText(t, hit)}</span>}
                         </button>
                     ))}
                     {searching && hits.length === 0 && (
                         <p className="settings-hint settings-nav-empty" role="status">{t('settings.search.none', { query: query.trim() })}</p>
                     )}
-                    {!searching && sections.map((id) => (
-                        <button
-                            key={id}
-                            type="button"
-                            data-section={id}
-                            className={`settings-nav-item${section === id ? ' is-active' : ''}`}
-                            aria-current={section === id ? 'page' : undefined}
-                            // One Tab stop for the whole list; the arrow keys move within it.
-                            tabIndex={section === id ? 0 : -1}
-                            // The focus ring follows the selection instead of staying on the tab focused at open.
-                            onClick={(e) => { e.currentTarget.focus(); open(id); }}
-                        >
-                            {t(`settings.section.${id}`)}
-                        </button>
-                    ))}
-                </nav>
-                <div className="settings-body">
-                    <button type="button" className="settings-close" onClick={close} aria-label={t('settings.close')}>
-                        <X size={18} />
-                    </button>
+                    {!searching && SETTINGS_GROUPS.map((g) => {
+                        const { Icon, hue } = ICONS[g.id];
+                        const current = g === group;
+                        return (
+                            <button
+                                key={g.id}
+                                type="button"
+                                data-section={g.shown[0]}
+                                className={`settings-nav-item settings-nav-group${current && !phone ? ' is-active' : ''}`}
+                                aria-current={current && !phone ? 'page' : undefined}
+                                // One Tab stop for the whole list; the arrow keys move within it.
+                                tabIndex={current ? 0 : -1}
+                                // The focus ring follows the selection instead of staying on the entry focused at open.
+                                onClick={(e) => { e.currentTarget.focus(); open(g.shown[0]); }}
+                            >
+                                <Icon size={18} className="duo settings-nav-icon" data-hue={hue} aria-hidden="true" />
+                                <span className="settings-nav-label">{t(g.label)}</span>
+                                {phone && <ChevronRight size={16} className="settings-nav-chevron" aria-hidden="true" />}
+                            </button>
+                        );
+                    })}
+                </nav>}
+                {!listOnly && <div className="settings-body" role={phone ? 'region' : undefined} aria-label={phone ? t(pageLabel(section)) : undefined}>
+                    {closeButton}
                     {/* Outside the scroller: a sticky tab title must not cover the way back. */}
-                    {backTo && (
+                    {(backTo || phone) && (
                         <button
                             type="button"
                             className="settings-back"
                             onClick={() => {
+                                if (!backTo) { showList(); return; }
+                                const link = linkTo(section, jump?.target);
+                                leftBy.current = link ? { page: backTo, link } : null;
                                 open(backTo);
-                                panel.current?.querySelector<HTMLElement>(`[data-section="${backTo}"]`)?.focus();
+                                panel.current?.querySelector<HTMLElement>(navFor(backTo))?.focus();
                             }}
                         >
                             <ChevronLeft size={14} aria-hidden="true" />
-                            {t.compose((say) => say('settings.backTo', { section: say(`settings.section.${backTo}`) }))}
+                            {t.compose((say) => say('settings.backTo', { section: say(backTo ? pageLabel(backTo) : 'settings.title') }))}
                         </button>
                     )}
                     <div ref={scroller} className="settings-scroll">
-                        {/* Keyed so a crashed section clears when another is picked. */}
-                        <ErrorBoundary key={section} area={`settings.${section}`}>
-                            <Suspense fallback={<p className="settings-hint"><Loader2 size={13} className="spin" /> {t('settings.loading')}</p>}>
-                                {pane}
-                            </Suspense>
-                        </ErrorBoundary>
+                        <div className={`settings-page${ownPage ? ' is-own' : ''}`} data-group={group.id}>
+                            {!ownPage && <h2 className="settings-page-title">{t(group.label)}</h2>}
+                            {group.linksFirst && links}
+                            {panes}
+                            {!group.linksFirst && links}
+                        </div>
                     </div>
-                </div>
+                </div>}
             </div>
         </div>
     );

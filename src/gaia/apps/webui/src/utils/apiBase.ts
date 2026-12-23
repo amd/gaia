@@ -49,8 +49,7 @@ export function setApiBase(url: string): void {
 }
 
 export function getApiBase(): string {
-    // React Native defines `window` but not `window.location`.
-    if (typeof window === 'undefined' || !window.location) return '/api';
+    if (typeof window === 'undefined') return '/api';
     if (override) return override;
 
     if (window.location.protocol === 'file:') {

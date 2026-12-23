@@ -167,7 +167,8 @@ setup(
         # TLS-inspecting proxy's root works as it does for pip. 0.10 also
         # honours CA files loaded on top (certifi), so nothing stops verifying.
         "truststore>=0.10.3",
-        "beautifulsoup4",
+        # 4.10 tells script and style text apart from page text.
+        "beautifulsoup4>=4.10",
         # watchdog 7.0.0 starves Windows change delivery while a neighbouring
         # file is written continuously; stay on the known-good 6.x line until
         # upstream fixes its DirectoryChangeReader.

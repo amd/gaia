@@ -2,7 +2,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-// Owner's rule: nothing appears or disappears instantly. A notice, banner or error line rendered
+// Nothing appears or disappears instantly. A notice, banner or error line rendered
 // conditionally (`cond && <X`, `cond ? <X /> : null`) pops in and out unless it sits inside <Presence>.
 // This counts those per file in src/**/*.tsx against noPopIn.baseline.json, which may only go down.
 // Wrap the element in <Presence> (see this folder) to remove an offender, then lower the baseline:

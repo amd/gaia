@@ -24,6 +24,7 @@ from gaia.harnesses import HARNESSES
 from gaia.home import (  # noqa: F401  pylint: disable=unused-import
     default_gaia_home,
     devices_dir,
+    env_path,
     gaia_home,
 )
 from gaia.utils.file_lock import (
@@ -49,13 +50,9 @@ def gaia_agents_dir() -> Path:
 # Location is overridable for tests / non-standard installs. GAIA_CONFIG_FILE
 # wins outright, then GAIA_CONFIG_DIR; otherwise config.json lives in
 # ``gaia_home()``, so a run with its own GAIA_HOME never touches ~/.gaia/config.json.
-GAIA_CONFIG_DIR = (
-    Path(os.path.expanduser(os.environ["GAIA_CONFIG_DIR"].strip()))
-    if os.environ.get("GAIA_CONFIG_DIR", "").strip()
-    else gaia_home()
-)
-GAIA_CONFIG_FILE = Path(
-    os.getenv("GAIA_CONFIG_FILE", str(GAIA_CONFIG_DIR / "config.json"))
+GAIA_CONFIG_DIR = env_path(os.environ.get("GAIA_CONFIG_DIR")) or gaia_home()
+GAIA_CONFIG_FILE = (
+    env_path(os.environ.get("GAIA_CONFIG_FILE")) or GAIA_CONFIG_DIR / "config.json"
 )
 
 #: Where the image tool saves what it generates, below ``GAIA_CONFIG_DIR``.
@@ -105,6 +102,18 @@ class GaiaConfigError(Exception):
     but corrupt/unreadable* file is, so it surfaces loudly instead of being
     silently swallowed into defaults.
     """
+
+
+class DamagedConfigError(GaiaConfigError):
+    """The config file is not a readable JSON object, so no setting in it can be used."""
+
+    def __init__(self, config_file: Path, reason: str):
+        self.reason = reason
+        super().__init__(
+            f"GAIA config at {config_file} is damaged: {reason}. Fix the file by "
+            "hand, or run `gaia repair settings` to set it aside and start with "
+            "default settings (then re-apply with `gaia config set ...`)."
+        )
 
 
 #: The most image-generation steps a saved setting may ask for.
@@ -281,6 +290,17 @@ GAIA_HOME_IS_FS_ROOT = "fs_root"
 GAIA_HOME_HOLDS_USER_HOME = "user_home"
 
 
+def _is_server_providers(value: Any) -> bool:
+    """True for ``{server address: [provider ids]}``, the saved yes per server."""
+    return isinstance(value, dict) and all(
+        isinstance(url, str)
+        and url
+        and isinstance(ids, list)
+        and all(isinstance(v, str) for v in ids)
+        for url, ids in value.items()
+    )
+
+
 def unsafe_gaia_home_reason(resolved: Path, user_home: Path) -> Optional[str]:
     """Return why owning files under ``resolved`` is unsafe, or None if it isn't.
 
@@ -386,8 +406,10 @@ class GaiaConfig:
             model keeps its own.
         experimental_backends: Offer Lemonade backends GAIA hasn't tested
             (engines such as gufo and Loom, llama.cpp on ROCm, CPU or Metal)
-            and their models, tagged "Untested backend". Off shows only the
-            tested ones; a backend or model already chosen keeps loading.
+            and their models, tagged "Untested backend"; a model GAIA's evals
+            cover on such an engine (Qwen4 on Loom) is offered without it.
+            Off shows only the tested ones; a backend or model already chosen
+            keeps loading.
         flagship_agent: which program is the GAIA agent in the Agent UI and
             the terminal UI: ``gaiacpp`` (the native C++ agent) or ``gaiapy``
             (the full-featured Python agent). ``None`` means the user has not
@@ -420,6 +442,12 @@ class GaiaConfig:
             default, keeps everything.
         skipped_models: Models the user chose not to download. ``gaia init``
             and first-run setup leave them out until the user asks for one.
+        users_server_providers: Cloud providers the user let GAIA register,
+            and hold the key for, on their own Lemonade Server (``external``
+            mode), keyed by that server's address (``scheme://host:port``),
+            so a yes for one server is not a yes for another. GAIA changes
+            nothing else on that server. A list saved by an older GAIA names
+            no server, so it loads as no yes at all.
         vision_model: Model that reads scans and images, when the user chose
             one in setup. ``None`` uses the chat model if it reads images,
             else Gemma.
@@ -484,6 +512,9 @@ class GaiaConfig:
             :mod:`gaia.run_modes`). A record: the running chat model decides.
         run_profiles: The chat model each run mode uses when it differs from
             that mode's default (mode -> ``{"chat": model id}``).
+        remote_profiles: The chat model the Agent UI's AMD LLM Gateway or Cloud
+            reopens on while ``run_profiles["cloud"]`` holds the other one
+            (``gateway``/``cloud`` -> ``{"chat": model id}``).
         reduced_motion: Turn off the terminal UI's animations — the shimmer on
             the live status line, a pending prompt's pulse, and the spinner.
             ``GAIA_TUI_REDUCED_MOTION=1`` does the same for one launch.
@@ -533,6 +564,7 @@ class GaiaConfig:
     undo_max_mb: int = 500
     chat_retention_days: int = 0
     skipped_models: List[str] = field(default_factory=list)
+    users_server_providers: Dict[str, List[str]] = field(default_factory=dict)
     project_context: Optional[str] = None
     image_model: Optional[str] = None
     image_size: Optional[str] = None
@@ -555,6 +587,7 @@ class GaiaConfig:
     hybrid_policy: str = "quality"
     run_mode: Optional[str] = None
     run_profiles: Dict[str, Dict[str, str]] = field(default_factory=dict)
+    remote_profiles: Dict[str, Dict[str, str]] = field(default_factory=dict)
     reduced_motion: bool = False
     harness_mode: Optional[str] = None
     harness_parts: Dict[str, bool] = field(default_factory=dict)
@@ -616,6 +649,8 @@ class GaiaConfig:
             return cls._coerce_lemonade_url(value)
         if key == "skipped_models":
             return cls._coerce_model_list(value)
+        if key == "users_server_providers":
+            return cls._coerce_server_providers(value)
         if key == "project_context":
             return cls._check_project_context(value, "gaia config", "Use one of those.")
         if key in ("image_model", "image_size", "image_steps"):
@@ -699,6 +734,30 @@ class GaiaConfig:
                 f"skipped_models takes model ids, comma-separated, but got {value!r}."
             )
         return list(dict.fromkeys(v.strip() for v in value))
+
+    @staticmethod
+    def _coerce_server_providers(value: Any) -> Dict[str, List[str]]:
+        """Server address -> cloud provider ids; the CLI passes it as JSON."""
+        if isinstance(value, str):
+            try:
+                value = json.loads(value) if value.strip() else {}
+            except json.JSONDecodeError as e:
+                raise GaiaConfigError(
+                    "users_server_providers takes a JSON object mapping your "
+                    "server's address to provider ids, for example "
+                    '\'{"http://localhost:13305": ["amd"]}\', or {} to take '
+                    f"every yes back. Got {value!r}: {e}"
+                ) from e
+        if not _is_server_providers(value):
+            raise GaiaConfigError(
+                "users_server_providers maps your server's address to provider "
+                'ids, for example {"http://localhost:13305": ["amd"]}, but got '
+                f"{value!r}."
+            )
+        return {
+            url: list(dict.fromkeys(v.strip() for v in ids if v.strip()))
+            for url, ids in value.items()
+        }
 
     @staticmethod
     def _whole_number(key: str, value: Any) -> int:
@@ -894,13 +953,20 @@ class GaiaConfig:
 
     @staticmethod
     def _check_run_modes(data: dict, where: str) -> None:
-        from gaia.run_modes import RunModeError, check_mode, check_profiles
+        from gaia.run_modes import (
+            RunModeError,
+            check_mode,
+            check_profiles,
+            check_remote_profiles,
+        )
 
         try:
             if data.get("run_mode") is not None:
                 check_mode(data["run_mode"])
             if "run_profiles" in data:
                 check_profiles(data["run_profiles"], where)
+            if "remote_profiles" in data:
+                check_remote_profiles(data["remote_profiles"], where)
         except RunModeError as e:
             raise GaiaConfigError(
                 str(e) if str(e).startswith(where) else f"{where}: {e}"
@@ -989,7 +1055,9 @@ class GaiaConfig:
             return config_file.read_text(encoding="utf-8")
         except FileNotFoundError:
             return None
-        except (OSError, UnicodeDecodeError) as e:
+        except UnicodeDecodeError as e:
+            raise DamagedConfigError(config_file, f"it is not text: {e}") from e
+        except OSError as e:
             raise GaiaConfigError(
                 f"Cannot read GAIA config at {config_file}: {e}. "
                 f"Check file permissions, or delete it to reset to defaults."
@@ -1000,16 +1068,11 @@ class GaiaConfig:
         try:
             data = json.loads(text)
         except json.JSONDecodeError as e:
-            raise GaiaConfigError(
-                f"GAIA config at {config_file} is not valid JSON: {e}. "
-                f"Fix the file by hand, or delete it to reset to defaults "
-                f"(then re-apply with `gaia config set ...`)."
-            ) from e
+            raise DamagedConfigError(config_file, f"it is not valid JSON: {e}") from e
 
         if not isinstance(data, dict):
-            raise GaiaConfigError(
-                f"GAIA config at {config_file} must be a JSON object, "
-                f"got {type(data).__name__}. Delete it to reset to defaults."
+            raise DamagedConfigError(
+                config_file, f"it must be a JSON object, got {type(data).__name__}"
             )
         return data
 
@@ -1054,6 +1117,25 @@ class GaiaConfig:
                     f"GAIA config at {config_file}: 'skipped_models' must be a "
                     f"list of model ids, but it is {skipped!r}. Fix it by hand, "
                     "or delete the key to download every model setup needs."
+                )
+        if "users_server_providers" in data:
+            allowed = data["users_server_providers"]
+            if isinstance(allowed, list) and all(isinstance(v, str) for v in allowed):
+                # An older GAIA's list names no server: a yes for it is a yes for none.
+                if allowed:
+                    log.info(
+                        "Ignoring users_server_providers %s from %s: it names no "
+                        "server, so GAIA asks again before changing yours.",
+                        allowed,
+                        config_file,
+                    )
+                data = {**data, "users_server_providers": {}}
+            elif not _is_server_providers(allowed):
+                raise GaiaConfigError(
+                    f"GAIA config at {config_file}: 'users_server_providers' must "
+                    "map your server's address to cloud provider ids, but it is "
+                    f"{allowed!r}. Fix it by hand, or delete the key so GAIA asks "
+                    "again."
                 )
         cls._check_run_modes(data, f"GAIA config at {config_file}")
         if "custom_models" in data:
@@ -1328,7 +1410,7 @@ class GaiaConfig:
                 self._check_embedding_device(value, "gaia config", offering=True),
             )
             return
-        if key in ("run_mode", "run_profiles"):
+        if key in ("run_mode", "run_profiles", "remote_profiles"):
             self._check_run_modes({key: value}, "gaia config")
             setattr(self, key, value)
             return
@@ -1345,7 +1427,7 @@ class GaiaConfig:
                     raise GaiaConfigError(
                         "gaia config: harness_parts takes JSON, for example "
                         "'{\"web\": false}'. Or choose parts in the Agent UI "
-                        "under Settings › Features, or with /features in the TUI."
+                        "under Settings › Abilities, or with /features in the TUI."
                     ) from e
             setattr(self, key, self._check_harness(None, raw, "gaia config")[key])
             return
@@ -1361,12 +1443,12 @@ class GaiaConfig:
         if key == "context_sizes":
             raise GaiaConfigError(
                 "context_sizes is set per model: choose a context size in the "
-                "Agent UI under Settings › Agent & model, or edit config.json by hand."
+                "Agent UI under Settings › Models, or edit config.json by hand."
             )
         if key == "thinking_levels":
             raise GaiaConfigError(
                 "thinking_levels is set per model: choose a thinking level in the "
-                "Agent UI under Settings › Agent & model, or edit config.json by hand."
+                "Agent UI under Settings › Models, or edit config.json by hand."
             )
         setattr(self, key, self._coerce(key, value))
 

@@ -6,13 +6,13 @@ import { useCallback, useEffect, useState } from 'react';
 import { Loader2, ScrollText } from 'lucide-react';
 import * as api from '../../services/api';
 import { useT } from '../../i18n/useT';
-import { useAnnounce } from '../LiveAnnouncer';
 import { useChatStore } from '../../stores/chatStore';
 import { useLogsStore } from '../../stores/logsStore';
 import { displayModelName } from '../../stores/modelStore';
 import { backendLabel, ctxLabel, loadedModelDetail, modelKindLabel, OWNER_LABELS, runsOn } from '../../utils/modelServer.core';
 import { ErrorNotice } from './ErrorNotice';
 import { ExperimentalBackendsSwitch } from '../ExperimentalBackendsSwitch';
+import { ExperimentalWarning } from '../ExperimentalTag';
 import { UntestedBackendTag } from '../UntestedBackendTag';
 import type { ModelServerInfo } from '../../types/api.gen';
 
@@ -34,7 +34,6 @@ export function ModelServerPanel() {
     const [loadError, setLoadError] = useState<string | null>(null);
     const [saving, setSaving] = useState<string | null>(null);
     const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
-    useAnnounce(notice?.ok ? notice.text : null);
     const [reloading, setReloading] = useState(false);
 
     useEffect(() => {
@@ -122,7 +121,7 @@ export function ModelServerPanel() {
     if (preferred && !choices.includes(preferred)) choices.push(preferred);
     if (preferred && info.preferred_backend_tested === false) untested.add(preferred);
     const selected = preferred ?? info.default_backend ?? null;
-    const installable = available.filter((b) => b.state === 'installable').map((b) => backendLabel(b.name, t));
+    const installable = available.filter((b) => b.state === 'installable').map((b) => backendLabel(b.name));
     const chatIsLocalLlamacpp = !!chat?.name && chat.recipe === 'llamacpp';
 
     return (
@@ -139,12 +138,12 @@ export function ModelServerPanel() {
                     value={chat?.name ? displayModelName(chat.name) : t('settings.advanced.noneLoaded')}
                     title={chat?.name ?? undefined}
                 />
-                {chat && <Row label={t('settings.server.runsOn')} value={runsOn(chat, t)} />}
-                {chat && chat.backend !== 'remote' && <Row label={t('settings.advanced.context')} value={ctxLabel(chat.ctx_size, t)} />}
+                {chat && <Row label={t('settings.server.runsOn')} value={runsOn(chat)} />}
+                {chat && chat.backend !== 'remote' && <Row label={t('settings.advanced.context')} value={ctxLabel(chat.ctx_size)} />}
                 <Row
                     label={t('settings.advanced.embedding')}
                     value={info.embedding_model?.name
-                        ? `${info.embedding_model.name} · ${runsOn(info.embedding_model, t)}`
+                        ? `${info.embedding_model.name} · ${runsOn(info.embedding_model)}`
                         : t('settings.advanced.noneLoaded')}
                 />
                 {(info.loaded_models ?? []).map((model, index) => (
@@ -156,6 +155,7 @@ export function ModelServerPanel() {
                     />
                 ))}
             </div>
+            <ExperimentalWarning show={!!chat?.experimental} className="settings-hint model-server-experimental" />
             {info.embedding_note && <p className="settings-hint"><bdi>{info.embedding_note}</bdi></p>}
             {info.system_info_error && <p className="settings-hint"><bdi>{info.system_info_error}</bdi></p>}
 
@@ -179,7 +179,7 @@ export function ModelServerPanel() {
                                     onClick={() => { if (name !== selected) void choose(name); }}
                                 >
                                     {saving === name ? <Loader2 size={12} className="spin" /> : null}
-                                    {backendLabel(name, t)}
+                                    {backendLabel(name)}
                                     <UntestedBackendTag show={untested.has(name)} />
                                 </button>
                             ))}
@@ -190,7 +190,7 @@ export function ModelServerPanel() {
                         </span>
                     </>
                 )}
-                {notice?.ok && <p className="settings-ok">{notice.text}</p>}
+                {notice?.ok && <p className="settings-ok" role="status">{notice.text}</p>}
                 {notice && !notice.ok && <ErrorNotice message={notice.text} />}
             </div>
 

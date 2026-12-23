@@ -4,7 +4,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { SetupTest } from '../../../types';
-import { TestStep } from '../TestStep';
+import { TestStep, testHeading } from '../TestStep';
 import { EMBED, GEMMA, QWEN, WHISPER, runStatus } from './fixtures';
 
 const row = (job: SetupTest['job'], state: SetupTest['state'], over: Partial<SetupTest> = {}): SetupTest => ({
@@ -30,13 +30,27 @@ function show(tests: SetupTest[], state: 'verifying' | 'failed' | 'cancelled' = 
 
 const rowOf = (name: RegExp) => screen.getByText(name).closest('li') as HTMLElement;
 
+describe('the Test title', () => {
+    const failed = (kind: string, more: object = {}) => testHeading(runStatus([], { state: 'failed', tests: [{ ...row('chat', 'failed'), kind, ...more } as never] }), []).title;
+
+    it('says what went wrong', () => {
+        expect(failed('memory')).toBe('setup.test.titleMemory');
+        expect(failed('memory_in_use')).toBe('setup.test.titleMemory');
+        expect(failed('memory', { cause: 'server_crashed' })).toBe('setup.test.titleFailed');
+        expect(failed('agent', { job: 'agent', agent: 'gaiacpp' })).toBe('setup.test.titleNative');
+        expect(failed('broken')).toBe('setup.test.titleFailed');
+        expect(testHeading(runStatus([], { state: 'cancelled' }), []).title).toBe('setup.test.titleStopped');
+        expect(testHeading(runStatus([], { state: 'verifying' }), []).title).toBe('setup.test.title');
+    });
+});
+
 describe('Test step', () => {
     it('marks the next test as starting while the run is between tests, instead of all waiting', () => {
         show([row('server', 'passed'), row('embedding', 'passed')], 'verifying', ['server', 'embedding', 'agent']);
         const next = rowOf(/A real chat with GAIA/);
         expect(next).toHaveClass('is-running');
         expect(next).toHaveTextContent('Starting…');
-        expect(next.querySelector('.spin')).not.toBeNull();
+        expect(next.querySelector('.status-ring.is-working')).not.toBeNull();
     });
 
     it('keeps the next test waiting once the run has stopped', () => {
@@ -69,7 +83,7 @@ describe('Test step', () => {
         expect(rowOf(/Chat: loads and answers/)).toHaveTextContent('Starting…');
         expect(rowOf(/A real chat with GAIA/)).toHaveTextContent('Waiting');
         expect(screen.getByText('Tests done: 1 of 3')).toBeInTheDocument();
-        expect(screen.getByRole('progressbar', { name: 'Testing everything' })).toHaveAttribute('value', '33');
+        expect(screen.getByRole('progressbar', { name: 'Trying everything for real' })).toHaveAttribute('value', '33');
     });
 
     it('says a model is not on this PC rather than calling a skipped test a failure', () => {
@@ -101,6 +115,21 @@ describe('Test step', () => {
         expect(onChooseAnother).toHaveBeenCalledTimes(1);
     });
 
+    it.each<[SetupTest['kind'], NonNullable<SetupTest['cause']>, string]>([
+        ['stuck', 'server_crashed', 'The model server stopped partway through the test. The model file is fine.'],
+        ['memory', 'graphics_memory', "The model server couldn't get the graphics memory it needed. The model file is fine."],
+    ])('for a %s model server (%s) names graphics memory and tests again first, with no re-download', (kind, cause, why) => {
+        const { onRetry } = show([row('chat', 'failed', { subject: QWEN.id, kind, cause, error: 'backend_watchdog_reset' })], 'failed');
+        expect(rowOf(/Chat: loads and answers/)).toHaveTextContent(why);
+        const alert = screen.getByRole('alert');
+        expect(alert).toHaveTextContent("Another program may be using this PC's graphics memory. Close it and test again, or choose a smaller model.");
+        expect(within(alert).queryByRole('button', { name: /Download .* again/ })).not.toBeInTheDocument();
+        const again = within(alert).getByRole('button', { name: 'Test again' });
+        expect(again).toHaveClass('btn-primary');
+        fireEvent.click(again);
+        expect(onRetry).toHaveBeenCalledTimes(1);
+    });
+
     it('offers no local model picker on a cloud setup', () => {
         render(
             <TestStep
@@ -119,7 +148,7 @@ describe('Test step', () => {
     it('for a broken model offers to download that model again', () => {
         const { onDownloadAgain } = show([row('chat', 'failed', { subject: QWEN.id, kind: 'broken', error: 'bad file' })], 'failed');
         const alert = screen.getByRole('alert');
-        expect(alert).toHaveTextContent("Something didn't work, so GAIA isn't ready yet. Your downloads are safe.");
+        expect(alert).toHaveTextContent("GAIA isn't ready yet.");
         // One damaged model: its row names it, the button just says what it does.
         fireEvent.click(within(alert).getByRole('button', { name: 'Download it again' }));
         expect(onDownloadAgain).not.toHaveBeenCalled();
@@ -177,7 +206,7 @@ describe('Test step', () => {
             row('voice', 'failed', { subject: WHISPER.id, kind: 'broken', error: 'no audio' }),
             row('chat', 'failed', { subject: QWEN.id, kind: 'stuck', error: 'timed out' }),
         ], 'failed');
-        expect(screen.getByRole('alert')).toHaveTextContent("Something didn't work");
+        expect(screen.getByRole('alert')).toHaveTextContent("GAIA isn't ready yet.");
         expect(screen.queryByRole('button', { name: /Download .* again/ })).not.toBeInTheDocument();
     });
 

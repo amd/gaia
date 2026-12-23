@@ -8,8 +8,6 @@ import { useChatStore } from '../../../stores/chatStore';
 import * as api from '../../../services/api';
 import type { Session } from '../../../types';
 
-import { announce } from '../../../test/announcerMock';
-vi.mock('../../../components/LiveAnnouncer', () => import('../../../test/announcerMock'));
 vi.mock('../../../services/api');
 vi.mock('../UndoHistorySettings', () => ({ UndoHistorySettings: () => null }));
 vi.mock('../ChatRetentionSettings', () => ({ ChatRetentionSettings: () => null }));
@@ -27,8 +25,6 @@ const TRIP = chat('trip', 'Trip plan');
 const TAXES = chat('taxes', 'Taxes');
 
 beforeEach(() => {
-
-    announce.mockClear();
     vi.clearAllMocks();
     mockedApi.deleteSession.mockResolvedValue(undefined);
     mockedApi.getSettings.mockResolvedValue({ network_policy: 'cloud_allowed' } as never);
@@ -139,7 +135,7 @@ describe('PrivacySettings local only', () => {
 
             const alert = await screen.findByRole('alert');
             expect(alert).toHaveTextContent("GAIA couldn't check whether your saved model collection.router is a cloud model because the model server isn't answering");
-            expect(alert).toHaveTextContent('Settings › Agent & model');
+            expect(alert).toHaveTextContent('Settings → Models → Model provider');
             expect(alert).toHaveTextContent('keeps any cloud keys it already holds');
             expect(alert.textContent).not.toMatch(/HTTPConnectionPool|WinError|Request failed|\(/);
             expect(alert.textContent?.match(/Local only is on/g)).toHaveLength(1);
@@ -206,7 +202,7 @@ describe('PrivacySettings local only', () => {
         expect(alert).toHaveTextContent(
             'Local only is on. Your Lemonade Server at http://127.0.0.1:59999 keeps any cloud keys it already holds, '
             + "but GAIA will not send it cloud requests. GAIA couldn't check saved model choices because the model "
-            + "server isn't answering. Once it's back, review Settings › Agent & model.",
+            + "server isn't answering. Once it's back, review Settings → Models → Model provider.",
         );
         expect(alert.textContent).not.toMatch(/could not be picked|not reachable|api\/v1|Start it the way/);
         expect(screen.getByText('Technical details').closest('details')).toHaveTextContent('could not be picked');
@@ -223,7 +219,7 @@ describe('PrivacySettings local only', () => {
         fireEvent.click(await findReadySwitch());
 
         const alert = await screen.findByRole('alert');
-        expect(alert).toHaveTextContent("Local only is on. GAIA couldn't check saved model choices. Review Settings › Agent & model before continuing.");
+        expect(alert).toHaveTextContent("Local only is on. GAIA couldn't check saved model choices. Review Settings → Models → Model provider before continuing.");
         expect(alert.textContent).not.toMatch(/config\.json/);
         expect(screen.getByText('Technical details').closest('details')).toHaveTextContent("config.json: 'default_model' is not a string");
     });
@@ -402,7 +398,6 @@ describe('PrivacySettings troubleshooting report', () => {
             fireEvent.click(screen.getByRole('button', { name: 'Save a troubleshooting report' }));
         });
         expect(mockedApi.createSetupReport).toHaveBeenCalledTimes(1);
-        expect(screen.getByText(/diagnostics-20261104-192300\.tgz/)).toBeInTheDocument();
-        expect(announce).toHaveBeenCalledWith(expect.stringContaining('Saved'));
+        await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('diagnostics-20261104-192300.tgz'));
     });
 });

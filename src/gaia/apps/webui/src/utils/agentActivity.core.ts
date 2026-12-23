@@ -3,19 +3,18 @@
 
 /** The agent activity timeline's pure logic, shared by the Agent UI and the phone app. */
 
-import { isMessageKey, isolateUnit, ref, type MessageKey, type MessageRef } from '../i18n/registry';
+import { isMessageKey, ref, type MessageKey, type MessageRef } from '../i18n/registry';
 import { tEn, type Translate } from '../i18n/translator';
 import type { AgentStep } from '../types';
 import { markStrayDirection, visibleName } from './calendarApproval.core';
 import { localizeNarration } from './liveStatus';
-import { spokenDuration, type Mark, type Variant } from './spokenDuration.core';
 
 export const SKILL_USE_TOOLS = new Set(['load_skill', 'use_skill']);
 
 // Silent memory reads stay in the background unless they fail; memory writes always show.
 const BACKGROUND_TOOLS = new Set(['recall']);
 
-function isBackgroundStep(step: AgentStep): boolean {
+export function isBackgroundStep(step: AgentStep): boolean {
     return step.type === 'tool' && step.success !== false && BACKGROUND_TOOLS.has(step.tool ?? '');
 }
 
@@ -46,7 +45,7 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
         return { label: ref('tool.mcp.done'), activeLabel: ref('tool.mcp.active') };
     }
     // A skill's tool is "skill/tool"; its labels and fallback name the tool alone.
-    const bare = toolName.slice(toolName.lastIndexOf('/') + 1);
+    const bare = bareToolName(toolName);
     if (isMessageKey(`tool.${bare}.done`) && isMessageKey(`tool.${bare}.active`)) {
         return {
             label: ref(`tool.${bare}.done` as MessageKey),
@@ -56,6 +55,11 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
     // A tool with no entry still says what it was, not a bare "Used tool".
     const words = bare.replace(/[_-]+/g, ' ').trim();
     return words ? named(words) : DEFAULT_TOOL_LABELS;
+}
+
+/** A skill's "skill/tool" id as the tool alone. */
+export function bareToolName(toolName: string): string {
+    return toolName.slice(toolName.lastIndexOf('/') + 1);
 }
 
 /** Native gaiacpp tool names mapped to their flagship locale-key counterparts. */
@@ -144,7 +148,7 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
     // A present-tense narration would read as if a call that never ran had run.
     if ((step.declined || step.timedOut || step.refused || step.autoDeclined || step.skipped) && !step.active) return toolFallbackLabel(step, t);
     // A bare present-tense label from tool_start ("Listing automations") switches to past tense once finished.
-    const bare = step.tool?.slice(step.tool.lastIndexOf('/') + 1);
+    const bare = step.tool ? bareToolName(step.tool) : undefined;
     if (!step.active && bare && isMessageKey(`tool.${bare}.done`) && isMessageKey(`tool.${bare}.active`)) {
         const present = tEn(`tool.${bare}.active` as MessageKey);
         if (step.narration === present) return toolFallbackLabel(step, t);
@@ -392,27 +396,50 @@ export type TimelineItem =
     | { kind: 'note'; row: ActivityRow }
     | { kind: 'steps'; id: number; rows: ActivityRow[] };
 
+function isBrowserTool(tool?: string): boolean {
+    if (typeof tool !== 'string') return false;
+    const bare = tool.slice(tool.lastIndexOf('/') + 1);
+    return bare.startsWith('browser_');
+}
+
+function isPreBrowserCommentary(rows: ActivityRow[], index: number): boolean {
+    for (let i = index + 1; i < rows.length; i++) {
+        const candidate = rows[i];
+        if (candidate.type === 'status' || candidate.type === 'thinking' || candidate.type === 'commentary') {
+            continue;
+        }
+        return candidate.type === 'tool' && isBrowserTool(candidate.tool);
+    }
+    return false;
+}
+
 /**
  * Split display rows at the agent's notes, so the turn reads note, steps, note, steps.
+ * Pre-tool browser commentary folds into the steps group rather than cluttering the chat thread.
  * A note the answer opens with is left out: text written beside a closing call leads the answer.
  */
 export function toTimeline(rows: ActivityRow[], answer = ''): TimelineItem[] {
     const items: TimelineItem[] = [];
-    for (const row of rows) {
-        if (row.type === 'commentary') {
-            const text = row.detail?.trim();
-            if (text && !answer.trimStart().startsWith(text)) items.push({ kind: 'note', row });
-            continue;
-        }
+    const pushStep = (row: ActivityRow) => {
         const last = items[items.length - 1];
         if (last?.kind === 'steps') last.rows.push(row);
         else items.push({ kind: 'steps', id: row.id, rows: [row] });
-    }
+    };
+    rows.forEach((row, index) => {
+        if (row.type === 'commentary') {
+            const text = row.detail?.trim();
+            if (!text || answer.trimStart().startsWith(text)) return;
+            if (isPreBrowserCommentary(rows, index)) pushStep(row);
+            else items.push({ kind: 'note', row });
+            return;
+        }
+        pushStep(row);
+    });
     return items;
 }
 
 /** The skill a skill pickup's narration names. */
-function skillName(row: ActivityRow): string | undefined {
+export function skillName(row: ActivityRow): string | undefined {
     if (!SKILL_USE_TOOLS.has(row.tool ?? '')) return undefined;
     return /:\s*(.+)$/.exec(row.narration ?? '')?.[1]?.trim() || undefined;
 }
@@ -486,6 +513,27 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
     });
 }
 
+/** A failed call the agent recovered from stays folded; a turn-level error never hides behind a click. */
+export function isTurnError(row: ActivityRow): boolean {
+    return row.type === 'error' || row.type === 'policy_alert';
+}
+
+/** A warning the agent raised mid-turn ("Execution paused"); it carries no phase for the live line, and stays with the turn. */
+export function isWarning(row: ActivityRow): boolean {
+    return row.type === 'status' && row.success === false && !autoApprovalMode(row);
+}
+
+export const AUTO_APPROVAL = /^(Full access|Accept edits|Auto mode|Workspace access) is on, so GAIA didn't ask first\.\s*(.*)$/s;
+const AUTO_APPROVAL_MODES = { 'Full access': 'full', 'Accept edits': 'edits', 'Auto mode': 'auto', 'Workspace access': 'workspace' } as const;
+
+/** Which permission mode ran this call without asking, for the status the server sends before each one. */
+export function autoApprovalMode(row: ActivityRow | AgentStep): 'full' | 'edits' | 'auto' | 'workspace' | null {
+    if (row.type !== 'status') return null;
+    const m = AUTO_APPROVAL.exec(row.label);
+    if (!m) return null;
+    return AUTO_APPROVAL_MODES[m[1] as keyof typeof AUTO_APPROVAL_MODES];
+}
+
 /** The rows a finished timeline group shows, as the component draws them. */
 function doneRows(rows: ActivityRow[]): ActivityRow[] {
     return foldThoughts(rows.filter((r) => shownWhenDone(r) || isWarning(r) || isKept(r)));
@@ -521,28 +569,6 @@ export function timelineShowsFinalGlyph(steps: AgentStep[], answer = ''): boolea
 export function allCallsFailed(rows: ActivityRow[]): boolean {
     const calls = rows.filter((r) => r.type === 'tool');
     return calls.length > 0 && calls.every((r) => r.type === 'tool' && r.success === false);
-}
-
-/** A failed call the agent recovered from stays folded; a turn-level error never hides behind a click. */
-export function isTurnError(row: ActivityRow): boolean {
-    return row.type === 'error' || row.type === 'policy_alert';
-}
-
-/** A warning the agent raised mid-turn ("Execution paused"); it carries no phase for the live line, and stays with the turn. */
-export function isWarning(row: ActivityRow): boolean {
-    return row.type === 'status' && row.success === false && !autoApprovalMode(row);
-}
-
-/** The status the server sends before each call a permission mode ran without asking. */
-export const AUTO_APPROVAL = /^(Full access|Accept edits|Auto mode|Workspace access) is on, so GAIA didn't ask first\.\s*(.*)$/s;
-const AUTO_APPROVAL_MODES = { 'Full access': 'full', 'Accept edits': 'edits', 'Auto mode': 'auto', 'Workspace access': 'workspace' } as const;
-
-/** Which permission mode ran this call without asking, for the status the server sends before each one. */
-export function autoApprovalMode(row: ActivityRow | AgentStep): 'full' | 'edits' | 'auto' | 'workspace' | null {
-    if (row.type !== 'status') return null;
-    const m = AUTO_APPROVAL.exec(row.label);
-    if (!m) return null;
-    return AUTO_APPROVAL_MODES[m[1] as keyof typeof AUTO_APPROVAL_MODES];
 }
 
 /** A finished step the user waited on (a download); it stays with the turn, unlike a passing status. */
@@ -586,40 +612,22 @@ export function thoughtDurations(steps: AgentStep[]): Map<number, number> {
 /** Live reasoning shorter than this needs no clock. */
 const THINKING_ELAPSED_MIN_MS = 3000;
 
-/** How a surface words a duration: the phone's unit keys and its direction marks. */
-export interface DurationWords {
-    mark: Mark;
-    variant: Variant;
-}
-
-const UNIT_WORDS: Partial<Record<MessageKey, MessageKey>> = {
-    'answer.duration.sec': 'mobileApp.answer.duration.sec',
-    'answer.duration.min': 'mobileApp.answer.duration.min',
-    'answer.duration.minSec': 'mobileApp.answer.duration.minSec',
-    'answer.duration.ms': 'mobileApp.answer.duration.ms',
-};
-
-const ACTIVITY_DURATION: DurationWords = { mark: isolateUnit, variant: (key) => UNIT_WORDS[key] ?? key };
-
-/** The thinking header's duration words for a language: English keeps "8s"; Arabic spells the units (the phone's keys). */
-export const durationWordsFor = (t: Translate): DurationWords | undefined => (t.locale === 'en' ? undefined : ACTIVITY_DURATION);
-
 /** "Thinking · 4s" while it runs, "Thought for 8s" once it is over and its length is known. */
-export function thoughtLabel(live: boolean, durationMs?: number, t: Translate = tEn, words?: DurationWords): string {
-    const time = (key: MessageKey, ms: number): string =>
-        words
-            ? t.compose((say) => say(key, { time: spokenDuration(ms, say, words.mark, words.variant) }))
-            : t(key, { time: formatElapsed(ms / 1000) });
+export function thoughtLabel(live: boolean, durationMs?: number, t: Translate = tEn): string {
     if (live) {
-        return durationMs != null && durationMs >= THINKING_ELAPSED_MIN_MS ? time('activity.thinkingFor', durationMs) : t('activity.thinking');
+        return durationMs != null && durationMs >= THINKING_ELAPSED_MIN_MS
+            ? t('activity.thinkingFor', { time: formatElapsed(durationMs / 1000) })
+            : t('activity.thinking');
     }
     if (durationMs == null || durationMs < 1000) return t('activity.thought');
-    return time('activity.thoughtFor', durationMs);
+    return t('activity.thoughtFor', { time: formatElapsed(durationMs / 1000) });
 }
 
 export function formatToolLatency(ms: number): string {
     if (ms < 1) return '<1ms';
     if (ms < 1000) return `${Math.round(ms)}ms`;
+    // A minute or more reads as the running timer did, so a finished step keeps its format.
+    if (ms >= 60_000) return formatElapsed(ms / 1000);
     return `${(ms / 1000).toFixed(1)}s`;
 }
 
@@ -632,22 +640,6 @@ export function readableListValue(value: string): string {
 }
 
 /** One line of a call's arguments: a `key: value` pair, or a bare value. */
-/** Newline-joined `key: value` lines as rows; a line that starts no new key continues the value above, indentation kept. */
-function lineArgRows(detail: string): ArgRow[] {
-    const rows: { key?: string; lines: string[] }[] = [];
-    for (const line of detail.split('\n')) {
-        const row = ARG_ROW_RE.exec(line);
-        const last = rows[rows.length - 1];
-        if (row) rows.push({ key: row[1], lines: [row[2] ?? ''] });
-        else if (last?.key) last.lines.push(line.replace(/^ {2}/, '').trimEnd());
-        else if (line.trim()) rows.push({ lines: [line.trim()] });
-    }
-    return rows.map((r) => {
-        const value = r.lines.join('\n').trim();
-        return r.key === undefined ? { value } : { key: r.key, value: readableListValue(value) };
-    });
-}
-
 export interface ArgRow {
     key?: string;
     value: string;
@@ -656,13 +648,33 @@ export interface ArgRow {
 /** `key: value` where the colon is followed by a space, so `C:\x` is never read as key `C`. */
 const ARG_ROW_RE = /^([A-Za-z_][\w.-]{0,29}):(?:\s+([\s\S]*))?$/;
 
-/** A call's arguments as rows; a single row means the text isn't a list of pairs. */
+/**
+ * A call's arguments as rows. Newline-joined `key: value` lines: a line that starts no
+ * new key continues the value above, indentation kept. One line: split on ", " only
+ * where a new `key: ` starts, so a list value stays on one row.
+ */
 export function argRows(detail: string): ArgRow[] {
-    if (detail.includes('\n')) return lineArgRows(detail);
-    // Split on ", " only where a new `key: ` starts, so a list value stays on one row.
-    const parts = detail.split(/, (?=[A-Za-z_][\w.-]{0,29}:(?:\s|$))/).filter(Boolean);
-    return parts.map((part) => {
+    if (detail.includes('\n')) {
+        const rows: { key?: string; lines: string[] }[] = [];
+        for (const line of detail.split('\n')) {
+            const row = ARG_ROW_RE.exec(line);
+            const last = rows[rows.length - 1];
+            if (row) rows.push({ key: row[1], lines: [row[2] ?? ''] });
+            else if (last?.key) last.lines.push(line.replace(/^ {2}/, '').trimEnd());
+            else if (line.trim()) rows.push({ lines: [line.trim()] });
+        }
+        return rows.map((r) => {
+            const value = r.lines.join('\n').trim();
+            return r.key !== undefined ? { key: r.key, value: readableListValue(value) } : { value };
+        });
+    }
+    return detail.split(/, (?=[A-Za-z_][\w.-]{0,29}:(?:\s|$))/).filter(Boolean).map((part) => {
         const row = ARG_ROW_RE.exec(part.trim());
         return row ? { key: row[1], value: readableListValue((row[2] ?? '').trim()) } : { value: part };
     });
+}
+
+/** Whether `argRows` found a list of pairs worth a grid, rather than one plain value. */
+export function argsAreRows(detail: string, rows: ArgRow[]): boolean {
+    return rows.length > 1 || (detail.includes('\n') && rows[0]?.key !== undefined);
 }

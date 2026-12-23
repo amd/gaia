@@ -108,6 +108,13 @@ def test_process_entry_points_inject(monkeypatch, module_name, entry):
     monkeypatch.setattr(tls, "use_os_trust_store", mock.Mock(side_effect=_Stop))
     with pytest.raises(_Stop):
         getattr(module, entry)()
+    if module_name == "gaia.daemon.server":
+        from gaia.daemon import singleton
+
+        # A failed start that kept the GAIA home's lock reads as a running
+        # daemon to every later start in this process.
+        assert singleton._held is None
+        assert not singleton.held_elsewhere()
 
 
 @pytest.mark.parametrize("module_name", ["gaiapy.entry"])

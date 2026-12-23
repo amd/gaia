@@ -15,8 +15,6 @@ import type { MessageKey } from '../i18n/types';
 export interface QueueReason {
     key: MessageKey;
     params?: Record<string, string>;
-    /** The raw error under GAIA's reason, shown as written on its own line. */
-    detail?: string;
 }
 
 /** Why a message was not sent: GAIA's own reason, or error text from elsewhere. */
@@ -47,9 +45,6 @@ export interface FollowUpOutcome {
     returned: string[];
 }
 
-/** How long a queued message waits after finding its chat busy before it is sent again. */
-export const QUEUE_BUSY_WAIT_MS = 3_000;
-
 let nextId = 1;
 
 export function item(text: string, state: QueuedState): QueuedMessage {
@@ -74,14 +69,6 @@ export function steerRefused(items: QueuedMessage[], id: number): QueuedMessage[
 
 export function remove(items: QueuedMessage[], id: number): QueuedMessage[] {
     return items.filter((m) => m.id !== id);
-}
-
-/** A removed message back at its old place (or last, when the line is now shorter); untouched if it is already there. */
-export function putBack(items: QueuedMessage[], item: QueuedMessage, index: number): QueuedMessage[] {
-    if (items.some((m) => m.id === item.id)) return items;
-    const next = [...items];
-    next.splice(Math.min(index, next.length), 0, item);
-    return next;
 }
 
 /** A `starting` message did not go out: back in line, or shown as failed. Gone if its chat was deleted. */
@@ -151,7 +138,7 @@ export function reconcile(items: QueuedMessage[], outcome: FollowUpOutcome): Que
 }
 
 /** Mark every `delivered` message as not sent, when the turn's record cannot be read. */
-export function failDelivered(items: QueuedMessage[], error: QueueError): QueuedMessage[] {
+export function failDelivered(items: QueuedMessage[], error: string): QueuedMessage[] {
     return items.map((m) => (m.state === 'delivered' ? { ...m, state: 'failed', error } : m));
 }
 
@@ -173,14 +160,6 @@ export function retiredAgentError(agent: string): QueueReason {
     return { key: 'queue.errorRetiredAgent', params: { agent } };
 }
 
-/** The reply's outcome could not be read; `detail` is the error that stopped it. */
-export function unreadError(detail: string): QueueReason {
-    return { key: 'queue.errorUnread', detail };
-}
-
-/** Older builds saved this failure as a translated sentence, this separator, then the raw error. */
-const SAVED_DETAIL_SEP = '\u001e';
-
 /** English reasons older builds saved as text, so they still translate. */
 const SAVED_ENGLISH: ReadonlyArray<[RegExp, (m: RegExpMatchArray) => QueueReason]> = [
     [/^GAIA could not confirm it read this message\.$/, () => UNCONFIRMED_ERROR],
@@ -192,8 +171,6 @@ const SAVED_ENGLISH: ReadonlyArray<[RegExp, (m: RegExpMatchArray) => QueueReason
 
 function restoredError(error: unknown): QueueError | undefined {
     if (typeof error === 'string') {
-        const sep = error.indexOf(SAVED_DETAIL_SEP);
-        if (sep !== -1) return unreadError(error.slice(sep + 1));
         for (const [pattern, reason] of SAVED_ENGLISH) {
             const m = error.match(pattern);
             if (m) return reason(m);
@@ -201,12 +178,11 @@ function restoredError(error: unknown): QueueError | undefined {
         return error;
     }
     if (!error || typeof error !== 'object') return undefined;
-    const { key, params, detail } = error as { key?: unknown; params?: unknown; detail?: unknown };
+    const { key, params } = error as { key?: unknown; params?: unknown };
     if (typeof key !== 'string' || !isMessageKey(key)) return undefined;
     const valid = !!params && typeof params === 'object'
         && Object.values(params).every((v) => typeof v === 'string');
-    const reason: QueueReason = valid ? { key, params: params as Record<string, string> } : { key };
-    return typeof detail === 'string' ? { ...reason, detail } : reason;
+    return valid ? { key, params: params as Record<string, string> } : { key };
 }
 
 /**

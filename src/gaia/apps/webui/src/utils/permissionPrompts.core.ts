@@ -6,7 +6,7 @@
 import type { GaiaNotification } from '../types/agent';
 import { isMessageKey, ref, type MessageKey, type MessageRef, type Say } from '../i18n/registry';
 import { tEn, type Translate } from '../i18n/translator';
-import { unseen, unseenCommand, unseenStrict, visibleCommand, visibleStrict, visibleText } from './calendarApproval.core';
+import { askedFiles, askedFilesText, askedPaths } from './permissionFiles.core';
 
 /** These decisions apply to one displayed snapshot or code scope, never a tool name. */
 /** The prompt raised when a tool reaches outside the chat's files (security.py). */
@@ -14,9 +14,6 @@ export const PATH_ACCESS_TOOL = 'allow_path_access';
 
 /** The prompt asking whether to read a folder's CLAUDE.md, AGENTS.md and skills. Answered per folder, never "always". */
 export const PROJECT_TRUST_TOOL = 'trust_project_folder';
-
-/** How long an approval card ignores taps and clicks once it has settled, so a press meant for something else can't grant. */
-export const APPROVAL_ARM_MS = 400;
 
 function pathAccessArgs(args: unknown): { target: string | null; kind: unknown; removed: boolean } {
   const { path, kind, removed } = (args ?? {}) as { path?: unknown; kind?: unknown; removed?: unknown };
@@ -35,6 +32,8 @@ export function pathAccessQuestion(
   mark: (path: string) => string = (p) => p,
 ): string {
   const { target, kind, removed } = pathAccessArgs(args);
+  const several = askedPaths(args as Record<string, unknown> | undefined);
+  if (several.length) return t('prompt.path.askFiles', { n: several.length });
   // The user took this file off the chat; say so, so an Allow is a choice to bring it back.
   if (target && removed && !followUp) {
     return t('prompt.path.askRemoved', { path: mark(target.split(/[\\/]/).pop() || target) });
@@ -50,6 +49,7 @@ export function pathAccessQuestion(
 /** The path-access prompt's heading, in the user's terms rather than the tool's name. */
 export function pathAccessTitle(args: unknown, followUp = false, t: Translate = tEn): string {
   const { kind } = pathAccessArgs(args);
+  if (kind === 'files') return t('prompt.path.title.files');
   const noun = kind === 'folder' ? 'folder' : kind === 'file' ? 'file' : 'location';
   return t(`prompt.path.${followUp ? 'titleAlso' : 'title'}.${noun}`);
 }
@@ -77,17 +77,34 @@ export function permissionPromptText(
       question: pathAccessQuestion(args, n.pathFollowUp, t, mark),
     };
   }
+  const files = askedFiles(n);
+  if (files) return { heading: askedFilesText(files, t, mark).heading, question: '' };
   if (n.tool === PROJECT_TRUST_TOOL) {
     return { heading: t('prompt.trust.title'), question: t('prompt.trust.ask') };
   }
-  // The action fills each half of the sentence in its own language, so Arabic never lands in the English gloss.
-  const tool = (say: Say) => toolAction(n, say) ?? mark(n.toolLabel ?? n.tool ?? '');
   const plain = PLAIN_TITLES[n.tool ?? ''];
+  const actionKey = toolActionKey(n);
+  if (actionKey) {
+    if (actionKey.isAction) {
+      const tool = ref(actionKey.key);
+      return {
+        heading: plain ? t(plain) : t('prompt.title.tool', { tool }),
+        question: t('prompt.needsOk', { tool }),
+      };
+    }
+    const lowerActive = (say: Say) => {
+      const label = say(actionKey.key);
+      return label.charAt(0).toLowerCase() + label.slice(1);
+    };
+    return {
+      heading: plain ? t(plain) : t.compose((say) => say('prompt.title.tool', { tool: lowerActive(say) })),
+      question: t.compose((say) => say('prompt.needsOk', { tool: lowerActive(say) })),
+    };
+  }
+  const tool = mark(n.toolLabel ?? n.tool ?? '');
   return {
-    heading: plain
-      ? t(plain)
-      : t.compose((say) => say(n.toolLabel ? 'prompt.title.tool' : 'prompt.title.toolId', { tool: tool(say) })),
-    question: t.compose((say) => say('prompt.needsOk', { tool: tool(say) })),
+    heading: plain ? t(plain) : t(n.toolLabel ? 'prompt.title.tool' : 'prompt.title.toolId', { tool }),
+    question: t('prompt.needsOk', { tool }),
   };
 }
 
@@ -100,7 +117,7 @@ function toolActionKey(n: GaiaNotification): { key: MessageKey; isAction: boolea
   return null;
 }
 
-/** The call in the UI language ("writing file"), preferring infinitive `.action` over `.active`. */
+/** The call in the language `say` writes ("writing file"), preferring infinitive `.action` over `.active`. */
 function toolAction(n: GaiaNotification, say: Say): string | null {
   const found = toolActionKey(n);
   if (!found) return null;
@@ -110,6 +127,9 @@ function toolAction(n: GaiaNotification, say: Say): string | null {
 
 /** The scope of a folder grant shared by writes, edits and renames. */
 const FILE_CHANGE_SCOPE = 'changes to files in ';
+/** A chat's grants that also open a folder outside its own (`is_chat_only_scope` in native_tools.py). */
+const NEW_FILES_SCOPE = 'new files in ';
+const READING_SCOPE = 'reading files in ';
 const BASH_EXACT_SCOPE = 'bash_execute:exact:';
 const BASH_CMD_SCOPE = 'bash_execute:cmd:';
 
@@ -146,6 +166,9 @@ export function alwaysScopeRef(
   if (n.alwaysScope?.startsWith(FILE_CHANGE_SCOPE)) {
     return ref('prompt.always.changes', { folder: formatName(n.alwaysScope.slice(FILE_CHANGE_SCOPE.length)) });
   }
+  for (const [start, key] of [[NEW_FILES_SCOPE, 'prompt.always.newFiles'], [READING_SCOPE, 'prompt.always.reading']] as const) {
+    if (n.alwaysScope?.startsWith(start)) return ref(key, { folder: formatName(n.alwaysScope.slice(start.length)) });
+  }
   const found = toolActionKey(n);
   const prefix = `${n.tool} `;
   if (!found?.isAction || !n.alwaysScope?.startsWith(prefix)) return null;
@@ -174,11 +197,8 @@ export function alwaysScopeText(n: GaiaNotification, t: Translate): string | nul
 
 /** `alwaysScopeText` in the language `say` writes, for a line built inside `t.compose`. */
 export function alwaysScopeWith(n: GaiaNotification, say: Say, wrapName: (name: string) => string = (name) => name): string | null {
-  const command = alwaysCommandScopeRef(n.alwaysScope, wrapName);
-  if (command) return say(command.ref, command.params);
-  if (n.alwaysScope?.startsWith(FILE_CHANGE_SCOPE)) {
-    return say('prompt.always.changes', { folder: wrapName(n.alwaysScope.slice(FILE_CHANGE_SCOPE.length)) });
-  }
+  const scopeRef = alwaysScopeRef(n, wrapName);
+  if (scopeRef) return say(scopeRef.ref, scopeRef.params);
   const action = toolAction(n, say);
   const prefix = `${n.tool} `;
   if (!action || !n.alwaysScope?.startsWith(prefix)) return null;
@@ -240,6 +260,19 @@ export function requiresFreshConsent(tool: string | undefined): boolean {
     || tool === PROJECT_TRUST_TOOL;
 }
 
+/** The folder a chat-only grant covers, and whether it is for new files or for reading; null for any other scope. */
+export function chatOnlyScope(scope: string | undefined): { kind: 'new' | 'reading'; folder: string } | null {
+  if (scope?.startsWith(NEW_FILES_SCOPE)) return { kind: 'new', folder: scope.slice(NEW_FILES_SCOPE.length) };
+  if (scope?.startsWith(READING_SCOPE)) return { kind: 'reading', folder: scope.slice(READING_SCOPE.length) };
+  return null;
+}
+
+/** The lasting answer a card may offer: none where every call asks afresh, but reading a folder's files is one. */
+export function offeredScope(n: Pick<GaiaNotification, 'tool' | 'alwaysScope'>): string | undefined {
+  if (!requiresFreshConsent(n.tool)) return n.alwaysScope;
+  return n.tool === PATH_ACCESS_TOOL && chatOnlyScope(n.alwaysScope)?.kind === 'reading' ? n.alwaysScope : undefined;
+}
+
 /**
  * How many earlier prompts in this chat asked the same thing and were allowed:
  * same tool, same "always" scope, same risk. Only counts when "always" is on
@@ -259,133 +292,13 @@ export function repeatedAllowCount(notifications: GaiaNotification[], prompt: Ga
   ).length;
 }
 
-/** One-line description of a tool call, e.g. `run_shell_command · git status`. */
-export function summarize(n: GaiaNotification): string {
-  return summarizeField(n).text;
-}
-
-/** `summarize` with the argument it came from, so the card can pick that field's marking rule. */
-export function summarizeField(n: GaiaNotification): { key: string; text: string } {
+/** One-line description of a tool call, e.g. `run_shell_command · git status`, and the argument it came from. */
+export function summarize(n: GaiaNotification): { key: string; text: string } {
   const args = n.toolArgs ?? {};
   // _site: the site a browser-pane read would show the model (SITE_ARG in tool_grants.py).
   const key = ['command', 'file_path', 'path', 'url', '_site', 'query', 'name']
     .find((k) => typeof args[k] === 'string' && (args[k] as string).trim());
   return key ? { key, text: args[key] as string } : { key: '', text: '' };
-}
-
-/** A command keeps its layout, a search query reads as prose, and anything else is a name. */
-export function shownField(key: string, text: string): { shown: string; coded: boolean } {
-  if (COMMAND_ARG.test(key)) return { shown: visibleCommand(text), coded: unseenCommand(text) };
-  if (key === 'query') return { shown: visibleText(text, true), coded: unseen(text) };
-  return { shown: visibleStrict(text), coded: unseenStrict(text) };
-}
-
-/** Keys that hold a command, read with the command rule wherever they show. */
-const COMMAND_ARG = /^(command|cmd|argv)$/;
-
-/**
- * Keys read as a name or a command: `summarize`'s list less `query` (prose), plus any key
- * shaped like a path, folder, file, URL, name, id or move end, so a tool's `output_path`
- * or an MCP server's `destination` gets the name rule without being listed by hand.
- */
-const NAME_LIKE_ARG = new RegExp(
-  '^(command|cmd|argv|_site|to|from|href)$'
-  + '|(^|_)(files?|urls?|uris?|ids?|guids?|uuids?|cwds?|src|dest|source|destination|target|location|branch|repo)$'
-  + '|(paths?|dirs?|director(y|ies)|folders?|names?)(_hint)?$',
-);
-
-/** Whether a key, snake_case or camelCase (`baseURI`, `HTTPUrl`, `path2`), names a thing rather than holding prose. */
-function nameLikeArg(key: string): boolean {
-  const snake = key
-    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-    .replace(/([A-Z])([A-Z][a-z])/g, '$1_$2')
-    .toLowerCase()
-    .replace(/\d+$/, '');
-  return NAME_LIKE_ARG.test(snake);
-}
-
-/** Nesting past this depth is printed without further indent, so the text stays as long as the payload. */
-const ARGS_INDENT_DEPTH = 64;
-
-/**
- * The arguments as `JSON.stringify(args, null, 2)` prints them, with each name-like string,
- * alone or in a list, marked with the main field's rule, so the expanded view reads like the
- * card above it. The rest — code, prose, the approved-exact text — stay as written for the
- * prose pass. Built with a stack, not recursion: no nesting depth can overflow it.
- */
-export function argsText(args: Record<string, unknown>): string {
-  type Step = { text: string } | { key: string; value: unknown; indent: string; depth: number };
-  const out: string[] = [];
-  const steps: Step[] = [{ key: '', value: args, indent: '', depth: 0 }];
-  while (steps.length) {
-    const step = steps.pop()!;
-    if ('text' in step) {
-      out.push(step.text);
-      continue;
-    }
-    const { key, value, indent, depth } = step;
-    if (typeof value === 'string') {
-      out.push(JSON.stringify(nameLikeArg(key) ? shownField(key, value).shown : value));
-      continue;
-    }
-    if (value === null || typeof value !== 'object') {
-      out.push(JSON.stringify(value) ?? 'null');
-      continue;
-    }
-    const list = Array.isArray(value);
-    // A list's items keep its key's rule; an object's values take their own keys'.
-    const items: Array<[string, unknown]> = list
-      ? (value as unknown[]).map((item) => [key, item])
-      : Object.entries(value).filter(([, v]) => v !== undefined && typeof v !== 'function');
-    if (!items.length) {
-      out.push(list ? '[]' : '{}');
-      continue;
-    }
-    const inner = depth < ARGS_INDENT_DEPTH ? `${indent}  ` : indent;
-    const next: Step[] = [{ text: list ? '[' : '{' }];
-    items.forEach(([k, v], i) => {
-      next.push({ text: `${i ? ',' : ''}\n${inner}${list ? '' : `${JSON.stringify(k)}: `}` });
-      next.push({ key: k, value: v, indent: inner, depth: depth + 1 });
-    });
-    next.push({ text: `\n${indent}${list ? ']' : '}'}` });
-    for (let i = next.length - 1; i >= 0; i--) steps.push(next[i]);
-  }
-  return out.join('');
-}
-
-/** Tools that run code GAIA hands over whole (`CODE_SUMMARY_TOOLS` in sse_translation.py). */
-export const CODE_TOOLS = new Set(['run_python', 'execute_python_file']);
-
-/** The tool whose prompt carries the file it runs (`SCRIPT_TOOL` in script_preview.py). */
-const SCRIPT_TOOL = 'execute_python_file';
-
-/** Why a script is not on its card (`unreadable` in script_preview.py), as message keys. */
-export const SCRIPT_UNREADABLE = {
-  missing: 'prompt.scriptUnreadable.missing',
-  not_text: 'prompt.scriptUnreadable.not_text',
-  too_large: 'prompt.scriptUnreadable.too_large',
-  unreadable: 'prompt.scriptUnreadable.unreadable',
-} as const;
-
-/**
- * The script a file-running call runs, as GAIA read it when it built the prompt
- * (`SCRIPT_ARG` in call_risk.py): its text and the lines past the cap, or why there is none.
- */
-export function shownScript(tool: string | undefined, args: Record<string, unknown>): {
-  text: string | null;
-  hiddenLines: number;
-  unreadable: keyof typeof SCRIPT_UNREADABLE | null;
-} | null {
-  const script = args._script;
-  if (tool !== SCRIPT_TOOL || typeof script !== 'object' || script === null) return null;
-  const { text, hidden_lines: hidden, unreadable } = script as Record<string, unknown>;
-  if (typeof text === 'string') {
-    return { text, hiddenLines: typeof hidden === 'number' && hidden > 0 ? hidden : 0, unreadable: null };
-  }
-  const reason = typeof unreadable === 'string' && unreadable in SCRIPT_UNREADABLE
-    ? unreadable as keyof typeof SCRIPT_UNREADABLE
-    : 'unreadable';
-  return { text: null, hiddenLines: 0, unreadable: reason };
 }
 
 /** Tools whose relayed summary is a command and its risk note (`COMMAND_SUMMARY_TOOLS` in sse_translation.py). */
@@ -394,53 +307,6 @@ export const COMMAND_SUMMARY_TOOLS = new Set(['run_shell_command', 'wait_for_con
 /** Tools whose relayed summary is the exact text being approved (`EXACT_TEXT_ARG` in call_risk.py). The flagship runs them from its send-email skill, so they also arrive namespaced. */
 const EXACT_MAIL_TOOLS = ['send_now', 'send_draft', 'reply_to_message', 'forward_message', 'discard_draft', 'update_draft'];
 export const EXACT_SUMMARY_TOOLS = new Set([...EXACT_MAIL_TOOLS, ...EXACT_MAIL_TOOLS.map((tool) => `send-email/${tool}`)]);
-
-// The header lines `render_preview` in outgoing.py writes, longest label first so the regex picks it.
-export const MAIL_FIELDS: ReadonlyArray<[string, MessageKey]> = [
-  ['Attachments left out, not sent', 'permission.mail.leftOut'], // english: matched against the backend's header line
-  ['Attachments', 'permission.mail.attachments'],
-  ['Subject', 'permission.mail.subject'],
-  ['Format', 'permission.mail.format'],
-  ['From', 'permission.mail.from'],
-  ['Bcc', 'permission.mail.bcc'],
-  ['Cc', 'permission.mail.cc'],
-  ['To', 'permission.mail.to'],
-];
-const MAIL_FIELD = new RegExp(`^(${MAIL_FIELDS.map(([label]) => label).join('|')}): (.*)$`);
-export const MAIL_ADDRESS_FIELDS: ReadonlySet<string> = new Set(['From', 'To', 'Cc', 'Bcc']);
-
-export interface MailHeader {
-  /** Text above the header, such as a note about hidden characters. */
-  before: string;
-  fields: Array<[label: string, value: string]>;
-  body: string;
-}
-
-/**
- * An email being approved, split into its header lines and its body so the
- * labels can be translated. Every value stays exactly as it will be sent.
- * `null` when the text is not a header GAIA wrote, which then shows whole.
- */
-export function splitMailHeader(text: string): MailHeader | null {
-  const lines = text.split('\n');
-  const opens = (line: string | undefined) => !!line && /^(From|To): /.test(line);
-  // Notes come first, each its own paragraph; the header is the first paragraph that opens like one.
-  let start = 0;
-  while (!opens(lines[start])) {
-    const gap = lines.indexOf('', start);
-    if (gap < 0) return null;
-    start = gap + 1;
-  }
-  const fields: MailHeader['fields'] = [];
-  let at = start;
-  for (; at < lines.length && lines[at] !== ''; at++) {
-    const match = MAIL_FIELD.exec(lines[at]);
-    if (!match) return null;
-    fields.push([match[1], match[2]]);
-  }
-  if (!fields.some(([label]) => label === 'To')) return null;
-  return { before: lines.slice(0, Math.max(0, start - 1)).join('\n'), fields, body: lines.slice(at + 1).join('\n') };
-}
 
 /**
  * A relayed command prompt with no args: `command[\n…]\nin <folder>[\n(extras)]\n<risk note>`
@@ -467,24 +333,30 @@ export function splitCommandSummary(summary: string): { command: string; folder:
 }
 
 /** Longest command a button shows whole; a longer one keeps both ends around a visible "…". */
-const SCOPE_COMMAND_CHARS = 64;
+export const SCOPE_COMMAND_CHARS = 64;
 
-export function shortCommand(cmd: string): string {
-  if (cmd.length <= SCOPE_COMMAND_CHARS) return cmd;
-  return `${cmd.slice(0, SCOPE_COMMAND_CHARS - 20)} … ${cmd.slice(-16)}`;
+/**
+ * "running this exact command", for a grant of exactly the multi-line command the card shows, which
+ * one button can't show readably. Null when the grant is anything else, so the words never cover more.
+ */
+export function exactCommandRef(n: GaiaNotification): MessageRef | null {
+  if (!n.alwaysScope?.startsWith(BASH_EXACT_SCOPE)) return null;
+  const granted = n.alwaysScope.slice(BASH_EXACT_SCOPE.length).trim();
+  const arg = n.toolArgs?.command;
+  const shown = typeof arg === 'string' ? arg : splitCommandSummary(n.summary ?? '')?.command ?? '';
+  if (!granted || granted !== shown.trim()) return null;
+  return /[\r\n]/.test(granted) ? ref('prompt.always.exactCommand') : null;
 }
 
 /** A grant's folder by its name alone, for a button; the full path stays in its tooltip. */
-export function shortPath(path: string): string {
-  if (!/^(?:[A-Za-z]:)?[\\/]/.test(path)) return path;
-  return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
-}
-
 export function shortScope(scope: string): string {
   // A command (gaiacpp quotes it in backticks) is never shortened by its paths: `cp /a/x /b/y`
   // would read `cp y`, and `mkdir /a && rm -rf /b` would read `mkdir b`. It is shown as written,
   // or cut where the cut shows.
-  if (scope.includes('`')) return shortCommand(scope);
+  if (scope.includes('`')) {
+    if (scope.length <= SCOPE_COMMAND_CHARS) return scope;
+    return `${scope.slice(0, SCOPE_COMMAND_CHARS - 20)} … ${scope.slice(-16)}`;
+  }
   // A translated scope wraps its path in direction isolates (U+2068 ... U+2069).
   return scope.replace(/(\s\u2068?)((?:[A-Za-z]:)?[\\/][^\u2069]*)(\u2069?)$/, (_, lead: string, path: string, close: string) => {
     const name = path.split(/[\\/]/).filter(Boolean).pop();

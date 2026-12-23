@@ -1,17 +1,13 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** Settings > Messaging walks a person from no bot to a paired Discord DM. */
+/** Settings > Connectors > Messaging walks a person from no bot to a paired Discord DM. */
 
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MessagingSettings, formatPairingCode } from '../MessagingSettings';
 import { useChatStore } from '../../../stores/chatStore';
 import type { DiscordStatus } from '../../../services/messagingApi';
-import { readsAs } from '../../../test/readsAs';
-import { announce } from '../../../test/announcerMock';
-
-vi.mock('../../LiveAnnouncer', () => import('../../../test/announcerMock'));
 
 const BASE: DiscordStatus = {
     connected: false, paired: false, running: false, state: 'stopped', detail: '',
@@ -81,7 +77,7 @@ describe('MessagingSettings', () => {
         expect(screen.getByText(/Only you can use it/)).toBeInTheDocument();
         expect(link('Open Discord Developer Portal')).toHaveAttribute('href', BASE.portal_url);
         expect(link('Open Discord Developer Portal')).toHaveAttribute('target', '_blank');
-        expect(screen.getByText(readsAs('Click “New Application”.'))).toBeInTheDocument();
+        expect(screen.getByText('Click “New Application”.')).toBeInTheDocument();
         expect(screen.getByLabelText('Bot token')).toHaveAttribute('type', 'password');
         expect(screen.getByRole('button', { name: 'Connect' })).toBeDisabled();
         expect(screen.queryByRole('button', { name: 'Disconnect' })).not.toBeInTheDocument();
@@ -103,12 +99,9 @@ describe('MessagingSettings', () => {
         vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
         serve({ 'GET /messaging/discord': ok(PAIRING) });
         render(<MessagingSettings />);
-        const copy = await screen.findByRole('button', { name: 'Copy code' });
-        await act(async () => { fireEvent.click(copy); });
+        fireEvent.click(await screen.findByRole('button', { name: 'Copy code' }));
         expect(writeText).toHaveBeenCalledWith('ABCD2345');
-        // Wait for the clipboard write itself, not a polling timeout a loaded machine can outlast.
-        await act(async () => { await writeText.mock.results[0].value; });
-        expect(screen.getByRole('button', { name: 'Copied' })).toBeInTheDocument();
+        expect(await screen.findByRole('button', { name: 'Copied' })).toBeInTheDocument();
     });
 
     it('pairing: a new code shows Copy code again', async () => {
@@ -137,7 +130,6 @@ describe('MessagingSettings', () => {
         await act(async () => { await vi.advanceTimersByTimeAsync(3100); });
 
         expect(await screen.findByText('Paired. GAIA answers you on Discord now.')).toBeInTheDocument();
-        expect(announce).toHaveBeenCalledWith('Paired. GAIA answers you on Discord now.');
         expect(screen.getByText(/Answering .*kalin.* as .*GAIA/)).toBeInTheDocument();
     });
 

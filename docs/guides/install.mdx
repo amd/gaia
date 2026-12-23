@@ -144,7 +144,12 @@ The app then opens on its setup screen, which asks where chat should run:
   just the memory the PC has, and it leaves room for your other apps:
   Qwen3.5-2B-GGUF (~2 GB) on a PC with 16 GB of RAM or less; Gemma-4-E4B-it-GGUF
   (~6 GB) on most larger PCs; or Qwen4-35B-A3B-GGUF (~37 GB, about 44 GB in all) on a
-  64 GB+ Strix Halo or a 48 GB GPU, where enough memory is free. The screen says how much
+  64 GB+ Strix Halo or a 48 GB GPU, where enough memory is free. Where Lemonade runs AMD's Loom
+  runtime and about 49 GB is free, such as a 128 GB Strix Halo, you can choose
+  Qwen4-35B-A3B-Loom, the same model compiled for Loom and writing about 1.6 times as fast. It
+  is tagged **Experimental** because it may crash mid-chat, so setup never picks it for you.
+  Setup installs Loom's engine before that download; if Lemonade can't install it (GitHub can
+  refuse a busy shared network), setup says so and downloads nothing. The screen says how much
   memory the pick leaves for other apps. When a larger model is passed over, the screen says
   why, for example how much memory it needs and how much is free. You can pick
   another model that fits. If the download won't fit the disk, the screen says
@@ -218,7 +223,7 @@ a port other than 13305. `gaia lemonade connect` with no address uses the one
   any other. Setup's test then stops and asks for the admin key, and nothing is
   downloaded again. Enter it there or in **Settings → Advanced → Model server**.
 - **Context window:** GAIA doesn't reload a model on your server to change its window,
-  so once a model is loaded there, **Automatic** in **Settings → Agent & model** shows
+  so once a model is loaded there, **Automatic** in **Settings → Models → Agent** shows
   the window it is loaded with.
 - **Down:** if your server isn't answering, GAIA says so, names its address, and
   asks you to start it the way you usually do. A Lemonade Server installed on this
@@ -227,13 +232,16 @@ a port other than 13305. `gaia lemonade connect` with no address uses the one
 - **What GAIA does on your server:** registers its embedding model
   (`user.embeddinggemma-300m-GGUF`), downloads the models it needs and loads them.
   Its chat model loads with GAIA's context size for that load.
-- **What GAIA never does there:** change your server's setup. It doesn't register
-  cloud providers or hand your server keys, install backends, save load options
-  into its config, or unload or delete your models.
-- **Cloud providers:** to chat through Fireworks AI or the AMD LLM Gateway, set
-  the provider up on your server yourself, with its key in your server's
-  environment. GAIA then uses it as it is. If it isn't set up, connecting says so
-  instead of changing your server.
+- **What GAIA never does there:** install backends, save load options into its
+  config, or unload or delete your models. It registers a cloud provider or hands
+  your server a key only when you say yes (below).
+- **Cloud providers:** a provider your server already has, GAIA uses as it is.
+  When it doesn't have one, connecting Fireworks AI or the AMD LLM Gateway asks
+  **Add it to your Lemonade Server?** Say yes and GAIA adds that provider there,
+  keeps its key and sends it again after your server restarts. Nothing else on
+  your server changes, and the yes covers only that provider. Say no and nothing
+  changes; you can still set the provider up yourself, with its key in your
+  server's environment.
 - **Long documents:** if answers about long documents time out, raise your server's
   request timeout (`global_timeout` in its config).
 
@@ -253,7 +261,8 @@ step.
 
 GAIA offers only the backends it has tested: llama.cpp on Vulkan for the GPU, and
 FastFlowLM for a Ryzen AI NPU. If you test GAIA on your own Lemonade, you can opt in to
-the rest: Lemonade engines such as gufo and Loom, and llama.cpp on ROCm, Metal or the
+the rest: Lemonade engines such as gufo and Loom (Qwen4-35B-A3B-Loom, the one Loom model GAIA
+has tested, is offered without it, tagged **Experimental**), and llama.cpp on ROCm, Metal or the
 CPU. Turn on **Experimental backends** in **Settings → Advanced → Model server**, or
 under **Run on** when you Customize setup, or from a terminal:
 
@@ -333,7 +342,7 @@ it. Quitting GAIA does not install an update you haven't asked for. If the updat
 |---|---|
 | `/update` | Show the running version, the newest release, and the settings |
 | `/update now` | Install the newest release |
-| `/update v0.25.1` | Install that exact release and pin to it |
+| `/update v0.28.0` | Install that exact release and pin to it |
 | `/update back` | Go back to the version before the last update, and pin to it |
 | `/update list` | List recent releases |
 | `/update auto on` / `off` | Install new releases automatically when you quit (off by default) |
@@ -358,8 +367,8 @@ release from before the terminal became `gaia-cli`, since it would leave `gaia-c
 older `gaia-tui`: uninstall GAIA, then install that release. The launch check and `/update now` offer only
 the newest release that has an installer for your machine's OS and architecture; when a newer
 one has none, `/update` says so and points to the releases page. A one-line-script install can't switch to a
-release older than v0.25.1-rc3, whose install script ignores the version asked for; `/update`
-refuses it and points to the releases page, where you can install that release by hand.
+release older than v0.28.0 (older releases publish no checksum for their install script); `/update`
+and `/update back` refuse it and point to the releases page, where you can install that release by hand.
 
 Both apps keep the auto-update and release-candidate choices in
 `~/.gaia/update-config.json`, so turning one on in either app turns it on in the
@@ -383,7 +392,7 @@ To turn update checks off entirely, set `GAIA_DISABLE_UPDATE=1` before launching
 
 GAIA follows the platform convention: removing the app leaves your user data (chats, documents, downloaded models) behind by default. To remove the data too, run the `gaia uninstall` CLI from a terminal — it has tiered flags so you can decide exactly what to keep.
 
-The Windows uninstaller and `apt remove` also stop GAIA's background service (the GAIA daemon) and the agents it runs. macOS and AppImage have no uninstall step, so the daemon watches for it instead: within a few seconds of the app going to the Trash or the `.AppImage` being deleted, it shuts down and stops its agents. A daemon you started from a terminal is not tied to the app's install and keeps running; stop it with `gaia daemon stop`. Any daemon also stops 30 seconds after the last GAIA app it served closes, unless a `gaia` command, a scheduled job, an active automation or the Discord bridge still uses it ([details](/reference/cli#daemon-command)).
+The Windows uninstaller and `apt remove` also stop GAIA's background service (the GAIA daemon) and the agents it runs. macOS and AppImage have no uninstall step, so the daemon watches for it instead: within a few seconds of the app going to the Trash or the `.AppImage` being deleted, it shuts down and stops its agents. A daemon you started from a terminal is not tied to the app's install and keeps running; stop it with `gaia daemon stop`. Any daemon also stops 30 seconds after the last GAIA app it served closes, unless a `gaia` command, another program using GAIA's model server, a scheduled job, an active automation or the Discord bridge still uses it ([details](/reference/cli#daemon-command)).
 
 ### Windows
 

@@ -72,7 +72,7 @@ That gives you `#include <gaia/agent.h>`, the full agent loop, tool registry, MC
     </Note>
 
     <Note>
-    When consumed as a sub-project, `GAIA_BUILD_TESTS` and `GAIA_BUILD_EXAMPLES` default to `OFF`, so you only get the library -- no test binaries or demo executables in your build tree.
+    When consumed as a sub-project, `GAIA_BUILD_TESTS`, `GAIA_BUILD_EXAMPLES` and `GAIA_BUILD_GAIA_AGENT` default to `OFF`, so you only get the library -- no test binaries, demo executables or `gaiacpp` in your build tree. Set `GAIA_BUILD_GAIA_AGENT` to `ON` to build `gaiacpp` too.
     </Note>
 
     **That is it.** All transitive dependencies (nlohmann/json, cpp-httplib, yaml-cpp) are fetched automatically. Your `main.cpp` can `#include <gaia/agent.h>` and subclass `gaia::Agent` immediately.
@@ -103,7 +103,7 @@ That gives you `#include <gaia/agent.h>`, the full agent loop, tool registry, MC
     ```
 
     <Note>
-    This works identically to FetchContent but with the source already in your tree. `GAIA_BUILD_TESTS` and `GAIA_BUILD_EXAMPLES` default to `OFF` because `gaia-cpp` is not the top-level project. To update, run `git submodule update --remote extern/gaia`.
+    This works identically to FetchContent but with the source already in your tree. `GAIA_BUILD_TESTS`, `GAIA_BUILD_EXAMPLES` and `GAIA_BUILD_GAIA_AGENT` default to `OFF` because `gaia-cpp` is not the top-level project. To update, run `git submodule update --remote extern/gaia`.
     </Note>
   </Tab>
 
@@ -228,14 +228,17 @@ rebuild against each release.
 | `gaia/api_server.h` | Experimental | OpenAI-compatible HTTP server that serves any gaia::Agent |
 | `gaia/approval_text.h` | Experimental | The words a person reads about a tool call: the approval card, the "always" label, and the one-line narration and preview of a call and its result |
 | `gaia/automation_store.h` | Experimental | AutomationStore: scheduled reminders, summaries, alerts and triggers stored in $GAIA_HOME/automations/automations.json |
+| `gaia/browser_pane.h` | Experimental | Native client for GAIA desktop's browser-pane bridge (bridge-server.cjs) |
 | `gaia/chunking.h` | Experimental | Text extraction and semantic chunking for GAIA retrieval |
 | `gaia/clean_console.h` | Experimental | Clean console output handler for agent examples |
 | `gaia/console.h` | Stable | Console output system for agent display |
 | `gaia/context_eviction.h` | Experimental | Evict stale tool results from the request sent to the model, before the window fills |
+| `gaia/context_load.h` | Experimental | How full a model call left the context, as Lemonade or the online provider counted it |
 | `gaia/database.h` | Experimental | SQLite-backed structured persistence for GAIA agents |
 | `gaia/document_index.h` | Experimental | DocumentIndex: index documents into page-tagged chunks and retrieve the ones that answer a question |
 | `gaia/egress.h` | Experimental | Ask before text a turn read from a private source leaves through a web tool |
 | `gaia/file_tools.h` | Experimental | Pre-built file I/O tool callbacks for GAIA agents |
+| `gaia/gh_policy.h` | Experimental | What a loaded skill's `shell:execute:gh` grant lets a shell command do: the gh entry of BINARY_POLICIES in src/gaia/skills/binaries.py, for gaiacpp |
 | `gaia/git_tools.h` | Experimental | Pre-built read-only git tool callbacks for GAIA agents |
 | `gaia/history_summary.h` | Experimental | Folding a long chat's older turns into one summary instead of dropping them |
 | `gaia/http_client.h` | Experimental | General-purpose HTTP client for GAIA C++ tools and agents |
@@ -259,6 +262,7 @@ rebuild against each release.
 | `gaia/secure_random.h` | Experimental | Random bytes from the operating system, for ids that must not be guessable |
 | `gaia/security.h` | Stable | Security utilities for the GAIA C++ agent framework |
 | `gaia/session.h` | Experimental | Persistent session store for agent conversation history |
+| `gaia/shell_audit.h` | Experimental | The record of shell commands run with nobody asked first (Full access), kept in the file and line format the Python agent uses (audit_shell_command in src/gaia/security.py) |
 | `gaia/shell_guard.h` | Experimental | What a shell command will touch, worked out before it runs |
 | `gaia/skill.h` | Experimental | SKILL.md parser, writer, and validator |
 | `gaia/skill_library.h` | Experimental | SkillLibrary: finds `SKILL.md` skills, lists them in the prompt and loads them on demand |
@@ -268,6 +272,7 @@ rebuild against each release.
 | `gaia/sse_parser.h` | Experimental | SSE (Server-Sent Events) parser for OpenAI-compatible streaming endpoints |
 | `gaia/tool_draft.h` | Experimental | Live drafts of a tool call still being written by the model |
 | `gaia/tool_registry.h` | Stable | Tool registry for agent tools |
+| `gaia/tool_result_summary.h` | Experimental | Fit a large tool result into the context as a summary, or as a searchable file |
 | `gaia/tui_app.h` | Experimental | Interactive fullscreen TUI for a GAIA agent, built on FTXUI |
 | `gaia/tui_markdown.h` | Experimental | Markdown to FTXUI element renderer |
 | `gaia/tui_transcript.h` | Experimental | Transcript model for the interactive TUI |

@@ -12,11 +12,6 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Sequence, Tuple
 
-try:
-    import matplotlib.pyplot as plt
-except ImportError:  # pragma: no cover - handled at runtime
-    plt = None  # type: ignore[assignment]
-
 PROMPT_MARKER = "new prompt"
 TOKEN_PATTERN = re.compile(r"n_prompt_tokens\s*=\s*(\d+)")
 INPUT_PATTERN = re.compile(r"Input tokens:\s*(\d+)", re.IGNORECASE)
@@ -26,11 +21,14 @@ TPS_PATTERN = re.compile(r"TPS:\s*([0-9]*\.?[0-9]+)", re.IGNORECASE)
 
 
 def _require_matplotlib() -> Any:
-    if plt is None:
+    # Imported here, not at module load: it costs every `gaia` process ~31 MB.
+    try:
+        import matplotlib.pyplot as plt  # pylint: disable=import-outside-toplevel
+    except ImportError as e:
         raise RuntimeError(
             "matplotlib is required for perf-vis. "
             "Install with `pip install matplotlib` or `pip install -e .[dev]`."
-        )
+        ) from e
     return plt
 
 

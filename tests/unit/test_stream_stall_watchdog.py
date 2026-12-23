@@ -75,6 +75,7 @@ class StallServer:
         self.script = list(script)
         self.requests = 0
         self.release = threading.Event()
+        self.holding = threading.Event()
         server = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -106,6 +107,7 @@ class StallServer:
                     self.wfile.flush()
 
                 def hold():
+                    server.holding.set()
                     server.release.wait(HOLD)
 
                 def send_json(payload):
@@ -358,13 +360,12 @@ def test_local_prefill_past_its_budget_is_not_retried(make_client):
 def test_stop_during_a_stall_ends_the_stream_promptly(make_client, monkeypatch, remote):
     """Stop must not wait out the idle limit (or a local prefill budget)."""
     monkeypatch.setenv("GAIA_LLM_STREAM_IDLE_TIMEOUT", "60")
-    stop_at = time.monotonic() + 1.0
     with StallServer([stall_after_headers, good]) as server:
         client = make_client(server, remote=remote)
         started = time.monotonic()
-        with model_retry_notices(
-            lambda notice: None, lambda: time.monotonic() > stop_at
-        ):
+        # Pressed once the server holds the request: a clock-based Stop can
+        # land before a cold client has even sent it.
+        with model_retry_notices(lambda notice: None, server.holding.is_set):
             with pytest.raises(LemonadeClientError) as raised:
                 _run(client, timeout=600)
         took = time.monotonic() - started

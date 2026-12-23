@@ -1,11 +1,11 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { ModelChecklist } from '../ModelChecklist';
 import { initialSelection } from '../selection';
-import { GEMMA, entry, plan } from './fixtures';
+import { EMBED, FLM, GEMMA, QWEN, entry, plan } from './fixtures';
 
 const QWEN_VL = entry({
     id: 'Qwen3-VL-4B-Instruct-GGUF', name: 'Qwen3 VL 4B', roles: ['vision'], size_gb: 3.3, full_size_gb: 3.3,
@@ -47,25 +47,30 @@ describe('fit unknown in Settings', () => {
     });
 });
 
-describe('where a downloaded model lives', () => {
-    it('says "On your model server", not "On this PC", when the server is another PC', () => {
-        const p = plan([{ ...GEMMA, downloaded: true, size_gb: 0 }]);
-        const remote = { ...p, lemonade: { ...p.lemonade, remote: true } };
-        render(
-            <>
-                <h2 id="h">Models</h2>
-                <ModelChecklist plan={remote} selection={initialSelection(remote)} onToggle={vi.fn()} onDefaultChat={vi.fn()} labelledBy="h" place="settings" />
-            </>,
-        );
-        expect(screen.getAllByText('On your model server').length).toBeGreaterThan(0);
-        expect(screen.queryByText('On this PC')).not.toBeInTheDocument();
-    });
-});
-
 describe('a model whose files are on this PC but not yet registered', () => {
     it('says it is here and will be checked, not that it downloads', () => {
         renderSettings([{ ...GEMMA, downloaded: false, size_gb: 0, partial: false }]);
         expect(screen.getByText('On this PC, checked during setup')).toBeInTheDocument();
         expect(screen.queryByText(/Download 0/)).not.toBeInTheDocument();
+    });
+});
+
+describe('Default chat model dropdown (#10947)', () => {
+    const NPU = { ...FLM, id: 'gemma4-it-e4b-FLM', name: 'Gemma 4 E4B' };
+    const ROCM = entry({ id: 'Qwen3-8B-ROCm', name: 'Qwen3 8B', downloaded: true, size_gb: 0, gaia_model: false, backend_untested: true });
+    const options = () => within(screen.getByRole('combobox', { name: 'Default chat model' }))
+        .getAllByRole('option')
+        .map((o) => o.textContent);
+
+    it('offers the chat models the plan lists, untagged when GAIA has proven them', () => {
+        renderSettings([{ ...QWEN, downloaded: true, size_gb: 0 }, NPU, EMBED]);
+        expect(options()).toEqual(['Qwen3.6-35B-A3B', 'Gemma 4 E4B (NPU)']);
+        expect(screen.queryByText(/Untested backend/)).not.toBeInTheDocument();
+    });
+
+    it('tags a model on a backend GAIA has not tested', () => {
+        renderSettings([{ ...QWEN, downloaded: true, size_gb: 0 }, ROCM]);
+        expect(options()).toEqual(['Qwen3.6-35B-A3B', 'Qwen3 8B (Untested backend)']);
+        expect(screen.getByText('Untested backend', { selector: '.mc-chip' })).toBeInTheDocument();
     });
 });

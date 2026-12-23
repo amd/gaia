@@ -28,7 +28,6 @@ export function featureRequestUrl(title: string, context?: string): string {
     const body = [
         '## Feature Description',
         '',
-        // english: text of a GitHub issue filed for the maintainers, who read English
         context || `I would like GAIA to support: **${title}**`,
         '',
         '## Use Case',
@@ -91,7 +90,7 @@ export function UploadErrorToast({ filename, error, status, kind, onDismiss, tim
         };
     }, [onDismiss, timeout]);
 
-    const { title, detail, icon, report } = describeUploadError(t, { filename, error, status, kind, canDrop: true });
+    const { title, detail, icon, report } = describeUploadError(t, { filename, error, status, kind });
     const Icon = icon === 'warning' ? AlertTriangle : icon === 'alert' ? AlertCircle : Bug;
     const issueUrl = report === null ? null : report.kind === 'feature' ? featureRequestUrl(report.title) : bugReportUrl(report.title);
 
@@ -106,17 +105,17 @@ export function UploadErrorToast({ filename, error, status, kind, onDismiss, tim
                         {issueUrl && ' '}
                         {issueUrl === null ? null : report?.kind === 'feature' ? (
                             <a href={issueUrl} target="_blank" rel="noopener noreferrer">
-                                {t('docs.requestFeature')}
+                                {t('docs.uploadError.requestFeature')}
                             </a>
                         ) : (
                             <a href={issueUrl} target="_blank" rel="noopener noreferrer">
-                                {t('docs.reportIssue')}
+                                {t('docs.uploadError.reportIssue')}
                             </a>
                         )}
                     </div>
                 )}
             </div>
-            <button className="upload-error-dismiss" onClick={onDismiss} aria-label={t('banner.dismiss')}>
+            <button className="upload-error-dismiss" onClick={onDismiss} aria-label={t('docs.dismissError')}>
                 <X size={14} />
             </button>
         </div>

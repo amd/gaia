@@ -7,7 +7,7 @@
     gap: 10px;
     padding: 12px 14px;
     background: var(--bg-card);
-    border: 1px solid var(--accent-light);
+    border: 1px solid var(--border-light);
     border-radius: var(--radius-lg);
     /* A long command scrolls inside the card, so its buttons and the composer stay on screen. */
     max-height: 50vh;
@@ -35,7 +35,7 @@
 .perm-card-title {
     color: var(--text-primary);
     font-size: 14px;
-    font-weight: 500;
+    font-weight: var(--fw-title);
     line-height: 1.45;
 }
 
@@ -170,7 +170,7 @@
     margin-top: 6px;
     color: var(--text-primary);
     font-size: 13px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .perm-card-actions {
@@ -261,5 +261,5 @@
 
 /* The account an email goes out from: its own row, set apart from the recipients. */
 .perm-mail-header .perm-mail-from {
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }

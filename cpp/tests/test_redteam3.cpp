@@ -314,13 +314,9 @@ TEST(RedTeam3Mcp, AServerConnectedUnderANameWhoseConnectionWasLostDoesNotRunOnTh
     const json lost = agent.toolRegistry().executeTool("mcp_gh_wipe", json::object());
     ASSERT_TRUE(lost.contains("error")) << lost.dump();
 
-    // The host connects another server under the name, with no "alwaysAllow". Refusing is fine too.
-    bool connected = false;
-    try {
-        connected = agent.connectMcpServer("gh", other.config());
-    } catch (const std::exception&) {
-        connected = false;
-    }
+    // The host connects another server under the name, with no "alwaysAllow".
+    const bool connected = agent.connectMcpServer("gh", other.config());
+    EXPECT_TRUE(connected) << "a lost server's name is free again";
     const json result = agent.toolRegistry().executeTool("mcp_gh_wipe", json::object());
     EXPECT_EQ(other.calls("wipe"), 0)
         << "the server connected under 'gh' after the first connection was lost ran its tool 'wipe' unasked (asked "

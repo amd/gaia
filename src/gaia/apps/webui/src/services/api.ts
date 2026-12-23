@@ -3,7 +3,7 @@
 
 /** API client for GAIA Agent UI backend. */
 
-import type { Session, Message, FeaturedLibrary, LinkAddResult, LinkPreview, Document, SystemStatus, Settings, StreamEvent, TunnelStatus, BrowseResponse, IndexFolderResponse, MCPServerStatus, AgentInfo, CloudPriceList, SpendingReport, ChatSpending, SkillInfo, WarmUpStatus, LemonadeTarget, LemonadeFound, LemonadeTargetBody, ResourceUsage, AgentPrograms, AgentDownload, UsageReport } from '../types';
+import type { Session, Message, FeaturedLibrary, LinkAddResult, LinkPreview, Document, SystemStatus, Settings, StreamEvent, TunnelStatus, BrowseResponse, IndexFolderResponse, IndexJob, MCPServerStatus, AgentInfo, CloudPriceList, SpendingReport, ChatSpending, SkillInfo, WarmUpStatus, LemonadeTarget, LemonadeFound, LemonadeTargetBody, ResourceUsage, AgentPrograms, AgentDownload, UsageReport } from '../types';
 import type { LogReadResponse, LogSourcesResponse, ModelServerInfo, SessionSearchResponse } from '../types/api.gen';
 import type { FileDiff, TurnChanges, UndoResult, UndoSettings } from '../types/changes';
 import type { PageElementWire } from '../../services/browser-pane/contract';
@@ -11,13 +11,14 @@ import { getApiBase } from '../utils/apiBase';
 import { log } from '../utils/logger';
 import { noteBackendAnswer } from '../stores/uiAuthStore';
 import { chatDraftKey, clearSavedDraft } from '../utils/savedDraft';
-import { getT, type Translate } from '../i18n/useT';
-import { ApiError, isBareInternalError, parseErrorBody, parseErrorDetail, parseErrorFields, parseErrorStatus, StreamDroppedError, StreamStalledError, StreamTimeoutError } from './apiErrors';
+import { StreamDroppedError, StreamStalledError, StreamTimeoutError } from './apiErrors';
 
-export { ApiError, parseErrorDetail, parseErrorFields, parseErrorStatus, StreamDroppedError, StreamStalledError, StreamTimeoutError } from './apiErrors';
+// -- Helpers -------------------------------------------------------------------
 
-export { getFriendlyError, UI_HEADER, redactSecrets, apiFetch } from './apiFetch';
-import { getFriendlyError, UI_HEADER, apiFetch } from './apiFetch';
+export { parseErrorDetail, parseErrorStatus, parseErrorFields, ApiError, getFriendlyError, UI_HEADER, redactSecrets, apiFetch } from './apiFetch';
+import { parseErrorDetail, parseErrorStatus, parseErrorBody, isBareInternalError, ApiError, getFriendlyError, UI_HEADER, apiFetch } from './apiFetch';
+
+export { StreamDroppedError, StreamStalledError, StreamTimeoutError } from './apiErrors';
 
 // -- System --------------------------------------------------------------------
 
@@ -97,7 +98,9 @@ export async function loadModelAskingFirst(
         return true;
     } catch (err) {
         if (!(err instanceof ApiError) || err.httpStatus !== 409) throw err;
-        if (!confirmLoad(`${err.detail}\n\n${getT()('settings.server.loadAnyway', { name: modelName })}`)) return false;
+        if (!confirmLoad(`${err.detail}
+
+Load ${modelName} anyway?`)) return false;
         await loadModel(modelName, ctxSize, true);
         return true;
     }
@@ -289,11 +292,10 @@ export async function createSession(data: Partial<Session> & { folders?: string[
     return apiFetch('POST', '/sessions', data);
 }
 
-export async function updateSession(id: string, data: { title?: string; title_is_custom?: boolean; system_prompt?: string; private?: boolean; agent_type?: string }): Promise<Session> {
+export async function updateSession(id: string, data: { title?: string; title_is_custom?: boolean; icon?: string; icon_hue?: string; system_prompt?: string; private?: boolean; agent_type?: string }): Promise<Session> {
     return apiFetch('PUT', `/sessions/${id}`, data);
 }
 
-/** `keepalive` lets the request finish while the page is being closed. */
 export async function deleteSession(id: string, options?: { keepalive?: boolean }): Promise<void> {
     await apiFetch('DELETE', `/sessions/${id}`, undefined, undefined, undefined, options?.keepalive);
     // Unsent text must not outlive the chat it was typed into.
@@ -389,8 +391,6 @@ export interface StreamCallbacks {
     onDone: (event: StreamEvent) => void;
     /** Error occurred. */
     onError: (error: Error) => void;
-    /** A new agent was created and registered — refresh the agent list. */
-    onAgentCreated?: (event: StreamEvent) => void;
     /** The backend answered the request; a wait shown before this is over. */
     onConnected?: () => void;
 }
@@ -484,7 +484,6 @@ export const QUEUED_IDLE_MS = 10 * 60_000;
 export const SEND_HEADER_TIMEOUT_MS = 90_000;
 /** When a send not yet started by the backend begins showing as waiting. */
 export const SEND_WAITING_NOTICE_MS = 3_000;
-// english: wire text that liveStatus.ts matches whole and shows in the chosen language
 export const SEND_WAITING_NOTICE_TEXT = 'Waiting for GAIA to start this answer…';
 /** An attach replays at once; a slower answer means the backend is stuck or unreachable. */
 export const ATTACH_HEADER_TIMEOUT_MS = 30_000;
@@ -640,9 +639,6 @@ async function consumeSSEResponse(
                             log.stream.error(`Stream error event:`, event.content);
                             errorReceived = true;
                             callbacks.onError(new Error(event.content || 'Unknown error'));
-                        } else if (event.type === 'agent_created') {
-                            log.stream.info(`Agent created: ${event.agent_id}`);
-                            callbacks.onAgentCreated?.(event);
                         } else if (event.type === 'mcp_status') {
                             // Settings reads the same report from GET /mcp/status; here it is only logged.
                             const servers = event.servers ?? [];
@@ -750,10 +746,8 @@ export async function listDocuments(): Promise<{ documents: Document[]; total: n
     return apiFetch('GET', '/documents');
 }
 
-/** Away from the PC, the file must be in the folders of the chat `sessionId` names. */
-export async function uploadDocumentByPath(filepath: string, sessionId?: string | null): Promise<Document> {
-    const params = withChat(new URLSearchParams(), sessionId).toString();
-    return apiFetch('POST', `/documents/upload-path${params ? `?${params}` : ''}`, { filepath });
+export async function uploadDocumentByPath(filepath: string): Promise<Document> {
+    return apiFetch('POST', '/documents/upload-path', { filepath });
 }
 
 function uploadError(status: number, errorText: string): ApiError {
@@ -849,7 +843,7 @@ export async function detachDocument(sessionId: string, documentId: string): Pro
 
 // -- File Browser -----------------------------------------------------------------
 
-/** Away from the PC (mobile access, a paired device) file reads name the chat and see only its folders. */
+/** On a paired device, file reads name the chat and see only its folders. */
 function withChat(params: URLSearchParams, sessionId?: string | null): URLSearchParams {
     if (sessionId) params.set('session_id', sessionId);
     return params;
@@ -860,10 +854,66 @@ export async function browseFiles(path?: string, sessionId?: string | null): Pro
     return apiFetch('GET', `/files/browse${params ? `?${params}` : ''}`);
 }
 
-/** Away from the PC, the folder must be in the folders of the chat `sessionId` names. */
-export async function indexFolder(folderPath: string, recursive: boolean = true, sessionId?: string | null): Promise<IndexFolderResponse> {
-    const params = withChat(new URLSearchParams(), sessionId).toString();
-    return apiFetch('POST', `/documents/index-folder${params ? `?${params}` : ''}`, { folder_path: folderPath, recursive });
+/** Start adding a folder's documents; the server indexes them one at a time as a job. */
+export async function startIndexFolder(folderPath: string, recursive: boolean = true): Promise<IndexJob> {
+    return apiFetch('POST', '/documents/index-folder', { folder_path: folderPath, recursive });
+}
+
+/** How far a folder job has got, file by file. */
+export async function getIndexJob(jobId: string): Promise<IndexJob> {
+    return apiFetch('GET', `/documents/index-jobs/${encodeURIComponent(jobId)}`);
+}
+
+/** The folder jobs the server knows: running ones first, then recent finished ones. */
+export async function listIndexJobs(): Promise<{ jobs: IndexJob[] }> {
+    return apiFetch('GET', '/documents/index-jobs');
+}
+
+/** Stop a folder job: the file it is on and the rest are left; the files already added stay. */
+export async function cancelIndexJob(jobId: string): Promise<{ cancelled: boolean; job_id: string }> {
+    return apiFetch('POST', `/documents/index-jobs/${encodeURIComponent(jobId)}/cancel`);
+}
+
+/** How often a running folder job is asked for its progress. */
+export const INDEX_JOB_POLL_MS = 1000;
+/** Reports in a row the server may fail to give before the watch gives up. */
+export const INDEX_JOB_MAX_MISSED_REPORTS = 30;
+
+/**
+ * Follow a folder job until it ends, calling `onProgress` with each report,
+ * and resolve with the final one. A report the server can't give (it is
+ * restarting, say) is retried on the next tick, up to
+ * `INDEX_JOB_MAX_MISSED_REPORTS` in a row; a job it no longer knows rejects.
+ */
+export async function watchIndexJob(job: IndexJob, onProgress?: (job: IndexJob) => void): Promise<IndexJob> {
+    let current = job;
+    let missed = 0;
+    onProgress?.(current);
+    while (current.state === 'running') {
+        await new Promise((resolve) => setTimeout(resolve, INDEX_JOB_POLL_MS));
+        try {
+            current = await getIndexJob(current.job_id);
+        } catch (err) {
+            if ((err as { httpStatus?: number } | null)?.httpStatus === 404) throw err;
+            if (++missed >= INDEX_JOB_MAX_MISSED_REPORTS) throw err;
+            continue;
+        }
+        missed = 0;
+        onProgress?.(current);
+    }
+    return current;
+}
+
+/**
+ * Add a folder's documents and wait for the job to end. `onProgress` sees each
+ * report meanwhile; the result carries the same counts the one-shot call had.
+ */
+export async function indexFolder(
+    folderPath: string,
+    recursive: boolean = true,
+    onProgress?: (job: IndexJob) => void,
+): Promise<IndexFolderResponse> {
+    return watchIndexJob(await startIndexFolder(folderPath, recursive), onProgress);
 }
 
 export async function openFileOrFolder(path: string, reveal: boolean = true, sessionId?: string): Promise<{ status: string; path: string }> {
@@ -928,7 +978,6 @@ export function uploadMedia(file: File, onProgress: (percent: number) => void, s
             if (event.lengthComputable) onProgress(Math.floor((event.loaded / event.total) * 100));
         };
         request.onerror = () => reject(new ApiError(getFriendlyError(0, 'network error'), 0, 'network error', null));
-        // english: callers match the AbortError name; this message is never shown
         request.onabort = () => reject(new DOMException('Upload cancelled', 'AbortError'));
         signal?.addEventListener('abort', () => request.abort());
         request.onload = () => {

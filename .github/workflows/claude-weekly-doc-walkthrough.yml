@@ -294,7 +294,7 @@ jobs:
       # Most runners have it under Program Files; the xsj-aimlab-stxp images have no Git
       # for Windows at all (runs 37310122629, 39252387512 -- only WSL's bash.exe launcher,
       # which the action cannot use), so there a pinned, checksum-verified PortableGit is
-      # unpacked, the same way the uv step below installs uv when it is missing.
+      # unpacked.
       - name: Ensure bash is on PATH (claude-code-action requires it)
         shell: powershell
         run: |
@@ -386,25 +386,10 @@ jobs:
           "" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
           "- **Start:** $(Get-Date -Format o), clean run dir: ``$runDir``" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
 
-      # FOUND ON A LIVE RUN (2026-08-10, run 31387768076): this runner has no
-      # `python` on PATH, so the venv step below died with CommandNotFound before
-      # any doc was walked. Every other STX workflow gets its interpreter through
-      # uv (see .github/actions/setup-venv), so do the same here rather than
-      # depending on a system Python that isn't there.
-      - name: Ensure uv is on PATH (provides the interpreter for the venv below)
-        shell: powershell
-        run: |
-          $uvBin = "$env:USERPROFILE\.local\bin"
-          if (-not (Test-Path "$uvBin\uv.exe")) {
-            Write-Host "uv not present -- installing."
-            irm https://astral.sh/uv/install.ps1 | iex
-          }
-          if (-not (Test-Path "$uvBin\uv.exe")) {
-            Write-Host "::error::uv install did not produce $uvBin\uv.exe -- cannot create the walkthrough venv."
-            exit 1
-          }
-          Add-Content -Path $env:GITHUB_PATH -Value $uvBin
-          Write-Host "uv on PATH at $uvBin"
+      - name: Install uv
+        uses: ./.github/actions/setup-venv
+        with:
+          uv-only: 'true'
 
       - name: Fresh venv, real-user install (no -e install, no hub packages)
         shell: powershell
@@ -574,6 +559,7 @@ jobs:
             --max-turns 150
             --model ${{ env.WALKTHROUGH_EXECUTOR_MODEL }}
             --allowedTools Read,Grep,Glob,Bash
+            --disallowedTools Agent,Task
 
       # continue-on-error above means a crashed executor still lets cleanup
       # run -- which is correct -- but it also means the job can look green
@@ -737,6 +723,7 @@ jobs:
             --max-turns 100
             --model ${{ env.WALKTHROUGH_JUDGE_MODEL }}
             --allowedTools Read,Grep,Glob,Bash
+            --disallowedTools Agent,Task
 
       # Same rationale as "Report executor status": continue-on-error hides a
       # judge crash from the job's pass/fail color. Also this is the one place
@@ -1106,6 +1093,7 @@ jobs:
             --max-turns 100
             --model ${{ env.WALKTHROUGH_JUDGE_MODEL }}
             --allowedTools Read,Grep,Glob,Bash
+            --disallowedTools Agent,Task
 
       - name: Prove the dry run filed nothing
         if: always() && github.event.inputs.dry_run == 'true'

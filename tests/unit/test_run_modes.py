@@ -14,7 +14,7 @@ from gaia.config import GaiaConfig, GaiaConfigError
 from gaia.llm import cloud_keys, local_only
 from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
 
-DEEPSEEK = "fireworks.deepseek-v4p1-flash"
+CLOUD_DEFAULT = "fireworks.hy4-flash"
 GLM = "fireworks.glm-5p3-flash"
 
 
@@ -38,7 +38,7 @@ def _read():
 
 def test_defaults_per_mode():
     assert run_modes.default_chat("local") == DEFAULT_MODEL_NAME
-    assert run_modes.default_chat("cloud") == DEEPSEEK
+    assert run_modes.default_chat("cloud") == CLOUD_DEFAULT
     _write({"default_model": "Qwen4-35B-A3B-GGUF"})
     assert run_modes.default_chat("local") == "Qwen4-35B-A3B-GGUF"
 
@@ -54,9 +54,9 @@ def test_an_unknown_mode_names_the_valid_ones():
 
 
 def test_a_mode_set_to_its_default_stores_nothing():
-    assert run_modes.with_chat({}, "cloud", DEEPSEEK) == {}
+    assert run_modes.with_chat({}, "cloud", CLOUD_DEFAULT) == {}
     # Fireworks' long id for the same model is still the default.
-    long_id = "fireworks.accounts/fireworks/models/deepseek-v4p1-flash"
+    long_id = "fireworks.accounts/fireworks/models/hy4-flash"
     assert run_modes.with_chat({"cloud": {"chat": GLM}}, "cloud", long_id) == {}
     assert run_modes.with_chat({}, "cloud", GLM) == {"cloud": {"chat": GLM}}
     kept = run_modes.with_chat({"local": {"chat": "X-GGUF"}}, "cloud", GLM)
@@ -111,14 +111,14 @@ def test_cli_switch_to_cloud_writes_what_every_surface_reopens_on(monkeypatch, c
     monkeypatch.setattr(cloud_keys, "recall_key", lambda provider: "kept")
     _set("run_mode", "cloud")
     assert _read() == {
-        "last_model": DEEPSEEK,
+        "last_model": CLOUD_DEFAULT,
         "last_provider": "fireworks",
         "full_access": True,
         "run_mode": "cloud",
         # Local keeps the model it was on, as a switch in the Agent UI does.
         "run_profiles": {"local": {"chat": "Qwen4-35B-A3B-GGUF"}},
     }
-    assert DEEPSEEK in capsys.readouterr().out
+    assert CLOUD_DEFAULT in capsys.readouterr().out
 
 
 def test_cli_switch_to_a_gateway_cloud_model_asks_for_no_fireworks_key(monkeypatch):
@@ -169,7 +169,7 @@ def test_cli_refuses_an_unknown_mode_and_hand_edited_profiles(capsys):
     assert "local, cloud" in capsys.readouterr().err
     with pytest.raises(SystemExit):
         _set("run_profiles", "{}")
-    assert "Settings › Run mode" in capsys.readouterr().err
+    assert "Settings › Models › Model provider" in capsys.readouterr().err
 
 
 def test_the_tui_mirrors_the_run_mode_rules():
@@ -206,3 +206,81 @@ def test_cli_switch_to_the_mode_in_use_keeps_the_model(last_model, mode, capsys)
     _set("run_mode", mode)
     assert _read() == before
     assert f"Already in {mode}: chat runs {last_model}" in capsys.readouterr().out
+
+
+# ── The Agent UI's split of Cloud: AMD LLM Gateway and third-party Cloud ──
+
+GATEWAY = "amd.DeepSeek-V4.1-Flash"
+GATEWAY_OTHER = "amd.Gemma-4-31B"
+
+
+def test_a_gateway_pick_keeps_the_third_party_model():
+    doc = {"run_profiles": {"cloud": {"chat": GLM}}}
+    run_modes.record_pick(doc, GATEWAY_OTHER, remote=True)
+    assert doc["run_mode"] == "cloud"
+    assert doc["run_profiles"] == {"cloud": {"chat": GATEWAY_OTHER}}
+    assert doc["remote_profiles"] == {"cloud": {"chat": GLM}}
+    assert run_modes.view_chat_for(doc, "cloud") == GLM
+    assert run_modes.view_chat_for(doc, "gateway") == GATEWAY_OTHER
+    # And back: each keeps its own, and the slot the shared profile covers is dropped.
+    run_modes.record_pick(doc, GLM, remote=True)
+    assert doc["remote_profiles"] == {"gateway": {"chat": GATEWAY_OTHER}}
+    assert run_modes.view_chat_for(doc, "gateway") == GATEWAY_OTHER
+
+
+def test_picks_that_never_mix_kinds_write_no_remote_profiles():
+    doc = {}
+    run_modes.record_pick(doc, GLM, remote=True)
+    run_modes.record_pick(doc, DEFAULT_MODEL_NAME, remote=False)
+    assert "remote_profiles" not in doc
+
+
+def test_each_remote_kind_falls_back_to_its_own_default():
+    assert run_modes.view_chat_for({}, "gateway") == run_modes.GATEWAY_DEFAULT
+    assert run_modes.view_chat_for({}, "cloud") == CLOUD_DEFAULT
+    gateway_last = {"run_profiles": {"cloud": {"chat": GATEWAY_OTHER}}}
+    assert run_modes.view_chat_for(gateway_last, "cloud") == CLOUD_DEFAULT
+
+
+def test_reset_clears_a_kinds_kept_model_even_with_no_shared_profile():
+    doc = {"remote_profiles": {"cloud": {"chat": GLM}}}
+    run_modes.save_view_chat(doc, "cloud", None)
+    assert doc == {}
+    assert run_modes.view_chat_for(doc, "cloud") == CLOUD_DEFAULT
+
+
+def test_view_modes_are_local_gateway_cloud_but_the_saved_mode_is_not():
+    assert run_modes.check_view_mode("gateway") == "gateway"
+    with pytest.raises(run_modes.RunModeError):
+        run_modes.check_mode("gateway")
+
+
+def test_a_malformed_remote_profiles_block_is_refused():
+    _write({"remote_profiles": {"hybrid": {"chat": GLM}}})
+    with pytest.raises(GaiaConfigError, match="remote_profiles"):
+        GaiaConfig.load()
+    _write({"remote_profiles": {"gateway": {"chat": GATEWAY}}})
+    assert GaiaConfig.load().remote_profiles == {"gateway": {"chat": GATEWAY}}
+
+
+def test_a_config_from_before_run_profiles_keeps_its_cloud_model_on_a_gateway_pick():
+    doc = {
+        "run_mode": "cloud",
+        "last_provider": "fireworks",
+        "last_model": "fireworks.kimi-k3",
+    }
+    run_modes.record_pick(doc, "amd.DeepSeek-V4.1-Flash", remote=True)
+    assert doc["remote_profiles"] == {"cloud": {"chat": "fireworks.kimi-k3"}}
+    assert run_modes.view_chat_for(doc, "cloud") == "fireworks.kimi-k3"
+
+
+def test_a_local_last_model_is_never_kept_as_a_cloud_model():
+    doc = {"run_mode": "local", "last_provider": "local", "last_model": "Gemma"}
+    run_modes.record_pick(doc, "amd.DeepSeek-V4.1-Flash", remote=True)
+    assert "remote_profiles" not in doc
+
+
+def test_the_gateway_default_is_the_first_preferred_gateway_model():
+    from gaia.llm.gateway import PREFERRED_MODEL_HINTS
+
+    assert run_modes.GATEWAY_DEFAULT.lower() == f"amd.{PREFERRED_MODEL_HINTS[0]}"

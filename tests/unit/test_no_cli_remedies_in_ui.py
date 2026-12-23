@@ -59,6 +59,10 @@ ALLOWED = {
         "llm/surface_hints.py",
         "run `gaia daemon start`",
     ): "swapped before the app shows it",
+    (
+        "llm/surface_hints.py",
+        "run `gaia repair memory`",
+    ): "swapped before the app shows it",
     ("llm/gateway.py", "gaia gateway auth --no-remember"): "`gaia gateway auth`",
     ("llm/gateway.py", "Pass one to `gaia gateway auth`"): "`gaia gateway auth`",
     ("llm/gateway.py", "Pick another with `gaia gateway models`"): "CLI callers only",
@@ -315,3 +319,21 @@ def test_the_app_swaps_gaiacpp_server_start_sentence():
     )
     assert surface_hints.AGENT_UI_SERVER_RESTART_HINT in shown
     assert not COMMAND.search(shown)
+
+
+def test_a_damaged_memory_file_points_at_the_memory_page():
+    """gaiacpp and gaiapy name `gaia repair memory`; the app names its button."""
+    from gaia.home_repair import DamagedMemoryError
+    from gaia.ui.sidecar.relay import _augment_error_detail
+
+    source = (REPO / "cpp/agents/gaiacpp/gaia_agent.cpp").read_text(encoding="utf-8")
+    joined = re.sub(r'"\s*\n\s*"', "", source)
+    assert surface_hints.MEMORY_REPAIR_HINT in joined
+    assert "GAIA's memory file is damaged: " in joined
+
+    said = str(DamagedMemoryError("C:/home/.gaia/memory.db"))
+    assert said.startswith("GAIA's memory file is damaged: C:/home/.gaia/memory.db.")
+    assert "`gaia repair memory`" in said
+    shown = _augment_error_detail(said)
+    assert shown == surface_wording(said, "agent_ui")
+    assert "`" not in shown and "press Repair memory" in shown

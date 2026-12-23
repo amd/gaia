@@ -5,8 +5,10 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -26,8 +28,11 @@ def _status(monkeypatch, available, caplog):
     from gaia.mcp.external_services import Context7Service
 
     monkeypatch.setattr(
-        Context7Service, "check_availability", classmethod(lambda cls: available)
+        Context7Service,
+        "check_availability",
+        lambda: pytest.fail("cache status must not start Context7"),
     )
+    monkeypatch.setattr(shutil, "which", lambda name: "npx" if available else None)
     with caplog.at_level(logging.DEBUG):
         cache_cli.handle(argparse.Namespace(cache_action="status"))
 
@@ -43,13 +48,14 @@ def test_unavailable_context7_is_marked_optional(
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
-def test_available_context7_status_unchanged(
+def test_npx_presence_does_not_claim_service_availability(
     isolated_cache, monkeypatch, capsys, caplog
 ):
     _status(monkeypatch, True, caplog)
     out = capsys.readouterr().out
-    assert "Context7 is AVAILABLE" in out
+    assert "npx found" in out
     assert "To enable Context7" not in out
+    assert "AVAILABLE" not in out
 
 
 def test_missing_npx_logs_below_warning(monkeypatch, caplog):
@@ -92,7 +98,7 @@ def test_status_lists_every_cache_folder_with_its_size(
         ["context7", "10", "B", "1", "file"],
         ["Total", "3.0", "KB", "3", "files"],
     ]
-    assert "Context7 is AVAILABLE" in out, "the Context7 status still follows"
+    assert "npx found" in out, "the Context7 status still follows"
 
 
 def test_status_says_so_when_there_are_no_caches_yet(
@@ -227,3 +233,48 @@ def test_no_action_names_the_actions_and_exits_nonzero(capsys):
         cache_cli.handle(argparse.Namespace(cache_action=None))
     assert stopped.value.code == 1
     assert "status, clear" in capsys.readouterr().out
+
+
+def test_status_counts_live_library_mappings(
+    isolated_cache, monkeypatch, capsys, caplog
+):
+    from gaia.mcp.context7_cache import Context7Cache
+
+    cache = Context7Cache()
+    cache.set_library_id("react", "/facebook/react")
+    cache.set_library_id("vue", "/vuejs/core")
+    cache.set_library_id("unknown", None)
+    cache.set_library_id("old", "/old/project")
+
+    data = json.loads(cache.library_ids_file.read_text(encoding="utf-8"))
+    data["old"]["timestamp"] = "2000-01-01T00:00:00"
+    cache.library_ids_file.write_text(json.dumps(data), encoding="utf-8")
+
+    _status(monkeypatch, True, caplog)
+    assert "Library IDs cached: 2\n" in capsys.readouterr().out
+
+
+def test_status_reports_recovered_breaker_without_spending_tokens(tmp_path):
+
+    from gaia.mcp.context7_cache import Context7RateLimiter
+
+    state = tmp_path / "rate_state.json"
+    state.write_text(
+        json.dumps(
+            {
+                "tokens": 7,
+                "consecutive_failures": 5,
+                "circuit_open_until": "2000-01-01T00:00:00",
+            }
+        ),
+        encoding="utf-8",
+    )
+    limiter = Context7RateLimiter(state)
+    before = state.read_bytes()
+    status = limiter.get_status()
+    assert not status["circuit_open"]
+    assert status["consecutive_failures"] == 0
+    assert status["tokens_available"] == 7
+    assert state.read_bytes() == before
+    limiter.record_failure(is_rate_limit=True)
+    assert limiter.get_status()["circuit_open"]

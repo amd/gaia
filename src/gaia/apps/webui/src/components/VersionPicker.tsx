@@ -6,7 +6,6 @@ import { getUpdaterBridge } from '../hooks/useUpdateStatus';
 import type { ReleaseInfo } from '../hooks/useUpdateStatus';
 import { updateErrorReason } from '../hooks/updateError';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
-import { useDialogFocus } from '../hooks/useDialogFocus';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { dateLocale, useT } from '../i18n/useT';
 import './VersionPicker.css';
@@ -39,7 +38,7 @@ export function VersionPicker({ onClose, manualInstall = false }: VersionPickerP
     useEffect(() => {
         const bridge = getUpdaterBridge();
         if (!bridge) {
-            setView({ kind: 'error', message: t('update.picker.githubUnreachable') });
+            setView({ kind: 'error', message: "Couldn't reach GitHub to list releases — check your connection; you can still download installers from the Releases page." });
             return;
         }
 
@@ -53,17 +52,23 @@ export function VersionPicker({ onClose, manualInstall = false }: VersionPickerP
                 }
             })
             .catch(() => {
-                setView({ kind: 'error', message: t('update.picker.githubUnreachable') });
+                setView({ kind: 'error', message: "Couldn't reach GitHub to list releases — check your connection; you can still download installers from the Releases page." });
             });
     }, []);
 
     useEscapeToClose(true, onClose);
     useFocusTrap(dialogRef, true);
 
-    // Once on mount: refocusing per view change would yank focus mid-flow.
-    useDialogFocus(dialogRef, true, () => dialogRef.current?.querySelector<HTMLElement>(
-        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-    ));
+    // Move focus into the dialog ONCE on mount. Doing this per view change
+    // would yank focus mid-flow (list → confirm → installing).
+    useEffect(() => {
+        const el = dialogRef.current;
+        if (!el) return;
+        const focusable = el.querySelector<HTMLElement>(
+            'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+        );
+        focusable?.focus();
+    }, []);
 
     // Focus trap — recompute focusable elements live so it keeps working
     // across view changes without stealing focus.

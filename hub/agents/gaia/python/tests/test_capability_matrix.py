@@ -68,9 +68,9 @@ _spec.loader.exec_module(capability_matrix)
 # 101 with get_thread, list_connected_mailboxes and list_waiting_on_you.
 # 102 with `forget_everything`, 103 once search_tools became a default tool.
 # 105 with analyze_transcript and export_transcript; 106 with dictate_document;
-# 107 with app_help.
-# 108 with set_voice_setting.
-_EXPECTED_TOOLS_TOTAL = 108
+# 107 with app_help; 108 with update_plan, 109 with browser_upload.
+# 110 with set_voice_setting.
+_EXPECTED_TOOLS_TOTAL = 110
 # 11 since #3235 put `load_skill` in the core set: the shortlist prompt tells
 # the model to call it even when the skills bundle was not selected.
 # 16 with `sleep`, which joins the core set rather than a bundle: waiting out a
@@ -83,12 +83,13 @@ _EXPECTED_TOOLS_TOTAL = 108
 # 30 with `app_help`: a question about the app never triggers the jump.
 # 21 once each turn retrieves what it needs instead of jumping: the 19 tools
 # almost every request uses, plus `app_help` and `analyze_data_file`.
-_EXPECTED_CORE_COUNT = 21
+_EXPECTED_CORE_COUNT = 22
+# 22 with `update_plan`, which a long job of any kind opens with.
 # 25: the `cli_setup` bundle, `shell_session` (get_shell_state,
 # reset_shell_session), plus `browser_nav` and `browser_use`.
 # 26 with `audio_generation`; 27 with `email_threads`; 28 with `speech`;
-# 29 with `app_help`.
-_EXPECTED_BUNDLE_COUNT = 29
+# 29 with `app_help`; 30 with `plan`.
+_EXPECTED_BUNDLE_COUNT = 30
 
 _EXPECTED_SKILL_LIBRARY_TOOLS = frozenset(
     {

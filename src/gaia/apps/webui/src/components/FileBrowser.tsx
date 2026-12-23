@@ -14,15 +14,14 @@ import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useDialogFocus } from '../hooks/useDialogFocus';
 import * as api from '../services/api';
 import { log } from '../utils/logger';
+import { attachDocuments, attachFailureText } from '../utils/chatDocuments';
 import { formatSize } from '../utils/format';
+import { shownTitle } from '../utils/sessionTitle';
 import { isMacPlatform } from '../utils/platform';
 import { dateLocale, useT, type Translate } from '../i18n/useT';
-import type { MessageKey, Param } from '../i18n/registry';
-import { ref, stripIsolates } from '../i18n/registry';
-import { requestErrorParam } from '../utils/requestErrors';
-import { unsupportedTypeMessage } from '../utils/uploadErrors.core';
-import { UploadErrorToast, isExtensionSupported } from './UnsupportedFeature';
-import { describeSkippedFiles } from './folderIndexResult';
+import type { MessageKey } from '../i18n/registry';
+import { UploadErrorToast, isExtensionSupported, getUnsupportedCategory } from './UnsupportedFeature';
+import { describeSkippedFiles, folderJobFailure } from './folderIndexResult';
 import type { FileEntry, BrowseResponse, QuickLink, SkippedFile } from '../types';
 import './FileBrowser.css';
 import './UnsupportedFeature.css';
@@ -56,8 +55,8 @@ function formatDate(iso: string | null, t: Translate): string {
 
 function formatSearchScope(locations: string[], t: Translate): string {
     if (locations.length === 0) return '';
-    const [path, ...rest] = locations;
-    return rest.length > 0 ? t('fileBrowser.searchingInScopeMore', { path, n: rest.length }) : t('fileBrowser.searchingInScope', { path });
+    const [first, ...rest] = locations;
+    return rest.length > 0 ? t('fileBrowser.scopeMore', { first, n: rest.length }) : first;
 }
 
 // Quick link icon mapping
@@ -111,6 +110,8 @@ interface IndexResult {
     lastErrorKind?: string | null;
     /** The name of the last file that failed, for the error toast. */
     lastErrorFile: string;
+    /** Why some documents reached the library but not the chat; null when all did. */
+    attachError: string | null;
     /** Images inside added folders, which GAIA reads only when added one by one. */
     skippedImages: number;
     /** Named skipped files from added folders, grouped by reason in the status. */
@@ -126,7 +127,6 @@ async function indexAndAttachFiles(
     files: string[],
     entries: FileEntry[],
     sessionId: string | null,
-    updateSessionInList: (id: string, patch: Record<string, unknown>) => void,
     t: Translate,
 ): Promise<IndexResult> {
     const supported: string[] = [];
@@ -140,8 +140,7 @@ async function indexAndAttachFiles(
         }
     }
 
-    const docIds: string[] = [];
-    const succeededFiles: string[] = [];
+    const added: { file: string; docs: { id: string; name: string }[] }[] = [];
     let failed = 0;
     let lastError = '';
     let lastErrorKind: string | null = null;
@@ -155,9 +154,8 @@ async function indexAndAttachFiles(
     for (const filepath of supported) {
         try {
             if (folderPaths.has(filepath)) {
-                const result = await api.indexFolder(filepath, true, sessionId);
-                const newIds: string[] = [];
-                result.documents.forEach(d => { if (d.id) newIds.push(d.id); });
+                const result = await api.indexFolder(filepath, true);
+                const docs = result.documents.filter(d => d.id).map(d => ({ id: d.id, name: d.filename }));
                 skippedImages += result.skipped_images ?? 0;
                 skippedFiles.push(...(result.skipped_files ?? []));
                 skippedFilesTruncated ||= result.skipped_files_truncated === true;
@@ -168,13 +166,18 @@ async function indexAndAttachFiles(
                     lastErrorKind = result.failures?.[0]?.kind ?? null;
                     lastErrorFile = result.failures?.[0]?.file ?? nameOf(filepath);
                 }
-                if (newIds.length > 0) {
-                    newIds.forEach(id => docIds.push(id));
-                    succeededFiles.push(filepath);
+                // The job broke as a whole: its reason outranks any one file's.
+                const jobFailure = folderJobFailure(t, result);
+                if (jobFailure) {
+                    if (result.failed === 0) failed++;
+                    lastError = jobFailure;
+                    lastErrorKind = 'folder_job_failed';
+                    lastErrorFile = nameOf(filepath);
                 }
+                if (docs.length > 0) added.push({ file: filepath, docs });
             } else {
                 if (!(await ensureSearchModel())) break;
-                const doc = await api.uploadDocumentByPath(filepath, sessionId);
+                const doc = await api.uploadDocumentByPath(filepath);
                 if (doc?.indexing_status === 'failed') {
                     // Neither attached nor held for the next chat: GAIA can't search it.
                     failed++;
@@ -182,34 +185,31 @@ async function indexAndAttachFiles(
                     lastErrorKind = doc.error_kind ?? null;
                     lastErrorFile = nameOf(filepath);
                 } else if (doc?.id) {
-                    docIds.push(doc.id);
-                    succeededFiles.push(filepath);
+                    added.push({ file: filepath, docs: [{ id: doc.id, name: nameOf(filepath) }] });
                 }
             }
         } catch (err) {
             failed++;
-            lastError = err instanceof Error ? err.message : t('chat.unknownError');
+            lastError = err instanceof Error ? err.message : 'Unknown error';
             lastErrorKind = (err as { reason?: string | null } | null)?.reason ?? null;
             lastErrorFile = nameOf(filepath);
         }
     }
 
     // Attach indexed documents to the active session
+    let docIds = added.flatMap(a => a.docs.map(d => d.id));
+    let succeededFiles = added.map(a => a.file);
+    let attachError: string | null = null;
     if (sessionId && docIds.length > 0) {
-        const attached: string[] = [];
-        for (const docId of docIds) {
-            try {
-                await api.attachDocument(sessionId, docId);
-                attached.push(docId);
-            } catch (attachErr) {
-                log.doc.warn(`Could not attach document to session: ${attachErr}`);
-            }
-        }
-        const freshSession = useChatStore.getState().sessions.find(s => s.id === sessionId);
-        const existing = freshSession?.document_ids ?? [];
-        const toAdd = attached.filter(id => !existing.includes(id));
-        if (toAdd.length > 0) {
-            updateSessionInList(sessionId, { document_ids: [...existing, ...toAdd] });
+        const failures = await attachDocuments(sessionId, docIds);
+        if (failures.length > 0) {
+            const lost = new Set(failures.map(f => f.id));
+            const docName = (id: string) => added.flatMap(a => a.docs).find(d => d.id === id)?.name ?? id;
+            const chat = shownTitle(t, useChatStore.getState().sessions.find(s => s.id === sessionId)) || t('docs.untitledChat');
+            attachError = attachFailureText(t, failures, docName, `“${chat}”`);
+            docIds = docIds.filter(id => !lost.has(id));
+            succeededFiles = added.filter(a => a.docs.some(d => !lost.has(d.id))).map(a => a.file);
+            failed += failures.length;
         }
     } else if (docIds.length > 0) {
         // No chat is open: the agent only sees attached documents, so hold them for the next one.
@@ -225,7 +225,7 @@ async function indexAndAttachFiles(
         }
     }
 
-    return { docIds, supported, succeededFiles, unsupported, failed, lastError, lastErrorKind, lastErrorFile, skippedImages, skippedFiles, skippedFilesTruncated };
+    return { docIds, supported, succeededFiles, unsupported, failed, lastError, lastErrorKind, lastErrorFile, attachError, skippedImages, skippedFiles, skippedFilesTruncated };
 }
 
 const isHiddenName = (name: string) => name.startsWith('.');
@@ -237,7 +237,7 @@ interface FileBrowserProps {
 
 export function FileBrowser({ onStartChat }: FileBrowserProps) {
     const t = useT();
-    const { setShowFileBrowser, leaveFileBrowser, currentSessionId, updateSessionInList, setPendingPrompt } = useChatStore();
+    const { setShowFileBrowser, leaveFileBrowser, currentSessionId, setPendingPrompt } = useChatStore();
     const closeBrowser = useCallback(() => setShowFileBrowser(false), [setShowFileBrowser]);
     useEscapeToClose(true, closeBrowser);
     const dialogRef = useRef<HTMLDivElement>(null);
@@ -250,7 +250,7 @@ export function FileBrowser({ onStartChat }: FileBrowserProps) {
     const [entries, setEntries] = useState<FileEntry[]>([]);
     const [quickLinks, setQuickLinks] = useState<QuickLink[]>([]);
     const [loading, setLoading] = useState(false);
-    const [error, setError] = useState<Param | null>(null);
+    const [error, setError] = useState<string | null>(null);
     const [deniedName, setDeniedName] = useState<string | null>(null);
     const [showHidden, setShowHidden] = useState(false);
 
@@ -276,6 +276,7 @@ export function FileBrowser({ onStartChat }: FileBrowserProps) {
 
     // Upload error toast state
     const [indexError, setIndexError] = useState<{ filename: string; error: string; kind?: string | null } | null>(null);
+    const [attachError, setAttachError] = useState<string | null>(null);
 
     const loadDirectory = useCallback(async (path?: string) => {
         setLoading(true);
@@ -299,7 +300,7 @@ export function FileBrowser({ onStartChat }: FileBrowserProps) {
                 setEntries([]);
                 setDeniedName(name);
             } else {
-                setError(err instanceof Error ? requestErrorParam(err) : ref('fileBrowser.loadFailed'));
+                setError(err instanceof Error ? err.message : 'Failed to load directory');
             }
             log.ui.error('Browse failed', err);
         } finally {
@@ -334,7 +335,8 @@ export function FileBrowser({ onStartChat }: FileBrowserProps) {
             setSearchTruncated(data.truncated === true);
             log.ui.info(`Search "${searchQuery}": ${data.total} results`);
         } catch (err) {
-            setError(err instanceof Error ? requestErrorParam(err) : ref('fileBrowser.searchFailed'));
+            const msg = err instanceof Error ? err.message : 'Search failed';
+            setError(msg);
             log.ui.error('Search failed', err);
         } finally {
             setIsSearching(false);
@@ -386,11 +388,16 @@ export function FileBrowser({ onStartChat }: FileBrowserProps) {
         });
         if (!hasSupported) {
             const firstFile = files[0];
+            const dotIdx = firstFile.lastIndexOf('.');
+            const ext = dotIdx > 0 ? firstFile.slice(dotIdx).toLowerCase() : '';
+            const category = getUnsupportedCategory(ext);
             setIndexError({
                 filename: files.length === 1
                     ? firstFile.split(/[\\/]/).pop() || firstFile
-                    : t.plural('chg.files', files.length),
-                error: unsupportedTypeMessage(firstFile) ?? t('fileBrowser.unexpectedError'),
+                    : `${files.length} files`,
+                error: category
+                    ? category.message
+                    : `File type "${ext}" is not supported for indexing.`,
             });
             return;
         }
@@ -399,15 +406,18 @@ export function FileBrowser({ onStartChat }: FileBrowserProps) {
         setIndexStatus(t.plural('fileBrowser.adding', files.length));
 
         try {
-            const result = await indexAndAttachFiles(files, entries, currentSessionId, updateSessionInList, t);
+            const result = await indexAndAttachFiles(files, entries, currentSessionId, t);
+            setAttachError(result.attachError);
 
             if (result.failed > 0) {
                 setIndexStatus(t('fileBrowser.addedWithFailures', { added: result.docIds.length, failed: result.failed }));
-                setIndexError({
-                    filename: result.lastErrorFile,
-                    error: result.lastError || t('fileBrowser.indexFailedSome'),
-                    kind: result.lastErrorKind,
-                });
+                if (result.lastErrorFile) {
+                    setIndexError({
+                        filename: result.lastErrorFile,
+                        error: result.lastError || 'Indexing failed for some files',
+                        kind: result.lastErrorKind,
+                    });
+                }
             } else {
                 const added = t.plural('fileBrowser.added', result.docIds.length);
                 const parts = [added];
@@ -426,13 +436,13 @@ export function FileBrowser({ onStartChat }: FileBrowserProps) {
         } catch (err) {
             log.doc.error('Index selected failed', err);
             setIndexError({
-                filename: files.length === 1 ? files[0].split(/[\\/]/).pop() || files[0] : t.plural('chg.files', files.length),
-                error: err instanceof Error ? err.message : t('fileBrowser.unexpectedError'),
+                filename: files.length === 1 ? files[0].split(/[\\/]/).pop() || files[0] : `${files.length} files`,
+                error: err instanceof Error ? err.message : 'An unexpected error occurred.',
             });
         } finally {
             setIndexingFiles(new Set());
         }
-    }, [selectedFiles, currentSessionId, updateSessionInList, entries, setShowFileBrowser, t]);
+    }, [selectedFiles, currentSessionId, entries, setShowFileBrowser, t]);
 
     // A second click can land before the re-render that disables the button.
     const askingRef = useRef(false);
@@ -446,22 +456,28 @@ export function FileBrowser({ onStartChat }: FileBrowserProps) {
         setIndexStatus(t.plural('fileBrowser.adding', files.length));
 
         try {
-            const result = await indexAndAttachFiles(files, entries, currentSessionId, updateSessionInList, t);
+            const result = await indexAndAttachFiles(files, entries, currentSessionId, t);
+            setAttachError(result.attachError);
 
             if (result.supported.length === 0) {
+                const dotIdx = files[0].lastIndexOf('.');
+                const ext = dotIdx > 0 ? files[0].slice(dotIdx).toLowerCase() : '';
+                const category = getUnsupportedCategory(ext);
                 setIndexError({
-                    filename: files.length === 1 ? files[0].split(/[\\/]/).pop() || files[0] : t.plural('chg.files', files.length),
-                    error: unsupportedTypeMessage(files[0]) ?? t('fileBrowser.unexpectedError'),
+                    filename: files.length === 1 ? files[0].split(/[\\/]/).pop() || files[0] : `${files.length} files`,
+                    error: category?.message ?? `File type "${ext}" is not supported for indexing.`,
                 });
                 return;
             }
 
             if (result.docIds.length === 0) {
+                // Everything reached the library, so indexing isn't what failed.
+                if (result.attachError && !result.lastErrorFile) return;
                 setIndexError({
                     filename: result.supported.length === 1
                         ? result.supported[0].split(/[\\/]/).pop() || result.supported[0]
-                        : t.plural('chg.files', result.supported.length),
-                    error: t('fileBrowser.indexFailedSelected'),
+                        : `${result.supported.length} files`,
+                    error: 'Failed to index selected file(s). Please try again.',
                 });
                 return;
             }
@@ -475,28 +491,33 @@ export function FileBrowser({ onStartChat }: FileBrowserProps) {
             const fileNames = (result.succeededFiles.length > 0 ? result.succeededFiles : result.supported)
                 .map(f => f.split(/[\\/]/).pop() || f);
             const prompt = fileNames.length === 1
-                ? stripIsolates(t.bare('mobileApp.files.askOne', { name: fileNames[0] }))
-                : stripIsolates(t.bare('mobileApp.files.askMany', { list: fileNames.map(n => `- ${n}`).join('\n') }));
+                ? `Please analyze this document for me: ${fileNames[0]}`
+                : `Please analyze these documents for me:\n${fileNames.map(n => `- ${n}`).join('\n')}`;
 
             if (currentSessionId) {
                 setPendingPrompt({ sessionId: currentSessionId, text: prompt });
             } else {
                 await onStartChat(prompt);
             }
+            // Stay open while an error needs reading, with what didn't attach still selected.
+            if (result.attachError) {
+                setSelectedFiles(new Set(files.filter(f => !result.succeededFiles.includes(f))));
+                return;
+            }
             leaveFileBrowser();
             setSelectedFiles(new Set());
         } catch (err) {
             log.doc.error('Ask Agent failed', err);
             setIndexError({
-                filename: files.length === 1 ? files[0].split(/[\\/]/).pop() || files[0] : t.plural('chg.files', files.length),
-                error: err instanceof Error ? err.message : t('fileBrowser.unexpectedError'),
+                filename: files.length === 1 ? files[0].split(/[\\/]/).pop() || files[0] : `${files.length} files`,
+                error: err instanceof Error ? err.message : 'An unexpected error occurred.',
             });
         } finally {
             askingRef.current = false;
             setIndexingFiles(new Set());
             setIndexStatus(null);
         }
-    }, [selectedFiles, currentSessionId, updateSessionInList, entries, setPendingPrompt, leaveFileBrowser, onStartChat, t]);
+    }, [selectedFiles, currentSessionId, entries, setPendingPrompt, leaveFileBrowser, onStartChat, t]);
 
     // Build breadcrumb segments from current path
     const pathSegments = currentPath ? currentPath.replace(/\\/g, '/').split('/').filter(Boolean) : [];
@@ -609,7 +630,7 @@ export function FileBrowser({ onStartChat }: FileBrowserProps) {
                     {!searchResults && (
                         <div className="fb-pathbar">
                             <div className="fb-breadcrumb" ref={crumbsRef}>
-                                <button className="fb-crumb" onClick={() => loadDirectory('/')} aria-label={t('fileBrowser.root')} title={t('fileBrowser.root')}>
+                                <button className="fb-crumb" onClick={() => loadDirectory('/')}>
                                     <HardDrive size={12} />
                                 </button>
                                 {breadcrumbs.map((crumb, i) => (
@@ -626,7 +647,6 @@ export function FileBrowser({ onStartChat }: FileBrowserProps) {
                                     className="fb-up-btn"
                                     onClick={() => loadDirectory(parentPath)}
                                     title={t('fileBrowser.goUp')}
-                                    aria-label={t('fileBrowser.goUp')}
                                 >
                                     <ArrowUp size={14} />
                                 </button>
@@ -652,7 +672,7 @@ export function FileBrowser({ onStartChat }: FileBrowserProps) {
                                         className="fb-search-scope"
                                         title={searchedLocations.join('\n')}
                                     >
-                                        {searchScope}
+                                        {t('fileBrowser.searchingIn')} <code>{searchScope}</code>
                                     </span>
                                 )}
                                 {searchTruncated && (
@@ -670,11 +690,7 @@ export function FileBrowser({ onStartChat }: FileBrowserProps) {
                     {/* Error */}
                     {(error || deniedName) && (
                         <div className="fb-error">
-                            {deniedName
-                                ? t(isMacPlatform() ? 'fileBrowser.deniedMac' : 'fileBrowser.denied', { name: deniedName })
-                                : typeof error === 'object' && error
-                                    ? t(error.ref, error.params)
-                                    : <span dir="ltr">{error}</span>}
+                            {deniedName ? t(isMacPlatform() ? 'fileBrowser.deniedMac' : 'fileBrowser.denied', { name: deniedName }) : error}
                         </div>
                     )}
 
@@ -714,19 +730,7 @@ export function FileBrowser({ onStartChat }: FileBrowserProps) {
                                         aria-label={t('fileBrowser.selectAria', { name: visibleName(entry.name) })}
                                     />
                                     <span className="fb-entry-icon">{getFileIcon(entry)}</span>
-                                    {entry.type === 'folder' ? (
-                                        <button
-                                            type="button"
-                                            className="fb-entry-name fb-entry-open"
-                                            onClick={(e) => { e.stopPropagation(); handleEntryClick(entry); }}
-                                            onDoubleClick={(e) => e.stopPropagation()}
-                                            aria-label={t('fileBrowser.openAria', { name: visibleName(entry.name) })}
-                                            title={visibleName(entry.path)}
-                                            dir="auto"
-                                        >{visibleName(entry.name)}</button>
-                                    ) : (
-                                        <span className="fb-entry-name" title={visibleName(entry.path)} dir="auto">{visibleName(entry.name)}</span>
-                                    )}
+                                    <span className="fb-entry-name" title={visibleName(entry.path)} dir="auto">{visibleName(entry.name)}</span>
                                     {fileUnsupported && (
                                         <span className="fb-unsupported-badge">
                                             {t('fileBrowser.notIndexable')}
@@ -793,6 +797,9 @@ export function FileBrowser({ onStartChat }: FileBrowserProps) {
                             kind={indexError.kind ?? undefined}
                             onDismiss={() => setIndexError(null)}
                         />
+                    )}
+                    {attachError && (
+                        <UploadErrorToast filename="" error={attachError} kind="attach_failed" onDismiss={() => setAttachError(null)} />
                     )}
 
                     {/* Action Bar */}

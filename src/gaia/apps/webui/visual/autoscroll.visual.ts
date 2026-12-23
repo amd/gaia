@@ -12,6 +12,7 @@
 
 import { expect, test, type Page } from '@playwright/test';
 
+import { GROUP_DOCUMENTS, groupPath, streamAfterDocuments, withDocumentGroup } from './document-scenes';
 import { ANSWER_SESSION, mockApi, useLocale, useTheme } from './fixtures';
 
 test.use({
@@ -88,7 +89,7 @@ async function streamingChat(page: Page, locale = 'en'): Promise<void> {
     await box.press('Enter');
     await expect.poll(() => list(page).evaluate((el) => el.scrollHeight - el.clientHeight), { timeout: 15_000 })
         .toBeGreaterThan(900);
-    await expect.poll(() => distFromBottom(page), { timeout: 5_000 }).toBeLessThan(40);
+    await expect.poll(() => distFromBottom(page), { timeout: 5_000, intervals: [20] }).toBeLessThan(40);
 }
 
 async function wheelOverList(page: Page, deltaY: number): Promise<void> {
@@ -120,6 +121,8 @@ test('a card above toggling mid-stream does not stop following', async ({ page }
         await expect.poll(() => distFromBottom(page), {
             message: 'the reply stopped following after a card above changed size',
             timeout: 3_000,
+            // The list catches up every 100ms; the default waits can land between catch-ups each time.
+            intervals: [20],
         }).toBeLessThan(40);
     }
 });
@@ -136,7 +139,7 @@ test('content growing above a reader 40px from the bottom holds them', async ({ 
     await list(page).evaluate((el) => {
         const img = document.createElement('div');
         img.style.height = '320px';
-        el.querySelector('.flow-steps-summary')?.closest('.flow-steps')?.before(img);
+        el.querySelector('.flow-steps-summary')?.closest('.agent-activity')?.before(img);
     });
     await page.evaluate(() => { (window as unknown as { __pauseStream: boolean }).__pauseStream = false; });
     await page.waitForTimeout(1500);
@@ -146,13 +149,19 @@ test('content growing above a reader 40px from the bottom holds them', async ({ 
 for (const locale of ['en', 'ar']) {
     test(`dragging the scrollbar up mid-stream holds the reader (${locale})`, async ({ page }) => {
         await streamingChat(page, locale);
-        // A point on the list's own scrollbar that nothing else (a resize handle) covers.
+        // Follow runs every 100ms, so mid-stream the thumb floats above the track's end
+        // and a press can land on the track below it. Press with the thumb at the end.
+        await page.evaluate(() => { (window as unknown as { __pauseStream: boolean }).__pauseStream = true; });
+        await expect.poll(() => distFromBottom(page), { timeout: 3_000 }).toBeLessThan(2);
+        // The middle of the thumb, on a column of the list's own scrollbar that nothing else covers.
         const grip = await list(page).evaluate((el) => {
-            if (!(el instanceof HTMLElement)) throw new Error('the message list is not an HTML element');
             const box = el.getBoundingClientRect();
             const gutter = el.offsetWidth - el.clientWidth;
             const rtl = getComputedStyle(el).direction === 'rtl';
-            const y = box.bottom - 30;
+            // Arrow buttons are as long as the bar is wide; the thumb's length follows the visible share.
+            const track = el.clientHeight - 2 * gutter;
+            const thumb = Math.max(gutter, (track * el.clientHeight) / el.scrollHeight);
+            const y = box.bottom - gutter - thumb / 2;
             for (let i = 0; i < gutter; i++) {
                 const x = rtl ? box.left + 0.5 + i : box.right - 0.5 - i;
                 if (document.elementFromPoint(x, y) === el) return { x, y, gutter };
@@ -162,14 +171,17 @@ for (const locale of ['en', 'ar']) {
         expect(grip.gutter, 'no classic scrollbar to drag').toBeGreaterThan(0);
         expect(grip.x, 'the scrollbar is covered by another element').toBeGreaterThan(0);
         const { x, y } = grip;
+        const start = await scrollTop(page);
         await page.mouse.move(x, y);
         await page.mouse.down();
+        await page.evaluate(() => { (window as unknown as { __pauseStream: boolean }).__pauseStream = false; });
         for (let step = 1; step <= 10; step++) {
             await page.mouse.move(x, y - 15 * step);
             await page.waitForTimeout(30);
         }
         await page.waitForTimeout(300);
         const held = await scrollTop(page);
+        expect(start - held, 'the drag did not move the view up; the press missed the thumb').toBeGreaterThan(100);
         await page.waitForTimeout(1000);
         // A held thumb keeps its pixel spot as the reply grows, which nudges scrollTop a few px.
         expect(Math.abs((await scrollTop(page)) - held), 'the view snapped back during the drag').toBeLessThan(20);
@@ -198,4 +210,54 @@ test('a bar appearing above the list keeps a reader at the end there', async ({ 
         message: 'the end of the chat slid under the composer',
         timeout: 2_000,
     }).toBeLessThan(2);
+});
+
+test('a file group opened mid-stream stays where it is while the reply grows above it', async ({ page }) => {
+    await page.addInitScript(streamAfterDocuments, GROUP_DOCUMENTS.map(([name, text]) => [groupPath(name), text] as const));
+    unhandled = await mockApi(page);
+    await withDocumentGroup(page);
+    await useTheme(page, 'light');
+    await useLocale(page, 'en');
+    await page.goto(`/#${ANSWER_SESSION}`);
+    await expect(page.locator('.flow-steps-summary').first()).toBeVisible();
+    const box = page.getByRole('textbox').first();
+    await box.fill('Write the eight documents');
+    await box.press('Enter');
+    const live = page.locator('.streaming-bubble .doc-group-head');
+    await expect(live).toContainText('8 documents');
+    const pause = (on: boolean) => page.evaluate((v) => { (window as unknown as { __pauseStream: boolean }).__pauseStream = v; }, on);
+    await pause(false);
+    await expect.poll(() => list(page).evaluate((el) => el.scrollHeight - el.clientHeight), { timeout: 15_000 }).toBeGreaterThan(900);
+    const top = () => live.evaluate((el) => el.getBoundingClientRect().top);
+    // One evaluate: where it was at the press, then where it was painted on every frame since.
+    const drift = await live.evaluate((el: HTMLElement) => new Promise<number>((done) => {
+        const start = el.getBoundingClientRect().top;
+        let worst = 0;
+        el.click();
+        const until = performance.now() + 1_500;
+        const painted = new MessageChannel();
+        painted.port1.onmessage = () => {
+            worst = Math.max(worst, Math.abs(el.getBoundingClientRect().top - start));
+            if (performance.now() < until) next();
+            else done(worst);
+        };
+        // A frame callback runs before layout observers; the message lands after them.
+        const next = () => requestAnimationFrame(() => painted.port2.postMessage(null));
+        next();
+    }));
+    expect(drift, 'the header moved under the pointer').toBeLessThan(3);
+    // The reader still scrolls freely.
+    const before = await top();
+    await wheelOverList(page, 200);
+    await expect.poll(async () => before - await top()).toBeGreaterThan(100);
+    // Folded again, the reply is followed again.
+    await live.evaluate((el: HTMLElement) => el.click());
+    await wheelOverList(page, 5_000);
+    // The list catches up every 100ms; the default waits can land between catch-ups each time.
+    await expect.poll(() => distFromBottom(page), { timeout: 5_000, intervals: [20] }).toBeLessThan(40);
+    const height = () => list(page).evaluate((el) => el.scrollHeight);
+    const grownFrom = await height();
+    await expect.poll(height, { timeout: 15_000 }).toBeGreaterThan(grownFrom + 400);
+    // A followed reply is briefly a few paragraphs behind; one left behind never catches up while it streams.
+    await expect.poll(() => distFromBottom(page), { timeout: 5_000, intervals: [20] }).toBeLessThan(40);
 });

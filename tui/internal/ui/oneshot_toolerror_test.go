@@ -12,7 +12,7 @@ import (
 
 // The remedy the tool author wrote is the one the user needs, and it is CLI
 // native: `gaia connectors connect …`, marked "no Agent UI required". Left to
-// the model to relay, it came back as "use Settings → Connections in the Agent
+// the model to relay, it came back as "use Settings → Connectors in the Agent
 // UI" — a GUI a terminal user cannot reach. It has to reach stderr verbatim.
 const connectorRemedy = "`gaia connectors connect google --scopes gmail.readonly --grant-agent installed:gaia`"
 
@@ -32,7 +32,7 @@ func TestFailedToolPrintsItsOwnRemedyVerbatim(t *testing.T) {
 		},
 		event.CanonicalFinalEvent{
 			Type:   "final",
-			Answer: "You will need to reconnect via Settings → Connections in the Agent UI.",
+			Answer: "You will need to reconnect via Settings → Connectors in the Agent UI.",
 		},
 	)
 

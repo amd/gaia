@@ -6,11 +6,10 @@ import { Check, Copy, ExternalLink } from 'lucide-react';
 import { useChatStore } from '../../stores/chatStore';
 import { useT } from '../../i18n/useT';
 import type { MessageKey } from '../../i18n/registry';
-import { ABOUT_DOCS_URL } from '../../utils/aboutLinks.core';
 
 const LINKS: Array<{ label: MessageKey; href: string }> = [
     { label: 'settings.about.whatsNew', href: 'https://github.com/amd/gaia/releases' },
-    { label: 'settings.about.docs', href: ABOUT_DOCS_URL },
+    { label: 'settings.about.docs', href: 'https://amd-gaia.ai/docs/guides/agent-ui' },
     { label: 'settings.about.report', href: 'https://github.com/amd/gaia/issues/new/choose' },
     { label: 'settings.about.license', href: 'https://github.com/amd/gaia/blob/main/LICENSE.md' },
 ];
@@ -19,7 +18,7 @@ const LINKS: Array<{ label: MessageKey; href: string }> = [
 export function AboutSettings() {
     const t = useT();
     const openSettings = useChatStore((s) => s.openSettings);
-    // english: the product name and a version number, the same in every language
+    // A name and a number, the same in every language.
     const versionLabel = `GAIA v${__APP_VERSION__}`;
     const [copied, setCopied] = useState(false);
     const [copyError, setCopyError] = useState<string | null>(null);

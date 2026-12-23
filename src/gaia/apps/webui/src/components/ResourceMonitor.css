@@ -39,7 +39,7 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 6px 16px;
+    gap: 4px 12px;
     flex: 1;
     min-width: 0;
     margin: 0;
@@ -56,7 +56,7 @@
     flex: 0 0 auto;
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     padding: 2px 4px 2px 2px;
     border-radius: 6px;
     color: var(--text-primary);
@@ -93,15 +93,11 @@
 .resource-tile.is-warn .resource-value,
 .resource-tile.is-warn .resource-detail { color: var(--danger); }
 
-/* Task Manager's thumbnail: a box in the tile's colour, a faint grid,
- * and a thin line over a light fill. */
+/* A faint grid and a thin line over a light fill, in the stat's colour. */
 .resource-spark {
     flex-shrink: 0;
-    width: 48px;
-    height: 30px;
-    border: 1px solid color-mix(in srgb, currentColor 45%, transparent);
-    border-radius: 3px;
-    background: var(--bg-input);
+    width: 44px;
+    height: 28px;
     overflow: hidden;
 }
 .resource-spark-grid { fill: none; stroke: currentColor; stroke-opacity: 0.1; stroke-width: 1; }
@@ -119,7 +115,7 @@
 /* Room for each stat's longest reading. */
 .kind-memory .resource-text,
 .kind-power .resource-text { min-width: 4.4em; }
-.kind-network .resource-text { min-width: 9.2em; }
+.kind-network .resource-text { min-width: 11em; }
 .kind-temp .resource-text { min-width: 6.4em; }
 .kind-speed .resource-text,
 .kind-reading .resource-text { min-width: 6em; }
@@ -128,7 +124,7 @@
 
 .resource-label {
     font-size: 12px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: clip;
@@ -145,7 +141,7 @@
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
 }
-.resource-value { color: var(--text-primary); font-weight: 600; }
+.resource-value { color: var(--text-primary); font-weight: var(--fw-title); }
 .resource-sr-only {
     position: absolute;
     width: 1px;
@@ -166,29 +162,27 @@
 /* A tile's ✕ and the strip's own buttons show on hover or keyboard focus only. */
 .resource-tile-x {
     position: absolute;
-    top: -3px;
-    inset-inline-end: -3px;
+    top: 1px;
+    inset-inline-end: 1px;
     display: grid;
     place-items: center;
-    box-sizing: border-box;
-    width: 24px;
-    height: 24px;
-    padding: 4px;
+    width: 16px;
+    height: 16px;
+    padding: 0;
     border: 0;
-    border-radius: 8px;
+    border-radius: 4px;
     background: var(--bg-hover);
-    background-clip: content-box;
     color: var(--text-muted);
     cursor: pointer;
     opacity: 0;
 }
 .resource-tile:hover .resource-tile-x,
 .resource-tile-x:focus-visible { opacity: 1; }
-.resource-tile-x:hover { color: var(--text-primary); background-color: var(--bg-active); }
+.resource-tile-x:hover { color: var(--text-primary); background: var(--bg-active); }
 /* Where the ✕ always shows, it gets its own space instead of covering the label. */
 @media (hover: none) {
     .resource-tile-x { opacity: 0.7; }
-    .resource-tile:has(> .resource-tile-x) { padding-inline-end: 24px; }
+    .resource-tile:has(> .resource-tile-x) { padding-inline-end: 20px; }
 }
 
 .resource-actions {
@@ -251,20 +245,23 @@
     .resource-tile:focus-within .resource-tip { animation: none; }
 }
 
-/* A small window keeps one row that scrolls sideways: graphs go, no tile does. */
-@container (max-width: 860px) {
-    .resource-tiles { flex-wrap: nowrap; gap: 6px 16px; overflow-x: auto; scrollbar-width: thin; }
+/* Room for every stat on one row, so nothing breaks it. */
+@container (min-width: 1380px) {
     .resource-break { display: none; }
+}
+/* Too narrow for this PC's stats on one row: the rows fill up instead, and no stat is cut or hidden. */
+@container (max-width: 980px) {
+    .resource-break { display: none; }
+}
+/* The graphs go only once they would push the stats past two rows. */
+@container (max-width: 780px) {
+    .resource-tiles.is-many .resource-spark { display: none; }
+}
+/* A phone: even columns, so ten stats take three rows. */
+@container (max-width: 400px) {
     .resource-spark { display: none; }
-    /* The scrolling row would clip a tip hanging below it, so it hangs from the strip, under its tile. */
-    .resource-tile { anchor-scope: --resource-tile; anchor-name: --resource-tile; }
-    .resource-tile .resource-tip,
-    .resource-tile.tip-end .resource-tip {
-        position: fixed;
-        position-anchor: --resource-tile;
-        inset-block-start: calc(anchor(bottom) + 6px);
-        inset-inline-start: anchor(start);
-        inset-inline-end: auto;
-        position-try-fallbacks: flip-inline;
-    }
+    .resource-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px 6px; }
+    .resource-tile { padding-inline: 0; }
+    .resource-tile .resource-text { min-width: 0; }
+    .kind-network { grid-column: span 2; }
 }

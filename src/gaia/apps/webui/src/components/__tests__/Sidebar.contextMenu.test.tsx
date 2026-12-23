@@ -1,11 +1,10 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Sidebar } from '../Sidebar';
 import { useChatStore } from '../../stores/chatStore';
-import { flushUndo, resetUndo } from '../../stores/undoStore';
 import { useModelStore } from '../../stores/modelStore';
 import * as api from '../../services/api';
 import type { Session } from '../../types';
@@ -31,7 +30,6 @@ const rowButton = (title: string) => screen.getByRole('button', { name: new RegE
 let writeText: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
-    resetUndo();
     vi.clearAllMocks();
     writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', {
@@ -62,7 +60,7 @@ describe('Sidebar desktop context menu', () => {
         fireEvent.contextMenu(btn, { clientX: 120, clientY: 200 });
 
         expect(useChatStore.getState().currentSessionId).toBeNull();
-        expect(btn.closest('.sb-row')).toHaveClass('is-menu-open');
+        expect(btn.closest('li')).toHaveClass('is-menu-open');
         const m = menu();
         expect(within(m).getByRole('menuitem', { name: 'Rename' })).toHaveFocus();
         expect(within(m).getByRole('menuitem', { name: 'Pin' })).toBeInTheDocument();
@@ -70,6 +68,7 @@ describe('Sidebar desktop context menu', () => {
         expect(within(m).getByText(ID_A)).toBeInTheDocument();
         expect(within(m).getByRole('menuitem', { name: 'Copy title' })).toBeInTheDocument();
         expect(within(m).getByRole('menuitem', { name: 'Delete' })).toBeInTheDocument();
+        expect(within(m).getByText(/also removes it from Memory/)).toBeInTheDocument();
     });
 
     it('copies the full session ID and shows confirmation', async () => {
@@ -144,7 +143,7 @@ describe('Sidebar desktop context menu', () => {
         await waitFor(() => expect(mockedApi.pinSession).toHaveBeenLastCalledWith(ID_A, false));
     });
 
-    it('requires a second click to delete and resets confirmation when opening on another row', async () => {
+    it('deletes on one click from the menu, and a second menu delete commits the first', async () => {
         useChatStore.setState({
             messageQueues: { [ID_A]: [{ id: 'q1', text: 'hi', state: 'queued' }] } as never,
         });
@@ -152,18 +151,18 @@ describe('Sidebar desktop context menu', () => {
         fireEvent.contextMenu(rowButton('Trip plan'), { clientX: 80, clientY: 160 });
         fireEvent.click(within(menu()).getByRole('menuitem', { name: 'Delete' }));
         expect(mockedApi.deleteSession).not.toHaveBeenCalled();
-        expect(within(menu()).getByRole('menuitem', { name: 'Delete 1 unsent? Click again' })).toBeInTheDocument();
+        expect(screen.queryByText('Trip plan')).not.toBeInTheDocument();
+        expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+        expect(useChatStore.getState().messageQueues[ID_A]).toHaveLength(1);
 
-        // Right-clicking a different chat moves the menu there and resets the delete step.
+        // Deleting a different chat commits the one waiting on Undo.
         fireEvent.contextMenu(rowButton('Tax questions'), { clientX: 90, clientY: 210 });
         expect(screen.getAllByRole('menu')).toHaveLength(1);
         expect(within(menu()).getByRole('menuitem', { name: 'Copy session ID' })).toHaveAttribute('title', ID_B);
-        expect(within(menu()).getByRole('menuitem', { name: 'Delete' })).toBeInTheDocument();
-
         fireEvent.click(within(menu()).getByRole('menuitem', { name: 'Delete' }));
-        fireEvent.click(within(menu()).getByRole('menuitem', { name: 'Delete? Click again' }));
-        act(() => flushUndo());
-        await waitFor(() => expect(mockedApi.deleteSession).toHaveBeenCalledExactlyOnceWith(ID_B));
+
+        await waitFor(() => expect(mockedApi.deleteSession).toHaveBeenCalledExactlyOnceWith(ID_A));
+        expect(mockedApi.deleteSession).not.toHaveBeenCalledWith(ID_B);
         expect(screen.queryByRole('menu')).not.toBeInTheDocument();
     });
 

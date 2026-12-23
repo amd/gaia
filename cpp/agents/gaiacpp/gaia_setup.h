@@ -47,6 +47,7 @@ struct ServerOrigin {
     std::string label;  // e.g. "--base-url", "Settings file /x/config.json"
     std::string keyVar;  // the variable whose key requests carry, "" when none; never the key
     bool gaiaKey = false;  // requests carry GAIA's own server's key
+    bool envUrlOverridden = false;  // GAIA_LEMONADE_EMBEDDED=1 set LEMONADE_BASE_URL aside
 };
 
 /// GAIA's server for this user, and the key its running instance requires.
@@ -130,7 +131,7 @@ std::string resolveGaiaModel(ModelOrder order = ModelOrder::LastPickFirst);
 
 /// Fireworks' model when --provider fireworks names none: the first of GAIA's
 /// recommended cloud models (gaia.llm.recommended_models, tui/internal/lemonade/cloud.go).
-inline constexpr const char* kFireworksDefaultModel = "accounts/fireworks/models/deepseek-v4p1-flash";
+inline constexpr const char* kFireworksDefaultModel = "accounts/fireworks/models/hy4-flash";
 
 /// Fireworks' own id for a model GAIA names through Lemonade ("fireworks.x" or
 /// "fireworks.accounts/fireworks/models/x"); an "accounts/fireworks/..." id as
@@ -161,6 +162,10 @@ void dropForeignLemonadeKey(const GaiaServer& server);
 /// neither, GAIA's own key to GAIA's own server. Notes the source in `origin`.
 std::string keyForNamedServer(const GaiaServer& own, const std::string& url, const std::string& lemonadeKey,
                               ServerOrigin& origin);
+
+/// How serverDownReason() opens in the app; the remedy follows. A reply that was
+/// partly written keeps the remedy and drops this.
+constexpr const char* kServerStoppedUnanswered = "GAIA's model server stopped, so this message wasn't answered. ";
 
 /// "" when the model server answers its health check. Else why not, by what
 /// chose it: how to start it when nothing answers, or the key or address to

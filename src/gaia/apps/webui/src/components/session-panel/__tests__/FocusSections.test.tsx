@@ -171,7 +171,7 @@ describe('what the chat is doing', () => {
         fireEvent.click(await screen.findByRole('button', { name: /Undo all/ }));
         fireEvent.click(within(screen.getByRole('group', { name: 'Confirm undo all' })).getByRole('button', { name: 'Undo all' }));
         await waitFor(() => expect(chips()).toEqual(['Chat']));
-        expect(screen.getByText(/Undone: restored 1 file/)).toBeInTheDocument();
+        expect(screen.getByRole('status')).toHaveTextContent('Undone: restored 1 file');
     });
 
     it('gives a chip a button only when its section is there to go to', async () => {
@@ -394,6 +394,9 @@ describe('commands', () => {
         // Fast and light names its timeout in milliseconds.
         expect(only('command: ping -c 8 127.0.0.1, timeout_ms: 15000')).toBe('ping -c 8 127.0.0.1');
         expect(only('command: make\nworking_directory: /src\ntimeout_ms: 600000')).toBe('make');
+        // The model's short reason is the step's title, not part of the command.
+        expect(only('command: ls -la, description: Listing the project folder')).toBe('ls -la');
+        expect(only('description: Listing the folder\ncommand: ls -la')).toBe('ls -la');
         // A command that merely mentions an argument name keeps its text.
         expect(only('command: echo "timeout: 5 seconds"')).toBe('echo "timeout: 5 seconds"');
     });
@@ -571,5 +574,58 @@ describe('easing in', () => {
             </PanelSettled.Provider>,
         );
         expect(document.querySelector('[data-section="plan"]')).toHaveClass('sp-appear');
+    });
+});
+
+describe('finishedPlan with stage checklists', () => {
+    const stages = ['Fetch prices', 'Analyze trend', 'Summarize'];
+    const baseSteps: AgentStep[] = [
+        {
+            id: 1, type: 'plan', label: 'Created plan', timestamp: 1,
+            planSteps: stages, planNarrations: stages,
+            stageStatuses: ['completed', 'in_progress', 'pending'],
+        },
+        { id: 2, type: 'tool', label: 'Using tool', tool: 'search_web', active: false, success: true, result: 'ok', timestamp: 2 },
+    ];
+
+    it('marks the active stage stopped when a staged turn is stopped between tools', () => {
+        const stopped: Message = {
+            id: 2, session_id: SID, role: 'assistant', content: 'Cancelled.',
+            stopState: 'stopped', created_at: '', rag_sources: null, agentSteps: baseSteps,
+        };
+        expect(finishedPlan([QUESTION, stopped])).toEqual({
+            steps: stages,
+            statuses: ['done', 'stopped', 'pending'],
+            finished: true,
+        });
+    });
+
+    it('ticks only the stages the model ticked off or worked under once the turn is done', () => {
+        const done: Message = { id: 2, session_id: SID, role: 'assistant', content: 'Here it is.', created_at: '', rag_sources: null, agentSteps: baseSteps };
+        expect(finishedPlan([QUESTION, done])).toEqual({ steps: stages, statuses: ['done', 'done', 'pending'], finished: true });
+    });
+
+    it('keeps no plan for a turn that listed stages and then answered directly', () => {
+        const direct: Message = {
+            id: 2, session_id: SID, role: 'assistant', content: 'Here it is.', created_at: '', rag_sources: null,
+            agentSteps: [{ ...baseSteps[0], stageStatuses: ['in_progress', 'pending', 'pending'] }],
+        };
+        expect(finishedPlan([QUESTION, direct])).toBeNull();
+    });
+
+    it('marks the failed stage failed when a staged turn hits a turn error', () => {
+        const failed: Message = {
+            id: 2, session_id: SID, role: 'assistant', content: 'Request failed',
+            failed: true, created_at: '', rag_sources: null,
+            agentSteps: [
+                ...baseSteps,
+                { id: 3, type: 'error', label: 'Error', detail: 'Timeout', active: false, success: false, timestamp: 3 },
+            ],
+        };
+        expect(finishedPlan([QUESTION, failed])).toEqual({
+            steps: stages,
+            statuses: ['done', 'failed', 'pending'],
+            finished: true,
+        });
     });
 });

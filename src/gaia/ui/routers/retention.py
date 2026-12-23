@@ -1,6 +1,6 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Settings › Privacy: delete chats older than N days (off by default)."""
+"""Settings › Safety and privacy: delete chats older than N days (off by default)."""
 
 import asyncio
 import logging
@@ -69,7 +69,12 @@ async def sweep_forever(app, db: ChatDatabase) -> None:
         try:
             days = await asyncio.to_thread(chat_retention.retention_days)
             await sweep(app, db, days)
-        except (chat_retention.RetentionError, GaiaConfigError, OSError) as e:
+        except (
+            chat_retention.RetentionError,
+            GaiaConfigError,
+            OSError,
+            sqlite3.Error,
+        ) as e:
             # A background task has no caller to raise to: the log is where it shows.
             logger.error("Chat retention: %s", e)
         await asyncio.sleep(SWEEP_INTERVAL_S)

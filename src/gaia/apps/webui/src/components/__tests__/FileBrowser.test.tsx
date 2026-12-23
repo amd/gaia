@@ -8,7 +8,6 @@ import { useChatStore } from '../../stores/chatStore';
 import * as api from '../../services/api';
 import type { BrowseResponse } from '../../types';
 import { stripIsolates } from '../../i18n/registry';
-import { tEn } from '../../i18n/useT';
 import { ARABIC_MONTH, ENGLISH_MONTH, resetUiLocale, setUiLocale } from '../../test/dates';
 
 vi.mock('../../services/api');
@@ -243,6 +242,9 @@ describe('FileBrowser Index Selected', () => {
         await waitFor(() => expect(mockedApi.attachDocument).toHaveBeenCalled());
         await waitFor(() => expect(screen.queryByText(/Adding 1 file/)).not.toBeInTheDocument());
         expect(useChatStore.getState().sessions[0].document_ids).toEqual([]);
+        expect(document.querySelector('.upload-error-toast')?.textContent?.replace(/[\u2066-\u2069]/g, ''))
+            .toBe("Couldn't attach notes.txt to “New chat”: API 500");
+        expect(screen.queryByText('Added 1 file')).toBeNull();
     });
 
     it('says the file was added, not indexed', async () => {
@@ -292,17 +294,50 @@ describe('FileBrowser Ask Agent', () => {
     it('starts a new chat about the file from the new-chat screen (#5924)', async () => {
         useChatStore.setState({ currentSessionId: null });
         const onStartChat = await askAboutNotes();
-        expect(onStartChat).toHaveBeenCalledWith(tEn('mobileApp.files.askOne', { name: 'notes.txt' }));
+        expect(onStartChat).toHaveBeenCalledWith('Please analyze this document for me: notes.txt');
         // Nothing is left waiting to fire into whichever chat opens next.
         expect(useChatStore.getState().pendingPrompt).toBeNull();
         expect(useChatStore.getState().draftDocumentIds).toEqual(['doc-1']);
+    });
+
+    it('asks nothing when the file could not be attached, and says so', async () => {
+        useChatStore.setState({ currentSessionId: 'session-1', sessions: [{ id: 'session-1', title: 'Chat', document_ids: [] } as never], showFileBrowser: true });
+        mockedApi.attachDocument.mockRejectedValue(new Error('API 500'));
+        render(<FileBrowser onStartChat={vi.fn()} />);
+        const row = (await screen.findByText('notes.txt')).closest('.fb-entry') as HTMLElement;
+        fireEvent.click(within(row).getByRole('checkbox'));
+        fireEvent.click(screen.getByRole('button', { name: /Ask GAIA about these/i }));
+        expect(await screen.findByText(/Couldn't attach/)).toBeInTheDocument();
+        expect(useChatStore.getState().pendingPrompt).toBeNull();
+        expect(useChatStore.getState().showFileBrowser).toBe(true);
+        expect(within(row).getByRole('checkbox')).toBeChecked();
+    });
+
+    it('asks about the files that were attached and stays open to name the one that was not', async () => {
+        useChatStore.setState({ currentSessionId: 'session-1', sessions: [{ id: 'session-1', title: 'Chat', document_ids: [] } as never], showFileBrowser: true });
+        mockedApi.uploadDocumentByPath.mockImplementation(async (path) => (
+            path.endsWith('.pdf') ? { ...DOC, id: 'doc-2', filename: 'report.pdf' } : DOC
+        ) as never);
+        mockedApi.attachDocument.mockImplementation(async (_session, id) => {
+            if (id === 'doc-2') throw new Error('API 500');
+        });
+        render(<FileBrowser onStartChat={vi.fn()} />);
+        for (const name of ['notes.txt', 'report.pdf']) {
+            const row = (await screen.findByText(name)).closest('.fb-entry') as HTMLElement;
+            fireEvent.click(within(row).getByRole('checkbox'));
+        }
+        fireEvent.click(screen.getByRole('button', { name: /Ask GAIA about these/i }));
+        expect((await screen.findByText(/Couldn't attach/)).textContent).toContain('report.pdf');
+        expect(useChatStore.getState().pendingPrompt).toEqual({ sessionId: 'session-1', text: 'Please analyze this document for me: notes.txt' });
+        expect(useChatStore.getState().sessions[0].document_ids).toEqual(['doc-1']);
+        expect(useChatStore.getState().showFileBrowser).toBe(true);
     });
 
     it('sends into the open chat and only that chat', async () => {
         const onStartChat = await askAboutNotes();
         expect(onStartChat).not.toHaveBeenCalled();
         expect(useChatStore.getState().pendingPrompt).toEqual({
-            sessionId: 'session-1', text: tEn('mobileApp.files.askOne', { name: 'notes.txt' }),
+            sessionId: 'session-1', text: 'Please analyze this document for me: notes.txt',
         });
     });
 });

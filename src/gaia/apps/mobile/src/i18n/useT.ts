@@ -3,7 +3,7 @@
 
 import { getLocales } from 'expo-localization';
 
-import { DEFAULT_LOCALE, getLocale, isLocaleCode, setVariantPrefix, type Say } from '@webui/i18n/registry';
+import { DEFAULT_LOCALE, getLocale, isLocaleCode, matchLocale, setVariantPrefix, type Say } from '@webui/i18n/registry';
 import { dateLocale, translator, type Translate } from '@webui/i18n/translator';
 
 import { GaiaApiError, GaiaError, GaiaNetworkError } from '@/api/errors';
@@ -15,8 +15,7 @@ setVariantPrefix('mobileApp.yourPc.');
 export { dateLocale, translator, type Translate };
 
 export function deviceLocaleCode(): string {
-    const code = getLocales()[0]?.languageCode;
-    return isLocaleCode(code) ? code : DEFAULT_LOCALE;
+    return matchLocale(getLocales()[0]?.languageTag ?? '') ?? DEFAULT_LOCALE;
 }
 
 export function describeError(error: unknown, t: Translate): string {

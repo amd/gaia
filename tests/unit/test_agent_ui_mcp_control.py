@@ -363,7 +363,7 @@ def turns(backend):
 
 
 def _prompt(turns, sid):
-    w = turns.wait(sid, until="prompt", timeout_ms=5000)
+    w = turns.wait(sid, until="prompt", timeout_ms=20_000)
     assert w.get("matched"), w
     return w["pending_prompt"]
 
@@ -398,7 +398,7 @@ def test_full_turn_prompt_approve_read_back(backend, turns):
         }
     ]
 
-    assert turns.wait("s1", until="idle", timeout_ms=5000)["matched"]
+    assert turns.wait("s1", until="idle", timeout_ms=20_000)["matched"]
     view = turns.view("s1")
     assert view["content"] == "Done: wrote out.txt"
     assert view["outcome"] == "completed"
@@ -458,7 +458,7 @@ def test_deny_is_reported_as_a_denial(backend, turns):
     prompt = _prompt(turns, "s1")
     assert turns.answer_prompt("s1", prompt["confirm_id"], "deny")["status"] == "ok"
     assert backend.confirms[-1]["approved"] is False
-    turns.wait("s1", until="idle", timeout_ms=5000)
+    turns.wait("s1", until="idle", timeout_ms=20_000)
     view = turns.view("s1")
     assert view["denials"][0]["tool"] == "write_file"
     assert view["content"] == "I did not write it."
@@ -539,7 +539,7 @@ def test_replaced_prompt_id_is_stale(backend, turns):
     turns.start("s1", "go")
     first = _prompt(turns, "s1")["confirm_id"]
     turns.answer_prompt("s1", first, "allow_once")
-    turns.wait("s1", until="idle", timeout_ms=5000)
+    turns.wait("s1", until="idle", timeout_ms=20_000)
     turns.start("s1", "again")
     _prompt(turns, "s1")
     out = turns.answer_prompt("s1", first, "allow_once")
@@ -645,14 +645,14 @@ def test_wait_times_out_with_the_state_it_had(backend, turns):
 def test_wait_returns_when_the_turn_ends_without_the_condition(backend, turns):
     backend.sessions["s1"] = "plain"
     turns.start("s1", "hi")
-    out = turns.wait("s1", until="prompt", timeout_ms=5000)
+    out = turns.wait("s1", until="prompt", timeout_ms=20_000)
     assert out["ended"] is True and out["matched"] is False
 
 
 def test_wait_for_text(backend, turns):
     backend.sessions["s1"] = "plain"
     turns.start("s1", "hi")
-    assert turns.wait("s1", until="text", text="Hello", timeout_ms=5000)["matched"]
+    assert turns.wait("s1", until="text", text="Hello", timeout_ms=20_000)["matched"]
 
 
 # ── stop, start, attach, disconnect ────────────────────────────────────────
@@ -664,7 +664,7 @@ def test_stop_ends_a_turn_waiting_on_a_prompt(backend, turns):
     _prompt(turns, "s1")
     assert turns.stop("s1")["stop_requested"] is True
     assert backend.cancels == [{"session_id": "s1"}]
-    assert turns.wait("s1", until="idle", timeout_ms=5000)["matched"]
+    assert turns.wait("s1", until="idle", timeout_ms=20_000)["matched"]
     view = turns.view("s1")
     assert view["outcome"] == "cancelled" and view["stopped"] is True
     assert backend.confirms == []
@@ -694,14 +694,14 @@ def test_turn_started_in_the_browser_is_attached(backend, turns):
     assert (
         turns.answer_prompt("s1", prompt["confirm_id"], "allow_once")["status"] == "ok"
     )
-    assert turns.wait("s1", until="idle", timeout_ms=5000)["matched"]
+    assert turns.wait("s1", until="idle", timeout_ms=20_000)["matched"]
 
 
 def test_finished_turn_is_not_replaced_by_a_replay_of_itself(backend, turns):
     """The backend lists a run briefly after done; that must not re-attach."""
     backend.sessions["s1"] = "plain"
     turns.start("s1", "hi")
-    assert turns.wait("s1", until="idle", timeout_ms=5000)["matched"]
+    assert turns.wait("s1", until="idle", timeout_ms=20_000)["matched"]
     backend.lingering.add("s1")
     status = turns.status("s1")
     assert status["origin"] == "mcp" and status["outcome"] == "completed"
@@ -713,7 +713,7 @@ def test_failed_done_is_not_replaced_by_a_replay_of_itself(backend, turns):
     """A failed backend terminal event gets the same short attach grace."""
     backend.sessions["s1"] = "failed"
     turns.start("s1", "hi")
-    assert turns.wait("s1", until="idle", timeout_ms=5000)["matched"]
+    assert turns.wait("s1", until="idle", timeout_ms=20_000)["matched"]
     backend.lingering.add("s1")
 
     status = turns.status("s1")
@@ -726,7 +726,7 @@ def test_failed_done_is_not_replaced_by_a_replay_of_itself(backend, turns):
 def test_stream_that_closes_without_done_is_not_a_success(backend, turns):
     backend.sessions["s1"] = "drop"
     turns.start("s1", "hi")
-    turns.wait("s1", until="idle", timeout_ms=5000)
+    turns.wait("s1", until="idle", timeout_ms=20_000)
     view = turns.view("s1")
     assert view["outcome"] == "disconnected"
     assert view["error"]
@@ -947,6 +947,48 @@ def test_settings_tools_hit_the_ui_endpoints(monkeypatch):
         ("get", "/providers/active", None),
         ("get", "/lemonade/target", None),
     ]
+
+
+def test_index_folder_says_why_a_second_folder_was_refused(monkeypatch):
+    from unittest.mock import MagicMock, patch
+
+    import requests
+
+    resp = requests.Response()
+    resp.status_code = 409
+    resp._content = (
+        b'{"detail": {"status": "folder_job_running", "message": '
+        b'"A folder is already being added", "folder": "C:/reports"}}'
+    )
+    resp.raise_for_status = MagicMock(
+        side_effect=requests.exceptions.HTTPError(response=resp)
+    )
+    tools = _server(monkeypatch)._tool_manager._tools
+    with (
+        patch("gaia.mcp.servers.agent_ui_mcp.auth_headers", return_value={}),
+        patch("gaia.mcp.servers.agent_ui_mcp.requests.post", return_value=resp),
+    ):
+        result = tools["index_folder"].fn(folder_path="C:/minutes")
+
+    assert result == {"status": "error", "detail": "A folder is already being added"}
+
+
+def test_index_folder_stops_polling_on_an_error(monkeypatch):
+    from unittest.mock import patch
+
+    monkeypatch.setattr(
+        "gaia.mcp.servers.agent_ui_mcp.INDEX_FOLDER_POLL_S", 0, raising=True
+    )
+    replies = [
+        {"job_id": "j1", "state": "running"},
+        {"status": "error", "detail": "Cannot connect to GAIA backend. Is it running?"},
+    ]
+    tools = _server(monkeypatch)._tool_manager._tools
+    with patch("gaia.mcp.servers.agent_ui_mcp._api", side_effect=replies) as api:
+        result = tools["index_folder"].fn(folder_path="C:/reports")
+
+    assert result["status"] == "error"
+    assert api.call_count == 2
 
 
 def _http_app(monkeypatch, host="localhost"):

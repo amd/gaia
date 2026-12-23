@@ -32,10 +32,25 @@
     padding: 2px 6px;
     border-radius: var(--radius-sm);
     color: var(--accent);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     white-space: nowrap;
 }
 .schedule-undo:hover { background: var(--bg-hover); }
+
+/* What the screen is for, and its one main action */
+.schedule-lead {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 16px;
+}
+.schedule-lead p {
+    flex: 1 1 240px;
+    margin: 0;
+    font-size: var(--fs-ui);
+    color: var(--text-secondary);
+}
 
 /* Create form */
 .schedule-create-form {
@@ -53,12 +68,11 @@
 
 .schedule-field-label {
     font-size: var(--fs-label);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-secondary);
 }
 
-.schedule-field-hint,
-.schedule-prompt-hint {
+.schedule-field-hint {
     font-size: 11px;
     color: var(--text-muted);
 }
@@ -71,7 +85,7 @@
 .schedule-form-row input {
     flex: 1;
     padding: 8px 12px;
-    border: 1px solid var(--border-control);
+    border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     background: var(--bg-input);
     color: var(--text-primary);
@@ -82,7 +96,6 @@
 .schedule-form-row input:focus {
     outline: none;
     border-color: var(--accent);
-    box-shadow: 0 0 0 2px var(--accent);
 }
 
 .schedule-form-row input::placeholder {
@@ -98,7 +111,7 @@
 .schedule-prompt-input {
     width: 100%;
     padding: 8px 12px;
-    border: 1px solid var(--border-control);
+    border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     background: var(--bg-input);
     color: var(--text-primary);
@@ -111,7 +124,6 @@
 .schedule-prompt-input:focus {
     outline: none;
     border-color: var(--accent);
-    box-shadow: 0 0 0 2px var(--accent);
 }
 
 .schedule-prompt-input::placeholder {
@@ -156,7 +168,7 @@
 
 .schedule-section h4 {
     font-size: var(--fs-label);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-muted);
     margin-bottom: 10px;
 }
@@ -171,19 +183,24 @@
 .schedule-list {
     display: flex;
     flex-direction: column;
-    gap: 6px;
 }
 
-/* Individual schedule card */
+/* One schedule: a row told apart by a line, not a box */
 .schedule-card {
     display: flex;
     flex-direction: column;
-    padding: 10px 12px;
-    border-radius: var(--radius-sm);
-    background: var(--bg-secondary);
-    border: 1px solid var(--border-light);
+    position: relative;
+    margin-inline: -10px;
+    padding: 12px 10px;
     cursor: pointer;
     transition: background var(--duration-fast) var(--ease);
+}
+.schedule-card::before {
+    content: '';
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline: 10px;
+    border-block-start: 1px solid var(--border-light);
 }
 
 .schedule-card:hover {
@@ -191,7 +208,6 @@
 }
 
 .schedule-card.selected {
-    border-color: var(--accent);
     background: var(--bg-hover);
 }
 
@@ -200,8 +216,8 @@
 }
 
 @keyframes schedule-flash {
-    0% { border-color: var(--accent-green); }
-    100% { border-color: var(--border-light); }
+    0% { background: color-mix(in srgb, var(--accent-green) 12%, transparent); }
+    100% { background: transparent; }
 }
 
 .schedule-card-header {
@@ -213,7 +229,7 @@
 
 .schedule-card-name {
     font-size: 13px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     flex: 1;
     overflow: hidden;
     text-overflow: clip;
@@ -224,25 +240,20 @@
 
 .schedule-card-status {
     font-size: var(--fs-caption);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     text-transform: capitalize;
-    padding: 2px 8px;
-    border-radius: var(--radius-sm);
 }
 
 .schedule-card-status.active {
     color: var(--accent-green);
-    background: color-mix(in srgb, var(--accent-green) 10%, transparent);
 }
 
 .schedule-card-status.paused {
-    color: var(--accent-yellow);
-    background: color-mix(in srgb, var(--accent-yellow) 10%, transparent);
+    color: var(--text-secondary);
 }
 
 .schedule-card-status.cancelled {
     color: var(--text-muted);
-    background: var(--bg-tertiary);
 }
 
 .schedule-card-meta {
@@ -285,10 +296,12 @@
     max-inline-size: 100%;
 }
 
+/* Quiet until used: the row's own name leads, and the first icon lines up with it. */
 .schedule-card-actions {
     display: flex;
     gap: 4px;
     margin-top: 8px;
+    margin-inline: -10px;
 }
 
 .schedule-card-actions .btn-sm {
@@ -299,25 +312,23 @@
     font-size: var(--fs-label);
     padding: 3px 10px;
     border-radius: var(--radius-sm);
-    border: 1px solid var(--border);
-    background: var(--bg-tertiary);
-    color: var(--text-primary);
+    border: 0;
+    background: transparent;
+    color: var(--text-secondary);
     cursor: pointer;
-    transition: background var(--duration-fast) var(--ease);
+    transition: background var(--duration-fast) var(--ease), color var(--duration-fast) var(--ease);
 }
 
-.schedule-card-actions .btn-sm:hover {
+.schedule-card-actions .btn-sm:hover,
+.schedule-card-actions .btn-sm:focus-visible {
     background: var(--bg-active);
+    color: var(--text-primary);
 }
 
-/* Delete wears the danger hue, not brass: brass marks what you would most likely do. */
-.schedule-card-actions .btn-sm.danger {
-    color: var(--danger);
-    border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
-}
-
-.schedule-card-actions .btn-sm.danger:hover {
+.schedule-card-actions .btn-sm.danger:hover,
+.schedule-card-actions .btn-sm.danger:focus-visible {
     background: color-mix(in srgb, var(--danger) 10%, transparent);
+    color: var(--danger);
 }
 
 .schedule-card-actions {
@@ -327,15 +338,12 @@
 /* Past runs sit at the far end, as the disclosure for the panel below. */
 .schedule-card-actions .schedule-history-toggle {
     margin-inline-start: auto;
-    background: transparent;
-    border-color: transparent;
-    color: var(--text-secondary);
 }
 
 .schedule-form-title {
     margin: 0;
     font-size: 14px;
-    font-weight: 500;
+    font-weight: var(--fw-title);
     color: var(--text-primary);
 }
 
@@ -371,7 +379,7 @@
 
 .schedule-results h4 {
     font-size: var(--fs-label);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-muted);
     margin-bottom: 10px;
 }
@@ -379,17 +387,15 @@
 .schedule-results-list {
     display: flex;
     flex-direction: column;
-    gap: 6px;
     max-height: 200px;
     overflow-y: auto;
 }
 
 .schedule-result-item {
-    padding: 8px 10px;
-    border-radius: var(--radius-sm);
-    background: var(--bg-tertiary);
+    padding-block: 8px;
     font-size: 12px;
 }
+.schedule-result-item + .schedule-result-item { border-block-start: 1px solid var(--border-light); }
 
 .schedule-result-time {
     color: var(--text-muted);
@@ -423,7 +429,7 @@
 .schedule-nl-input {
     width: 100%;
     padding: 10px 12px;
-    border: 1px solid var(--border-control);
+    border: 1px solid var(--border);
     border-radius: var(--radius-sm);
     background: var(--bg-input);
     color: var(--text-primary);
@@ -436,7 +442,6 @@
 .schedule-nl-input:focus {
     outline: none;
     border-color: var(--accent);
-    box-shadow: 0 0 0 2px var(--accent);
 }
 
 .schedule-nl-input::placeholder {
@@ -468,7 +473,7 @@
 }
 
 .schedule-parsed-description {
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-primary);
     margin-bottom: 4px;
 }
@@ -515,15 +520,5 @@
     gap: 4px;
     flex-shrink: 0;
     font-size: var(--fs-caption);
-    color: var(--text-muted);
-}
-
-.schedule-delivery-note {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin-bottom: 8px;
-    font-size: 12px;
     color: var(--text-muted);
 }

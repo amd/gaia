@@ -98,7 +98,7 @@ describe('LemonadeServerSection', () => {
     it("shows the server's answer verbatim when it is not switched", async () => {
         mockedApi.getLemonadeTarget.mockResolvedValue(OWN);
         const message = 'The Lemonade Server at http://localhost:13305/api/v1 needs an API key. Enter the key it was started with (its LEMONADE_API_KEY).';
-        mockedApi.setLemonadeTarget.mockRejectedValue(Object.assign(new Error(message), { body: { code: 'server_needs_key' } }));
+        mockedApi.setLemonadeTarget.mockRejectedValue(Object.assign(new Error(message), { reason: 'needs_key' }));
         render(<LemonadeServerSection />);
 
         fireEvent.change(await screen.findByLabelText('Lemonade Server address'), { target: { value: 'http://localhost:13305' } });

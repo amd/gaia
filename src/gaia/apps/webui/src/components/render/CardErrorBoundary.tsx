@@ -3,7 +3,6 @@
 
 import { Component } from 'react';
 import type { ReactNode } from 'react';
-import { getT } from '../../i18n/useT';
 
 interface CardErrorBoundaryProps {
     children: ReactNode;
@@ -35,7 +34,7 @@ export class CardErrorBoundary extends Component<CardErrorBoundaryProps, CardErr
         if (this.state.hasError) {
             return (
                 <div role="alert" className="render-card-error">
-                    {getT()('cards.error.renderFailed')}
+                    Card failed to render
                 </div>
             );
         }

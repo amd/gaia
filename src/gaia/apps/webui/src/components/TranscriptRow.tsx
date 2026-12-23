@@ -2,14 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 import { memo, useState } from 'react';
-import { MessageBubble, splitCutOff, turnEnding } from './MessageBubble';
-import { canRegenerate } from '../utils/turnEnding.core';
+import { MessageBubble, isErrorContent, splitCutOff, turnEnding } from './MessageBubble';
 import { HistoryNotice, LibraryNotices } from './ChatNotices';
 import { RetryWithMenu } from './RetryWithMenu';
 import { AnswerComparison } from './AnswerComparison';
 import { ModelServerDownNotice } from './ModelServerDownNotice';
 import { ChatAgentRecovery } from './ChatAgentRecovery';
-import { agentsFault as isAgentsFault } from '../utils/agentRecovery.core';
 import { NativeAgentFailedNotice } from './NativeAgentFailedNotice';
 import type { Comparison } from '../hooks/useAnswerComparison';
 import type { Message } from '../types';
@@ -49,6 +47,8 @@ export interface TranscriptRowProps {
     onCloseComparison: () => void;
 }
 
+/** Failure causes (`done.failure`) that are not the agent's doing. */
+const NOT_THE_AGENTS_FAULT = new Set(['model_server_down', 'model_unavailable', 'reply_cut']);
 /** The agent couldn't start, crashed or its stream ended (`done.failure`). */
 const AGENT_FAILED = 'agent_failed';
 
@@ -66,18 +66,20 @@ export const TranscriptRow = memo(function TranscriptRow({
     const failedRetryable = msg.failed === true
         && (msg.retryable ?? !retryWontHelp(msg.content));
     const canTryAgain = (failedRetryable || cutOff || stopped) && !busy && !readOnly && isLast;
-    const canRetry = !canTryAgain && canRegenerate(msg, { latest: isLast, busy, comparing, retiredAgent: readOnly });
-    const serverDown = msg.failure === 'model_server_down' && isLast && !busy;
+    const canRetry = !canTryAgain && !busy && !comparing && !readOnly
+        && msg.role === 'assistant' && isLast
+        && !msg.stopState && !msg.failed && !isErrorContent(msg.content);
     const canChange = !busy && !unsent && msg.role === 'user' && !readOnly;
     const model = msg.stats?.model ?? answeredBy;
     // The model server or the model itself failed: switching agents wouldn't help.
-    const agentsFault = isAgentsFault(msg);
+    const agentsFault = msg.failed === true && !(msg.failure && NOT_THE_AGENTS_FAULT.has(msg.failure));
     const recovers = agentsFault && canTryAgain;
     // Only when the agent itself stopped: a model, server or key error keeps its own fix, which Full-featured would need too.
     const ranOnNative = agentsFault && msg.failure === AGENT_FAILED && msg.agentProgram === 'gaiacpp' && isLast && !busy;
     // The recovery card names the real cause and its fixes; the generic failure above it would contradict them.
     const [agentProblem, setAgentProblem] = useState(false);
     const replaced = recovers && agentProblem;
+    const serverDown = msg.failure === 'model_server_down' && isLast && !busy;
     return (
         <div className={className} data-message-id={msg.id} data-role={msg.role}>
             {notice && <HistoryNotice text={notice} />}

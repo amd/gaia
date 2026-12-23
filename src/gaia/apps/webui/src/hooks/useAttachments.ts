@@ -8,8 +8,6 @@ import * as api from '../services/api';
 import { log } from '../utils/logger';
 import { composeWithLinks } from '../utils/attachmentLinks';
 import { usePickedElementsStore } from '../stores/pickedElementsStore';
-import { holdUndo } from '../stores/undoStore';
-import { isolate } from '../i18n/registry';
 import { isMediaFile } from '../utils/mediaFiles';
 import { uploadRefusalText } from '../utils/uploadErrors';
 import type { Attachment } from '../types';
@@ -50,15 +48,6 @@ export function useAttachments(): UseAttachments {
     const current = useRef<Attachment[]>([]);
     current.current = attachments;
     const uploads = useRef(new Map<string, AbortController>());
-    // Removed chips waiting out their Undo; an upload that ends meanwhile still lands on them.
-    const held = useRef(new Map<string, Attachment>());
-    // Bumped when the message is sent or cleared, so an Undo for an earlier one restores nothing.
-    const generation = useRef(0);
-    const patch = useCallback((id: string, update: (a: Attachment) => Attachment) => {
-        setAttachments((prev) => prev.map((a) => (a.id === id ? update(a) : a)));
-        const gone = held.current.get(id);
-        if (gone) held.current.set(id, update(gone));
-    }, []);
     useEffect(() => {
         mounted.current = true;
         return () => { mounted.current = false; };
@@ -71,21 +60,25 @@ export function useAttachments(): UseAttachments {
             const result = attachment.isMedia
                 ? await api.uploadMedia(attachment.file, (progress) => {
                     if (!mounted.current) return;
-                    patch(attachment.id, (a) => ({ ...a, progress }));
+                    setAttachments((prev) => prev.map((a) => (a.id === attachment.id ? { ...a, progress } : a)));
                 }, controller.signal)
                 : await api.uploadFile(attachment.file);
             if (!mounted.current) return;
-            patch(attachment.id, (a) => ({ ...a, uploading: false, uploaded: true, serverUrl: result.url }));
+            setAttachments((prev) => prev.map((a) =>
+                a.id === attachment.id ? { ...a, uploading: false, uploaded: true, serverUrl: result.url } : a,
+            ));
         } catch (err) {
             if (controller.signal.aborted) return;
             log.chat.error(`Upload failed: ${attachment.name}`, err);
             if (!mounted.current) return;
             const message = uploadErrorText(err, t);
-            patch(attachment.id, (a) => ({ ...a, uploading: false, error: message }));
+            setAttachments((prev) => prev.map((a) =>
+                a.id === attachment.id ? { ...a, uploading: false, error: message } : a,
+            ));
         } finally {
             uploads.current.delete(attachment.id);
         }
-    }, [t, patch]);
+    }, [t]);
 
     const addFiles = useCallback((files: File[]) => {
         const taken = [...current.current];
@@ -123,36 +116,15 @@ export function useAttachments(): UseAttachments {
     }, [addFiles]);
 
     const remove = useCallback((id: string) => {
-        const at = current.current.findIndex((a) => a.id === id);
-        if (at < 0) return;
-        const gone = current.current[at];
-        const made = generation.current;
-        held.current.set(id, gone);
-        setAttachments((prev) => prev.filter((a) => a.id !== id));
-        holdUndo({
-            message: { key: 'undo.attachmentRemoved', params: { name: isolate(gone.name, 'ltr') } },
-            onUndo: () => {
-                const back = held.current.get(id);
-                held.current.delete(id);
-                if (!back || made !== generation.current || !mounted.current) return;
-                setAttachments((prev) => {
-                    if (prev.some((a) => a.id === id)) return prev;
-                    const next = [...prev];
-                    next.splice(Math.min(at, next.length), 0, back);
-                    return next;
-                });
-            },
-            onCommit: () => {
-                const done = held.current.get(id) ?? gone;
-                held.current.delete(id);
-                uploads.current.get(id)?.abort();
-                if (done.url) URL.revokeObjectURL(done.url);
-            },
+        uploads.current.get(id)?.abort();
+        setAttachments((prev) => {
+            const gone = prev.find((a) => a.id === id);
+            if (gone?.url) URL.revokeObjectURL(gone.url);
+            return prev.filter((a) => a.id !== id);
         });
     }, []);
 
     const clear = useCallback(() => {
-        generation.current += 1;
         setAttachments((prev) => {
             prev.forEach((a) => { if (a.url) URL.revokeObjectURL(a.url); });
             return [];

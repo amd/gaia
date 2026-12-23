@@ -23,13 +23,11 @@ export function permissionRequestNotification(
     const toolLabel = event.tool_label || toolName;
     const isPathAccess = toolName === PATH_ACCESS_TOOL;
     const followUp = isPathAccess && isPathAccessFollowUp(notifications, sessionId, event.args);
-    // A re-run of a call the user declined (#9855): the backend writes what the card
-    // asks. Blank is no question, so an ordinary prompt stays ordinary.
+    // A re-run of a declined call: the backend writes what the card asks; blank is no question.
     const rerunQuestion = typeof event.rerun_question === 'string' && event.rerun_question.trim()
         ? event.rerun_question
         : undefined;
-    // A re-run is allowed once or not at all. The backend withholds the scope;
-    // the card does not offer it either, so it never depends on that.
+    // A re-run is allowed once or not at all, so no scope is offered for it.
     const scope = rerunQuestion ? undefined : event.always_scope;
     return {
         id: event.confirm_id ?? `perm-${Date.now()}`,
@@ -58,6 +56,7 @@ export function permissionRequestNotification(
         alwaysLabel: rerunQuestion || !(typeof event.always_label === 'string' && event.always_label)
             ? undefined
             : event.always_label,
+        changesScope: !rerunQuestion && typeof event.changes_scope === 'string' && event.changes_scope ? event.changes_scope : undefined,
         toolLabel: event.tool_label || undefined,
         risk: typeof event.risk === 'string' ? event.risk : undefined,
         rerunQuestion,

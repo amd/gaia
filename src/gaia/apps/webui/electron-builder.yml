@@ -90,6 +90,12 @@ asarUnpack:
 # electron-builder only loads hooks from inside this app's own folder.
 afterPack: ./scripts/after-pack.cjs
 
+# after-pack.cjs enables cookie encryption before Linux wraps the executable.
+# Verify the packaged binary on Apple silicon from this directory after npm run build.
+#   node_modules/.bin/electron-builder --mac --dir --config electron-builder.yml
+#   node_modules/.bin/electron-fuses read --app dist-app/mac-arm64/gaia-desktop.app
+# Confirm that the output includes "EnableCookieEncryption is Enabled".
+
 # Auto-update provider — R2-primary generic feed (#1724).
 #
 # The forward-update channel is a generic provider pointing at the R2 channel

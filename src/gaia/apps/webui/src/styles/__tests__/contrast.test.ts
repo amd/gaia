@@ -125,7 +125,7 @@ function resolve(theme: 'light' | 'dark', token: string, over?: RGB): RGB {
 
 // ── The floors ──────────────────────────────────────────────────────────────
 
-const FLOOR = { text: 4.5, recessive: 3.0, chrome: 1.5, control: 3.0, onFill: 4.5 } as const;
+const FLOOR = { text: 4.5, recessive: 3.0, chrome: 1.5, onFill: 4.5 } as const;
 
 /** [foreground, background, floor] — the background is the surface it sits on. */
 type Case = [string, string, keyof typeof FLOOR];
@@ -182,11 +182,7 @@ const CASES: Case[] = [
     ['--border', '--bg-primary', 'chrome'],
     ['--border-light', '--bg-card', 'chrome'],
     ['--border-recessed', '--bg-recessed', 'chrome'],
-    ['--switch-knob', '--border-control', 'chrome'],
-    // A form control's edge is the only thing that marks it, so it owes 3:1.
-    ['--border-control', '--bg-input', 'control'],
-    ['--border-control', '--bg-primary', 'control'],
-    ['--border-control', '--bg-card', 'control'],
+    ['--switch-knob', '--border', 'chrome'],
     // Raw brass marks carry no text (an on switch track, a native checkbox),
     // so they owe the chrome floor on the surfaces they sit on, and the knob
     // owes it against the track.
@@ -200,6 +196,10 @@ const CASES: Case[] = [
     // the text on it legible.
     ['--text-primary', '--bg-recessed', 'text'],
     ['--text-secondary', '--bg-recessed', 'text'],
+
+    // The first lines of a document on its small page.
+    ['--paper-ink', '--paper-bg', 'text'],
+    ['--paper-ink-soft', '--paper-bg', 'text'],
 
     // Filled pairs. Each covers its own background, so it is judged against
     // itself. --text-inverse flips with the theme so it can ride a semantic
@@ -253,69 +253,6 @@ describe.each(['light', 'dark'] as const)('%s theme tint chips', (theme) => {
     });
 });
 
-// ── Every palette: control edges and muted text ─────────────────────────────
-
-const PALETTES_CSS = Object.values(
-    import.meta.glob('/src/styles/palettes.css', { query: '?raw', import: 'default', eager: true }),
-)[0] as string;
-
-function declarations(css: string, selector: string): Record<string, string> {
-    const at = css.indexOf(`${selector} {`);
-    if (at < 0) throw new Error(`no "${selector}" block`);
-    const body = css.slice(css.indexOf('{', at) + 1, css.indexOf('}', at));
-    return Object.fromEntries([...body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
-}
-
-const PALETTE_IDS = [...PALETTES_CSS.matchAll(/^:root\[data-palette="([\w-]+)"\] \{/gm)].map((m) => m[1]);
-
-/** The tokens a palette paints in one theme: index.css, then the palette's own overrides. */
-function paletteTokens(id: string, theme: 'light' | 'dark'): Record<string, string> {
-    const own = declarations(PALETTES_CSS, `:root[data-palette="${id}"]`);
-    if (theme === 'light') return { ...LIGHT, ...own };
-    return { ...LIGHT, ...DARK, ...own, ...declarations(PALETTES_CSS, `:root[data-palette="${id}"][data-theme="dark"]`) };
-}
-
-function colorOf(t: Record<string, string>, token: string, over?: RGB): RGB {
-    const raw = t[token];
-    const rgba = raw.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+)\s*)?\)$/);
-    if (rgba) {
-        const base: RGB = [Number(rgba[1]), Number(rgba[2]), Number(rgba[3])];
-        return rgba[4] === undefined || !over ? base : blend(base, Number(rgba[4]), over);
-    }
-    return hexToRgb(raw);
-}
-
-/** Every surface muted text lands on beyond the plain fills: the washes, and the selected row. */
-const WASHES = ['--accent-green-dim', '--accent-yellow-dim', '--accent-blue-dim', '--danger-dim', '--accent-dim'];
-
-describe.each(['default', ...PALETTE_IDS])('%s palette: control edges and muted text', (id) => {
-    describe.each(['light', 'dark'] as const)('%s', (theme) => {
-        const t = id === 'default' ? (theme === 'dark' ? { ...LIGHT, ...DARK } : LIGHT) : paletteTokens(id, theme);
-
-        it('draws a control edge at 3:1 on the input, canvas and card', () => {
-            for (const bg of ['--bg-input', '--bg-primary', '--bg-card']) {
-                const ratio = contrast(colorOf(t, '--border-control'), colorOf(t, bg));
-                expect(ratio, `${id} ${theme}: --border-control on ${bg} is ${ratio.toFixed(2)}`).toBeGreaterThanOrEqual(FLOOR.control);
-            }
-        });
-
-        it('keeps muted text at 4.5:1 on the active, tertiary, wash and selected surfaces', () => {
-            const surfaces: Array<[string, RGB]> = [
-                ['--bg-active', colorOf(t, '--bg-active')],
-                ['--bg-tertiary', colorOf(t, '--bg-tertiary')],
-                ...['--bg-primary', '--bg-card'].flatMap<[string, RGB]>((under) =>
-                    WASHES.map<[string, RGB]>((w) => [`${w} over ${under}`, colorOf(t, w, colorOf(t, under))]),
-                ),
-            ];
-            const muted = colorOf(t, '--text-muted');
-            for (const [name, back] of surfaces) {
-                const ratio = contrast(muted, back);
-                expect(ratio, `${id} ${theme}: --text-muted on ${name} is ${ratio.toFixed(2)}`).toBeGreaterThanOrEqual(FLOOR.text);
-            }
-        });
-    });
-});
-
 // ── Structural guards ───────────────────────────────────────────────────────
 
 /** Shared on purpose: the surface they paint does not change with the theme. */
@@ -329,6 +266,9 @@ const SHARED_WITH_LIGHT = new Set([
     '--code-success',
     '--code-warning',
     '--code-danger',
+    '--paper-ink',
+    '--paper-ink-soft',
+    '--paper-edge',
     '--slide-paper',
     '--slide-ink',
     '--slide-ink-dim',
@@ -337,9 +277,6 @@ const SHARED_WITH_LIGHT = new Set([
     '--slide-panel',
     '--slide-rule',
 ]);
-
-/** Declared here for both apps: the phone reads them from its generated tokens, so no stylesheet consumes them yet. */
-const READ_BY_PHONE = new Set(['--undo-hold']);
 
 describe('token declarations', () => {
     it('declares every colour role in both themes', () => {
@@ -359,7 +296,7 @@ describe('token declarations', () => {
             for (const m of text.matchAll(/var\(\s*(--[A-Za-z0-9-]+)/g)) used.add(m[1]);
 
         const dead = [...new Set([...Object.keys(LIGHT), ...Object.keys(DARK)])].filter(
-            (t) => !used.has(t) && !READ_BY_PHONE.has(t),
+            (t) => !used.has(t),
         );
         expect(dead, 'declared but never consumed').toEqual([]);
     });
@@ -461,12 +398,15 @@ describe('keyboard focus stays visible', () => {
      * so is named here with where it went.
      */
     const RING_ELSEWHERE: Record<string, { ring: string; why: string }> = {
-        '.composer-input': { ring: '.composer:focus-within', why: 'rings the whole composer' },
-        '.composer-input:focus-visible': { ring: '.composer:focus-within', why: 'rings the whole composer' },
+        '.composer-input': { ring: '.composer:focus-within::before', why: 'rings the whole composer' },
+        '.composer-input:focus-visible': { ring: '.composer:focus-within::before', why: 'rings the whole composer' },
         '.sb-search input': { ring: '.sb-search:focus-within', why: 'rings the search box' },
         '.sb-search input:focus-visible': { ring: '.sb-search:focus-within', why: 'rings the search box' },
         '.msg-edit-input:focus-visible': { ring: '.msg-user .msg-inner:has(.msg-edit-input:focus-visible)', why: 'rings the message being edited' },
     };
+
+    // Headings, not controls: focus is moved to them so a screen reader reads the new screen, and Tab never stops there.
+    const SPOKEN_HEADINGS = ['.setup-title[tabindex="-1"]:focus, .setup-help-title:focus'];
 
     const flat = (s: string) => s.replace(/\s+/g, ' ').trim();
     const DROPS_OUTLINE = /outline[^:;]*:\s*(?:none|0)\s*(?:;|$)/;
@@ -489,7 +429,7 @@ describe('keyboard focus stays visible', () => {
             if (!/focus/.test(selector)) continue;
             if (!DROPS_OUTLINE.test(body)) continue;
             if (cues(body)) continue;
-            if (flat(selector) in RING_ELSEWHERE) continue;
+            if (flat(selector) in RING_ELSEWHERE || SPOKEN_HEADINGS.includes(flat(selector))) continue;
             offenders.push(`${path}  ${flat(selector)}`);
         }
         expect(
@@ -525,7 +465,7 @@ describe('keyboard focus stays visible', () => {
     });
 
     it('keeps the moved-ring list honest -- every entry still drops its outline', () => {
-        const stale = Object.keys(RING_ELSEWHERE).filter(
+        const stale = [...Object.keys(RING_ELSEWHERE), ...SPOKEN_HEADINGS].filter(
             (s) =>
                 !RULES.some(
                     (r) =>
@@ -678,8 +618,8 @@ describe('the Electron windows mirror the dark theme rather than inventing one',
      * through.
      */
     const MIRRORED: Array<{ path: string; literal: string; token: string; why: string }> = [
-        { path: '/services/window-frame.cjs', literal: '#1A1917', token: '--bg-primary', why: 'titleBarOverlay colors are main-process options drawn by the OS, not CSS -- the window controls use these until the renderer sends the live tokens' },
-        { path: '/services/window-frame.cjs', literal: '#EFECE6', token: '--text-primary', why: 'titleBarOverlay colors are main-process options drawn by the OS, not CSS -- the window controls use these until the renderer sends the live tokens' },
+        { path: '/services/window-frame.cjs', literal: '#20201E', token: '--bg-primary', why: 'titleBarOverlay colors are main-process options drawn by the OS, not CSS -- the window controls use these until the renderer sends the live tokens' },
+        { path: '/services/window-frame.cjs', literal: '#F3F1EE', token: '--text-primary', why: 'titleBarOverlay colors are main-process options drawn by the OS, not CSS -- the window controls use these until the renderer sends the live tokens' },
     ];
 
     it('reads the Electron sources, not an empty set', () => {
@@ -752,6 +692,27 @@ describe('the Electron windows mirror the dark theme rather than inventing one',
     });
 });
 
+describe('the neutrals stay a touch warm', () => {
+    const NEUTRAL = /^--(?:bg-(?!modal)|text-|border|switch-knob|tint-)/;
+    const channels = (v: string) =>
+        v.startsWith('#')
+            ? [1, 3, 5].map((i) => parseInt(v.slice(i, i + 2), 16))
+            : (v.match(/\d+/g) ?? []).slice(0, 3).map(Number);
+
+    it.each([
+        ['light', LIGHT],
+        ['dark', DARK],
+    ] as const)('%s: no background, text, border or tint leans blue', (_theme, table) => {
+        const names = Object.keys(table).filter((n) => NEUTRAL.test(n));
+        expect(names.length).toBeGreaterThan(15);
+        const cool = names.filter((n) => {
+            const [r, g, b] = channels(table[n]);
+            return table[n].toUpperCase() !== '#FFFFFF' && !(r >= g && g >= b && r > b);
+        });
+        expect(cool.map((n) => `${n}: ${table[n]}`)).toEqual([]);
+    });
+});
+
 describe('the browser frame is painted the same canvas as the app', () => {
     /**
      * `index.html` sits outside `/src`, so the globs above miss it — the same
@@ -808,10 +769,10 @@ describe('code surfaces stay on the code roles', () => {
      * Selector prefixes that only ever paint inside a pane whose canvas is
      * `--bg-code` — dark in both themes. Chrome *around* such a pane (the
      * terminal's header, toolbar and tabs; the file browser's preview header)
-     * sits on the page and is deliberately absent.
+     * sits on the page and is deliberately absent, and so is a step's command
+     * output, which sits on the page in the steps card.
      */
     const CODE_SURFACES = [
-        '.cmd-',
         '.code-block',
         '.code-header',
         '.code-lang',
@@ -987,7 +948,7 @@ describe('status hues stay on status', () => {
      * decoration, which is a repaint across 18 stylesheets rather than a test
      * change; it is listed as a scheduled gap in the design-language spec.
      */
-    const STATUS_ROLE_NAMES = ['--danger'];
+    const STATUS_ROLE_NAMES = ['--danger', '--status-failed'];
     const STATUS_ROLES = new RegExp(
         String.raw`var\(\s*(${STATUS_ROLE_NAMES.join('|')})\s*\)`,
         'g',
@@ -1012,10 +973,14 @@ describe('status hues stay on status', () => {
 
     /** Status by meaning, not by name. Each entry says which status. */
     const ALSO_STATUS: Record<string, string> = {
+        ':root': 'names --status-failed',
         '.btn-retry:hover': 'the retry inside an error banner',
         '.mem-cat-badge.reminder': 'a reminder is the attention category',
         '.mem-priority-high': 'highest priority, ranked against the other tints',
         '.mem-success-rate.low': 'a failing success rate',
+        '.cmd-exit-code': 'a command that exited with an error',
+        '.cmd-stderr': 'what a command wrote to its error stream',
+        '.flow-io-reason': 'why a step failed',
     };
 
     // A `[data-theme]` override is the same control in the other theme, so it
@@ -1087,6 +1052,22 @@ describe('the design language forbids these outright', () => {
                 });
         }
         expect(offenders, 'use --text-inverse, or --accent-fill-text on --accent-fill').toEqual([]);
+    });
+
+    // The English gloss is dimmed to a fixed lightness, which an accent fill can sit too close to.
+    it('gives the gloss on an accent fill the label\'s own colour', () => {
+        const bare = (css: string) => css.replace(/\/\*[\s\S]*?\*\//g, '');
+        const inherits = [...bare(PAINTED[INDEX_PATH]).matchAll(/([^{}]+)\{\s*color: inherit;\s*\}/g)].map((m) => m[1]).join(' ');
+        const offenders: string[] = [];
+        for (const [path, source] of Object.entries(PAINTED)) {
+            for (const [, selector, body] of bare(source).matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+                if (!/background(-color)?:\s*var\(--accent-fill\)/.test(body) || !/(^|[;\s])color:\s*var\(--accent-fill-text\)/.test(body)) continue;
+                for (const one of selector.split(',').map((x) => x.trim())) {
+                    if (!inherits.includes(one.replace('.task-header-right ', ''))) offenders.push(`${path}  ${one}`);
+                }
+            }
+        }
+        expect(offenders, 'add it to the .i18n-gloss list in index.css').toEqual([]);
     });
 
     // "No glow" is a line in the spec, and a shadow with no offset but a real

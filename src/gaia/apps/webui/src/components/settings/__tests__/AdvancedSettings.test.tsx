@@ -58,6 +58,13 @@ beforeEach(() => {
 });
 
 describe('AdvancedSettings', () => {
+    it('lays out its rows while it checks, so the page does not jump', () => {
+        mockedApi.getSystemStatus.mockReturnValue(new Promise(() => {}));
+        const { container } = render(<AdvancedSettings />);
+        expect(screen.getByRole('status')).toHaveTextContent('Checking system');
+        expect(container.querySelectorAll('.status-row')).toHaveLength(3);
+    });
+
     it('offers no local model actions for a cloud model', async () => {
         mockedApi.getSystemStatus.mockResolvedValue(status({ default_model_is_cloud: true }));
         render(<AdvancedSettings />);
@@ -113,7 +120,7 @@ describe('AdvancedSettings', () => {
 
         expect(screen.getByText('Download again')).toBeInTheDocument();
         expect(screen.getByText('Device')).toBeInTheDocument();
-        // Context size lives in Settings › Model, sized to what fits (#5213).
+        // Context size lives in Settings › Models › Model provider, sized to what fits (#5213).
         expect(screen.queryByText('Context Size')).not.toBeInTheDocument();
     });
 
@@ -207,7 +214,7 @@ describe('AdvancedSettings', () => {
         window.addEventListener('gaia:set-up-local', opened);
         render(<AdvancedSettings />);
 
-        expect(await screen.findByText('Not installed')).toBeInTheDocument();
+        expect(await screen.findByText('Not Installed')).toBeInTheDocument();
         expect(screen.getByText('GAIA needs it for every chat, cloud ones too. Setup installs it for you.')).toBeInTheDocument();
         expect(screen.queryByText(/normally starts on its own/)).not.toBeInTheDocument();
         // The first sits on the status card; the closed server section carries another.
@@ -226,9 +233,9 @@ describe('AdvancedSettings', () => {
         render(<AdvancedSettings />);
 
         expect(await screen.findByText('Not answering')).toBeInTheDocument();
-        expect(screen.queryByText('Not installed')).not.toBeInTheDocument();
+        expect(screen.queryByText('Not Installed')).not.toBeInTheDocument();
         expect(screen.queryByText(/Cloud providers still work/)).not.toBeInTheDocument();
-        expect(screen.getByText("The model server GAIA uses is at \u2066127.0.0.1:4328\u2069. GAIA doesn't run this model server, so it can't start it. Start it the way you usually do.")).toBeInTheDocument();
+        expect(screen.getByText("The model server GAIA uses is at 127.0.0.1:4328. GAIA doesn't run this model server, so it can't start it. Start it the way you usually do.")).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Set up local models' })).not.toBeInTheDocument();
     });
 
@@ -241,7 +248,7 @@ describe('AdvancedSettings', () => {
         useChatStore.getState().setSystemStatus(removed);
         render(<AdvancedSettings />);
 
-        expect(await screen.findByText('Not installed')).toBeInTheDocument();
+        expect(await screen.findByText('Not Installed')).toBeInTheDocument();
         expect(screen.getAllByRole('button', { name: 'Set up local models' }).length).toBeGreaterThan(0);
     });
 
@@ -271,7 +278,7 @@ describe('AdvancedSettings', () => {
     });
 
     it.each([
-        ['en', 'Run: \u2066/usr/bin/lemond\u2069', '/usr/bin/lemond'],
+        ['en', 'Run: /usr/bin/lemond', 'Run: /usr/bin/lemond'],
         ['ar', 'نفّذ:', '/usr/bin/lemond'],
     ])('words a run-command start hint by its key (%s) (#8080)', async (locale, framing, command) => {
         useChatStore.setState({ locale });
@@ -288,7 +295,7 @@ describe('AdvancedSettings', () => {
     });
 
     it.each([
-        ['en', 'Start the Lemonade app from Applications, or run: \u2066/usr/local/bin/lemond\u2069'],
+        ['en', 'Start the Lemonade app from Applications, or run: /usr/local/bin/lemond'],
         ['ar', 'شغّل تطبيق Lemonade من مجلد التطبيقات'],
     ])('words a macOS app-or-command start hint by its key (%s) (#8080)', async (locale, framing) => {
         useChatStore.setState({ locale });

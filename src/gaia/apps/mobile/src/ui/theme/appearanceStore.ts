@@ -15,8 +15,7 @@ interface AppearanceActions {
     setPalette(palette: AppearancePaletteId): void;
     /** Like the web, picking custom colors also selects the Custom palette. */
     setCustom(custom: CustomColors): void;
-    setShowResources(show: boolean): void;
-    /** Back to system, the default palette, the default custom pair and resource usage on. */
+    /** Back to system, the default palette and the default custom pair. */
     reset(): void;
 }
 
@@ -25,19 +24,18 @@ export const useAppearance = create<AppearanceState & AppearanceActions>((set) =
     setScheme: (scheme) => set({ scheme }),
     setPalette: (palette) => set({ palette }),
     setCustom: (custom) => set({ custom, palette: 'custom' }),
-    setShowResources: (showResources) => set({ showResources }),
     reset: () => set({ ...DEFAULT_APPEARANCE }),
 }));
 
 function persist(state: AppearanceState): void {
-    const { scheme, palette, custom, showResources } = state;
-    AsyncStorage.setItem(KEY, JSON.stringify({ scheme, palette, custom, showResources })).catch((err: unknown) => {
+    const { scheme, palette, custom } = state;
+    AsyncStorage.setItem(KEY, JSON.stringify({ scheme, palette, custom })).catch((err: unknown) => {
         console.error(`Could not save the appearance settings: ${err instanceof Error ? err.message : String(err)}`);
     });
 }
 
 useAppearance.subscribe((state, prev) => {
-    if (state.scheme !== prev.scheme || state.palette !== prev.palette || state.custom !== prev.custom || state.showResources !== prev.showResources) persist(state);
+    if (state.scheme !== prev.scheme || state.palette !== prev.palette || state.custom !== prev.custom) persist(state);
 });
 
 AsyncStorage.getItem(KEY)

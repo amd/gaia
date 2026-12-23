@@ -5,7 +5,6 @@ import { useCallback, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
-import { useDialogFocus } from '../hooks/useDialogFocus';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useT } from '../i18n/useT';
 import './ImageViewer.css';
@@ -32,7 +31,7 @@ export function ImageViewer({ images, index, onIndex, onClose }: ImageViewerProp
 
     useEscapeToClose(true, onClose);
     useFocusTrap(panel, true);
-    useDialogFocus(panel, true, () => closeButton.current);
+    useEffect(() => { closeButton.current?.focus(); }, []);
 
     // Arrows point the way the layout runs: in a right-to-left page, left is "next".
     const step = useCallback((by: number) => {

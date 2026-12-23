@@ -5,40 +5,31 @@ import { useCallback, useState } from 'react';
 import { AlertTriangle, FileDiff as FileDiffIcon, Undo2 } from 'lucide-react';
 import * as api from '../services/api';
 import { useTurnChanges } from '../hooks/useTurnChanges';
-import { useSessionProgram } from '../hooks/useSessionProgram';
+import { pluralKey, type PluralKey, type Say } from '../i18n/registry';
 import { useT } from '../i18n/useT';
 import { announceUndo } from '../utils/undoEvents';
-import { undoneText } from '../utils/undoneText';
 import { describeUntracked, groupUntracked, untrackedWarning } from '../utils/untrackedWork';
 import { ChangesReview } from './ChangesReview';
 import { QuietNote } from './QuietNote';
 import './TurnChanges.css';
+
+const sayCount = (say: Say, base: PluralKey, n: number) => say(pluralKey(base, n), { n });
 
 type Phase = 'idle' | 'confirm' | 'working' | 'conflict' | 'done';
 
 interface TurnChangesProps {
     sessionId: string;
     messageId: number;
-    /** The turn ran a tool that writes files or runs commands. */
-    ranChangingTool?: boolean;
-    /** The flagship program recorded on this message (`gaiapy` or `gaiacpp`), if known. */
-    agentProgram?: string;
 }
 
 /** "Undo this turn" and "Review changes" under an answer whose turn changed files. */
-export function TurnChanges({ sessionId, messageId, ranChangingTool = false, agentProgram }: TurnChangesProps) {
+export function TurnChanges({ sessionId, messageId }: TurnChangesProps) {
     const t = useT();
-    const { turn, error: loadError, checked, refresh } = useTurnChanges(sessionId, messageId);
+    const { turn, error: loadError, refresh } = useTurnChanges(sessionId, messageId);
+    // An agent that keeps no record of a turn's changes (gaiacpp) simply shows nothing here.
     const unrecorded = !turn || (turn.files.length === 0 && !turn.incomplete);
-    const knownProgram = agentProgram === 'gaiacpp' || agentProgram === 'gaiapy' ? agentProgram : null;
-    // gaiacpp keeps no record of a turn's file changes, so Undo has nothing to work from.
-    const queriedProgram = useSessionProgram(
-        sessionId,
-        checked && !loadError && unrecorded && ranChangingTool && knownProgram === null,
-    );
-    const program = knownProgram ?? queriedProgram;
     const [phase, setPhase] = useState<Phase>('idle');
-    const [message, setMessage] = useState<{ text: string; detail?: string } | null>(null);
+    const [message, setMessage] = useState<string | null>(null);
     const [reviewing, setReviewing] = useState(false);
 
     const undo = useCallback(async (force: boolean) => {
@@ -47,16 +38,22 @@ export function TurnChanges({ sessionId, messageId, ranChangingTool = false, age
         setMessage(null);
         try {
             const result = await api.undoTurn(sessionId, turn.turn_id, force);
-            setMessage({ text: undoneText(result, t) });
+            setMessage(t.compose((say) => {
+                const parts = [];
+                if (result.restored.length) parts.push(sayCount(say, 'turnChanges.restored', result.restored.length));
+                if (result.removed.length) parts.push(sayCount(say, 'turnChanges.removed', result.removed.length));
+                let text = parts.length
+                    ? say('turnChanges.undone', { list: parts.join(say('untracked.sep')) })
+                    : say('turnChanges.undoneNothing');
+                if (result.kept_folders.length) text += ` ${sayCount(say, 'turnChanges.keptFolders', result.kept_folders.length)}`;
+                return text;
+            }));
             setPhase('done');
             announceUndo(sessionId);
             await refresh();
         } catch (err) {
             const conflict = err instanceof api.ApiError && err.reason === 'conflict';
-            setMessage({
-                text: t(conflict ? 'mobileApp.changes.undoTurnConflict' : 'turnChanges.undoFailed'),
-                detail: err instanceof api.ApiError ? err.detail : String(err),
-            });
+            setMessage(err instanceof api.ApiError ? err.detail : String(err));
             setPhase(conflict ? 'conflict' : 'idle');
         }
     }, [refresh, sessionId, t, turn]);
@@ -69,32 +66,20 @@ export function TurnChanges({ sessionId, messageId, ranChangingTool = false, age
             </div>
         );
     }
-    if (!turn || unrecorded) {
-        if (!ranChangingTool || program !== 'gaiacpp') return null;
-        return (
-            <div className="turn-changes is-unavailable">
-                <QuietNote
-                    icon={<Undo2 size={12} aria-hidden="true" />}
-                    label={t('turnChanges.nativeNoUndoShort')}
-                    text={t('turnChanges.nativeNoUndo', { name: 'gaiacpp' })}
-                />
-            </div>
-        );
-    }
+    if (!turn || unrecorded) return null;
 
     const count = turn.files.length;
     const undone = Boolean(turn.restored_at);
     const groups = groupUntracked(turn.untracked, t);
 
     return (
-        <div className="turn-changes" aria-label={t('turnChanges.region')}>
+        <div className="turn-changes" aria-label={t('turnChanges.label')}>
             {(count > 0 || turn.incomplete) && (
                 <div className="turn-changes-row">
                     {count > 0 && (
                         <>
                             <span className="turn-changes-summary">
-                                {t.plural('mobileApp.changes.summary', count)}
-                                {undone && ` · ${t('mobileApp.changes.undone')}`}
+                                {t.plural(undone ? 'turnChanges.changedUndone' : 'turnChanges.changed', count)}
                             </span>
                             <button type="button" className="turn-changes-btn" onClick={() => setReviewing(true)}>
                                 <FileDiffIcon size={12} aria-hidden="true" /> {t('chg.review')}
@@ -106,14 +91,14 @@ export function TurnChanges({ sessionId, messageId, ranChangingTool = false, age
                                     onClick={() => setPhase('confirm')}
                                     disabled={phase === 'working'}
                                 >
-                                    <Undo2 size={12} aria-hidden="true" /> {phase === 'working' ? t('chg.undoing') : t('mobileApp.changes.undo')}
+                                    <Undo2 size={12} aria-hidden="true" /> {phase === 'working' ? t('chg.undoing') : t('turnChanges.undo')}
                                 </button>
                             )}
                             {phase === 'confirm' && (
                                 <span className="turn-changes-confirm" role="group" aria-label={t('turnChanges.confirmLabel')}>
-                                    {t.plural('mobileApp.changes.confirm', count)}
-                                    <button type="button" className="turn-changes-btn is-primary" onClick={() => void undo(false)}>{t('mobileApp.changes.confirmYes')}</button>
-                                    <button type="button" className="turn-changes-btn" onClick={() => setPhase('idle')}>{t('mobileApp.changes.cancel')}</button>
+                                    {t.plural('turnChanges.confirm', count)}
+                                    <button type="button" className="turn-changes-btn is-primary" onClick={() => void undo(false)}>{t('turnChanges.confirmUndo')}</button>
+                                    <button type="button" className="turn-changes-btn" onClick={() => setPhase('idle')}>{t('turnChanges.cancel')}</button>
                                 </span>
                             )}
                         </>
@@ -130,20 +115,15 @@ export function TurnChanges({ sessionId, messageId, ranChangingTool = false, age
                                     {groups.map((g) => (
                                         <li key={g.kind}>
                                             {g.entries.length === 1 ? (
-                                                <span title={g.entries[0].detail || undefined}>
-                                                    {g.heading}
-                                                    {g.entries[0].label && <> <bdi dir="ltr" className="turn-changes-detail">{g.entries[0].label}</bdi></>}
-                                                </span>
+                                                <span title={g.entries[0].detail || undefined}>{g.title}</span>
                                             ) : (
                                                 <details>
                                                     <summary>{g.title}</summary>
                                                     <ul>
                                                         {g.entries.map((e) => (
                                                             <li key={e.detail} title={e.detail || undefined}>
-                                                                {e.label
-                                                                    ? <bdi dir="ltr">{e.count > 1 ? `${e.label} ×${e.count}` : e.label}</bdi>
-                                                                    : t('untracked.noDescription')}
-                                                                {!e.label && e.count > 1 && ` ×${e.count}`}
+                                                                {e.label || t('untracked.noDescription')}
+                                                                {e.count > 1 && ` ×${e.count}`}
                                                             </li>
                                                         ))}
                                                     </ul>
@@ -159,7 +139,7 @@ export function TurnChanges({ sessionId, messageId, ranChangingTool = false, age
             )}
             {message && (
                 <div className={`turn-changes-message${phase === 'done' ? ' is-ok' : ' is-error'}`} role={phase === 'done' ? 'status' : 'alert'}>
-                    {message.text}
+                    {message}
                     {phase === 'conflict' && (
                         <span className="turn-changes-confirm">
                             <button type="button" className="turn-changes-btn is-danger" onClick={() => void undo(true)}>
@@ -167,12 +147,6 @@ export function TurnChanges({ sessionId, messageId, ranChangingTool = false, age
                             </button>
                             <button type="button" className="turn-changes-btn" onClick={() => { setPhase('idle'); setMessage(null); }}>{t('chg.keep')}</button>
                         </span>
-                    )}
-                    {message.detail && (
-                        <details className="turn-changes-details">
-                            <summary>{t('failedTurn.details')}</summary>
-                            <bdi dir="ltr" className="turn-changes-detail">{message.detail}</bdi>
-                        </details>
                     )}
                 </div>
             )}

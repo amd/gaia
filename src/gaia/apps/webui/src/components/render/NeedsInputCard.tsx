@@ -240,7 +240,6 @@ export function NeedsInputCard({ data }: { data: unknown }) {
                 >
                     <input
                         type="password"
-                        aria-label={data.question || t('question.hiddenPlaceholder', { mask: SENSITIVE_PLACEHOLDER })}
                         className="render-needs-input__free-text-input"
                         value={freeText}
                         disabled={submitting}

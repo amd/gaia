@@ -48,24 +48,54 @@ describe('the library says where each document is used', () => {
         render(<DocumentLibrary />);
         await screen.findByText('budget.xlsx');
 
-        expect(within(row('budget.xlsx')).getByText('In this chat and 1 other')).toBeInTheDocument();
-        expect(within(row('lease.pdf')).getByText('In 3 chats')).toBeInTheDocument();
-        expect(within(row('garden-notes.txt')).getByText('Not in any chat')).toBeInTheDocument();
+        expect(within(row('budget.xlsx')).getByText('also in 1 other chat')).toBeInTheDocument();
+        expect(within(row('lease.pdf')).getByText('in 3 chats')).toBeInTheDocument();
+        expect(within(row('garden-notes.txt')).getByText('not in a chat')).toBeInTheDocument();
+    });
+
+    it('lists what this chat searches first, under its own heading, instead of tagging each row', async () => {
+        render(<DocumentLibrary />);
+        await screen.findByText('budget.xlsx');
+
+        const here = screen.getByRole('region', { name: 'In this chat' });
+        const other = screen.getByRole('region', { name: 'Other documents' });
+        expect(within(here).getByText('budget.xlsx')).toBeInTheDocument();
+        expect(within(other).getByText('lease.pdf')).toBeInTheDocument();
+        expect(within(other).getByText('garden-notes.txt')).toBeInTheDocument();
+        expect(here.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it('calls the list "Your documents" when the open chat has none', async () => {
+        mockedApi.listDocuments.mockResolvedValue(listing([ELSEWHERE, NOWHERE]));
+        render(<DocumentLibrary />);
+        await screen.findByText('lease.pdf');
+
+        expect(screen.getByRole('region', { name: 'Your documents' })).toBeInTheDocument();
+        expect(screen.queryByRole('region', { name: 'In this chat' })).toBeNull();
+    });
+
+    it('puts size, age and chats on one muted line under the name', async () => {
+        render(<DocumentLibrary />);
+        await screen.findByText('lease.pdf');
+
+        const meta = row('lease.pdf').querySelector('.doc-meta')!;
+        expect(meta.textContent).toContain('2 KB');
+        expect(meta.textContent).toContain('in 3 chats');
     });
 
     it('says "1 chat", not "1 chats"', async () => {
         mockedApi.listDocuments.mockResolvedValue(listing([doc('d4', 'one.pdf', 1)]));
         render(<DocumentLibrary />);
 
-        expect(await screen.findByText('In 1 chat')).toBeInTheDocument();
+        expect(await screen.findByText('in 1 chat')).toBeInTheDocument();
     });
 
-    it('offers a labelled "Add to this chat" on a document the chat does not have', async () => {
+    it('offers a labelled add-to-this-chat button on a document the chat does not have', async () => {
         render(<DocumentLibrary />);
         await screen.findByText('budget.xlsx');
 
-        expect(within(row('lease.pdf')).getByRole('button', { name: 'Add lease.pdf to “Budget review”' })).toHaveTextContent('Add to this chat');
-        expect(within(row('budget.xlsx')).queryByText('Add to this chat')).toBeNull();
+        expect(within(row('lease.pdf')).getByRole('button', { name: 'Add lease.pdf to “Budget review”' })).toHaveAttribute('title', 'Use in “Budget review”');
+        expect(within(row('budget.xlsx')).queryByRole('button', { name: /^Add budget\.xlsx/ })).toBeNull();
     });
 
     it('still counts the other chats right after a document is added to this one', async () => {
@@ -75,7 +105,10 @@ describe('the library says where each document is used', () => {
 
         fireEvent.click(within(row('lease.pdf')).getByRole('button', { name: 'Add lease.pdf to “Budget review”' }));
 
-        expect(await within(row('lease.pdf')).findByText('In this chat and 3 others')).toBeInTheDocument();
+        // The row moves up to the chat's own group, so look it up again.
+        const here = await screen.findByRole('region', { name: 'In this chat' });
+        await within(here).findByText('lease.pdf');
+        expect(within(row('lease.pdf')).getByText('also in 3 other chats')).toBeInTheDocument();
     });
 });
 

@@ -76,7 +76,7 @@
     width: 100%;
     padding: 8px 30px 8px 32px;
     border-radius: var(--radius-md);
-    border: 1px solid var(--border-control);
+    border: 1px solid var(--border);
     background: var(--bg-input);
     color: var(--text-primary);
     font-size: 13px;
@@ -86,9 +86,7 @@
 }
 
 .fb-search-input:focus {
-    border-color: var(--accent);
-    outline: none;
-    box-shadow: 0 0 0 2px var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 40%, transparent);
 }
 
 .fb-search-clear {
@@ -105,7 +103,7 @@
 .fb-type-filter {
     padding: 8px;
     border-radius: var(--radius-md);
-    border: 1px solid var(--border-control);
+    border: 1px solid var(--border);
     background: var(--bg-input);
     color: var(--text-primary);
     font-size: 12px;
@@ -115,9 +113,7 @@
 }
 
 .fb-type-filter:focus-visible {
-    border-color: var(--accent);
-    outline: none;
-    box-shadow: 0 0 0 2px var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 40%, transparent);
 }
 
 .fb-search-btn {
@@ -127,7 +123,7 @@
     background: var(--bg-tertiary);
     color: var(--text-primary);
     font-size: var(--fs-label);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     cursor: pointer;
     white-space: nowrap;
@@ -183,8 +179,6 @@
     color: var(--text-secondary);
     cursor: pointer;
     padding: 2px 4px;
-    min-width: 24px;
-    min-height: 24px;
     border-radius: var(--radius-sm);
     font-size: 12px;
     white-space: nowrap;
@@ -213,9 +207,6 @@
     color: var(--text-secondary);
     cursor: pointer;
     padding: 3px 6px;
-    min-width: 24px;
-    min-height: 24px;
-    justify-content: center;
     border-radius: var(--radius-sm);
     display: flex;
     align-items: center;
@@ -253,6 +244,11 @@
     animation: fade-cut-inline both;
     animation-timeline: scroll(self inline);
     white-space: nowrap;
+}
+
+.fb-search-scope code {
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
 }
 
 .fb-back-btn {
@@ -333,23 +329,8 @@
     color: var(--text-primary);
 }
 
-.fb-entry-open {
-    background: none;
-    border: none;
-    padding: 0;
-    margin: 0;
-    font: inherit;
-    cursor: inherit;
-    min-width: 0;
-}
-
-.fb-entry-open:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 1px;
-}
-
 .fb-entry.folder .fb-entry-name {
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .fb-entry-size, .fb-entry-date {
@@ -421,7 +402,7 @@
 
 .fb-preview-name {
     font-size: 12px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-primary);
     overflow: hidden;
     text-overflow: clip;
@@ -524,7 +505,7 @@
     padding: 8px 16px;
     border-radius: var(--radius-md);
     font-size: 12px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     cursor: pointer;
     transition: all var(--duration) var(--ease);

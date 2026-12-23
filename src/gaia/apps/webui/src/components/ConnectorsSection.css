@@ -13,22 +13,13 @@
 .connectors-list {
     display: flex;
     flex-direction: column;
-    gap: 6px;
 }
 
 /* ── Connector tile ───────────────────────────────────────────── */
 
-.connector-tile {
-    border: 1px solid var(--border-light);
-    border-radius: var(--radius-md);
-    background: var(--bg-secondary);
-    overflow: hidden;
-    transition: border-color var(--duration) var(--ease);
-}
-.connector-tile:hover,
-.connector-tile--open {
-    border-color: var(--border);
-}
+/* Rows of the group's own card, told apart by a line. */
+.connector-tile { overflow: hidden; }
+.connector-tile + .connector-tile { border-top: 1px solid var(--border-light); }
 
 @media (max-width: 768px) {
     .connector-tile-header {
@@ -40,6 +31,12 @@
         flex-basis: 100%;
         min-width: 0;
         overflow-wrap: anywhere;
+    }
+    /* On its own line it is as wide as the tile, so a pill would stretch. */
+    .connector-tile-header .connector-status.disabled {
+        padding: 0;
+        border: 0;
+        background: none;
     }
 }
 
@@ -83,18 +80,9 @@
     cursor: default;
 }
 
-.connector-tile--held .connector-tile-header {
-    flex-wrap: wrap;
-}
-.connector-tile-held {
-    flex-basis: 100%;
-    font-size: var(--fs-caption);
-    color: var(--text-muted);
-}
-
 .connector-tile-name {
     font-size: 13px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .connector-tile-type {
@@ -217,12 +205,12 @@
 
 .oauth-setup-label {
     color: var(--text-primary);
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .oauth-setup-input {
     padding: 6px 8px;
-    border: 1px solid var(--border-control);
+    border: 1px solid var(--border-light);
     border-radius: 4px;
     background: var(--bg-primary);
     color: var(--text-primary);
@@ -233,7 +221,6 @@
 .oauth-setup-input:focus {
     outline: none;
     border-color: var(--accent);
-    box-shadow: 0 0 0 2px var(--accent);
 }
 
 .oauth-setup-help {
@@ -258,7 +245,7 @@
 .oauth-grant-onconnect-label {
     color: var(--text-primary);
     font-size: 12px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     margin: 0;
 }
 
@@ -307,13 +294,13 @@
     font-size: 13px;
     font-family: var(--font-mono);
     background: var(--bg-primary);
-    border: 1px solid var(--border-control);
+    border: 1px solid var(--border-light);
     border-radius: var(--radius-md);
     color: var(--text-primary);
     outline: none;
     transition: border-color var(--duration) var(--ease);
 }
-.mcp-key-input:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 2px var(--accent); }
+.mcp-key-input:focus { border-color: var(--accent); }
 .mcp-key-help {
     color: var(--text-secondary);
     font-size: 12px;
@@ -347,7 +334,7 @@
 
 .grants-header {
     font-size: var(--fs-label);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     color: var(--text-muted);
     margin-bottom: 8px;
@@ -373,7 +360,7 @@
 
 .grant-agent-card-name {
     font-size: 12px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     color: var(--text-primary);
     margin-bottom: 10px;
@@ -603,7 +590,7 @@
 
 .agent-mcp-server-name {
     font-size: 13px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .agent-mcp-agent-label {
@@ -748,7 +735,7 @@
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-size: 18px;
     letter-spacing: 2px;
-    font-weight: 500;
+    font-weight: var(--fw-title);
     padding: 4px 10px;
     border-radius: 6px;
     background: var(--bg-tertiary);
@@ -907,7 +894,7 @@ p.connector-check > svg { flex: none; margin-block-start: calc((1lh - 12px) / 2)
 .connector-revealed-title {
     margin: 0;
     font-size: 12.5px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-primary);
 }
 .connector-revealed-body {

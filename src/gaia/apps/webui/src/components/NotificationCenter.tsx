@@ -1,9 +1,8 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useEffect, useCallback, useRef, useState } from 'react';
+import { useEffect, useCallback, useState } from 'react';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
-import { useDialogFocus } from '../hooks/useDialogFocus';
 import { useShallow } from 'zustand/react/shallow';
 import {
   Bell,
@@ -15,6 +14,7 @@ import {
   AlertCircle,
   Check,
   Trash2,
+  CalendarClock,
 } from 'lucide-react';
 import {
   useNotificationStore,
@@ -26,13 +26,15 @@ import {
 import type { GaiaNotification, NotificationType } from '../types/agent';
 import { dateLocale, useT, type Translate } from '../i18n/useT';
 import { MarkedText, markLtr } from './MarkedText';
+import { AutomationDue, AutomationHeading } from './AutomationNote';
+import { RenderedContent } from './MessageBubble';
 import { ApiError } from '../services/api';
 import { removeDevice } from '../services/devicesApi';
 import { useDeviceStore } from '../stores/deviceStore';
 import { useChatStore } from '../stores/chatStore';
 import { log } from '../utils/logger';
 import './NotificationCenter.css';
-import { noticeText, visibleStrict } from './CalendarApproval';
+import { visibleStrict, visibleText } from './CalendarApproval';
 
 interface NotificationCenterProps {
   onClose: () => void;
@@ -70,7 +72,19 @@ const NOTIFICATION_META: Record<
     icon: <AlertCircle size={16} />,
     colorClass: 'notif-type-error',
   },
+  automation: {
+    icon: <CalendarClock size={16} />,
+    colorClass: 'notif-type-automation',
+  },
 };
+
+/** Bidi isolates the translator wraps around each half and param; they cannot reverse a name. */
+const TRANSLATION_ISOLATE = /([⁦-⁩])/;
+
+/** A notification line marked like the approval card, its translation isolates kept. */
+function noticeText(text: string): string {
+  return text.split(TRANSLATION_ISOLATE).map((part, i) => (i % 2 ? part : visibleText(part, true))).join('');
+}
 
 // ── Time formatting ──────────────────────────────────────────────────────
 
@@ -174,9 +188,6 @@ export function NotificationCenter({ onClose, onOpenChat }: NotificationCenterPr
   }, []);
 
   useEscapeToClose(true, onClose);
-  const rootRef = useRef<HTMLDivElement>(null);
-  const closeRef = useRef<HTMLButtonElement>(null);
-  useDialogFocus(rootRef, true, () => closeRef.current);
 
   // Only the kinds that are in the list, so the tabs fit and none of them is empty.
   const allFilters: Array<{ key: NotificationType | null; label: string }> = [
@@ -187,12 +198,13 @@ export function NotificationCenter({ onClose, onOpenChat }: NotificationCenterPr
     { key: 'security_alert', label: t('notifications.filter.security') },
     { key: 'status_change', label: t('notifications.filter.status') },
     { key: 'info', label: t('notifications.filter.info') },
+    { key: 'automation', label: t('settings.section.automations') },
   ];
   const filterTypes = allFilters.filter((ft) => ft.key === null || ft.key === typeFilter || presentTypes.includes(ft.key));
   const showFilters = filterTypes.length > 2 || typeFilter !== null;
 
   return (
-    <div ref={rootRef} className="notification-center" role="dialog" aria-label={t('notifications.dialogAria')}>
+    <div className="notification-center" role="dialog" aria-label={t('notifications.dialogAria')}>
       {/* Header */}
       <div className="notification-center-header">
         <div className="notification-center-title-row">
@@ -202,7 +214,6 @@ export function NotificationCenter({ onClose, onOpenChat }: NotificationCenterPr
           )}
         </div>
         <button
-          ref={closeRef}
           className="btn-icon notification-center-close"
           onClick={onClose}
           aria-label={t('notifications.close')}
@@ -266,7 +277,17 @@ export function NotificationCenter({ onClose, onOpenChat }: NotificationCenterPr
                       {formatNotifTime(n.timestamp, t)}
                     </span>
                   </div>
-                  {prompt ? (
+                  {n.automation ? (
+                    <>
+                      <span className="notification-title">
+                        <AutomationHeading origin={n.automation} text={n.automation.text} failed={n.automation.failed} />
+                      </span>
+                      <div className="notification-automation-text">
+                        <RenderedContent content={n.automation.text} />
+                      </div>
+                      <AutomationDue origin={n.automation} />
+                    </>
+                  ) : prompt ? (
                     <>
                       <span className="notification-title"><MarkedText text={prompt.heading} /></span>
                       <span className="notification-message" dir="auto"><MarkedText text={prompt.question} /></span>
@@ -289,8 +310,7 @@ export function NotificationCenter({ onClose, onOpenChat }: NotificationCenterPr
                       )}
                       {n.reason && (
                         <span className="notification-policy-reason">
-                          <span className="notification-policy-reason-label">{t('notifications.reason')}:</span>
-                          <bdi dir="ltr">{n.reason}</bdi>
+                          {t('notifications.reason')}: {n.reason}
                         </span>
                       )}
                       {n.ruleIds && n.ruleIds.length > 0 && (

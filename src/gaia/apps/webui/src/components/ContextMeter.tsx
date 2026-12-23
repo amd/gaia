@@ -8,12 +8,11 @@ import { ContextPanel } from './ContextPanel';
 import { pluralKey } from '../i18n/registry';
 import { useT } from '../i18n/useT';
 import { formatTokens } from '../utils/format';
-import { contextPct, meterVisible } from '../utils/contextMeter.core';
 import { formatWindow } from './modelMeta';
+import { Presence } from './motion';
 import * as api from '../services/api';
 import { log } from '../utils/logger';
 import type { ContextUsage } from '../types';
-import { Presence } from './motion';
 import './ContextMeter.css';
 
 const PARTS = [
@@ -22,7 +21,12 @@ const PARTS = [
     { key: 'documents', label: 'ctx.meter.part.documents' },
     { key: 'history', label: 'ctx.meter.part.history' },
     { key: 'query', label: 'ctx.meter.part.query' },
+    { key: 'thinking', label: 'ctx.meter.part.thinking' },
+    { key: 'other', label: 'ctx.meter.part.other' },
 ] as const;
+
+/** Parts listed only when they hold something. */
+const SHOWN_WHEN_USED: ReadonlySet<string> = new Set(['query', 'thinking', 'other']);
 
 interface ContextMeterProps {
     usage: ContextUsage | null;
@@ -41,12 +45,11 @@ export function ContextMeter({ usage, sessionId, busy = false, onUsage, onDetail
     const [open, setOpen] = useState(false);
     const [details, setDetails] = useState(false);
     const panel = details && sessionId
-        ? <ContextPanel sessionId={sessionId} busy={busy} onUsage={onUsage} onClose={() => setDetails(false)} />
+        ? <ContextPanel sessionId={sessionId} busy={busy} onUsage={onUsage} live={usage} onClose={() => setDetails(false)} />
         : null;
     if (!usage) return null;
-    const pct = contextPct(usage);
+    const pct = Math.min(100, Math.round((usage.used / usage.window) * 100));
     const warn = usage.at_risk.length > 0;
-    if (!meterVisible(pct, warn, open || !!panel)) return null;
     const free = Math.max(0, usage.window - usage.used - usage.reply_reserve);
     // The meter fills against GAIA's admitted window, which can be far below a cloud model's own.
     const modelWindow = usage.model_window != null && usage.model_window > usage.window ? usage.model_window : null;
@@ -71,6 +74,7 @@ export function ContextMeter({ usage, sessionId, busy = false, onUsage, onDetail
                 })}
                 title={[cap ? t('ctx.meter.titleCapped', cap) : t('ctx.meter.title'), setupNote].filter(Boolean).join('\n')}
             >
+                <span className="context-meter-word">{t('ctx.meter.word')}</span>
                 <span className="context-meter-bar" aria-hidden="true"><span style={{ width: `${pct}%` }} /></span>
                 <span className="context-meter-label"><bdi dir="ltr">{pct}%</bdi></span>
             </button>
@@ -88,14 +92,14 @@ export function ContextMeter({ usage, sessionId, busy = false, onUsage, onDetail
                     {setupNote && <p className="context-meter-note is-setup">{setupNote}</p>}
                     <div className="context-meter-stack" aria-hidden="true">
                         {PARTS.map(({ key }) => (
-                            <span key={key} className={`part-${key}`} style={{ width: `${(usage[key] / usage.window) * 100}%` }} />
+                            <span key={key} className={`part-${key}`} style={{ width: `${((usage[key] ?? 0) / usage.window) * 100}%` }} />
                         ))}
                     </div>
                     <dl className="context-meter-rows">
-                        {PARTS.filter(({ key }) => key !== 'query' || usage.query > 0).map(({ key, label }) => (
+                        {PARTS.filter(({ key }) => !SHOWN_WHEN_USED.has(key) || (usage[key] ?? 0) > 0).map(({ key, label }) => (
                             <div key={key} className="context-meter-row">
                                 <dt><span className={`swatch part-${key}`} aria-hidden="true" />{t(label)}</dt>
-                                <dd><bdi dir="ltr">{formatTokens(usage[key])}</bdi></dd>
+                                <dd><bdi dir="ltr">{formatTokens(usage[key] ?? 0)}</bdi></dd>
                             </div>
                         ))}
                         <div className="context-meter-row is-quiet">
@@ -113,7 +117,8 @@ export function ContextMeter({ usage, sessionId, busy = false, onUsage, onDetail
                             usage.turns_summarized ? say(pluralKey('ctx.meter.summarized', usage.turns_summarized), { n: usage.turns_summarized }) : '',
                             usage.turns_hidden > 0 ? say(pluralKey('ctx.meter.hidden', usage.turns_hidden), { n: usage.turns_hidden }) : '',
                             '. ',
-                            say(usage.tokenizer?.exact ? 'ctx.meter.exact' : 'ctx.meter.estimates'),
+                            say(usage.measured?.source === 'provider' ? 'ctx.meter.measuredProvider'
+                                : usage.measured ? 'ctx.meter.measured' : usage.tokenizer?.exact ? 'ctx.meter.exact' : 'ctx.meter.estimates'),
                             ' ',
                             say('ctx.meter.saved'),
                         ].join(''))}

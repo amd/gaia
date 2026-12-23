@@ -33,6 +33,12 @@ from gaia.llm.lemonade_embedded import (
 from gaia.version import LEMONADE_VERSION
 
 
+@pytest.fixture(autouse=True)
+def _own_spawn_registry(monkeypatch):
+    """Fake servers started here must not stay registered for later tests."""
+    monkeypatch.setattr(lemonade_embedded, "_SPAWNED", {})
+
+
 @pytest.fixture
 def manager(tmp_path):
     """An EmbeddedLemonade rooted in an empty temp directory."""
@@ -792,6 +798,31 @@ class TestStatus:
         assert manager.stop() is True
         assert killed == [4321], "stalled daemon was never signalled"
         assert not manager.state_path.exists()
+
+    def test_stop_reaps_the_server_it_started(self, manager, monkeypatch):
+        """A stopped child left unreaped stays a zombie whose pid still exists."""
+        manager._write_state(
+            {"pid": 4321, "port": 65535, "api_key": "k", "version": manager.version}
+        )
+        polls = []
+
+        def poll():
+            # Still exiting on the first look, reaped on the second.
+            polls.append(1)
+            return 0 if len(polls) > 1 else None
+
+        child = SimpleNamespace(poll=poll)
+        monkeypatch.setattr(lemonade_embedded, "_SPAWNED", {4321: child})
+        monkeypatch.setattr(EmbeddedLemonade, "_health", lambda *a, **k: None)
+        monkeypatch.setattr(EmbeddedLemonade, "_identify", lambda *a: "gone")
+        monkeypatch.setattr(
+            EmbeddedLemonade, "_kill_tree", staticmethod(lambda pid: None)
+        )
+        monkeypatch.setattr(lemonade_embedded.time, "sleep", lambda s: None)
+
+        assert manager.stop() is True
+        assert len(polls) == 2, "stop returned before its own child was reaped"
+        assert 4321 not in lemonade_embedded._SPAWNED
 
     def test_failed_repair_leaves_a_newer_running_version_up(
         self, manager, monkeypatch

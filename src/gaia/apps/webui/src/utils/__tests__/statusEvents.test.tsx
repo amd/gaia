@@ -3,7 +3,7 @@
 
 /** A warning status the agent raises is a row of its own while the turn runs. */
 
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AgentActivity } from '../../components/AgentActivity';
 import { stripIsolates } from '../../i18n/registry';
@@ -37,23 +37,6 @@ it('does not write a warning over the progress row before it', () => {
     expect(warnings.map((s) => s.label)).toEqual([notice]);
     render(<AgentActivity steps={useChatStore.getState().agentSteps} isActive />);
     expect(screen.getByText(notice)).toBeVisible();
-});
-
-it('says an unanswered approval in the user language and keeps the raw line under Details', () => {
-    const ids = { current: 0 };
-    const raw = "Confirmation for 'write_file' timed out (600 s). Execution denied.";
-    applyStatusEvent({
-        type: 'status', status: 'warning', message: raw,
-        phase: 'confirm_timeout', tool: 'write_file', timeout_s: 600,
-    } as StreamEvent, ids);
-
-    const [step] = useChatStore.getState().agentSteps;
-    expect(step.label).toBe("You didn't answer in time, so GAIA didn't do this step.");
-    expect(step.detail).toBe(raw);
-    expect(step.success).toBe(false);
-    render(<AgentActivity steps={useChatStore.getState().agentSteps} isActive />);
-    expect(screen.getByText(step.label)).toBeVisible();
-    expect(screen.getByText(raw)).toBeInTheDocument();
 });
 
 const downloading = 'Downloading the speech model, one time — 37% of 1.6 GB';
@@ -92,8 +75,9 @@ it('keeps the finished download as a step of the turn, above the call still runn
     ]);
     expect(useChatStore.getState().liveStatus).toBeNull();
 
-    const { container } = render(<AgentActivity steps={steps} isActive toolStatus="Transcribing 14s of audio" />);
-    const rows = [...container.querySelectorAll('.flow-done, .flow-tool')].map((el) => el.className);
+    const { container } = render(<AgentActivity steps={steps} isActive running toolStatus="Transcribing 14s of audio" />);
+    fireEvent.click(container.querySelector('.flow-live-row')!);
+    const rows = [...container.querySelectorAll('.flow-card .flow-done, .flow-card .flow-tool')].map((el) => el.className);
     expect(rows).toHaveLength(2);
     expect(rows[0]).toContain('flow-done');
     expect(rows[1]).toContain('flow-tool');
@@ -146,12 +130,12 @@ it('translates gaiacpp reasoning progress and uses singular for 1 word', () => {
     } as StreamEvent;
 
     applyStatusEvent(oneWord, { current: 0 });
-    expect(useChatStore.getState().liveStatus).toBe('Reasoning — 1 word so far');
+    expect(useChatStore.getState().liveStatus).toBe('Thinking it through — 1 word so far');
 
     useChatStore.setState({ locale: 'ar' });
     applyStatusEvent(oneWord, { current: 0 });
     const arOne = stripIsolates(useChatStore.getState().liveStatus ?? '');
-    expect(arOne).toBe('جارٍ الاستدلال — كلمة واحدة حتى الآن (Reasoning — 1 word so far)');
+    expect(arOne).toBe('جارٍ التفكير في الأمر — كلمة واحدة حتى الآن (Thinking it through — 1 word so far)');
     expect(arOne).not.toContain('1 words');
 
     applyStatusEvent({
@@ -161,25 +145,61 @@ it('translates gaiacpp reasoning progress and uses singular for 1 word', () => {
         message: 'Reasoning - 1234 words so far',
     } as StreamEvent, { current: 0 });
     expect(stripIsolates(useChatStore.getState().liveStatus ?? ''))
-        .toBe('جارٍ الاستدلال — الكلمات حتى الآن: 1,234 (Reasoning — 1,234 words so far)');
+        .toBe('جارٍ التفكير في الأمر — الكلمات حتى الآن: 1,234 (Thinking it through — 1,234 words so far)');
 });
 
-it('says the queued-for-the-GPU line in the chosen language, from the position', () => {
-    const queued = { type: 'status', status: 'working', phase: 'queued', queue_position: 2, message: 'Waiting for the GPU — 2nd in line' } as StreamEvent;
-    applyStatusEvent(queued, { current: 0 });
-    expect(stripIsolates(useChatStore.getState().liveStatus ?? '')).toBe('Waiting for the GPU, #2 in line');
+const unasked = "Full access is on, so GAIA didn't ask first. Running command: ls";
 
-    useChatStore.getState().resetStreaming();
-    useChatStore.getState().setLocale('ar');
-    applyStatusEvent(queued, { current: 0 });
-    expect(stripIsolates(useChatStore.getState().liveStatus ?? '')).toContain('في انتظار معالج الرسومات، رقم 2 في الدور');
-    useChatStore.getState().setLocale('en');
+function runningCommand(ids: { current: number }) {
+    useChatStore.getState().addAgentStep({
+        id: ++ids.current, type: 'tool', label: 'Using tool', tool: 'run_shell_command',
+        narration: 'Running command: ls', active: true, timestamp: 1,
+    });
+}
+
+it('marks a call Full access ran unasked on its own row, not with a second row', () => {
+    const ids = { current: 0 };
+    runningCommand(ids);
+    applyStatusEvent({
+        type: 'status', status: 'warning', message: unasked,
+        auto_approved: { action: 'run_shell_command', mode: 'full_access' },
+    } as StreamEvent, ids);
+
+    const steps = useChatStore.getState().agentSteps;
+    expect(steps.map((s) => [s.type, s.autoApproved])).toEqual([['tool', 'full_access']]);
+    render(<AgentActivity steps={steps} isActive />);
+    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    fireEvent.click(document.querySelector('.flow-card .flow-tool-header')!);
+    expect(screen.getByText('Ran without asking: Full access was on')).toBeVisible();
+    expect(screen.queryByText(unasked)).toBeNull();
 });
 
-it('keeps the server message for a queued line without a position', () => {
-    applyStatusEvent({ type: 'status', status: 'working', phase: 'queued', message: 'Waiting for the GPU' } as StreamEvent, { current: 0 });
-    expect(useChatStore.getState().liveStatus).toBe('Waiting for the GPU');
+it('names the mark in the interface language', () => {
+    const ids = { current: 0 };
+    runningCommand(ids);
+    applyStatusEvent({
+        type: 'status', status: 'info', message: unasked,
+        auto_approved: { action: 'edit_file', mode: 'accept_edits' },
+    } as StreamEvent, ids);
+    useChatStore.setState({ locale: 'ar' });
+
+    render(<AgentActivity steps={useChatStore.getState().agentSteps} isActive />);
+    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    fireEvent.click(document.querySelector('.flow-card .flow-tool-header')!);
+    expect(document.querySelector('.flow-tool-unasked')?.textContent).toMatch(/نُفّذ دون سؤال: كان قبول التعديلات مفعّلًا/);
 });
+
+it('keeps the notice as a row when no call is running to carry it', () => {
+    const ids = { current: 0 };
+    applyStatusEvent({
+        type: 'status', status: 'warning', message: unasked,
+        auto_approved: { action: 'run_shell_command', mode: 'full_access' },
+    } as StreamEvent, ids);
+
+    const steps = useChatStore.getState().agentSteps;
+    expect(steps.map((s) => [s.type, s.label])).toEqual([['status', unasked]]);
+});
+
 
 describe('structured warning statuses (#7116)', () => {
     const warning = {

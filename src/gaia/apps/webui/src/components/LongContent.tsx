@@ -5,7 +5,7 @@
 
 import React, { useId, useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
-import { tEn, useT, type Translate } from '../i18n/useT';
+import { useT } from '../i18n/useT';
 import { STEP_COLLAPSE_CHARS, STEP_COLLAPSE_LINES, countLines, sizeLabel } from '../utils/longContent';
 import './LongContent.css';
 import { markStrayDirection } from './CalendarApproval';
@@ -103,18 +103,16 @@ export function parseTruncationEnvelope(text: string): TruncationEnvelope | null
     };
 }
 
-export function envelopeNote(env: TruncationEnvelope, t: Translate = tEn): string {
-    const n = (v: number) => v.toLocaleString(`${t.locale}-u-nu-latn`);
-    return t.compose((say) => {
-        const shown = env.partial
-            ? say('envelope.partial')
-            : env.tail
-            ? say('envelope.headTail', { head: n(env.head.length), tail: n(env.tail.length) })
-            : say('envelope.head', { head: n(env.head.length) });
-        const of = env.originalChars != null ? say('envelope.of', { total: n(env.originalChars) }) : '';
-        const omitted = env.omittedChars != null ? say('envelope.omitted', { n: n(env.omittedChars) }) : '';
-        return say('envelope.showing', { shown, of, omitted });
-    });
+export function envelopeNote(env: TruncationEnvelope): string {
+    const n = (v: number) => v.toLocaleString('en-US');
+    const shown = env.partial
+        ? 'part of the output'
+        : env.tail
+        ? `the first ${n(env.head.length)} and last ${n(env.tail.length)} characters`
+        : `the first ${n(env.head.length)} characters`;
+    const of = env.originalChars != null ? ` of ${n(env.originalChars)}` : '';
+    const omitted = env.omittedChars != null ? ` (${n(env.omittedChars)} omitted)` : '';
+    return `Showing ${shown}${of}${omitted}.`;
 }
 
 /**
@@ -133,7 +131,7 @@ export function StepResult({ text, renderShort }: { text: string; renderShort: (
     const collapsible = countLines(shown) > STEP_COLLAPSE_LINES || shown.length > STEP_COLLAPSE_CHARS;
     return (
         <>
-            {envelope && <div className="detail-result-note">{envelopeNote(envelope, t)}</div>}
+            {envelope && <div className="detail-result-note">{envelopeNote(envelope)}</div>}
             <div
                 id={bodyId}
                 className={`detail-result-content${collapsible && !expanded ? ' is-collapsed' : ''}`}

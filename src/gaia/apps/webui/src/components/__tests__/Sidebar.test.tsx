@@ -5,12 +5,11 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Sidebar } from '../Sidebar';
 import { useChatStore } from '../../stores/chatStore';
-import { flushUndo, resetUndo } from '../../stores/undoStore';
 import { useModelStore } from '../../stores/modelStore';
-import { useDeviceStore } from '../../stores/deviceStore';
 import * as api from '../../services/api';
 import type { Session } from '../../types';
 import * as messageQueue from '../../utils/messageQueue';
+import { CHAT_DELETE_UNDO_MS } from '../../utils/undo';
 
 vi.mock('../../services/api');
 
@@ -30,12 +29,12 @@ const SESSIONS = [
 ];
 
 beforeEach(() => {
-    resetUndo();
     vi.clearAllMocks();
     // Only Date is faked, so RTL's async helpers keep real timers.
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date(2026, 8, 29, 12));
     mockedApi.deleteSession.mockResolvedValue(undefined);
+    mockedApi.cancelStream.mockResolvedValue({ cancelled: true });
     mockedApi.searchSessions.mockResolvedValue({ query: '', results: [] });
     useModelStore.setState({
         active: { provider: 'local', model: 'Gemma-4-E4B-it-GGUF', label: 'Gemma', remote: false, is_default: true },
@@ -48,6 +47,16 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.useRealTimers());
+
+/** Lets the Undo window run out, then hands the clock back for the async checks. */
+function waitOutUndo() {
+    act(() => { vi.advanceTimersByTime(CHAT_DELETE_UNDO_MS); });
+    vi.useRealTimers();
+}
+
+function fakeUndoTimer() {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+}
 
 describe('Sidebar', () => {
     it('groups chats by recency', () => {
@@ -98,11 +107,10 @@ describe('Sidebar', () => {
         expect(onNewChat).toHaveBeenCalledOnce();
     });
 
-    it('Skills opens its own page, beside Memory and Scheduled tasks', () => {
+    it('Skills opens the skills settings, beside Memory and Scheduled tasks', () => {
         render(<Sidebar onNewChat={vi.fn()} />);
         fireEvent.click(screen.getByRole('button', { name: /Skills/ }));
-        expect(useChatStore.getState().showSkills).toBe(true);
-        expect(useChatStore.getState().settingsSection).toBeNull();
+        expect(useChatStore.getState().settingsSection).toBe('skills');
     });
 
     it('opens a chat', () => {
@@ -135,31 +143,118 @@ describe('Sidebar', () => {
         expect(useChatStore.getState().showMemoryDashboard).toBe(false);
     });
 
-    it('deletes only after a confirming click', async () => {
+    it('hides the row on one click, shows Undo, and Undo puts the row back where it was', async () => {
+        fakeUndoTimer();
+        render(<Sidebar onNewChat={vi.fn()} />);
+        fireEvent.click(screen.getByRole('button', { name: 'Delete Tax questions' }));
+
+        expect(screen.queryByText('Tax questions')).not.toBeInTheDocument();
+        expect(screen.getByText('Chat deleted')).toBeInTheDocument();
+        expect(mockedApi.deleteSession).not.toHaveBeenCalled();
+        expect(mockedApi.cancelStream).not.toHaveBeenCalled();
+
+        const undo = screen.getByRole('button', { name: /Undo/ });
+        expect(undo).toHaveFocus();
+
+        fireEvent.click(undo);
+        act(() => { vi.advanceTimersByTime(CHAT_DELETE_UNDO_MS * 2); });
+        vi.useRealTimers();
+
+        expect(screen.getByText('Tax questions')).toBeInTheDocument();
+        expect(screen.queryByText('Chat deleted')).not.toBeInTheDocument();
+        expect(mockedApi.deleteSession).not.toHaveBeenCalled();
+        expect(screen.getByRole('button', { name: 'Tax questions' })).toHaveFocus();
+        const titles = screen.getAllByRole('button').map((b) => b.getAttribute('aria-label')).filter(Boolean);
+        expect(titles.indexOf('Fix the build')).toBeLessThan(titles.indexOf('Plan the trip'));
+        expect(titles.indexOf('Plan the trip')).toBeLessThan(titles.indexOf('Tax questions'));
+    });
+
+    it('commits the delete when the Undo window runs out', async () => {
+        fakeUndoTimer();
         render(<Sidebar onNewChat={vi.fn()} />);
         fireEvent.click(screen.getByRole('button', { name: 'Delete Tax questions' }));
         expect(mockedApi.deleteSession).not.toHaveBeenCalled();
 
-        fireEvent.click(screen.getByRole('button', { name: 'Confirm delete Tax questions' }));
-        expect(mockedApi.deleteSession).not.toHaveBeenCalled();
-        act(() => flushUndo());
+        waitOutUndo();
+
         await waitFor(() => expect(mockedApi.deleteSession).toHaveBeenCalledExactlyOnceWith('c'));
         await waitFor(() => expect(screen.queryByText('Tax questions')).not.toBeInTheDocument());
+        expect(useChatStore.getState().sessions.map((s) => s.id)).not.toContain('c');
+        expect(useChatStore.getState().pendingDeleteIds).not.toContain('c');
     });
 
-    it('keeps the delete confirmation while the pointer rests on it', () => {
-        // Reverting under the pointer swaps the wide label for Pin, so the confirming click pins.
-        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    it('commits the first pending delete as soon as a second chat is deleted', async () => {
+        fakeUndoTimer();
         render(<Sidebar onNewChat={vi.fn()} />);
-        const button = screen.getByRole('button', { name: 'Delete Tax questions' });
-        fireEvent.pointerEnter(button);
-        fireEvent.click(button);
-        act(() => { vi.advanceTimersByTime(10_000); });
-        expect(screen.getByRole('button', { name: 'Confirm delete Tax questions' })).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Delete Plan the trip' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Delete Tax questions' }));
 
-        fireEvent.pointerLeave(button);
-        act(() => { vi.advanceTimersByTime(3_000); });
-        expect(screen.getByRole('button', { name: 'Delete Tax questions' })).toBeInTheDocument();
+        expect(mockedApi.deleteSession).toHaveBeenCalledExactlyOnceWith('b');
+        expect(mockedApi.deleteSession).not.toHaveBeenCalledWith('c');
+
+        waitOutUndo();
+        await waitFor(() => expect(mockedApi.deleteSession).toHaveBeenCalledWith('c'));
+    });
+
+    it('commits a pending delete with keepalive when the page is hidden', async () => {
+        render(<Sidebar onNewChat={vi.fn()} />);
+        fireEvent.click(screen.getByRole('button', { name: 'Delete Tax questions' }));
+        expect(mockedApi.deleteSession).not.toHaveBeenCalled();
+
+        fireEvent(window, new Event('pagehide'));
+
+        await waitFor(() => expect(mockedApi.deleteSession).toHaveBeenCalledExactlyOnceWith('c', { keepalive: true }));
+    });
+
+    it('commits a pending delete with keepalive when the sidebar unmounts', async () => {
+        const { unmount } = render(<Sidebar onNewChat={vi.fn()} />);
+        fireEvent.click(screen.getByRole('button', { name: 'Delete Tax questions' }));
+
+        unmount();
+
+        await waitFor(() => expect(mockedApi.deleteSession).toHaveBeenCalledExactlyOnceWith('c', { keepalive: true }));
+    });
+
+    it('does not stop a running turn during the Undo window; the commit is where the backend cancels it', async () => {
+        fakeUndoTimer();
+        useChatStore.setState({ runningSessionIds: ['c'] });
+        render(<Sidebar onNewChat={vi.fn()} />);
+        fireEvent.click(screen.getByRole('button', { name: 'Delete Tax questions' }));
+
+        expect(mockedApi.cancelStream).not.toHaveBeenCalled();
+        expect(mockedApi.deleteSession).not.toHaveBeenCalled();
+        expect(useChatStore.getState().runningSessionIds).toEqual(['c']);
+        expect(useChatStore.getState().sessions.map((s) => s.id)).toContain('c');
+
+        waitOutUndo();
+        await waitFor(() => expect(mockedApi.deleteSession).toHaveBeenCalledExactlyOnceWith('c'));
+    });
+
+    it('keeps the chat in the store through a poll during the Undo window, so Undo restores it', async () => {
+        fakeUndoTimer();
+        render(<Sidebar onNewChat={vi.fn()} />);
+        fireEvent.click(screen.getByRole('button', { name: 'Delete Tax questions' }));
+        expect(useChatStore.getState().pendingDeleteIds).not.toContain('c');
+
+        // A poll lands inside the window with a changed chat, so it applies in full.
+        useChatStore.getState().setSessions(SESSIONS.map((s) => (
+            s.id === 'a' ? { ...s, title: 'Fix the build (updated)' } : s
+        )));
+
+        expect(useChatStore.getState().sessions.map((s) => s.id)).toContain('c');
+        expect(screen.queryByText('Tax questions')).not.toBeInTheDocument();
+        expect(screen.getByText('Chat deleted')).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('button', { name: /Undo/ }));
+        act(() => { vi.advanceTimersByTime(CHAT_DELETE_UNDO_MS * 2); });
+        vi.useRealTimers();
+
+        expect(screen.getByText('Tax questions')).toBeInTheDocument();
+        expect(mockedApi.deleteSession).not.toHaveBeenCalled();
+        expect(mockedApi.cancelStream).not.toHaveBeenCalled();
+        const titles = screen.getAllByRole('button').map((b) => b.getAttribute('aria-label')).filter(Boolean);
+        expect(titles.indexOf('Fix the build (updated)')).toBeLessThan(titles.indexOf('Plan the trip'));
+        expect(titles.indexOf('Plan the trip')).toBeLessThan(titles.indexOf('Tax questions'));
     });
 
     it('shows a chat still holding messages to send, and flags one that failed', () => {
@@ -177,52 +272,56 @@ describe('Sidebar', () => {
         expect(screen.getByText(/بانتظار الإرسال \(1\)/)).toBeInTheDocument();
     });
 
-    it("says a delete takes the chat's unsent messages with it, and does", async () => {
+    it("keeps the chat's unsent messages while the delete waits, and removes them when it commits", async () => {
+        fakeUndoTimer();
         useChatStore.getState().updateQueue('c', (q) => messageQueue.enqueue(messageQueue.enqueue(q, 'one', 'queued'), 'two', 'failed'));
         render(<Sidebar onNewChat={vi.fn()} />);
         fireEvent.click(screen.getByRole('button', { name: 'Delete Tax questions' }));
-        expect(screen.getByText('Delete 2 unsent?')).toBeInTheDocument();
 
-        fireEvent.click(screen.getByRole('button', { name: 'Confirm delete Tax questions and its 2 unsent messages' }));
-        act(() => flushUndo());
+        expect(useChatStore.getState().messageQueues.c.map((m) => m.text)).toEqual(['one', 'two']);
+        expect(mockedApi.deleteSession).not.toHaveBeenCalled();
+
+        waitOutUndo();
         await waitFor(() => expect(mockedApi.deleteSession).toHaveBeenCalledExactlyOnceWith('c'));
         await waitFor(() => expect(useChatStore.getState().messageQueues.c).toBeUndefined());
     });
 
-    it('reads the unsent-message delete confirmation in Arabic', () => {
+    it('shows the deleted toast in Arabic', () => {
         useChatStore.setState({ locale: 'ar' });
         useChatStore.getState().updateQueue('c', (q) => messageQueue.enqueue(messageQueue.enqueue(q, 'one', 'queued'), 'two', 'queued'));
         render(<Sidebar onNewChat={vi.fn()} />);
         const plain = (s: string | null) => (s ?? '').replace(/[\u2066-\u2069]/g, '');
         const button = (name: string) => screen.getAllByRole('button').find((b) => plain(b.getAttribute('aria-label')).startsWith(name))!;
         fireEvent.click(button('حذف Tax questions'));
-        const confirm = button('تأكيد حذف Tax questions');
-        expect(plain(confirm.getAttribute('aria-label'))).toContain('تأكيد حذف Tax questions ورسائلها غير المُرسلة (2)');
-        expect(plain(confirm.getAttribute('title'))).toContain('انقر مرة أخرى لحذف هذه المحادثة ورسائلها غير المُرسلة (2)');
-        expect(plain(confirm.textContent)).toContain('حذف الرسائل غير المُرسلة (2)؟');
+
+        expect(screen.getByText(/حُذفت المحادثة/)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /تراجع/ })).toBeInTheDocument();
+        expect(useChatStore.getState().messageQueues.c).toHaveLength(2);
     });
 
     it('keeps the unsent messages when the delete fails', async () => {
+        fakeUndoTimer();
         mockedApi.deleteSession.mockRejectedValue(new Error('Database is locked'));
         vi.spyOn(console, 'error').mockImplementation(() => {});
         useChatStore.getState().updateQueue('c', (q) => messageQueue.enqueue(q, 'keep me', 'queued'));
         render(<Sidebar onNewChat={vi.fn()} />);
         fireEvent.click(screen.getByRole('button', { name: 'Delete Tax questions' }));
-        fireEvent.click(screen.getByRole('button', { name: 'Confirm delete Tax questions and its 1 unsent message' }));
-        act(() => flushUndo());
+        waitOutUndo();
         expect(await screen.findByRole('alert')).toHaveTextContent('Database is locked');
         expect(useChatStore.getState().messageQueues.c.map((m) => m.text)).toEqual(['keep me']);
+        expect(screen.getByText('Tax questions')).toBeInTheDocument();
     });
 
     it('keeps the chat and says why when delete fails', async () => {
+        fakeUndoTimer();
         mockedApi.deleteSession.mockRejectedValue(new Error('Database is locked'));
         vi.spyOn(console, 'error').mockImplementation(() => {});
         render(<Sidebar onNewChat={vi.fn()} />);
         fireEvent.click(screen.getByRole('button', { name: 'Delete Tax questions' }));
-        fireEvent.click(screen.getByRole('button', { name: 'Confirm delete Tax questions' }));
-        act(() => flushUndo());
+        waitOutUndo();
         expect(await screen.findByRole('alert')).toHaveTextContent('Database is locked');
         expect(screen.getByText('Tax questions')).toBeInTheDocument();
+        expect(screen.queryByText('Chat deleted')).not.toBeInTheDocument();
     });
 
     it('shows where the model runs, and opens its live status', async () => {
@@ -306,48 +405,5 @@ describe('Sidebar width', () => {
         expect(container.querySelector('.sb-brand img')).not.toBeNull();
         expect(screen.queryByText('GAIA')).not.toBeInTheDocument();
         expect(screen.queryByRole('separator', { name: 'Resize sidebar' })).not.toBeInTheDocument();
-    });
-});
-
-describe('Sidebar phone button', () => {
-    afterEach(() => useDeviceStore.setState({ available: null, status: null }));
-
-    const listening = (on: boolean) =>
-        useDeviceStore.setState({ available: true, status: { listening: on } as never });
-    const phone = (container: HTMLElement) => container.querySelectorAll('.sb-bottom-actions .lucide-smartphone');
-
-    it.each([
-        ['neither on', false, false, 'Mobile access', false],
-        ['tunnel only', true, false, 'Mobile access is on', true],
-        ['devices only', false, true, 'Paired devices can connect', true],
-        ['both on', true, true, 'Mobile access is on, and paired devices can connect', true],
-    ])('%s: one button, labelled and lit to match', (_n, tunnel, devices, label, active) => {
-        listening(devices);
-        const { container } = render(<Sidebar onNewChat={vi.fn()} onMobileAccess={vi.fn()} tunnelActive={tunnel} />);
-        expect(phone(container)).toHaveLength(1);
-        const button = screen.getByRole('button', { name: label });
-        expect(button).toHaveAttribute('title', label);
-        expect(button.classList.contains('is-active')).toBe(active);
-    });
-
-    it('opens the Mobile access modal when there is one', () => {
-        listening(true);
-        const open = vi.fn();
-        render(<Sidebar onNewChat={vi.fn()} onMobileAccess={open} />);
-        fireEvent.click(screen.getByRole('button', { name: 'Paired devices can connect' }));
-        expect(open).toHaveBeenCalledOnce();
-        expect(useChatStore.getState().settingsSection).toBeNull();
-    });
-
-    it('in a narrow layout with devices listening, opens Phones and tablets settings', () => {
-        listening(true);
-        render(<Sidebar onNewChat={vi.fn()} />);
-        fireEvent.click(screen.getByRole('button', { name: 'Paired devices can connect' }));
-        expect(useChatStore.getState().settingsSection).toBe('devices');
-    });
-
-    it('is absent in a narrow layout with nothing listening', () => {
-        const { container } = render(<Sidebar onNewChat={vi.fn()} />);
-        expect(phone(container)).toHaveLength(0);
     });
 });

@@ -19,7 +19,6 @@ export const RUNTIMES: Array<[recipe: string, name: string]> = [
     ['kokoro', 'Kokoro'],
     ['sd-cpp', 'stable-diffusion.cpp'],
 ];
-export const CHAT_RUNTIMES = new Set(['llamacpp', 'flm']);
 
 export type Backend = NonNullable<SetupPlan['backends']>[number];
 
@@ -65,15 +64,8 @@ export function facts(plan: SetupPlan, hardware: PreflightReport | null) {
         runsOn: plan.gpu_name ?? gpus[0]?.name ?? hardware?.gpu_name ?? null,
         npu: npus[0] ?? null,
         runtimes,
-        // The versions that decide whether chat works: GAIA, its model server, and what runs chat on it.
         gaia: gaiaVersion(sys?.gaia_build, sys?.gaia_version),
         build: sys?.gaia_build?.kind ?? null,
-        software: [
-            gaiaVersion(sys?.gaia_build, sys?.gaia_version) ? `GAIA ${gaiaVersion(sys?.gaia_build, sys?.gaia_version)}` : null,
-            sys?.lemonade_version ? `Lemonade ${sys.lemonade_version}` : null,
-            ...runtimes.filter(({ b }) => CHAT_RUNTIMES.has(b.recipe) && installed(b))
-                .map(({ name, b }) => `${name} ${b.version ?? b.backend}`),
-        ].filter((x): x is string => !!x),
         totalMemory: totalMemory(sys?.physical_memory, hardware?.ram_gb),
         freeGb: plan.disk?.free_gb ?? hardware?.disk_free_gb ?? null,
         modelsPath: plan.disk?.path ?? null,
@@ -97,10 +89,9 @@ export const JOB_KEYS: Record<SetupRole, MessageKey> = {
 /** The summary as plain text, in English, for pasting into a bug report or a chat. */
 export function specText(plan: SetupPlan, hardware: PreflightReport | null): string {
     const f = facts(plan, hardware);
-    const server = plan.lemonade.mode === 'external' ? "the user's own" : "GAIA's own"; // english: bug-report text, always English
+    const server = plan.lemonade.mode === 'external' ? "the user's own" : "GAIA's own";
     return [
         `GAIA: ${f.gaia ?? 'unknown'}${f.build ? `, ${BUILD_WORDS[f.build]}` : ''} (agent ${f.sys?.agent_version ?? 'not installed yet'})`,
-        // english: bug-report text, always English
         `Model server: ${server} Lemonade ${f.sys?.lemonade_version ?? '(version not reported)'}${plan.lemonade.url ? ` at ${plan.lemonade.url}` : ''}`,
         ...f.runtimes.map(({ name, b }) => `${name}: ${b.backend}${b.version ? ` ${b.version}` : ''} (${STATE_WORDS[b.state ?? ''] ?? 'not installed'})`),
         `OS: ${f.sys?.os ?? hardware?.os ?? 'unknown'}`,
@@ -108,9 +99,7 @@ export function specText(plan: SetupPlan, hardware: PreflightReport | null): str
         `Graphics: ${f.graphics ?? 'none found'}`,
         `NPU: ${f.npus.map(deviceText).join('; ') || 'none found'}`,
         `Memory: ${f.totalMemory ?? 'unknown'}${plan.capacity_gb != null ? `, ${formatMemorySize(plan.capacity_gb)} for models${plan.memory_source ? ` (${plan.memory_source})` : ''}` : ''}`,
-        // english: bug-report text, always English
         `Models folder: ${f.modelsPath ?? 'unknown'}${f.freeGb != null ? ` (${formatSize(f.freeGb)} free)` : ''}`,
-        // english: bug-report text, always English
         `GAIA data and logs: ${f.gaiaHome ?? 'unknown'}`,
     ].join('\n');
 }

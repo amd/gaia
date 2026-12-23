@@ -435,4 +435,5 @@ def test_mcp_bridge_and_daemon_entry_points_repair_the_path():
     from gaia.mcp import mcp_bridge
 
     assert "apply_login_path()" in inspect.getsource(mcp_bridge.main)
-    assert "apply_login_path()" in inspect.getsource(server.run)
+    assert "_serve(host)" in inspect.getsource(server.run)
+    assert "apply_login_path()" in inspect.getsource(server._serve)

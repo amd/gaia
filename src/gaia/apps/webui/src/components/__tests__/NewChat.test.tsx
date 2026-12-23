@@ -10,6 +10,8 @@ import { useModelStore } from '../../stores/modelStore';
 import * as api from '../../services/api';
 import { FlagshipMissing } from '../../utils/newTask';
 import { forgetInstalledSkills } from '../../utils/installedSkills';
+import { NEW_CHAT_DRAFT_KEY, clearSavedDraft } from '../../utils/savedDraft';
+import { addMenuRow, openAddMenu, pickFromAddMenu } from '../../test/addMenu';
 import newChatCss from '../NewChat.css?raw';
 import type { ActiveModel, AgentProgram, AgentPrograms, Document, Settings, StartScreen, SystemStatus } from '../../types';
 
@@ -26,7 +28,7 @@ const START: StartScreen = {
 beforeEach(() => {
     vi.clearAllMocks();
     useChatStore.setState({ systemStatus: null });
-    vi.mocked(api.requestWarmUp).mockResolvedValue({ state: 'ready' });
+    vi.mocked(api.getWarmUp).mockResolvedValue({ state: 'ready' });
     vi.mocked(api.getStartScreen).mockResolvedValue(START);
     vi.mocked(api.listSkills).mockResolvedValue({ skills: [], invalid: {} });
     vi.mocked(api.listDocuments).mockResolvedValue({ documents: [], total: 0, total_size_bytes: 0, total_chunks: 0 });
@@ -339,7 +341,7 @@ describe('NewChat while the chat is being created (#5712)', () => {
 describe('NewChat while the first prompt is being primed', () => {
     it('shows the wait without holding the message box', async () => {
         useChatStore.setState({ systemStatus: { init_state: 'ready' } as SystemStatus });
-        vi.mocked(api.requestWarmUp).mockResolvedValue({ state: 'warming', elapsed_seconds: 4.6 });
+        vi.mocked(api.getWarmUp).mockResolvedValueOnce({ state: 'warming', elapsed_seconds: 4.6 });
         vi.mocked(api.getWarmUp).mockResolvedValue({ state: 'warming', elapsed_seconds: 5.2 });
         const onSend = vi.fn().mockResolvedValue(undefined);
         render(<NewChat onSend={onSend} />);
@@ -356,7 +358,7 @@ describe('NewChat while the first prompt is being primed', () => {
         vi.useFakeTimers({ shouldAdvanceTime: true });
         try {
             useChatStore.setState({ systemStatus: { init_state: 'ready' } as SystemStatus });
-            vi.mocked(api.requestWarmUp).mockResolvedValue({ state: 'warming', elapsed_seconds: 2 });
+            vi.mocked(api.getWarmUp).mockResolvedValueOnce({ state: 'warming', elapsed_seconds: 2 });
             vi.mocked(api.getWarmUp).mockResolvedValue({ state: 'ready', elapsed_seconds: 3 });
             render(<NewChat onSend={vi.fn()} />);
 
@@ -370,17 +372,23 @@ describe('NewChat while the first prompt is being primed', () => {
 
     it('stays quiet while a warm-up is too short to mention', async () => {
         useChatStore.setState({ systemStatus: { init_state: 'ready' } as SystemStatus });
-        vi.mocked(api.requestWarmUp).mockResolvedValue({ state: 'warming', elapsed_seconds: 0.4 });
+        vi.mocked(api.getWarmUp).mockResolvedValueOnce({ state: 'warming', elapsed_seconds: 0.4 });
         vi.mocked(api.getWarmUp).mockResolvedValue({ state: 'warming', elapsed_seconds: 1.2 });
         render(<NewChat onSend={vi.fn()} />);
-        await waitFor(() => expect(api.requestWarmUp).toHaveBeenCalled());
+        await waitFor(() => expect(api.getWarmUp).toHaveBeenCalled());
         expect(screen.queryByText(/Getting GAIA ready/)).toBeNull();
     });
 
     it('stays quiet when nothing needs priming', async () => {
         render(<NewChat onSend={vi.fn()} />);
-        await waitFor(() => expect(api.requestWarmUp).toHaveBeenCalled());
+        await waitFor(() => expect(api.getWarmUp).toHaveBeenCalled());
         expect(screen.queryByText(/Getting GAIA ready/)).toBeNull();
+    });
+
+    it('opening a new chat loads no model: it only watches a load already under way', async () => {
+        render(<NewChat onSend={vi.fn()} />);
+        await waitFor(() => expect(api.getWarmUp).toHaveBeenCalled());
+        expect(api.requestWarmUp).not.toHaveBeenCalled();
     });
 });
 
@@ -438,12 +446,11 @@ describe('NewChat empty state', () => {
         await act(async () => { finish(true); });
     });
 
-    it('shows the working folder under the message box, where its picker opens', async () => {
+    it('shows the working folder in the message box, beside the plus that adds one', async () => {
         const { container } = render(<NewChat onSend={vi.fn()} />);
         const chip = (await screen.findByText('my-project')).parentElement!;
         expect(chip).toHaveAttribute('title', expect.stringContaining('/home/u/my-project'));
-        expect(container.querySelector('.new-chat-meta')).toContainElement(chip);
-        expect(container.querySelector('.composer')).not.toContainElement(chip);
+        expect(container.querySelector('.composer-row-left')).toContainElement(chip);
     });
 
     it("names no folder when GAIA works in its own, and says what Add a folder does", async () => {
@@ -451,7 +458,7 @@ describe('NewChat empty state', () => {
             ...START, working_folder: { path: '/home/u/.gaia/documents', name: 'documents', gaia_folder: true, choosable: true },
         });
         render(<NewChat onSend={vi.fn()} />);
-        const add = await screen.findByRole('button', { name: 'Add a folder' });
+        const add = await addMenuRow('Add a folder');
         expect(add.getAttribute('title')).toMatch(/its own folder, \/home\/u\/\.gaia\/documents\. Add a folder this chat can read and write\./);
         expect(screen.queryByText('documents')).not.toBeInTheDocument();
     });
@@ -466,7 +473,7 @@ describe('NewChat empty state', () => {
         }).mockResolvedValueOnce({ current_path: '/home/u/site', parent_path: '/home/u', entries: [], quick_links: [] });
         render(<NewChat onSend={vi.fn()} />);
 
-        fireEvent.click(await screen.findByRole('button', { name: 'Add a folder' }));
+        await pickFromAddMenu('Add a folder');
         fireEvent.click(await screen.findByRole('button', { name: 'site' }));
         await screen.findByText('No folders inside.');
         fireEvent.click(screen.getByRole('button', { name: 'Use this folder' }));
@@ -476,11 +483,12 @@ describe('NewChat empty state', () => {
         // Picking adds a folder as its own chip; the working folder stays beside it.
         expect(screen.getByText('site').parentElement).toHaveAttribute('title', 'This chat can read and write /home/u/site.');
         expect(screen.getByText('my-project')).toBeInTheDocument();
+        await openAddMenu();
         expect(screen.queryByRole('button', { name: 'Add a folder' })).not.toBeInTheDocument();
 
         fireEvent.click(screen.getByRole('button', { name: "Don't give this chat site" }));
         expect(useChatStore.getState().draftFolder).toBeNull();
-        expect(screen.getByRole('button', { name: 'Add a folder' })).toBeInTheDocument();
+        expect(await addMenuRow('Add a folder')).toBeInTheDocument();
     });
 
     describe('in the desktop app', () => {
@@ -498,7 +506,7 @@ describe('NewChat empty state', () => {
             pickFolder.mockResolvedValue('/home/u/site');
             render(<NewChat onSend={vi.fn()} />);
 
-            fireEvent.click(await screen.findByRole('button', { name: 'Add a folder' }));
+            await pickFromAddMenu('Add a folder');
 
             expect(await screen.findByRole('button', { name: "Don't give this chat site" })).toBeInTheDocument();
             expect(pickFolder).toHaveBeenCalledWith('/home/u/my-project');
@@ -514,18 +522,18 @@ describe('NewChat empty state', () => {
             vi.mocked(api.checkEnvironmentFolder).mockResolvedValue({ refusal: why });
             render(<NewChat onSend={vi.fn()} />);
 
-            fireEvent.click(await screen.findByRole('button', { name: 'Add a folder' }));
+            await pickFromAddMenu('Add a folder');
 
             expect(await screen.findByText(why)).toBeInTheDocument();
             expect(useChatStore.getState().draftFolder).toBeNull();
-            expect(screen.getByRole('button', { name: 'Add a folder' })).toBeInTheDocument();
+            expect(await addMenuRow('Add a folder')).toBeInTheDocument();
         });
 
         it('takes a folder outside the home folder, as adding it does', async () => {
             pickFolder.mockResolvedValue('D:\\Projects\\site');
             render(<NewChat onSend={vi.fn()} />);
 
-            fireEvent.click(await screen.findByRole('button', { name: 'Add a folder' }));
+            await pickFromAddMenu('Add a folder');
 
             await waitFor(() => expect(useChatStore.getState().draftFolder).toBe('D:\\Projects\\site'));
             expect(api.browseFiles).not.toHaveBeenCalled();
@@ -536,7 +544,7 @@ describe('NewChat empty state', () => {
             vi.mocked(api.checkEnvironmentFolder).mockRejectedValue(new Error('Failed to fetch'));
             render(<NewChat onSend={vi.fn()} />);
 
-            fireEvent.click(await screen.findByRole('button', { name: 'Add a folder' }));
+            await pickFromAddMenu('Add a folder');
 
             expect(await screen.findByText("Couldn't check that folder, so it wasn't added: Failed to fetch")).toBeInTheDocument();
             expect(useChatStore.getState().draftFolder).toBeNull();
@@ -546,7 +554,7 @@ describe('NewChat empty state', () => {
             pickFolder.mockResolvedValue(null);
             render(<NewChat onSend={vi.fn()} />);
 
-            fireEvent.click(await screen.findByRole('button', { name: 'Add a folder' }));
+            await pickFromAddMenu('Add a folder');
 
             await waitFor(() => expect(pickFolder).toHaveBeenCalledTimes(1));
             expect(useChatStore.getState().draftFolder).toBeNull();
@@ -559,6 +567,7 @@ describe('NewChat empty state', () => {
         render(<NewChat onSend={vi.fn()} />);
 
         expect(await screen.findByText('my-project')).toBeInTheDocument();
+        await openAddMenu();
         expect(screen.queryByRole('button', { name: 'Add a folder' })).not.toBeInTheDocument();
     });
 
@@ -633,7 +642,7 @@ describe('NewChat empty state', () => {
 describe('NewChat warm-up line', () => {
 
     it('names the model and device being loaded', async () => {
-        vi.mocked(api.requestWarmUp).mockResolvedValue({
+        vi.mocked(api.getWarmUp).mockResolvedValueOnce({
             state: 'warming', elapsed_seconds: 3.4, model: 'Qwen3.6-35B-A3B-GGUF', device: 'gpu',
         });
         vi.mocked(api.getWarmUp).mockResolvedValue({ state: 'warming', elapsed_seconds: 4 });
@@ -708,7 +717,7 @@ describe('NewChat research mode', () => {
     it('sends the first message as a /research turn while Research is on', async () => {
         const onSend = vi.fn().mockResolvedValue(undefined);
         render(<NewChat onSend={onSend} />);
-        fireEvent.click(await screen.findByRole('button', { name: 'Research' }));
+        await pickFromAddMenu('Research');
         const box = screen.getByRole('textbox', { name: 'Message' });
         expect(box).toHaveAttribute('placeholder', 'What should GAIA research?');
         fireEvent.change(box, { target: { value: 'the history of RISC-V' } });
@@ -733,7 +742,7 @@ describe('NewChat research mode', () => {
         vi.mocked(api.listSkills).mockReturnValue(new Promise((resolve) => { loaded = resolve; }));
         const onSend = vi.fn().mockResolvedValue(undefined);
         render(<NewChat onSend={onSend} />);
-        fireEvent.click(await screen.findByRole('button', { name: 'Research' }));
+        await pickFromAddMenu('Research');
         const box = screen.getByRole('textbox', { name: 'Message' });
         fireEvent.change(box, { target: { value: '/Docx draft a memo' } });
         fireEvent.keyDown(box, { key: 'Enter' });
@@ -751,7 +760,7 @@ describe('NewChat research mode', () => {
         vi.mocked(api.listSkills).mockReturnValue(new Promise((resolve) => { loaded = resolve; }));
         const onSend = vi.fn().mockResolvedValue(undefined);
         render(<NewChat onSend={onSend} />);
-        fireEvent.click(await screen.findByRole('button', { name: 'Research' }));
+        await pickFromAddMenu('Research');
         const box = screen.getByRole('textbox', { name: 'Message' });
         fireEvent.change(box, { target: { value: '/docx draft a memo' } });
         fireEvent.keyDown(box, { key: 'Enter' });
@@ -771,7 +780,7 @@ describe('NewChat research mode', () => {
         vi.mocked(api.listSkills).mockRejectedValue(new Error('GAIA is not running'));
         const onSend = vi.fn().mockResolvedValue(undefined);
         render(<NewChat onSend={onSend} />);
-        fireEvent.click(await screen.findByRole('button', { name: 'Research' }));
+        await pickFromAddMenu('Research');
         const box = screen.getByRole('textbox', { name: 'Message' });
         fireEvent.change(box, { target: { value: '/docx draft a memo' } });
         fireEvent.keyDown(box, { key: 'Enter' });
@@ -988,5 +997,24 @@ describe('NewChat when the chosen gaiacpp cannot start', () => {
 
         expect(await screen.findByText(/couldn't start its agent/)).toBeInTheDocument();
         expect(box).toHaveValue('summarize my notes');
+    });
+
+    it('keeps a message whose send fails after the box was closed (#11028)', async () => {
+        vi.mocked(api.getStartScreen).mockResolvedValue(START);
+        let fail!: () => void;
+        const onSend = vi.fn(() => new Promise<void>((_, reject) => { fail = () => reject(new Error('the model server stopped')); }));
+        const first = render(<NewChat onSend={onSend} />);
+        await screen.findByText('my-project');
+        const box = screen.getByLabelText('Message');
+        fireEvent.change(box, { target: { value: 'summarize my notes' } });
+        fireEvent.keyDown(box, { key: 'Enter' });
+        await waitFor(() => expect(onSend).toHaveBeenCalled());
+        first.unmount();
+
+        await act(async () => fail());
+        render(<NewChat onSend={vi.fn()} />);
+
+        expect(screen.getByLabelText('Message')).toHaveValue('summarize my notes');
+        clearSavedDraft(NEW_CHAT_DRAFT_KEY);
     });
 });

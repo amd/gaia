@@ -50,9 +50,9 @@ describe('a turn that failed on a model the server does not have', () => {
         expect(outside.textContent).not.toMatch(/gaia lemonade|re-run your/);
     });
 
-    it('offers Settings > Agent & model as a button', () => {
+    it('offers Settings > Models > Model provider as a button', () => {
         renderFailed(RAW);
-        fireEvent.click(screen.getByRole('button', { name: 'Open Settings › Agent & model' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Open Settings › Model provider' }));
         expect(useChatStore.getState().settingsSection).toBe('model');
     });
 
@@ -61,14 +61,16 @@ describe('a turn that failed on a model the server does not have', () => {
         expect(screen.getByText("This model isn't available")).toBeInTheDocument();
         expect(container.querySelector('details.msg-failed-details')).toBeNull();
         expect(container.textContent).toContain('Check the name for a typo');
-        expect(screen.getByRole('button', { name: 'Open Settings › Agent & model' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Open Settings › Model provider' })).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'Open Settings › Advanced' }));
         expect(useChatStore.getState().settingsSection).toBe('advanced');
     });
 
     it('reads the tab by its new name and its old one', () => {
         expect(describeFailedTurn('Pick a smaller model in Settings › Agent & model.').sections).toEqual(['model']);
-        expect(describeFailedTurn('Pick a smaller model in Settings > Model.').sections).toEqual(['model']);
+        expect(describeFailedTurn('Pick a smaller model in Settings > Models > Model provider.').sections).toEqual(['model']);
+        expect(describeFailedTurn('Pick a smaller model in Settings › Models › Model provider.').sections).toEqual(['model']);
+        expect(describeFailedTurn('Unpin it in Settings → General → Updates.').sections).toEqual(['general']);
     });
 
     it('lands on the setting the sentence names, with no way "back" to a Settings tab it never came from', () => {
@@ -89,7 +91,7 @@ describe('describeFailedTurn', () => {
 
     it('does not call an assistant that failed to load a model problem', () => {
         for (const text of [
-            "GAIA's assistant failed to load: the package is missing. Open Settings > Setup and press Run setup again, then try again.",
+            "GAIA's assistant failed to load: the package is missing. Open Settings > Models > Setup and press Run setup again, then try again.",
             "I couldn't load the agent for this chat.",
         ]) {
             expect(describeFailedTurn(text).kind).toBe('unknown');
@@ -99,12 +101,12 @@ describe('describeFailedTurn', () => {
     });
 
     it('finds a tab by the label it shows, including one that differs from its id', () => {
-        const text = 'Turn it on under Settings > Read aloud, then check Settings > Automations and Settings > About.';
-        expect(describeFailedTurn(text).sections).toEqual(['voice', 'automations', 'about']);
+        const text = 'Turn it on under Settings > Models > Read aloud, then check Settings > Abilities > Automations and Settings > General.';
+        expect(describeFailedTurn(text).sections).toEqual(['voice', 'automations', 'general']);
     });
 
     it('finds the Developer tab, where dynamic tools now live', () => {
-        expect(describeFailedTurn('Turn it off under Settings › Developer › Dynamic tools.').sections).toEqual(['developer']);
+        expect(describeFailedTurn('Turn it off under Settings › Advanced › Dynamic tools.').sections).toEqual(['developer']);
     });
 
     it('puts an exception dump under Details', () => {
@@ -118,12 +120,42 @@ describe('describeFailedTurn', () => {
     });
 });
 
+describe('a turn that failed because the memory file is damaged', () => {
+    const SAID = "GAIA's memory file is damaged: C:\\Users\\you\\.gaia\\memory.db. Nothing was changed. "
+        + 'Open Memory and press Repair memory to set it aside and keep the memories that can still be read.';
+    afterEach(() => useChatStore.setState({ locale: 'en', showMemoryDashboard: false }));
+
+    it('says so in one sentence and opens Memory, where the repair is', () => {
+        const { container } = renderFailed(SAID, { onTryAgain: () => {} });
+        expect(screen.getByText("GAIA's memory file is damaged")).toBeInTheDocument();
+        expect(screen.queryByText('Something went wrong')).toBeNull();
+        expect(container.querySelector('.msg-failed-lead')?.textContent).toContain('press Repair memory');
+        expect((container.querySelector('details.msg-failed-details') as HTMLDetailsElement).open).toBe(false);
+        expect(screen.queryByRole('button', { name: 'Model server log' })).toBeNull();
+        expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Open Memory' }));
+        expect(useChatStore.getState().showMemoryDashboard).toBe(true);
+    });
+
+    it('reads in the UI language', () => {
+        useChatStore.setState({ locale: 'de' });
+        const { container } = renderFailed(SAID);
+        expect(container.querySelector('.error-banner')?.textContent).toContain('beschädigt');
+        expect(container.querySelector('.msg-failed-lead')?.textContent).toContain('Erinnerungen reparieren');
+    });
+
+    it('is not claimed for an answer about memory', () => {
+        expect(describeFailedTurn('The memory module in your server is damaged.').kind).toBe('unknown');
+    });
+});
+
 describe('a turn that failed because the model server is down', () => {
     afterEach(() => useChatStore.setState({ locale: 'en' }));
 
     it('reads in the UI language, in the card and its error step', () => {
         const english = "The model server isn't answering, so GAIA can't reply yet. It normally starts again on its own, "
-            + 'so send your message again in a moment. If it keeps happening, open Settings > Setup and press Run setup again.';
+            + 'so send your message again in a moment. If it keeps happening, open Settings > Models > Setup and press Run setup again.';
         useChatStore.setState({ locale: 'ar' });
         const { container } = render(
             <MessageBubble message={{ ...baseMessage, content: english, failed: true }} agentSteps={[errorStep(english)]} />,
@@ -132,6 +164,23 @@ describe('a turn that failed because the model server is down', () => {
         // Arabic glosses a label with its English in brackets, so the sentence is only ever that gloss.
         expect(container.textContent).toContain(`(${english})`);
         expect(container.textContent?.split("isn't answering").length).toBe(2);
+    });
+
+    it('words a model-server-down reply in the UI language, address and note kept', () => {
+        const reply = 'The model call failed at step 1, so this request is unfinished. '
+            + "The local model server at 127.0.0.1:13305 isn't answering, so the message never reached Fireworks AI."
+            + '\n\nNothing had run yet.\n\nStart the model server, then send the message again.'
+            + '\n\nA problem report for this was saved on this PC as GF-123; nothing was sent anywhere.';
+        useChatStore.setState({ locale: 'ar' });
+        const { container } = render(
+            <MessageBubble message={{ ...baseMessage, content: reply, failed: true, failure: 'model_server_down' }} />,
+        );
+        const text = stripIsolates(container.textContent ?? '');
+        expect(text).toContain('فشل استدعاء النموذج عند الخطوة 1، لذلك هذا الطلب غير مكتمل.');
+        expect(text).toContain('خادم النماذج المحلي على 127.0.0.1:13305 لا يستجيب');
+        expect(container.textContent).toContain('\u2068127.0.0.1:13305\u2069');
+        expect(text).toContain('لم يعمل شيء بعد.');
+        expect(text).toContain('A problem report for this was saved on this PC as GF-123; nothing was sent anywhere.');
     });
 
     it('keeps the backend reply word for word in English', () => {
@@ -152,29 +201,6 @@ describe('a turn that failed because the model server is down', () => {
         );
         expect(container.textContent).not.toContain('خادم النماذج المحلي على');
         expect(container.textContent).toContain(reply);
-    });
-});
-
-describe('an unclassified failed reply', () => {
-    const leadOf = (container: HTMLElement) => container.querySelector('.msg-failed-lead')?.textContent;
-
-    it("says asking again won't help, rather than 'Try again', when its text says so", () => {
-        const { container } = renderFailed("Failed to start the query run: Error: upstream broke. Trying again won't help.");
-        expect(leadOf(container)).toBe("GAIA couldn't answer this message, and asking again won't help. Details has what was reported.");
-        expect(leadOf(container)).not.toMatch(/try again/i);
-    });
-
-    it('says the same when the server marked the turn not retryable', () => {
-        const content = 'Failed to start the query run: Error: upstream reset';
-        const { container } = render(
-            <MessageBubble message={{ ...baseMessage, content, failed: true, retryable: false }} agentSteps={[errorStep(content)]} />,
-        );
-        expect(leadOf(container)).toContain("asking again won't help");
-    });
-
-    it('keeps the ordinary body, which says to try again, when retrying can work', () => {
-        const { container } = renderFailed('Failed to start the query run: Error: upstream reset');
-        expect(leadOf(container)).toBe("GAIA couldn't answer this message. Try again; Details has what was reported.");
     });
 });
 

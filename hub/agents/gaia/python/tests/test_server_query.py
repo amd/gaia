@@ -1712,7 +1712,7 @@ def test_a_headless_caller_is_pointed_at_the_endpoint_not_the_tui(built, monkeyp
     "surface,expected",
     [
         ("tui", "in the TUI provider settings"),
-        ("agent_ui", "under Settings > Agent & model"),
+        ("agent_ui", "under Settings > Models > Model provider"),
     ],
 )
 def test_a_front_end_that_names_itself_gets_its_own_advice(

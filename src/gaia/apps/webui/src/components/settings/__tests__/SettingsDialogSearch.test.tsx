@@ -22,7 +22,7 @@ beforeEach(() => {
 
 describe('Settings search', () => {
     it('finds a setting by name and opens its section on that setting', () => {
-        render(<SettingsDialog />);
+        render(<SettingsDialog onUseSkill={vi.fn()} />);
         type('local only');
 
         expect(screen.queryByRole('button', { name: 'General' })).toBeNull();
@@ -34,22 +34,22 @@ describe('Settings search', () => {
         expect(state.settingsJump?.from).toBeUndefined();
         expect(screen.getByText('privacy pane')).toBeInTheDocument();
         expect(box()).toHaveValue('');
-        expect(screen.getByRole('button', { name: 'Privacy' })).toHaveAttribute('aria-current', 'page');
+        expect(screen.getByRole('button', { name: 'Safety and privacy' })).toHaveAttribute('aria-current', 'page');
     });
 
     it('matches a section by name, in any letter case, with extra spaces', () => {
-        render(<SettingsDialog />);
+        render(<SettingsDialog onUseSkill={vi.fn()} />);
         type('  PERMISS  ');
 
         const names = screen.getAllByRole('button').map((b) => b.textContent);
-        expect(names).toContain('Permissions');
-        expect(names).toContain('Start new chats in full accessPermissions');
-        fireEvent.click(screen.getByRole('button', { name: 'Permissions' }));
+        expect(names).toContain('PermissionsSafety and privacy');
+        expect(names).toContain('Start new chats in full accessSafety and privacy · Permissions');
+        fireEvent.click(screen.getByRole('button', { name: /^Permissions/ }));
         expect(screen.getByText('permissions pane')).toBeInTheDocument();
     });
 
     it('says so when nothing matches, and treats the text as text', () => {
-        render(<SettingsDialog />);
+        render(<SettingsDialog onUseSkill={vi.fn()} />);
         for (const text of ['zzzz', '.*', '[', '<zz>qq</zz>', '\\', 'a'.repeat(5000)]) {
             type(text);
             expect(screen.getByRole('status').textContent).toContain(text);
@@ -58,7 +58,7 @@ describe('Settings search', () => {
     });
 
     it('shows every section again for an empty or blank search', () => {
-        render(<SettingsDialog />);
+        render(<SettingsDialog onUseSkill={vi.fn()} />);
         type('zzzz');
         type('   ');
         expect(screen.getByRole('button', { name: 'General' })).toBeInTheDocument();
@@ -66,7 +66,7 @@ describe('Settings search', () => {
     });
 
     it('Escape clears the search first and leaves Settings open', () => {
-        render(<SettingsDialog />);
+        render(<SettingsDialog onUseSkill={vi.fn()} />);
         type('local');
         const notCancelled = fireEvent.keyDown(box(), { key: 'Escape' });
 
@@ -76,7 +76,7 @@ describe('Settings search', () => {
     });
 
     it('typing keys do not change the section', () => {
-        render(<SettingsDialog />);
+        render(<SettingsDialog onUseSkill={vi.fn()} />);
         for (const key of ['ArrowDown', 'ArrowUp', 'Home', 'End']) fireEvent.keyDown(box(), { key });
         expect(useChatStore.getState().settingsSection).toBe('general');
 
@@ -86,12 +86,12 @@ describe('Settings search', () => {
     });
 
     it('starts empty the next time Settings opens', () => {
-        render(<SettingsDialog />);
+        render(<SettingsDialog onUseSkill={vi.fn()} />);
         type('local');
         fireEvent.click(screen.getByRole('button', { name: 'Close settings' }));
         fireEvent.click(document.body);
         useChatStore.getState().openSettings('general');
-        render(<SettingsDialog />);
+        render(<SettingsDialog onUseSkill={vi.fn()} />);
         expect(screen.getAllByRole('searchbox').every((el) => (el as HTMLInputElement).value === '')).toBe(true);
     });
 });

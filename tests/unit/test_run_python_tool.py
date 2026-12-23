@@ -492,6 +492,22 @@ def test_an_unrelated_import_error_gets_no_tool_hint(
     assert "directly as a tool" not in result.get("note", "")
 
 
+def test_a_description_titles_the_step_and_changes_nothing(
+    make_run_python, project, monkeypatch
+):
+    """The model's few words are for the row; the script runs the same."""
+    monkeypatch.chdir(project)
+    _agent, run_python = make_run_python(project)
+    entry = _TOOL_REGISTRY["run_python"]
+
+    titled = run_python(code="print(6 * 7)", description="Multiplying two numbers")
+
+    assert entry["parameters"]["description"]["required"] is False
+    assert "description" not in entry["dedup_key"]
+    assert titled["status"] == "success", titled
+    assert titled["stdout"].strip() == "42"
+
+
 def test_the_docstring_warns_against_importing_tools(make_run_python, project):
     """The model reasons from the description, so the rule has to live there."""
     make_run_python(project)

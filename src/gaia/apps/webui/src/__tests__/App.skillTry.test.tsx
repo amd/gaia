@@ -4,7 +4,7 @@
 /** "Try in a new chat" on a skill puts a prompt in the composer; it never sends on its own (#7409). */
 
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi, beforeAll } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../services/api');
 // Only rendered when setup is needed; stands in for the real screen's "Start chatting".
@@ -56,6 +56,7 @@ beforeEach(() => {
     mocked.listProviderModels.mockResolvedValue({ models: [] } as never);
     mocked.checkSetup.mockResolvedValue(READY);
     mocked.requestWarmUp.mockResolvedValue({ state: 'ready' });
+    mocked.getWarmUp.mockResolvedValue({ state: 'ready' });
     mocked.getStartScreen.mockResolvedValue({ cards: [], working_folder: { path: '/w', name: 'w', gaia_folder: false, choosable: true } });
     mocked.getSystemStatus.mockResolvedValue({ lemonade_running: true, model_loaded: 'x', initialized: true } as never);
     mocked.listAgents.mockReset().mockResolvedValue({ agents: [GAIA_AGENT], total: 1 });
@@ -78,7 +79,7 @@ beforeEach(() => {
         sessions: [], currentSessionId: null, messages: [], agents: [], pendingPrompt: null,
         draftPermissionMode: 'ask', draftPermissionModeChosen: false,
         defaultPermissionMode: 'ask', defaultPermissionModeKnown: false,
-        showMemoryDashboard: false, showSchedules: false, showSkills: false, settingsSection: null, draftDocumentIds: [],
+        showMemoryDashboard: false, showSchedules: false, settingsSection: null, draftDocumentIds: [],
     });
 });
 
@@ -93,10 +94,7 @@ async function advance(ms: number) {
     await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 }
 
-// The page loads on demand; under fake timers its import would not settle in time.
-beforeAll(() => import('../components/SkillsPage'));
-
-describe('trying a skill from the Skills page', () => {
+describe('trying a skill from Settings', () => {
     it('opens a new chat with the prompt in the box, and sends nothing', async () => {
         mocked.listSkills.mockResolvedValue({
             skills: [{ name: 'pdf-forms', description: 'Fill PDF forms', version: null, tier: null, tools: [], path: '/s/pdf-forms/SKILL.md', source: 'agent-bundled' }],
@@ -105,21 +103,21 @@ describe('trying a skill from the Skills page', () => {
         mocked.listFeaturedSkillLibraries.mockResolvedValue({ libraries: [] });
         render(<App />);
         await advance(0);
-        act(() => useChatStore.getState().setShowSkills(true));
+        act(() => useChatStore.getState().openSettings('skills'));
         await advance(0);
         const row = screen.getByText('pdf-forms').closest('li')!;
         fireEvent.click(within(row).getByRole('button', { name: /Try .* in a new chat/ }));
         await advance(0);
 
-        expect(useChatStore.getState().showSkills).toBe(false);
+        expect(useChatStore.getState().settingsSection).toBeNull();
         const box = screen.getByLabelText('Message') as HTMLTextAreaElement;
         expect(box.value).toBe('Load the pdf-forms skill, then tell me briefly what it lets you do.');
         expect(mocked.createSession).not.toHaveBeenCalled();
         expect(mocked.sendMessageStream).not.toHaveBeenCalled();
     });
 
-    async function tryFromSkillsPage(skill: string) {
-        act(() => useChatStore.getState().setShowSkills(true));
+    async function tryFromSettings(skill: string) {
+        act(() => useChatStore.getState().openSettings('skills'));
         await advance(0);
         const row = screen.getByText(skill).closest('li')!;
         fireEvent.click(within(row).getByRole('button', { name: /Try .* in a new chat/ }));
@@ -143,7 +141,7 @@ describe('trying a skill from the Skills page', () => {
         fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'half a thought' } });
         await advance(0);
 
-        await tryFromSkillsPage('calculators');
+        await tryFromSettings('calculators');
 
         const box = screen.getByLabelText('Message') as HTMLTextAreaElement;
         expect(box.value).toBe(`half a thought\n\n${PROMPT}`);
@@ -154,11 +152,11 @@ describe('trying a skill from the Skills page', () => {
         withSkill();
         render(<App />);
         await advance(0);
-        await tryFromSkillsPage('calculators');
+        await tryFromSettings('calculators');
         fireEvent.change(screen.getByLabelText('Message'), { target: { value: '' } });
         await advance(0);
 
-        await tryFromSkillsPage('calculators');
+        await tryFromSettings('calculators');
 
         expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value).toBe(PROMPT);
     });
@@ -170,8 +168,8 @@ describe('trying a skill from the Skills page', () => {
         fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'half a thought' } });
         await advance(0);
 
-        await tryFromSkillsPage('calculators');
-        await tryFromSkillsPage('calculators');
+        await tryFromSettings('calculators');
+        await tryFromSettings('calculators');
 
         expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value).toBe(`half a thought\n\n${PROMPT}`);
     });
@@ -183,7 +181,7 @@ describe('trying a skill from the Skills page', () => {
         fireEvent.change(screen.getByLabelText('Message'), { target: { value: `${PROMPT}  \n\n` } });
         await advance(0);
 
-        await tryFromSkillsPage('calculators');
+        await tryFromSettings('calculators');
 
         expect((screen.getByLabelText('Message') as HTMLTextAreaElement).value).toBe(`${PROMPT}  \n\n`);
     });
@@ -201,13 +199,13 @@ describe('trying a skill from the Skills page', () => {
         render(<App />);
         await advance(0);
 
-        await tryFromSkillsPage('calculators');
-        await tryFromSkillsPage('pdf-forms');
-        await tryFromSkillsPage('pdf-forms');
+        await tryFromSettings('calculators');
+        await tryFromSettings('pdf-forms');
+        await tryFromSettings('pdf-forms');
         const box = () => (screen.getByLabelText('Message') as HTMLTextAreaElement).value;
         expect(box()).toBe(`${PROMPT}\n\n${PDF}`);
 
-        await tryFromSkillsPage('calculators');
+        await tryFromSettings('calculators');
         expect(box()).toBe(`${PROMPT}\n\n${PDF}\n\n${PROMPT}`);
     });
 });

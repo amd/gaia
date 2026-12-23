@@ -16,7 +16,7 @@
 .cs-label {
     color: var(--text-primary);
     font-size: 13px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     white-space: nowrap;
 }
 
@@ -26,17 +26,16 @@
     min-height: 30px;
     padding-block: 4px;
     padding-inline: 8px;
-    border: 1px solid var(--border-control);
+    border: 1px solid var(--border-light);
     border-radius: var(--radius-md);
-    background: var(--bg-primary);
+    background: var(--bg-sidebar);
     color: var(--text-primary);
     font-size: 13px;
 }
 
 .cs-select:focus-visible {
-    border-color: var(--accent);
+    border-color: var(--accent-light);
     outline: none;
-    box-shadow: 0 0 0 2px var(--accent);
 }
 
 .cs-guard-lead {

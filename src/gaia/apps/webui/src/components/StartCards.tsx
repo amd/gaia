@@ -6,6 +6,8 @@ import type { StartCard } from '../types';
 import { bracketParts } from '../i18n/registry';
 import { useT } from '../i18n/useT';
 import { cardPrompt, cardText } from './startCardText';
+
+export { cardPrompt, cardText };
 import './StartCards.css';
 
 interface StartCardsProps {

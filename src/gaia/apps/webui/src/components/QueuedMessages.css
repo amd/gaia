@@ -4,15 +4,16 @@
 .queued-messages {
     display: flex;
     flex-direction: column;
-    margin: 0 0 2px;
+    gap: 4px;
+    margin: 0 0 6px;
     padding: 0;
     list-style: none;
+    container: queued-messages / inline-size;
 }
 
 .queued-message {
-    margin-bottom: 4px;
     display: flex;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     align-items: center;
     gap: 4px 8px;
     min-width: 0;
@@ -42,7 +43,7 @@
 }
 
 .queued-message-text {
-    flex: 1 1 0;
+    flex: 1 1 8em;
     min-width: 0;
     overflow: hidden;
     color: var(--text-primary);
@@ -80,20 +81,12 @@
     text-align: right;
 }
 
-/* The message takes the room and fades at its end; a long status wraps within its own box, never pushing the remove button off the first line. */
+/* A longer translation wraps the buttons to a second line instead of pushing them out of the box. */
 .queued-message-state {
     flex: 0 1 auto;
     min-width: 0;
     color: var(--text-muted);
     font-size: 12px;
-}
-
-.queued-message-detail {
-    display: block;
-    font-family: var(--font-mono);
-    font-size: 11px;
-    text-align: left;
-    word-break: break-all;
 }
 
 .queued-message-steer {
@@ -129,7 +122,7 @@
     color: var(--text-primary);
 }
 
-@media (max-width: 560px) {
+@container queued-messages (max-width: 620px) {
     .queued-message {
         flex-wrap: wrap;
     }
@@ -138,4 +131,11 @@
         flex-basis: 100%;
         order: 3;
     }
+
+    /* The words get the first line; what can be done with them, the second. */
+    .queued-message-text { flex: 1 0 calc(100% - 60px); }
+    .queued-message-remove { order: 1; }
+    .queued-message-chip { order: 2; }
+    .queued-message-state { flex: 1 1 120px; order: 3; }
+    .queued-message-steer { order: 4; }
 }

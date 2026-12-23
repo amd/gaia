@@ -1,123 +1,87 @@
 ---
 title: "GAIA desktop app"
 sidebarTitle: "Overview"
-description: "One chat window for the GAIA agent: local and private by default, cloud models when you choose them"
+description: "Your own AI assistant, running on your own PC"
 icon: "desktop"
 ---
 
-Ask your PC to find that contract you downloaded last month. Drop in a spreadsheet and get an instant analysis. Search across thousands of files in seconds. GAIA Agent UI is one chat window for the GAIA agent. It runs on your PC by default, and uses a cloud provider (Fireworks AI, the AMD LLM Gateway, or [one you add](/guides/ai-providers#add-another-provider)) only when you pick one of its models.
+Ask your PC to find that contract you downloaded last month. Drop in a spreadsheet and ask what's in it. Have a long report summarized, or a cited research brief written from the web. GAIA does it in one chat window, on your own hardware, with nothing leaving your PC unless you say so.
 
-<Frame>
-  <img src="/images/agent-ui/new-chat.png" alt="A new chat in the GAIA desktop app: the message box, example prompts, and the sidebar with your chats" />
+<Frame caption="A quick look around the app">
+  <video controls muted playsInline poster="/images/agent-ui/new-chat.png" src="/images/agent-ui/tour.webm"></video>
 </Frame>
 
 <CardGroup cols={2}>
-  <Card title="Getting started" icon="rocket" href="/guides/agent-ui/getting-started">
-    Install, set up and get your first answer, one short step at a time
+  <Card title="Get started in minutes" icon="rocket" href="/guides/agent-ui/getting-started">
+    Install, pick a model, ask your first question
   </Card>
 
-  <Card title="Chatting with GAIA" icon="comments" href="/guides/agent-ui/chat">
-    The message box, what you see while GAIA works, and what you can do with an answer
+  <Card title="See what it can do" icon="wand-magic-sparkles" href="/guides/agent-ui/features">
+    Every feature, why it's useful, and something to try
+  </Card>
+</CardGroup>
+
+## Why people use it
+
+<CardGroup cols={3}>
+  <Card title="Private by default" icon="lock">
+    The model runs on your PC. Your chats, files and documents stay on it. No account, no API key.
+  </Card>
+
+  <Card title="It does the work" icon="hammer">
+    GAIA reads your files, searches your PC, browses the web and writes documents, and asks before it changes anything.
+  </Card>
+
+  <Card title="Free and open" icon="code-branch">
+    Open source under the MIT license. Run a model on your own hardware, or switch to Fireworks AI, the AMD LLM Gateway or [another provider](/guides/ai-providers#add-another-provider) when you choose.
+  </Card>
+</CardGroup>
+
+## What it's good for
+
+<CardGroup cols={2}>
+  <Card title="Make sense of documents" icon="file-lines" href="/guides/agent-ui/documents#ask-about-a-document">
+    *"Compare these two contracts and list the differences."* PDFs, Office files, spreadsheets and code, read on your PC.
+  </Card>
+
+  <Card title="Find things on your PC" icon="magnifying-glass" href="/guides/agent-ui/documents#find-anything-on-your-pc">
+    *"Show me the largest files on my Desktop."* By name, type, content or date.
+  </Card>
+
+  <Card title="Research a topic" icon="globe" href="/guides/agent-ui/chat#the-message-box">
+    GAIA searches the web, reads the sources and writes a short report that cites each one.
+  </Card>
+
+  <Card title="Everyday answers you can use" icon="utensils" href="/guides/agent-ui/chat#cards-for-recipes-workouts-plans-and-calculators">
+    *"Give me a banana bread recipe."* Recipes, workouts, trip plans and calculators arrive as cards with timers and checkboxes.
+  </Card>
+
+  <Card title="Get work done in your folders" icon="folder-tree" href="/guides/agent-ui/documents#undo-a-turn">
+    GAIA asks first, shows what it changed, and **Undo** puts the files it edited back.
+  </Card>
+
+  <Card title="Let it work while you're away" icon="clock" href="/guides/agent-ui/extend#scheduled-tasks">
+    *"Every morning at 8, check the weather and tell me if I need an umbrella."* Then check in from your phone.
   </Card>
 </CardGroup>
 
 ## What you need
 
-- A Windows, Linux or macOS PC. Setup checks what it can run and suggests a model that fits; any PC can use a cloud model instead.
-- Room for a model if you run locally: about 6 GB for the default, about 30 GB for the larger one. Setup shows the exact size before anything downloads.
-- No account and no API key to run locally.
+- A Windows, Linux or macOS PC. Setup checks what it can run and suggests a model that fits.
+- Disk space for a model if you run locally: from about 2 GB on a 16 GB PC to about 37 GB on a PC that fits the large model. Setup picks the model that fits and shows its size before anything downloads.
+- Prefer not to download a model? Any PC can use a cloud model instead, with a key from the provider.
 
-## Everything the app does
+## Good to know
 
-Each row links to the section that explains it.
+A model on your PC is private and costs nothing to run, but it is smaller than the largest cloud models: answers can take longer, and hard tasks may need a second try. The run-mode chip in the message box always says whether chat runs **Local** or in the **Cloud**, and [Compare](/guides/agent-ui/chat#compare-models-on-your-question) shows two models' answers side by side.
 
-### Ask and get answers
+The smaller models GAIA picks for most PCs (Gemma 4 E4B and Qwen3.5) leave out a few heavier features: mail and calendar tools, image creation and data tables. They need the large local model or a cloud model.
 
-| Feature | What it does |
-|---|---|
-| [Ask anything](/guides/agent-ui/chat#the-message-box) | Type a question, attach files, and send. GAIA answers with the model you picked. |
-| [Watch GAIA work](/guides/agent-ui/chat#while-gaia-works) | Each step, tool and thought shows live, and folds away once the answer is in. |
-| [Keep typing](/guides/agent-ui/chat#type-while-gaia-works) | Messages you send while GAIA works wait in a queue, or join the reply in progress. |
-| [Edit, retry, compare](/guides/agent-ui/chat#edit-a-message-or-try-again) | Fix a sent message, ask again, or see another model's answer side by side. |
-| [Cards](/guides/agent-ui/chat#cards-for-recipes-workouts-plans-and-calculators) | Recipes, workouts, checklists, trip plans and calculators you can use, with timers. |
-| [Images and audio](/guides/agent-ui/chat#images-and-audio) | Generated images, music and sound effects show in the answer. |
-| [Read aloud](/guides/agent-ui/chat#read-aloud) | A voice on this PC reads any reply (Windows and Linux; not offered on macOS yet). |
-| [Dictation and voice mode](/guides/agent-ui/chat#dictation-and-voice-mode) | Speak into the message box, or talk with GAIA hands-free and hear a short spoken answer. |
-| [Private chat](/guides/agent-ui/chat#private-chat) | A chat that isn't saved to memory. |
-
-### Work with your files
-
-| Feature | What it does |
-|---|---|
-| [Ask about documents](/guides/agent-ui/documents#ask-about-a-document) | Drop in PDFs, Office files, spreadsheets or code and ask questions about them. |
-| [Find files](/guides/agent-ui/documents#find-anything-on-your-pc) | Ask GAIA to find files by name, type, content or date. |
-| [Folders GAIA works in](/guides/agent-ui/documents#the-folder-gaia-works-in) | Pick the folders a chat may read and write. |
-| [The session panel](/guides/agent-ui/documents#the-session-panel) | What an answer used, what the chat made and changed, and what it may touch. |
-| [The document pane](/guides/agent-ui/documents#the-document-pane) | A document GAIA writes opens beside the chat, fills in as it is written, and can be edited there. |
-| [Undo](/guides/agent-ui/documents#undo-a-turn) | Review what a turn changed and put every file back. |
-| [Chat list and search](/guides/agent-ui/documents#your-chats) | Pin, rename, search and export your chats. |
-
-### Stay in control
-
-| Feature | What it does |
-|---|---|
-| [Choose where GAIA runs](/guides/agent-ui/control#choose-where-gaia-runs) | **Local** keeps everything on this PC; **Cloud** sends chat to Fireworks AI. Each remembers its own model. |
-| [Choose a model](/guides/agent-ui/control#choose-a-model) | Models on this PC's GPU or NPU, or a cloud provider you connect. |
-| [See where answers run](/guides/agent-ui/control#where-your-chat-goes) | The app says whether a chat stays on this PC or goes to a provider. |
-| [Cloud spend](/guides/agent-ui/control#cloud-cost-and-limits) | What a chat cost, this month's total, and a limit you set. |
-| [Permissions](/guides/agent-ui/control#permissions) | GAIA asks before it changes files or runs commands. |
-| [Notifications](/guides/agent-ui/control#notifications) | Know when a chat needs you or has finished. |
-| [Privacy](/guides/agent-ui/control#privacy) | Local only mode, where your data is kept, and deleting chats. |
-| [Resource strip](/guides/agent-ui/control#watch-your-pcs-resources) | Live CPU, GPU, NPU, memory, network, power and temperature, and the model's speed, first word, reading speed or cost. Opens once on the first local answer; you choose which stats show. |
-| [Usage](/guides/agent-ui/control#see-your-usage-over-time) | Answers, tokens, speed and cloud spend over 7, 30 or 90 days, on this PC and in the cloud, and what running local saved at a cloud list price. |
-
-### Connect and extend
-
-| Feature | What it does |
-|---|---|
-| [Skills](/guides/agent-ui/extend#skills) | Ready-made abilities GAIA picks up when a request needs one. |
-| [Connectors](/guides/agent-ui/extend#connectors) | Your mail, calendar, files and other services, with your approval. |
-| [Memory](/guides/agent-ui/extend#memory) | GAIA remembers facts and preferences across chats. |
-| [Scheduled tasks](/guides/agent-ui/extend#scheduled-tasks) | Run a prompt every morning, every hour or every Monday. |
-| [Automations](/guides/agent-ui/extend#automations) | Reminders, summaries and alerts sent to you on Discord. |
-| [Discord](/guides/agent-ui/extend#discord) | Message GAIA from your phone; it answers from this PC. |
-| [Mobile access](/guides/agent-ui/extend#mobile-access) | Open this PC's GAIA on your phone by scanning a code. |
-
-### The app itself
-
-| Feature | What it does |
-|---|---|
-| [Tray icon](/guides/agent-ui/desktop#the-tray-icon) | GAIA keeps running in the tray and shows what it is doing. |
-| [Browser pane](/guides/agent-ui/desktop#browser-pane) | Browse beside the chat, send parts of a page to GAIA, and watch GAIA read, act and preview its dev servers there. |
-| [Terminal](/guides/agent-ui/desktop#terminal) | A real terminal beside the chat. Run a command GAIA shows you with one click, then send GAIA the result. |
-| [Updates](/guides/agent-ui/desktop#updates-and-installing-a-specific-version) | Update when it suits you, pin a version, or go back to the last one. |
-| [Settings](/guides/agent-ui/settings) | Every Settings tab, and where each option is explained. |
-| [Ask about the app](/guides/agent-ui/chat#ask-gaia-about-the-app) | Ask GAIA how to do something in the app; it answers from this guide and shows the setting or a button that opens it. |
-| [Logs and troubleshooting](/guides/agent-ui/settings#troubleshooting) | Read every log in the app and save a report to share. |
-
-## Local first, cloud when you choose
-
-GAIA answers on your PC by default: your messages, files and documents stay on it, and nothing needs an account. Being on your PC isn't enough to use it, though: every request needs a secret that only the desktop app, the browser you opened GAIA in, and GAIA's own tools hold. See [Security](/sdk/sdks/agent-ui#security). You can connect Fireworks AI, the AMD LLM Gateway or [another OpenAI-compatible provider](/guides/ai-providers#add-another-provider) and pick one of their models instead. The run-mode chip then says **Cloud**, and each message is sent to that provider. See [Models, control and privacy](/guides/agent-ui/control).
+GAIA is only reachable by the desktop app and the browser you opened it in. See [Security](/sdk/sdks/agent-ui#security).
 
 ## Other ways to use GAIA
 
-<CardGroup cols={2}>
-  <Card title="Terminal app" icon="terminal" href="/guides/tui">
-    The same agent in a terminal
-  </Card>
-
-  <Card title="Agent UI SDK Reference" icon="code" href="/sdk/sdks/agent-ui">
-    REST endpoints, database schema, and Python backend API
-  </Card>
-
-  <Card title="Build Your First Agent" icon="rocket" href="/quickstart#build-your-first-agent">
-    Create a custom agent with tools in minutes
-  </Card>
-
-  <Card title="MCP Server" icon="plug" href="/guides/mcp/agent-ui">
-    Connect Claude Code, Cursor, or any MCP client to the Agent UI
-  </Card>
-</CardGroup>
+On your phone, use the [Phone App](/guides/mobile). Prefer a terminal? The same agent runs in the [terminal app](/guides/tui). Building on GAIA? See the [Agent UI SDK Reference](/sdk/sdks/agent-ui) and the [MCP server](/guides/mcp/agent-ui).
 
 ---
 

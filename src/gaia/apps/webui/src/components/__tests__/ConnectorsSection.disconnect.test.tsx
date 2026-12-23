@@ -141,7 +141,7 @@ describe('Disconnect outcome notice', () => {
         });
         const notice = await screen.findByRole('status');
         expect(notice).toHaveTextContent(
-            "Disconnected from GAIA, but the provider didn't confirm it removed GAIA's access",
+            'Disconnected locally, but the provider did not confirm the revoke',
         );
         expect(notice).toHaveTextContent(reason);
     });

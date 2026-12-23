@@ -4,8 +4,7 @@
 /* ── Presence: what enters and what leaves ───────────────────────────
  * Enter takes --duration, exit --duration-fast, slides move 8 px, and
  * reduced motion turns every one into an opacity-only fade of
- * --duration-fast (never an instant change). The same rules as the
- * phone's Presence (apps/mobile/src/ui/motion). */
+ * --duration-fast (never an instant change). */
 
 .presence {
     --presence-offset: 8px;

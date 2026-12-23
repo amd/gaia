@@ -6,12 +6,14 @@
 #include "gaia/process.h"
 #include "gaia/secrets.h"
 #include "gaia/security.h"
+#include "path_utils.h"
 #include "text_util.h"
 #include "tool_limits.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <filesystem>
 #include <regex>
 #include <sstream>
 #include <string>
@@ -40,6 +42,19 @@ bool gitCommandLine(std::string& git, std::string& close, std::string& failure) 
     git = "\"\"" + gitPath + "\"";
     close = "\"";
 #else
+    std::istringstream path(gaia::getEnvVar("PATH"));
+    for (std::string dir; std::getline(path, dir, ':');) {
+        std::error_code ec;
+        const std::filesystem::path candidate = std::filesystem::u8path(dir) / "git";
+        if (dir.empty() || !std::filesystem::is_regular_file(candidate, ec)) continue;
+        // The first git the shell would run; Apple's placeholder would open its installer instead.
+        if (gaia::appleToolStub(candidate.u8string())) {
+            failure = "git isn't installed: this Mac has no developer tools. Run `xcode-select --install` in "
+                      "Terminal, or install git with Homebrew, then try again.";
+            return false;
+        }
+        break;
+    }
     git = "git";
     close.clear();
 #endif
@@ -284,7 +299,7 @@ json GitTools::doGitDiff(const json& args) {
 
     // Optional path
     if (args.contains("path") && args["path"].is_string()) {
-        std::string path = args["path"].get<std::string>();
+        const std::string path = gaia::paths::expandUser(args["path"].get<std::string>());
         if (!isSafeGitArg(path)) {
             return json{{"error", "Invalid path argument: contains unsafe characters or starts with '-'."}};
         }
@@ -307,7 +322,7 @@ json GitTools::doGitDiff(const json& args) {
         statCmd += " " + args["ref"].get<std::string>();
     }
     if (args.contains("path") && args["path"].is_string()) {
-        statCmd += " -- " + args["path"].get<std::string>();
+        statCmd += " -- " + gaia::paths::expandUser(args["path"].get<std::string>());
     }
 
     std::string statOutput = runGit(statCmd, failure);
@@ -363,7 +378,7 @@ json GitTools::doGitLog(const json& args) {
 
     // Optional path filter
     if (args.contains("path") && args["path"].is_string()) {
-        std::string path = args["path"].get<std::string>();
+        const std::string path = gaia::paths::expandUser(args["path"].get<std::string>());
         if (!isSafeGitArg(path)) {
             return json{{"error", "Invalid path argument: contains unsafe characters or starts with '-'."}};
         }

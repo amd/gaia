@@ -14,9 +14,9 @@ import os
 import signal
 import sys
 import webbrowser
-from pathlib import Path
 from typing import Callable, List, Optional, Sequence, Set
 
+from gaia.home import gaia_home
 from gaia.logger import get_logger
 from gaia.messaging.slack import credentials, manifest, onboarding
 
@@ -24,7 +24,7 @@ log = get_logger(__name__)
 
 #: Where a backgrounded bridge records its pid, matching the Telegram adapter's
 #: layout so one supervisor convention covers both.
-PID_PATH = Path.home() / ".gaia" / "slack.pid"
+PID_PATH = gaia_home() / "slack.pid"
 
 
 def parse_allowed_users(raw: Optional[str]) -> Set[str]:
@@ -170,7 +170,6 @@ def run_start(
         SlackAdapter,
         SlackAllowlistError,
         SlackDependencyError,
-        slack_restart_hint,
     )
     from gaia.stream_timeout import stream_timeout_from_env
 
@@ -201,7 +200,6 @@ def run_start(
             agent_argv=agent_argv,
             deny_gated_tools=deny_gated_tools,
             upload_roots=upload_roots,
-            restart_hint=slack_restart_hint(background),
         )
     except SlackAllowlistError as e:
         emit(f"❌ {e}")

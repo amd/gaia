@@ -6,7 +6,6 @@ import { ArrowUp, Folder, Loader2, X } from 'lucide-react';
 import * as api from '../../services/api';
 import { expectShape } from '../../utils/responseShape';
 import { useEscapeToClose } from '../../hooks/useEscapeToClose';
-import { useDialogFocus } from '../../hooks/useDialogFocus';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 import type { MessageKey } from '../../i18n/registry';
 import { useT } from '../../i18n/useT';
@@ -59,7 +58,6 @@ export function FolderPicker({ onPick, onClose }: { onPick: (path: string) => vo
     useEscapeToClose(true, onClose);
     const dialogRef = useRef<HTMLDivElement>(null);
     useFocusTrap(dialogRef, true);
-    useDialogFocus(dialogRef, true);
 
     const open = useCallback((path?: string) => {
         setLoading(true);

@@ -1,0 +1,76 @@
+{
+  "as_of": "2026-12-22",
+  "source": "https://docs.fireworks.ai/serverless/pricing",
+  "models": {
+    "fireworks.deepseek-v4p1-flash": {
+      "input_per_mtok": 0.3,
+      "output_per_mtok": 1.2,
+      "cached_per_mtok": 0.006
+    },
+    "fireworks.deepseek-v4-flash-0731": {
+      "input_per_mtok": 0.3,
+      "output_per_mtok": 1.2,
+      "cached_per_mtok": 0.006
+    },
+    "fireworks.glm-5p3-flash": {
+      "input_per_mtok": 0.15,
+      "output_per_mtok": 0.5,
+      "cached_per_mtok": 0.03
+    },
+    "fireworks.glm-5p3": {
+      "input_per_mtok": 1.4,
+      "output_per_mtok": 4.4,
+      "cached_per_mtok": 0.26
+    },
+    "fireworks.minimax-m3": {
+      "input_per_mtok": 0.3,
+      "output_per_mtok": 1.2,
+      "cached_per_mtok": 0.06
+    },
+    "fireworks.nemotron-3-ultra-nvfp4": {
+      "input_per_mtok": 0.6,
+      "output_per_mtok": 2.4,
+      "cached_per_mtok": 0.12
+    },
+    "fireworks.kimi-k3": {
+      "input_per_mtok": 3.0,
+      "output_per_mtok": 15.0,
+      "cached_per_mtok": 0.3
+    },
+    "fireworks.qwen3p8-max": {
+      "input_per_mtok": 2.0,
+      "output_per_mtok": 6.0,
+      "cached_per_mtok": 0.25
+    },
+    "fireworks.hy4-flash": {
+      "input_per_mtok": 0.07,
+      "output_per_mtok": 0.281,
+      "cached_per_mtok": 0.003
+    },
+    "fireworks.glm-5p3-fast": {
+      "input_per_mtok": 2.1,
+      "output_per_mtok": 6.6,
+      "cached_per_mtok": 0.39
+    },
+    "fireworks.kimi-k3-fast": {
+      "input_per_mtok": 4.5,
+      "output_per_mtok": 22.5,
+      "cached_per_mtok": 0.45
+    },
+    "fireworks.accounts/fireworks/routers/glm-5p3-fast": {
+      "input_per_mtok": 2.1,
+      "output_per_mtok": 6.6,
+      "cached_per_mtok": 0.39
+    },
+    "fireworks.accounts/fireworks/routers/kimi-k3-fast": {
+      "input_per_mtok": 4.5,
+      "output_per_mtok": 22.5,
+      "cached_per_mtok": 0.45
+    },
+    "fireworks.qwen3p8-2p4t-a95b": {
+      "input_per_mtok": 2.0,
+      "output_per_mtok": 6.0,
+      "cached_per_mtok": 0.25
+    }
+  }
+}

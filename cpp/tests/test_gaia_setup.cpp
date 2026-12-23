@@ -302,6 +302,26 @@ TEST_F(GaiaSetup, GaiasOwnExportFollowsTheLiveState) {
     EXPECT_TRUE(runningGaiaServer().envKeyForeign);
 }
 
+TEST_F(GaiaSetup, AnExportFromAnotherGaiaHomeSaysWhyItsUrlWasSetAside) {
+    env_.set("LEMONADE_BASE_URL", "http://127.0.0.1:1/api/v1");
+    env_.set("GAIA_LEMONADE_EMBEDDED", "1");
+    const GaiaServer s = resolveGaiaServer();
+    EXPECT_EQ(s.origin.source, ServerSource::Default);
+    EXPECT_TRUE(s.origin.envUrlOverridden);
+    LemonadeClient client("http://127.0.0.1:1/api/v1");
+    const std::string reason = serverDownReason(client, s.origin, Surface::Terminal);
+    EXPECT_NE(reason.find("LEMONADE_BASE_URL was not used"), std::string::npos) << reason;
+    EXPECT_NE(reason.find("Unset GAIA_LEMONADE_EMBEDDED"), std::string::npos) << reason;
+    EXPECT_EQ(reason.find("or set LEMONADE_BASE_URL"), std::string::npos) << "it is already set: " << reason;
+
+    env_.set("GAIA_LEMONADE_EMBEDDED", std::nullopt);
+    env_.set("LEMONADE_BASE_URL", std::nullopt);
+    const GaiaServer plain = resolveGaiaServer();
+    EXPECT_FALSE(plain.origin.envUrlOverridden);
+    const std::string generic = serverDownReason(client, plain.origin, Surface::Terminal);
+    EXPECT_NE(generic.find("or set LEMONADE_BASE_URL"), std::string::npos) << generic;
+}
+
 TEST_F(GaiaSetup, AForeignEnvKeyIsDroppedAndAUsersKeyIsKept) {
     env_.set("LEMONADE_API_KEY", "some-key");
     GaiaServer s = runningGaiaServer();
@@ -588,6 +608,7 @@ const char* kCatalog = R"({"data":[
     {"id":"Have-GGUF","downloaded":true,"size":2.5},
     {"id":"Missing-GGUF","downloaded":false,"size":6.2},
     {"id":"Two-Part-GGUF","downloaded":false,"size":2.0},
+    {"id":"qwen4-35b-a3b-FLM","downloaded":false,"size":25.0},
     {"id":"amd.Cloud","recipe":"cloud","downloaded":false}]})";
 
 const char* kPullDone = "event: complete\ndata: {\"percent\":100}\n\n";
@@ -638,6 +659,12 @@ TEST_F(ModelCheck, NoTerminalRefusesAndNamesYes) {
     EXPECT_NE(e.find("Missing-GGUF is not downloaded (6.2 GB)"), std::string::npos) << e;
     EXPECT_NE(e.find("--yes"), std::string::npos) << e;
     EXPECT_EQ(mock_.loadRequestCount(), 0) << "nothing may load a missing model";
+}
+
+// Lemonade lists the 25 GB this model loads; the download is 45 GB.
+TEST_F(ModelCheck, AModelThatDownloadsMoreThanItLoadsShowsItsDownload) {
+    const std::string e = check("qwen4-35b-a3b-FLM", false, false);
+    EXPECT_NE(e.find("qwen4-35b-a3b-FLM is not downloaded (45.0 GB)"), std::string::npos) << e;
 }
 
 TEST_F(ModelCheck, TerminalAsksAndANoDownloadsNothing) {

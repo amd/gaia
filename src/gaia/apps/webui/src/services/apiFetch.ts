@@ -6,15 +6,10 @@
 import { getApiBase } from '../utils/apiBase';
 import { log } from '../utils/logger';
 import { noteBackendAnswer } from '../stores/uiAuthStore';
-import { getT, type Translate } from '../i18n/useT';
-import { ApiError, getFriendlyError as friendlyError, parseErrorBody, parseErrorDetail, parseErrorFields, parseErrorStatus } from './apiErrors';
 
-export { ApiError, isBareInternalError, parseErrorBody, parseErrorDetail, parseErrorFields, parseErrorStatus } from './apiErrors';
+import { ApiError, getFriendlyError, parseErrorBody, parseErrorDetail, parseErrorFields, parseErrorStatus } from './apiErrors';
 
-/** `getFriendlyError` in the interface language chosen now, unless `t` is given. */
-export function getFriendlyError(status: number, detail: string, t: Translate = getT()): string {
-    return friendlyError(status, detail, t);
-}
+export { ApiError, getFriendlyError, isBareInternalError, parseErrorBody, parseErrorDetail, parseErrorFields, parseErrorStatus } from './apiErrors';
 
 /**
  * CSRF marker required by the backend on every mutating request.
@@ -62,7 +57,8 @@ export async function apiFetch<T>(
         headers: { ...UI_HEADER, ...extraHeaders, ...baseHeaders },
         body: body !== undefined ? JSON.stringify(body) : undefined,
         signal,
-        ...(keepalive ? { keepalive: true } : {}),
+        // A delete flushed while the page unloads must outlive the page.
+        keepalive: keepalive || undefined,
     };
 
     let res: Response;

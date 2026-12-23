@@ -19,23 +19,27 @@ on:
     branches: [ main ]
     paths:
       - 'hub/agents/gaia/npm/**'
+      - 'tests/fixtures/gaia_home_expand_cases.json'
       - 'hub/agents/gaia/python/gaiapy/__main__.py'
       - 'hub/agents/gaia/python/gaiapy/caller_auth.py'
       - 'hub/agents/gaia/python/gaiapy/entry.py'
       - 'hub/agents/gaia/python/gaiapy/server.py'
       - 'hub/agents/gaia/python/pyproject.toml'
       - '.github/workflows/test_agent_gaia_npm.yml'
+      - '.github/actions/setup-venv/**'
   pull_request:
     # No `branches:` filter: it matches the PR base, so `[ main ]` skipped stacked PRs (#2767).
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - 'hub/agents/gaia/npm/**'
+      - 'tests/fixtures/gaia_home_expand_cases.json'
       - 'hub/agents/gaia/python/gaiapy/__main__.py'
       - 'hub/agents/gaia/python/gaiapy/caller_auth.py'
       - 'hub/agents/gaia/python/gaiapy/entry.py'
       - 'hub/agents/gaia/python/gaiapy/server.py'
       - 'hub/agents/gaia/python/pyproject.toml'
       - '.github/workflows/test_agent_gaia_npm.yml'
+      - '.github/actions/setup-venv/**'
   merge_group:
   workflow_dispatch:
 
@@ -152,7 +156,9 @@ jobs:
           python-version: '3.12'
 
       - name: Install uv
-        run: curl -LsSf https://astral.sh/uv/install.sh | sh
+        uses: ./.github/actions/setup-venv
+        with:
+          uv-only: 'true'
 
       - name: Install the source sidecar
         # Same extras the flagship agent's own PR workflow tests, so a pass here

@@ -25,16 +25,12 @@ export function currentSize(view: ContextChoice): number | null {
 export const RELOAD_POLL_MS = 2000;
 export const RELOAD_POLLS = 90;
 
-export type NoticeTone = 'ok' | 'info';
-
 export interface ContextChoiceState {
     view: ContextChoice | null;
     error: string | null;
     busy: boolean;
     /** What the last change did: reloading, saved for the next load, … */
     notice: string | null;
-    /** How to show the notice: a result (ok) or a state still in flight or unconfirmed (info). */
-    noticeTone: NoticeTone;
     /** Save a select value (Automatic or a size) and reload the model if GAIA can. */
     apply: (value: string) => Promise<boolean>;
     /** Read the sizes again, e.g. after a reply; ends a reload notice once the model is back at its size. */
@@ -47,12 +43,7 @@ export function useContextChoice(model: string | null): ContextChoiceState {
     const [view, setView] = useState<ContextChoice | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
-    const [notice, setNoticeText] = useState<string | null>(null);
-    const [noticeTone, setNoticeTone] = useState<NoticeTone>('ok');
-    const setNotice = useCallback((text: string | null, tone: NoticeTone = 'ok') => {
-        setNoticeText(text);
-        setNoticeTone(tone);
-    }, []);
+    const [notice, setNotice] = useState<string | null>(null);
 
     // The size a reload was started at, until the model reports it loaded.
     const reloadingTo = useRef<number | null>(null);
@@ -71,7 +62,7 @@ export function useContextChoice(model: string | null): ContextChoiceState {
             .then((v) => { if (!stale) setView(v); })
             .catch((err) => { if (!stale) setError(err instanceof Error ? err.message : String(err)); });
         return () => { stale = true; generation.current += 1; };
-    }, [model, setNotice]);
+    }, [model]);
 
     /** Read the sizes; true once a pending reload is done. */
     const check = useCallback(async (gen: number): Promise<boolean> => {
@@ -84,7 +75,7 @@ export function useContextChoice(model: string | null): ContextChoiceState {
             setNotice(null);
         }
         return reloadingTo.current == null;
-    }, [model, setNotice]);
+    }, [model]);
 
     const refresh = useCallback(async () => {
         try {
@@ -107,8 +98,8 @@ export function useContextChoice(model: string | null): ContextChoiceState {
         }
         if (gen !== generation.current || reloadingTo.current == null) return;
         reloadingTo.current = null;
-        setNotice(t('settings.ctx.reloadUnconfirmed', { name, size }), 'info');
-    }, [check, setNotice, t]);
+        setNotice(t('settings.ctx.reloadUnconfirmed', { name, size }));
+    }, [check, t]);
 
     const apply = useCallback(async (value: string) => {
         if (!model) return false;
@@ -126,7 +117,7 @@ export function useContextChoice(model: string | null): ContextChoiceState {
             };
             const reason = next.reload?.reason;
             if (next.reload?.started) {
-                setNotice(t('settings.ctx.reloading', params), 'info');
+                setNotice(t('settings.ctx.reloading', params));
                 reloadingTo.current = next.chosen ?? next.automatic;
                 if (reloadingTo.current != null) void watchReload(gen, next.display_name, formatWindow(reloadingTo.current));
             }
@@ -143,7 +134,7 @@ export function useContextChoice(model: string | null): ContextChoiceState {
         } finally {
             setBusy(false);
         }
-    }, [model, setNotice, t, watchReload]);
+    }, [model, t, watchReload]);
 
-    return { view, error, busy, notice, noticeTone, apply, refresh };
+    return { view, error, busy, notice, apply, refresh };
 }

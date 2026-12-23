@@ -1,0 +1,93 @@
+{
+  "all_models_loaded": [
+    {
+      "backend_alive": true,
+      "backend_health": "ready",
+      "backend_url": "http://127.0.0.1:8001/v1",
+      "checkpoint": "/home/claude/live/models/gaia-pr10416-tiny-random.gguf",
+      "device": "gpu",
+      "is_busy": false,
+      "is_streaming": false,
+      "last_use": 3622038,
+      "launch_command": [
+        "llama-server",
+        "-m",
+        "/home/claude/live/models/gaia-pr10416-tiny-random.gguf",
+        "--ctx-size",
+        "8192",
+        "--parallel",
+        "1",
+        "--port",
+        "8001",
+        "--jinja",
+        "--metrics"
+      ],
+      "loaded": true,
+      "max_context_window": 32768,
+      "model_name": "gaia-pr10416-tiny-random",
+      "parallel": {
+        "context_tokens": 8192,
+        "kv": "per_request",
+        "requests": 1,
+        "verified": true
+      },
+      "pid": 25134,
+      "pinned": false,
+      "recipe": "llamacpp",
+      "recipe_options": {
+        "ctx_size": 8192,
+        "llamacpp_args": "",
+        "llamacpp_backend": "system"
+      },
+      "residency_class": "standard",
+      "slot_pool": "standard/llm",
+      "status": "ready",
+      "type": "llm",
+      "watchdog_reset": false
+    }
+  ],
+  "max_models": {
+    "classification": 1,
+    "embedding": 1,
+    "image": 1,
+    "llm": 1,
+    "reranking": 1,
+    "transcription": 1,
+    "tts": 1
+  },
+  "model_loaded": "gaia-pr10416-tiny-random",
+  "model_sync": {
+    "completed_sync_id": 0,
+    "status": "idle",
+    "sync_id": 0
+  },
+  "models_generation": 2,
+  "pinned_helper_models": {
+    "classification": 0,
+    "embedding": 0,
+    "image": 0,
+    "llm": 0,
+    "reranking": 0,
+    "transcription": 0,
+    "tts": 0
+  },
+  "pinned_models": {
+    "classification": 0,
+    "embedding": 0,
+    "image": 0,
+    "llm": 0,
+    "reranking": 0,
+    "transcription": 0,
+    "tts": 0
+  },
+  "status": "ok",
+  "telemetry": {
+    "enabled": false,
+    "usage_log": {
+      "enabled": false
+    }
+  },
+  "update_check_done": true,
+  "version": "2026.52.0~1.0ae33530",
+  "websocket_port": 9000
+}

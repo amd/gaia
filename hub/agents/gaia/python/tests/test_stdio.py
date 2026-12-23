@@ -2693,3 +2693,83 @@ def test_model_list_offers_only_models_that_chat(monkeypatch):
         "Qwen4-35B-A3B-GGUF",
         "fireworks.glm-5p3",
     ]
+
+
+class _HttpReply:
+    def __init__(self, status_code, text="{}"):
+        self.status_code = status_code
+        self.text = text
+
+    def json(self):
+        return json.loads(self.text)
+
+
+@pytest.mark.parametrize(
+    "reply, expected",
+    [
+        (_HttpReply(401), "unauthorized"),
+        (_HttpReply(403), "unauthorized"),
+        (_HttpReply(500), "server-error"),
+        (__import__("requests").exceptions.ConnectionError("refused"), "unreachable"),
+        (__import__("requests").exceptions.ConnectTimeout("no answer"), "unreachable"),
+        (__import__("requests").exceptions.ReadTimeout("slow"), "unresponsive"),
+    ],
+    ids=[
+        "key-rejected",
+        "forbidden",
+        "server-error",
+        "connection-refused",
+        "connect-timeout",
+        "read-timeout",
+    ],
+)
+def test_the_probe_keeps_why_lemonade_could_not_be_used(monkeypatch, reply, expected):
+    """The real client's mapping, not hand-built exceptions (#11159).
+
+    A 401, a 5xx, a refused connection and a read timeout are four different
+    problems; the status ping must name each instead of a single "down".
+    """
+
+    def get(*_args, **_kwargs):
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    monkeypatch.setattr("gaia.llm.lemonade_client.requests.get", get)
+    state = stdio._lemonade_health("http://127.0.0.1:13305/api/v1")
+    assert state["lemonade_reachable"] is False
+    assert state["lemonade_status"] == expected
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        _HttpReply(404, "not found"),
+        _HttpReply(200, "<html>another program</html>"),
+        RuntimeError("a bug in the probe"),
+    ],
+    ids=["unrecognised-http-status", "not-json", "probe-bug"],
+)
+def test_a_reason_the_probe_cannot_name_is_left_out(monkeypatch, reply):
+    """Something answered, or the probe broke: that is not "unreachable"."""
+
+    def get(*_args, **_kwargs):
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    monkeypatch.setattr("gaia.llm.lemonade_client.requests.get", get)
+    state = stdio._lemonade_health("http://127.0.0.1:13305/api/v1")
+    assert state["lemonade_reachable"] is False
+    assert "lemonade_status" not in state
+
+
+def test_a_bad_address_is_its_own_reason(monkeypatch):
+    class _Unbuildable:
+        def __init__(self, base_url=None, verbose=True):
+            raise ValueError("invalid base_url")
+
+    monkeypatch.setattr(stdio, "LemonadeClient", _Unbuildable)
+    state = stdio._lemonade_health("http:/not-a-url")
+    assert state["lemonade_status"] == "bad-address"
+    assert "lemonade_status_detail" not in state

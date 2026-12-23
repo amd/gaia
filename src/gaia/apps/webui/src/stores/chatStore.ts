@@ -4,9 +4,10 @@
 /** Zustand store for GAIA Agent UI state. */
 
 import { isResearchMessage } from '../utils/research';
+import { nextActivity } from '../utils/runActivity';
 import { create } from 'zustand';
 import * as api from '../services/api';
-import type { ActiveRuns, AwaitingUser, Session, Message, Document, AgentStep, SystemStatus, AgentInfo, RenderCardData, PermissionMode, ProviderId, FoundItem } from '../types';
+import type { ActiveRuns, AwaitingUser, RunActivity, Session, Message, Document, AgentStep, SystemStatus, AgentInfo, RenderCardData, PermissionMode, ProviderId, FoundItem } from '../types';
 import { applyTheme, resolveTheme, syncTitleBar, type ThemePreference } from '../utils/theme';
 import { DEFAULT_CUSTOM, PALETTE_IDS, applyPalette, isHexColor, type CustomColors, type PaletteId } from '../utils/palette';
 import { log } from '../utils/logger';
@@ -15,21 +16,24 @@ import { asEyesMood, type EyesMood } from '../utils/gaiaEyes';
 import { addCard } from '../utils/connectCards';
 import { DEFAULT_LOCALE, applyLocale, isLocaleCode, matchLocale } from '../i18n/registry';
 import { restore as restoreQueues, type QueuedMessage } from '../utils/messageQueue';
+import { chatDraftKey, clearSavedDraft } from '../utils/savedDraft';
 
 /** Settings sections, in the order the settings nav shows them. */
 export type SettingsSection =
     | 'general'
     | 'setup'
-    | 'mode'
+    | 'agent'
     | 'model'
     | 'features'
     | 'images'
     | 'permissions'
+    | 'skills'
     | 'connectors'
     | 'messaging'
     | 'devices'
     | 'automations'
     | 'memory'
+    | 'browser'
     | 'privacy'
     | 'notifications'
     | 'voice'
@@ -56,7 +60,19 @@ function sameIds(a: readonly string[], b: readonly string[]): boolean {
     return a.length === b.length && a.every((id) => b.includes(id));
 }
 
-function readPref(key: string, fallback: string): string {
+/** `runs` without the chats whose turn is over; the same object when there are none. */
+function withoutEnded(runs: ActiveRuns, ended: (id: string) => boolean): ActiveRuns {
+    if (!runs.session_ids.some(ended)) return runs;
+    const keep = <T,>(map: Record<string, T>) => Object.fromEntries(Object.entries(map).filter(([id]) => !ended(id)));
+    return {
+        session_ids: runs.session_ids.filter((id) => !ended(id)),
+        queued: runs.queued.filter((id) => !ended(id)),
+        awaiting_user: keep(runs.awaiting_user),
+        activity: keep(runs.activity ?? {}),
+    };
+}
+
+export function readPref(key: string, fallback: string): string {
     if (typeof window === 'undefined') return fallback;
     try {
         return localStorage.getItem(key) || fallback;
@@ -115,7 +131,7 @@ export function readLocale(): string {
 }
 
 /** Persist a UI preference. Never throws: a zustand setter must still update state. */
-function writePref(key: string, value: string): boolean {
+export function writePref(key: string, value: string): boolean {
     try {
         localStorage.setItem(key, value);
         return true;
@@ -207,12 +223,14 @@ interface ChatState {
     // Sessions
     sessions: Session[];
     currentSessionId: string | null;
-    /** IDs of sessions with a pending backend delete — filtered from poll results. */
+    /** IDs of sessions whose backend delete is in flight; polls must not resurrect them. */
     pendingDeleteIds: string[];
     setSessions: (sessions: Session[]) => void;
     setCurrentSession: (id: string | null) => void;
     addSession: (session: Session) => void;
     removeSession: (id: string) => void;
+    /** A chat the server no longer has (deleted from another window, the TUI, the API or retention): drop it, and leave it when it is open. */
+    closeDeletedSession: (id: string) => void;
     updateSessionInList: (id: string, updates: Partial<Session>) => void;
     addPendingDelete: (id: string) => void;
     removePendingDelete: (id: string) => void;
@@ -226,10 +244,16 @@ interface ChatState {
     queuedSessionIds: string[];
     /** Chats whose running turn is paused on a permission prompt or a question (#5221). */
     awaitingBySession: Record<string, AwaitingUser>;
+    /** What each running chat is doing (#5221's poll carries it). An entry keeps its identity until it changes. */
+    activityBySession: Record<string, RunActivity>;
     /** When the last applied GET /api/chat/active was sent (ms); 0 before the first, or while GAIA is unreachable. */
     activeRunsAt: number;
-    /** Apply one GET /api/chat/active poll, sent at `requestedAt`. */
-    setActiveRuns: (runs: ActiveRuns, requestedAt: number) => void;
+    /** Apply one GET /api/chat/active poll, sent at `requestedAt` and answered at `answeredAt`. */
+    setActiveRuns: (runs: ActiveRuns, requestedAt: number, answeredAt?: number) => void;
+    /** When this window saw each chat's last turn end; a poll sent before that can't bring the turn back. */
+    turnEnds: Record<string, number>;
+    /** The chat's turn ended: it stops counting as running now, not at the next poll. */
+    endRun: (sessionId: string) => void;
     /** GAIA is unreachable: show no chat running, and treat none as idle until a poll lands. */
     loseActiveRuns: () => void;
     /** Messages typed while a chat answered, by chat. Each goes out when that
@@ -260,6 +284,9 @@ interface ChatState {
      *  Used when switching sessions so the incoming view never mirrors the
      *  previous session's in-flight stream (issue #1580). */
     resetStreaming: () => void;
+    /** When each chat's running turn began, so its clock survives leaving the chat and the replay on return. */
+    turnStarts: Record<string, number>;
+    setTurnStart: (sessionId: string, at: number) => void;
 
     // Agent activity (steps during current response)
     agentSteps: AgentStep[];
@@ -274,6 +301,8 @@ interface ChatState {
     addSkillStep: (step: AgentStep | null) => void;
     /** Add a finished step before the running tool call it happened inside, so steps stay in time order. */
     addStepBeforeRunningCall: (step: AgentStep) => void;
+    /** The running tool call's command printed these last lines; none is running, nothing changes. */
+    setRunningToolOutput: (lines: string[]) => void;
     /** Counts skill_use events, so the session panel's Skills section re-reads mid-reply. */
     skillUses: number;
     clearAgentSteps: () => void;
@@ -343,10 +372,12 @@ interface ChatState {
     fileBrowserFromLibrary: boolean;
     /** Open settings section, or null when settings is closed. */
     settingsSection: SettingsSection | null;
+    /** Settings was opened without naming a section; a phone shows the section list first. */
+    settingsList: boolean;
     /** Setup was asked to run again from Settings. */
     setupAgain: boolean;
     runSetupAgain: (on: boolean) => void;
-    /** Provider tab Settings > Model opens on; null follows the active model. */
+    /** Provider tab Settings > Models > Model provider opens on; null follows the active model. */
     settingsProvider: ProviderId | null;
     /** The connector Settings › Connectors opens at, if one was asked for. */
     settingsConnector: string | null;
@@ -357,7 +388,6 @@ interface ChatState {
     showMemoryDashboard: boolean;
     showUsageDashboard: boolean;
     showSchedules: boolean;
-    showSkills: boolean;
     /** Permission mode picked on the new-chat screen, applied when the chat is created. */
     draftPermissionMode: PermissionMode;
     /** The user picked the draft mode on the chip; the configured default no longer moves it. */
@@ -388,8 +418,11 @@ interface ChatState {
     /** Interface language, a code registered in src/i18n/registry.ts. */
     locale: string;
     setLocale: (code: string) => void;
-    /** Color palette; `default` is the built-in warm gray look. */
+    /** Color palette; `default` is the built-in look. */
     palette: PaletteId;
+    /** Whether chats show the icon GAIA picked; one the user chose always shows. */
+    chatIcons: boolean;
+    setChatIcons: (on: boolean) => void;
     customColors: CustomColors;
     setPalette: (palette: PaletteId) => void;
     setCustomColors: (colors: CustomColors) => void;
@@ -406,11 +439,12 @@ interface ChatState {
     /** Open Settings › Connectors with *connectorId*'s tile open. */
     openConnectorSettings: (connectorId: string) => void;
     jumpToSetting: (jump: SettingsJump, provider?: ProviderId) => void;
+    /** Phone: go back from the open section to the list. */
+    showSettingsList: () => void;
     closeSettings: () => void;
     setShowMemoryDashboard: (show: boolean) => void;
     setShowUsageDashboard: (show: boolean) => void;
     setShowSchedules: (show: boolean) => void;
-    setShowSkills: (show: boolean) => void;
     /** The user's pick on the new-chat chip. */
     setDraftPermissionMode: (mode: PermissionMode) => void;
     /** Adopt the configured default; an untouched draft follows it. */
@@ -445,8 +479,15 @@ export function onSessionRemoved(listener: (id: string) => void): () => void {
     return () => removedListeners.delete(listener);
 }
 
-/** The sidebar's Memory, Usage, Scheduled tasks, Skills and Documents: opening one closes the others. */
-const NO_DESTINATION = { showMemoryDashboard: false, showUsageDashboard: false, showSchedules: false, showSkills: false, showDocLibrary: false };
+/** The sidebar's Memory, Usage, Scheduled tasks and Documents: opening one closes the others. */
+const NO_DESTINATION = { showMemoryDashboard: false, showUsageDashboard: false, showSchedules: false, showDocLibrary: false };
+
+/** The chat with the latest activity, where the view goes when the open one is deleted elsewhere. */
+function mostRecentSession(sessions: Session[]): Session | null {
+    let best: Session | null = null;
+    for (const s of sessions) if (!best || s.updated_at > best.updated_at) best = s;
+    return best;
+}
 
 /** The key in `research` for the new-chat screen, which has no session yet. */
 export const NEW_CHAT_RESEARCH = '';
@@ -487,15 +528,30 @@ export const useChatStore = create<ChatState>((set, get) => ({
         }),
     queuedSessionIds: [],
     awaitingBySession: {},
+    activityBySession: {},
     activeRunsAt: 0,
-    setActiveRuns: (runs, requestedAt) =>
+    turnEnds: {},
+    endRun: (sessionId) =>
         set((state) => {
+            const left = withoutEnded({
+                session_ids: state.runningSessionIds, queued: state.queuedSessionIds, awaiting_user: state.awaitingBySession,
+            }, (id) => id === sessionId);
+            return {
+                turnEnds: { ...state.turnEnds, [sessionId]: Date.now() },
+                runningSessionIds: left.session_ids, queuedSessionIds: left.queued, awaitingBySession: left.awaiting_user,
+            };
+        }),
+    setActiveRuns: (polled, requestedAt, answeredAt) =>
+        set((state) => {
+            const runs = withoutEnded(polled, (id) => requestedAt <= (state.turnEnds[id] ?? -1));
             const next: Partial<ChatState> = { activeRunsAt: requestedAt };
             if (!sameIds(state.runningSessionIds, runs.session_ids)) next.runningSessionIds = runs.session_ids;
             if (state.queuedSessionIds.join() !== runs.queued.join()) next.queuedSessionIds = runs.queued;
             if (JSON.stringify(state.awaitingBySession) !== JSON.stringify(runs.awaiting_user)) {
                 next.awaitingBySession = runs.awaiting_user;
             }
+            const activity = nextActivity(state.activityBySession, runs.activity ?? {}, requestedAt, answeredAt);
+            if (activity !== state.activityBySession) next.activityBySession = activity;
             return next;
         }),
     loseActiveRuns: () =>
@@ -548,11 +604,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
         })),
     // Opening a chat leaves Memory and closes Scheduled tasks.
     setCurrentSession: (id) => set(id
-        ? { currentSessionId: id, showMemoryDashboard: false, showUsageDashboard: false, showSchedules: false, showSkills: false }
+        ? { currentSessionId: id, showMemoryDashboard: false, showUsageDashboard: false, showSchedules: false }
         : { currentSessionId: id }),
     addSession: (session) =>
         set((state) => ({ sessions: [session, ...state.sessions] })),
-    // The chat's queued messages go with it; the delete button says so first.
+    // Queued messages go with the chat when its pending delete commits; Undo keeps them queued.
     removeSession: (id) => {
         memoryOnlyQueues.delete(id);
         set((state) => {
@@ -579,6 +635,21 @@ export const useChatStore = create<ChatState>((set, get) => ({
             return next;
         });
         for (const listener of removedListeners) listener(id);
+    },
+    // A chat this window is deleting itself is left to that code and its Undo.
+    closeDeletedSession: (id) => {
+        const state = get();
+        if (state.pendingDeleteIds.includes(id)) return;
+        const known = state.sessions.some((s) => s.id === id);
+        if (!known && state.currentSessionId !== id) return;
+        const wasOpen = state.currentSessionId === id;
+        const next = wasOpen ? mostRecentSession(state.sessions.filter((s) => s.id !== id && !state.pendingDeleteIds.includes(s.id))) : null;
+        clearSavedDraft(chatDraftKey(id));
+        state.removeSession(id);
+        const patch: Partial<ChatState> = {};
+        if (state.pendingPrompt?.sessionId === id) patch.pendingPrompt = null;
+        if (next) patch.currentSessionId = next.id;
+        if (Object.keys(patch).length) set(patch);
     },
     updateSessionInList: (id, updates) =>
         set((state) => ({
@@ -614,6 +685,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
     setStreaming: (streaming) => set(streaming ? { isStreaming: true, gaiaMood: null } : { isStreaming: false }),
     setStreamContent: (content) => set({ streamingContent: content }),
     clearStreamContent: () => set({ streamingContent: '' }),
+    turnStarts: {},
+    setTurnStart: (sessionId, at) => set((state) => ({ turnStarts: { ...state.turnStarts, [sessionId]: at } })),
     resetStreaming: () => set({ isStreaming: false, streamingContent: '', agentSteps: [], cards: [], gaiaMood: null, liveStatus: null, livePhase: null, recordingStages: null, recordingSections: null, awaitingUser: false }),
 
     // Agent activity
@@ -674,6 +747,18 @@ export const useChatStore = create<ChatState>((set, get) => ({
         }),
     addStepBeforeRunningCall: (step) =>
         set((state) => ({ agentSteps: beforeRunningCall(state.agentSteps, step) })),
+    setRunningToolOutput: (lines) =>
+        set((state) => {
+            for (let i = state.agentSteps.length - 1; i >= 0; i--) {
+                const step = state.agentSteps[i];
+                if (step.type !== 'tool') continue;
+                if (!step.active) return state;
+                const steps = [...state.agentSteps];
+                steps[i] = { ...step, liveOutput: lines };
+                return { agentSteps: steps };
+            }
+            return state;
+        }),
     skillUses: 0,
     clearAgentSteps: () => set({ agentSteps: [], liveStatus: null, livePhase: null, recordingStages: null, recordingSections: null, awaitingUser: false }),
     gaiaMood: null,
@@ -763,6 +848,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     showFileBrowser: false,
     fileBrowserFromLibrary: false,
     settingsSection: null,
+    settingsList: false,
     setupAgain: false,
     runSetupAgain: (on) => set({ setupAgain: on }),
     settingsProvider: null,
@@ -772,7 +858,6 @@ export const useChatStore = create<ChatState>((set, get) => ({
     showMemoryDashboard: false,
     showUsageDashboard: false,
     showSchedules: false,
-    showSkills: false,
     draftPermissionMode: 'ask',
     draftPermissionModeChosen: false,
     defaultPermissionMode: 'ask',
@@ -802,6 +887,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
         syncTitleBar();
         writePref(LOCALE_KEY, code);
         set({ locale: code });
+    },
+    chatIcons: readPref('gaia-chat-icons', 'true') !== 'false',
+    setChatIcons: (chatIcons) => {
+        writePref('gaia-chat-icons', String(chatIcons));
+        set({ chatIcons });
     },
     palette: readPalette(),
     customColors: readCustomColors(),
@@ -835,19 +925,23 @@ export const useChatStore = create<ChatState>((set, get) => ({
     leaveFileBrowser: () => set({ showFileBrowser: false, fileBrowserFromLibrary: false }),
     openSettings: (section, provider) => set((s) => ({
         settingsSection: section ?? s.lastSettingsSection,
+        settingsList: section === undefined,
         settingsProvider: provider ?? null,
         settingsConnector: null,
         settingsJump: null,
     })),
     openConnectorSettings: (connectorId) => set({
         settingsSection: 'connectors',
+        settingsList: false,
         settingsProvider: null,
         settingsConnector: connectorId,
         settingsJump: null,
     }),
-    jumpToSetting: (jump, provider) => set({ settingsSection: jump.section, settingsProvider: provider ?? null, settingsConnector: null, settingsJump: jump }),
+    jumpToSetting: (jump, provider) => set({ settingsSection: jump.section, settingsList: false, settingsProvider: provider ?? null, settingsConnector: null, settingsJump: jump }),
+    showSettingsList: () => set({ settingsList: true, settingsJump: null }),
     closeSettings: () => set((s) => ({
         settingsSection: null,
+        settingsList: false,
         settingsProvider: null,
         settingsConnector: null,
         settingsJump: null,
@@ -859,8 +953,6 @@ export const useChatStore = create<ChatState>((set, get) => ({
         set(show ? { ...NO_DESTINATION, showUsageDashboard: true } : { showUsageDashboard: false }),
     setShowSchedules: (show) =>
         set(show ? { ...NO_DESTINATION, showSchedules: true } : { showSchedules: false }),
-    setShowSkills: (show) =>
-        set(show ? { ...NO_DESTINATION, showSkills: true } : { showSkills: false }),
     setDraftPermissionMode: (mode) => set({ draftPermissionMode: mode, draftPermissionModeChosen: true }),
     setDefaultPermissionMode: (mode) =>
         set((state) => ({

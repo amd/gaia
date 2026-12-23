@@ -16,7 +16,7 @@ function request(over: Partial<GaiaNotification> = {}): GaiaNotification {
         id: 'perm-1', type: 'permission_request', agentId: 'chat-1', sessionId: 'chat-1',
         agentName: 'GAIA', title: 'Allow run_shell_command?', message: '', timestamp: 1,
         read: false, dismissed: false, priority: 'high', tool: 'run_shell_command',
-        toolArgs: { command: 'gh issue list --limit 5' }, alwaysScope: 'gh issue list', confirmId: 'confirm-1', ...over,
+        toolArgs: { command: 'gh issue list --limit 5' }, alwaysScope: 'gh issue list', ...over,
     };
 }
 
@@ -70,15 +70,6 @@ describe('PermissionPrompt: always allow in every chat', () => {
         expect(screen.getByRole('button', { name: 'Always allow git status in every chat' })).toBeInTheDocument();
         fireEvent.click(box());
         expect(localStorage.getItem('gaia:always-allow-everywhere')).toBeNull();
-    });
-
-    it('is not offered for a prompt without an id, which the PC would refuse', async () => {
-        localStorage.setItem('gaia:always-allow-everywhere', '1');
-        useNotificationStore.getState().addNotification(request({ confirmId: undefined }));
-        render(<PermissionPrompt sessionId="chat-1" />);
-        expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
-        fireEvent.click(screen.getByRole('button', { name: 'Always allow gh issue list in this chat' }));
-        await waitFor(() => expect(respond).toHaveBeenCalledExactlyOnceWith('perm-1', 'always'));
     });
 
     it('is not offered where "always" is not', () => {

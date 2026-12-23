@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { getLocale, isolate, type MessageKey } from '../i18n/registry';
+import { getLocale, type MessageKey } from '../i18n/registry';
 import type { Translate } from '../i18n/translator';
 import { PROGRESS_TICK_PREFIX } from './constants';
 import type { StreamEvent, AgentStep } from '../types';
@@ -12,18 +12,11 @@ export function isProgressTick(event: StreamEvent): boolean {
         && (event.message ?? '').startsWith(PROGRESS_TICK_PREFIX);
 }
 
-/** Status phase for a tool approval nobody answered in time. */
-export const CONFIRM_TIMEOUT_PHASE = 'confirm_timeout';
-
-/** A status event's line for the user; the tool-list re-read is said in their language. */
+/** A status event's line for the user; known phases are said in their language. */
 export function statusText(event: StreamEvent, t: Translate): string {
-    if (event.phase === CONFIRM_TIMEOUT_PHASE) return t('activity.confirmTimedOut');
     if (event.phase === 'loading_tools') return t('chat.loadingTools');
     if (event.phase === 'setup_wait') return t('chat.setupWait');
     if (event.phase === 'model_load_wait') return t('chat.modelLoadWait');
-    if (event.phase === 'queued' && typeof event.queue_position === 'number') {
-        return t('chat.status.queuedGpu', { position: isolate(String(event.queue_position), 'ltr') });
-    }
     if (event.phase === 'model_queue' && event.queue) return queueText(event.queue, t);
     if (event.phase === 'reasoning' && typeof event.words === 'number') {
         return t.plural('chat.reasoningWords', event.words, { n: event.words.toLocaleString('en-US') });
@@ -67,12 +60,12 @@ export function agentEventToStep(event: StreamEvent, stepIdRef: { current: numbe
     switch (event.type) {
         case 'thinking':
             return {
-                id, type: 'thinking', label: t('activity.thinking'),
+                id, type: 'thinking', label: 'Thinking',
                 detail: event.content, active: true, timestamp: ts,
             };
         case 'commentary':
             return {
-                id, type: 'commentary', label: t('activity.commentary'),
+                id, type: 'commentary', label: 'Commentary',
                 detail: event.content, active: false, timestamp: ts,
             };
         case 'tool_start':
@@ -91,7 +84,7 @@ export function agentEventToStep(event: StreamEvent, stepIdRef: { current: numbe
         case 'skill_use':
             return {
                 id, type: 'tool', label: t('tool.default.active'), tool: 'use_skill',
-                detail: event.skill, narration: t('activity.usingSkill', { name: isolate(event.skill ?? '', 'ltr') }),
+                detail: event.skill, narration: `Using skill: ${event.skill}`,
                 active: false, success: true, timestamp: ts,
             };
         case 'plan':
@@ -113,16 +106,14 @@ export function agentEventToStep(event: StreamEvent, stepIdRef: { current: numbe
             if (event.message?.startsWith('Agent: ')) return null;
             return {
                 id, type: 'status',
-                label: statusText(event, t) || event.status || t('activity.working'),
+                label: event.message || event.status || 'Working',
                 active: event.status === 'working',
                 ...(event.status === 'warning' ? { success: false } : {}),
-                // The server's raw English line, for the Details disclosure.
-                ...(event.phase === CONFIRM_TIMEOUT_PHASE && event.message ? { detail: event.message } : {}),
                 timestamp: ts,
             };
         case 'agent_error':
             return {
-                id, type: 'error', label: t('activity.detail.error'),
+                id, type: 'error', label: 'Error',
                 detail: event.content, success: false,
                 active: false, timestamp: ts,
             };

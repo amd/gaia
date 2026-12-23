@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { ensureSearchModel } from '../utils/ensureSearchModel';
-import { useEffect, useState, useCallback, useRef } from 'react';
-import { X, Upload, Trash2, FileText, FolderOpen, Search, StopCircle, CheckCircle, AlertCircle, Loader, Clock, Link2, RefreshCcw, Undo2 } from 'lucide-react';
+import { useEffect, useState, useCallback, useId, useRef } from 'react';
+import { X, Upload, Trash2, FileText, FolderOpen, Search, StopCircle, CheckCircle, AlertCircle, MessageSquarePlus, RefreshCcw, Undo2 } from 'lucide-react';
 import { useChatStore } from '../stores/chatStore';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
 import { useFocusTrap } from '../hooks/useFocusTrap';
@@ -11,24 +11,72 @@ import { useDialogFocus } from '../hooks/useDialogFocus';
 import * as api from '../services/api';
 import { log } from '../utils/logger';
 import { requestErrorParam } from '../utils/requestErrors';
+import { attachDocuments, attachFailureText } from '../utils/chatDocuments';
 import { formatSize } from '../utils/format';
 import { examplePath } from '../utils/platform';
 import { cleanPastedPath } from '../utils/pastedPath';
-import { FILTER_AFTER, INDEX_POLL_MS, REMOVE_UNDO_MS, countText, documentUsage, filterNeedle, matchesName, describeFolderResult, elapsed, failureHint, formatFullTimestamp, formatTimestamp, isIndexing, splitFailureReason } from '../utils/documentLibrary.core';
+import { INDEX_POLL_MS, REMOVE_UNDO_MS, countText, elapsed, failureHint, formatFullTimestamp, formatTimestamp, isIndexing, splitFailureReason } from '../utils/documentLibrary.core';
 
 export { INDEX_POLL_MS, REMOVE_UNDO_MS };
 import { UploadErrorToast } from './UnsupportedFeature';
 import { fileExtension, unsupportedTypeMessage } from '../utils/uploadErrors.core';
-import type { Document } from '../types';
-import { useT } from '../i18n/useT';
-import { useAnnounce } from './LiveAnnouncer';
+import type { Document, IndexFolderResponse, IndexJob } from '../types';
+import { useT, type Translate } from '../i18n/useT';
+import { pluralKey } from '../i18n/registry';
 import { shownTitle } from '../utils/sessionTitle';
 import { IndexingProgress } from './IndexingProgress';
-import { describeSkippedFiles } from './folderIndexResult';
+import { describeSkippedFiles, folderJobFailure } from './folderIndexResult';
+import { FOLDER_FAILURE_REASONS, FolderIndexProgress, folderFileState, folderJobFileAt, folderJobFiles, folderNameOf } from './FolderIndexProgress';
 import { needsRetry, serverFailureText, serverNotAddedText, waitsForServerReturn } from '../utils/documentFailure';
 import { setVisibleInterval } from '../utils/visibleInterval';
 import './DocumentLibrary.css';
 import { visibleName } from './CalendarApproval';
+import { StatusEyes } from './StatusEyes';
+
+/** A folder's first indexing error as one sentence: "empty.txt: File is empty." */
+function folderErrorSentence(error: string): string {
+    let line = error.split('\n')[0].replace(/RAG indexing failed for [^:]+:\s*/, '').trim();
+    const name = line.split(':')[0];
+    // "broken.pdf: Could not read PDF: broken.pdf" names the file once.
+    if (name !== line && line.endsWith(`: ${name}`)) line = line.slice(0, -(name.length + 2));
+    return /[.!?]$/.test(line) ? line : `${line}.`;
+}
+
+/** One sentence on what folder indexing added, skipped and couldn't read. */
+function describeFolderResult(t: Translate, folderName: string, result: IndexFolderResponse | IndexJob, recursive: boolean): string {
+    const skipped = result.skipped ?? 0;
+    return t.compose((say) => {
+        const parts: string[] = [];
+        if ('state' in result && result.state === 'cancelled') {
+            parts.push(say('docs.folder.stopped', { done: result.indexed + result.failed, total: result.total }));
+        }
+        if (result.indexed > 0) {
+            parts.push(say(pluralKey('docs.folder.indexed', result.indexed), { n: result.indexed, name: folderName }));
+        } else if (result.failed === 0) {
+            parts.push(say('docs.folder.none', { name: folderName }));
+        }
+        if (skipped > 0) {
+            parts.push(say(pluralKey('docs.folder.skipped', skipped), { n: skipped }));
+        }
+        parts.push(...describeSkippedFiles(say, result));
+        const images = result.skipped_images ?? 0;
+        if (images > 0) {
+            parts.push(say(pluralKey('docs.folder.images', images), { n: images }));
+        }
+        if (result.failed > 0) {
+            parts.push(say(pluralKey('docs.folder.failed', result.failed), { n: result.failed }));
+            const first = result.failures?.[0];
+            const reasonKey = first?.kind ? FOLDER_FAILURE_REASONS[first.kind] : undefined;
+            if (first && reasonKey) parts.push(say(reasonKey, { name: first.file }));
+            else if (result.errors[0]) parts.push(folderErrorSentence(result.errors[0]));
+        }
+        if (!recursive) parts.push(say('docs.folder.noSubfolders'));
+        return parts.join(' ');
+    });
+}
+
+/** A library longer than this gets a filter box. */
+const FILTER_AFTER = 5;
 
 interface PendingRemoval { id: string; name: string }
 
@@ -72,12 +120,42 @@ function DocName({ name }: { name: string }) {
     );
 }
 
+type FolderJobReport = (job: IndexJob) => void;
+
+/** Folder jobs a watcher in this window polls, so a reopen doesn't start a second poller. */
+const watchedFolderJobs = new Set<string>();
+/** Every open dialog that shows a job: one poller's reports fan out to all of them. */
+const folderJobFollowers = new Map<string, Set<FolderJobReport>>();
+
+function reportFolderJob(job: IndexJob): void {
+    folderJobFollowers.get(job.job_id)?.forEach((report) => report(job));
+}
+
+function followFolderJob(jobId: string, report: FolderJobReport): () => void {
+    let followers = folderJobFollowers.get(jobId);
+    if (!followers) {
+        followers = new Set();
+        folderJobFollowers.set(jobId, followers);
+    }
+    followers.add(report);
+    return () => {
+        followers?.delete(report);
+        if (followers?.size === 0) folderJobFollowers.delete(jobId);
+    };
+}
+
+/** Forget the watched jobs and their followers: for tests, which render the library many times. */
+export function resetFolderJobWatchers(): void {
+    watchedFolderJobs.clear();
+    folderJobFollowers.clear();
+}
+
 export function DocumentLibrary() {
     const t = useT();
     const { documents, setDocuments, setShowDocLibrary, openFileBrowserFromLibrary, openSettings,
             currentSessionId, sessions, updateSessionInList,
             draftDocumentIds, addDraftDocuments, removeDraftDocument } = useChatStore();
-    // Document search off under Settings › Features: the server refuses adds, so don't offer them.
+    // Document search off under Settings › Abilities: the server refuses adds, so don't offer them.
     const [docsOff, setDocsOff] = useState(false);
     useEffect(() => {
         let live = true;
@@ -98,10 +176,9 @@ export function DocumentLibrary() {
     const targetSessionId = target === 'chat' ? currentSessionId : null;
     const targetChatName = `“${shownTitle(t, currentSession) || t('docs.untitledChat')}”`;
     const [notice, setNotice] = useState('');
-    useAnnounce(notice);
     const [filter, setFilter] = useState('');
-    const filterText = filterNeedle(filter, documents.length);
-    const matchesFilter = (doc: Document) => matchesName(doc.filename, filterText);
+    const filterText = documents.length > FILTER_AFTER ? filter.trim().toLowerCase() : '';
+    const matchesFilter = (doc: Document) => !filterText || doc.filename.toLowerCase().includes(filterText);
     /** The document the notice is about, so removing it takes the notice with it. */
     const noticeDocId = useRef<string | null>(null);
     const closeLibrary = useCallback(() => setShowDocLibrary(false), [setShowDocLibrary]);
@@ -114,16 +191,22 @@ export function DocumentLibrary() {
     const [isUploading, setIsUploading] = useState(false);
     const [uploadStatus, setUploadStatus] = useState('');
     const [folderPath, setFolderPath] = useState('');
+    const [includeSubfolders, setIncludeSubfolders] = useState(false);
+    const pathInputId = useId();
     // Upload error state for rich error toasts
     const [uploadError, setUploadError] = useState<{ filename: string; error: string; status?: number; kind?: string | null } | null>(null);
     // Outcome of indexing a folder typed into the path box
     const [folderNotice, setFolderNotice] = useState<string | null>(null);
+    // The folder being added right now, file by file; null when none is
+    const [folderJob, setFolderJob] = useState<IndexJob | null>(null);
+    // The library rows of a running folder say what the job is doing; they aren't polled one by one.
+    const jobFiles = folderJob?.state === 'running' ? folderJobFiles(folderJob) : null;
+    const jobFilesRef = useRef(jobFiles);
+    jobFilesRef.current = jobFiles;
     // Why the last remove, cancel or open-folder failed
     const [actionError, setActionError] = useState<string | null>(null);
     // A removed document stays on the server until its Undo runs out
     const [pendingRemoval, setPendingRemoval] = useState<PendingRemoval | null>(null);
-    useAnnounce(pendingRemoval ? t('docs.removed', { name: pendingRemoval.name }) : null);
-    useAnnounce(folderNotice);
     const pendingRemovalRef = useRef<PendingRemoval | null>(null);
     const removalTimer = useRef<number | null>(null);
     // The library couldn't be listed: an empty list would look like the documents are gone
@@ -185,7 +268,7 @@ export function DocumentLibrary() {
                 // Read fresh state inside callback to avoid stale closure
                 const freshDocs = useChatStore.getState().documents;
                 const indexingDocs = freshDocs.filter(
-                    (d) => isIndexing(d.indexing_status)
+                    (d) => isIndexing(d.indexing_status) && !folderJobFileAt(jobFilesRef.current, d.filepath)
                 );
 
                 for (const doc of indexingDocs) {
@@ -257,7 +340,6 @@ export function DocumentLibrary() {
     // The row waiting on Undo is already gone from the list, so from the count too.
     const shownDocs = documents.filter((d) => d.id !== pendingRemoval?.id);
     const shownCount = shownDocs.length;
-    const totalSize = shownDocs.reduce((sum, d) => sum + d.file_size, 0);
     const failedDocs = shownDocs.filter((d) => d.indexing_status === 'failed');
     // A file that failed only because the model server was down isn't unreadable.
     const serverWaitCount = failedDocs.filter((d) => waitsForServerReturn(d.error_kind)).length;
@@ -291,30 +373,22 @@ export function DocumentLibrary() {
     }, [targetSessionId, targetChatName, updateSessionInList, addDraftDocuments, t]);
 
     /** Attach a folder's newly indexed documents where the user chose. */
-    const attachIndexed = useCallback(async (docIds: string[], label: string) => {
+    const attachIndexed = useCallback(async (docs: Document[], label: string) => {
+        const docIds = docs.map((d) => d.id).filter(Boolean);
         if (docIds.length === 0) return;
         if (!targetSessionId) {
             addDraftDocuments(docIds);
             log.doc.info(`"${label}" will be attached to the next new chat`);
             return;
         }
-        const attached: string[] = [];
-        for (const id of docIds) {
-            try {
-                await api.attachDocument(targetSessionId, id);
-                attached.push(id);
-            } catch (attachErr) {
-                log.doc.warn(`Could not attach document to session: ${attachErr}`);
-            }
-        }
-        const freshSession = useChatStore.getState().sessions.find(s => s.id === targetSessionId);
-        const existing = freshSession?.document_ids ?? [];
-        const added = attached.filter((id) => !existing.includes(id));
-        if (added.length > 0) {
-            updateSessionInList(targetSessionId, { document_ids: [...existing, ...added] });
+        const failures = await attachDocuments(targetSessionId, docIds);
+        if (failures.length > 0) {
+            const nameOf = (id: string) => docs.find((d) => d.id === id)?.filename || id;
+            setActionError(attachFailureText(t, failures, nameOf, targetChatName));
+            return;
         }
         log.doc.info(`Attached "${label}" to session ${targetSessionId}`);
-    }, [targetSessionId, updateSessionInList, addDraftDocuments]);
+    }, [targetSessionId, targetChatName, addDraftDocuments, t]);
 
     // Shared upload state-machine: preflight extension check, set UI state,
     // run the caller-provided uploader, attach the result where the user
@@ -388,7 +462,7 @@ export function DocumentLibrary() {
                 ? t('docs.tooLargeDetail', { max: String(body?.max_mb) })
                 : serverFailureText(reason, t) ?? (httpStatus === 400 && unsupportedMessage
                     ? unsupportedMessage
-                    : err instanceof Error ? err.message : t('composer.uploadFailed'));
+                    : err instanceof Error ? err.message : 'Upload failed');
             setUploadError({ filename, error: errMsg, status: httpStatus, kind: reason });
             setUploadStatus('');
             return false;
@@ -397,37 +471,179 @@ export function DocumentLibrary() {
         }
     }, [attachToTarget, targetChatName, setDocuments, t]);
 
-    /** Index the documents directly inside a folder typed into the path box. */
+    /** Each report of a running folder job: show it, and list the files it has added so far. */
+    const showFolderJob = useCallback(() => {
+        let listed = -1;
+        return (job: IndexJob) => {
+            setFolderJob(job);
+            // A failed file changes its row too, not only an added one.
+            const settled = job.files.filter((f) => f.state === 'done' || f.state === 'failed').length;
+            if (job.state === 'running' && settled !== listed) {
+                listed = settled;
+                api.listDocuments()
+                    .then((data) => setDocuments(data.documents || []))
+                    .catch((err) => log.doc.warn('Could not list the documents a folder added so far', err));
+            }
+        };
+    }, [setDocuments]);
+
+    /**
+     * A folder job ended: attach what it added, sum it up, and list the library
+     * again. A dialog that only follows a job another one started skips the
+     * attach, which that one does.
+     */
+    const finishFolderJob = useCallback(async (result: IndexJob | IndexFolderResponse, folderName: string, recursive: boolean, attach = true) => {
+        setFolderJob(null);
+        if (attach) await attachIndexed(result.documents, folderName);
+        const jobFailure = folderJobFailure(t, result);
+        if (jobFailure) {
+            setUploadError({ filename: folderName, error: jobFailure, kind: 'folder_job_failed' });
+        } else {
+            setFolderNotice(describeFolderResult(t, folderName, result, recursive));
+        }
+        const data = await api.listDocuments();
+        setDocuments(data.documents || []);
+    }, [attachIndexed, setDocuments, t]);
+
+    // The jobs this dialog shows; it stops following them when it closes.
+    const unfollowRef = useRef(new Map<string, () => void>());
+    const followJob = useCallback((jobId: string, report: FolderJobReport) => {
+        if (unfollowRef.current.has(jobId)) return;
+        unfollowRef.current.set(jobId, followFolderJob(jobId, report));
+    }, []);
+    useEffect(() => {
+        const unfollow = unfollowRef.current;
+        return () => {
+            unfollow.forEach((stop) => stop());
+            unfollow.clear();
+        };
+    }, []);
+
+    const reportFolderError = useCallback((err: unknown, folder: string, folderName: string, endsShownJob = true) => {
+        log.doc.error(`Failed to index folder "${folder}"`, err);
+        if (endsShownJob) setFolderJob(null);
+        const errMsg = err instanceof Error ? err.message : 'Folder indexing failed';
+        const { httpStatus, reason } = (err ?? {}) as { httpStatus?: number; reason?: string | null };
+        setUploadError({ filename: folderName, error: errMsg, status: httpStatus, kind: reason });
+    }, []);
+
+    /**
+     * Index the documents directly inside a folder typed into the path box.
+     * Resolves once the server has taken the folder; the job then runs on,
+     * shown file by file, and closing the dialog doesn't stop it.
+     */
     const indexFolderPath = useCallback(async (folder: string, folderName: string): Promise<boolean> => {
         log.doc.info(`"${folder}" is a folder; indexing its documents`);
         setUploadStatus(t('docs.indexingFolder', { name: folderName }));
+        let onStarted: () => void = () => {};
+        const started = new Promise<void>((resolve) => { onStarted = resolve; });
+        const show = showFolderJob();
+        let jobId: string | null = null;
+        // Subfolders only when asked: a typed home folder would otherwise index everything below it.
+        const finished = api.indexFolder(folder, includeSubfolders, (job) => {
+            jobId = job.job_id;
+            watchedFolderJobs.add(job.job_id);
+            // This dialog owns the job's end; a follower only shows it running.
+            followJob(job.job_id, (j) => { if (j.state === 'running') show(j); });
+            reportFolderJob(job);
+            onStarted();
+        });
         try {
-            // Top level only: a typed path like a home folder would otherwise index everything below it.
-            const result = await api.indexFolder(folder, false, currentSessionId);
-            await attachIndexed(result.documents.map((d) => d.id).filter(Boolean), folderName);
-            setFolderNotice(describeFolderResult(t, folderName, result));
-            const data = await api.listDocuments();
-            setDocuments(data.documents || []);
-            return true;
+            await Promise.race([started, finished]);
         } catch (err) {
-            log.doc.error(`Failed to index folder "${folder}"`, err);
-            const errMsg = err instanceof Error ? err.message : t('docs.folderIndexFailed');
-            const { httpStatus, reason } = (err ?? {}) as { httpStatus?: number; reason?: string | null };
-            setUploadError({ filename: folderName, error: errMsg, status: httpStatus, kind: reason });
+            // Refused to start: a folder already shown (the one being added) stays on screen.
+            reportFolderError(err, folder, folderName, false);
             return false;
         } finally {
             setUploadStatus('');
         }
-    }, [attachIndexed, currentSessionId, setDocuments, t]);
+        finished.then(
+            (result) => finishFolderJob(result, folderName, includeSubfolders),
+            (err) => reportFolderError(err, folder, folderName),
+        ).finally(() => { if (jobId) watchedFolderJobs.delete(jobId); });
+        return true;
+    }, [finishFolderJob, followJob, includeSubfolders, reportFolderError, showFolderJob, t]);
+
+    // A folder still being added shows here whoever started it: on open, and
+    // when waiting rows of a job this dialog doesn't show yet turn up. A job
+    // this window already polls is shown from that poller's reports; any
+    // other gets a poller of its own here.
+    const pickingUp = useRef(false);
+    const pickUpAgain = useRef(false);
+    const mounted = useRef(true);
+    useEffect(() => {
+        mounted.current = true;
+        return () => { mounted.current = false; };
+    }, []);
+    const followRunningJob = useCallback(async () => {
+        const jobs = (await api.listIndexJobs())?.jobs ?? [];
+        const job = jobs.find((j) => j.state === 'running');
+        if (!job || !mounted.current) return;
+        const name = folderNameOf(job.folder);
+        const show = showFolderJob();
+        const recursive = job.recursive ?? true;
+        if (watchedFolderJobs.has(job.job_id)) {
+            followJob(job.job_id, (j) => {
+                if (j.state === 'running') show(j);
+                else void finishFolderJob(j, name, recursive, false);
+            });
+            show(job);
+            return;
+        }
+        watchedFolderJobs.add(job.job_id);
+        followJob(job.job_id, (j) => { if (j.state === 'running') show(j); });
+        // Started elsewhere (another window, the MCP tool): nothing to attach to this chat.
+        api.watchIndexJob(job, reportFolderJob).then(
+            (result) => finishFolderJob(result, name, recursive, false),
+            (err) => reportFolderError(err, job.folder, name),
+        ).finally(() => watchedFolderJobs.delete(job.job_id));
+    }, [finishFolderJob, followJob, reportFolderError, showFolderJob]);
+    const pickUpRunningJob = useCallback(async () => {
+        // One ask at a time; one asked for meanwhile runs after it.
+        if (pickingUp.current) {
+            pickUpAgain.current = true;
+            return;
+        }
+        pickingUp.current = true;
+        try {
+            do {
+                pickUpAgain.current = false;
+                try {
+                    await followRunningJob();
+                } catch (err) {
+                    log.doc.warn('Could not ask which folders are being added', err);
+                }
+            } while (pickUpAgain.current);
+        } finally {
+            pickingUp.current = false;
+        }
+    }, [followRunningJob]);
+    useEffect(() => { void pickUpRunningJob(); }, [pickUpRunningJob]);
+    const waitingWithoutJob = !folderJob && documents.some((d) => d.indexing_status === 'pending');
+    useEffect(() => {
+        if (waitingWithoutJob) void pickUpRunningJob();
+    }, [waitingWithoutJob, pickUpRunningJob]);
+
+    /** Stop a folder job: the file it is on and the rest are left; what it added stays. */
+    const cancelFolderJob = useCallback(async (jobId: string): Promise<boolean> => {
+        try {
+            await api.cancelIndexJob(jobId);
+            return true;
+        } catch (err) {
+            log.doc.error(`Could not cancel folder job ${jobId}`, err);
+            setActionError(t('docs.job.cancelFailed', { error: requestErrorParam(err) }));
+            return false;
+        }
+    }, [t]);
 
     /** Index a document by a server-side filesystem path (used by the file browser and path input). */
     const uploadFile = useCallback(async (filepath: string, filename: string) => {
         return runUpload(
             filename,
-            () => api.uploadDocumentByPath(filepath, currentSessionId),
+            () => api.uploadDocumentByPath(filepath),
             () => indexFolderPath(filepath, filename),
         );
-    }, [runUpload, indexFolderPath, currentSessionId]);
+    }, [runUpload, indexFolderPath]);
 
     /**
      * Index a document by uploading its bytes directly (used by drag-and-drop).
@@ -532,7 +748,10 @@ export function DocumentLibrary() {
             await api.cancelIndexing(id);
         } catch (err) {
             log.doc.error(`Failed to cancel indexing: ${name}`, err);
-            setActionError(t('docs.cancelFailed', { name: visibleName(name), error: requestErrorParam(err) }));
+            const reason = (err as { reason?: string | null } | null)?.reason;
+            setActionError(reason === 'folder_job_file_running'
+                ? t('docs.job.fileRunning', { name: visibleName(name) })
+                : t('docs.cancelFailed', { name: visibleName(name), error: requestErrorParam(err) }));
             return;
         }
         indexingStartTimes.current.delete(id);
@@ -584,7 +803,7 @@ export function DocumentLibrary() {
             log.doc.error(`Failed to attach ${name} to ${targetChatName}`, err);
             setUploadError({
                 filename: name,
-                error: t('docs.notAttached', { chat: targetChatName, error: err instanceof Error ? err.message : String(err) }),
+                error: `Not attached to ${targetChatName}: ${err instanceof Error ? err.message : err}`,
             });
         }
     }, [documents, attachToTarget, targetChatName]);
@@ -607,6 +826,18 @@ export function DocumentLibrary() {
         switch (status) {
             case 'indexing':
             case 'pending': {
+                const jobFile = folderJobFileAt(jobFiles, doc.filepath);
+                if (jobFile) {
+                    // Stop adding in the folder's list stops it; this row only says where it is.
+                    return (
+                        <div className="doc-indexing-status">
+                            <span className="doc-indexing-label">
+                                <StatusEyes act="read" />
+                                {folderFileState(t, jobFile)}
+                            </span>
+                        </div>
+                    );
+                }
                 const progress = progressById[doc.id];
                 return (
                     <div className="doc-indexing-status">
@@ -616,7 +847,7 @@ export function DocumentLibrary() {
                                 <div className="doc-indexing-bar-fill" />
                             </div>
                             <span className="doc-indexing-label">
-                                <Loader size={12} className="doc-spin" />
+                                <StatusEyes act="read" />
                                 {startTime ? t.hint(t('docs.indexingLabel'), elapsed(startTime)) : t('docs.indexing')}
                             </span>
                         </div>
@@ -694,30 +925,47 @@ export function DocumentLibrary() {
                         <AlertCircle size={12} /> {t('docs.missing')}
                     </span>
                 );
-            default:
+            default: {
+                const usage = usageText(doc);
                 return (
                     <span className="doc-meta">
-                        <bdi dir="ltr">{formatSize(doc.file_size)}</bdi>
-                        {indexedTime && (
-                            <span className="doc-timestamp" title={t('docs.indexedAt', { time: indexedTimeFull })}>
-                                <Clock size={10} />
-                                {indexedTime}
-                            </span>
-                        )}
+                        <span className="doc-meta-items">
+                            {/* The span, not the bdi, carries the dot, so it sits on the UI's own side. */}
+                            <span><bdi dir="ltr">{formatSize(doc.file_size)}</bdi></span>
+                            {indexedTime && (
+                                <span className="doc-timestamp" title={t('docs.indexedAt', { time: indexedTimeFull })}>
+                                    {indexedTime}
+                                </span>
+                            )}
+                            {usage && <span className="doc-usage">{usage}</span>}
+                        </span>
                     </span>
                 );
+            }
         }
     };
 
-    /** Which chats a readable document is in, from the open chat and the server's count. */
-    const renderUsage = (doc: Document) => {
-        const usage = documentUsage(t, doc, {
-            inThisChat: !!currentSession?.document_ids?.includes(doc.id),
-            inNextChat: draftDocumentIds.includes(doc.id),
-        });
-        if (!usage) return null;
-        return <span className={`doc-usage${usage.here ? ' is-here' : ''}`}>{usage.label}</span>;
+    const inThisChat = (doc: Document) => (currentSession
+        ? !!currentSession.document_ids?.includes(doc.id)
+        : draftDocumentIds.includes(doc.id));
+
+    /** Which other chats a readable document is in; its group already says whether it's in this one. */
+    const usageText = (doc: Document): string => {
+        const here = !!currentSession?.document_ids?.includes(doc.id);
+        const others = Math.max((doc.sessions_using ?? 0) - (here ? 1 : 0), 0);
+        if (here) return others > 0 ? t.plural('docs.meta.alsoIn', others) : '';
+        if (others > 0) return t.plural('docs.meta.inChats', others);
+        if (draftDocumentIds.includes(doc.id)) return currentSession ? t('docs.meta.next') : '';
+        return t('docs.meta.none');
     };
+
+    // What this chat searches first, then the rest of the library.
+    const hereDocs = shownDocs.filter(inThisChat);
+    const otherDocs = shownDocs.filter((d) => !inThisChat(d));
+    const groups = [
+        { key: 'here', title: currentSession ? t('docs.group.here') : t('docs.group.next'), docs: hereDocs },
+        { key: 'other', title: hereDocs.length > 0 ? t('docs.group.other') : t('docs.group.all'), docs: otherDocs },
+    ].filter((g) => g.docs.length > 0);
 
     return (
         <div ref={dialogRef} className="modal-overlay" onClick={() => setShowDocLibrary(false)} role="dialog" aria-modal="true" aria-label={t('docs.title')}>
@@ -757,73 +1005,87 @@ export function DocumentLibrary() {
                         ) : (
                             <span>{t('docs.nextChatOnly')}</span>
                         )}
-                        <span className="doc-target-hint">{t('docs.hint')}</span>
                     </div>
 
-                    {/* Drop zone */}
+                    {/* Drop zone: the one primary way in. Supported formats live in its tooltip. */}
                     <div
                         className={`drop-zone ${isDragOver ? 'drag-over' : ''} ${isUploading ? 'uploading' : ''} ${documents.length > 0 ? 'drop-zone-compact' : ''} ${docsOff ? 'is-off' : ''}`}
+                        title={t('docs.dropHint')}
                         onDragOver={(e) => { e.preventDefault(); if (!docsOff) setIsDragOver(true); }}
                         onDragLeave={() => setIsDragOver(false)}
                         onDrop={handleDrop}
-                        role="button"
-                        tabIndex={isUploading || docsOff ? -1 : 0}
-                        aria-disabled={docsOff || undefined}
-                        aria-label={t('docs.drop')}
                         onClick={() => { if (!isUploading && !docsOff) fileInputRef.current?.click(); }}
-                        onKeyDown={(e) => {
-                            if (!isUploading && !docsOff && e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
-                                e.preventDefault();
-                                fileInputRef.current?.click();
-                            }
-                        }}
                     >
                         <input ref={fileInputRef} type="file" multiple hidden onClick={(e) => e.stopPropagation()} onChange={handlePickedFiles} />
-                        {isUploading ? (
-                            <>
-                                <div className="upload-spinner" />
-                                <p>{uploadStatus}</p>
-                            </>
-                        ) : (
-                            <>
-                                <Upload size={32} strokeWidth={1.5} />
-                                <p>{t('docs.drop')}</p>
-                                <span className="drop-hint">{t('docs.dropHint')}</span>
-                            </>
-                        )}
-                    </div>
-
-                    {/* Path input for folder/file */}
-                    <p className="drop-hint path-hint">{t('docs.pathHint')}</p>
-                    <form className="path-input-form" onSubmit={handleFolderSubmit}>
-                        <FolderOpen size={16} className="path-icon" />
-                        <input
-                            type="text"
-                            className="path-input"
-                            value={folderPath}
-                            onChange={(e) => setFolderPath(e.target.value)}
-                            placeholder={examplePath()}
-                            aria-label={t('docs.pathAria')}
-                            dir="auto"
-                            disabled={docsOff}
-                        />
-                        <button type="submit" className="btn-secondary" disabled={!folderPath.trim() || isUploading || docsOff}>
-                            {t('docs.index')}
-                        </button>
+                        <div
+                            className="drop-zone-target"
+                            role="button"
+                            tabIndex={isUploading || docsOff ? -1 : 0}
+                            aria-disabled={docsOff || isUploading || undefined}
+                            onKeyDown={(e) => {
+                                if (!isUploading && !docsOff && (e.key === 'Enter' || e.key === ' ')) {
+                                    e.preventDefault();
+                                    fileInputRef.current?.click();
+                                }
+                            }}
+                        >
+                            {isUploading ? (
+                                <>
+                                    <StatusEyes act="read" />
+                                    <p>{uploadStatus}</p>
+                                </>
+                            ) : (
+                                <>
+                                    <Upload size={28} strokeWidth={1.5} aria-hidden="true" />
+                                    <p>{t('docs.drop')}</p>
+                                </>
+                            )}
+                        </div>
                         <button
                             type="button"
-                            className="btn-secondary"
-                            disabled={docsOff}
-                            onClick={openFileBrowserFromLibrary}
+                            className="btn-primary drop-zone-browse"
+                            disabled={docsOff || isUploading}
+                            onClick={(e) => { e.stopPropagation(); openFileBrowserFromLibrary(); }}
                             title={t('docs.browseTitle')}
                         >
                             <Search size={14} />
                             {t('docs.browse')}
                         </button>
-                    </form>
-                    <p className="doc-path-hint">{t('docs.pathSubfolders')}</p>
+                    </div>
 
-                    {notice && <p className="doc-target-notice">{notice}</p>}
+                    {/* By path: the secondary way in, and the only one that takes a folder's subfolders. */}
+                    <form className="path-input-form" onSubmit={handleFolderSubmit}>
+                        <label className="path-label" htmlFor={pathInputId}>{t('docs.pathLabel')}</label>
+                        <div className="path-input-row">
+                            <FolderOpen size={16} className="path-icon" aria-hidden="true" />
+                            <input
+                                id={pathInputId}
+                                type="text"
+                                className="path-input"
+                                value={folderPath}
+                                onChange={(e) => setFolderPath(e.target.value)}
+                                placeholder={examplePath()}
+                                dir="auto"
+                                disabled={docsOff}
+                            />
+                            <button type="submit" className="btn-secondary" disabled={!folderPath.trim() || isUploading || docsOff}>
+                                {t('docs.index')}
+                            </button>
+                            <label className="path-subfolders">
+                                <input
+                                    type="checkbox"
+                                    checked={includeSubfolders}
+                                    onChange={(e) => setIncludeSubfolders(e.target.checked)}
+                                    disabled={docsOff}
+                                />
+                                {t('docs.includeSubfolders')}
+                            </label>
+                        </div>
+                    </form>
+
+                    {notice && <p className="doc-target-notice" role="status">{notice}</p>}
+
+                    {folderJob && <FolderIndexProgress job={folderJob} onCancel={cancelFolderJob} />}
 
                     {/* Upload error toast */}
                     {uploadError && (
@@ -857,7 +1119,7 @@ export function DocumentLibrary() {
                     )}
 
                     {pendingRemoval && (
-                        <div key={pendingRemoval.id} className="doc-folder-notice doc-removed-notice">
+                        <div key={pendingRemoval.id} className="doc-folder-notice doc-removed-notice" role="status">
                             <Trash2 size={14} />
                             <span>{t('docs.removed', { name: pendingRemoval.name })}</span>
                             {/* The Remove button just left with its row; keep keyboard focus in the dialog. */}
@@ -868,7 +1130,7 @@ export function DocumentLibrary() {
                     )}
 
                     {folderNotice && (
-                        <div className="doc-folder-notice">
+                        <div className="doc-folder-notice" role="status">
                             <CheckCircle size={14} />
                             <span>{folderNotice}</span>
                             <button className="btn-icon-sm" onClick={() => setFolderNotice(null)} aria-label={t('docs.dismissFolder')}>
@@ -877,8 +1139,8 @@ export function DocumentLibrary() {
                         </div>
                     )}
 
-                    {/* Stats */}
-                    {shownCount > 0 && (
+                    {/* Only files that need attention earn a summary line. */}
+                    {failedDocs.length > 0 && (
                         <div className="doc-stats">
                             <span>{countText(t, 'docs.count', shownCount - failedDocs.length)}</span>
                             {unreadableCount > 0 && (
@@ -890,8 +1152,6 @@ export function DocumentLibrary() {
                             {retryCount > 0 && (
                                 <span className="doc-stats-failed">{t.plural('docs.needsRetry', retryCount)}</span>
                             )}
-                            <span>&middot;</span>
-                            <bdi dir="ltr">{formatSize(totalSize)}</bdi>
                         </div>
                     )}
 
@@ -930,53 +1190,60 @@ export function DocumentLibrary() {
                                 <span>{t('docs.emptyHint')}</span>
                             </div>
                         )}
-                        {documents.filter((d) => d.id !== pendingRemoval?.id).map((doc) => (
-                            <div key={doc.id} hidden={!matchesFilter(doc)} className={`doc-row ${doc.indexing_status === 'indexing' ? 'doc-row-indexing' : ''}`}>
-                                <div className="doc-info">
-                                    <DocName name={visibleName(doc.filename)} />
-                                    {renderDocStatus(doc)}
-                                    {renderUsage(doc)}
-                                </div>
-                                <div className="doc-row-actions">
-                                    {doc.filepath && (
-                                        <button
-                                            className="btn-icon-sm doc-open-folder"
-                                            onClick={() => handleOpenFolder(doc.filepath, doc.filename)}
-                                            title={t('docs.openFolder', { path: visibleName(doc.filepath) })}
-                                            aria-label={t('docs.openFolderAria', { name: visibleName(doc.filename) })}
-                                        >
-                                            <FolderOpen size={14} />
-                                        </button>
-                                    )}
-                                    {doc.indexing_status === 'complete' &&
-                                     !(targetSessionId
-                                        ? currentSession?.document_ids?.includes(doc.id)
-                                        : draftDocumentIds.includes(doc.id)) && (
-                                        <button
-                                            className="doc-attach"
-                                            disabled={docsOff}
-                                            onClick={() => handleAttachDoc(doc.id)}
-                                            title={targetSessionId ? t('docs.useIn', { chat: targetChatName }) : t('docs.useNext')}
-                                            aria-label={targetSessionId
-                                                ? t('docs.attachAria', { name: visibleName(doc.filename), chat: targetChatName })
-                                                : t('docs.attachNextAria', { name: visibleName(doc.filename) })}
-                                        >
-                                            <Link2 size={14} />
-                                            {targetSessionId ? t('docs.addToThisChat') : t('docs.addToNextChat')}
-                                        </button>
-                                    )}
-                                    {doc.indexing_status !== 'indexing' && doc.indexing_status !== 'pending' && (
-                                        <button
-                                            className="btn-icon-sm doc-delete"
-                                            onClick={() => handleDeleteDoc(doc.id)}
-                                            title={t('docs.remove')}
-                                            aria-label={t('docs.removeAria', { name: visibleName(doc.filename) })}
-                                        >
-                                            <Trash2 size={14} />
-                                        </button>
-                                    )}
-                                </div>
-                            </div>
+                        {groups.map((group) => (
+                            <section key={group.key} className="library-group" hidden={!group.docs.some(matchesFilter)} aria-label={group.title}>
+                                <h4 className="library-group-title">{group.title}</h4>
+                                {group.docs.map((doc) => (
+                                    <div key={doc.id} hidden={!matchesFilter(doc)} className={`doc-row ${doc.indexing_status === 'indexing' ? 'doc-row-indexing' : ''}`}>
+                                        <div className="doc-row-head">
+                                            <FileText size={16} strokeWidth={1.75} className="doc-row-icon" aria-hidden="true" />
+                                            <div className="doc-info">
+                                                <DocName name={visibleName(doc.filename)} />
+                                            </div>
+                                            <div className="doc-row-actions">
+                                                {doc.filepath && (
+                                                    <button
+                                                        className="btn-icon-sm doc-open-folder"
+                                                        onClick={() => handleOpenFolder(doc.filepath, doc.filename)}
+                                                        title={t('docs.openFolder', { path: visibleName(doc.filepath) })}
+                                                        aria-label={t('docs.openFolderAria', { name: visibleName(doc.filename) })}
+                                                    >
+                                                        <FolderOpen size={14} />
+                                                    </button>
+                                                )}
+                                                {doc.indexing_status === 'complete' &&
+                                                 !(targetSessionId
+                                                    ? currentSession?.document_ids?.includes(doc.id)
+                                                    : draftDocumentIds.includes(doc.id)) && (
+                                                    <button
+                                                        className="btn-icon-sm doc-attach"
+                                                        disabled={docsOff}
+                                                        onClick={() => handleAttachDoc(doc.id)}
+                                                        title={targetSessionId ? t('docs.useIn', { chat: targetChatName }) : t('docs.useNext')}
+                                                        aria-label={targetSessionId
+                                                            ? t('docs.attachAria', { name: visibleName(doc.filename), chat: targetChatName })
+                                                            : t('docs.attachNextAria', { name: visibleName(doc.filename) })}
+                                                    >
+                                                        <MessageSquarePlus size={14} />
+                                                    </button>
+                                                )}
+                                                {doc.indexing_status !== 'indexing' && doc.indexing_status !== 'pending' && (
+                                                    <button
+                                                        className="btn-icon-sm doc-delete"
+                                                        onClick={() => handleDeleteDoc(doc.id)}
+                                                        title={t('docs.remove')}
+                                                        aria-label={t('docs.removeAria', { name: visibleName(doc.filename) })}
+                                                    >
+                                                        <Trash2 size={14} />
+                                                    </button>
+                                                )}
+                                            </div>
+                                        </div>
+                                        {/* Under the name and the actions both, so the muted line gets the row's full width. */}
+                                        {renderDocStatus(doc)}
+                                    </div>
+                                ))}
+                            </section>
                         ))}
                     </div>
                 </div>

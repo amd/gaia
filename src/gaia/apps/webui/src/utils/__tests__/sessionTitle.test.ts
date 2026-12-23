@@ -28,4 +28,12 @@ describe('chat titles GAIA writes itself', () => {
         expect(shownTitle(ar, { title: 'Background goals', kind: 'chat' })).toBe('Background goals');
         expect(shownTitle(ar, { title: 'Schedule: dentist', kind: 'chat' })).toBe('Schedule: dentist');
     });
+
+    it('shows a chat the server left unnamed as "New chat", in the chosen language', () => {
+        expect(shownTitle(en, { title: 'New Chat', kind: 'chat' })).toBe('New chat');
+        expect(shownTitle(en, { title: 'New chat', kind: 'chat' })).toBe('New chat');
+        expect(shownTitle(ar, { title: 'New Chat', kind: 'chat' })).toBe(ar('sidebar.newChat'));
+        expect(shownTitle(en, { title: 'New Chat Ideas', kind: 'chat' })).toBe('New Chat Ideas');
+        expect(shownTitle(en, { title: '', kind: 'chat' })).toBe('');
+    });
 });

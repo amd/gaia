@@ -13,7 +13,8 @@ from typing import List, Optional, Tuple
 THINK_OPEN = "<think>"
 THINK_CLOSE = "</think>"
 
-_THINK_BLOCK_PATTERN = re.compile(r"<think>(.*?)</think>", re.DOTALL)
+# Anchored like ReasoningStreamFilter: a block after answer text is quoted prose.
+_LEADING_THINK_BLOCK_PATTERN = re.compile(r"\A<think>(.*?)</think>", re.DOTALL)
 # Anchored: only a reply that *opens* with an unclosed block was cut off
 # mid-thought. A `<think>` mentioned mid-sentence is prose, and treating it as
 # reasoning silently deletes everything the model said after it.
@@ -29,22 +30,26 @@ def has_lone_close(text: str) -> bool:
 def split_reasoning(text: str) -> Tuple[str, Optional[str]]:
     """Split inline ``<think>`` reasoning out of a raw reply.
 
-    Returns ``(answer_text, reasoning)``. A reply that *opens* with an unclosed
-    ``<think>`` was cut off mid-thought and is reasoning to the end, and text
-    before a lone ``</think>`` (the template opened the block in the prompt) is
-    reasoning. Apply it to a raw reply once: an answer may quote the tags.
+    Returns ``(answer_text, reasoning)``. Only the ``<think>`` blocks a reply
+    *opens* with are reasoning; once answer text starts, a tag is quoted prose.
+    A reply that opens with an unclosed ``<think>`` was cut off mid-thought and
+    is reasoning to the end, and text before a lone ``</think>`` (the template
+    opened the block in the prompt) is reasoning. Apply it to a raw reply once:
+    an answer may quote the tags.
     """
     parts: List[str] = []
     if has_lone_close(text):
         head, _, text = text.partition(THINK_CLOSE)
         parts.append(head.strip())
-    cut_off = _CUT_OFF_THINK_PATTERN.match(text.lstrip())
+    text = text.lstrip()
+    while block := _LEADING_THINK_BLOCK_PATTERN.match(text):
+        parts.append(block.group(1).strip())
+        text = text[block.end() :].lstrip()
+    cut_off = _CUT_OFF_THINK_PATTERN.match(text)
     if cut_off:
         parts.append(cut_off.group(1).strip())
         text = ""
-    parts.extend(m.strip() for m in _THINK_BLOCK_PATTERN.findall(text))
-    answer = _THINK_BLOCK_PATTERN.sub("", text).strip()
-    return answer, "\n\n".join(p for p in parts if p) or None
+    return text.strip(), "\n\n".join(p for p in parts if p) or None
 
 
 def strip_reasoning(text: str) -> str:

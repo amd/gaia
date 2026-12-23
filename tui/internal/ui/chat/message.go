@@ -132,7 +132,7 @@ type ActivityItem struct {
 	Done     bool
 	Success  *bool
 	// Approval is the user's answer to a confirmation this step asked for —
-	// approvalWaiting until they answer, then "approved", "denied"… — or ""
+	// approvalWaiting until they answer, then "approved", "declined by you", or ""
 	// when it asked for none.
 	Approval string
 	// Repeat counts additional consecutive occurrences folded into this item by

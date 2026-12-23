@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { GaiaApiError, GaiaNetworkError } from '@/api/errors';
+import { GaiaApiError, GaiaNetworkError, GaiaPinMismatchError } from '@/api/errors';
 import type { SystemStatus } from '@/api/client.types';
 import { translator } from '@/i18n/useT';
 
@@ -38,6 +38,14 @@ describe('pickBanner', () => {
         expect(banner?.progress?.value).toBe(0.5);
         expect(banner?.progress?.label).toBe('50% · 5.00 / 10.00 GB');
         expect(id(withStatus({ download_progress: { ...download, state: 'error' } }))).toBe('download');
+    });
+
+    it('tells a PC whose certificate changed from one that is unreachable, and offers no retry', () => {
+        for (const last of [undefined, OK]) {
+            const banner = pickBanner(last, new GaiaPinMismatchError(), t);
+            expect(banner).toMatchObject({ id: 'pinMismatch', tone: 'danger', title: t('mobileApp.pairing.pinMismatch.title'), message: t('mobileApp.pairing.pinMismatch') });
+            expect(banner?.retry).toBeUndefined();
+        }
     });
 
     it('says a PC that answered mid-download has gone away rather than show its last download, and keeps it for an HTTP error', () => {
