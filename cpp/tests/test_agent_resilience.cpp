@@ -3158,6 +3158,38 @@ std::string reasoningThen(size_t reasoningBytes, const std::string& answer) {
 }
 }  // namespace
 
+// A streamed reply that filled the window with reasoning alone gets room too, unless the model is
+// hosted: its provider's window is far larger than the local setting it is measured against here.
+TEST(AgentResilience, AStreamedThinkThatFilledTheWindowIsAskedAgainWithRoomMade) {
+    for (const bool hosted : {false, true}) {
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        for (const char* id : {"c1", "c2", "c3"}) {
+            mock.pushSseStream(sse({delta({{"tool_calls", json::array({{{"index", 0}, {"id", id}, {"type", "function"},
+                                                                       {"function", {{"name", "big"}, {"arguments", "{}"}}}}})}},
+                                          "tool_calls")}));
+        }
+        mock.pushSseStream(sse({delta({{"reasoning_content", "Let me think."}}, "length"),
+                                {{"choices", json::array()},
+                                 {"usage", {{"prompt_tokens", 31000}, {"completion_tokens", 1768}, {"total_tokens", 32768}}}}}));
+        for (int i = 0; i < 3; ++i) mock.pushSseStream(sse({delta({{"content", "Done."}}, "stop")}));
+        AgentConfig cfg = cfgFor(mock);
+        if (hosted) cfg.modelId = "fireworks.big";
+        cfg.streaming = true;
+        cfg.maxToolResultChars = 3000;
+        cfg.contextSize = 32768;
+        cfg.maxTokens = 4096;
+        cfg.contextEviction = "off";
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("go");
+        const auto bodies = mock.receivedBodies();
+        ASSERT_GE(bodies.size(), 5u) << r.dump();
+        EXPECT_EQ(r["result"], "Done.") << r.dump();
+        EXPECT_EQ(bodies[4].find("removed to fit the context window") != std::string::npos, !hosted);
+    }
+}
+
 TEST(AgentReasoningBudget, AThinkPastTheBudgetIsStoppedAndTheModelAskedToAct) {
     bench::MockLlmServer mock;
     mock.enableSseStreaming(true);

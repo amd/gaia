@@ -1740,8 +1740,7 @@ size_t dropOldReasoning(std::vector<Message>& messages, size_t keep) {
 }
 
 // True when a reply cut off for length stopped because the window was full, not at its own limit.
-bool filledTheWindow(const UsageStats& usage, const AgentConfig& cfg) {
-    const long window = cfg.servedWindow();
+bool filledTheWindow(const UsageStats& usage, const AgentConfig& cfg, long window) {
     const long used = static_cast<long>(usage.promptTokens) + usage.completionTokens;
     return window > 0 && usage.promptTokens > 0 && usage.completionTokens < cfg.replyTokenLimit() &&
            used >= window - window / 50;
@@ -1969,8 +1968,13 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
         }
         return false;
     };
+    // A hosted model is measured against its provider's window.
+    const auto windowFull = [&](const UsageStats& usage) {
+        return filledTheWindow(usage, cfg, turnWindow(cfg, runsOnHostedProvider(cfg)));
+    };
     const auto countDiscarded = [&](const UsageStats& usage) {
-        const long long spent = static_cast<long long>(usage.promptTokens) + usage.completionTokens;
+        const long long spent = static_cast<long long>((std::max)(usage.promptTokens, 0)) +
+                                (std::max)(usage.completionTokens, 0);
         budget_.addTokens(spent);
         if (paidBy_) paidBy_->addTokens(spent);
     };
@@ -1989,7 +1993,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 }
             });
             if (r.finishReason == "length" && !wholeCall && (cfg.headless || r.content.empty()) &&
-                filledTheWindow(r.usage, cfg) && freeRoom()) {
+                windowFull(r.usage) && freeRoom()) {
                 countDiscarded(r.usage);
                 lastReasoning_.clear();
                 continue;
@@ -2031,7 +2035,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 return cut;
             }
             if (const auto* limit = dynamic_cast<const ReplyLimitReached*>(&e);
-                limit && filledTheWindow(limit->usage, cfg) && freeRoom()) {
+                limit && windowFull(limit->usage) && freeRoom()) {
                 countDiscarded(limit->usage);
                 lastReasoning_.clear();
                 continue;
