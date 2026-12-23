@@ -1277,6 +1277,28 @@ TEST(SkillLearningTools, TheSkillsInPlayAreTheInstalledOnesTheTurnLoaded) {
 
 // ---- other gaiacpp processes ----
 
+// However a mode starts a turn: a typed query, a served conversation, or waiting events.
+TEST(SkillLearningIdle, EveryKindOfTurnHoldsTheMarkerWhileItRuns) {
+    Home home;
+    bench::MockLlmServer mock;
+    for (int i = 0; i < 3; ++i) mock.pushResponse(plainAnswer("ok"));
+    GaiaAgent agent(fullTier(mock), learningOn(home));
+    int busy = 0, steps = 0;
+    agent.setStepLogger([&](const json& step) {
+        if (step.value("kind", "") != "llm") return;
+        ++steps;
+        busy += gaiacppBusyOtherThan(-1) ? 1 : 0;
+    });
+    agent.processQuery("hello");
+    EXPECT_FALSE(gaiacppBusyOtherThan(-1)) << "still busy after the turn";
+    agent.processQuery(std::vector<Message>{Message{MessageRole::USER, "hello again"}});
+    ASSERT_TRUE(agent.postEvent("calendar", "Stand-up in five minutes"));
+    ASSERT_TRUE(agent.processEvents().has_value());
+    EXPECT_GE(steps, 3);
+    EXPECT_EQ(busy, steps) << "a review could start while a turn had the model";
+    EXPECT_FALSE(gaiacppBusyOtherThan(-1));
+}
+
 TEST(SkillLearningIdle, AnotherProcessMidTurnIsSeenAndThisOnesOwnTurnsAreNot) {
     Home home;
     const fs::path marks = home.path / "cache" / "gaiacpp-turns";

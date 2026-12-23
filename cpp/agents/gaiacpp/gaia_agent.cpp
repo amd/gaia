@@ -732,7 +732,9 @@ void GaiaAgent::registerTools() {
                 if (steersShellPrograms(name)) return false;
             }
             std::vector<std::vector<std::string>> segments;
-            if (!splitShellCommand(dropQuietRedirects(command, posix), posix, segments)) return false;
+            std::string plain = dropQuietRedirects(command, posix);
+            if (posix) plain = echoedExitStatusAsNumber(plain);
+            if (!splitShellCommand(plain, posix, segments)) return false;
             return view->readsStayInside(segments, session.cwd(), posix);
         };
         // Such a read runs without a card, and its `cd` to an attached file's folder isn't refused.
@@ -1048,6 +1050,13 @@ void GaiaAgent::registerTools() {
             // A gh call a loaded skill's grant lists names issues and repositories, not files here.
             const GhAccess ghTier = hasCommand ? grantedGh(asRun).access : GhAccess::Other;
             const bool ghListed = ghTier == GhAccess::Read || ghTier == GhAccess::Write;
+            if (why.empty() && hasCommand && tool.name == "bash_execute") {
+                why = ownFilesReadNote(asRun, [&] {
+                    return shellScope(asRun, false)->judgeCommand(asRun, !BashTools::detectShell().empty(),
+                                                                  shellFolder ? shellFolder() : "").askPath;
+                });
+                redirected = !why.empty();
+            }
             if (why.empty() && hasCommand && !ghListed && !(readStaysInside && readStaysInside(asRun))) {
                 // Judged afresh each time: a folder the user just allowed is in the next view.
                 why = openOutside([&] {
@@ -1419,6 +1428,22 @@ std::string GaiaAgent::shellApprovalNote(const std::string& command) const {
            (options_.webOff ? ", and GAIA can't tell whether it goes online." : ".");
 }
 
+namespace {
+void addOnce(std::vector<std::string>& names, const std::string& name) {
+    if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
+}
+
+// "a", "a and b", "a, b and c".
+std::string listed(const std::vector<std::string>& names) {
+    std::string out;
+    for (size_t i = 0; i < names.size(); ++i) {
+        if (i > 0) out += i + 1 == names.size() ? " and " : ", ";
+        out += names[i];
+    }
+    return out;
+}
+}  // namespace
+
 void GaiaAgent::installEgressGate(std::shared_ptr<const Workspace> startRoots) {
     toolRegistry().setCallGate([this, startRoots](const ToolInfo& tool, const json& args) -> std::string {
         if (std::string outside = outsideFileNote(tool.name); !outside.empty()) return outside;
@@ -1428,8 +1453,8 @@ void GaiaAgent::installEgressGate(std::shared_ptr<const Workspace> startRoots) {
                 tool.name == "wait_for_condition" ? waitCommandAsRun(args) : args["command"].get<std::string>());
             if (!privateFetch.empty()) return privateFetch;
         }
-        const auto sent = egress::outbound(tool.name, args);
-        if (!sent) return "";
+        const auto sends = egress::outbounds(tool.name, args);
+        if (sends.empty()) return "";
         std::lock_guard<std::mutex> lock(egressMu_);
         const auto& calls = turnToolCalls();
         for (; egressNoted_ < calls.size(); ++egressNoted_) {
@@ -1445,19 +1470,33 @@ void GaiaAgent::installEgressGate(std::shared_ptr<const Workspace> startRoots) {
         }
         if (!egress_.privateRead()) return "";
         const std::string& request = turnRequest();
-        if (egress::userAskedFor(sent->kind, sent->url, request, tool.name)) return "";
-        const auto hit = egress_.check(sent->fragments, request, sent->url);
-        if (!hit) return "";
-        std::string destination;
-        if (!sent->url.empty()) {
-            destination = egress::urlHost(sent->url);
-        } else if (sent->kind == egress::MCP) {
-            const std::string server = tool.name.substr(4);
-            destination = tool.mcpServer.value_or(server.substr(0, server.find('_')));
-        } else {
-            destination = sent->kind == egress::SEARCH ? "a web service" : "this page";
+        // A call that asks sent nothing yet, its earlier steps included.
+        std::optional<EgressGuard> before;
+        if (sends.size() > 1) before = egress_;
+        // One approval covers the whole call, so its card names every place private text would go.
+        std::optional<EgressHit> asked;
+        std::vector<std::string> sources, destinations;
+        for (const auto& sent : sends) {
+            if (egress::userAskedFor(sent.kind, sent.url, request, tool.name)) continue;
+            const auto hit = egress_.check(sent.fragments, request, sent.url);
+            if (!hit) continue;
+            if (!asked) asked = *hit;
+            addOnce(sources, hit->source);
+            std::string destination;
+            if (!sent.url.empty()) {
+                destination = egress::urlHost(sent.url);
+            } else if (sent.kind == egress::MCP) {
+                const std::string server = tool.name.substr(4);
+                destination = tool.mcpServer.value_or(server.substr(0, server.find('_')));
+            } else {
+                destination = sent.kind == egress::SEARCH ? "a web service" : "this page";
+            }
+            addOnce(destinations, destination);
         }
-        return hit->note(destination);
+        if (!asked) return "";
+        if (before) egress_ = std::move(*before);
+        asked->source = listed(sources);
+        return asked->note(listed(destinations));
     });
 }
 
@@ -1593,6 +1632,25 @@ std::string GaiaAgent::getSystemPrompt() const {
                    ? " Read, list, search and count files with file_read and file_search — not bash_execute (`cat`, `sed`, `head`, `ls`, `find`, `grep`); keep bash_execute for running programs."
                    : " Read, list, search and count files with file_read, file_search and the document tools — not bash_execute (`cat`, `sed`, `head`, `ls`, `find`, `grep`); keep bash_execute for running programs.")
             : std::string();
+    // Where every program is a question for the user, checking uses what asks nothing.
+    const bool asks = hasFileAndShell && cardsShown();
+    const std::string lookStep = asks
+        ? "If the request names files or a folder to work from, list and read them first. When it only says where to "
+          "save new files, list that place with file_search first when it is in your folders, which asks nothing; "
+          "elsewhere write without looking, since file_write creates the folder. Saving can replace a file of the "
+          "same name without a word to the user, so never save over a file you did not make or read: pick a free "
+          "name or ask. "
+        : "If the request names files or a folder, list and read them first. ";
+    const std::string verifyStep = asks
+        ? R"(5. Verify, without asking the user for more than the job needs. In this chat each program you run, and each place outside your folders, is a question the user must answer. When you wrote or changed a program, run it or its tests and look at the output: that is part of the job, and so is any check the user asked for. Anything else you made (a document, picture, page, data or settings file, even one written as markup) is checked by reading it back with file_read or listing its folder with file_search, which ask nothing for files you wrote, and by nothing more: no command to parse, validate, render or open it, no search for a program that could, and no stage planned for that. In one short line say what you did not check, such as how it looks; claim a check, reading back included, only when a tool made it this turn.
+)"
+        : R"(5. Verify. After a change, re-read the file, run the test or the program, and look at the output.
+)";
+    const std::string checkFiles = asks
+        ? "check each one before you answer: it is where the user asked and it holds what was asked. A program that "
+          "makes a workbook, deck, document or data file loads it again and prints what it holds in that same command. "
+        : "check each one before you answer: it is where the user asked, it opens (load a workbook, deck or document "
+          "with its library; parse a CSV or JSON), and it holds what was asked. ";
     const AgentConfig cfg = config();
     const std::string cloudProvider = cachedCloudProvider(cfg);
     const bool hosted = isHostedModel(cfg.modelId, cfg.baseUrl) || !cloudProvider.empty();
@@ -1607,7 +1665,7 @@ std::string GaiaAgent::getSystemPrompt() const {
 Answer any question about your provider, model, or whether you are local or cloud from this section. Never read config files or run commands to find out.
 
 ## How to work
-1. Look before you answer. If the request names files or a folder, list and read them first. Never say a file or fact does not exist without checking.)" + fileToolsOverShell +
+1. Look before you answer. )" + lookStep + R"(Never say a file or fact does not exist without checking.)" + fileToolsOverShell +
            (tools().hasTool("web_fetch") && tools().isEnabled("web_fetch")
                 ? std::string(" If the request gives a web link, open it with web_fetch first: don't search for it on "
                               "disk or fetch it with curl or another shell command.")
@@ -1615,8 +1673,7 @@ Answer any question about your provider, model, or whether you are local or clou
            R"(
 2. Use tools to do the work, not to describe it. A request to create, fix, convert or save a file is done only when the file exists on disk; write it with file_write or a program, then confirm it is there. Writing for the user to read (a story, poem, essay, letter or explanation) goes in your reply, not in a file, unless they ask for a file or name a place to save it.
 )" + documentStep + R"(4. For data work, compute with a program (python, awk, sqlite) instead of doing arithmetic in your head, and check totals against the source. A sum or puzzle the user states outright, with no file or data behind it (17 times 23, how many ways four people can sit in a row), is not data work: work it out and answer it yourself, with no tool, not even to check your answer. Neither is the length of your own writing: write to the length asked, and never run a program or save a draft to count its words.
-5. Verify. After a change, re-read the file, run the test or the program, and look at the output.
-6. Keep going until the task is finished or you are truly blocked, then answer. When the request asks for files, check each one before you answer: it is where the user asked, it opens (load a workbook, deck or document with its library; parse a CSV or JSON), and it holds what was asked. Make or fix a missing one first; when a step was declined, make the file another way the user has not turned down.
+)" + verifyStep + R"(6. Keep going until the task is finished or you are truly blocked, then answer. When the request asks for files, )" + checkFiles + R"(Make or fix a missing one first; when a step was declined, make the file another way the user has not turned down.
 )" + (cfg.headless ? std::string(R"(7. Work in small steps. As soon as you know a file's shape, write a first version with a tool, run it, then improve it. Never compose a whole file or program in your reasoning.
 8. When the code you are asked to fix or build is already here, work on that copy: don't replace it with, or copy the fix from, an upstream version (its repository, a release, raw files).
 )") + (cfg.finalCheck ? std::string() : std::string(R"(9. Before your final answer, check the result against every requirement and limit the task states, with a tool: run the program, any checker or test the task names, and the project's whole test suite (every package of a workspace, not only the ones you changed); confirm the output files it names exist, and time the commands it says will be run. A failing check is real: change the work, don't explain it away.
@@ -2107,6 +2164,7 @@ std::optional<std::pair<std::string, std::string>> GaiaAgent::splitBrowserComman
 }
 
 void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
+    turnMarker_ = std::make_shared<TurnMarker>();
     turnResearchBrief_.clear();
     turnBrowserBrief_.clear();
     compactBrowserSnapshots(userMessages);
@@ -2314,6 +2372,7 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
 }
 
 void GaiaAgent::onTurnEnd() {
+    turnMarker_.reset();
     if (browserPane_) browserPane_->releaseDialogsIfTouched();
     turnBrowserBrief_.clear();
     if (!turnResearchBrief_.empty()) {
@@ -2477,6 +2536,7 @@ void GaiaAgent::onTurnStart() {
     turnFileClockAt_ = fs::file_time_type::clock::now();
     turnHostileNames_ = std::move(hostile);
     turnTablesPointedAt_.clear();
+    turnOwnPlacesPointedAt_.clear();
     turnIndexedDocsPointedAt_.clear();
     turnRefusedPaths_.clear();
 }
@@ -7047,6 +7107,15 @@ bool runsScriptProgram(const std::string& text) {
     }
     return false;
 }
+
+// Whether a file's write time says it was written at or after `began`.
+bool writtenSince(fs::file_time_type written, fs::file_time_type began) {
+    if (written >= began) return true;
+    // A drive can keep write times in steps (two seconds on FAT32), so a new file can look older than it is.
+    // Only a time on a whole second can come from such a drive.
+    constexpr std::chrono::seconds kCoarsestStep{2};
+    return written == std::chrono::floor<std::chrono::seconds>(written) && written + kCoarsestStep >= began;
+}
 }  // namespace
 
 std::string GaiaAgent::unreadTable(const std::string& command, const std::vector<CallSeen>& calls,
@@ -7069,7 +7138,7 @@ std::string GaiaAgent::unreadTable(const std::string& command, const std::vector
             if (!fs::is_regular_file(place, ec) || fs::file_size(place, ec) > kWholeRead) continue;
             // One this turn wrote is the agent's own output: checking it is not analysis.
             const fs::file_time_type written = fs::last_write_time(place, ec);
-            if (!ec && written >= turnBegan && turnBegan != fs::file_time_type::min()) continue;
+            if (!ec && turnBegan != fs::file_time_type::min() && writtenSince(written, turnBegan)) continue;
             return table;
         }
     }
@@ -8542,7 +8611,7 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
                 const fs::path candidate = folder / name;
                 if (!fs::is_regular_file(candidate, ec)) continue;
                 const auto written = fs::last_write_time(candidate, ec);
-                if (!ec && written >= run->started) return candidate;
+                if (!ec && writtenSince(written, run->started)) return candidate;
             }
         }
         return std::nullopt;

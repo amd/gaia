@@ -96,6 +96,7 @@ import { getT, useT } from '../i18n/useT';
 import { STOP_GRACE_MS } from '../utils/turnEnding.core';
 import { TerminalToggle, useTerminalShortcut } from './terminal/TerminalToggle';
 import { useTerminalStore } from '../stores/terminalStore';
+import { openMessages } from '../services/messagePrefetch';
 
 const TerminalPanel = lazy(() => import('./terminal/TerminalPanel'));
 
@@ -348,7 +349,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     const total = await api.getMessageCount(sessionId);
                     if (cancelled || total === lastMsgCountRef.current || useChatStore.getState().isStreaming) return;
                 }
-                const data = await api.getMessages(sessionId);
+                const data = await (isInitial ? openMessages(sessionId) : api.getMessages(sessionId));
                 if (cancelled) return;
                 const msgs = fromApiMessages(data.messages);
                 if (isInitial && sentRef.current !== sentBefore) {

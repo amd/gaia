@@ -8,13 +8,19 @@
 #include "gaia_agent.h"
 
 #include <algorithm>
+#include <map>
+#include <set>
 #include <system_error>
 #include <utility>
 
 #include <gaia/approval_text.h>
 #include <gaia/file_tools.h>
+#include <gaia/security.h>
+#include <gaia/shell_guard.h>
 
+#include "bash_tools.h"
 #include "path_utils.h"
+#include "shell_words.h"
 #include "text_util.h"
 
 namespace fs = std::filesystem;
@@ -100,6 +106,7 @@ void GaiaAgent::setFileCards(FileCards cards) {
     toolRegistry().setConfirmRoute([this](const ToolInfo& tool, const json& args, const ToolConfirmCallback& ask) {
         return putFileCard(tool, args, ask);
     });
+    rebuildSystemPrompt();
 }
 
 bool GaiaAgent::cardsShown() const { return fileCards_.shown && fileCards_.shown() && !preApprovalActive(); }
@@ -129,6 +136,52 @@ bool GaiaAgent::holdsOnlyOurs(const std::string& folder) const {
         if (++files > madeFiles_.size() || fs::is_symlink(it->symlink_status(ec)) || ec || !madeHere(entry)) return false;
     }
     return !ec && files > 0;
+}
+
+namespace {
+// Whether `command` seems only to look at files. It decides where the model is pointed, never what may run.
+bool onlyLooks(const std::string& command, const std::string& cwd, const std::map<std::string, std::string>& env,
+               const Workspace& ws) {
+    static const std::set<std::string> lookers = {
+        "awk", "basename", "cat", "cd", "cksum", "cmp", "column", "cut", "diff", "dir", "dirname", "du", "echo", "egrep",
+        "false", "fgrep", "file", "find", "gawk", "grep", "head", "hexdump", "jq", "less", "ls", "md5sum", "more", "nl",
+        "od", "printf", "pwd", "realpath", "rg", "sed", "sha1sum", "sha256sum", "sort", "stat", "tac", "tail", "test",
+        "tr", "tree", "true", "type", "uniq", "wc", "xxd"};
+    size_t commands = 0;
+    for (const auto& words : detail::shellWords(command).segments) {
+        if (words.empty()) continue;
+        ++commands;
+        if (!lookers.count(detail::programName(words[0]))) return false;
+    }
+    if (commands == 0) return false;
+    const ShellJudgement judged = judgeShellCommand(command, cwd, env, &ws);
+    return judged.hidden.empty() && judged.written.empty() && judged.changed.empty();
+}
+}  // namespace
+
+// The file tools answer this from what GAIA wrote; the shell would ask for the whole folder first.
+std::string GaiaAgent::ownFilesReadNote(const std::string& command,
+                                        const std::function<std::string()>& outsidePlace) {
+    ShellSession& session = options_.shell ? *options_.shell : BashTools::defaultSession();
+    if (!workspace_ || !cardsShown() || madeFiles_.empty()) return "";
+    const bool posix = !BashTools::detectShell().empty();
+    const bool plainRead = isReadOnlyShellCommand(command, posix, session.cwd());
+    if (!plainRead &&
+        !(posix && onlyLooks(command, session.cwd(), session.environment(), *workspace_->forReading()))) {
+        return "";
+    }
+    const std::string asked = outsidePlace();
+    const std::string place = asked.empty() ? "" : nativePath(asked);
+    if (place.empty() || refusedThisTurn(place) || (fileCards_.covers && !fileCards_.covers(place))) return "";
+    const bool file = madeHere(place);
+    if (!file && !holdsOnlyOurs(place)) return "";
+    {
+        std::lock_guard<std::mutex> lock(turnListingMu_);
+        if (!turnOwnPlacesPointedAt_.insert(refusedPathKey(place)).second) return "";
+    }
+    return "Not run. " + place + (file ? " is a file you wrote" : " holds only files you wrote") +
+           ", so file_search lists it and file_read opens its files without asking the user. Use those instead." +
+           (plainRead ? "" : " Run this again only if the job needs what the command works out: the user is then asked.");
 }
 
 bool GaiaAgent::folderAnswered(const char* family, const std::string& target) const {
