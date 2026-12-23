@@ -72,6 +72,12 @@ These come from earlier passes that went wrong:
 - **Look before you pass.** Read every screenshot before you mark an item passed. A
   pass needs what you saw (`--note`) and, for anything visual, a saved image
   (`--evidence`).
+- **Copy a test home without its running state.** Delete `.gaia/host/*.json`, the locks,
+  `isolated-run.json` and `.gaia/lemonade/last_port.json` from the copy, or it drives the first
+  app's daemon and its older agent. Before testing, check the path of the running `gaiacpp`.
+- **A silent wait is your script until the screen says otherwise.** Permission buttons change
+  their words ("Save 8 files", "Allow for this chat"). A driver that meets one it doesn't know
+  stops and takes a picture.
 - **Match the evidence to the claim.** A check for "the answer kept its text" must look in
   the answer, not the whole page. A page-wide match once found the word in the question
   and passed an answer that had no text at all.
@@ -399,6 +405,8 @@ first), give the person the link, and update it after every round. If the person
 for "just the table in chat", do that instead. The report must say:
 
 - the verdict in one sentence, first
+- every round of the pass, newest on top, with every result, failed or not. The page title and
+  verdict name the newest RC, so nobody reads an old build's result as this one's
 - which build was tested, and how: packaged app, dev Electron, or browser pane
 - what was **not** tested, and why
 - every finding, with its issue, fix PR and retest result

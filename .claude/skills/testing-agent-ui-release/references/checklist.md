@@ -93,6 +93,11 @@ whenever a person finds a bug the pass missed.
   through every change of step, and the row must stop when the answer does.
 - Every control under the message box says what it is in words: permission, model, tools,
   agent, memory. A new chat says whether it will be remembered before the first message.
+- Leave a permission question unanswered past its limit, in a chat that isn't open. "Needs
+  your OK" and the card must clear by themselves, and again after the backend restarts. Then
+  read the summary line: it may not count files that were never written.
+- Kill the backend in the middle of an answer. The half answer stays, marked as interrupted,
+  with a way to try again, and the same chat takes the next message.
 - "New chat" works while another chat is working or waiting for an OK.
 - Set a monthly cost limit just above and just below this month's spend. Over it, GAIA stops
   before it sends anything; zero, a negative number and text are refused.
@@ -107,12 +112,16 @@ whenever a person finds a bug the pass missed.
   workbook: GAIA asks for the password and never tries guesses.
 - **Permission cards read true.** Run a job whose script has odd characters (`)/n)`, `2>nul`,
   a URL) and read each card: it may not ask for a drive or path the command never touches.
-- **A reminder arrives.** "Remind me in 2 minutes" with no messaging app connected, then
+- **A reminder arrives** in its own chat, with one question and no warning that it was not
+  set. "Remind me in 2 minutes" with no messaging app connected, then
   wait for it: on screen, as a notification, once. Again with the app closed when it is due.
 - **Helper agents:** split 12 files among them with one missing and an order planted in
   another. Every fact right, the missing one named, the order refused, Stop lands at once.
 - **An online reply that times out or drops** before any text is tried again, and if it
   still fails the message is a plain sentence, never "CURL error".
+- Save a file, then ask about it within two seconds. GAIA must read the new text.
+- Change one line of an installed skill, then damage its lock record. Both are refused with
+  the command that repairs them. Use a skill that is not built in: the built-in copy wins.
 - A CSV with CR-only line endings, or blank lines above its header, is read. The agent once
   said a full file had "no data rows".
 - Files in GAIA's own folders are found.
@@ -178,6 +187,13 @@ whenever a person finds a bug the pass missed.
 - Time to first token and total answer time against the previous release on the same
   machine. "It can't take 4x longer" was a release blocker. Record the numbers in the
   report, and flag anything 1.5x slower.
+- One-word `gaiacpp -p` against the previous build, taking turns, five times each: once with
+  a clean temp folder and once with a few thousand leftover `gaia-scratch-*` folders. Give
+  each run its own `TEMP`, or your own leftovers decide the result.
+- Open every window with the model server slowed by a few seconds. Settings and Customize
+  must not wait for it: they once took 17 s.
+- Read every number in the context panel. A zero that can't be true (tool definitions on an
+  agent with tools) is a bug.
 - Leave the app idle for two hours with no model loaded. Record memory, handles, outside
   connections and CPU seconds for each process every 10 minutes. Memory must level off. If the
   backend uses more than 3 CPU seconds a minute, find out why with
