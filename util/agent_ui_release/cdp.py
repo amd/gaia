@@ -154,8 +154,13 @@ CLICK_JS = """(() => {
            .concat(els.filter(e => (e.innerText || e.getAttribute('aria-label') || '').toLowerCase().includes(want)));
   };
   let hit = find(top || document);
-  // A permission card sits in the chat and blocks nothing, so the rest of the page still counts.
+  // A popover or a permission card doesn't cover the page: what a mouse can reach still counts.
+  const reachable = e => {
+    const r = e.getBoundingClientRect();
+    return e.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+  };
   if (!hit.length && dialogs.every(d => d.matches('.perm-card'))) hit = find(document);
+  if (!hit.length && !dialogs.some(d => d.matches('[aria-modal=true]'))) hit = find(document).filter(reachable);
   if (!hit.length) return null;
   if (hit[0].disabled || hit[0].getAttribute('aria-disabled') === 'true') return false;
   hit[0].click();

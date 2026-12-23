@@ -53,6 +53,10 @@ whenever a person finds a bug the pass missed.
 - After a relaunch, the app reopens on the last model and the last chat, at the same zoom.
   The backend's port changes on each start, so anything the page stores by address is lost.
   Then put a word and a huge number in the saved value: the window still opens usable.
+- Repeat every "kept after a restart" check after a **backend** crash with the window open.
+  The page swaps in the new port without loading again: zoom kept on a relaunch, but after a
+  crash Ctrl + made the window smaller and was forgotten. Use real key presses for window
+  shortcuts; keys sent over DevTools don't always reach them.
 - Start GAIA in the tray (sign-in start), never open the window, and ask it from another
   surface to click something in GAIA Browser. The click lands, or GAIA asks you to open the
   window after one try. Open it by starting the app again, not by forcing the window visible:
@@ -117,6 +121,10 @@ whenever a person finds a bug the pass missed.
 
 ## Agent and files
 
+- **Ask GAIA about its own state right after changing it, and compare.** Load a skill, then ask
+  which skills are loaded; save a memory, then list memories; index a file, then list files.
+  `load_skill` worked while `list_skills` said `loaded: false`, and GAIA told people so. A
+  passing answer can hide it: read the whole reply for "the two disagree".
 - Names and icons a model makes (chat titles, icons, summaries) on the smallest model too,
   with the same 50 real questions as the last round. A prompt that asks for two things at once
   improved the bigger models and made Qwen3.5 2B's names worse.
@@ -226,6 +234,8 @@ whenever a person finds a bug the pass missed.
 
 ## Terminal app and servers
 
+- Start the agent with thousands of old GAIA folders in a throwaway temp folder. Startup must
+  not wait for the cleanup.
 - **Run every install command the docs advertise, on an empty profile, up to a first answer.**
   Search the docs for `npx`, `pip install`, `install.ps1` and `install.sh`. `npx @amd-gaia/gaia`
   fetched an agent GAIA no longer starts and an old terminal app, so new users got
