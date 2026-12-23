@@ -1108,14 +1108,14 @@ bool isAttested(const LockEntry& entry) {
 
 std::string driftRemediation(const LockEntry& entry, bool fatal) {
     if (fatal) {
-        return "Reinstall the attested copy with 'gaia skill install " + entry.name +
-               " --force'. If you meant to edit it, 'gaia skill remove " + entry.name +
+        return "Reinstall the attested copy with 'gaiacpp skills install " + entry.name +
+               "'. If you meant to edit it, 'gaiacpp skills remove " + entry.name +
                "' then 'gaia skill import <dir>' re-stamps it '" + kLowestTier +
                "' — a modified skill cannot keep the tier its signature earned.";
     }
     const std::string undo =
         entry.source == kSourceHub
-            ? "reinstall with 'gaia skill install " + entry.name + " --force' or remove it with 'gaia skill remove " +
+            ? "reinstall with 'gaiacpp skills install " + entry.name + "' or remove it with 'gaiacpp skills remove " +
                   entry.name + "'"
             : "inspect " + (entry.path.empty() ? entry.name : entry.path) + " and restore it from your own copy";
     return "If you made this change, record it with 'gaia skill lock --relock'. If you did not, " + undo + ".";
@@ -1149,8 +1149,8 @@ std::vector<Drift> lockDrifts(const LockEntry& entry, const Skill& skill, const 
             {false,
              std::string(kLockFilename) + " has no content digest for '" + entry.name +
                  "', so its files cannot be checked for tampering.",
-             attested ? "This entry predates digest recording. Reinstall it with 'gaia skill install " + entry.name +
-                            " --force' to take the digest from the hub's own verified bytes — 'gaia skill lock "
+             attested ? "This entry predates digest recording. Reinstall it with 'gaiacpp skills install " + entry.name +
+                            "' to take the digest from the hub's own verified bytes — 'gaia skill lock "
                             "--relock' refuses to stamp one over bytes no signature covered."
                       : std::string("This entry predates digest recording. Record it with 'gaia skill lock "
                                     "--relock'.")});
@@ -1162,7 +1162,7 @@ std::vector<Drift> lockDrifts(const LockEntry& entry, const Skill& skill, const 
     if (recorded == kLegacyDigestEngine && digestSkillFolder(directory, true) == entry.contentDigest) {
         const std::string remedy =
             entry.source == kSourceHub
-                ? "'gaia skill install " + entry.name + " --force'"
+                ? "'gaiacpp skills install " + entry.name + "'"
                 : entry.captured ? "'gaia skill lock --relock' then 'gaia skill promote " + entry.name + "'"
                                  : std::string("'gaia skill lock --relock'");
         found.push_back({false,

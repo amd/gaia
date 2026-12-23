@@ -992,7 +992,7 @@ TEST(SkillLockTest, LoadsASkillPythonInstalledAndRefusesItAfterOneByteChanges) {
     EXPECT_NE(why.find("Refusing to load skill 'lock-demo': it no longer matches skill-lock.json."), std::string::npos)
         << why;
     EXPECT_NE(why.find("no longer hash to the digest recorded at install"), std::string::npos) << why;
-    EXPECT_NE(why.find("gaia skill install lock-demo --force"), std::string::npos) << why;
+    EXPECT_NE(why.find("gaiacpp skills install lock-demo"), std::string::npos) << why;
     EXPECT_EQ(reg.executeTool("load_skill", json{{"name", "lock-demo"}})["status"], "error");
     EXPECT_THROW(lib.activateSkill("lock-demo"), SkillError) << "a /name command goes through the same check";
     EXPECT_THROW(lib.loadSkill("lock-demo"), SkillError) << "and so does a configured skill set";
