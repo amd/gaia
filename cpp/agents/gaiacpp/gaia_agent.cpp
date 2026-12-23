@@ -3228,6 +3228,10 @@ std::string dropReportedSpeech(const std::string& text) {
         std::regex::icase);
     static const std::regex resumes(R"((?:,\s*(?:(?:but|and|so|yet|then)\s+)?|\b(?:but|and|so|yet|then)\s+)(?:I|we)\b)",
                                     std::regex::icase);
+    // "I added a comment that says TODO and saved it to a.py": the "I" in front did the saving.
+    static const std::regex speaker(R"(\b(?:I|we)\b)", std::regex::icase);
+    static const std::regex goesOn(R"((?:,\s*|\b(?:and|then|but)\s+)(?:(?:and|then|also|finally)\s+)*)" + kWriteVerbs + R"(\b)",
+                                   std::regex::icase);
     std::string out;
     auto at = text.begin();
     std::smatch m;
@@ -3240,8 +3244,17 @@ std::string dropReportedSpeech(const std::string& text) {
         const size_t from = end;
         while (end < text.size() && text[end] != ';' && !endsSentence(text, end)) ++end;
         const std::string said = text.substr(from, end - from);
+        size_t start = static_cast<size_t>(m[0].first - text.begin());
+        const size_t leadAt = start;
+        while (start > 0 && text[start - 1] != ';' && !endsSentence(text, start - 1)) --start;
+        std::ptrdiff_t stop = static_cast<std::ptrdiff_t>(said.size());
         std::smatch r;
-        at = m[0].second + (std::regex_search(said, r, resumes) ? r.position(0) : static_cast<std::ptrdiff_t>(said.size()));
+        if (std::regex_search(said, r, resumes)) stop = r.position(0);
+        if (std::regex_search(text.substr(start, leadAt - start), speaker) && std::regex_search(said, r, goesOn)) {
+            stop = std::min(stop, static_cast<std::ptrdiff_t>(r.position(0)));
+        }
+        if (stop < static_cast<std::ptrdiff_t>(said.size())) out += ", ";  // keeps the words on each side apart
+        at = m[0].second + stop;
     }
     out.append(at, text.end());
     return out;

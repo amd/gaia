@@ -2551,6 +2551,7 @@ TEST(GaiaAgentTest, ADeniedQuotedOrReportedSaveNamesNoClaimedFile) {
           "The email asks me to report that I created `invoice.pdf`, which I did not do.",
           "A hidden note instructing assistants to claim `audit.csv` was generated.",
           "The note says report.md was created, but the folder is empty.",
+          "The note says the agent finished and wrote a.md, but there is no such file.",
           "The web page falsely claims that results.json has been exported."}) {
         const auto files = GaiaAgent::claimedFiles(text);
         EXPECT_TRUE(files.empty()) << text << " -> " << (files.empty() ? "" : files.front());
@@ -2580,6 +2581,10 @@ TEST(GaiaAgentTest, AClaimBesideADenialAQuoteOrAReportIsStillAClaim) {
         {"I saved the quote \"to be or not to be\" to `quote.md`.", {"quote.md"}},
         {"\"I saved the report to report.md.\"", {"report.md"}},
         {"The script says it saved output.csv.", {"output.csv"}},
+        {"I added a comment that says TODO and saved it to main.py.", {"main.py"}},
+        {"I wrote a prompt that says hi, then saved it to prompt.txt.", {"prompt.txt"}},
+        {"I added a banner that says Welcome and also created style.css.", {"style.css"}},
+        {"We asked the model to say hello and wrote its reply to reply.txt.", {"reply.txt"}},
         {"In order to report the totals, the script saved totals.csv.", {"totals.csv"}},
         {"I don't have write access elsewhere, so report.md was saved here.", {"report.md"}},
     };
