@@ -41,8 +41,6 @@ namespace {
 constexpr int kManifestVersion = 1;
 constexpr std::size_t kMaxDetailBytes = 500;
 
-thread_local TurnRecorder* t_recorder = nullptr;
-
 std::string cleanUtf8(const std::string& text) {
     std::string out;
     for (std::size_t i = 0; i < text.size();) {
@@ -610,29 +608,16 @@ void TurnRecorder::finish() {
 // The current turn
 // ---------------------------------------------------------------------------
 
-FileChangeScope::FileChangeScope(std::shared_ptr<TurnRecorder> recorder)
-    : recorder_(std::move(recorder)), previous_(t_recorder) {
-    if (recorder_) t_recorder = recorder_.get();
-}
-
-FileChangeScope::~FileChangeScope() { t_recorder = previous_; }
-
-TurnRecorder* FileChangeScope::current() { return t_recorder; }
-
 void beforeFileChange(const std::string& path, const std::string& tool) {
-    if (t_recorder) t_recorder->capture(path, tool);
-}
-
-void noteUntrackedWork(const std::string& kind, const std::string& detail) {
-    if (t_recorder) t_recorder->noteUntracked(kind, detail);
+    if (TurnRecorder* turn = FileChangeScope::current()) turn->capture(path, tool);
 }
 
 std::optional<FolderWatch> watchFolder(const std::string& folder, const std::string& tool, FolderWatchLimits& left,
                                        bool* partial) {
-    if (!t_recorder) return std::nullopt;
+    if (!FileChangeScope::current()) return std::nullopt;
     const fs::path real = realPath(fs::u8path(folder));
     const auto listing = walkFolder(real, &left);
-    if (!listing || !t_recorder->captureFolderFiles(listing->files, tool)) return std::nullopt;
+    if (!listing || !FileChangeScope::current()->captureFolderFiles(listing->files, tool)) return std::nullopt;
     left.files -= listing->files.size();
     left.bytes -= listing->bytes;
     if (partial) {
@@ -654,7 +639,7 @@ std::optional<FolderWatch> watchFolder(const std::string& folder, const std::str
 }
 
 void noteFolderChanges(const FolderWatch& watch) {
-    if (!t_recorder) return;
+    if (!FileChangeScope::current()) return;
     std::error_code ec;
     const fs::path folder = fs::u8path(watch.folder);
     if (!fs::is_directory(folder, ec)) return;
@@ -672,11 +657,11 @@ void noteFolderChanges(const FolderWatch& watch) {
         std::reverse(made.begin(), made.end());
         created.emplace_back(file, std::move(made));
     }
-    t_recorder->noteCreated(created, watch.tool);
+    FileChangeScope::current()->noteCreated(created, watch.tool);
 }
 
 bool noteNewFolder(const std::string& folder, const std::vector<std::string>& missingBefore, const std::string& tool) {
-    if (!t_recorder) return true;
+    if (!FileChangeScope::current()) return true;
     const FolderWatchLimits limits;
     const fs::path real = realPath(fs::u8path(folder));
     const auto listing = walkFolder(real, &limits);
@@ -692,7 +677,7 @@ bool noteNewFolder(const std::string& folder, const std::vector<std::string>& mi
         std::reverse(made.begin(), made.end());
         created.emplace_back(file, std::move(made));
     }
-    t_recorder->noteCreated(created, tool);
+    FileChangeScope::current()->noteCreated(created, tool);
     return true;
 }
 

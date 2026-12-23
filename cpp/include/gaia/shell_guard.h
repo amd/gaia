@@ -34,6 +34,8 @@ class Workspace;
 struct ShellWrites {
     /// Files and folders written, made, moved or deleted, wildcards expanded.
     std::vector<std::string> paths;
+    /// What mkdir and touch name. A folder already there is left as it is.
+    std::vector<std::string> made;
     /// For cp and mv: the destination, and the names that land in it when it is a folder.
     std::vector<std::pair<std::string, std::vector<std::string>>> into;
     /// Nothing else on the line can change a file.

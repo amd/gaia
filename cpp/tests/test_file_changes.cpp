@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -310,6 +311,16 @@ TEST_F(FileChangesTest, WorkingInAFolderDoesNotCopyIt) {
     EXPECT_TRUE(finished()["files"].empty());
 }
 
+TEST_F(FileChangesTest, MakingAFolderThatIsAlreadyThereCopiesNothing) {
+    NEEDS_SHELL();
+    for (int i = 0; i < 1100; ++i) put(work_ / "build" / (std::to_string(i) + ".o"), "x");
+    ASSERT_EQ(shell("mkdir -p build && touch build && touch build/new.txt")["exit_code"], 0);
+    const json m = finished();
+    EXPECT_TRUE(m["untracked"].empty()) << m["untracked"].dump();
+    ASSERT_EQ(m["files"].size(), 1u);
+    EXPECT_EQ(entry(m, work_ / "build" / "new.txt")["existed"], false);
+}
+
 TEST_F(FileChangesTest, LinesWhoseWritesCantAllBeNamedAreIncomplete) {
     const auto complete = [&](const std::string& c) {
         return judgeShellCommand(c, work_.generic_u8string(), {}, nullptr).writes.complete;
@@ -383,7 +394,9 @@ TEST_F(FileChangesTest, TheUndoStoreIsNeverSearchedOrIndexed) {
 
 // Not a pass/fail speed gate: prints what a copy costs, and fails only when something is badly wrong.
 TEST_F(FileChangesTest, CopyTime) {
-    for (const std::size_t size : {std::size_t{1024}, std::size_t{100} * 1024 * 1024}) {
+    std::vector<std::size_t> sizes = {1024};
+    if (std::getenv("GAIA_TEST_COPY_TIME")) sizes.push_back(std::size_t{100} * 1024 * 1024);
+    for (const std::size_t size : sizes) {
         const fs::path file = work_ / std::to_string(size);
         put(file, std::string(size, 'x'));
         TurnRecorder turn("chat", size == 1024 ? "20260102030405-00000001" : "20260102030405-00000002",

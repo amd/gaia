@@ -174,6 +174,11 @@ public:
             if (landing != landings.end() && landing->second-- > 0) continue;
             before(hostPath(path));
         }
+        for (const auto& path : judged.writes.made) {
+            const std::string host = hostPath(path);
+            std::error_code ec;
+            if (!host.empty() && !fs::is_directory(fs::u8path(host), ec)) before(host);
+        }
         if (complete_) return;
         noteUntrackedWork("shell", command);
         // Inline code (python -c, a heredoc) counts; a plain `cd "C:/project"` must not copy the project.

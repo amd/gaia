@@ -319,6 +319,7 @@ add_library(gaia_core
     src/sse_parser.cpp
     src/process.cpp
     src/child_env.cpp
+    src/file_change_scope.cpp
     src/file_changes.cpp
     src/file_tools.cpp
     src/ignore.cpp

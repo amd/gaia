@@ -46,6 +46,7 @@ public:
 
     /// Throws FileChangeError for a bad id or an empty root.
     TurnRecorder(const std::string& sessionId, const std::string& turnId, const std::string& root = defaultRoot());
+    virtual ~TurnRecorder() = default;
 
     /// Save `path` as it is now, or note that it doesn't exist yet, unless this turn already did.
     void capture(const std::string& path, const std::string& tool);
@@ -59,7 +60,8 @@ public:
                      const std::string& tool);
 
     /// Work no copy was kept for: the turn is shown as "undo may be incomplete".
-    void noteUntracked(const std::string& kind, const std::string& detail);
+    /// Virtual so an agent that never records doesn't link the recorder.
+    virtual void noteUntracked(const std::string& kind, const std::string& detail);
 
     /// Save the state the turn left each file in. A turn that changed nothing leaves no record.
     void finish();

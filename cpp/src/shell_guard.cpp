@@ -1382,7 +1382,8 @@ private:
     // A word a program treats as a file or folder.
     void path(const Field& field, const State& st, bool write = false) {
         if (write || alters_) {
-            for (auto& place : placesOf(field, st)) out_.writes.paths.push_back(std::move(place));
+            auto& list = makes_ ? out_.writes.made : out_.writes.paths;
+            for (auto& place : placesOf(field, st)) list.push_back(std::move(place));
         }
         if (write && !field.unknown && !field.wildcard && out_.written.size() < 64) {
             for (const auto& base : st.folders) out_.written.push_back(joined(base, field.text()));
@@ -2338,6 +2339,7 @@ private:
         const auto text = [&](size_t i) { return fields[i].unknown ? std::string() : fields[i].text(); };
         changing_ = changingPrograms().count(name) > 0;
         alters_ = alteringPrograms().count(name) > 0;
+        makes_ = name == "mkdir" || name == "touch";
         std::string shortFlags;
         bool dereference = false, expression = false, scriptFile = false, recursive = false, keepsLinks = false, symbolic = false;
         // Harmless options that are the start of one in the list below, by the programs that have them.
@@ -2824,7 +2826,7 @@ private:
         const bool afterLeadingCd = leadingCd_;
         leadingCd_ = false;
         if (++commands_ > 1 && !afterLeadingCd) out_.compound = true;
-        changing_ = alters_ = false;
+        changing_ = alters_ = makes_ = false;
         // This command, for a refusal to quote; a substitution judged inside it restores it.
         std::string mine;
         for (const auto& [name, word] : assigns) mine += (mine.empty() ? "" : " ") + name + "=" + written(word);
@@ -2967,6 +2969,7 @@ private:
     bool control_ = false;  // an if, a loop or a group was seen: a command may be skipped or repeated
     bool changing_ = false;  // the program being judged makes or changes the files it names
     bool alters_ = false;    // ...and every file it names is made, moved or deleted
+    bool makes_ = false;     // ...or only made: mkdir, touch
     bool reader_ = true;     // the program being judged only reads (pureReaders()), so may read a read-only folder
     std::vector<std::string> searchPath_;
     std::vector<std::string> endings_{""};  // what the shell may add to a program's name
