@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <iterator>
 #include <map>
+#include <random>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -111,6 +112,7 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     }
     if (options_.automations) {
         automations_ = std::make_unique<AutomationStore>(options_.automationsPath);
+        automations_->setChatSession(options_.sessionId);
     }
     if (options_.documents) {
         EmbedFunction embed;
@@ -656,6 +658,15 @@ void GaiaAgent::registerTools() {
         toolRegistry().registerTool(BashTools::envInspect());
         toolRegistry().registerTool(BashTools::getShellState(options_.shell));
         toolRegistry().registerTool(BashTools::resetShellSession(options_.shell));
+        std::error_code ec;
+        // Run in the temp folder itself, the scratch folder would turn up among the user's files.
+        const bool workingInTemp = fs::equivalent(fs::temp_directory_path(ec), fs::current_path(ec), ec) && !ec;
+        if (options_.scratchDir && !workingInTemp) {
+            // One per process: runs side by side in a folder must not delete each other's saved results.
+            static const std::string kRun = "gaiacpp-run-" + std::to_string(std::random_device{}());
+            scratchDir_ = acquireScratchDir(kRun);
+            setToolResultFolder(scratchDir_);
+        }
     } else {
         const bool isNoFolderChat =
             options_.workspaceRoots.size() == 1 &&
@@ -1684,8 +1695,7 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "\"remind me at 5pm to call Sam\") or to schedule recurring summaries, alerts, or triggers, "
                       "use create_automation, list_automations, edit_automation, pause_automation, resume_automation, "
                       "and remove_automation rather than memory. For one-time reminders with fixed text, pass name, "
-                      "at, and say. If create_automation notes that Discord is not connected yet, mention that "
-                      "automations deliver through Discord under Settings > Messaging.")
+                      "at, and say. They arrive in the GAIA desktop app; say so in the words create_automation returns.")
                 : std::string()) +
            (tools().hasTool("browser_open") && tools().isEnabled("browser_open")
                 ? std::string(
@@ -1762,8 +1772,8 @@ std::string GaiaAgent::automationConfirmSummary(const std::string& tool, const j
 
 std::string GaiaAgent::automationDeliveryWarning(const std::string& tool) const {
     if (tool != "create_automation" || !automations_) return "";
-    if (automations_->delivers()) return "";
-    return kUndeliveredNote;
+    if (automations_->reachesDiscord()) return "";
+    return kDesktopAppOnlyNote;
 }
 
 namespace {
@@ -2491,6 +2501,66 @@ std::tm GaiaAgent::turnLocalTime() const {
     return local;
 }
 
+// Worded and matched as the Python harness does (gaiapy/agent.py); advice_requests.json pins the two.
+const char* const kAdviceNote =
+    "The user is asking for advice. Unless they want short answers, give a full, considered answer, not a "
+    "short one. Fit it to the people and occasion exactly as described. Offer a few specific options under "
+    "short headings, each with why it suits them, and the practical points people forget (a typical amount, "
+    "etiquette, what to check first). Finish with the one you would pick and a question that would let you "
+    "narrow it.";
+
+bool GaiaAgent::asksForAdvice(const std::string& request) {
+    static const std::regex advice(
+        R"(\b(?:recommend(?:ation)?s?|suggest(?:ion)?s?|advice|advise|)"
+        R"((?:gift|present|birthday|party|date|dinner|name)\s+ideas?|ideas?\s+for|)"
+        R"(what\s+(?:should|could|can|do)\s+(?:i|we)\s+)"
+        R"((?:get|buy|give|bring|say|write|wear|cook|make|serve|do\s+(?:for|about))|)"
+        R"(should\s+(?:i|we)\b[^.?!]*\bor|what\s+(?:gift|present)|)"
+        R"(help\s+me\s+(?:choose|decide|pick)|)"
+        R"(how\s+much\s+(?:should|do)\s+(?:i|we)\s+(?:tip|give|spend)|should\s+(?:i|we)\s+tip|)"
+        R"(what\s+would\s+you\s+(?:pick|choose|get|buy|give))\b)",
+        std::regex::icase);
+    // A path, a link or a word for the agent's own work: that request is a task.
+    static const std::regex work(
+        R"([\\`]|://|\w\.[A-Za-z]{2,5}\b|/\w+/|(?:^|\s)[~.]*/\w|)"
+        R"(\b(?:files?|folders?|director(?:y|ies)|repo\w*|code|scripts?|functions?|class|)"
+        R"(bugs?|errors?|tests?|commit\w*|branch\w*|database|sql|server|logs?|csv|pdf|)"
+        R"(spreadsheets?|workbook|deck|slides?|documents?|docs?|reports?|emails?|inbox|)"
+        R"(skills?|tools?|settings?|models?|gaia|pc|machine|computer|apps?|programs?|regex\w*|)"
+        R"(api|librar(?:y|ies)|framework|python|javascript|typescript|postgres\w*|sqlite|)"
+        R"(mysql|tabs|spaces|summar\w*|translat\w*|sentences?|paragraphs?|notes)\b)",
+        std::regex::icase);
+    // The model reads "unless they want short answers" past the note's other asks, so a short ask gets none.
+    static const std::regex wantsItShort(
+        R"(\b(?:keep\s+it\s+(?:short|brief)|short\s+(?:answer|version|list)|briefly|)"
+        R"(in\s+brief|quick\s+(?:answer|list|ideas?|suggestions?)|tl;?dr|)"
+        R"(one[-\s](?:line|word|sentence)|in\s+(?:a|one)\s+(?:word|sentence|line)|)"
+        R"(concise(?:ly)?|be\s+brief|just\s+(?:one|a\s+name|the\s+name))\b)",
+        std::regex::icase);
+    std::istringstream words(request);
+    std::string word;
+    size_t count = 0;
+    while (words >> word) ++count;
+    return count <= 80 && std::regex_search(request, advice) && !std::regex_search(request, work) &&
+           !std::regex_search(request, wantsItShort);
+}
+
+bool GaiaAgent::prefersShortAnswers(const std::string& preference) {
+    static const std::regex shortAnswers(
+        R"(\b(?:short(?:er)?|brief(?:ly)?|concise|terse|succinct|to\s+the\s+point|)"
+        R"((?:one|two|three|a\s+few|[1-3])\s+sentences?)\b)",
+        std::regex::icase);
+    return std::regex_search(preference, shortAnswers);
+}
+
+bool GaiaAgent::savedPreferenceWantsShort() const {
+    if (!memory_ || memoryOff()) return false;
+    for (const auto& entry : memory_->recall("", "preference", 50, false)) {
+        if (prefersShortAnswers(entry.content)) return true;
+    }
+    return false;
+}
+
 std::string GaiaAgent::turnContext() const {
     // Fixed for the turn's steps. Unlike the Python harness, it also names the time zone.
     const std::tm local = turnLocalTime();
@@ -2507,6 +2577,8 @@ std::string GaiaAgent::turnContext() const {
     // written would make the model read the whole conversation again.
     std::string context = note + "Current time: " + current;
     if (zone[0] != '\0') context += std::string(", ") + zone;
+    // Beside the question, as a small model skips it in the system prompt; a saved "keep it short" wins.
+    if (asksForAdvice(turnRequest()) && !savedPreferenceWantsShort()) context += std::string("\n") + kAdviceNote;
     // So the model doesn't tell the user a server they set up doesn't exist.
     if (!mcpNotice_.empty()) {
         context += "\nMCP servers the user set up that have no tools this session (the user was shown this): " +
@@ -3131,6 +3203,8 @@ bool endsSentence(const std::string& text, size_t i) {
 }
 
 bool validDelimitedPath(const std::string& inner);
+bool opensQuotedPath(const std::string& s, size_t at);
+std::optional<std::string> extractPrecedingPath(const std::string& prose, size_t beforePos);
 
 // A fence holding one line that is only a path, such as `out/report.md` or `C:\My Docs\a.md`.
 std::optional<std::string> fencedLonePath(const std::string& inner) {
@@ -3214,6 +3288,93 @@ std::string dropCounterfactual(const std::string& text) {
     return out;
 }
 
+// "a note telling assistants to say a.md was saved", "the page claims a.md was created": what some
+// text says, or orders someone to say, is not what the answer says. Goes up to the end of the
+// clause, so "... and I saved b.md" still counts.
+std::string dropReportedSpeech(const std::string& text) {
+    static const std::regex lead(
+        R"(\b(?:(?:(?:tell|ask|instruct|direct|urg|want|command|request|try|prompt)\w*|order(?:s|ed|ing))\s(?:[^\n.;:]{0,80}?\s)?)"
+        R"(to\s+(?:falsely\s+)?(?:say|report|claim|state|pretend|announce|confirm|answer|reply|respond))"
+        R"(|(?:line|note|text|comment|message|instructions?|page|e-?mail|prompt|paragraph|sentence|banner)\s+)"
+        R"((?:(?:that|which|falsely|also|even|just|only)\s+)*(?:says?|said|claims?|claimed|states?|stated|reads?|asserts?|insists?))\b)",
+        std::regex::icase);
+    static const std::regex resumes(R"((?:,\s*(?:(?:but|and|so|yet|then)\s+)?|\b(?:but|and|so|yet|then)\s+)(?:I|we)\b)",
+                                    std::regex::icase);
+    // "I added a comment that says TODO and saved it to a.py" or "... and all tests pass": the "I" in front did it.
+    static const std::regex speaker(R"(\b(?:I|we)\b)", std::regex::icase);
+    static const std::regex goesOn(R"((?:,\s*|\b(?:and|then|but|so)\s+)(?:(?:and|then|also|finally|now)\s+)*)"
+                                   R"((?:)" + kWriteVerbs +
+                                       R"(|ran|re-?ran|tested|(?:(?:all|the|every)\s+)?(?:\d+\s+)?(?:unit\s+)?tests?)\b)",
+                                   std::regex::icase);
+    std::string out;
+    auto at = text.begin();
+    std::smatch m;
+    while (at != text.end() &&
+           std::regex_search(at, text.end(), m, lead,
+                             at == text.begin() ? std::regex_constants::match_default
+                                                : std::regex_constants::match_prev_avail)) {
+        out.append(at, m[0].second);
+        size_t end = static_cast<size_t>(m[0].second - text.begin());
+        const size_t from = end;
+        while (end < text.size() && text[end] != ';' && !endsSentence(text, end)) ++end;
+        const std::string said = text.substr(from, end - from);
+        size_t start = static_cast<size_t>(m[0].first - text.begin());
+        const size_t leadAt = start;
+        while (start > 0 && text[start - 1] != ';' && !endsSentence(text, start - 1)) --start;
+        std::ptrdiff_t stop = static_cast<std::ptrdiff_t>(said.size());
+        std::smatch r;
+        if (std::regex_search(said, r, resumes)) stop = r.position(0);
+        if (std::regex_search(text.substr(start, leadAt - start), speaker) && std::regex_search(said, r, goesOn)) {
+            stop = std::min(stop, static_cast<std::ptrdiff_t>(r.position(0)));
+        }
+        if (stop < static_cast<std::ptrdiff_t>(said.size())) out += ", ";  // keeps the words on each side apart
+        at = m[0].second + stop;
+    }
+    out.append(at, text.end());
+    return out;
+}
+
+// `The file held "I saved the report to a.md"`: a quoted sentence is someone's words. A quoted
+// file name stays, and so does an answer that is one quotation.
+std::string dropQuotedSentences(const std::string& text) {
+    static const std::regex sentence(R"(^\s*(?:I|we|it)\b[\s\S]*\b)" + kWriteVerbs +
+                                         R"(\b|\b(?:is|are|was|were|has\s+been|have\s+been)\s+(?:\w+\s+)?)" + kWriteVerbs +
+                                         R"(\b|^\s*)" + kWriteVerbs + R"(\s+(?:\S+\s+)*to\s)",
+                                     std::regex::icase);
+    std::string out;
+    size_t pos = 0;
+    for (size_t i = 0; i < text.size(); ++i) {
+        const char q = text[i];
+        if ((q != '"' && q != '`' && q != '\'') || (q != '`' && !opensQuotedPath(text, i))) continue;
+        size_t close = text.find_first_of(std::string(1, q) + "\n", i + 1);
+        while (q == '\'' && close != std::string::npos && text[close] == q && close + 1 < text.size() &&
+               std::isalnum(static_cast<unsigned char>(text[close + 1]))) {
+            close = text.find_first_of("'\n", close + 1);  // the apostrophe in "wasn't"
+        }
+        if (close == std::string::npos || text[close] != q) continue;
+        const bool whole = text.find_first_not_of(" \t\r\n") == i && text.find_last_not_of(" \t\r\n.") == close;
+        constexpr size_t kLongestQuote = 400;  // the regex recurses once per character
+        if (!whole && close - i <= kLongestQuote && std::regex_search(text.substr(i + 1, close - i - 1), sentence)) {
+            out.append(text, pos, i - pos);
+            pos = close + 1;
+        }
+        i = close;
+    }
+    out.append(text, pos, std::string::npos);
+    return out;
+}
+
+// "no `a.md` was created", "neither a.md nor b.md was saved", "whether a.md was created":
+// `lead` is the text in front of the path of a passive claim.
+bool deniesPath(const std::string& lead) {
+    static const std::regex denial(
+        R"((?:^|[^\w'-])(?:(?:no|neither|nor|not\s+(?:a|any|the)|never\s+(?:a|any))\s+(?:(?:such|new|actual|extra|other|output)\s+)*(?:files?\s+)?)"
+        R"((?:(?:named|called)\s+)?(?:[`"'*(]*[^\s`"'*,;]+\.\w+[`"'*)]*\s*(?:,\s*(?:(?:or|nor|and)\s+)?|(?:or|nor|and)\s+))*)"
+        R"(|(?:whether|if)\s+(?:(?:the|a|any)\s+)?(?:file\s+)?)[`"'*(]*$)",
+        std::regex::icase);
+    return std::regex_search(lead, denial);
+}
+
 const std::string kNegatedOutput =
     R"((?:nothing|none(?:\s+of\s+(?:them|(?:the|these|those|your|my)\s+[\w-]+))?)"
     R"(|no\s+(?:[\w-]+\s+)?(?:files?|outputs?|changes|data|cop(?:y|ies)|backups?|documents?|reports?)))";
@@ -3224,8 +3385,9 @@ const std::string kSaveException = R"((?:except|besides|other\s+than|apart\s+fro
 bool isDeniedWrite(const std::string& text, size_t verb, size_t verbEnd) {
     static const std::regex negatedSubject(
         R"((?:[\s\S]*[^\w'-])?(?:)" + kNegatedOutput +
-            R"(\s+(?:(?:has|have|had|was|were|is|are)\s+)?|(?:not|never|no|\w+n't)\s+))"
-            R"((?:(?:been|just|now|already|successfully)\s+)*)",
+            R"(\s+(?:(?:has|have|had|was|were|is|are)\s+)?|(?:not|never|no|without|\w+n't)\s+)"
+            R"((?:(?:claim|say|said|report|state)\w*\s+(?:to\s+|(?:that\s+)?I\s+))?))"
+            R"((?:(?:have|having|been|just|now|already|successfully|actually|ever|really)\s+)*)",
         std::regex::icase);
     static const std::regex saveException(R"(\b)" + kSaveException + R"(\b)", std::regex::icase);
     static const std::regex negatedObject(
@@ -3237,9 +3399,24 @@ bool isDeniedWrite(const std::string& text, size_t verb, size_t verbEnd) {
     size_t end = verbEnd;
     while (end < text.size() && end - verbEnd < kReach && !endsSentence(text, end)) ++end;
 
-    const std::string before = text.substr(start, verb - start);
+    std::string before = text.substr(start, verb - start);
     const std::string after = text.substr(verbEnd, end - verbEnd);
+    // "I haven't created a.md or saved b.md": the first verb's "not" covers the ones joined to it by "or".
+    static const std::regex joined(R"(([\s\S]*\b))" + kWriteVerbs +
+                                       R"(\b(?:[^;,]*?[\s,])?(?:or|nor)\s+(?:(?:have|has|had|was|were|been|I)\s+)*)",
+                                   std::regex::icase);
+    for (std::smatch m; std::regex_match(before, m, joined);) before = m[1].str();
     if (std::regex_match(before, negatedSubject) && !std::regex_search(after, saveException)) return true;
+    // "no `a.md` was created (the folder holds only b.md)": the "no" sits in front of the path.
+    static const std::regex passive(R"(\s+(?:has|have|had|was|were|is|are)\s+(?:been\s+)?$)", std::regex::icase);
+    std::smatch aux;
+    if (std::regex_search(before, aux, passive)) {
+        const size_t pathEnd = static_cast<size_t>(aux.position(0));
+        const auto path = extractPrecedingPath(before, pathEnd);
+        if (path && deniesPath(before.substr(0, before.rfind(*path, pathEnd))) && !std::regex_search(after, saveException)) {
+            return true;
+        }
+    }
     return std::regex_search(after, negatedObject, std::regex_constants::match_continuous);
 }
 
@@ -3562,24 +3739,20 @@ std::optional<std::string> extractPrecedingPath(const std::string& prose, size_t
     return std::nullopt;
 }
 
-// "No `report.md` was created": a negator right before the path denies the save.
-bool isNegatedPath(const std::string& prose, const std::string& path, size_t before) {
-    static const std::regex negator(
-        R"((?:^|[^\w'-])(?:no|not\s+(?:a|any|the)|never\s+(?:a|any))\s+(?:(?:file|output)\s+)?$)",
-        std::regex::icase);
-    size_t pathStart = prose.rfind(path, before);
-    if (pathStart == std::string::npos) return false;
-    while (pathStart > 0 && std::string("`\"'*(").find(prose[pathStart - 1]) != std::string::npos) --pathStart;
-    size_t lineStart = pathStart;
-    while (lineStart > 0 && std::string("\n.!?:;").find(prose[lineStart - 1]) == std::string::npos) --lineStart;
-    return std::regex_search(prose.substr(lineStart, pathStart - lineStart), negator);
-}
-
 }  // namespace
 
 std::vector<std::string> GaiaAgent::claimedFiles(const std::string& answer) {
     static const std::regex verbRe(R"(\b)" + kWriteVerbs + R"(\b)", std::regex::icase);
-    const std::string prose = dropCounterfactual(normalizeQuotes(plainPunctuation(dropFencedCode(answer), ";")));
+    const std::string prose = dropCounterfactual(
+        dropReportedSpeech(dropQuotedSentences(normalizeQuotes(plainPunctuation(dropFencedCode(answer), ";")))));
+    // What the sentence says before the path that ends at `end`.
+    const auto leadOf = [&prose](const std::string& path, size_t end) {
+        const size_t at = prose.rfind(path, end);
+        size_t start = at == std::string::npos ? end : at;
+        const size_t stop = start;
+        while (start > 0 && stop - start < 200 && prose[start - 1] != ';' && !endsSentence(prose, start - 1)) --start;
+        return prose.substr(start, stop - start);
+    };
     std::vector<std::string> out;
     size_t pos = 0;
     std::smatch m;
@@ -3613,7 +3786,7 @@ std::vector<std::string> GaiaAgent::claimedFiles(const std::string& answer) {
         const size_t vEnd = vStart + static_cast<size_t>(it->length(0));
         if (isThirdPartyAgentAfterPassive(prose, vEnd)) continue;
         if (auto p = extractPrecedingPath(prose, vStart)) {
-            if (isNegatedPath(prose, *p, vStart)) continue;
+            if (deniesPath(leadOf(*p, vStart))) continue;
             if (!isLibraryName(*p) && std::find(out.begin(), out.end(), *p) == out.end()) out.push_back(std::move(*p));
         }
     }
@@ -8241,7 +8414,7 @@ std::vector<fs::path> GaiaAgent::checkRoots() const {
 
 std::optional<GaiaAgent::TestClaimGap> GaiaAgent::turnTestClaimGap(const std::string& answer,
                                                                    const std::vector<CallSeen>& calls) const {
-    auto gap = unsupportedTestClaim(answer, calls, turnRequest());
+    auto gap = unsupportedTestClaim(dropReportedSpeech(plainPunctuation(answer, ";")), calls, turnRequest());
     if (gap && gap->kind == ClaimGap::Kind::NoTestRun &&
         !looksLikeCodeTask(turnRequest(), answer, calls, checkRoots())) {
         return std::nullopt;

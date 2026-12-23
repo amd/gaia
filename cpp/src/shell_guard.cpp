@@ -1563,7 +1563,10 @@ private:
         for (size_t start = code.find_first_not_of(kBreaks); start != std::string::npos && checked < 256;) {
             const size_t end = code.find_first_of(kBreaks, start);
             const std::string token = code.substr(start, end == std::string::npos ? end : end - start);
+            const char before = start > 0 ? code[start - 1] : '\0';
             start = end == std::string::npos ? end : code.find_first_not_of(kBreaks, end);
+            // (a+b)/n or xs[i]/n divides, so a lone word after ) or ] names no place.
+            if ((before == ')' || before == ']') && token.find('/', 1) == std::string::npos) continue;
             // `..` alone is a range in several languages, so only a path that climbs counts.
             const bool climbs = token.rfind("../", 0) == 0 || token.find("/../") != std::string::npos ||
                                 (token.size() > 3 && token.compare(token.size() - 3, 3, "/..") == 0);
@@ -2033,6 +2036,7 @@ private:
                      const std::string& name, const std::string& language) {
         opaque(name + " runs code, which can read and write anywhere you can");
         bool codeGiven = false, fileGiven = false;
+        bool moduleGiven = false;  // python -m: what follows is the module's to read, not a script to run
         for (size_t i = from + 1; i < fields.size(); ++i) {
             if (fields[i].unknown) continue;
             const std::string t = fields[i].text();
@@ -2058,7 +2062,16 @@ private:
                     // Standard modules that are a network client when run as a program.
                     static const Names clients = {"webbrowser", "urllib.request", "http.client", "ftplib", "telnetlib",
                                                   "smtplib", "poplib", "imaplib", "nntplib", "xmlrpc.client"};
-                    if (!fields[i + 1].unknown && clients.count(fields[i + 1].text())) network("python -m " + fields[i + 1].text());
+                    // Modules that test, compile or check the files named after them; any other may run one.
+                    static const Names checkers = {"pytest", "unittest", "py_compile", "compileall", "mypy", "pyright",
+                                                   "pylint", "flake8", "pyflakes", "pycodestyle", "ruff", "black",
+                                                   "isort", "autopep8", "yapf", "bandit", "ast", "tokenize",
+                                                   "tabnanny", "dis"};
+                    if (!moduleGiven && !fields[i + 1].unknown) {
+                        const std::string module = fields[i + 1].text();
+                        if (clients.count(module)) network("python -m " + module);
+                        moduleGiven = checkers.count(module) > 0;
+                    }
                     ++i;
                 } else if (t == "-m" || t == "-W" || t == "-X" || t == "-I" || t == "-l" || t == "-s") {
                     ++i;
@@ -2071,7 +2084,7 @@ private:
             if (!codeGiven && !fileGiven && t != "-" && language != "powershell") {
                 fileGiven = true;
                 path(fields[i], st);
-                noteScript(language, fields[i], st);
+                if (!moduleGiven) noteScript(language, fields[i], st);
                 continue;
             }
             if (t.find_first_of(" \t\n;()'\"") != std::string::npos) pathsInCode(t, st);

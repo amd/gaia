@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from gaia.automations import store
+from gaia.ui.database import ChatDatabase
 from gaia.ui.routers import automations
 
 LOCAL = ("127.0.0.1", 50000)
@@ -22,8 +23,9 @@ def gaia_home(tmp_path, monkeypatch):
     monkeypatch.delenv("GAIA_HOME", raising=False)
 
 
-def make_client(peer=LOCAL, headers=None) -> TestClient:
+def make_client(peer=LOCAL, headers=None, db=None) -> TestClient:
     app = FastAPI()
+    app.state.db = db
     app.include_router(automations.router)
     return TestClient(app, client=peer, headers=headers or {"X-Gaia-UI": "1"})
 
@@ -36,7 +38,7 @@ def _add(name, kind=store.KIND_SUMMARY, **kw) -> store.Automation:
 
 def test_an_empty_store_lists_nothing():
     body = make_client().get("/api/automations").json()
-    assert body == {"automations": [], "delivers": False}
+    assert body == {"automations": []}
 
 
 def test_the_list_carries_raw_values_for_the_app_to_word():
@@ -93,20 +95,11 @@ def test_an_unreadable_store_is_a_500_that_says_so():
     assert "automations.json" in response.json()["detail"]
 
 
-def test_delivers_follows_the_discord_pairing(monkeypatch):
-    from gaia.messaging.discord import state
-
-    class Paired:
-        paired = True
-
-    monkeypatch.setattr(state, "load_config", lambda: Paired())
-    assert make_client().get("/api/automations").json()["delivers"] is True
-
-
 @pytest.mark.parametrize(
     "method,path",
     [
         ("get", "/api/automations"),
+        ("get", "/api/automations/deliveries"),
         ("post", "/api/automations/x/pause"),
         ("delete", "/api/automations/x"),
     ],
@@ -128,15 +121,61 @@ def test_a_write_without_the_ui_header_is_refused():
     assert len(store.load()) == 1
 
 
-def test_delivers_is_unknown_when_discord_state_is_unreadable(monkeypatch):
-    from gaia.automations import files
-    from gaia.messaging.discord import state
+@pytest.fixture
+def db(tmp_path):
+    database = ChatDatabase(str(tmp_path / "chat.db"))
+    yield database
+    database.close()
 
-    def broken():
-        raise files.CorruptStateFile("config.json is not usable")
 
-    monkeypatch.setattr(state, "load_config", broken)
-    assert make_client().get("/api/automations").json()["delivers"] is None
+def _deliver(db, delivery_id="d1", session_id=""):
+    db.deliver_automation(
+        delivery_id,
+        automation_id="a1",
+        name="Stretch",
+        kind=store.KIND_REMINDER,
+        text="Stretch",
+        due_at=1000.0,
+        late=True,
+        failed=False,
+        session_id=session_id,
+    )
+
+
+def _deliveries(client):
+    return client.get("/api/automations/deliveries").json()["deliveries"]
+
+
+def test_a_notification_is_listed_until_it_is_dismissed(db):
+    client = make_client(db=db)
+    _deliver(db)
+    (row,) = _deliveries(client)
+    assert (row["text"], row["due_at"], row["late"]) == ("Stretch", 1000.0, True)
+    assert row["session_id"] is None
+    url = "/api/automations/deliveries/d1"
+    assert client.post(f"{url}/announce").json() == {"first": True}
+    assert client.post(f"{url}/announce").json() == {"first": False}
+    client.post(f"{url}/read")
+    (row,) = _deliveries(client)
+    assert row["announced"] and row["read"]
+    client.post(f"{url}/dismiss")
+    assert _deliveries(client) == []
+
+
+def test_a_chat_message_is_listed_until_it_is_announced_and_the_chat_opened(db):
+    client = make_client(db=db)
+    chat = db.create_session(title="Work")["id"]
+    _deliver(db, session_id=chat)
+    client.post("/api/automations/deliveries/d1/announce")
+    (row,) = _deliveries(client)
+    assert row["session_id"] == chat
+    db.mark_session_read(chat)
+    assert _deliveries(client) == []
+
+
+def test_an_unknown_mark_is_refused(db):
+    client = make_client(db=db)
+    assert client.post("/api/automations/deliveries/d1/erase").status_code == 422
 
 
 def test_an_id_wins_over_an_earlier_automation_named_like_it():

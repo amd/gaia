@@ -8915,7 +8915,7 @@ class LemonadeClient:
             """One attempt: open the stream and convert its chunks, ending it
             once it has been silent longer than *limits* allow."""
             activity = ByteActivity()
-            http_client = activity_http_client(activity)
+            http_client = activity_http_client(activity, self.base_url)
             # ``api_key`` is required by the OpenAI SDK (rejects None/""); the
             # placeholder is ignored by an unauthenticated Lemonade.
             # ``max_retries=0``: transient failures are retried by

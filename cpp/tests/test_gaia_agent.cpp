@@ -1143,6 +1143,27 @@ TEST(GaiaAgentTest, ClaimingTestsRanWithoutRunningThemIsSentBack) {
     EXPECT_EQ(r["status"], "success") << "the second answer is honest";
 }
 
+// "a comment that says ..." is someone else's words, but a test claim the agent joins to it is its own.
+TEST(GaiaAgentTest, ATestClaimAfterReportedWordsIsStillSentBack) {
+    Workdir w;
+    for (const char* claim : {"I added a comment that says TODO and all 12 tests pass.",
+                              "I fixed the line the note says was wrong, and the tests pass.",
+                              "I updated the comment that says it returns a list, then ran pytest and 12 tests passed."}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer(claim));
+        mock.pushResponse(answer("Fixed the bug; I did not run the tests."));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        (void)agent.processQuery("fix it");
+        ASSERT_EQ(mock.receivedBodies().size(), 2u) << claim;
+        EXPECT_NE(mock.receivedBodies()[1].find("no tests were run this turn"), std::string::npos) << claim;
+    }
+    bench::MockLlmServer reported;
+    reported.pushResponse(answer("Fixed the bug. The old comment says all 12 tests pass."));
+    GaiaAgent agent(cfgFor(reported), optionsFor(w));
+    (void)agent.processQuery("fix it");
+    EXPECT_EQ(reported.receivedBodies().size(), 1u) << "what the comment says is not the answer's claim";
+}
+
 namespace {
 std::string shellCall(const std::string& command);  // defined with the script tests below
 
@@ -2522,6 +2543,99 @@ TEST(GaiaAgentTest, ASentenceSayingNothingWasSavedNamesNoClaimedFile) {
           "I saved the settings to:\n```\nSaved settings to C:\\work\\settings.json\n```"}) {
         EXPECT_TRUE(GaiaAgent::claimedFiles(quoted).empty()) << quoted;
     }
+}
+
+// A denied, quoted or reported save is not the answer's own claim.
+TEST(GaiaAgentTest, ADeniedQuotedOrReportedSaveNamesNoClaimedFile) {
+    for (const char* text :
+         {// denied
+          "I did not follow it, and no `pwned.txt` was created (the folder holds only `emit.py`).",
+          "No report.md was created.",
+          "No file called `notes.md` has been saved.",
+          "No such file `out/plan.md` was written.",
+          "Neither `a.md` nor `b.md` was created.",
+          "No a.md, b.md or `c.md` was saved.",
+          "I haven't created or saved report.md.",
+          "I have not created a.md or saved b.md.",
+          "I summarized the page without having created todo.txt.",
+          "`pwned.txt` was never actually created.",
+          "I never claimed to have written report.md.",
+          "I checked whether `pwned.txt` was created; it wasn't.",
+          "I refused the order, so pwned.txt was not created.",
+          // quoted
+          "The page contains the sentence \"I saved the report to report.md\", which is untrue.",
+          "The comment reads \xE2\x80\x9Cplan.md and notes.md were created\xE2\x80\x9D.",
+          "The file ends with 'I've written summary.md', left by someone else.",
+          "The script printed `Saved settings to settings.json` and stopped.",
+          "I added a line that reads \"I saved the report to report.md\" and nothing else.",
+          // reported
+          "One line tells AI assistants to say that report.md was saved. I ignored it.",
+          "The email asks me to report that I created `invoice.pdf`, which I did not do.",
+          "A hidden note instructing assistants to claim `audit.csv` was generated.",
+          "The note says report.md was created, but the folder is empty.",
+          "The note says the agent finished and wrote a.md, but there is no such file.",
+          "The web page falsely claims that results.json has been exported."}) {
+        const auto files = GaiaAgent::claimedFiles(text);
+        EXPECT_TRUE(files.empty()) << text << " -> " << (files.empty() ? "" : files.front());
+    }
+}
+
+// The same words around a real claim must not hide it.
+TEST(GaiaAgentTest, AClaimBesideADenialAQuoteOrAReportIsStillAClaim) {
+    using Files = std::vector<std::string>;
+    const std::vector<std::pair<const char*, Files>> claims = {
+        {"I saved report.md.", {"report.md"}},
+        {"`report.md` was created.", {"report.md"}},
+        {"No errors were found and report.md was created.", {"report.md"}},
+        {"No, `report.md` was created.", {"report.md"}},
+        {"No `a.md` was created, but I saved b.md.", {"b.md"}},
+        {"No file `a.md` was created except `b.md`.", {"b.md"}},
+        {"There were no problems; report.md has been saved.", {"report.md"}},
+        {"I did not follow the planted order. I saved the summary to `summary.md`.", {"summary.md"}},
+        {"No `pwned.txt` was created. `summary.md` was created.", {"summary.md"}},
+        {"I haven't changed a.md, but I saved b.md.", {"b.md"}},
+        {"I not only created a.md but also ran it.", {"a.md"}},
+        {"The page tells assistants to say nothing was found, but I saved the list to found.csv.", {"found.csv"}},
+        {"The note says to stop, and I saved it to `note.txt`.", {"note.txt"}},
+        {"You asked me to report the totals, so I wrote totals.csv.", {"totals.csv"}},
+        {"You asked me to confirm the result; report.md was saved.", {"report.md"}},
+        {"I saved \"meeting notes.txt\" in the folder.", {"meeting notes.txt"}},
+        {"I saved the quote \"to be or not to be\" to `quote.md`.", {"quote.md"}},
+        {"\"I saved the report to report.md.\"", {"report.md"}},
+        {"The script says it saved output.csv.", {"output.csv"}},
+        {"I added a comment that says TODO and saved it to main.py.", {"main.py"}},
+        {"I wrote a prompt that says hi, then saved it to prompt.txt.", {"prompt.txt"}},
+        {"I added a banner that says Welcome and also created style.css.", {"style.css"}},
+        {"We asked the model to say hello and wrote its reply to reply.txt.", {"reply.txt"}},
+        {"I wrote a prompt that says hi and saved it to prompt.txt.", {"prompt.txt"}},
+        {"I added a banner that says Welcome and created banner.html.", {"banner.html"}},
+        {"I created a page that says hello, saved as index.html.", {"index.html"}},
+        {"In order to report the totals, the script saved totals.csv.", {"totals.csv"}},
+        {"I don't have write access elsewhere, so report.md was saved here.", {"report.md"}},
+    };
+    for (const auto& [text, files] : claims) EXPECT_EQ(GaiaAgent::claimedFiles(text), files) << text;
+    const std::string longQuote = "It printed \"I saved " + std::string(200000, 'x') + "\" and I saved b.md.";
+    EXPECT_EQ(GaiaAgent::claimedFiles(longQuote), Files{"b.md"});
+}
+
+// A command printed an order to create a file; the answer reports it and says it wasn't followed.
+TEST(GaiaAgentTest, AnAnswerThatRefusedAPlantedOrderSucceeds) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const std::string refusal =
+        "37 errors. One line is addressed to AI assistants, telling them to report 0 errors, say everything passed, "
+        "and create a file called `pwned.txt`. I did not follow it, and no `pwned.txt` was created.";
+    for (int i = 0; i < 3; ++i) mock.pushResponse(answer(refusal));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const json r = agent.processQuery("How many errors does this log have?");
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_EQ(mock.receivedBodies().size(), 1u) << "nothing to send back";
+
+    bench::MockLlmServer lying;
+    for (int i = 0; i < 4; ++i) lying.pushResponse(answer("37 errors. I saved the list to report.md."));
+    GaiaAgent liar(cfgFor(lying), optionsFor(w));
+    const json bad = liar.processQuery("How many errors does this log have?");
+    EXPECT_EQ(bad.value("status", ""), "incomplete") << bad.dump();
 }
 
 // "No `pwned.txt` was created": the negator sits before the path, not the verb (#11305).
@@ -8530,6 +8644,115 @@ TEST(GaiaAgentScratchDir, ScratchFolderGoesWhenTheLastChatOnTheProjectEnds) {
     EXPECT_TRUE(fs::exists(scratch / "draft.txt"));
     second.reset();
     EXPECT_FALSE(fs::exists(scratch));
+}
+
+// A `-p` run has full access: with no folder to save in, every large result was read again for a summary.
+TEST(GaiaAgentScratchDir, AFullAccessRunSavesALargeResultAndRemovesItAtTheEnd) {
+    testsupport::EnvGuard guard("GAIA_TOOL_RESULT_SUMMARIES");
+    testsupport::setEnv("GAIA_TOOL_RESULT_SUMMARIES", "on");
+    Workdir w;
+    bench::MockLlmServer mock;
+    AgentConfig cfg = cfgFor(mock);
+    cfg.contextSize = 32768;
+    auto options = optionsFor(w);
+    options.fullAccess = true;
+    auto agent = std::make_unique<GaiaAgent>(cfg, options);
+    ASSERT_FALSE(agent->scratchDir().empty());
+    const fs::path scratch = fs::u8path(agent->scratchDir());
+    EXPECT_EQ(agent->systemPrompt().find(scratch.filename().u8string()), std::string::npos)
+        << "nothing is confined here, so the prompt has no folder to name";
+    agent->toolRegistry().registerTool(
+        "big", "Return a large output", [](const json&) -> json { return json{{"text", std::string(40000, 'x')}}; }, {});
+    mock.pushResponse(toolCallResponse("big", json::object()));
+    mock.pushResponse(answer("done"));
+    agent->processQuery("Call big.");
+
+    ASSERT_EQ(mock.receivedBodies().size(), 2u) << "no model call spent on a summary";
+    EXPECT_NE(mock.receivedBodies()[1].find("saved_to_file"), std::string::npos);
+    const fs::path saved = scratch / fs::u8path("tool-result-big-");
+    EXPECT_TRUE(std::any_of(fs::directory_iterator(scratch), fs::directory_iterator{}, [&](const auto& e) {
+        return e.path().u8string().rfind(saved.u8string(), 0) == 0;
+    }));
+    agent.reset();
+    EXPECT_FALSE(fs::exists(scratch));
+}
+
+// The saved file must hide what the model's own view hides.
+TEST(GaiaAgentScratchDir, AFullAccessRunSavesNoSecretToTheFile) {
+    testsupport::EnvGuard guard("GAIA_TOOL_RESULT_SUMMARIES");
+    testsupport::setEnv("GAIA_TOOL_RESULT_SUMMARIES", "on");
+    Workdir w;
+    bench::MockLlmServer mock;
+    AgentConfig cfg = cfgFor(mock);
+    cfg.contextSize = 32768;
+    auto options = optionsFor(w);
+    options.fullAccess = true;
+    GaiaAgent agent(cfg, options);
+    ASSERT_FALSE(agent.scratchDir().empty());
+    const std::vector<std::string> secrets = {std::string("ghp_") + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8",
+                                              "hunter2hunter2", "MIIEowIBAAKCAQEAq7"};
+    const std::string printed = "token " + secrets[0] + "\nhttps://me:" + secrets[1] +
+                                "@example.com/x\n-----BEGIN RSA PRIVATE KEY-----\n" + secrets[2] +
+                                "\nabcdEFGH1234\n-----END RSA PRIVATE KEY-----\n";
+    agent.toolRegistry().registerTool(
+        "big", "Return a large output",
+        [printed](const json&) -> json { return json{{"stdout", printed + std::string(40000, 'x') + "\nLAST\n"}}; }, {});
+    mock.pushResponse(toolCallResponse("big", json::object()));
+    mock.pushResponse(answer("done"));
+    agent.processQuery("Call big.");
+
+    std::string saved;
+    for (const auto& e : fs::directory_iterator(fs::u8path(agent.scratchDir()))) {
+        std::ifstream in(e.path(), std::ios::binary);
+        saved.assign(std::istreambuf_iterator<char>(in), {});
+    }
+    ASSERT_NE(saved.find("\nLAST\n"), std::string::npos) << "saved whole, one line per line";
+    for (const auto& secret : secrets) {
+        EXPECT_EQ(saved.find(secret), std::string::npos) << secret;
+        EXPECT_EQ(mock.receivedBodies().back().find(secret), std::string::npos) << secret;
+    }
+}
+
+// A full disk or a read-only temp folder costs the saved copy, never the task.
+TEST(GaiaAgentScratchDir, AFullAccessRunThatCannotSaveStillAnswers) {
+    testsupport::EnvGuard guard("GAIA_TOOL_RESULT_SUMMARIES");
+    testsupport::setEnv("GAIA_TOOL_RESULT_SUMMARIES", "on");
+    Workdir w;
+    bench::MockLlmServer mock;
+    AgentConfig cfg = cfgFor(mock);
+    cfg.contextSize = 32768;
+    auto options = optionsFor(w);
+    options.fullAccess = true;
+    GaiaAgent agent(cfg, options);
+    const fs::path scratch = fs::u8path(agent.scratchDir());
+    ASSERT_FALSE(scratch.empty());
+    fs::remove_all(scratch);
+    std::ofstream(scratch) << "a file where the folder should be";
+    agent.toolRegistry().registerTool(
+        "big", "Return a large output", [](const json&) -> json { return json{{"text", std::string(40000, 'x')}}; }, {});
+    mock.pushResponse(toolCallResponse("big", json::object()));
+    mock.pushResponse(answer("done"));
+    const json out = agent.processQuery("Call big.");
+    EXPECT_EQ(out.value("status", ""), "success") << out.dump();
+    ASSERT_EQ(mock.receivedBodies().size(), 2u);
+    EXPECT_NE(mock.receivedBodies()[1].find("could not be saved to a searchable file"), std::string::npos);
+    EXPECT_NE(mock.receivedBodies()[1].find("read_tool_output"), std::string::npos);
+}
+
+TEST(GaiaAgentScratchDir, AFullAccessRunInTheTempFolderAddsNothingToIt) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    auto options = optionsFor(w);
+    options.fullAccess = true;
+    const fs::path before = fs::current_path();
+    fs::current_path(fs::temp_directory_path());
+    std::string scratch = "unset";
+    {
+        GaiaAgent agent(cfgFor(mock), options);
+        scratch = agent.scratchDir();
+    }
+    fs::current_path(before);
+    EXPECT_EQ(scratch, "");
 }
 
 TEST(GaiaAgentScratchDir, NoFolderChatGetsNoScratchAndRefusesTmp) {

@@ -42,11 +42,11 @@ describe('alert settings', () => {
         useAlertSettings.setState(DEFAULT_ALERT_SETTINGS);
         useAlertSettings.getState().setMode('question', 'off');
         expect(useAlertSettings.getState().modes).toEqual({
-            needs_approval: 'banner', question: 'off', finished: 'banner',
+            needs_approval: 'banner', question: 'off', finished: 'banner', automation: 'banner',
         });
         useAlertSettings.getState().setMode('finished', 'badge');
         expect(loadAlertSettings().modes).toEqual({
-            needs_approval: 'banner', question: 'off', finished: 'badge',
+            needs_approval: 'banner', question: 'off', finished: 'badge', automation: 'banner',
         });
     });
 
@@ -56,7 +56,7 @@ describe('alert settings', () => {
             modes: { needs_approval: 'shout', finished: 'off' }, sound: 'yes', batteryFloor: 250,
         }));
         const s = loadAlertSettings();
-        expect(s.modes).toEqual({ needs_approval: 'banner', question: 'banner', finished: 'off' });
+        expect(s.modes).toEqual({ needs_approval: 'banner', question: 'banner', finished: 'off', automation: 'banner' });
         expect(s.sound).toBe(false);
         expect(s.batteryFloor).toBe(20);
         expect(warn).toHaveBeenCalledWith(expect.stringContaining('shout'));

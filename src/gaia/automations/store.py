@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import time
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -33,6 +33,7 @@ from gaia.automations.timing import (
     in_quiet_hours,
     next_slot,
     on_allowed_day,
+    quiet_end,
 )
 from gaia.logger import get_logger
 
@@ -82,6 +83,8 @@ class Automation:
     failures: int = 0
     #: An alert's last message headline, so the same news is not sent twice.
     last_alert: str = ""
+    #: The app chat it was asked for in; "" when there is none.
+    session_id: str = ""
 
     @property
     def repeats(self) -> bool:
@@ -207,6 +210,8 @@ def clear() -> int:
 def take_due(now: float) -> List[Automation]:
     """Return what is due now and move each to its next slot.
 
+    What is returned keeps the time it was due in ``next_at``.
+
     One-shots are removed as they are taken. A repeating one inside its quiet
     hours is left due, so it runs as soon as they end.
     """
@@ -229,8 +234,8 @@ def take_due(now: float) -> List[Automation]:
                 kept.append(item)
                 continue
             changed = True
-            due.append(item)
             item.last_run_at, item.runs = now, item.runs + 1
+            due.append(replace(item, next_at=_due_at(item, now)))
             if not item.repeats:
                 continue
             # Skip missed slots: one run on return, not one per interval missed.
@@ -239,6 +244,19 @@ def take_due(now: float) -> List[Automation]:
         if changed:
             save(kept)
         return due
+
+
+def _due_at(item: Automation, now: float) -> float:
+    """The latest time *item* should have run by *now*, after any quiet hours."""
+    slot = item.next_at
+    if not item.repeats:
+        return slot
+    while (following := next_slot(slot, item.every_seconds)) <= now:
+        slot = following
+    local = datetime.fromtimestamp(slot).astimezone()
+    if _quiet(item, local):
+        slot = min(now, quiet_end(item.quiet, local).timestamp())
+    return slot
 
 
 def _quiet(item: Automation, local: datetime) -> bool:

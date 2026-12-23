@@ -248,6 +248,26 @@ const FRAME_BOX_JS = `([index, x, y]) => {
   return c;
 }`;
 
+// Notes whether a press reached the frame: CDP answers a mouse event without error even when no page sees it.
+const ARM_PRESS_JS = `(key) => {
+  let seen = false;
+  const on = () => { seen = true; };
+  window.addEventListener("pointerdown", on, true);
+  window.addEventListener("mousedown", on, true);
+  Object.defineProperty(window, key, {
+    configurable: true,
+    value: () => {
+      window.removeEventListener("pointerdown", on, true);
+      window.removeEventListener("mousedown", on, true);
+      delete window[key];
+      return seen;
+    },
+  });
+  return true;
+}`;
+
+const PRESS_SEEN_JS = `(key) => (typeof window[key] === "function" ? window[key]() : null)`;
+
 const call = (fn, arg) => `(${fn})(${JSON.stringify(arg)})`;
 
 
@@ -458,7 +478,22 @@ async function clickIn(ctx, frame, at, label = "Clicking") {
     await ctx.cursor.moveTo(at.x, at.y, { label, eyes: "tool", mode: "click" });
     await ctx.cursor.pulse(at.x, at.y);
   }
+  const key = `__gaiaPress${Math.random().toString(36).slice(2)}`;
+  await ctx.exec(frame, call(ARM_PRESS_JS, key));
   await clickAt(ctx, at);
+  let seen;
+  try {
+    seen = await ctx.exec(frame, call(PRESS_SEEN_JS, key));
+  } catch {
+    // The press navigated the frame away or opened a box on the page, so it landed.
+    seen = null;
+  }
+  if (seen === false) {
+    throw new BridgeError(
+      "not_actionable",
+      "The click was sent but the page never registered it, so nothing on it changed. The usual cause is a GAIA window that is hidden or still in the tray: ask the user to open the GAIA window, then try again. Something drawn over the element, like a banner or dialog, can also take the click, or the page can ignore it: observe the page again, close anything covering the element, or try another way to reach the same thing. Don't conclude the button is broken."
+    );
+  }
 }
 
 /** Keys land in the focused frame: it must be the target's frame, or with no target, a frame on an approved site. */
