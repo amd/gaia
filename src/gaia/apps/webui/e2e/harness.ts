@@ -567,6 +567,12 @@ export async function signIn(page: Page, base: string, tokenFile: string): Promi
 
 export const stepTitle = (page: Page) => page.locator('#setup-title');
 
+const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** Exactly one of these texts, where `{name}` stands for any model. */
+export const oneOf = (texts: string[]) => new RegExp(`^(${texts.map((text) => literal(text).replaceAll('\\{name\\}', '\\S.*')).join('|')})$`);
+/** Your setup's title names the model it recommends, or the one the user picked. */
+const planTitle = (say: Say) => oneOf([say('setup.plan.title'), say('setup.plan.titleBest', { name: '{name}' }), say('setup.plan.titleYours', { name: '{name}' })]);
+
 /** The checks stop on what they found: check it is there, then Continue to the plan. */
 export async function pastChecks(page: Page, say: Say, timeout = 2 * 60_000): Promise<void> {
     const found = page.getByRole('region', { name: say('setup.found.title') });
@@ -583,7 +589,7 @@ export async function pastChecks(page: Page, say: Say, timeout = 2 * 60_000): Pr
             most = Math.max(most, shown);
             // A click can land as the button goes; the next pass looks again.
             if (shown === 1 && (await next.isEnabled())) await next.click({ timeout: 1_000 }).catch(() => undefined);
-            await expect(stepTitle(page)).toHaveText(say('setup.plan.title'), { timeout: 1_000 });
+            await expect(stepTitle(page)).toHaveText(planTitle(say), { timeout: 1_000 });
         }).toPass({ timeout });
     } catch (err) {
         onePlace();

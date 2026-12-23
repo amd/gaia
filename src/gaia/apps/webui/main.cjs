@@ -139,6 +139,7 @@ const {
   linkNoticeText,
 } = require("./services/link-policy.cjs");
 const { installWindowKeys } = require("./services/window-keys.cjs");
+const { keepZoom } = require("./services/window-zoom.cjs");
 const { installContextMenu } = require("./services/context-menu.cjs");
 const { keepSpellCheckLocal } = require("./services/spellcheck.cjs");
 const { installQuitCleanup } = require("./services/quit-cleanup.cjs");
@@ -951,11 +952,13 @@ function createWindow() {
     },
   });
 
+  const zoom = keepZoom(mainWindow, { getStore: () => trayManager });
+
   // No File/Edit/View menu: hiding the bar alone still lets Alt bring it back.
   // macOS keeps its menu, which carries copy, paste and quit.
   if (process.platform !== "darwin") {
     Menu.setApplicationMenu(null);
-    installWindowKeys(mainWindow.webContents, { devTools: !app.isPackaged });
+    installWindowKeys(mainWindow.webContents, { devTools: !app.isPackaged, onZoom: zoom.remember });
   }
   mainWindow.setMenuBarVisibility(false);
   installContextMenu(mainWindow, { Menu, clipboard, locale: app.getLocale() });
@@ -1063,9 +1066,9 @@ async function loadApp() {
              * src/styles/index.css, so the dark theme's role values are
              * mirrored here. Keep them in step with that file. */
             :root {
-              --bg-primary: #1A1917;
-              --text-primary: #EFECE6;
-              --text-secondary: #B3ADA5;
+              --bg-primary: #20201E;
+              --text-primary: #F3F1EE;
+              --text-secondary: #B2B0AE;
             }
             body {
               font-family: -apple-system, BlinkMacSystemFont, sans-serif;

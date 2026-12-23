@@ -1186,6 +1186,71 @@ TEST(LemonadeClientReplyLimits, AnErrorReplyStillReportsItsStatusAndWholeBody) {
     }
 }
 
+TEST(LemonadeClientReplyEnd, AReplyThatEndsWithoutTheServerSayingItIsFinishedIsAnError) {
+    const std::string usage = "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":1}}\n\n";
+    for (const std::string& reply : {tokenEvent("The heron walked "), tokenEvent("The heron walked ") + usage,
+                                     std::string("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hm\"}}]}\n\n"),
+                                     std::string("data: {\"choices\":[{\"delta\":{\"reasoning\":\"hm\"}}]}\n\n")}) {
+        SCOPED_TRACE(reply);
+        // Chunked, with its last chunk sent: the HTTP reply itself is whole.
+        PiecewiseServer server("text/event-stream", [&](int step) -> std::optional<Piece> {
+            if (step == 0) return Piece{0, reply};
+            return std::nullopt;
+        });
+        LemonadeClient client(server.baseUrl());
+        const Outcome out = runFor(server, 60000, [&] {
+            try {
+                client.chatCompletionsStreaming(kRequest, [](const std::string&) {}, 30);
+                ADD_FAILURE() << "a cut-off reply was returned as a whole one";
+            } catch (const HttpError& e) {
+                EXPECT_EQ(e.transport(), TransportFailure::EndedEarly) << e.what();
+                EXPECT_EQ(e.status(), 0);
+            }
+        });
+        EXPECT_EQ(out.error, "");
+    }
+}
+
+TEST(LemonadeClientReplyEnd, AFinishReasonOrDoneAloneIsAWholeReply) {
+    const std::string finish = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n";
+    const std::string last = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}";
+    for (const std::string& reply : {tokenEvent("hi") + finish, tokenEvent("hi") + "data: [DONE]\n\n",
+                                     tokenEvent("hi") + "data: [DONE]", last}) {
+        SCOPED_TRACE(reply);
+        PiecewiseServer server("text/event-stream", [&](int step) -> std::optional<Piece> {
+            if (step == 0) return Piece{0, reply};
+            return std::nullopt;
+        });
+        LemonadeClient client(server.baseUrl());
+        std::string answer;
+        const Outcome out = runFor(server, 60000, [&] {
+            client.chatCompletionsStreaming(kRequest, [&](const std::string& t) { answer += t; }, 30);
+        });
+        EXPECT_EQ(out.error, "");
+        EXPECT_EQ(answer, "hi");
+    }
+}
+
+TEST(LemonadeClientReplyEnd, APlainJsonReplyToAStreamedRequestIsReturnedAsItCame) {
+    const std::string body = R"({"choices":[{"message":{"role":"assistant","content":"hi"}}]})";
+    bench::MockLlmServer mock;
+    mock.pushResponse(body);
+    LemonadeClient client(mock.baseUrl());
+    EXPECT_EQ(client.chatCompletionsStreaming(kRequest, [](const std::string&) {}, 30), body);
+}
+
+TEST(LemonadeClientReplyEnd, AReplyTheCallerStoppedIsCancelledNotCutOff) {
+    PiecewiseServer server("text/event-stream", [](int) { return Piece{10, tokenEvent("t")}; });
+    LemonadeClient client(server.baseUrl());
+    std::atomic<bool> stop{false};
+    client.setAbortCheck([&] { return stop.load(); });
+    const Outcome out = runFor(server, 60000, [&] {
+        client.chatCompletionsStreaming(kRequest, [&](const std::string&) { stop = true; }, 30);
+    });
+    // Whichever thread sees the stop first words it: "the request was cancelled" or "was cancelled before …".
+    EXPECT_NE(out.error.find("was cancelled"), std::string::npos) << out.error;
+}
+
 TEST(LemonadeClientReplyLimits, ASizeLimitOfZeroIsRefused) {
     LemonadeClient client("http://127.0.0.1:1");
     EXPECT_THROW(client.setMaxReplyBytes(0), std::invalid_argument);

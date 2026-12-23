@@ -13,8 +13,10 @@
 #include <exception>
 #include <cstdint>
 #include <cstdio>
+#include <ctime>
 #include <deque>
 #include <functional>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -44,6 +46,7 @@
 #include "gaia/mcp_registry.h"
 #include "gaia/process.h"
 #include "pdf_text.h"
+#include "retry_after.h"
 #include "shell_quote.h"
 #include "settings.h"
 #include "utf8_encode.h"
@@ -822,13 +825,9 @@ std::vector<std::string> searchEndpoints() {
 constexpr std::chrono::milliseconds kSearchRetryWait{2000};
 constexpr long long kSearchRetryMaxSeconds = 5;
 
-// Retry-After in whole seconds, or -1 when absent or a date.
-long long retryAfterSeconds(const std::string& header) {
-    const std::string v = detail::trim(header);
-    if (v.empty() || v.size() > 9 || !std::all_of(v.begin(), v.end(), [](unsigned char c) { return std::isdigit(c); })) {
-        return -1;
-    }
-    return std::stoll(v);
+// Seconds Retry-After asks a search to wait, or -1 when it names no time.
+long long searchRetryAfter(const std::string& header) {
+    return retry::retryAfterSeconds(header, std::time(nullptr), (std::numeric_limits<int>::max)()).value_or(-1);
 }
 
 // A search that succeeded is reused for a few minutes, so a repeated query doesn't spend
@@ -1758,7 +1757,7 @@ json WebTools::doWebSearch(const json& args) {
             if (isSearchBlockStatus(status)) {
                 lastBlockReason = "HTTP " + std::to_string(status);
                 lastBlockStatus = status;
-                retryAfter = retryAfterSeconds(e.retryAfter());
+                retryAfter = searchRetryAfter(e.retryAfter());
                 continue;
             }
             if (status >= 500) {
@@ -1781,7 +1780,7 @@ json WebTools::doWebSearch(const json& args) {
         if (isSearchBlockStatus(resp.status)) {
             lastBlockReason = "HTTP " + std::to_string(resp.status);
             lastBlockStatus = resp.status;
-            retryAfter = retryAfterSeconds(resp.header("Retry-After"));
+            retryAfter = searchRetryAfter(resp.header("Retry-After"));
             continue;
         }
         if (resp.status != 200) {

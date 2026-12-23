@@ -177,7 +177,7 @@ struct Run {
     std::function<bool(const std::string&)> enqueueFollowup;    // guarded by mu; live only during processQuery
     std::function<std::vector<std::string>()> takeFollowups;    // guarded by mu; drains untaken follow-ups on cancel
     std::vector<std::string> returnedFollowups;                 // guarded by mu; untaken follow-ups from cancel
-    json lastContext;  // guarded by mu; the latest context_usage Lemonade counted, for final.context
+    json lastContext;  // guarded by mu; the latest context_usage, for final.context
 
     // Under the lock, so a waiter between its check and its sleep can't miss it.
     void cancel() {
@@ -1016,6 +1016,18 @@ private:
         agent->connectUserMcpServers();
         agent->setPathAccessPrompt([this, raw](const std::string& path) { return askForPath(*raw, path); });
         agent->setGrantedPathOpener([this, raw](const std::string& path) { return openGrantedPath(*raw, path); });
+        GaiaAgent::FileCards cards;
+        cards.shown = [raw] {
+            std::lock_guard<std::mutex> lock(raw->currentMu);
+            return !raw->bypass.load() && raw->current && !raw->current->skipPermissions && !raw->current->unattended;
+        };
+        cards.covers = [this, raw](const std::string& path) {
+            return !declinedThisTurn(*raw, path) && !removedByUser(*raw, path);
+        };
+        cards.askReads = [this, raw](const std::vector<std::string>& files, const std::string& grant) {
+            return askToRead(*raw, files, grant);
+        };
+        agent->setFileCards(std::move(cards));
         auto console = std::make_unique<SidecarConsole>();
         SidecarConsole* consolePtr = console.get();
         agent->setOutputHandler(std::move(console));
@@ -1172,8 +1184,21 @@ private:
         return granted;
     }
 
-    // Park the agent thread until the UI decides.
-    ToolConfirmResult confirm(Session& s, const std::string& tool, const json& asked) {
+    // The folder card for named files: one question for all of them, or for the folder's files from now on.
+    ToolConfirmResult askToRead(Session& s, const std::vector<std::string>& files, const std::string& grant) {
+        json args = {{"path", files.front()}, {"kind", "file"}};
+        if (files.size() > 1) args = {{"paths", files}, {"kind", "files"}};
+        const ToolConfirmResult answer = confirm(s, kPathAccessPrompt, args, grant);
+        // A folder answer is kept as a grant, which reads only; the files themselves are not opened.
+        if (answer == ToolConfirmResult::ALLOW_ONCE) s.approved.insert(files.begin(), files.end());
+        else if (answer != ToolConfirmResult::ALWAYS_ALLOW) s.declined.insert(files.begin(), files.end());
+        return answer;
+    }
+
+    // Park the agent thread until the UI decides. `readGrant` is what "always" on a folder card covers.
+    ToolConfirmResult confirm(Session& s, const std::string& tool, const json& asked,
+                              const std::string& readGrant = "") {
+        const GaiaAgent::FileCard card = s.agent ? s.agent->fileCard() : GaiaAgent::FileCard{};
         // The registry's risk note goes on the card, not in the arguments shown.
         json args = asked;
         std::string riskNote;
@@ -1203,7 +1228,7 @@ private:
         // The card's own risk line: this command was not checked, and can reach outside the chat's folders.
         const std::string unchecked = shell && s.agent ? s.agent->shellApprovalNote(args.value("command", "")) : "";
         // The caller's yes covers a command GAIA can't check too; a folder outside is still asked for.
-        if (run->skipPermissions && tool != kPathAccessPrompt && !needsPersonToApprove(tool)) {
+        if (run->skipPermissions && tool != kPathAccessPrompt && !card.outside && !needsPersonToApprove(tool)) {
             return ToolConfirmResult::ALLOW_ONCE;
         }
         if (run->unattended) {
@@ -1229,7 +1254,10 @@ private:
         const bool chained = shell && scope.rfind("cmd:", 0) != 0 &&
                              judgeShellCommand(args.value("command", ""), "", {}, nullptr).compound;
         // A note's grant could not cover what a later call carries, so "always" isn't offered.
-        const std::string key = info && !chained && riskNote.empty() ? grantKeyOf(*info, args) : "";
+        const std::string key = pathAccess                                 ? readGrant
+                                : !card.grant.empty() || card.outside      ? card.grant
+                                : info && !chained && riskNote.empty()     ? grantKeyOf(*info, args)
+                                                                           : "";
         const std::string autoSummary =
             s.agent ? s.agent->automationConfirmSummary(tool, args) : AutomationStore::confirmSummary(tool, args);
         const std::string learnSummary = s.agent ? s.agent->learningConfirmSummary(tool, args) : "";
@@ -1247,10 +1275,8 @@ private:
                 }
             }
             browserSummary = origin.empty() ? "Read the page in GAIA Browser" : "Read " + origin + " in GAIA Browser";
-        } else if (tool == "browser_click") {
-            browserSummary = "Click " + visible(args.value("ref", ""), Shown::Name) + " in GAIA Browser";
-        } else if (tool == "browser_type") {
-            browserSummary = "Type into " + visible(args.value("ref", ""), Shown::Name) + " in GAIA Browser";
+        } else if ((tool == "browser_click" || tool == "browser_type") && s.agent && s.agent->browserPane()) {
+            browserSummary = s.agent->browserPane()->actSummary(tool, args);
         } else if (tool == "browser_upload") {
             std::string names;
             if (args.contains("paths") && args["paths"].is_array()) {
@@ -1286,7 +1312,7 @@ private:
                 url.empty() ? "Wait for sign-in in GAIA Browser" : "Open " + url + " in GAIA Browser for sign-in";
         }
         const std::string summary = shell                     ? "Run: " + visible(args.value("command", ""), Shown::Command)
-                                    : pathAccess              ? approvalSummary(tool, args)
+                                    : pathAccess || tool == kWriteFilesPrompt ? approvalSummary(tool, args)
                                     : tool == "web_fetch"     ? forwardingQuestion(args)
                                     : !browserSummary.empty() ? browserSummary
                                     : !learnSummary.empty()   ? learnSummary
@@ -1305,9 +1331,11 @@ private:
         if (!key.empty()) {
             const std::string folder = changedFolder(key);
             // The desktop app words a folder grant from the Python agent's phrase.
-            ev["always_scope"] = folder.empty() ? key : grantLabel(key);
+            const bool ofFiles = pathAccess || card.outside;
+            ev["always_scope"] = folder.empty() && !ofFiles ? key : grantLabel(key);
             ev["always_label"] = folder.empty() ? grantLabel(key) : "changing files in " + folder;
         }
+        if (!card.changes.empty()) ev["changes_scope"] = grantLabel(card.changes);
         // Where the command runs: the shell's folder, which a `cd` or an allowed folder may have moved.
         const std::string runsIn = s.shell && !s.shell->cwd().empty() ? s.shell->cwd() : s.workingDirectory;
         if (!runsIn.empty()) ev["prompt_context"] = {{"working_directory", runsIn}};
@@ -1316,8 +1344,6 @@ private:
             const std::string note = forwardingNote(args.value("url", ""));
             if (!note.empty()) ev["prompt_context"]["risk_note"] = note;
         }
-        const std::string undelivered = s.agent ? s.agent->automationDeliveryWarning(tool) : "";
-        if (!undelivered.empty()) ev["prompt_context"]["risk_note"] = undelivered;
         if (!riskNote.empty()) ev["prompt_context"]["risk_note"] = visible(riskNote, Shown::Line);
         run->push(ev);
         // Other chats may run while this one waits for its user.
@@ -1336,7 +1362,9 @@ private:
             run->push({{"type", "status"},
                        {"message", pathAccess ? "No answer to the folder request in " +
                                                     wire::waitWords(opts_.confirmTimeout) + ", so " +
-                                                    visible(args.value("path", ""), Shown::Name) + " stays closed."
+                                                    (args.contains("paths")
+                                                         ? std::string("those files stay closed.")
+                                                         : visible(args.value("path", ""), Shown::Name) + " stays closed.")
                                               : "No answer to the approval request in " +
                                                     wire::waitWords(opts_.confirmTimeout) + ", so " + shownTool +
                                                     " was not run."}});
@@ -1356,8 +1384,12 @@ private:
             if (!s.shellDir.empty()) fs::current_path(s.shellDir, ec);
         }
         if (d == "allow") return ToolConfirmResult::ALLOW_ONCE;
-        if (d == "always") {
-            if (!key.empty()) return ToolConfirmResult::ALWAYS_ALLOW;
+        if (d == "always_changes" && !card.changes.empty()) {
+            s.agent->coverChanges();
+            return ToolConfirmResult::ALWAYS_ALLOW;
+        }
+        if (d == "always" || d == "always_changes") {
+            if (d == "always" && !key.empty()) return ToolConfirmResult::ALWAYS_ALLOW;
             if (!pathAccess) {
                 run->push({{"type", "status"},
                            {"message",
@@ -1516,8 +1548,9 @@ private:
             json body = parseBoundedJsonOrDiscarded(req.body);
             const std::string decision = body.is_object() ? body.value("decision", "") : "";
             const std::string confirmId = body.is_object() ? body.value("confirm_id", "") : "";
-            if (decision != "allow" && decision != "deny" && decision != "always" && decision != "timeout") {
-                return sendDetail(res, 422, "decision must be allow, deny, always or timeout");
+            if (decision != "allow" && decision != "deny" && decision != "always" && decision != "always_changes" &&
+                decision != "timeout") {
+                return sendDetail(res, 422, "decision must be allow, deny, always, always_changes or timeout");
             }
             {
                 std::lock_guard<std::mutex> lock(run->mu);
@@ -1771,7 +1804,7 @@ private:
         return terminal;
     }
 
-    // final.context: the latest call Lemonade counted; else why there is none.
+    // final.context: the latest counted call; else why there is none.
     static void withContext(Run& run, json& terminal) {
         std::lock_guard<std::mutex> lock(run.mu);
         if (run.lastContext.is_object()) {
@@ -2309,14 +2342,17 @@ private:
                     cfg.modelId = model;
                 }
                 // One turn's choice never carries into the next. With none, and none at launch,
-                // the level saved for this model in Settings.
-                cfg.reasoningEffort = !effort.empty()            ? effort
-                                      : !s->launchEffort.empty() ? s->launchEffort
-                                                                 : savedThinkingLevel(cfg.modelId);
+                // the level saved for this model in Settings, or GAIA's one for hosted models.
+                const auto hosted = [&] {
+                    return isHostedModel(cfg.modelId, cfg.baseUrl) || !s->agent->resolveCloudProvider(cfg).empty();
+                };
+                cfg.reasoningEffort = !effort.empty() ? effort : s->launchEffort;
+                cfg.reasoningEffortOptional = false;
+                if (cfg.reasoningEffort.empty()) applySavedEffort(cfg, hosted);
                 // The app sizes the window to the model and this PC; a reload at the launch size shrinks it.
                 cfg.contextSize = ctxSize > 0 ? ctxSize : s->launchCtx;
-                // With no window from the turn or the launch, a hosted model gets its provider's
-                // and a model GAIA lists gets its own smallest one.
+                // With no window from the turn or the launch, a hosted model gets its provider's and
+                // a local one the size chosen in GAIA, else its own smallest one.
                 cfg.contextSizeChosen = ctxSize > 0 || opts_.ctxSize > 0 ||
                                         !gaia::setting(gaia::Setting::ContextSize).empty() ||
                                         !gaia::setting(gaia::Setting::CppCtxSize).empty();
@@ -2324,6 +2360,7 @@ private:
                     cfg.contextSize = unsetWindowFor(cfg.modelId, cfg.baseUrl, cfg.contextSize,
                                                      !s->agent->resolveCloudProvider(cfg).empty(),
                                                      [&] { return s->agent->hostedContextWindow(cfg); });
+                    if (!hosted()) cfg.contextSize = localWindowFor(s->agent->lemonade(), cfg.modelId, cfg.contextSize);
                 }
                 if (cfg.maxTokensFromWindow) cfg.maxTokens = localMaxOutputTokens(cfg.contextSize);
                 // Cloud models behind Lemonade speak native tool calls.
@@ -2412,7 +2449,7 @@ private:
                 liveAgent->setFollowupReturnedCallback([run](const std::vector<std::string>& left) {
                     if (!left.empty()) run->push({{"type", "followup_returned"}, {"texts", left}});
                 });
-                // After every model call Lemonade counted, so the meter moves during a long turn.
+                // After every counted model call, so the meter moves during a long turn.
                 liveAgent->setContextCallback([run](const json& context) {
                     {
                         std::lock_guard<std::mutex> lock(run->mu);

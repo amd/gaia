@@ -370,6 +370,8 @@ struct UsageStats {
     int serverPromptTokens = 0;
     /// The window one request gets on that server (capacity_tokens); 0 when not sent.
     int serverWindow = 0;
+    /// GAIA's own guess for a stopped reply whose server sent no count.
+    bool estimated = false;
 
     void operator+=(const UsageStats& other) {
         promptTokens += other.promptTokens;
@@ -568,6 +570,9 @@ struct AgentConfig {
     /// ...: whichever levels the model takes). Empty sends nothing, and the
     /// server uses its own default. Also set by GAIA_REASONING_EFFORT.
     std::string reasoningEffort;
+    /// reasoningEffort is a preference for every hosted model (GAIA's cloud_reasoning_effort): a
+    /// model that refuses it is asked again without it, instead of ending the turn.
+    bool reasoningEffortOptional = false;
 
     /// Reply shape requested on the prompt-JSON path. Ignored under native
     /// tool calling.

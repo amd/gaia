@@ -30,6 +30,7 @@ from typing import Any, Callable, Dict, List, Optional
 from gaia.utils.process_owner import owner_is_gone
 
 from .database import ChatDatabase
+from .replaced_turns import forget_replaced_turns
 from .sse_handler import clean_reply_text
 
 logger = logging.getLogger(__name__)
@@ -294,6 +295,9 @@ def recover_interrupted_work(db: ChatDatabase) -> Dict[str, int]:
             # The chat list shows it failed and unread, as a turn that errors does.
             db.finish_session_run(row["session_id"], "failed")
             turns += 1
+    if db.restore_stranded_messages():
+        logger.warning("Put back messages a resend had set aside without ending")
+    forget_replaced_turns(db)
     documents = len(db.fail_unfinished_indexing(INTERRUPTED_INDEXING_ERROR))
     if turns or documents:
         logger.info(

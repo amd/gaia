@@ -3,7 +3,7 @@
 
 /** The document pane: list, read, save and watch the documents a chat wrote. */
 
-import type { DocumentContent, DocumentEvent, DocumentList, DocumentSaved } from '../types/artifact';
+import type { DocumentContent, DocumentEvent, DocumentList, DocumentPreviews, DocumentSaved } from '../types/artifact';
 import { getApiBase } from '../utils/apiBase';
 import { log } from '../utils/logger';
 import { apiFetch } from './api';
@@ -16,6 +16,11 @@ export async function listDocuments(sessionId: string): Promise<DocumentList> {
 
 export async function readDocument(sessionId: string, path: string): Promise<DocumentContent> {
     return apiFetch('GET', `${base(sessionId)}/content?path=${encodeURIComponent(path)}`);
+}
+
+/** The first lines of each of *paths*, at most 50; a file that can't be shown says why instead. */
+export async function previewDocuments(sessionId: string, paths: readonly string[]): Promise<DocumentPreviews> {
+    return apiFetch('GET', `${base(sessionId)}/previews?${paths.map((p) => `path=${encodeURIComponent(p)}`).join('&')}`);
 }
 
 /** Rejects with an ApiError whose `reason` is `conflict` (its `body.version` is the file's) or `busy`. */

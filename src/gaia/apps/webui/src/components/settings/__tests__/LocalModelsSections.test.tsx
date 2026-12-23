@@ -192,7 +192,7 @@ describe('downloads outside setup', () => {
 });
 
 describe('the download chip in the app chrome', () => {
-    it('shows progress while a download runs and opens Settings > Model', async () => {
+    it('shows progress while a download runs and opens Settings > Models > Model provider', async () => {
         mocked.getSetupStatus.mockResolvedValue(runStatus([
             progress({ id: EMBED.id, roles: ['embedding'], state: 'ready', bytes_done: 1e9, bytes_total: 1e9 }),
             progress({ id: QWEN.id, state: 'downloading', bytes_done: 1e9, bytes_total: 3e9 }),

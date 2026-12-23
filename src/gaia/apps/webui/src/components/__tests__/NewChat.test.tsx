@@ -11,6 +11,7 @@ import * as api from '../../services/api';
 import { FlagshipMissing } from '../../utils/newTask';
 import { forgetInstalledSkills } from '../../utils/installedSkills';
 import { NEW_CHAT_DRAFT_KEY, clearSavedDraft } from '../../utils/savedDraft';
+import { addMenuRow, openAddMenu, pickFromAddMenu } from '../../test/addMenu';
 import newChatCss from '../NewChat.css?raw';
 import type { ActiveModel, AgentProgram, AgentPrograms, Document, Settings, StartScreen, SystemStatus } from '../../types';
 
@@ -123,16 +124,26 @@ describe('NewChat and the document library', () => {
 });
 
 describe('NewChat while GAIA is starting', () => {
-    it('holds the first message instead of sending one the chat would drop', () => {
+    it('takes focus and text, and hands the first message over to wait', () => {
         useChatStore.setState({ systemStatus: { init_state: 'initializing' } as SystemStatus });
         const onSend = vi.fn().mockResolvedValue(undefined);
         render(<NewChat onSend={onSend} />);
 
         const box = screen.getByLabelText('Message');
-        expect(box).toBeDisabled();
-        expect(box).toHaveAttribute('placeholder', 'GAIA is starting…');
+        expect(box).toBeEnabled();
+        expect(box).toHaveFocus();
+        expect(box).toHaveAttribute('placeholder', 'Type your message. It sends when GAIA is ready.');
+        fireEvent.change(box, { target: { value: 'hello' } });
         fireEvent.keyDown(box, { key: 'Enter' });
-        expect(onSend).not.toHaveBeenCalled();
+        expect(onSend).toHaveBeenCalledExactlyOnceWith('hello');
+    });
+
+    it('keeps the plus menu off, with the reason', () => {
+        useChatStore.setState({ systemStatus: { init_state: 'initializing' } as SystemStatus });
+        render(<NewChat onSend={vi.fn()} />);
+        const plus = screen.getByRole('button', { name: 'Add files, a folder or a skill' });
+        expect(plus).toBeDisabled();
+        expect(plus).toHaveAttribute('title', 'GAIA is starting…');
     });
 
     it('keeps the message box open once every boot task has finished', () => {
@@ -445,12 +456,11 @@ describe('NewChat empty state', () => {
         await act(async () => { finish(true); });
     });
 
-    it('shows the working folder under the message box, where its picker opens', async () => {
+    it('shows the working folder in the message box, beside the plus that adds one', async () => {
         const { container } = render(<NewChat onSend={vi.fn()} />);
         const chip = (await screen.findByText('my-project')).parentElement!;
         expect(chip).toHaveAttribute('title', expect.stringContaining('/home/u/my-project'));
-        expect(container.querySelector('.new-chat-meta')).toContainElement(chip);
-        expect(container.querySelector('.composer')).not.toContainElement(chip);
+        expect(container.querySelector('.composer-row-left')).toContainElement(chip);
     });
 
     it("names no folder when GAIA works in its own, and says what Add a folder does", async () => {
@@ -458,7 +468,7 @@ describe('NewChat empty state', () => {
             ...START, working_folder: { path: '/home/u/.gaia/documents', name: 'documents', gaia_folder: true, choosable: true },
         });
         render(<NewChat onSend={vi.fn()} />);
-        const add = await screen.findByRole('button', { name: 'Add a folder' });
+        const add = await addMenuRow('Add a folder');
         expect(add.getAttribute('title')).toMatch(/its own folder, \/home\/u\/\.gaia\/documents\. Add a folder this chat can read and write\./);
         expect(screen.queryByText('documents')).not.toBeInTheDocument();
     });
@@ -473,7 +483,7 @@ describe('NewChat empty state', () => {
         }).mockResolvedValueOnce({ current_path: '/home/u/site', parent_path: '/home/u', entries: [], quick_links: [] });
         render(<NewChat onSend={vi.fn()} />);
 
-        fireEvent.click(await screen.findByRole('button', { name: 'Add a folder' }));
+        await pickFromAddMenu('Add a folder');
         fireEvent.click(await screen.findByRole('button', { name: 'site' }));
         await screen.findByText('No folders inside.');
         fireEvent.click(screen.getByRole('button', { name: 'Use this folder' }));
@@ -483,11 +493,12 @@ describe('NewChat empty state', () => {
         // Picking adds a folder as its own chip; the working folder stays beside it.
         expect(screen.getByText('site').parentElement).toHaveAttribute('title', 'This chat can read and write /home/u/site.');
         expect(screen.getByText('my-project')).toBeInTheDocument();
+        await openAddMenu();
         expect(screen.queryByRole('button', { name: 'Add a folder' })).not.toBeInTheDocument();
 
         fireEvent.click(screen.getByRole('button', { name: "Don't give this chat site" }));
         expect(useChatStore.getState().draftFolder).toBeNull();
-        expect(screen.getByRole('button', { name: 'Add a folder' })).toBeInTheDocument();
+        expect(await addMenuRow('Add a folder')).toBeInTheDocument();
     });
 
     describe('in the desktop app', () => {
@@ -505,7 +516,7 @@ describe('NewChat empty state', () => {
             pickFolder.mockResolvedValue('/home/u/site');
             render(<NewChat onSend={vi.fn()} />);
 
-            fireEvent.click(await screen.findByRole('button', { name: 'Add a folder' }));
+            await pickFromAddMenu('Add a folder');
 
             expect(await screen.findByRole('button', { name: "Don't give this chat site" })).toBeInTheDocument();
             expect(pickFolder).toHaveBeenCalledWith('/home/u/my-project');
@@ -521,18 +532,18 @@ describe('NewChat empty state', () => {
             vi.mocked(api.checkEnvironmentFolder).mockResolvedValue({ refusal: why });
             render(<NewChat onSend={vi.fn()} />);
 
-            fireEvent.click(await screen.findByRole('button', { name: 'Add a folder' }));
+            await pickFromAddMenu('Add a folder');
 
             expect(await screen.findByText(why)).toBeInTheDocument();
             expect(useChatStore.getState().draftFolder).toBeNull();
-            expect(screen.getByRole('button', { name: 'Add a folder' })).toBeInTheDocument();
+            expect(await addMenuRow('Add a folder')).toBeInTheDocument();
         });
 
         it('takes a folder outside the home folder, as adding it does', async () => {
             pickFolder.mockResolvedValue('D:\\Projects\\site');
             render(<NewChat onSend={vi.fn()} />);
 
-            fireEvent.click(await screen.findByRole('button', { name: 'Add a folder' }));
+            await pickFromAddMenu('Add a folder');
 
             await waitFor(() => expect(useChatStore.getState().draftFolder).toBe('D:\\Projects\\site'));
             expect(api.browseFiles).not.toHaveBeenCalled();
@@ -543,7 +554,7 @@ describe('NewChat empty state', () => {
             vi.mocked(api.checkEnvironmentFolder).mockRejectedValue(new Error('Failed to fetch'));
             render(<NewChat onSend={vi.fn()} />);
 
-            fireEvent.click(await screen.findByRole('button', { name: 'Add a folder' }));
+            await pickFromAddMenu('Add a folder');
 
             expect(await screen.findByText("Couldn't check that folder, so it wasn't added: Failed to fetch")).toBeInTheDocument();
             expect(useChatStore.getState().draftFolder).toBeNull();
@@ -553,7 +564,7 @@ describe('NewChat empty state', () => {
             pickFolder.mockResolvedValue(null);
             render(<NewChat onSend={vi.fn()} />);
 
-            fireEvent.click(await screen.findByRole('button', { name: 'Add a folder' }));
+            await pickFromAddMenu('Add a folder');
 
             await waitFor(() => expect(pickFolder).toHaveBeenCalledTimes(1));
             expect(useChatStore.getState().draftFolder).toBeNull();
@@ -566,6 +577,7 @@ describe('NewChat empty state', () => {
         render(<NewChat onSend={vi.fn()} />);
 
         expect(await screen.findByText('my-project')).toBeInTheDocument();
+        await openAddMenu();
         expect(screen.queryByRole('button', { name: 'Add a folder' })).not.toBeInTheDocument();
     });
 
@@ -715,7 +727,7 @@ describe('NewChat research mode', () => {
     it('sends the first message as a /research turn while Research is on', async () => {
         const onSend = vi.fn().mockResolvedValue(undefined);
         render(<NewChat onSend={onSend} />);
-        fireEvent.click(await screen.findByRole('button', { name: 'Research' }));
+        await pickFromAddMenu('Research');
         const box = screen.getByRole('textbox', { name: 'Message' });
         expect(box).toHaveAttribute('placeholder', 'What should GAIA research?');
         fireEvent.change(box, { target: { value: 'the history of RISC-V' } });
@@ -740,7 +752,7 @@ describe('NewChat research mode', () => {
         vi.mocked(api.listSkills).mockReturnValue(new Promise((resolve) => { loaded = resolve; }));
         const onSend = vi.fn().mockResolvedValue(undefined);
         render(<NewChat onSend={onSend} />);
-        fireEvent.click(await screen.findByRole('button', { name: 'Research' }));
+        await pickFromAddMenu('Research');
         const box = screen.getByRole('textbox', { name: 'Message' });
         fireEvent.change(box, { target: { value: '/Docx draft a memo' } });
         fireEvent.keyDown(box, { key: 'Enter' });
@@ -758,7 +770,7 @@ describe('NewChat research mode', () => {
         vi.mocked(api.listSkills).mockReturnValue(new Promise((resolve) => { loaded = resolve; }));
         const onSend = vi.fn().mockResolvedValue(undefined);
         render(<NewChat onSend={onSend} />);
-        fireEvent.click(await screen.findByRole('button', { name: 'Research' }));
+        await pickFromAddMenu('Research');
         const box = screen.getByRole('textbox', { name: 'Message' });
         fireEvent.change(box, { target: { value: '/docx draft a memo' } });
         fireEvent.keyDown(box, { key: 'Enter' });
@@ -778,7 +790,7 @@ describe('NewChat research mode', () => {
         vi.mocked(api.listSkills).mockRejectedValue(new Error('GAIA is not running'));
         const onSend = vi.fn().mockResolvedValue(undefined);
         render(<NewChat onSend={onSend} />);
-        fireEvent.click(await screen.findByRole('button', { name: 'Research' }));
+        await pickFromAddMenu('Research');
         const box = screen.getByRole('textbox', { name: 'Message' });
         fireEvent.change(box, { target: { value: '/docx draft a memo' } });
         fireEvent.keyDown(box, { key: 'Enter' });

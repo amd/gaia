@@ -12,7 +12,7 @@ import json
 import logging
 import os
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Dict, List, Literal, Union
 
@@ -26,7 +26,7 @@ from gaia.llm.hybrid import is_hybrid_model
 from gaia.llm.lemonade_client import cloud_model_provider
 from gaia.llm.surface_hints import AGENT_UI_SETUP_HINT
 
-from .. import answer_retry, followups
+from .. import answer_retry, chat_icons, followups
 from .. import permissions as session_permissions
 from .. import session_environment
 from .._chat_helpers import (
@@ -56,6 +56,7 @@ from ..models import (
     UpdateSessionRequest,
     WireModel,
 )
+from ..replaced_turns import memory_turns
 from ..run_manager import run_manager
 from ..security import (
     allowed_device,
@@ -489,6 +490,23 @@ async def get_session(session_id: str, db: ChatDatabase = Depends(get_db)):
     return await _session_response(db, session)
 
 
+def _check_icon(request: UpdateSessionRequest) -> None:
+    """400 for an icon or hue the chat list can't draw."""
+    if request.icon_hue is not None and request.icon in (None, "auto"):
+        raise HTTPException(
+            status_code=400, detail="icon_hue needs the icon it colours: send icon too."
+        )
+    for value, field, known in (
+        (request.icon, "icon", ("auto", *chat_icons.ICONS)),
+        (request.icon_hue, "icon_hue", chat_icons.HUES),
+    ):
+        if value is not None and value not in known:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unknown {field} '{value}'. Use one of: {', '.join(known)}.",
+            )
+
+
 @router.put("/api/sessions/{session_id}", response_model=SessionResponse)
 async def update_session(
     session_id: str,
@@ -498,6 +516,7 @@ async def update_session(
 ):
     """Update session title, system prompt, or linked documents."""
     _reject_unknown_agent_type(request.agent_type)
+    _check_icon(request)
     if (
         request.agent_type is not None
         or request.device is not None
@@ -551,6 +570,8 @@ async def update_session(
         session_id,
         title=request.title,
         title_is_custom=title_is_custom,
+        icon=request.icon,
+        icon_hue=request.icon_hue,
         system_prompt=request.system_prompt,
         document_ids=request.document_ids,
         private=request.private,
@@ -775,12 +796,6 @@ async def get_messages(
     )
 
 
-def _stored_time(stamp: str) -> datetime:
-    """A message's stored time; the database's own default is naive UTC."""
-    dt = datetime.fromisoformat(stamp)
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
-
-
 async def _forget_deleted_turns(
     db: ChatDatabase, session_id: str, message_id: int, and_below: bool
 ) -> None:
@@ -789,18 +804,9 @@ async def _forget_deleted_turns(
     First, like a chat delete, so a failure leaves the messages in place to
     delete again rather than gone from the chat but still searchable.
     """
-    from gaia.agents.base.memory import MemoryMixin
-
-    # A question with no saved answer has no turn end to match against.
-    turns = [
-        (
-            m["role"],
-            [MemoryMixin._mask_credentials(m["content"] or ""), m["content"] or ""],
-            _stored_time(m["turn_ended_at"]),
-        )
-        for m in db.get_conversation_messages(session_id, message_id, and_below)
-        if m["turn_ended_at"]
-    ]
+    turns = memory_turns(
+        db.get_conversation_messages(session_id, message_id, and_below)
+    )
     if not turns:
         return
     try:
@@ -845,8 +851,8 @@ async def delete_messages_from(
 ):
     """Delete a message and all subsequent messages in the session.
 
-    Used by the "resend" feature: removes the target user message and
-    everything below it so the conversation can be replayed.
+    To ask a question again, send it with ``replace_from`` instead: that keeps
+    these messages until the new answer has arrived.
     """
     session = db.get_session(session_id)
     if not session:
@@ -939,8 +945,14 @@ async def export_session(
 
         content = "\n".join(lines)
         return {"content": content, "format": "markdown"}
+    icon = chat_icons.icon_of(session)
     return {
-        "session": {**session, "effective_model": effective_model},
+        "session": {
+            **session,
+            "effective_model": effective_model,
+            "icon": icon.name,
+            "icon_hue": icon.hue,
+        },
         "messages": messages,
         "format": "json",
     }

@@ -52,6 +52,7 @@ PC_ONLY = {
     "DELETE /api/devices/{device_id}",
     "DELETE /api/skills/{name}",
     "GET /api/automations",
+    "GET /api/automations/deliveries",
     "GET /api/devices",
     "GET /api/devices/status",
     "GET /api/messaging/discord",
@@ -59,6 +60,7 @@ PC_ONLY = {
     "POST /api/agent-programs/{program_id}/download",
     "POST /api/agents/install",
     "POST /api/auth/launch-code",
+    "POST /api/automations/deliveries/{delivery_id}/{mark}",
     "POST /api/automations/{ref}/{action}",
     "POST /api/devices/listener",
     "POST /api/devices/pairing",
@@ -257,6 +259,7 @@ UNLISTED = {
     "GET /api/sessions/{session_id}/artifacts",
     "GET /api/sessions/{session_id}/artifacts/content",
     "GET /api/sessions/{session_id}/artifacts/events",
+    "GET /api/sessions/{session_id}/artifacts/previews",
     "GET /api/sessions/{session_id}/capabilities",
     "GET /api/sessions/{session_id}/changes",
     "GET /api/sessions/{session_id}/changes/git",
@@ -616,9 +619,7 @@ def test_provider_summaries_carry_no_key_or_address(setup, monkeypatch):
         "runtime_key_set": True,
         "models_discovered": True,
     }
-    monkeypatch.setattr(
-        providers, "_cloud_entry", lambda p: entry if p == "amd" else None
-    )
+    monkeypatch.setattr(providers, "_cloud_entries", lambda: {"amd": entry})
     monkeypatch.setattr(
         providers, "_install", lambda *a, **k: pytest.fail("registered a provider")
     )

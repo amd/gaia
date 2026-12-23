@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 import { useState } from 'react';
-import { Check, Circle, Loader2, Minus, X } from 'lucide-react';
+import { Loader2, Minus } from 'lucide-react';
 import { useT, type Translate } from '../../i18n/useT';
-import { ref, type Param } from '../../i18n/registry';
+import { ref, type MessageKey, type Param, type Params } from '../../i18n/registry';
+import { StatusRing } from '../StatusRing';
 import * as api from '../../services/api';
 import { requestErrorParam } from '../../utils/requestErrors';
 import { displayModelName } from '../../stores/modelStore';
@@ -44,11 +45,8 @@ function jobLabel(job: SetupTest['job'], t: Translate): string {
 }
 
 function Icon({ state }: { state: SetupTest['state'] | 'waiting' }) {
-    if (state === 'passed') return <Check size={13} aria-hidden="true" />;
-    if (state === 'running') return <Loader2 size={13} className="spin" aria-hidden="true" />;
-    if (state === 'failed') return <X size={13} aria-hidden="true" />;
-    if (state === 'skipped') return <Minus size={13} aria-hidden="true" />;
-    return <Circle size={13} aria-hidden="true" />;
+    if (state === 'skipped') return <Minus size={18} aria-hidden="true" />;
+    return <StatusRing status={state === 'passed' ? 'ready' : state === 'running' ? 'working' : state === 'failed' ? 'failed' : 'idle'} size={18} />;
 }
 
 function resultText(row: SetupTest, t: Translate): string {
@@ -56,6 +54,24 @@ function resultText(row: SetupTest, t: Translate): string {
     if (row.state === 'failed') return t('setup.test.failed');
     if (row.state === 'skipped') return t('setup.test.skipped');
     return row.seconds != null ? t('setup.test.passedIn', { seconds: String(Math.round(row.seconds)) }) : t('setup.test.passed');
+}
+
+/** Failed tests of the parts setup needs; an optional extra's failure holds nothing up. */
+function requiredFailures(run: SetupRunStatus, catalog: SetupCatalogEntry[]): SetupTest[] {
+    return (run.tests ?? []).filter((r) => r.state === 'failed'
+        && !catalog.find((e) => e.id === r.subject)?.roles.some((role) => ['speech', 'voice', 'image_creation'].includes(role)));
+}
+
+/** The Test screen's title and the line under it: what is happening, or what went wrong. */
+export function testHeading(run: SetupRunStatus, catalog: SetupCatalogEntry[]): { title: MessageKey; params?: Params; lede: MessageKey } {
+    const lede = 'setup.download.ledeKept';
+    if (run.state === 'cancelled') return { title: 'setup.test.titleStopped', lede };
+    if (run.state !== 'failed') return { title: 'setup.test.title', lede: 'setup.test.lede' };
+    const required = requiredFailures(run, catalog);
+    if (required.some(onNative)) return { title: 'setup.test.titleNative', lede };
+    if (required.some((r) => r.kind === 'memory' || r.kind === 'memory_in_use') && !required.some((r) => r.cause)) return { title: 'setup.test.titleMemory', lede };
+    if (run.components?.agent === 'failed') return { title: 'setup.test.titleNoAgent', lede };
+    return { title: 'setup.test.titleFailed', lede };
 }
 
 interface Props {
@@ -86,8 +102,7 @@ export function TestStep({ run, expected, names, catalog, onRetry, onChooseAnoth
     const finished = rows.filter((r) => r.state !== 'running').length;
     const total = Math.max(rows.length + waiting.length, 1);
     const percent = Math.round((finished / total) * 100);
-    const failed = rows.filter((r) => r.state === 'failed');
-    const required = failed.filter((r) => !catalog.find((e) => e.id === r.subject)?.roles.some((role) => ['speech', 'voice', 'image_creation'].includes(role)));
+    const required = requiredFailures(run, catalog);
     const refused = required.some((r) => r.kind === 'refused');
     const stopped = run.state === 'failed' || run.state === 'cancelled';
     const broken = onDownloadAgain
@@ -133,7 +148,7 @@ export function TestStep({ run, expected, names, catalog, onRetry, onChooseAnoth
     const startingJob = run.state === 'verifying' && !rows.some((r) => r.state === 'running') ? waiting[0] : undefined;
     return (
         <>
-            <section className="setup-card" aria-label={t('setup.test.title')}>
+            <section className="setup-card is-plain" aria-label={t('setup.test.title')}>
                 <div className="setup-bar-head">
                     <span>{t('setup.test.count', { done: String(finished), total: String(total) })}</span>
                     <bdi dir="ltr">{percent}%</bdi>

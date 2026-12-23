@@ -49,6 +49,8 @@ export interface StreamEvent {
     message_id?: number;
     /** On `done`: the user's Stop ended this run (absent when it completed normally). */
     cancelled?: boolean;
+    /** On `done`: `content` is the reason the question was refused, not an answer. */
+    no_answer?: boolean;
     /** On `done`: a model failure ended this run. */
     failed?: boolean;
     /** On a failed `done`: a cause the UI offers a fix for. */
@@ -159,6 +161,8 @@ export interface StreamEvent {
     always_scope?: string;
     /** `always_scope` in plain words, e.g. "editing notes.txt" (for permission_request events). */
     always_label?: string;
+    /** The wider "changes to files in <folder>" the same prompt also offers. */
+    changes_scope?: string;
     /** The tool in plain words, e.g. "writing file" (for permission_request events). */
     tool_label?: string;
     /** A re-run of a call the user declined: what the card asks (#9855). */

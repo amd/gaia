@@ -60,8 +60,8 @@ Every release publishes a native installer per platform at
 [amd-gaia.ai](https://amd-gaia.ai/#install) (the page picks your platform). Each puts
 `gaia-cli` (this app) and `gaia-agent` (the Python GAIA agent) on disk and on your PATH,
 so there is nothing to unzip and nothing to `chmod`. On Windows x64, Linux x64 and Apple
-silicon it also puts `gaiacpp` there, the native GAIA agent, which the terminal runs once
-you choose it. See [Which agent program answers](#which-agent-program-answers).
+silicon it also puts `gaiacpp` there, the native GAIA agent and the one the terminal runs
+unless you choose the other. See [Which agent program answers](#which-agent-program-answers).
 
 | Platform | File | How to install | Installs to |
 | --- | --- | --- | --- |
@@ -74,7 +74,9 @@ you choose it. See [Which agent program answers](#which-agent-program-answers).
 On macOS and Linux the package carries only those binaries. The first time you
 open GAIA, setup installs the rest of GAIA (its Python part, the `gaia` command) into
 `~/.gaia`. That takes about two minutes and needs internet. The one-line installer
-(`curl -fsSL https://amd-gaia.ai/install.sh | sh`) installs it up front instead.
+(`curl -fsSL https://amd-gaia.ai/install.sh | sh`) installs it up front instead. If its
+`gaiacpp` download fails, it says so and how to retry or
+[use the Python agent instead](#when-the-saved-gaiacpp-cant-start).
 
 On Windows this is the one GAIA installer: on **Choose Components**, tick
 **Terminal** — and the desktop app too, if you want both. [Install GAIA](/guides/install)
@@ -877,9 +879,9 @@ On `gaiacpp`, the native agent, `/sessions` and `/skills`
 are not available yet. They drop out of `/help` and the palette
 too, and typing one answers with a line that names the Python agent
 (`/agent gaiapy` switches to it). Every other command works on both programs.
-On `gaiacpp`, `/context` and the status-bar meter show only what Lemonade
-counted: they fill after the first model call Lemonade counts, and stay empty on
-another model server.
+On `gaiacpp`, `/context` and the status-bar meter show only what was counted:
+by the provider for an online model, by Lemonade for a local one. They fill
+after the first counted model call, and stay empty on another local model server.
 
 With the GAIA agent, a line that starts with `/` and one word is read as a command and is
 never sent to the model. If it is not a command or an installed skill, the answer
@@ -1120,7 +1122,7 @@ Session so far — 12 turns on fireworks.glm-5p3
   output tokens 93.0k
 
   cost          $1.4083 USD  (input $0.3921 + cached $0.2521 + output $0.4092)
-                published rates as of 2026-09-13
+                published rates as of 2026-12-22
 ```
 
 Two things that line is careful about, because a cost readout that gets them wrong
@@ -1141,7 +1143,7 @@ shows the line.
 
 ### Rates, and setting your own
 
-Rates for the models GAIA ships are built in, and every dollar figure is printed with
+Rates for the Fireworks models GAIA prices are built in, and every dollar figure is printed with
 the date they were read, so a stale card is visible rather than silent. A model with
 no published rate shows tokens and no dollars — an absent figure sends you to look it
 up, where a guessed one quietly prices your month wrong.
@@ -1189,7 +1191,9 @@ RUNS CODE  Run this command?
 
 The first line is a risk badge — `READ`, `WRITE`, `RUNS CODE` or
 `DESTRUCTIVE` — and the question. A prompt to let GAIA into a file or folder
-outside the chat's folders is headed `ACCESS`. Tools GAIA knows get a plain question (`Run
+outside the chat's folders is headed `ACCESS`. Saving files there is one `WRITE`
+prompt for the files of one step, listing each one; **a** then covers new files
+directly in that folder for the session, and a file already there still asks. Tools GAIA knows get a plain question (`Run
 this command?`, `Write this file?`, `Install this skill?`); any other tool reads
 `Allow <tool>?`. A `DESTRUCTIVE` prompt adds a warning line under the call.
 
@@ -1363,9 +1367,9 @@ If the one named by `--agent-program` or `GAIA_TUI_AGENT` is not installed,
 saved or default `gaiacpp` that is not installed opens the screen described in
 [When the saved gaiacpp can't start](#when-the-saved-gaiacpp-cant-start).
 
-A `gaiacpp` the Agent UI downloaded has a record of its checksum next to it
-(`gaiacpp.install.json`), and the terminal UI checks the file against it before
-every run. If the file no longer matches, or the record is damaged, GAIA does
+A `gaiacpp` that the Agent UI, the one-line installer or the npm package put in
+place has a record of its checksum next to it (`gaiacpp.install.json`), and the
+terminal UI checks the file against it before every run. If the file no longer matches, or the record is damaged, GAIA does
 not run it: a saved choice opens the same screen, offering the download again or
 Full-featured, and a flag or variable stops the launch and names the file. It
 does not run another copy or the other program instead. A `flagship_agent`

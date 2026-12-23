@@ -292,7 +292,7 @@ export async function createSession(data: Partial<Session> & { folders?: string[
     return apiFetch('POST', '/sessions', data);
 }
 
-export async function updateSession(id: string, data: { title?: string; title_is_custom?: boolean; system_prompt?: string; private?: boolean; agent_type?: string }): Promise<Session> {
+export async function updateSession(id: string, data: { title?: string; title_is_custom?: boolean; icon?: string; icon_hue?: string; system_prompt?: string; private?: boolean; agent_type?: string }): Promise<Session> {
     return apiFetch('PUT', `/sessions/${id}`, data);
 }
 
@@ -338,7 +338,8 @@ export async function getMessageCount(sessionId: string): Promise<number> {
 }
 
 export async function getMessages(sessionId: string): Promise<{ messages: Message[]; total: number }> {
-    const pageSize = 100;
+    // One request for nearly every chat: each further page is another round trip before anything shows.
+    const pageSize = 1000;
     const path = `/sessions/${sessionId}/messages`;
     const first = await apiFetch<{ messages: Message[]; total: number }>(
         'GET', `${path}?limit=${pageSize}&offset=0`,
@@ -366,10 +367,6 @@ export async function exportSession(sessionId: string): Promise<{ content: strin
 
 export async function deleteMessage(sessionId: string, messageId: number): Promise<void> {
     return apiFetch('DELETE', `/sessions/${sessionId}/messages/${messageId}`);
-}
-
-export async function deleteMessagesFrom(sessionId: string, messageId: number): Promise<{ deleted: boolean; count: number }> {
-    return apiFetch('DELETE', `/sessions/${sessionId}/messages/${messageId}/and-below`);
 }
 
 // -- Chat (Streaming with Agent Events) ----------------------------------------
@@ -407,6 +404,8 @@ const AGENT_EVENT_TYPES = new Set([
 export interface SendExtras {
     /** Elements picked in the browser pane, sent as `page_elements`. */
     pageElements?: PageElementWire[];
+    /** The question this message asks again, sent as `replace_from`: it gives way only once this one is answered. */
+    replaceFrom?: number;
 }
 
 export function sendMessageStream(
@@ -446,6 +445,9 @@ export function sendMessageStream(
             stream: true,
             ...(typeof onChunkOrCallbacks !== 'function' && onChunkOrCallbacks.pageElements
                 ? { page_elements: onChunkOrCallbacks.pageElements }
+                : {}),
+            ...(typeof onChunkOrCallbacks !== 'function' && onChunkOrCallbacks.replaceFrom != null
+                ? { replace_from: onChunkOrCallbacks.replaceFrom }
                 : {}),
             ...(agentType ? { agent_type: agentType } : {}),
             ...(device ? { device } : {}),

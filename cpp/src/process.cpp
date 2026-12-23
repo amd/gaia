@@ -1241,94 +1241,6 @@ std::string genericPath(const std::string& path) {
 
 const char* kEnvMarker = "---GAIA-ENV---";
 
-bool isCmdNullName(const std::string& name) {
-    const std::string word = detail::lowerAscii(name);
-    return word == "nul" || word == "nul:" || word == "\\\\.\\nul";
-}
-
-} // namespace
-
-std::string rewriteCmdNullRedirects(const std::string& command) {
-    std::string out;
-    out.reserve(command.size());
-    const size_t n = command.size();
-    char quote = 0;
-    bool heredoc = false;
-    size_t i = 0;
-    while (i < n) {
-        const char c = command[i];
-        // A heredoc body is data (often a .bat being written), so nothing after it is touched.
-        if (heredoc) {
-            out.append(command, i, std::string::npos);
-            break;
-        }
-        if (quote) {
-            out += c;
-            if (c == quote) quote = 0;
-            else if (quote == '"' && c == '\\' && i + 1 < n) out += command[++i];
-            ++i;
-            continue;
-        }
-        if (c == '\'' || c == '"') {
-            quote = c;
-            out += c;
-            ++i;
-            continue;
-        }
-        if (c == '\\' && i + 1 < n) {
-            out += c;
-            out += command[i + 1];
-            i += 2;
-            continue;
-        }
-        if (c == '<' && i + 1 < n && command[i + 1] == '<') {
-            const size_t len = (i + 2 < n && command[i + 2] == '<') ? 3 : 2;
-            out.append(command, i, len);
-            i += len;
-            if (len == 2) {
-                const size_t eol = command.find('\n', i);
-                if (eol == std::string::npos) {
-                    out.append(command, i, std::string::npos);
-                    break;
-                }
-                out.append(command, i, eol + 1 - i);
-                i = eol + 1;
-                heredoc = true;
-            }
-            continue;
-        }
-        size_t opEnd = i;
-        if (c == '>') {
-            opEnd = i + 1;
-            if (opEnd < n && (command[opEnd] == '>' || command[opEnd] == '|')) ++opEnd;
-        } else if (c == '<') {
-            opEnd = i + 1;
-        } else if (c == '&' && i + 1 < n && command[i + 1] == '>') {
-            opEnd = i + 2;
-            if (opEnd < n && command[opEnd] == '>') ++opEnd;
-        }
-        if (opEnd == i) {
-            out += c;
-            ++i;
-            continue;
-        }
-        size_t start = opEnd;
-        while (start < n && (command[start] == ' ' || command[start] == '\t')) ++start;
-        size_t end = start;
-        while (end < n && std::strchr(" \t\r\n;&|()<>'\"", command[end]) == nullptr) ++end;
-        out.append(command, i, start - i);
-        if (end > start && isCmdNullName(command.substr(start, end - start))) {
-            out += "/dev/null";
-        } else {
-            out.append(command, start, end - start);
-        }
-        i = end;
-    }
-    return out;
-}
-
-namespace {
-
 #ifdef _WIN32
 /// The Windows form of a session folder, or "" for a Git Bash path with none (/tmp, /home).
 std::wstring nativeSessionDir(const std::string& cwd) {
@@ -1895,6 +1807,32 @@ std::string findProgramOnPath(const std::string&) { return ""; }
 std::vector<std::string> findProgramsOnPath(const std::string&) { return {}; }
 std::string systemProgramPath(const std::string&) { return ""; }
 #endif
+
+bool isAppleToolStub(const std::string& path, bool developerToolsPresent) {
+    static const std::set<std::string> stubs = {"git",   "python3", "pip3", "make",    "cc",    "c++",    "gcc",
+                                                "g++",   "clang",   "clang++", "swift", "swiftc", "lldb"};
+    const std::string prefix = "/usr/bin/";
+    return !developerToolsPresent && path.size() > prefix.size() && path.compare(0, prefix.size(), prefix) == 0 &&
+           stubs.count(path.substr(prefix.size())) > 0;
+}
+
+bool appleToolStub(const std::string& path) {
+#ifdef __APPLE__
+    // Only a yes is kept, so tools installed while GAIA runs are seen.
+    static std::atomic<bool> present{false};
+    if (isAppleToolStub(path, false) && !present) {
+        try {
+            // xcode-select -p only prints the tools' folder; it never opens the dialog.
+            present = ProcessRunner::run("/usr/bin/xcode-select -p", 10000).exitCode == 0;
+        } catch (const std::exception&) {
+        }
+    }
+    return isAppleToolStub(path, present);
+#else
+    (void)path;
+    return false;
+#endif
+}
 
 } // namespace gaia
 

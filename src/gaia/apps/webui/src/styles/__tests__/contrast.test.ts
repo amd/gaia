@@ -197,6 +197,10 @@ const CASES: Case[] = [
     ['--text-primary', '--bg-recessed', 'text'],
     ['--text-secondary', '--bg-recessed', 'text'],
 
+    // The first lines of a document on its small page.
+    ['--paper-ink', '--paper-bg', 'text'],
+    ['--paper-ink-soft', '--paper-bg', 'text'],
+
     // Filled pairs. Each covers its own background, so it is judged against
     // itself. --text-inverse flips with the theme so it can ride a semantic
     // token, which flips too.
@@ -262,6 +266,9 @@ const SHARED_WITH_LIGHT = new Set([
     '--code-success',
     '--code-warning',
     '--code-danger',
+    '--paper-ink',
+    '--paper-ink-soft',
+    '--paper-edge',
     '--slide-paper',
     '--slide-ink',
     '--slide-ink-dim',
@@ -391,12 +398,15 @@ describe('keyboard focus stays visible', () => {
      * so is named here with where it went.
      */
     const RING_ELSEWHERE: Record<string, { ring: string; why: string }> = {
-        '.composer-input': { ring: '.composer:focus-within', why: 'rings the whole composer' },
-        '.composer-input:focus-visible': { ring: '.composer:focus-within', why: 'rings the whole composer' },
+        '.composer-input': { ring: '.composer:focus-within::before', why: 'rings the whole composer' },
+        '.composer-input:focus-visible': { ring: '.composer:focus-within::before', why: 'rings the whole composer' },
         '.sb-search input': { ring: '.sb-search:focus-within', why: 'rings the search box' },
         '.sb-search input:focus-visible': { ring: '.sb-search:focus-within', why: 'rings the search box' },
         '.msg-edit-input:focus-visible': { ring: '.msg-user .msg-inner:has(.msg-edit-input:focus-visible)', why: 'rings the message being edited' },
     };
+
+    // Headings, not controls: focus is moved to them so a screen reader reads the new screen, and Tab never stops there.
+    const SPOKEN_HEADINGS = ['.setup-title[tabindex="-1"]:focus, .setup-help-title:focus'];
 
     const flat = (s: string) => s.replace(/\s+/g, ' ').trim();
     const DROPS_OUTLINE = /outline[^:;]*:\s*(?:none|0)\s*(?:;|$)/;
@@ -419,7 +429,7 @@ describe('keyboard focus stays visible', () => {
             if (!/focus/.test(selector)) continue;
             if (!DROPS_OUTLINE.test(body)) continue;
             if (cues(body)) continue;
-            if (flat(selector) in RING_ELSEWHERE) continue;
+            if (flat(selector) in RING_ELSEWHERE || SPOKEN_HEADINGS.includes(flat(selector))) continue;
             offenders.push(`${path}  ${flat(selector)}`);
         }
         expect(
@@ -455,7 +465,7 @@ describe('keyboard focus stays visible', () => {
     });
 
     it('keeps the moved-ring list honest -- every entry still drops its outline', () => {
-        const stale = Object.keys(RING_ELSEWHERE).filter(
+        const stale = [...Object.keys(RING_ELSEWHERE), ...SPOKEN_HEADINGS].filter(
             (s) =>
                 !RULES.some(
                     (r) =>
@@ -608,8 +618,8 @@ describe('the Electron windows mirror the dark theme rather than inventing one',
      * through.
      */
     const MIRRORED: Array<{ path: string; literal: string; token: string; why: string }> = [
-        { path: '/services/window-frame.cjs', literal: '#1A1917', token: '--bg-primary', why: 'titleBarOverlay colors are main-process options drawn by the OS, not CSS -- the window controls use these until the renderer sends the live tokens' },
-        { path: '/services/window-frame.cjs', literal: '#EFECE6', token: '--text-primary', why: 'titleBarOverlay colors are main-process options drawn by the OS, not CSS -- the window controls use these until the renderer sends the live tokens' },
+        { path: '/services/window-frame.cjs', literal: '#20201E', token: '--bg-primary', why: 'titleBarOverlay colors are main-process options drawn by the OS, not CSS -- the window controls use these until the renderer sends the live tokens' },
+        { path: '/services/window-frame.cjs', literal: '#F3F1EE', token: '--text-primary', why: 'titleBarOverlay colors are main-process options drawn by the OS, not CSS -- the window controls use these until the renderer sends the live tokens' },
     ];
 
     it('reads the Electron sources, not an empty set', () => {
@@ -679,6 +689,27 @@ describe('the Electron windows mirror the dark theme rather than inventing one',
             );
             expect(why.length, path).toBeGreaterThan(20);
         }
+    });
+});
+
+describe('the neutrals stay a touch warm', () => {
+    const NEUTRAL = /^--(?:bg-(?!modal)|text-|border|switch-knob|tint-)/;
+    const channels = (v: string) =>
+        v.startsWith('#')
+            ? [1, 3, 5].map((i) => parseInt(v.slice(i, i + 2), 16))
+            : (v.match(/\d+/g) ?? []).slice(0, 3).map(Number);
+
+    it.each([
+        ['light', LIGHT],
+        ['dark', DARK],
+    ] as const)('%s: no background, text, border or tint leans blue', (_theme, table) => {
+        const names = Object.keys(table).filter((n) => NEUTRAL.test(n));
+        expect(names.length).toBeGreaterThan(15);
+        const cool = names.filter((n) => {
+            const [r, g, b] = channels(table[n]);
+            return table[n].toUpperCase() !== '#FFFFFF' && !(r >= g && g >= b && r > b);
+        });
+        expect(cool.map((n) => `${n}: ${table[n]}`)).toEqual([]);
     });
 });
 
@@ -917,7 +948,7 @@ describe('status hues stay on status', () => {
      * decoration, which is a repaint across 18 stylesheets rather than a test
      * change; it is listed as a scheduled gap in the design-language spec.
      */
-    const STATUS_ROLE_NAMES = ['--danger'];
+    const STATUS_ROLE_NAMES = ['--danger', '--status-failed'];
     const STATUS_ROLES = new RegExp(
         String.raw`var\(\s*(${STATUS_ROLE_NAMES.join('|')})\s*\)`,
         'g',
@@ -942,6 +973,7 @@ describe('status hues stay on status', () => {
 
     /** Status by meaning, not by name. Each entry says which status. */
     const ALSO_STATUS: Record<string, string> = {
+        ':root': 'names --status-failed',
         '.btn-retry:hover': 'the retry inside an error banner',
         '.mem-cat-badge.reminder': 'a reminder is the attention category',
         '.mem-priority-high': 'highest priority, ranked against the other tints',
@@ -1020,6 +1052,22 @@ describe('the design language forbids these outright', () => {
                 });
         }
         expect(offenders, 'use --text-inverse, or --accent-fill-text on --accent-fill').toEqual([]);
+    });
+
+    // The English gloss is dimmed to a fixed lightness, which an accent fill can sit too close to.
+    it('gives the gloss on an accent fill the label\'s own colour', () => {
+        const bare = (css: string) => css.replace(/\/\*[\s\S]*?\*\//g, '');
+        const inherits = [...bare(PAINTED[INDEX_PATH]).matchAll(/([^{}]+)\{\s*color: inherit;\s*\}/g)].map((m) => m[1]).join(' ');
+        const offenders: string[] = [];
+        for (const [path, source] of Object.entries(PAINTED)) {
+            for (const [, selector, body] of bare(source).matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+                if (!/background(-color)?:\s*var\(--accent-fill\)/.test(body) || !/(^|[;\s])color:\s*var\(--accent-fill-text\)/.test(body)) continue;
+                for (const one of selector.split(',').map((x) => x.trim())) {
+                    if (!inherits.includes(one.replace('.task-header-right ', ''))) offenders.push(`${path}  ${one}`);
+                }
+            }
+        }
+        expect(offenders, 'add it to the .i18n-gloss list in index.css').toEqual([]);
     });
 
     // "No glow" is a line in the spec, and a shadow with no offset but a real

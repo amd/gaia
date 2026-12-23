@@ -101,7 +101,7 @@ describe('MemorySettings', () => {
         expect(screen.queryByRole('region', { name: 'Embedding model' })).toBeNull();
         expect(screen.queryByText('Summarize long chats')).toBeNull();
         expect(await screen.findByRole('checkbox', { name: REMEMBER })).toBeEnabled();
-        fireEvent.click(screen.getByRole('button', { name: 'Change agent in Settings › Agent' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Change agent in Settings › Models' }));
         expect(useChatStore.getState().settingsSection).toBe('agent');
     });
 

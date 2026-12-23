@@ -97,7 +97,7 @@ def _chosen_program(agent_id: str) -> Optional[Harness]:
 #: The saved agent program is one this version can't run; retrying won't help.
 HARNESS_UNAVAILABLE_MESSAGE = (
     "GAIA is set to use an agent program this version of GAIA can't run. "
-    "Choose another in Settings › Agent, then send your message again."
+    "Choose another in Settings › Models, then send your message again."
 )
 
 #: What to tell the user when the agent can't start for a reason of GAIA's own,
@@ -529,7 +529,7 @@ GAIA_PROFILE = RelayProfile(
     ),
     program_start_failed_message=(
         "GAIA couldn't start its {program} agent. Send your message again. If "
-        "it still fails, switch to {alternative} in Settings › Agent."
+        "it still fails, switch to {alternative} in Settings › Models."
     ),
     version_upgrade_message=(
         "GAIA's agent is out of date and can't answer here. Update GAIA to the "

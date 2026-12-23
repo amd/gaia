@@ -6,6 +6,7 @@ import { useT, type Translate } from '../i18n/useT';
 import type { MessageKey } from '../i18n/registry';
 import type { EngineInstallError, EngineInstallReason, EngineInstallStatus, EngineLockHolder } from '../types/agent';
 import { DamagedFileScreen } from './DamagedFileScreen';
+import { BigEyes } from './setup/SetupHead';
 import './EngineInstallScreen.css';
 
 const AGENT_REFRESH_STAGE = 'agent-refresh';
@@ -97,6 +98,7 @@ function Failure({ error, busy, notice, onRetry, onCloseLockers, onContinue, onR
                 )}
                 <p className="engine-error"><bdi dir="ltr">{error.message}</bdi></p>
             </div>
+            <div className="engine-actions">
             {canClose && (
                 <button type="button" className="btn-primary engine-retry" disabled={busy} onClick={onCloseLockers} autoFocus>
                     {t(many ? 'engine.locked.closeMany' : 'engine.locked.close')}
@@ -121,6 +123,7 @@ function Failure({ error, busy, notice, onRetry, onCloseLockers, onContinue, onR
                     {t('update.chip.goBack', { version: error.previousVersion })}
                 </button>
             )}
+            </div>
             {notice && <p className="engine-error" role="alert"><bdi dir="ltr">{notice}</bdi></p>}
             <details className="engine-details">
                 <summary>{t('engine.details')}</summary>
@@ -206,6 +209,7 @@ export function EngineInstallScreen() {
         <div className="app">
             <main className="engine">
                 <div className="engine-inner">
+                    <BigEyes eyes={failed ? { mood: 'worried' } : { phase: 'tool' }} />
                     <h1 className="engine-title">{title}</h1>
                     {failed ? (
                         <Failure error={error} busy={busy} notice={notice} onRetry={retry} onCloseLockers={closeLockers} onContinue={continueAnyway} onRevert={revert} onOpenLog={openLog} />

@@ -134,7 +134,8 @@ def test_metering_without_an_account_fails_at_startup(monkeypatch):
     [
         ("fireworks.glm-5p3-flash", (0.15, 0.03, 0.50)),
         ("accounts/fireworks/models/deepseek-v4p1-flash", (0.30, 0.006, 1.20)),
-        ("accounts/fireworks/routers/glm-5p3-fast", (1.40, 0.26, 4.40)),
+        ("accounts/fireworks/routers/glm-5p3-fast", (2.10, 0.39, 6.60)),
+        ("fireworks.kimi-k3-fast", (4.50, 0.45, 22.50)),
         ("qwen3p8-2p4t-a95b", (2.00, 0.25, 6.00)),
         ("Gemma-4-E4B-it-GGUF", None),
     ],

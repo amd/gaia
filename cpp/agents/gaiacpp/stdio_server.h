@@ -49,10 +49,11 @@ struct StdioOptions {
     std::string memoryPath;              // empty = MemoryStore::defaultPath()
     // What --native-tools asked for; a model switch falls back to it.
     NativeToolCalls nativeTools = NativeToolCalls::Auto;
-    // Effort set explicitly at launch; empty means read config.json's thinking_levels per model.
+    // Effort set explicitly at launch; empty means read config.json's per model (applySavedEffort).
     std::string launchEffort;
     // The window each model starts from when nobody set one; 0 = one was set at launch
-    // (--ctx-size, GAIA_CONTEXT_SIZE, the settings file) and every model keeps it.
+    // (--ctx-size, GAIA_CONTEXT_SIZE, the settings file) and every model keeps it. A local
+    // model's own size (localWindowFor) replaces it.
     int unsetWindow = 0;
     std::ostream* log = nullptr;  // diagnostics; null = std::cerr
     // Whether anyone can still read stdout. Asked once stdin has closed, so a
@@ -147,6 +148,7 @@ private:
                              const std::function<ToolConfirmResult()>& ask);
     /// The terminal UI's folder prompt: true when the user let `path` in.
     bool askForPath(const std::string& path);
+    ToolConfirmResult askToRead(const std::vector<std::string>& files, const std::string& grant);
     /// Whether the user said no to `path`, or to a place it is in, in this turn.
     bool declinedThisTurn(const std::string& path) const;
     json statusEvent();
@@ -180,6 +182,7 @@ private:
     std::atomic<bool> cancelled_{false};
     int openCards_ = 0;     // approvals this server let through to a card, for the log
     std::string answered_;  // the last decision a card took, for the log
+    std::string readGrant_;  // what "always" covers on the read card being asked
     std::set<std::string> declinedPaths_;  // folder prompts answered no in this turn
 };
 

@@ -4,7 +4,11 @@
 """Run modes (``gaia.run_modes``): the saved format, defaults and the CLI switch."""
 
 import json
+import os
+import subprocess
+import sys
 from argparse import Namespace
+from pathlib import Path
 
 import pytest
 
@@ -169,7 +173,7 @@ def test_cli_refuses_an_unknown_mode_and_hand_edited_profiles(capsys):
     assert "local, cloud" in capsys.readouterr().err
     with pytest.raises(SystemExit):
         _set("run_profiles", "{}")
-    assert "Settings › Model provider" in capsys.readouterr().err
+    assert "Settings › Models › Model provider" in capsys.readouterr().err
 
 
 def test_the_tui_mirrors_the_run_mode_rules():
@@ -284,3 +288,23 @@ def test_the_gateway_default_is_the_first_preferred_gateway_model():
     from gaia.llm.gateway import PREFERRED_MODEL_HINTS
 
     assert run_modes.GATEWAY_DEFAULT.lower() == f"amd.{PREFERRED_MODEL_HINTS[0]}"
+
+
+def test_the_settings_rows_load_without_numpy():
+    """numpy takes over half a second to load; the first Customize waited for it."""
+    repo = Path(__file__).resolve().parents[2]
+    code = (
+        "import sys\n"
+        "from gaia.run_modes import capability_rows\n"
+        f"capability_rows('local', {DEFAULT_MODEL_NAME!r})\n"
+        "assert 'numpy' not in sys.modules, 'capability_rows loaded numpy'\n"
+    )
+    run = subprocess.run(
+        [sys.executable, "-c", code],
+        env={**os.environ, "PYTHONPATH": str(repo / "src")},
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+    )
+    assert run.returncode == 0, run.stderr[-2000:]

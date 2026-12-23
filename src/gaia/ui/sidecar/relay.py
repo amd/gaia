@@ -69,6 +69,8 @@ from gaia.ui.sidecar.native_tools import (
     NATIVE_MUTATING_TOOLS,
     NATIVE_TOOL_LABELS,
     as_flagship_call,
+    grant_tool,
+    is_chat_only_scope,
     native_command_output,
     native_prompt_summary,
     native_result_summary,
@@ -100,7 +102,7 @@ AGENT_FAILED = "agent_failed"
 ENGINE_START_FAILED_MESSAGE = (
     "The model server isn't answering, so GAIA can't reply yet. It normally "
     "starts again on its own, so send your message again in a moment. If it "
-    "keeps happening, open Settings > Setup and press Run setup again."
+    "keeps happening, open Settings > Models > Setup and press Run setup again."
 )
 
 #: Connection/timeout-shaped fragments of requests/urllib3 error reprs.
@@ -446,38 +448,49 @@ def _dispatch_one(
             rerun_question = event.get("rerun_question")
             if not (isinstance(rerun_question, str) and rerun_question.strip()):
                 rerun_question = None
+            offered = str(event.get("always_scope") or "")
+            # Reading a folder's files for this chat is the one lasting answer to a folder card.
+            fresh_consent = tool in _FRESH_CONSENT_TOOLS and not (
+                tool == PATH_ACCESS_PROMPT_TOOL and is_chat_only_scope(offered)
+            )
             # A re-run of a declined call is allowed once or not at all.
             grantable_scope = (
-                str(event.get("always_scope") or "")
-                if tool not in _FRESH_CONSENT_TOOLS
+                offered
+                if not fresh_consent
+                and not is_chat_only_scope(offered)
                 and rerun_question is None
                 and event.get("needs_person") is not True
                 and not _has_risk_note(event)
                 else ""
             )
             # Covered by an "always allow" the person kept for every chat.
-            if grantable_scope and saved_grants.allows(tool, grantable_scope):
+            if grantable_scope and saved_grants.allows(
+                grant_tool(tool), grantable_scope
+            ):
                 if handler.allow_relay_without_asking(confirm_id):
                     return False
             always_scope = (
-                str(event.get("always_scope") or "")
-                if offers_always
-                and tool not in _FRESH_CONSENT_TOOLS
-                and rerun_question is None
+                offered
+                if offers_always and not fresh_consent and rerun_question is None
                 else ""
             )
-            event_args = event.get("args")
-            path_access = (
-                event_args.get("path")
-                if tool == PATH_ACCESS_PROMPT_TOOL and isinstance(event_args, dict)
-                else None
+            # The wider answer beside "new files in <folder>" on the same card.
+            changes_scope = (
+                str(event.get("changes_scope") or "") if always_scope else ""
             )
+            event_args = event.get("args")
+            opens = []
+            if tool == PATH_ACCESS_PROMPT_TOOL and isinstance(event_args, dict):
+                named = event_args.get("paths")
+                opens = named if isinstance(named, list) else [event_args.get("path")]
             handler.set_relay_confirmation(
                 confirm_id,
                 always_scope or None,
-                path_access if isinstance(path_access, str) else None,
-                tool,
+                [path for path in opens if isinstance(path, str)],
+                grant_tool(tool),
                 str(event.get("always_label") or "") or None,
+                changes_scope or None,
+                _has_risk_note(event),
             )
             # The UI's own approval prompt.
             # gaiacpp's names for a tool and its arguments, read as the flagship's.
@@ -495,6 +508,8 @@ def _dispatch_one(
                 request["always_scope"] = always_scope
                 if event.get("always_label"):
                     request["always_label"] = str(event["always_label"])
+            if changes_scope:
+                request["changes_scope"] = changes_scope
             if event.get("risk"):
                 request["risk"] = str(event["risk"])
             if rerun_question is not None:
@@ -742,7 +757,7 @@ def _dispatch_one(
             tool = called[1]
         else:
             tool, _ = as_flagship_call(sent_tool, None)
-        data = normalize_native_result(sent_tool, event.get("data"))
+        data = normalize_native_result(event.get("data"))
         was_sensitive = getattr(handler, "relay_sensitive_memory", False)
         handler.relay_sensitive_memory = False
         if was_sensitive:

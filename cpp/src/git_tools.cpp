@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <filesystem>
 #include <regex>
 #include <sstream>
 #include <string>
@@ -41,6 +42,19 @@ bool gitCommandLine(std::string& git, std::string& close, std::string& failure) 
     git = "\"\"" + gitPath + "\"";
     close = "\"";
 #else
+    std::istringstream path(gaia::getEnvVar("PATH"));
+    for (std::string dir; std::getline(path, dir, ':');) {
+        std::error_code ec;
+        const std::filesystem::path candidate = std::filesystem::u8path(dir) / "git";
+        if (dir.empty() || !std::filesystem::is_regular_file(candidate, ec)) continue;
+        // The first git the shell would run; Apple's placeholder would open its installer instead.
+        if (gaia::appleToolStub(candidate.u8string())) {
+            failure = "git isn't installed: this Mac has no developer tools. Run `xcode-select --install` in "
+                      "Terminal, or install git with Homebrew, then try again.";
+            return false;
+        }
+        break;
+    }
     git = "git";
     close.clear();
 #endif

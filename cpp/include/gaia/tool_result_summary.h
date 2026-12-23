@@ -108,6 +108,11 @@ GAIA_API json summarizedView(const std::string& tool, const json& result, const 
 /// [A-Za-z0-9_-], at most 40 of them, so no tool name can leave the folder.
 GAIA_API std::string spillFileName(const std::string& tool, const std::string& text);
 
+/// `result` laid out for a line search: each field on its own line, a string's line breaks
+/// kept as line breaks rather than JSON's `\n`. `text` is the result as JSON, returned
+/// unchanged when the result is not an object.
+GAIA_API std::string searchableText(const json& result, const std::string& text);
+
 /// Writes `text`, credentials masked, to a private (0600) file in `folder` (re-made private
 /// when missing) and returns the model's notice for it. Throws std::runtime_error when
 /// the file can't be written.

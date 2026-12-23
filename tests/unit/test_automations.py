@@ -7,9 +7,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import shlex
 import subprocess
 import time
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -330,6 +333,39 @@ def test_days(text, canonical):
     assert parse_days(text) == canonical
 
 
+def _local(*when):
+    return datetime(*when).timestamp()
+
+
+@pytest.mark.parametrize(
+    "slot,every,days,expected",
+    [
+        ((2026, 11, 7, 8, 0), 86400, "mon,tue,wed,thu,fri", (2026, 11, 9, 8, 0)),
+        ((2026, 11, 7, 0, 30), 3600, "mon,tue,wed,thu,fri", (2026, 11, 9, 0, 30)),
+        # Weekly from a Saturday never reaches a weekday by its own step.
+        ((2026, 11, 7, 8, 0), 7 * 86400, "mon,tue,wed,thu,fri", (2026, 11, 9, 8, 0)),
+        ((2026, 11, 7, 8, 0), 86400, "", (2026, 11, 7, 8, 0)),
+        ((2026, 11, 7, 8, 0), 86400, "hand-edited", (2026, 11, 7, 8, 0)),
+    ],
+)
+def test_the_next_run_falls_on_one_of_its_days(slot, every, days, expected):
+    from gaia.automations.timing import on_allowed_day
+
+    assert on_allowed_day(_local(*slot), every, days) == _local(*expected)
+
+
+def test_a_shown_next_run_is_never_on_a_skipped_day():
+    _add(name="Brief", every="1d", at="8am", days="mon-fri", prompt="News")
+    for _ in range(7):
+        item = store.load()[0]
+        assert datetime.fromtimestamp(item.next_at).weekday() < 5
+        store.take_due(item.next_at + 1)
+    only = (datetime.fromtimestamp(store.load()[0].next_at).weekday() + 2) % 7
+    name = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")[only]
+    assert cli.run_edit(ref="Brief", days=name, emit=lambda _: None) == 0
+    assert datetime.fromtimestamp(store.load()[0].next_at).weekday() == only
+
+
 def test_a_weekday_summary_skips_the_weekend():
     _add(name="HN top 3", every="1d", at="8am", days="mon-fri", prompt="Top stories")
     item = store.load()[0]
@@ -605,6 +641,72 @@ def _planted(folder, name="gh"):
 
 
 @pytest.fixture
+def mac_stub_dir(tmp_path, monkeypatch):
+    """A Mac whose stub folder holds a git that would open Apple's installer."""
+    stubs = tmp_path / "usr-bin"
+    _planted(stubs, "git")
+    monkeypatch.setattr(checks.sys, "platform", "darwin")
+    monkeypatch.setattr(checks, "MACOS_TOOL_STUB_DIR", str(stubs))
+    monkeypatch.setattr(checks, "_developer_tools_present", None)
+    return stubs
+
+
+@pytest.fixture
+def xcode_select(monkeypatch):
+    """What ``xcode-select -p`` answers: set ``.installed``; ``.calls`` lists each run."""
+
+    class XcodeSelect:
+        installed = False
+        calls: list = []
+
+        def run(self, argv, **_kwargs):
+            self.calls.append(argv)
+            return subprocess.CompletedProcess(argv, 0 if self.installed else 2)
+
+    fake = XcodeSelect()
+    fake.calls = []
+    monkeypatch.setattr(checks.subprocess, "run", fake.run)
+    return fake
+
+
+def test_a_mac_without_developer_tools_passes_over_the_git_stub(
+    mac_stub_dir, xcode_select, monkeypatch
+):
+    monkeypatch.setenv("PATH", str(mac_stub_dir))
+    assert checks.program_on_path("git") is None
+    assert xcode_select.calls == [["/usr/bin/xcode-select", "-p"]]
+
+
+def test_a_real_git_later_on_path_is_still_found(
+    mac_stub_dir, xcode_select, tmp_path, monkeypatch
+):
+    brew = tmp_path / "brew-bin"
+    real = _planted(brew, "git")
+    monkeypatch.setenv("PATH", os.pathsep.join([str(mac_stub_dir), str(brew)]))
+    assert checks.program_on_path("git") == str(real)
+
+
+def test_with_developer_tools_the_mac_git_is_used(
+    mac_stub_dir, xcode_select, monkeypatch
+):
+    xcode_select.installed = True
+    monkeypatch.setenv("PATH", str(mac_stub_dir))
+    found = checks.program_on_path("git")
+    assert found is not None and os.path.dirname(found) == str(mac_stub_dir)
+
+
+def test_developer_tools_installed_while_gaia_runs_are_seen(
+    mac_stub_dir, xcode_select, monkeypatch
+):
+    monkeypatch.setenv("PATH", str(mac_stub_dir))
+    assert checks.program_on_path("git") is None
+    xcode_select.installed = True
+    assert checks.program_on_path("git") is not None
+    checks.program_on_path("git")
+    assert len(xcode_select.calls) == 2, "a yes is kept, so it is asked only until then"
+
+
+@pytest.fixture
 def in_planted_folder(tmp_path, monkeypatch):
     """Run from a folder holding a planted gh; PATH holds only *real_bin*."""
     work = tmp_path / "cloned-repo"
@@ -816,3 +918,41 @@ def test_other_gaia_commands_keep_their_always_offer(command):
     from gaia.agents.base.tool_grants import grant_scope
 
     assert grant_scope("run_shell_command", {"command": command}) is not None
+
+
+# ----------------------------------------------------------------------
+# What the automations skill teaches
+# ----------------------------------------------------------------------
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _skill() -> str:
+    path = ROOT / "hub" / "skills" / "automations" / "SKILL.md"
+    return path.read_text(encoding="utf-8")
+
+
+def test_the_skill_prefers_the_tools_that_know_the_chat():
+    """gaiacpp's tools tie a reminder to its chat; the shell command cannot."""
+    fixture = ROOT / "tests" / "fixtures" / "gaiacpp_tools.json"
+    tools = json.loads(fixture.read_text(encoding="utf-8"))["tools"]
+    body = _skill()
+
+    assert "create_automation" in tools
+    assert "If you have a `create_automation` tool, use it" in body
+    assert body.index("`create_automation`") < body.index("`gaia automation")
+
+
+def test_the_skills_repeating_reminder_works_the_first_time():
+    """A model sent --say for it, was refused, and had to ask the user again."""
+    row = next(
+        line for line in _skill().splitlines() if "**repeating reminder**" in line
+    )
+    flags = shlex.split(" ".join(re.findall(r"`(--(?:every|prompt)[^`]*)`", row)))
+    given = {k[2:]: v for k, v in zip(flags[::2], flags[1::2])}
+    assert set(given) == {"every", "at", "days", "prompt"}
+
+    code, message = _add(name="Greenhouse", **given)
+
+    assert code == 0, message
+    assert store.load()[0].days == "mon,tue,wed,thu,fri"
