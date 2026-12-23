@@ -59,6 +59,7 @@
 #include "result_schema.h"
 #include "sidecar.h"
 #include "stdio_server.h"
+#include "stoppable_stdin.h"
 #include "text_util.h"
 #include "settings.h"
 
@@ -1460,8 +1461,10 @@ struct PartialTurn {
 PartialTurn g_partialTurn;
 std::atomic<gaia::ApiServer*> g_server{nullptr};
 
-// How long `serve` has to stop cleanly after SIGTERM or Ctrl+C before it exits anyway.
-constexpr unsigned kServeStopGraceSeconds = 10;
+// How long `serve`, `acp` and --mcp have to stop cleanly after SIGTERM or Ctrl+C before they exit anyway.
+constexpr unsigned kStopGraceSeconds = 10;
+
+bool stopAsked() { return g_signals.load() > 0; }
 
 // First signal: stop gracefully. A second one exits at once, since a blocking
 // model call or tool can't see the cancel flag until it returns.
@@ -1469,7 +1472,7 @@ extern "C" void onSignal(int) {
     if (g_signals.fetch_add(1) > 0) std::_Exit(130);
 #ifndef _WIN32
     // A server must go down when told to, even if a request never reaches a cancel point.
-    if (g_server.load()) alarm(kServeStopGraceSeconds);
+    if (g_server.load()) alarm(kStopGraceSeconds);
 #endif
     if (auto* s = g_server.load()) s->stop();
     if (auto* a = g_agent.load()) a->requestCancel();
@@ -1508,8 +1511,13 @@ int runMcp(const Cli& cli) {
     if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
     applyLaunchConfig(agent, cli, settings);
     writeStepLog(agent, stepLog);
-    gaia::McpStdioServer server(agent, "gaiacpp", GAIACPP_VERSION, std::cin, transport);
+    gaia::StoppableStdin input(stopAsked, std::chrono::seconds(kStopGraceSeconds));
+    std::istream in(&input);
+    gaia::McpStdioServer server(agent, "gaiacpp", GAIACPP_VERSION, in, transport);
+    const gaia::CommandCancelScope stopCommands(stopAsked);
+    g_agent = &agent;
     server.run();
+    g_agent = nullptr;
     return 0;
 }
 
@@ -1678,9 +1686,15 @@ int runAcp(const Cli& cli) {
     };
     gaia::AcpOptions ao;
     ao.agentVersion = GAIACPP_VERSION;
-    gaia::AcpServer server(std::cin, wire, factory, ao);
+    gaia::StoppableStdin input(stopAsked, std::chrono::seconds(kStopGraceSeconds));
+    std::istream in(&input);
+    gaia::AcpServer server(in, wire, factory, ao);
     usageErrorsThrow = true;
     const int code = server.run();
+    // A stop lets the commands its turns run end first.
+    for (int i = 0; i < 50 && stopAsked() && server.busy(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
     // A model call in flight can't be interrupted, and the client is no longer there to read its answer.
     if (server.busy()) {
         std::cerr.flush();
