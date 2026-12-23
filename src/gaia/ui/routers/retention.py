@@ -55,7 +55,7 @@ async def sweep(app, db: ChatDatabase, days: int) -> int:
         except sqlite3.Error as e:
             failed.append(str(e))
     try:
-        await asyncio.to_thread(chat_retention.prune_transcripts, days)
+        await asyncio.to_thread(chat_retention.prune_history, days)
     except (chat_retention.RetentionError, OSError) as e:
         failed.append(str(e))
     if failed:

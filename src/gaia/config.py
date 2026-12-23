@@ -371,9 +371,9 @@ class GaiaConfig:
             undone for this many days.
         undo_max_mb: Keep at most this many megabytes of those copies; the
             oldest turns go first. The size limit never removes the newest turn.
-        chat_retention_days: Delete chats, TUI sessions and messaging
-            transcripts once they are older than this many days. 0, the
-            default, keeps everything.
+        chat_retention_days: Delete chats, TUI sessions, messaging
+            transcripts and saved gaiacpp sessions once they are older than
+            this many days. 0, the default, keeps everything.
         skipped_models: Models the user chose not to download. ``gaia init``
             and first-run setup leave them out until the user asks for one.
         users_server_providers: Cloud providers the user let GAIA register,

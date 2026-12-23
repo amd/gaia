@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 import requests
 
 from gaia.daemon.instance import pid_alive
+from gaia.home import tui_home
 from gaia.logger import get_logger
 from gaia.mcp.ports import TUI_MCP_PORT
 
@@ -111,11 +112,8 @@ class ControlHomeError(RuntimeError):
 
 def control_dir() -> Path:
     """Directory that contains ``control.json`` (``GAIA_TUI_HOME`` overrides)."""
-    override = os.environ.get(ENV_TUI_HOME)
-    if override:
-        return Path(override)
     try:
-        return Path.home() / ".gaia" / "tui"
+        return tui_home()
     except RuntimeError as e:
         raise ControlHomeError(
             f"Cannot locate your home directory ({e}), so the GAIA TUI control "
