@@ -119,11 +119,11 @@ export function AgentRecovery({ problem, onRetry, kept = false, onBusy, nested =
             )}
             <div className="agent-recovery-actions">
                 {canDownload && !job && (
-                    <button type="button" className="btn-secondary" onClick={() => void start()} disabled={busy}>
+                    <button type="button" className={nested ? 'btn-primary' : 'btn-secondary'} onClick={() => void start()} disabled={busy}>
                         <Download size={13} aria-hidden="true" /> {t('newChat.agent.downloadAgain', { name: NAME })}
                     </button>
                 )}
-                <button type="button" className="btn-secondary" onClick={() => void switchToPython()} disabled={busy}>
+                <button type="button" className={nested && !canDownload ? 'btn-primary' : 'btn-secondary'} onClick={() => void switchToPython()} disabled={busy}>
                     {t('newChat.agent.usePython')}
                 </button>
             </div>

@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { useT } from '../../i18n/useT';
 import type { SetupLogStage, SetupRunStatus } from '../../types';
@@ -36,52 +36,44 @@ export function collapseProgress(lines: string[]): string[] {
 }
 
 /**
- * Each stage's log and a report to send us, behind one quiet "Having trouble?"
- * that opens by itself when a step fails. The report carries setup's whole
- * record, so a user who hits a problem has everything we need without a terminal.
+ * Each stage's log and a report to send us, under the screen the user is on.
+ * "Logs and report" beside the steps opens it, and a failed step opens it too.
+ * The report carries setup's whole record, so a user who hits a problem has
+ * everything we need without a terminal.
  */
-export function StageLogs({ run, before = {}, failed = false }: { run: SetupRunStatus | null; before?: Partial<Record<SetupLogStage, string[]>>; failed?: boolean }) {
+export function StageLogs({ run, before = {}, open }: { run: SetupRunStatus | null; before?: Partial<Record<SetupLogStage, string[]>>; open: boolean }) {
     const t = useT();
-    const [help, setHelp] = useState(failed);
-    const [open, setOpen] = useState<Set<SetupLogStage>>(() => new Set());
-    useEffect(() => {
-        if (failed) setHelp(true);
-    }, [failed]);
+    const [shownLogs, setShownLogs] = useState<Set<SetupLogStage>>(() => new Set());
 
-    const toggle = (stage: SetupLogStage) => setOpen((s) => {
+    const toggle = (stage: SetupLogStage) => setShownLogs((s) => {
         const next = new Set(s);
         if (next.has(stage)) next.delete(stage); else next.add(stage);
         return next;
     });
+    if (!open) return null;
 
     // What the screen saw before the run, then what the run printed.
     const linesOf = (stage: SetupLogStage) => collapseProgress([...(before[stage] ?? []), ...(run?.logs?.[stage] ?? [])]);
     const stages = STAGES.filter((s) => linesOf(s).length > 0);
     return (
-        <section className="setup-logs" aria-label={t('setup.logs.title')}>
-            <button type="button" className="setup-log-toggle setup-help-toggle" onClick={() => setHelp((h) => !h)} aria-expanded={help} aria-controls="setup-help">
-                <ChevronRight size={13} className={help ? 'is-open' : ''} aria-hidden="true" /> {t('setup.logs.help')}
-            </button>
-            {help && (
-                <div id="setup-help" className="setup-help">
-                    {stages.map((stage) => {
-                        const lines = linesOf(stage);
-                        const shown = open.has(stage);
-                        return (
-                            <div key={stage} className="setup-log">
-                                <div className="setup-log-head">
-                                    <button type="button" className="setup-log-toggle" onClick={() => toggle(stage)} aria-expanded={shown}>
-                                        <ChevronRight size={13} className={shown ? 'is-open' : ''} aria-hidden="true" /> {t(`setup.logs.${stage}`)}
-                                    </button>
-                                    {shown && <CopyButton text={() => lines.join('\n')} label={t('setup.logs.copy')} />}
-                                </div>
-                                {shown && <FollowLog lines={lines} className="setup-log-pre" />}
-                            </div>
-                        );
-                    })}
-                    <TroubleshootingReport classes={REPORT_CLASSES} note={t('setup.logs.reportNote')} />
-                </div>
-            )}
+        <section id="setup-help" className="setup-logs" aria-label={t('setup.logs.title')}>
+            <h2 id="setup-help-title" className="setup-help-title" tabIndex={-1}>{t('setup.logs.entry')}</h2>
+            {stages.map((stage) => {
+                const lines = linesOf(stage);
+                const shown = shownLogs.has(stage);
+                return (
+                    <div key={stage} className="setup-log">
+                        <div className="setup-log-head">
+                            <button type="button" className="setup-log-toggle" onClick={() => toggle(stage)} aria-expanded={shown}>
+                                <ChevronRight size={13} className={shown ? 'is-open' : ''} aria-hidden="true" /> {t(`setup.logs.${stage}`)}
+                            </button>
+                            {shown && <CopyButton text={() => lines.join('\n')} label={t('setup.logs.copy')} />}
+                        </div>
+                        {shown && <FollowLog lines={lines} className="setup-log-pre" />}
+                    </div>
+                );
+            })}
+            <TroubleshootingReport classes={REPORT_CLASSES} note={t('setup.logs.reportNote')} />
         </section>
     );
 }

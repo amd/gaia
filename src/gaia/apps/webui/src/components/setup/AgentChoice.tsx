@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { ChevronDown, Download, Loader2 } from 'lucide-react';
+import { Bot, ChevronDown, Download, Loader2 } from 'lucide-react';
 import { BusyChatLinks } from '../BusyChatLinks';
 import { RadioGroup } from '../RadioGroup';
 import { useT } from '../../i18n/useT';
@@ -216,6 +216,7 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
     return (
         <section className={`agent-choice${inSettings ? ' settings-card' : ''}`} aria-labelledby={titleId} aria-busy={saving || downloading || (!listing && !loadError)}>
             <h3 className={`agent-choice-title ${inSettings ? 'settings-label' : 'mc-job-title'}`} id={titleId} tabIndex={headingId ? -1 : undefined}>
+                {!inSettings && <Bot size={18} className="duo" data-hue="moss" aria-hidden="true" />}
                 {t('setup.agent.title')}
                 {saving && <Loader2 size={13} className="spin" aria-hidden="true" />}
             </h3>

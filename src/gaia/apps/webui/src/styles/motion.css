@@ -24,7 +24,7 @@
 }
 
 /* Plan checklist: a step ticks over when it finishes, live turns only. */
-.agent-activity.active .flow-plan-item .plan-icon-done {
+.agent-activity.active .flow-plan-item .status-ring.is-ready {
     animation: planTick var(--duration-slow) var(--ease);
 }
 
@@ -55,13 +55,10 @@
     transition: color var(--duration) var(--ease);
 }
 
-/* A chat's place in the GPU queue fades in; its dot eases from queued to running. */
-.sb-row-queue {
+/* A chat's place in the GPU queue, and what it is doing, fade in. */
+.sb-row-queue,
+.sb-row-status {
     animation: queueIn var(--duration) var(--ease);
-}
-
-.sb-dot {
-    transition: background var(--duration) var(--ease), box-shadow var(--duration) var(--ease);
 }
 
 @keyframes queueIn {
@@ -90,6 +87,8 @@
 .popover {
     --popover-from: 4px;
     animation: popoverIn var(--duration) var(--ease);
+    /* The reduced-motion reset gives every property a duration, so a menu moved into the window lagged a frame outside it. */
+    transition: none;
 }
 .popover-above {
     --popover-from: 4px;
@@ -167,6 +166,6 @@ details[open]::details-content {
 }
 
 /* The panel's plan ticks a step over the way the transcript's checklist does: while it runs, not each time a finished one is shown. */
-.sp-plan.is-live .plan-icon-done {
+.sp-plan.is-live .status-ring.is-ready {
     animation: planTick var(--duration-slow) var(--ease);
 }

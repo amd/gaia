@@ -154,6 +154,10 @@ public:
     ///         "url" or "headers" of the wrong type or out of range. Nothing is started.
     bool connectMcpServer(const std::string& name, const json& config);
 
+    /// connectMcpServer(), with the reason for a failure in `why`, for a caller whose
+    /// user never sees the agent's console.
+    bool connectMcpServer(const std::string& name, const json& config, std::string& why);
+
     /// Connect every server in `registry` that `active` accepts, skipping the
     /// ones marked `"disabled": true`. A server that can't be configured or
     /// reached doesn't stop the others.
@@ -876,9 +880,6 @@ private:
     /// Attempt to reconnect to a previously registered MCP server using its stored config.
     bool reconnectMcpServer(const std::string& name);
     void dropMcpServerTools(const std::string& name);
-
-    /// connectMcpServer(), with the reason for a failure in `why`.
-    bool connectMcpServer(const std::string& name, const json& config, std::string& why);
 
     /// The explicit skill-set choice: `requested`, else `AgentConfig::skillSet`.
     /// One place, so a caller cannot read the config field twice and disagree.

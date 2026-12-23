@@ -15,6 +15,7 @@ import { applyLocale } from './i18n/registry';
 import { registerServiceWorker } from './pwa/register';
 import './styles/index.css';
 import './styles/palettes.css';
+import './styles/status.css';
 import './styles/motion.css';
 
 // Always-allow tool grants are session-scoped; drop anything an older build
