@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** Settings › Features: Automatic, pick a mode, switch parts, reset, and the refusals. */
+/** Settings › Abilities: Automatic, pick a mode, switch parts, reset, and the refusals. */
 
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -543,7 +543,7 @@ describe('FeatureSettings: Image reading and Document search', () => {
         fireEvent.click(toggle('Image reading'));
         await waitFor(() => expect(mockedApi.updateHarness).toHaveBeenCalledExactlyOnceWith({ mode: 'full', overrides: { image_reading: false } }));
         expect(await screen.findByText('Chat model is now Qwen3.5 4B Text.')).toBeInTheDocument();
-        // The model chip and pickers re-read it, as after a switch in Settings › Model.
+        // The model chip and pickers re-read it, as after a switch in Settings › Models › Model provider.
         expect(syncModelAfterSettingChange).toHaveBeenCalledExactlyOnceWith('Qwen3.5-4B-GGUF');
     });
 

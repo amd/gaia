@@ -32,7 +32,7 @@
     padding: 2px 6px;
     border-radius: var(--radius-sm);
     color: var(--accent);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     white-space: nowrap;
 }
 .schedule-undo:hover { background: var(--bg-hover); }
@@ -68,7 +68,7 @@
 
 .schedule-field-label {
     font-size: var(--fs-label);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-secondary);
 }
 
@@ -168,7 +168,7 @@
 
 .schedule-section h4 {
     font-size: var(--fs-label);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-muted);
     margin-bottom: 10px;
 }
@@ -229,7 +229,7 @@
 
 .schedule-card-name {
     font-size: 13px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     flex: 1;
     overflow: hidden;
     text-overflow: clip;
@@ -240,7 +240,7 @@
 
 .schedule-card-status {
     font-size: var(--fs-caption);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     text-transform: capitalize;
 }
 
@@ -296,10 +296,12 @@
     max-inline-size: 100%;
 }
 
+/* Quiet until used: the row's own name leads, and the first icon lines up with it. */
 .schedule-card-actions {
     display: flex;
     gap: 4px;
     margin-top: 8px;
+    margin-inline: -10px;
 }
 
 .schedule-card-actions .btn-sm {
@@ -310,25 +312,23 @@
     font-size: var(--fs-label);
     padding: 3px 10px;
     border-radius: var(--radius-sm);
-    border: 1px solid var(--border);
-    background: var(--bg-tertiary);
-    color: var(--text-primary);
+    border: 0;
+    background: transparent;
+    color: var(--text-secondary);
     cursor: pointer;
-    transition: background var(--duration-fast) var(--ease);
+    transition: background var(--duration-fast) var(--ease), color var(--duration-fast) var(--ease);
 }
 
-.schedule-card-actions .btn-sm:hover {
+.schedule-card-actions .btn-sm:hover,
+.schedule-card-actions .btn-sm:focus-visible {
     background: var(--bg-active);
+    color: var(--text-primary);
 }
 
-/* Delete wears the danger hue, not brass: brass marks what you would most likely do. */
-.schedule-card-actions .btn-sm.danger {
-    color: var(--danger);
-    border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
-}
-
-.schedule-card-actions .btn-sm.danger:hover {
+.schedule-card-actions .btn-sm.danger:hover,
+.schedule-card-actions .btn-sm.danger:focus-visible {
     background: color-mix(in srgb, var(--danger) 10%, transparent);
+    color: var(--danger);
 }
 
 .schedule-card-actions {
@@ -338,15 +338,12 @@
 /* Past runs sit at the far end, as the disclosure for the panel below. */
 .schedule-card-actions .schedule-history-toggle {
     margin-inline-start: auto;
-    background: transparent;
-    border-color: transparent;
-    color: var(--text-secondary);
 }
 
 .schedule-form-title {
     margin: 0;
     font-size: 14px;
-    font-weight: 500;
+    font-weight: var(--fw-title);
     color: var(--text-primary);
 }
 
@@ -382,7 +379,7 @@
 
 .schedule-results h4 {
     font-size: var(--fs-label);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-muted);
     margin-bottom: 10px;
 }
@@ -476,7 +473,7 @@
 }
 
 .schedule-parsed-description {
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-primary);
     margin-bottom: 4px;
 }
@@ -523,15 +520,5 @@
     gap: 4px;
     flex-shrink: 0;
     font-size: var(--fs-caption);
-    color: var(--text-muted);
-}
-
-.schedule-delivery-note {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin-bottom: 8px;
-    font-size: 12px;
     color: var(--text-muted);
 }

@@ -22,7 +22,7 @@
 
     font-size: 12px;
     line-height: 1.3;
-    font-weight: 500;
+    font-weight: var(--fw-text);
 
     background: color-mix(in srgb, var(--bg-card) 92%, transparent);
     color: var(--text-primary);

@@ -15,7 +15,7 @@ export interface PaletteInfo {
 }
 
 export const PALETTES: PaletteInfo[] = [
-    { id: 'default', name: 'Slate', swatch: ['#F0F1F2', '#B08D57', '#D9B77C'] },
+    { id: 'default', name: 'Slate', swatch: ['#F2F1EE', '#B08D57', '#D9B77C'] },
     { id: 'stone', name: 'Stone and ink', swatch: ['#FAFAF9', '#2B2B29', '#E4E4E0'] },
     { id: 'marble', name: 'Blue marble', swatch: ['#F8FAFC', '#1F5FA8', '#5B9BE6'] },
     { id: 'glacier', name: 'Glacier', swatch: ['#F7FAFA', '#2C6E78', '#5FB4BF'] },

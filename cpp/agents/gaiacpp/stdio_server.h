@@ -147,6 +147,7 @@ private:
                              const std::function<ToolConfirmResult()>& ask);
     /// The terminal UI's folder prompt: true when the user let `path` in.
     bool askForPath(const std::string& path);
+    ToolConfirmResult askToRead(const std::vector<std::string>& files, const std::string& grant);
     /// Whether the user said no to `path`, or to a place it is in, in this turn.
     bool declinedThisTurn(const std::string& path) const;
     json statusEvent();
@@ -180,6 +181,7 @@ private:
     std::atomic<bool> cancelled_{false};
     int openCards_ = 0;     // approvals this server let through to a card, for the log
     std::string answered_;  // the last decision a card took, for the log
+    std::string readGrant_;  // what "always" covers on the read card being asked
     std::set<std::string> declinedPaths_;  // folder prompts answered no in this turn
 };
 

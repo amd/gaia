@@ -122,7 +122,7 @@ That's it. You're set up.
 </Frame>
 
 - **Left:** the sidebar, with **Memory**, **Usage**, **Scheduled**, **Connectors**, **Documents**, **Skills** and [your chats](/guides/agent-ui/documents#your-chats).
-- **Middle:** the chat. In the message box, **+** attaches files, the shield sets [what GAIA may do](/guides/agent-ui/control#permissions) (**Ask before acting**, **Auto**, **Workspace** or **Full access**), and the run-mode chip says whether chat runs **Local** or in the **Cloud** ([switch](/guides/agent-ui/control#choose-where-gaia-runs)).
+- **Middle:** the chat. In the message box, **+** adds files, a folder or a skill. Under it, the shield sets [what GAIA may do](/guides/agent-ui/control#permissions) (**Ask before acting**, **Auto**, **Workspace** or **Full access**), and the run-mode chip says whether chat runs **Local** or in the **Cloud**, and on which model ([switch](/guides/agent-ui/control#choose-where-gaia-runs)).
 - **Right:** [the session panel](/guides/agent-ui/documents#the-session-panel), with what the answer used and what the chat changed. It opens by itself the first time GAIA makes a file in a chat.
 - **Bottom left:** where answers run, notifications, phone access and **Settings**.
 - In the desktop app, the terminal button in the chat header opens a [terminal](/guides/agent-ui/desktop#terminal).
@@ -130,13 +130,15 @@ That's it. You're set up.
 
 <Accordion title="The first chat screen, in detail">
 
-The app opens straight to an empty chat: a greeting and a message box over a
+The app opens straight to an empty chat: GAIA's eyes, a greeting and a message box over a
 quiet field of dots laid out like the NPU's tile array. The dots say what GAIA
 is doing: they sweep while a model loads, fill from the bottom up while one
-downloads, and stir under the pointer and with each keystroke. The message box
+downloads, and stir under the pointer and with each keystroke. The eyes greet you
+once, then rest, and read along while you type. The message box
 stays put while you type; send, and it drops to the bottom of the window and the
 dots clear away so the chat starts on a clean page. With reduced motion turned on in your
-system settings, the dots hold still.
+system settings, the dots and the eyes hold still. The dots also come to rest after a minute without you, to save power, and
+move again as soon as you do.
 
 - **"Loading Qwen4-35B-A3B on your GPU… 12s"** under the message box means
   the model is loading and reading GAIA's instructions ahead of your first
@@ -146,9 +148,10 @@ system settings, the dots hold still.
 
 Around the message box:
 
-- **+** attaches files, or drag them in.
-- The shield picks the [permission mode](/guides/agent-ui/control#permissions): **Ask**, **Auto**, **Workspace** or **Full access**.
-- The run-mode chip says where chat runs, **Local** or **Cloud**; hover it for the model. Click it to [switch](/guides/agent-ui/control#choose-where-gaia-runs).
+- **+** attaches files (or drag them in), adds a folder, runs a skill, and turns on Research, a private chat or no internet.
+- The shield under the box picks the [permission mode](/guides/agent-ui/control#permissions): **Ask**, **Auto**, **Workspace** or **Full access**.
+- The run-mode chip says where chat runs, **Local** or **Cloud**, and names the model. Click it to [switch](/guides/agent-ui/control#choose-where-gaia-runs).
+- The chip after it says which size of GAIA answers: **Fast and light** or **Full-featured**.
 - The sidebar on the left holds **Memory**, **Scheduled**, **Connectors**, **Documents**, **Skills** and [your chats](/guides/agent-ui/documents#your-chats).
 
 </Accordion>
@@ -171,7 +174,8 @@ each check and the full details on request. If a model server (Lemonade)
 already runs on the PC, it asks which one GAIA should use: **Install
 GAIA's own**, recommended because it is the version GAIA is tested with
 and keeps its own copy of each model, or **Use the one I have**, which
-keeps one copy of each model. **Your setup** then offers two cards of equal
+keeps one copy of each model. **Continue** saves that choice and opens
+**Your setup**, unless GAIA's own server still has to be installed: that runs first. **Your setup** offers two cards of equal
 weight, three on AMD's network, where **Use the AMD LLM Gateway** sits between them: a model on this PC, recommended and picked, with its
 download size and the reasons (where gaiacpp is on the PC or can be
 downloaded, it also names the agent, and **Change** opens Customize at the
@@ -237,7 +241,7 @@ checkout's `cpp/`, which GAIA then uses and tags **Built from this checkout**.
 **Compare the two** under the choice lists what changes on Fast and light:
 document search matches words and not meaning, it can't
 transcribe audio, turn a document into speech, make music, read your mail or
-use pages in the browser pane, and the context meter shows
+use pages in the browser pane, and with a local model the context meter shows
 how full the conversation is only on a Lemonade Server that counts each request. Your pick is saved when you press **Continue**, before
 setup's test chat, so that chat talks to the agent you chose. If gaiacpp isn't
 on the PC, the **Download** step gets it first, with its own progress bar,
@@ -256,7 +260,7 @@ a chat model updates the jobs that depend on it:
 | Job | What you choose |
 |---|---|
 | Chat | One model, from the ones that fit this PC. **Recommended** is what GAIA evaluated as the default for this PC, and **Verified** passed GAIA's evaluations. **Untested** models run at your own risk and wait behind **Show untested models**, which opens on its own when your chat model is one. **Experimental** marks a model GAIA offers but setup never picks, because it may crash mid-chat: Qwen4 35B A3B on Loom, on a PC where Lemonade runs Loom. Pick it and its warning says to switch to Qwen4 35B A3B if chat stops. A model too big for this PC isn't listed, unless it is already your chat model |
-| Reading images | Nothing, when the chat model reads images itself. Otherwise Gemma 4 E4B is preselected, and you can pick another or skip it. With **Experimental backends** on, a downloaded model Lemonade labels `vision` is listed too, marked **Untested**. On the NPU, Gemma 4 E4B NPU reads images itself and nothing else downloads. An NPU model that doesn't read images turns it off: setup says so and downloads nothing for it, and a chat with an image says the image won't be read. With **Experimental backends** on, you can still pick such an NPU model under **Reading images** in Settings if Lemonade labels it `vision` |
+| Reading images | Nothing, when the chat model reads images itself. Otherwise Gemma 4 E4B is preselected and is the one marked **Recommended for this PC**; you can pick another or skip it. With **Experimental backends** on, a downloaded model Lemonade labels `vision` is listed too, marked **Untested**. On the NPU, Gemma 4 E4B NPU reads images itself and nothing else downloads. An NPU model that doesn't read images turns it off: setup says so and downloads nothing for it, and a chat with an image says the image won't be read. With **Experimental backends** on, you can still pick such an NPU model under **Reading images** in Settings if Lemonade labels it `vision` |
 | Documents and memory | The embedding model. Full-featured and the document library search with it; Fast and light chats search by words, and the Ready screen says so |
 | Optional extras | Speech to text, text to speech and creating images, off by default. Creating images isn't available with Gemma 4 E4B |
 

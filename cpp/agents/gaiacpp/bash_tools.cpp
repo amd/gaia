@@ -485,7 +485,11 @@ bool onPath(const std::string& program) {
     for (std::string dir; std::getline(path, dir, ':');) {
         if (dir.empty()) continue;
         std::error_code ec;
-        if (std::filesystem::is_regular_file(std::filesystem::u8path(dir) / program, ec) && !ec) return true;
+        const std::filesystem::path candidate = std::filesystem::u8path(dir) / program;
+        // Apple's placeholder would open its installer, so it doesn't count as having the program.
+        if (std::filesystem::is_regular_file(candidate, ec) && !ec && !appleToolStub(candidate.u8string())) {
+            return true;
+        }
     }
     return false;
 }

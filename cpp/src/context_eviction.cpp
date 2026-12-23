@@ -16,14 +16,26 @@ namespace {
 
 const char* const kResultPrefix = "[Result from ";
 
-// cached / uncached input price, by bare model id; mirrors gaia.llm.cache_pricing.
+// cached / uncached input price, by bare model id; mirrors gaia.llm.cache_pricing,
+// pinned by tests/unit/test_price_copies.py.
 double cachedInputPriceRatio(const std::string& modelId) {
     std::string bare = modelId;
     if (bare.rfind("fireworks.", 0) == 0) bare = bare.substr(10);
     static const std::pair<const char*, double> kRatios[] = {
-        {"kimi-k2p7-code", 0.20},       {"kimi-k3", 0.10},
-        {"glm-5p3-flash", 0.20},        {"glm-5p3", 0.19},
-        {"deepseek-v4p1-flash", 0.02},  {"deepseek-v4-pro-0813", 0.03},
+        {"deepseek-v4p1-flash", 0.02},
+        {"deepseek-v4-flash-0731", 0.02},
+        {"glm-5p3-flash", 0.2},
+        {"glm-5p3", 0.1857},
+        {"minimax-m3", 0.2},
+        {"nemotron-3-ultra-nvfp4", 0.2},
+        {"kimi-k3", 0.1},
+        {"qwen3p8-max", 0.125},
+        {"hy4-flash", 0.0429},
+        {"glm-5p3-fast", 0.1857},
+        {"kimi-k3-fast", 0.1},
+        {"accounts/fireworks/routers/glm-5p3-fast", 0.1857},
+        {"accounts/fireworks/routers/kimi-k3-fast", 0.1},
+        {"qwen3p8-2p4t-a95b", 0.125},
     };
     for (const auto& [id, ratio] : kRatios) {
         if (bare == id) return ratio;

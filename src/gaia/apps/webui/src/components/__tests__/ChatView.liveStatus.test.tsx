@@ -48,6 +48,7 @@ beforeEach(() => {
 
     mockedApi.getMessages.mockResolvedValue({ messages: [], total: 0 });
     mockedApi.getActiveRuns.mockResolvedValue({ session_ids: [], queued: [], awaiting_user: {} });
+    mockedApi.getStartScreen.mockResolvedValue({} as never);
     mockedApi.getContextUsage.mockResolvedValue({ available: false, reason: 'No answer yet.' });
     mockedApi.getPermissions.mockResolvedValue({ session_id: 'session', mode: 'ask', grants: [] });
     mockedApi.listDocuments.mockResolvedValue({
@@ -414,5 +415,42 @@ describe('mid-turn notes', () => {
             emit({ type: 'tool_start', tool: 'read_file', narration: 'Reading notes.md' });
         });
         expect(useChatStore.getState().skillUses).toBe(1);
+    });
+});
+
+describe('the thank-you after a long job', () => {
+    const finish = async (over: Partial<StreamEvent> = {}, minutes = 2) => {
+        await driveSend();
+        await act(async () => {
+            useChatStore.getState().setTurnStart(SESSION.id, Date.now() - minutes * 60_000);
+            capturedCallbacks!.onDone({ type: 'done', content: 'The report is in your folder.', message_id: 7, ...over } as StreamEvent);
+        });
+        return useChatStore.getState().gaiaMood?.mood ?? null;
+    };
+
+    it('plays when a long job finishes', async () => {
+        expect(await finish()).toBe('love');
+    });
+
+    it('does not count the time GAIA waited for you', async () => {
+        await driveSend();
+        const now = vi.spyOn(Date, 'now');
+        const start = useChatStore.getState().turnStarts[SESSION.id];
+        act(() => { now.mockReturnValue(start + 5_000); useChatStore.getState().setAwaitingUser(true); });
+        act(() => { now.mockReturnValue(start + 95_000); useChatStore.getState().setAwaitingUser(false); });
+        await act(async () => {
+            now.mockReturnValue(start + 100_000);
+            capturedCallbacks!.onDone({ type: 'done', content: 'The report is in your folder.', message_id: 7 } as StreamEvent);
+        });
+        now.mockRestore();
+        expect(useChatStore.getState().gaiaMood).toBeNull();
+    });
+
+    it.each<[string, Partial<StreamEvent>, number]>([
+        ['a quick answer', {}, 0.2],
+        ['a stopped job', { cancelled: true }, 2],
+        ['a failed job', { failed: true }, 2],
+    ])('stays away from %s', async (_, over, minutes) => {
+        expect(await finish(over, minutes)).toBeNull();
     });
 });

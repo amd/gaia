@@ -2280,6 +2280,47 @@ describe('SetupScreen: a Lemonade the user already runs', () => {
         renderSetup();
         await screen.findByRole('region', { name: 'What setup found' });
     }
+    /** The next plan read waits until the returned function answers it. */
+    function holdPlan() {
+        let answer!: (p: SetupPlan) => void;
+        mockedApi.getSetupPlan.mockImplementationOnce(() => new Promise((r) => { answer = r; }));
+        return (p: SetupPlan) => act(async () => { answer(p); });
+    }
+    const yourSetup = () => screen.findByRole('region', { name: 'Recommended setup' });
+
+    // Product bug: the first Continue only saved the choice, and a second one took its place.
+    it.each([['their own', true], ["GAIA's own", false]])('one Continue saves the choice of %s server and opens Your setup', async (_name, mine) => {
+        await offer(FOUND);
+        await screen.findByRole('form', { name: FORM });
+        const answer = holdPlan();
+        if (mine) pickMine();
+        proceed();
+        await waitFor(() => expect(mockedApi.setLemonadeTarget).toHaveBeenCalledOnce());
+        expect(await screen.findByRole('button', { name: 'Continue' })).toBeDisabled();
+        await answer(COLD_BIG());
+        expect(await yourSetup()).toBeInTheDocument();
+    });
+
+    it('stays on Check this PC while the server they chose is still to be installed', async () => {
+        await offer(FOUND);
+        await screen.findByRole('form', { name: FORM });
+        mockedApi.getSetupPlan.mockResolvedValue(COLD_SERVER);
+        mockedApi.startSetup.mockResolvedValue({ state: 'running', server_only: true, steps: [] });
+        proceed();
+        await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalledOnce());
+        expect(await screen.findByRole('button', { name: 'Cancel' })).toBeInTheDocument();
+        expect(screen.queryByRole('region', { name: 'Recommended setup' })).toBeNull();
+    });
+
+    it('goes on to Your setup, which says so and offers Try again, when the new plan cannot be read', async () => {
+        await offer(FOUND);
+        await screen.findByRole('form', { name: FORM });
+        mockedApi.getSetupPlan.mockRejectedValue(new Error('no plan'));
+        proceed();
+        expect(await yourSetup()).toBeInTheDocument();
+        expect(screen.getByText(/no plan/)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+    });
 
     it('asks with two choices, each saying what it means, and keeps the address in the details', async () => {
         await offer(FOUND);
@@ -2305,6 +2346,7 @@ describe('SetupScreen: a Lemonade the user already runs', () => {
     it('saves the URL when the user picks theirs', async () => {
         await offer(FOUND);
         await screen.findByRole('form', { name: FORM });
+        holdPlan();
         useMine();
         await waitFor(() => expect(mockedApi.setLemonadeTarget).toHaveBeenCalledExactlyOnceWith(
             { mode: 'external', base_url: FOUND.url, api_key: undefined },
@@ -2341,6 +2383,7 @@ describe('SetupScreen: a Lemonade the user already runs', () => {
         await offer(FOUND);
         const plans = mockedApi.getSetupPlan.mock.calls.length;
         await screen.findByRole('form', { name: FORM });
+        holdPlan();
         useMine();
         await screen.findByText(/GAIA will use your model server at/);
         await waitFor(() => expect(mockedApi.getSetupPlan.mock.calls.length).toBeGreaterThan(plans));
@@ -2374,10 +2417,13 @@ describe('SetupScreen: a Lemonade the user already runs', () => {
         await screen.findByRole('form', { name: FORM }, { timeout: 4000 });
         await waitFor(() => expect(mockedApi.startSetup).toHaveBeenCalled());
         expect(screen.getAllByRole('button', { name: 'Continue' })).toHaveLength(1);
+        const answer = holdPlan();
         proceed();
         await waitFor(() => expect(mockedApi.setLemonadeTarget).toHaveBeenCalledExactlyOnceWith({ mode: 'gaia' }));
         await screen.findByText('GAIA will install its own model server.');
-        await waitFor(() => expect(screen.getAllByRole('button', { name: 'Continue' })).toHaveLength(1));
+        expect(screen.getAllByRole('button', { name: 'Continue' })).toHaveLength(1);
+        await answer(COLD_BIG());
+        expect(await yourSetup()).toBeInTheDocument();
     });
 
     it('keeps the newest plan when an older request answers last', async () => {
@@ -2395,6 +2441,7 @@ describe('SetupScreen: a Lemonade the user already runs', () => {
     it("saves GAIA's own when declined", async () => {
         await offer(FOUND);
         await screen.findByRole('form', { name: FORM });
+        holdPlan();
         proceed();
         await waitFor(() => expect(mockedApi.setLemonadeTarget).toHaveBeenCalledExactlyOnceWith({ mode: 'gaia' }));
         expect(await screen.findByText('GAIA will install its own model server.')).toBeInTheDocument();
@@ -2410,6 +2457,7 @@ describe('SetupScreen: a Lemonade the user already runs', () => {
         expect(key).toHaveAttribute('type', 'password');
         expect(screen.getByRole('button', { name: 'Continue' })).toBeDisabled();
         fireEvent.change(key, { target: { value: 'sk-secret' } });
+        holdPlan();
         proceed();
         await waitFor(() => expect(mockedApi.setLemonadeTarget).toHaveBeenCalledExactlyOnceWith(
             { mode: 'external', base_url: FOUND.url, api_key: 'sk-secret' },

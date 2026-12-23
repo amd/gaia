@@ -1635,7 +1635,7 @@ def test_connect_unregistered_provider_names_settings_not_a_command(
     assert resp.status_code == 409, resp.text
     detail = resp.json()["detail"]
     assert "no cloud provider registered" in detail
-    assert "Settings > Model provider" in detail
+    assert "Settings > Models > Model provider" in detail
     assert "connect it again" in detail
     assert "older than" not in detail
     assert "gaia gateway install" not in detail
@@ -3092,7 +3092,7 @@ def test_selecting_a_cloud_model_is_refused_under_local_only(
     assert resp.status_code == 409
     assert "Local only is on" in resp.json()["detail"]
     # The app names its own setting, never a command to run.
-    assert "Settings > Privacy" in resp.json()["detail"]
+    assert "Settings > Safety and privacy" in resp.json()["detail"]
     assert "gaia config" not in resp.json()["detail"]
     assert lemonade.calls == []
     assert db.get_setting("custom_model") is None
@@ -3252,7 +3252,7 @@ def test_selecting_a_listed_cloud_model_is_refused_under_local_only(
         "Can't switch to big-model · othercloud: Local only is on, so it was blocked: it is a cloud model."
         in detail
     )
-    assert "Settings > Privacy" in detail and "gaia config" not in detail
+    assert "Settings > Safety and privacy" in detail and "gaia config" not in detail
     assert lemonade.paths() == ["models?show_all=true"]
     assert db.get_setting("custom_model") is None
 
@@ -3278,7 +3278,7 @@ def test_selecting_a_router_collection_is_refused_under_local_only(
         "it is a 'collection.router' model, which can forward requests to the cloud"
         in detail
     )
-    assert "Settings > Privacy" in detail and "gaia config" not in detail
+    assert "Settings > Safety and privacy" in detail and "gaia config" not in detail
     assert db.get_setting("custom_model") is None
 
 
@@ -3309,7 +3309,7 @@ def test_local_only_key_refusal_names_the_app_setting(
     client, lemonade, keys, local_only_on
 ):
     resp = client.post("/api/providers/fireworks/connect", json={"api_key": KEY})
-    assert "Settings > Privacy" in resp.json()["detail"]
+    assert "Settings > Safety and privacy" in resp.json()["detail"]
     assert "gaia config" not in resp.json()["detail"]
 
 

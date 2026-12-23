@@ -28,7 +28,7 @@ describe('German settings paths', () => {
             expect(messages[key]).toContain(`Einstellungen › ${connectors}`);
         }
         for (const key of ['server.engineStartFailed', 'server.startHint.notInstalled']) {
-            expect(messages[key]).toContain(`Einstellungen › ${setup}`);
+            expect(messages[key]).toContain(`Einstellungen › ${messages['settings.group.models']} › ${setup}`);
         }
     });
 });

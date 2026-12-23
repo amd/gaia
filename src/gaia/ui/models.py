@@ -969,6 +969,16 @@ class TurnSummaryResponse(BaseModel):
     error: Optional[str] = None
 
 
+class AutomationOrigin(BaseModel):
+    """The automation a message came from, and when it was due (epoch seconds)."""
+
+    name: str
+    #: One of ``gaia.automations.store.KINDS``; "" for a notice from GAIA itself.
+    kind: str
+    due_at: float
+    late: bool
+
+
 class MessageResponse(BaseModel):
     """A single message."""
 
@@ -994,6 +1004,8 @@ class MessageResponse(BaseModel):
     failure: Optional[str] = None
     # Whether asking again could succeed, when the failure was classified; None is unknown.
     retryable: Optional[bool] = None
+    # Set when an automation delivered this message rather than a turn.
+    automation: Optional[AutomationOrigin] = None
 
 
 class MessageListResponse(BaseModel):

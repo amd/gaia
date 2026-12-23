@@ -16,7 +16,7 @@
     margin-bottom: 8px;
     color: var(--text-secondary);
     font-size: 13px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .answer-compare-cols {

@@ -81,12 +81,28 @@ const IGNORED = new Map([
     ['--slide-on-accent', 'desktop slide preview'],
     ['--slide-panel', 'desktop slide preview'],
     ['--slide-rule', 'desktop slide preview'],
+    // The desktop's small document pages; the phone lists no written documents.
+    ['--paper-bg', 'desktop document page'],
+    ['--paper-ink', 'desktop document page'],
+    ['--paper-ink-soft', 'desktop document page'],
+    ['--paper-edge', 'desktop document page'],
     // Desktop split-pane and scroll-fade geometry; the phone lays out its own screens.
     ['--browser-pane-inset', 'desktop browser pane'],
     ['--chat-min-w', 'desktop split-pane width'],
     ['--pane-min-w', 'desktop split-pane width'],
     ['--fade-size', 'desktop scroll-fade mask'],
     ['--hit-min', 'desktop ScheduleManager hit target'],
+    // How the web sets an answer; the phone has its own type scale and Markdown renderer.
+    ['--read-font', 'web answer type'],
+    ['--fw-text', 'web text weight'],
+    ['--fw-title', 'web text weight'],
+    ['--fw-strong', 'web text weight'],
+    ['--read-weight', 'web answer type'],
+    ['--read-strong', 'web answer type'],
+    ['--read-leading', 'web answer type'],
+    ['--read-measure', 'web answer type'],
+    ['--read-code', 'web answer type'],
+    ['--read-code-block', 'web answer type'],
 ]);
 
 const index = stripComments(readFileSync(resolve(stylesDir, 'index.css'), 'utf8'));
