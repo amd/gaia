@@ -124,16 +124,26 @@ describe('NewChat and the document library', () => {
 });
 
 describe('NewChat while GAIA is starting', () => {
-    it('holds the first message instead of sending one the chat would drop', () => {
+    it('takes focus and text, and hands the first message over to wait', () => {
         useChatStore.setState({ systemStatus: { init_state: 'initializing' } as SystemStatus });
         const onSend = vi.fn().mockResolvedValue(undefined);
         render(<NewChat onSend={onSend} />);
 
         const box = screen.getByLabelText('Message');
-        expect(box).toBeDisabled();
-        expect(box).toHaveAttribute('placeholder', 'GAIA is starting…');
+        expect(box).toBeEnabled();
+        expect(box).toHaveFocus();
+        expect(box).toHaveAttribute('placeholder', 'Type your message. It sends when GAIA is ready.');
+        fireEvent.change(box, { target: { value: 'hello' } });
         fireEvent.keyDown(box, { key: 'Enter' });
-        expect(onSend).not.toHaveBeenCalled();
+        expect(onSend).toHaveBeenCalledExactlyOnceWith('hello');
+    });
+
+    it('keeps the plus menu off, with the reason', () => {
+        useChatStore.setState({ systemStatus: { init_state: 'initializing' } as SystemStatus });
+        render(<NewChat onSend={vi.fn()} />);
+        const plus = screen.getByRole('button', { name: 'Add files, a folder or a skill' });
+        expect(plus).toBeDisabled();
+        expect(plus).toHaveAttribute('title', 'GAIA is starting…');
     });
 
     it('keeps the message box open once every boot task has finished', () => {

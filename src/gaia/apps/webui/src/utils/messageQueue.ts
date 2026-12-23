@@ -37,6 +37,10 @@ export interface QueuedMessage {
     error?: QueueError;
     /** Why a `queued` message could not be added to the running reply. */
     note?: MessageKey;
+    /** When it was typed (ms). */
+    at?: number;
+    /** Read back from disk, which can lag a crash: it may already have gone out. */
+    restored?: boolean;
 }
 
 /** What a finished turn did with the messages offered to it (GET /api/chat/followup). */
@@ -48,16 +52,21 @@ export interface FollowUpOutcome {
 let nextId = 1;
 
 export function item(text: string, state: QueuedState): QueuedMessage {
-    return { id: nextId++, text, state };
+    return { id: nextId++, text, state, at: Date.now() };
 }
 
 export function enqueue(items: QueuedMessage[], text: string, state: QueuedState): QueuedMessage[] {
     return [...items, item(text, state)];
 }
 
+/** A chat's first message goes ahead of any typed after it. */
+export function enqueueFirst(items: QueuedMessage[], text: string): QueuedMessage[] {
+    return [item(text, 'queued'), ...items];
+}
+
 /** Move one message from `from` to `to`; a message already settled elsewhere stays put. */
 export function promote(items: QueuedMessage[], id: number, from: QueuedState, to: QueuedState): QueuedMessage[] {
-    return items.map((m) => (m.id === id && m.state === from ? { ...m, state: to, error: undefined, note: undefined } : m));
+    return items.map((m) => (m.id === id && m.state === from ? { ...m, state: to, error: undefined, note: undefined, restored: undefined } : m));
 }
 
 export const STEER_REFUSED_NOTE: MessageKey = 'queue.steerRefused';
@@ -137,6 +146,12 @@ export function reconcile(items: QueuedMessage[], outcome: FollowUpOutcome): Que
     return result;
 }
 
+/** Whether the chat already holds a restored message: the same words, asked since it was typed. */
+export function alreadySent(m: QueuedMessage, history: { role: string; content: string; created_at: string }[]): boolean {
+    return m.at !== undefined && history.some((h) =>
+        h.role === 'user' && h.content.trim() === m.text.trim() && Date.parse(h.created_at) >= m.at!);
+}
+
 /** Mark every `delivered` message as not sent, when the turn's record cannot be read. */
 export function failDelivered(items: QueuedMessage[], error: string): QueuedMessage[] {
     return items.map((m) => (m.state === 'delivered' ? { ...m, state: 'failed', error } : m));
@@ -154,6 +169,7 @@ export function nextToSend(items: QueuedMessage[]): QueuedMessage | undefined {
 
 export const INTERRUPTED_ERROR: QueueReason = { key: 'queue.errorInterrupted' };
 export const STOPPED_ERROR: QueueReason = { key: 'queue.errorStopped' };
+export const NO_MODEL_ERROR: QueueReason = { key: 'queue.errorNoModel' };
 export const FIRST_NOT_SENT_ERROR: QueueReason = { key: 'queue.errorFirstNotSent' };
 
 export function retiredAgentError(agent: string): QueueReason {
@@ -207,8 +223,8 @@ export function restore(saved: unknown): Record<string, QueuedMessage[]> {
                 if (m.state === 'sending') return { ...m, state: 'delivered' };
                 if (m.state === 'starting') return { ...m, state: 'failed', error: INTERRUPTED_ERROR };
                 // A note saved as English text by an older build is not a key to translate.
-                if (m.note !== undefined && !isMessageKey(m.note)) return { ...m, note: undefined };
-                return m;
+                const note = m.note !== undefined && isMessageKey(m.note) ? m.note : undefined;
+                return { ...m, note, restored: m.state === 'queued' || undefined };
             });
         for (const m of items) nextId = Math.max(nextId, m.id + 1);
         if (items.length) out[sessionId] = items;

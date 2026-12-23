@@ -114,6 +114,26 @@ describe('the folded line', () => {
         expect(stripIsolates(stepsSummary(searches, translator('ar'), true))).not.toMatch(/فشل/);
     });
 
+    it('counts only the files that were really written', () => {
+        const write = (id: number, opts: Partial<AgentStep> = {}) => tool(id, 'write_file', `Writing file: f${id}.py`, opts);
+        const cutOff = { success: undefined, result: undefined };
+        const failed = [1, 2, 3, 4].map((id) => write(id, { success: false }));
+        expect(stepsSummary([...failed, write(5)])).toBe('Wrote 1 file, 4 failed');
+        // The prompt it waited on died with the backend: it has no outcome, and no file.
+        expect(stepsSummary([...failed, write(5, cutOff)])).toBe("Writing file failed 4 times, writing file didn't finish");
+        expect(stepsSummary([write(1), write(2, { success: false, timedOut: true }), write(3, { success: false, declined: true })]))
+            .toBe('Wrote 1 file, a step timed out, you declined a step');
+        // One file, refused once and then saved twice.
+        const again = { narration: 'Writing file: a.py' };
+        expect(stepsSummary([write(1, { ...again, success: false }), write(2, again), write(3, again)])).toBe('Wrote file 2 times, 1 failed');
+    });
+
+    it('says a save that was cut off did not finish', () => {
+        const row = tool(1, 'write_file', 'Writing file: a.py', { success: undefined, result: undefined });
+        expect(toolRowText(row)).toBe("Writing file: a.py didn't finish");
+        expect(toolRowText({ ...row, active: true })).toBe('Writing file: a.py');
+    });
+
     it('wears a check when its steps went fine', () => {
         render(<AgentActivity steps={[tool(1, 'search_web', 'Searching web: a'), tool(2, 'fetch_page', 'Reading web page: b')]} isActive={false} running={false} />);
         expect(document.querySelector('.flow-steps-summary .flow-steps-done')).not.toBeNull();

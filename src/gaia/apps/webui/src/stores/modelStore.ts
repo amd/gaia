@@ -6,6 +6,7 @@
 import { forgetModelChecks } from './modelNeededStore';
 import { create } from 'zustand';
 import * as api from '../services/api';
+import { readModels } from '../services/modelReads';
 import { useChatStore } from './chatStore';
 import { log } from '../utils/logger';
 import { distinctLabels, sameModelId, shortModelName } from '../utils/modelList.core';
@@ -126,7 +127,7 @@ function watchPickLoad(model: string, set: (s: Partial<ModelState>) => void): vo
 /** Local models' friendly names, read once so every surface names a model as the chip does. */
 async function loadLocalNames(remember: ModelState['rememberNames']): Promise<void> {
     try {
-        const r = await api.listProviderModels('local');
+        const r = await readModels('local', true);
         if (r?.models) remember(r.models);
     } catch (err) {
         namesRequested = false;

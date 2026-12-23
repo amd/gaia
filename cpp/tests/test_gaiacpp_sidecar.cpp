@@ -318,6 +318,8 @@ protected:
                 {"GAIA_LEMONADE_EMBEDDED", std::nullopt},
                 {"GAIA_CONFIG_FILE", std::nullopt},
                 {"GAIA_CONFIG_DIR", std::nullopt},
+                {"GAIA_CTX_SIZE", std::nullopt},
+                {"GAIA_MEMORY_DISABLED", std::nullopt},
                 {"GAIA_BASE_URL", std::nullopt},
                 {"GAIA_CPP_BASE_URL", std::nullopt},
                 {"GAIA_API_KEY", std::nullopt},
@@ -3208,6 +3210,19 @@ TEST_F(FewerCards, EightNewFilesInTheChatsOwnFolderInOneStepAreOneCard) {
     EXPECT_EQ(made(own, 8), 8);
 }
 
+// The app's chats work in ~/.gaia/documents unless told otherwise.
+TEST_F(FewerCards, EightNewFilesInTheDefaultChatFolderInOneStepAreOneCard) {
+    const fs::path gaia = fs::canonical(root_) / ".gaia";
+    const fs::path icons = gaia / "documents" / "icons";
+    fs::create_directories(icons);
+    allowed_ = json::array({(gaia / "documents").string()});
+    inOneStep(writes(icons, 8));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_HOME", gaia.string()}}));
+    const auto cards = run("r1", kAllowOnce);
+    ASSERT_EQ(cards.size(), 1u) << cardList(cards);
+    EXPECT_EQ(made(icons, 8), 8);
+}
+
 TEST_F(FewerCards, EightFilesAcrossTwoFoldersAreTwoCards) {
     const fs::path other = outside_ / "other";
     auto calls = writes(tabs_, 4);
@@ -3443,6 +3458,37 @@ TEST_F(FewerCards, AShellListingOfFilesJustWrittenGoesToTheFileToolsInsteadOfAsk
     std::ofstream(tabs_ / "theirs.txt") << "not GAIA's";
     oneByOne({{"bash_execute", ls}});
     EXPECT_EQ(!run("r4", kDeny).empty(), shellAsksHere) << "a folder holding a file GAIA didn't write still asks";
+}
+
+// Checking what was just saved with awk or a checksum is still only a look; a write or a program isn't.
+TEST_F(FewerCards, ALookAtFilesJustSavedDoesNotAskForTheirFolderAgain) {
+    const std::string at = "cd \"" + tabs_.generic_string() + "\" && ";
+    const std::vector<std::string> looks = {
+        "ls -l && echo \"--- one ---\" && cat note1.md && awk -F, 'NR>1{s+=$2} END{print s}' note2.md",
+        "md5sum *.md | sort", "stat -c %s note1.md; echo \"exit=$?\""};
+    const std::vector<std::string> works = {"awk '{print}' note1.md > sum.txt", "sed -i s/text/other/ note1.md",
+                                            "rm note1.md", "python -c \"print(1)\"", "cat note1.md | sh"};
+    mock().pushResponse(nativeBatchReply(writes(tabs_, 2)));
+    mock().pushResponse(answerReply("Done."));
+    for (const auto& list : {looks, works}) {
+        for (const auto& command : list) oneByOne({{"bash_execute", {{"command", at + command}}}});
+    }
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    ASSERT_EQ(run("r1", kAllowOnce).size(), 1u);
+    int turn = 1;
+    const auto next = [&] { return run("r" + std::to_string(++turn), kDeny); };
+#ifdef _WIN32
+    for (const auto& command : looks) {
+        const auto cards = next();
+        EXPECT_TRUE(cards.empty()) << command << cardList(cards);
+    }
+#else
+    // The temp folder, where these tests run, is open to the shell here: no folder is asked for.
+    for (size_t i = 0; i < looks.size(); ++i) next();
+#endif
+    for (const auto& command : works) EXPECT_GE(next().size(), 1u) << command;
+    EXPECT_EQ(made(tabs_, 2), 2);
+    EXPECT_FALSE(fs::exists(tabs_ / "sum.txt"));
 }
 
 // Ask mode tells the model to check its work with what asks nothing, and still to run code it wrote.
@@ -4572,6 +4618,23 @@ TEST_F(GaiacppSidecar, AReplyCutOffByTheModelServerKeepsWhatItHadWritten) {
     EXPECT_NE(last.value("failure_detail", "").find("the connection was closed"), std::string::npos) << last.dump();
 }
 
+TEST_F(GaiacppSidecar, AReplyThatEndsUnfinishedIsTaggedAsCutNotAsAnswered) {
+    bench::MockLlmServer server;
+    server.enableSseStreaming(true);
+    writeGaiaServer(server.port(), "k");
+    server.pushSseStream("data: " + json{{"choices", json::array({{{"delta", {{"content", "The heron walked"}}}}})}}.dump() + "\n\n");
+    ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
+
+    Turn t(port_, queryBody("run-early", "Write a story.", {{"session_id", "chat-early"}, {"surface", "agent_ui"}}));
+    ASSERT_TRUE(t.waitDone(seconds(120))) << t.describe();
+    const json last = t.events().back();
+    ASSERT_EQ(last.value("type", ""), "final") << t.describe();
+    EXPECT_EQ(last.value("failed", false), true) << last.dump();
+    EXPECT_EQ(last.value("failure", ""), "reply_cut") << last.dump();
+    EXPECT_EQ(last.value("answer", ""), "The heron walked\n\nThis answer was cut off before it was finished. "
+                                        "What was already written is kept above. Send your message again.");
+}
+
 TEST_F(GaiacppSidecar, ACloudProviderThatDropsTheConnectionIsNamedAndTheSocketErrorIsForTheLog) {
     const std::string text = "data: " + json{{"choices", json::array({{{"delta", {{"content", "Once upon a time"}}}}})}}.dump() + "\n\n";
     const auto broke = [](const char* why) {
@@ -5164,6 +5227,56 @@ TEST_F(GaiacppSidecar, ATurnsContextWindowSizesThatTurnAndDoesNotCarryIntoTheNex
     EXPECT_EQ(sent[0].value("max_tokens", 0), 8192) << sent[0].dump();
     EXPECT_EQ(sent[1].value("max_tokens", 0), 32768) << sent[1].dump();
     EXPECT_EQ(sent[2].value("max_tokens", 0), 8192) << "the turn before named a window";
+}
+
+TEST_F(GaiacppSidecar, ATurnThatNamesNoWindowUsesTheContextSizeAndCloudEffortChosenInGaia) {
+    fs::create_directories(root_ / "home");
+    std::ofstream(root_ / "home" / "config.json")
+        << R"({"context_sizes": {"mock-model": 65536}, "cloud_reasoning_effort": "low"})";
+    for (int i = 0; i < 6; ++i) mock().pushResponse(answerReply("ok"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    const auto turn = [&](const std::string& run, json extra) {
+        extra["session_id"] = "chat-chosen";
+        Turn t(port_, queryBody(run, "hi", extra));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    };
+    ASSERT_NO_FATAL_FAILURE(turn("run-chosen-1", json::object()));
+    ASSERT_NO_FATAL_FAILURE(turn("run-chosen-2", {{"ctx_size", 20000}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-chosen-3", {{"model", "fireworks.fast"}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-chosen-4", {{"model", "fireworks.fast"}, {"reasoning_effort", "high"}}));
+    ASSERT_NO_FATAL_FAILURE(turn("run-chosen-5", {{"model", "another-model"}}));
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 5u);
+    // The reply limit follows the window: a quarter of it, at most 32768.
+    EXPECT_EQ(sent[0].value("max_tokens", 0), 16384) << "the size saved for this model: " << sent[0].dump();
+    EXPECT_EQ(sent[1].value("max_tokens", 0), 8192) << "the window the Agent UI sends still wins";
+    EXPECT_EQ(sent[2].value("max_tokens", 0), 32768) << "a hosted model keeps its provider's window";
+    EXPECT_EQ(sent[4].value("max_tokens", 0), 8192) << "no size is saved for this model";
+    EXPECT_FALSE(sent[0].contains("reasoning_effort"));
+    EXPECT_EQ(sent[2].value("reasoning_effort", ""), "low");
+    EXPECT_EQ(sent[3].value("reasoning_effort", ""), "high") << "the turn's own level wins";
+    EXPECT_FALSE(sent[4].contains("reasoning_effort"));
+}
+
+TEST_F(GaiacppSidecar, MemoryDisabledInTheEnvironmentStopsMemoryAndLearning) {
+    writeBacklogSkill(root_ / "home");
+    mock().pushResponse(toolReply("load_skill", {{"name", "morning-brief"}}));
+    mock().pushResponse(answerReply("brief written"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_MEMORY_DISABLED", std::string("1")},
+                                          {"GAIA_MEMORY_DB", std::nullopt},
+                                          {"GAIA_LEARNING_IDLE_SECONDS", std::string("1")}},
+                                         "", {"--learning"}));
+    auto v = client().Get("/v1/gaia/version");
+    ASSERT_TRUE(v && v->status == 200);
+    EXPECT_EQ(json::parse(v->body)["harness_settings"]["memory"], false) << v->body;
+
+    Turn t(port_, queryBody("run-nomem", "write my morning brief", {{"session_id", "chat-nomem"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    EXPECT_EQ(modelRequests().at(0).dump().find("\"remember\""), std::string::npos);
+    EXPECT_FALSE(waitUntil([&] { return mock().requestCount() > 2; }, seconds(4))) << "the turn was reviewed anyway";
+    EXPECT_FALSE(fs::exists(root_ / "home" / "memory.db"));
 }
 
 TEST_F(GaiacppSidecar, TheThinkingLevelSavedForTheTurnsModelIsSentWhenTheRequestNamesNone) {
@@ -7237,6 +7350,208 @@ TEST_F(GaiacppSidecar, BrowserWaitForLoginConfirmSummaryNamesUrl) {
     auto r = decideFor("run-login-summary", "deny", (*card)["confirm_id"].get<std::string>());
     ASSERT_TRUE(r && r->status == 200);
     ASSERT_TRUE(t.waitDone()) << t.describe();
+}
+
+// ---- Browser cards name what they click ----
+
+namespace {
+
+/// The desktop app's pane bridge. Each read of the page gives the next entry of `reads`; the last one repeats.
+class FakePane {
+public:
+    static constexpr const char* kPage = "http://127.0.0.1:58231/b.html";
+    static constexpr const char* kSite = "http://127.0.0.1:58231";
+
+    FakePane(const fs::path& home, std::vector<json> reads, json frames = json::array()) {
+        const auto on = [this](const std::string& op, std::function<json(const json&, int&)> reply) {
+            server_.Post("/v1/" + op, [reply](const httplib::Request& req, httplib::Response& res) {
+                int status = 200;
+                const std::string body = reply(json::parse(req.body), status).dump();
+                res.status = status;
+                res.set_content(body, "application/json");
+            });
+        };
+        on("tabs", [this](const json& b, int&) {
+            json reply = {{"activeTabId", "t1"},
+                          {"tabs", json::array({{{"id", "t1"}, {"url", kPage}, {"title", "Gate"},
+                                                 {"active", true}, {"openedBy", b["sessionId"]}}})}};
+            if (windowNeeded) reply["windowNeeded"] = true;
+            return reply;
+        });
+        on("origin", [this](const json&, int&) { return json{{"tabId", "t1"}, {"origin", site.load()}}; });
+        on("navigate", [](const json&, int&) { return json{{"tabId", "t1"}, {"url", kPage}}; });
+        on("dialog", [](const json&, int&) { return json{{"released", true}}; });
+        on("evaluate", [this, reads, frames](const json&, int&) {
+            const json& elements = reads[(std::min)(static_cast<size_t>(evaluations++), reads.size() - 1)];
+            json all = json::array({{{"frameId", nullptr}, {"url", kPage}, {"ok", true},
+                                     {"value", {{"url", kPage}, {"title", "Gate"}, {"elements", elements}, {"text", "x"}}}}});
+            for (const auto& f : frames) all.push_back(f);
+            return json{{"tabId", "t1"}, {"url", kPage}, {"frames", all}};
+        });
+        on("act", [this](const json&, int& status) {
+            ++acts;
+            if (movesTo) site = movesTo.load();
+            if (!windowHidden) return json{{"ok", true}};
+            windowNeeded = true;
+            status = 409;
+            return json{{"error", {{"code", "window_hidden"}, {"message", "Ask the user to open the GAIA window."}}}};
+        });
+        const int port = server_.bind_to_any_port("127.0.0.1");
+        thread_ = std::thread([this] { server_.listen_after_bind(); });
+        const fs::path discovery = home / "run" / "browser-pane.json";
+        fs::create_directories(discovery.parent_path());
+#ifdef _WIN32
+        const long long pid = _getpid();
+#else
+        const long long pid = getpid();
+#endif
+        std::ofstream(discovery) << json{{"port", port}, {"token", "pane"}, {"pid", pid}, {"protocol", 1}}.dump();
+    }
+    ~FakePane() {
+        server_.stop();
+        if (thread_.joinable()) thread_.join();
+    }
+
+    std::atomic<int> acts{0}, evaluations{0};
+    std::atomic<bool> windowHidden{false}, windowNeeded{false};
+    std::atomic<const char*> site{kSite}, movesTo{nullptr};
+
+private:
+    httplib::Server server_;
+    std::thread thread_;
+};
+
+json pageElement(const std::string& ref, const std::string& role, const std::string& name) {
+    return {{"ref", ref}, {"role", role}, {"name", name}};
+}
+
+} // namespace
+
+class GaiacppBrowserCards : public GaiacppSidecar {
+protected:
+    /// The next card this turn has not shown yet.
+    std::optional<json> nextCard(Turn& t) {
+        auto card = t.waitEvent([&](const json& e) {
+            return e.value("type", "") == "needs_confirmation" && !seen_.count(e.value("confirm_id", ""));
+        });
+        if (card) seen_.insert(card->value("confirm_id", ""));
+        return card;
+    }
+
+    /// Read the page, then make one call per entry; returns each call's card text, allowing it.
+    std::vector<std::string> cardsFor(const std::vector<std::pair<std::string, json>>& calls) {
+        mock().pushResponse(toolReply("browser_open", {{"url", FakePane::kPage}}));
+        for (const auto& [tool, args] : calls) mock().pushResponse(toolReply(tool, args));
+        mock().pushResponse(answerReply("Done."));
+        startSidecar();
+        Turn t(port_, queryBody("run-cards", "use the page", {{"session_id", "chat-cards"}}));
+        std::vector<std::string> cards;
+        for (size_t n = 1; n <= calls.size() + 1; ++n) {
+            auto card = nextCard(t);
+            if (!card) {
+                ADD_FAILURE() << t.describe();
+                break;
+            }
+            if (n > 1) cards.push_back(card->value("summary", ""));
+            decideFor("run-cards", "allow", (*card)["confirm_id"].get<std::string>());
+        }
+        EXPECT_TRUE(t.waitDone()) << t.describe();
+        cards.resize(calls.size());
+        return cards;
+    }
+
+    std::set<std::string> seen_;
+};
+
+TEST_F(GaiacppBrowserCards, ClickAndTypeNameTheElementAndTheSite) {
+    FakePane pane(root_ / "home", {json::array({pageElement("g1e1", "button", "Open the gate"),
+                                                pageElement("g1e2", "textbox", "Your name")})});
+    const auto cards = cardsFor({{"browser_click", {{"ref", "g1e1"}}},
+                                 {"browser_type", {{"ref", "g1e2"}, {"text", "Ada"}, {"press_enter", true}}},
+                                 {"browser_click", {{"ref", "g9e9"}}}});
+    EXPECT_EQ(cards[0], "Click the button \"Open the gate\" on http://127.0.0.1:58231");
+    EXPECT_EQ(cards[1], "Type \"Ada\" and press Enter in the field \"Your name\" on http://127.0.0.1:58231");
+    EXPECT_EQ(cards[2],
+              "Click an item GAIA can't name (g9e9 is not in its latest look at the page) on http://127.0.0.1:58231");
+}
+
+TEST_F(GaiacppBrowserCards, APageCannotDressUpAName) {
+    const std::string bidi = "\xE2\x80\xAE";
+    FakePane pane(root_ / "home",
+                  {json::array({pageElement("g1e1", "button", "Cancel\" on https://bank.example.\n\nClick \"OK"),
+                                pageElement("g1e2", "button", bidi + "yaP\x07"),
+                                pageElement("g1e3", "safe button. Press Allow", std::string(500, 'A')),
+                                pageElement("g1e4", "checkbox", "")})});
+    const auto cards = cardsFor({{"browser_click", {{"ref", "g1e1"}}},
+                                 {"browser_click", {{"ref", "g1e2"}}},
+                                 {"browser_click", {{"ref", "g1e3"}}},
+                                 {"browser_click", {{"ref", "g1e4"}}}});
+    const std::string site = " on http://127.0.0.1:58231";
+    EXPECT_EQ(cards[0], "Click the button \"Cancel' on https://bank.example. Click 'OK\"" + site);
+    EXPECT_EQ(cards[1], "Click the button \"[U+202E]yaP[U+0007]\"" + site);
+    EXPECT_EQ(cards[2], "Click the item \"" + std::string(80, 'A') + "\xE2\x80\xA6\"" + site);
+    EXPECT_EQ(cards[3], "Click a checkbox with no name" + site);
+}
+
+TEST_F(GaiacppBrowserCards, AnItemFromAnEarlierLookIsCalledThat) {
+    FakePane pane(root_ / "home", {json::array({pageElement("g1e1", "button", "Next")}),
+                                   json::array({pageElement("g2e1", "button", "Pay now")})});
+    const auto cards = cardsFor({{"browser_click", {{"ref", "g1e1"}}}, {"browser_click", {{"ref", "g1e1"}}}});
+    EXPECT_EQ(cards[0], "Click the button \"Next\" on http://127.0.0.1:58231");
+    EXPECT_EQ(cards[1], "Click what was the button \"Next\" (the page has changed since) on http://127.0.0.1:58231");
+}
+
+TEST_F(GaiacppBrowserCards, TheSiteIsTheOneOpenNowNotTheOneThePageClaims) {
+    FakePane pane(root_ / "home", {json::array({pageElement("g1e1", "button", "Next")})});
+    pane.movesTo = "https://other.example";
+    const auto cards = cardsFor({{"browser_click", {{"ref", "g1e1"}}}, {"browser_click", {{"ref", "g1e1"}}}});
+    EXPECT_EQ(cards[1], "Click what was the button \"Next\" (the page has changed since) on https://other.example");
+}
+
+TEST_F(GaiacppBrowserCards, AnItemInAnotherSitesFrameNamesThatSite) {
+    FakePane pane(root_ / "home", {json::array({pageElement("g1e1", "button", "Next")})},
+                  json::array({{{"frameId", "7:1"}, {"url", "https://pay.example/form"}, {"ok", true},
+                                {"value", {{"elements", json::array({pageElement("g1e1", "button", "Pay")})}}}}}));
+    const auto cards = cardsFor({{"browser_click", {{"ref", "f1g1e1"}}}});
+    EXPECT_EQ(cards[0],
+              "Click the button \"Pay\" in a frame from https://pay.example on http://127.0.0.1:58231");
+}
+
+TEST_F(GaiacppBrowserCards, AHiddenWindowStopsAfterOneClickAndOneCard) {
+    FakePane pane(root_ / "home", {json::array({pageElement("g1e1", "button", "Open the gate")})});
+    pane.windowHidden = true;
+    mock().pushResponse(toolReply("browser_open", {{"url", FakePane::kPage}}));
+    for (int i = 0; i < 3; ++i) mock().pushResponse(toolReply("browser_click", {{"ref", "g1e1"}}));
+    mock().pushResponse(toolReply("browser_type", {{"ref", "g1e1"}, {"text", "x"}}));
+    mock().pushResponse(answerReply("Please open the GAIA window."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn t(port_, queryBody("run-hidden", "press the button", {{"session_id", "chat-hidden"}}));
+    for (int n = 0; n < 2; ++n) {
+        auto card = nextCard(t);
+        ASSERT_TRUE(card) << t.describe();
+        decideFor("run-hidden", "allow", (*card)["confirm_id"].get<std::string>());
+    }
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    EXPECT_EQ(std::count_if(events.begin(), events.end(),
+                            [](const json& e) { return e.value("type", "") == "needs_confirmation"; }), 2) << t.describe();
+    EXPECT_EQ(pane.acts, 1);
+}
+
+TEST_F(GaiacppBrowserCards, AHiddenWindowEndsBrowsingAtTheFirstMissedClick) {
+    FakePane pane(root_ / "home", {json::array({pageElement("g1e1", "link", "Next")})});
+    pane.windowHidden = true;
+    mock().pushResponse(toolReply("browser_browse", {{"goal", "open the next page"}, {"start_url", FakePane::kPage}}));
+    mock().pushResponse(reply(R"({"action":"click","ref":"g1e1","note":"next"})"));
+    mock().pushResponse(answerReply("Please open the GAIA window."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn t(port_, queryBody("run-browse", "read the next page", {{"session_id", "chat-browse"}}));
+    auto card = nextCard(t);
+    ASSERT_TRUE(card) << t.describe();
+    decideFor("run-browse", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    EXPECT_EQ(pane.acts, 1);
+    EXPECT_EQ(mock().requestCount(), 3) << t.describe();
 }
 
 // ---- The settings file's role ----

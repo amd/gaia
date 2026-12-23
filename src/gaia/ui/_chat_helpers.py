@@ -5738,6 +5738,8 @@ async def _get_chat_response(
         )
         if turn_box is not None:
             turn_box["failed"] = _turn_failure(None, None, result)[0]
+            # Unset on every other way out: those return a reason, not an answer.
+            turn_box["answered"] = not turn_box["failed"]
         if isinstance(result, dict):
             if model_messages is not None:
                 model_messages.extend(result.get("model_messages", []))
@@ -5794,6 +5796,8 @@ async def _get_chat_response(
                 await asyncio.wait({worker})
         if idle_message is None:
             return _agent_ui_wording(worker.result())
+        if turn_box is not None:
+            turn_box["answered"] = False
         late_error = worker.exception()
         if late_error is not None:
             logger.warning("Stopped chat worker then failed: %s", late_error)
@@ -6024,9 +6028,16 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
         refusal = spending.limit_refusal(db, model_id)
         if refusal:
             # Saved as the reply, so it stays in the chat and reads as an answer, not a crash.
-            msg_id = db.add_message(session_id, "assistant", refusal, ends_turn=True)
+            msg_id = db.add_message(
+                session_id,
+                "assistant",
+                refusal,
+                ends_turn=True,
+                answered=False,
+                no_answer=True,
+            )
             yield f"data: {json.dumps({'type': 'answer', 'content': refusal})}\n\n"
-            yield f"data: {json.dumps(_done_event(msg_id, refusal, False))}\n\n"
+            yield _sse({**_done_event(msg_id, refusal, False), "no_answer": True})
             return
         await _cancel_pending_title(session_id)
         _spawn_background(
@@ -6042,7 +6053,12 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
 
         # Move ALL slow work into the background thread so the SSE generator
         # can yield the thinking event immediately.
-        result_holder = {"answer": "", "error": None, "model_loads": []}
+        result_holder = {
+            "answer": "",
+            "error": None,
+            "model_loads": [],
+            "no_agent": False,
+        }
         inbox_holder: dict = {}
 
         def _run_agent():
@@ -6191,6 +6207,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         error_msg = _agent_unavailable_message(agent_type, registry)
                         sse_handler._emit({"type": "answer", "content": error_msg})
                         result_holder["answer"] = error_msg
+                        result_holder["no_agent"] = True
                         return
                     else:
                         logger.info(
@@ -7030,6 +7047,10 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
             notice = " ".join(library_notices)
             yield _sse({"type": "status", "status": "warning", "message": notice})
 
+        # Only a finished answer takes the place of the one a resend replaces.
+        turn_answered = bool(full_response) and not (
+            turn_cancelled or turn_failed or idle_message or result_holder["no_agent"]
+        )
         blocked_alert_steps = _blocked_policy_steps()
         if not full_response and blocked_alert_steps:
             full_response = persisted_policy_block_content or _policy_block_response(
@@ -7241,6 +7262,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 agent_program=_turn_program(agent_type),
                 failure=failure_kind,
                 retryable=turn_retryable,
+                answered=turn_answered,
+                no_answer=not turn_answered and not turn_replied,
             )
             link_warning = (
                 turn_box["recording"].link_message(msg_id)
@@ -7326,7 +7349,12 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
             )
             if sse_type == "error":
                 msg_id = db.add_message(
-                    request.session_id, "assistant", content, ends_turn=True
+                    request.session_id,
+                    "assistant",
+                    content,
+                    ends_turn=True,
+                    answered=False,
+                    no_answer=True,
                 )
                 link_warning = (
                     turn_box["recording"].link_message(msg_id)
@@ -7391,6 +7419,9 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     agent_program=_turn_program(agent_type),
                     failure=refusal_failure if failed else None,
                     retryable=turn_retryable,
+                    # A card can be the whole answer.
+                    answered=not (failed or turn_cancelled),
+                    no_answer=failed or turn_cancelled,
                 )
                 done_event = _done_event(
                     msg_id,
@@ -7429,7 +7460,12 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
         link_warning = None
         try:
             msg_id = db.add_message(
-                request.session_id, "assistant", error_msg, ends_turn=True
+                request.session_id,
+                "assistant",
+                error_msg,
+                ends_turn=True,
+                answered=False,
+                no_answer=True,
             )
             link_warning = (
                 turn_box["recording"].link_message(msg_id)
@@ -7538,6 +7574,7 @@ async def _run_chat_lifecycle(
     response, a client disconnect cannot cancel it — the producer finishes
     and persists server-side (#1580 follow-up).
     """
+    from gaia.ui.replaced_turns import forget_replaced_turns
     from gaia.ui.restart_recovery import TurnJournal
     from gaia.ui.turn_queue import TurnCancelled, TurnSlot, ordinal, turn_queue
 
@@ -7594,7 +7631,13 @@ async def _run_chat_lifecycle(
                 await run.slot.acquire()
             except TurnCancelled:
                 msg_id = db.add_message(
-                    session_id, "assistant", "Cancelled.", ends_turn=True, stopped=True
+                    session_id,
+                    "assistant",
+                    "Cancelled.",
+                    ends_turn=True,
+                    stopped=True,
+                    answered=False,
+                    no_answer=True,
                 )
                 _emit(_sse(_done_event(msg_id, "Cancelled.", turn_cancelled=True)))
                 return
@@ -7624,6 +7667,8 @@ async def _run_chat_lifecycle(
                 # Don't mask the turn's own error; the next start closes the turn.
                 logger.warning("Could not close the finished turn: %s", exc)
         _record_run_outcome(db, session_id, outcome.status())
+        if request.replace_from is not None and not shutting_down:
+            _spawn_background(asyncio.to_thread(forget_replaced_turns, db))
     # Notify the AgentLoop that a user turn completed (best-effort; no-op if
     # the autonomy loop isn't running). Fires on real run completion rather
     # than on subscriber detach.

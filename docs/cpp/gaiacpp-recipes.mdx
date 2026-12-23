@@ -20,7 +20,7 @@ stdout is one JSON record ([its fields](/spec/gaiacpp-wire-protocol#headless-p))
 | `--disallowed-tools` / `--allowed-tools` | Withhold the named tools, or allow only those |
 | `--no-web` | No web tools, and shell fetches are refused |
 | `--no-skills` | Leave out installed skills |
-| `--no-memory` | Don't remember or recall facts across sessions |
+| `--no-memory` | Don't remember or recall facts across sessions. `GAIA_MEMORY_DISABLED=1` does the same |
 | `--allow-dir DIR` (repeatable) or `GAIA_ALLOWED_PATHS` | Holds the run to the working folder plus those folders, with the shell guardrails back on (credential files, protected folders and paths outside are refused). A command GAIA can't check (`python`, a script) still runs and is not held to the folders. `--allow-dir .` holds a run to just its working folder |
 | `--max-steps`, `--max-turn-seconds` | Bound the run by steps or time |
 
