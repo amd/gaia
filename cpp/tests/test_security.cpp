@@ -387,7 +387,7 @@ TEST(ReadOnlyShellCommandTest, OnlyPlainReadersPass) {
                            "ls \\\"x", "dir C:\\Users\\x", "cat a\\ b",
                            // A quoted program name, another case, a share, a write.
                            "\"ls\" -la", "'cat' x", "LS", "ls //server/share", "cat \\\\server\\share\\x",
-                           "hostname newname", "ls 2>nul", "awk 1 x", "sed -n p x",
+                           "hostname newname", "ls 2>nul.txt", "awk 1 x", "sed -n p x",
                            // A `..` step can climb out of the chat's folders.
                            "cat ../../../home/u/.ssh/id_rsa", "grep -r key ..", "cd .. && ls", "ls src/../..",
                            "head 'a/../../b'", "cat ..\\x"}) {

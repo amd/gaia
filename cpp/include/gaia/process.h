@@ -302,6 +302,11 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+/// `command` with each unquoted redirection to cmd.exe's null device (`2>nul`, `>NUL:`, `<\\.\NUL`)
+/// pointed at /dev/null instead. A ShellSession on Windows applies it before a POSIX shell runs a
+/// command, since to bash `nul` is a file name. Quoted text and heredoc bodies are left alone.
+GAIA_API std::string rewriteCmdNullRedirects(const std::string& command);
+
 /// Windows: the home folder a ShellSession gives a POSIX shell when HOME is not set, chosen as
 /// Git Bash chooses it: HOMEDRIVE and HOMEPATH when that folder exists, else USERPROFILE. Forward
 /// slashes. "" when HOME is set or neither folder exists, and always "" off Windows.

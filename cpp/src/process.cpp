@@ -4,6 +4,7 @@
 #include "gaia/process.h"
 #include "gaia/types.h"
 #include "gaia/utf8.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <array>
@@ -1240,6 +1241,38 @@ std::string genericPath(const std::string& path) {
 
 const char* kEnvMarker = "---GAIA-ENV---";
 
+#ifdef _WIN32
+/// The Windows form of a session folder, or "" for a Git Bash path with none (/tmp, /home).
+std::wstring nativeSessionDir(const std::string& cwd) {
+    std::string native = cwd;
+    if (!native.empty() && native[0] == '/') {
+        if (native.size() < 3 || !std::isalpha(static_cast<unsigned char>(native[1])) || native[2] != '/') return L"";
+        native = std::string(1, native[1]) + ":" + native.substr(2);
+    }
+    std::error_code ec;
+    const sfs::path abs = sfs::absolute(sfs::u8path(native), ec);
+    if (ec || abs.empty()) return L"";
+    std::wstring dir = abs.lexically_normal().wstring();
+    for (wchar_t& ch : dir) {
+        if (ch == L'/') ch = L'\\';
+    }
+    if (dir.rfind(L"\\\\?\\", 0) == 0) dir = dir.substr(4);
+    if (dir.rfind(L"\\\\", 0) == 0) return L"\\\\?\\UNC\\" + dir.substr(2);
+    return L"\\\\?\\" + dir;
+}
+
+/// A real file named `nul` in `dir`, which only the \\?\ path form can see or remove.
+std::wstring reservedNulFile(const std::wstring& dir) {
+    if (dir.empty()) return L"";
+    std::wstring file = dir;
+    if (file.back() != L'\\') file += L'\\';
+    file += L"nul";
+    const DWORD attrs = GetFileAttributesW(file.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY)) return L"";
+    return file;
+}
+#endif
+
 } // namespace
 
 struct ShellSession::Impl {
@@ -1565,7 +1598,14 @@ ProcessResult ShellSession::run(const std::string& command,
     // The first command also reports the shell's own environment, read before the session's changes go on.
     std::string state;
     std::string baseline;
-    result = runSessionScript(build, impl_->posixScript, impl_->shell, command, timeoutMs, maxOutputBytes,
+    std::string script = command;
+#ifdef _WIN32
+    // To bash `2>nul` names a file, and Windows won't let anyone delete one called nul.
+    const std::wstring dirBefore = impl_->posixScript ? nativeSessionDir(impl_->cwd) : std::wstring();
+    const bool nulBefore = !reservedNulFile(dirBefore).empty();
+    if (impl_->posixScript) script = rewriteCmdNullRedirects(command);
+#endif
+    result = runSessionScript(build, impl_->posixScript, impl_->shell, script, timeoutMs, maxOutputBytes,
                               maxTailBytes, state, impl_->baselineFromShell ? nullptr : &baseline);
     if (!impl_->baselineFromShell) {
         auto own = impl_->posixScript ? parseEnvRecordsNul(baseline) : parseEnvLines(baseline);
@@ -1576,6 +1616,22 @@ ProcessResult ShellSession::run(const std::string& command,
         }
     }
     impl_->absorbState(state);
+
+#ifdef _WIN32
+    if (impl_->posixScript) {
+        const std::wstring dirAfter = nativeSessionDir(impl_->cwd);
+        for (const std::wstring& dir : {dirBefore, dirAfter}) {
+            if (dir == dirBefore && nulBefore) continue;
+            const std::wstring stray = reservedNulFile(dir);
+            if (stray.empty() || DeleteFileW(stray.c_str())) continue;
+            const DWORD err = GetLastError();
+            result.stderr_output += std::string(result.stderr_output.empty() ? "" : "\n") +
+                                    "ShellSession: the command left a file named nul that could not be removed "
+                                    "(error " + std::to_string(err) + "). Delete it with: del \"" +
+                                    sfs::path(stray).u8string() + "\"";
+        }
+    }
+#endif
 
     if (!movedNote.empty()) {
         result.stderr_output += std::string(result.stderr_output.empty() ? "" : "\n") + movedNote;

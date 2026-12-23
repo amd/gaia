@@ -24,8 +24,8 @@ export function resolveTheme(pref: ThemePreference): Theme {
  * token in both themes.
  */
 const CANVAS: Record<Theme, string> = {
-    light: '#FAF9F7',
-    dark: '#1A1917',
+    light: '#F0F1F2',
+    dark: '#1D2024',
 };
 
 /** Single writer for the theme, so the frame can never disagree with the app. */

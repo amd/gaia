@@ -6714,6 +6714,19 @@ std::optional<std::string> extractPrecedingPath(const std::string& prose, size_t
     return std::nullopt;
 }
 
+// "No `report.md` was created": a negator right before the path denies the save.
+bool isNegatedPath(const std::string& prose, const std::string& path, size_t before) {
+    static const std::regex negator(
+        R"((?:^|[^\w'-])(?:no|not\s+(?:a|any|the)|never\s+(?:a|any))\s+(?:(?:file|output)\s+)?$)",
+        std::regex::icase);
+    size_t pathStart = prose.rfind(path, before);
+    if (pathStart == std::string::npos) return false;
+    while (pathStart > 0 && std::string("`\"'*(").find(prose[pathStart - 1]) != std::string::npos) --pathStart;
+    size_t lineStart = pathStart;
+    while (lineStart > 0 && std::string("\n.!?:;").find(prose[lineStart - 1]) == std::string::npos) --lineStart;
+    return std::regex_search(prose.substr(lineStart, pathStart - lineStart), negator);
+}
+
 }  // namespace
 
 std::vector<std::string> GaiaAgent::claimedFiles(const std::string& answer) {
@@ -6752,6 +6765,7 @@ std::vector<std::string> GaiaAgent::claimedFiles(const std::string& answer) {
         const size_t vEnd = vStart + static_cast<size_t>(it->length(0));
         if (isThirdPartyAgentAfterPassive(prose, vEnd)) continue;
         if (auto p = extractPrecedingPath(prose, vStart)) {
+            if (isNegatedPath(prose, *p, vStart)) continue;
             if (!isLibraryName(*p) && std::find(out.begin(), out.end(), *p) == out.end()) out.push_back(std::move(*p));
         }
     }

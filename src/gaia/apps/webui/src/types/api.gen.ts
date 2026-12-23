@@ -3787,6 +3787,9 @@ export interface SessionResponse {
   device?: string;
   document_ids?: string[];
   effective_model?: string | null;
+  icon?: string;
+  icon_hue?: string;
+  icon_is_custom?: boolean;
   id: string;
   inference_description?: string | null;
   inference_provider?: string | null;
@@ -4803,6 +4806,8 @@ export interface UpdateSessionRequest {
   agent_type?: string | null;
   device?: string | null;
   document_ids?: string[] | null;
+  icon?: string | null;
+  icon_hue?: string | null;
   mail_provider?: string | null;
   private?: boolean | null;
   system_prompt?: string | null;

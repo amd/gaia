@@ -400,8 +400,11 @@ interface ChatState {
     /** Interface language, a code registered in src/i18n/registry.ts. */
     locale: string;
     setLocale: (code: string) => void;
-    /** Color palette; `default` is the built-in warm gray look. */
+    /** Color palette; `default` is the built-in look. */
     palette: PaletteId;
+    /** Whether chats show the icon GAIA picked; one the user chose always shows. */
+    chatIcons: boolean;
+    setChatIcons: (on: boolean) => void;
     customColors: CustomColors;
     setPalette: (palette: PaletteId) => void;
     setCustomColors: (colors: CustomColors) => void;
@@ -851,6 +854,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
         syncTitleBar();
         writePref(LOCALE_KEY, code);
         set({ locale: code });
+    },
+    chatIcons: readPref('gaia-chat-icons', 'true') !== 'false',
+    setChatIcons: (chatIcons) => {
+        writePref('gaia-chat-icons', String(chatIcons));
+        set({ chatIcons });
     },
     palette: readPalette(),
     customColors: readCustomColors(),

@@ -47,13 +47,13 @@ describe('AgentChoice', () => {
         const more = screen.getByRole('button', { name: 'Compare the two' });
         expect(more).toHaveAttribute('aria-expanded', 'false');
         expect(screen.getByText(/supports Windows desktop control/)).not.toBeVisible();
-        expect(screen.queryByText('You can switch later in Settings › Agent.')).not.toBeVisible();
+        expect(screen.queryByText('You can switch later in Settings › Models › Agent.')).not.toBeVisible();
 
         fireEvent.click(more);
         expect(more).toHaveAttribute('aria-expanded', 'true');
         expect(screen.getByText(/Full-featured \(gaiapy\) includes developer mode/)).toBeVisible();
         expect(screen.getByText(/Fast and light \(gaiacpp\) supports Windows desktop control/)).toBeVisible();
-        expect(screen.getByText('You can switch later in Settings › Agent.')).toBeVisible();
+        expect(screen.getByText('You can switch later in Settings › Models › Agent.')).toBeVisible();
     });
 
     it('lists gaiacpp first as the recommended agent, never as Beta', async () => {

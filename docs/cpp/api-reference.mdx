@@ -445,6 +445,9 @@ public:
     // throws std::invalid_argument naming the server and the key for a wrong entry,
     // and for a name that is still connected: call disconnectMcpServer(name) first.
     bool connectMcpServer(const std::string& name, const json& config);
+    // The same, with the reason for a failure in `why`, for an app whose user
+    // never sees the agent's console.
+    bool connectMcpServer(const std::string& name, const json& config, std::string& why);
     bool connectMcpServerById(const std::string& id);  // resolves via MCPRegistry
     // Each server in the registry that `active` accepts, skipping disabled ones;
     // returns why each one that failed isn't connected, by id.
@@ -713,6 +716,7 @@ h->answerConfirmation(confirmId, "allow");  // or applyControl(the TUI's tool_de
 - An unanswered card is refused after `confirmTimeout` (15 minutes by default), and an attached agent's card as soon as its turn stops: its Stop, a cancel check, or its run budget. The stop is asked once more when an `allow` arrives, so an approval sent after `requestCancel()` returned never runs the tool. For a prompt of your own raised inside a turn, pass `requestConfirmation()` a third argument such as `[&agent] { return agent.isCancelled(); }` to get the same. The card's `summary` and `action` write hidden and reordering characters as `[U+XXXX]`, and the summary never cuts a command. Set `toolNote` (a function of the tool's name) to add one line under any tool's summary, for something the person should know that the arguments don't show; `gaiacpp` uses it to say a reminder's Discord delivery isn't connected. Set `shellNote` to put a warning under a shell command, as `gaiacpp` does with `GaiaAgent::shellApprovalNote`. Policy such as full access or accept edits stays with your app: set `confirmPolicy`, which is asked before every card and either returns a result (no card is raised) or calls `ask()` to raise the card and wait. An approval is open from before the policy runs, so a `deny` or `timeout` with no id sent after it starts still reaches the card. Set `sink` to take each event as JSON yourself in place of `out`: every string in it is valid UTF-8 (other bytes become U+FFFD), so `dump()` never throws, and what your sink throws reaches the caller of the handler's method.
 - `attach()` sets the agent's confirm callback and adds a cancel check with `Agent::addCancelCheck`, which stops a run beside your own `setCancelCheck`: `setCancelCheck` replaces only the check it set, never an added one. Attaching the same handler again replaces its check rather than adding another. The handler keeps no reference to the agent, so either may be destroyed first, and a destroyed handler's check is dropped. A `requestConfirmation()` still waiting when the handler is destroyed returns `UNATTENDED`; every other call must have returned first. `addCancelCheck` is safe to call from any thread, during a run too; pass it an `owner` (a `std::weak_ptr`) to get the same replace-and-drop behaviour for your own checks.
 - A stopped run ends in an empty `final`; answer text not sent yet is dropped with it.
+- Set `reasoningDeltas` to also get the model's reasoning as it streams, as `{"type": "reasoning", "delta"}` events, in order with the answer's `token` events. It is off by default and not part of the `--stdio` contract; `gaiacpp acp` turns it on to send the model's thoughts.
 
 ### MCPClient
 

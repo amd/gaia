@@ -7,7 +7,7 @@
  */
 
 import {
-    CHAT_MODEL, EMBEDDER, GAIACPP, UNTESTED_CHAT_MODEL, downloadToReady, expect, expectTestsPassed, pastChecks, stepTitle, test,
+    CHAT_MODEL, EMBEDDER, GAIACPP, UNTESTED_CHAT_MODEL, downloadToReady, expect, expectTestsPassed, oneOf, pastChecks, stepTitle, test,
     testToReady, type Say,
 } from './harness';
 import type { Page } from '@playwright/test';
@@ -41,9 +41,8 @@ test('checks stop on what they found, then download reaches Test and Ready, and 
     });
     await open();
     // Checking, or already checked: a fast PC can finish before the first look.
-    const checkHeadings = [say('setup.check.heading'), say('setup.check.headingDone')];
-    const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    await expect(stepTitle(page)).toHaveText(new RegExp(`^(${checkHeadings.map(literal).join('|')})$`), { timeout: 2 * 60_000 });
+    const checkHeadings = [say('setup.check.heading'), say('setup.check.headingDone'), say('setup.check.headingGood')];
+    await expect(stepTitle(page)).toHaveText(oneOf(checkHeadings), { timeout: 2 * 60_000 });
     await shot('checks');
 
     await pastChecks(page, say);
@@ -170,7 +169,8 @@ test('a model server that will not start recovers with Try again', async ({ page
     await open();
     const alert = page.locator('.setup-error[role="alert"]');
     await expect(alert).toBeVisible({ timeout: 3 * 60_000 });
-    await expect(stepTitle(page)).toHaveText(say('setup.check.heading'));
+    // The title says what is wrong, not that checking goes on.
+    await expect(stepTitle(page)).toHaveText(say('setup.check.headingNoAnswer'));
     await shot('server-down');
 
     await journey.startFake({ port });
@@ -211,7 +211,9 @@ test('finishing setup without choosing a GPU size changes nothing', async ({ pag
 test('Settings runs setup again', async ({ page, journey, say, shot, open }) => {
     await openSetUp(journey, open, page, say);
     await page.getByRole('button', { name: say('sidebar.settings') }).first().click();
-    await page.getByRole('dialog', { name: say('sidebar.settings') }).getByRole('button', { name: say('settings.section.setup'), exact: true }).click();
+    const settings = page.getByRole('dialog', { name: say('sidebar.settings') });
+    await settings.getByRole('button', { name: say('settings.group.models'), exact: true }).click();
+    await settings.locator('[data-link="settings.group.setupLink"]').click();
     await page.getByTestId('setup-run-again').click();
     await page.getByRole('button', { name: say('settings.setup.confirmYes') }).click();
     await pastChecks(page, say);
@@ -400,7 +402,8 @@ test('a Lemonade on another port with an admin key: setup connects, asks for tha
 
     await pastChecks(page, say);
     await page.getByRole('button', { name: say('setup.plan.startNoDownload') }).click();
-    await expect(stepTitle(page)).toHaveText(say('setup.test.title'), { timeout: 5 * 60_000 });
+    // The server can refuse the key before the title is read; then it says so.
+    await expect(stepTitle(page)).toHaveText(oneOf([say('setup.test.title'), say('setup.test.titleFailed')]), { timeout: 5 * 60_000 });
     const adminKey = page.locator('.setup-failure input[type=password]');
     await expect(adminKey).toBeVisible({ timeout: 5 * 60_000 });
     await expect(page.getByText(/corrupted/i)).toHaveCount(0);
@@ -425,13 +428,13 @@ test('a Lemonade on another port with an admin key: setup connects, asks for tha
     await page.getByRole('button', { name: say('setup.ready.start') }).click();
     const settings = page.getByRole('dialog', { name: say('sidebar.settings') });
     await page.getByRole('button', { name: say('sidebar.settings') }).first().click();
-    await settings.getByRole('button', { name: say('settings.section.agent'), exact: true }).click();
+    await settings.getByRole('button', { name: say('settings.group.models'), exact: true }).click();
     const ctx = settings.locator('#ctx-size');
     await ctx.scrollIntoViewIfNeeded();
     await expect(ctx.locator('option').first()).toContainText('1M');
     await shot('context-1m');
 
-    await settings.getByRole('button', { name: say('settings.section.images'), exact: true }).click();
+    await settings.locator('[data-link="setup.job.vision"]').click();
     const reader = settings.locator('#vision-model');
     await expect(reader).toBeVisible();
     await expect(reader.locator('option').first()).not.toBeEmpty();

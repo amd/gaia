@@ -13,6 +13,7 @@ import { CloudPrices } from '../settings/CloudPrices';
 import { CustomProviderFields, NO_CUSTOM_FIELDS, PROVIDER_PRESETS, addProviderBody, customReady, type CustomFields, type ProviderPreset } from '../providers/customProvider';
 import { FIREWORKS_KEYS_URL, GATEWAY_GUIDE_URL } from './keyLinks';
 import { SetupFooter } from './SetupFooter';
+import { SetupHead } from './SetupHead';
 import type { ProviderInfo, ProviderModel } from '../../types';
 
 /** The list's last row: any OpenAI-compatible API, by name and address. */
@@ -327,7 +328,9 @@ export function ProviderConnect({
                 else if (ready) void connect();
             }}
         >
-            <h1 id="setup-title" className="setup-title" tabIndex={-1}>{t(title)}</h1>
+            <SetupHead stage={mode === 'gateway' ? 'gateway' : 'key'} title={t(title)} eyes={{ phase: 'wait' }}>
+                <p className="setup-lede">{t(gateway ? 'setup.plan.gatewayWhy.short' : 'setup.plan.cloudWhy.key')}</p>
+            </SetupHead>
             {!gateway && (
                 <RadioGroup className="setup-choices" aria-label={t('setup.key.provider')}>
                     {entries.map((e) => (
@@ -341,7 +344,7 @@ export function ProviderConnect({
                             disabled={busy || blockedRow(e)}
                             title={blockedRow(e) ? t('settings.privacy.localOnlyBlocked') : undefined}
                         >
-                            <Cloud size={16} aria-hidden="true" />
+                            <Cloud size={18} className="duo" data-hue="sky" aria-hidden="true" />
                             <span>
                                 <span className="setup-choice-title">{e.other ? t('settings.providers.other') : <bdi>{e.name}</bdi>}</span>
                                 {blockedRow(e) && <span className="setup-choice-note">{t('settings.privacy.localOnlyBlocked')}</span>}

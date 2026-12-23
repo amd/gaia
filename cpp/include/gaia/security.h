@@ -56,7 +56,7 @@ GAIA_API bool splitShellCommand(const std::string& line, bool posixShell,
                                 std::vector<std::vector<std::string>>& segments);
 
 /// `command` without the redirections that only discard output or merge stderr
-/// into it (2>/dev/null, >/dev/null, 2>&1; nul under cmd.exe), so what is left
+/// into it (2>/dev/null, >/dev/null, 2>&1; nul under cmd.exe and Git Bash), so what is left
 /// can go to splitShellCommand(). Any other redirection stays.
 GAIA_API std::string dropQuietRedirects(const std::string& command, bool posixShell);
 

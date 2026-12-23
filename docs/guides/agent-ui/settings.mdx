@@ -1,51 +1,56 @@
 ---
 title: "Settings and troubleshooting"
 sidebarTitle: "Settings and help"
-description: "Every Settings tab and where each option is explained, plus logs and fixes for common problems"
+description: "Every Settings page and where each option is explained, plus logs and fixes for common problems"
 icon: "gear"
 ---
 
-Open Settings from the gear at the bottom of the sidebar, or with `Ctrl+,` (`⌘,` on macOS). To find a setting by name, type in **Search settings** above the tabs: it also knows other names ("dark mode" finds Appearance) and forgives a typo. If something goes wrong, start with the logs: **Settings → Advanced → Logs → View logs**.
+Open Settings from the gear at the bottom of the sidebar, or with `Ctrl+,` (`⌘,` on macOS). To find a setting by name, type in **Search settings** above the menu: it also knows other names ("dark mode" finds Appearance) and forgives a typo. If something goes wrong, start with the logs: **Settings → Advanced → Logs → View logs**.
 
 <Frame>
-  <img src="/images/agent-ui/settings.png" alt="Settings, open on the General tab, with every tab listed on the left" />
+  <img src="/images/agent-ui/settings.png" alt="Settings, open on General, with the eight groups listed on the left" />
 </Frame>
 
-On a phone or in a narrow window, Settings opens on the list of tabs, with the search on top. Pick one to see it on its own, and **Back to Settings** returns to the list. A button that opens one tab, such as **Connectors** in the sidebar, goes straight to it.
+The menu has eight groups. A group's page shows its main settings, and rows below them open the rest, one click away: **Models → Model provider**, for example. **Back to Models** returns to the row you came from.
+
+On a phone or in a narrow window, Settings opens on the menu, with the search on top. Pick a group to see it on its own, and **Back to Settings** returns to the menu. A button that opens one section, such as **Connectors** in the sidebar, goes straight to it.
 
 To use GAIA from your phone, see the [Phone App](/guides/mobile) guide.
 
 ## Settings
 
-The tabs are listed here in the app's order. Each links to the page that explains it.
+The groups are listed here in the app's order. Each section links to the page that explains it.
 
-| Tab | What's there | Where it's explained |
-|---|---|---|
-| **General** | Language, appearance, colors, resource stats, shortcuts; in the desktop app the tray switches and updates | [The tray](/guides/agent-ui/desktop#the-tray-icon), [updates](/guides/agent-ui/desktop#updates-and-installing-a-specific-version) |
-| **Setup** | What setup chose, and **Run setup again** | [Setup in detail](/guides/agent-ui/getting-started#setup-in-detail) |
-| **Agent** | The agent program, the model in use, context size and thinking level | [The model in use](/guides/agent-ui/control#the-model-in-use) |
-| **Model provider** | Where chat runs (Local, AMD LLM Gateway, Cloud), models on this PC, cloud providers and keys, this month's cloud spend | [Choose where GAIA runs](/guides/agent-ui/control#choose-where-gaia-runs), [Choose a model](/guides/agent-ui/control#choose-a-model) |
-| **Features** | How much of GAIA runs: Automatic, Light, Balanced or Full | [Features](/guides/features) |
-| **Image creation** | The model, size and steps GAIA uses to make pictures | Below |
-| **Permissions** | Every chat in Auto, Workspace or Full access, the answers kept for every chat, and **New chats start in** | [Permissions](/guides/agent-ui/control#permissions) |
-| **Skills** | What GAIA can load and where each skill came from | [Skills](/guides/agent-ui/extend#skills) |
-| **Connectors** | Your accounts and services | [Connectors](/guides/agent-ui/extend#connectors) |
-| **Messaging** | Discord | [Discord](/guides/agent-ui/extend#discord) |
-| **Phones and tablets** | Phones paired with the [GAIA phone app](/guides/mobile); shown only when phone pairing is on | [Phone App](/guides/mobile) |
-| **Automations** | Reminders, summaries, alerts and triggers | [Automations](/guides/agent-ui/extend#automations) |
-| **Memory** | Turn memory on or off, and **Summarize long chats** | [Memory](/guides/agent-ui/extend#memory) |
-| **Notifications** | A banner, a badge or nothing for each event, and keeping the PC awake | [Notifications](/guides/agent-ui/control#notifications) |
-| **Read aloud** | The voice, the speed, and whether every reply is read | [Read aloud](/guides/agent-ui/chat#read-aloud) |
-| **Privacy** | Local only, where your data is kept, the troubleshooting report, undo history, **Delete all chats** and **Delete chats older than** | [Privacy](/guides/agent-ui/control#privacy) |
-| **Advanced** | Model server status, logs, the model server and llama.cpp backend, custom model ID | [The model server](#the-model-server), [Logs](#logs) |
-| **Developer** | **Developer mode**, who fixes things, tools for small models, dynamic tools, MCP servers | [Improve GAIA while using it](/guides/harness-engineering) |
-| **About** | The version with **Copy version**; links to what's new, the documentation, the issue tracker and the license | Below |
+| Group | Section | What's there | Where it's explained |
+|---|---|---|---|
+| **General** | **General** | Language, appearance, colors, chat icons, resource stats, shortcuts; in the desktop app the tray switches and updates | [The tray](/guides/agent-ui/desktop#the-tray-icon), [updates](/guides/agent-ui/desktop#updates-and-installing-a-specific-version) |
+|  | **About** | The version with **Copy version**; links to what's new, the documentation, the issue tracker and the license | Below |
+| **Models** | **Agent** | The agent program, the model in use, context size and thinking level | [The model in use](/guides/agent-ui/control#the-model-in-use) |
+|  | **Model provider** | Where chat runs (Local, AMD LLM Gateway, Cloud), models on this PC, cloud providers and keys, this month's cloud spend | [Choose where GAIA runs](/guides/agent-ui/control#choose-where-gaia-runs), [Choose a model](/guides/agent-ui/control#choose-a-model) |
+|  | **Image creation** | The model, size and steps GAIA uses to make pictures | Below |
+|  | **Read aloud** | The voice, the speed, and whether every reply is read | [Read aloud](/guides/agent-ui/chat#read-aloud) |
+|  | **Setup** | What setup chose, and **Run setup again** | [Setup in detail](/guides/agent-ui/getting-started#setup-in-detail) |
+| **Abilities** | **Features** | How much of GAIA runs: Automatic, Light, Balanced or Full | [Features](/guides/features) |
+|  | **Skills** | What GAIA can load and where each skill came from | [Skills](/guides/agent-ui/extend#skills) |
+|  | **Automations** | Reminders, summaries, alerts and triggers | [Automations](/guides/agent-ui/extend#automations) |
+|  | **Browser** | Logins and history imported from your browser, and **Clear browsing data** | [Browser pane](/guides/agent-ui/desktop#browser-pane) |
+| **Connectors** | **Connectors** | Your accounts and services | [Connectors](/guides/agent-ui/extend#connectors) |
+|  | **Messaging** | Discord | [Discord](/guides/agent-ui/extend#discord) |
+|  | **Phones and tablets** | Phones paired with the [GAIA phone app](/guides/mobile); shown only when phone pairing is on | [Phone App](/guides/mobile) |
+| **Memory** | **Memory** | Turn memory on or off, and **Summarize long chats** | [Memory](/guides/agent-ui/extend#memory) |
+| **Notifications** | **Notifications** | A banner, a badge or nothing for each event, and keeping the PC awake | [Notifications](/guides/agent-ui/control#notifications) |
+| **Safety and privacy** | **Permissions** | Every chat in Auto, Workspace or Full access, the answers kept for every chat, and **New chats start in** | [Permissions](/guides/agent-ui/control#permissions) |
+|  | **Privacy** | Local only, where your data is kept, the troubleshooting report, undo history, **Delete all chats** and **Delete chats older than** | [Privacy](/guides/agent-ui/control#privacy) |
+| **Advanced** | **Advanced** | Model server status, logs, the model server and llama.cpp backend, custom model ID | [The model server](#the-model-server), [Logs](#logs) |
+|  | **Developer** | **Developer mode**, who fixes things, tools for small models, dynamic tools, MCP servers | [Improve GAIA while using it](/guides/harness-engineering) |
+
+**Models** also has rows straight to cloud keys, cloud spending, the models on this PC, adding one from Hugging Face, GPU memory, the model server and the embedding model. **Abilities** has one to **Summarize long chats**.
 
 <AccordionGroup>
 
 <Accordion title="General">
 
-Language, appearance (Light, Dark, Match system), colors, **Show resource usage in chats** and **Choose stats** (which stats the strip shows, and °C or °F), shortcuts, and in the desktop app the [tray switches](/guides/agent-ui/desktop#the-tray-icon) and [updates](/guides/agent-ui/desktop#updates-and-installing-a-specific-version). Going back to an earlier version is under **General → Updates** (**Install a specific version…**, or **Go back to GAIA** a version).
+Language, appearance (Light, Dark, Match system), colors, **Chat icons** (whether chats show the icon GAIA picked), **Show resource usage in chats** and **Choose stats** (which stats the strip shows, and °C or °F), shortcuts, and in the desktop app the [tray switches](/guides/agent-ui/desktop#the-tray-icon) and [updates](/guides/agent-ui/desktop#updates-and-installing-a-specific-version). Going back to an earlier version is under **General → Updates** (**Install a specific version…**, or **Go back to GAIA** a version).
 
 **Language** switches the app's labels between **English**, **العربية
 (Arabic)**, **Português do Brasil**, **Español Latino Americano** and
@@ -63,7 +68,7 @@ right way round, and code always reads left to right.
 system** to follow your computer's setting. It is the dark mode switch; the
 palettes below change the colors within it.
 
-**Colors** keeps the warm gray look by default. Pick one of eight palettes
+**Colors** uses Slate, a neutral gray, by default. Pick one of eight palettes
 instead (Stone and ink, Blue marble, Glacier, Forest floor, Sage and mist,
 Basalt and lichen, Graphite and gold, Dusk), or **Custom** to choose your own
 accent and background tint. Each works in light and dark, and with custom
@@ -73,7 +78,7 @@ colors the text shades adjust on their own so everything stays readable.
 
 <Accordion title="Setup">
 
-**Settings → Setup** lists everything setup chose, each with a link to where
+**Settings → Models → Setup** lists everything setup chose, each with a link to where
 you change it, and **Run setup again** goes through it once more. Your
 models, keys and chats stay. **Models on this PC** counts the same chat models
 as the **Downloaded** group in **Model provider**, and **Other downloads** names
@@ -103,7 +108,7 @@ While gaiacpp is the agent, the message box shows a **Fast and light** chip besi
 
 Setup and each GAIA update download gaiacpp when it is the agent, so it is normally already here. If gaiacpp is the agent (chosen, or the default you never changed) and can't start, because its file is missing or fails its check, the new-chat screen says so and offers two buttons: **Download gaiacpp again**, with the same progress bar, and **Use Full-featured**, which saves gaiapy as your choice. GAIA never switches agents by itself, and a message you had typed stays in the box. In a chat you already have open, the same two buttons appear under the reply that failed, and once either one works GAIA sends that message again, as **Try again** does. Where this release has no gaiacpp to download, the screen gives that reason in place of the download button.
 
-When the Fast and light agent itself fails (it can't start, it crashes, or its connection closes without a final answer), with gaiacpp itself in place, a note under the failed answer says the chat is running on Fast and light and offers **Use Full-featured** and **Open Settings › Agent**. A failure the agent didn't cause, such as a model that won't load, a model server that's down or a missing key, keeps its own fix and gets no note. The switch happens only when you press the button, and is refused while another chat is still answering. A failure on Full-featured gets no such note.
+When the Fast and light agent itself fails (it can't start, it crashes, or its connection closes without a final answer), with gaiacpp itself in place, a note under the failed answer says the chat is running on Fast and light and offers **Use Full-featured** and **Open Settings › Models › Agent**. A failure the agent didn't cause, such as a model that won't load, a model server that's down or a missing key, keeps its own fix and gets no note. The switch happens only when you press the button, and is refused while another chat is still answering. A failure on Full-featured gets no such note.
 
 </Accordion>
 
@@ -133,7 +138,7 @@ When the chosen model isn't downloaded yet, the section says so and offers
 **Download now**, showing the progress; if the download fails it shows why and
 offers **Download again**.
 On a chat model too small to be offered image creation (Gemma 4 E4B), the
-section says so and links to **Settings → Model provider**. A created image shows in the
+section says so and links to **Settings → Models → Model provider**. A created image shows in the
 chat, and the activity line reads "Created an image". The
 [terminal app](/guides/tui) uses the same settings.
 
@@ -197,7 +202,7 @@ The voice, the speed, and whether every reply is read. See [Read aloud](/guides/
 
 <Accordion title="Privacy">
 
-local only, where your data is kept, the **Troubleshooting report** (what GAIA saw when a model failed, saved on this PC and never sent anywhere until you attach it), **Undo history**, **Delete all chats** and **Delete chats older than** a number of days. See [Privacy](/guides/agent-ui/control#privacy).
+local only, where your data is kept, the **Troubleshooting report** (what GAIA saw when a model failed, saved on this PC and never sent anywhere until you attach it), **Undo history**, **Delete all chats** and **Delete chats older than** a number of days. The two limits, on undo copies and on old chats, change only when you press **Save**, since saving can delete old ones right away. See [Privacy](/guides/agent-ui/control#privacy).
 
 </Accordion>
 
@@ -340,7 +345,7 @@ gaia config set llamacpp_backend vulkan
 gaia config set experimental_backends true  # then rocm, metal and cpu are accepted too
 ```
 
-**Change model** opens Settings → Model provider. To use a different server, enter its
+**Change model** opens Settings → Models → Model provider. To use a different server, enter its
 address under **Settings → Advanced → Model server** (see [Use a Lemonade you already run](/guides/install#use-a-lemonade-you-already-run)).
 
 **Settings → Advanced → Model server** switches between GAIA's own Lemonade
@@ -472,7 +477,7 @@ Copy the token from [your ngrok dashboard](https://dashboard.ngrok.com/get-start
 
 <Accordion title="No model loaded">
 
-When you send a message and no chat model is on this PC, GAIA shows **Chatting needs a model**. Press **Download and continue**: your message waits and is sent when the download finishes. To pick a different model first, open **Settings → Model provider**.
+When you send a message and no chat model is on this PC, GAIA shows **Chatting needs a model**. Press **Download and continue**: your message waits and is sent when the download finishes. To pick a different model first, open **Settings → Models → Model provider**.
 
 If you also use a terminal:
 

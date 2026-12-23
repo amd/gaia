@@ -44,8 +44,7 @@
     bottom: 0;
     display: flex;
     flex-direction: column;
-    background: var(--bg-primary);
-    border-inline-start: 1px solid var(--border-light);
+    background: var(--bg-sidebar);
     font-family: var(--font-sans);
     font-size: var(--sp-fs);
     color: var(--text-primary);
@@ -500,7 +499,7 @@
     height: var(--sp-switch-h);
     flex-shrink: 0;
     border-radius: var(--radius-full);
-    background: var(--border);
+    background: var(--border-control);
     transition: background var(--duration-fast) var(--ease);
 }
 
@@ -827,9 +826,6 @@ button.sp-chip:hover { color: var(--text-primary); background: var(--bg-hover); 
 
 .sp-plan-step.is-done .sp-plan-text,
 .sp-plan-step.is-pending .sp-plan-text { color: var(--text-muted); }
-.sp-plan-step.is-done .sp-row-icon { color: var(--accent-green); }
-.sp-plan-step.is-running .sp-row-icon { color: var(--accent); }
-.sp-plan-step.is-failed .sp-row-icon { color: var(--danger); }
 .sp-plan-step.is-running .sp-plan-text { font-weight: 500; }
 
 .sp-badge {

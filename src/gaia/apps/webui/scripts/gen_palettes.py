@@ -3,11 +3,33 @@
     python scripts/gen_palettes.py src/styles/palettes.css
 
 Each palette re-tints the neutral and accent tokens of index.css in light and
-dark; status colors, code surfaces and shadows stay as they are. Text tokens
-are nudged until they clear 4.5:1 on every surface they sit on.
+dark; status colors, code surfaces and shadows stay as they are. The steps
+between surfaces are contrast ratios, so every palette has the same layers, and
+text tokens are nudged until they clear 4.5:1 on every surface they sit on.
 """
 
 import sys
+
+# The default look, which lives in index.css: `gen_palettes.py --default` prints it.
+DEFAULT = (
+    "Slate",
+    dict(
+        bg="#F1F2F3",
+        side="#E4E5E7",
+        text="#1B1D21",
+        muted="#565B63",
+        solid="#B08D57",
+        atext="#7A5A22",
+    ),
+    dict(
+        bg="#1C1F23",
+        side="#111214",
+        text="#F0F1F3",
+        muted="#ABB1B9",
+        solid="#D9B77C",
+        atext="#D9B77C",
+    ),
+)
 
 PALETTES = {
     # id: (name, light{bg, side, text, muted, accent_solid, accent_text}, dark{...})
@@ -210,23 +232,55 @@ def rgba(h, a):
     return f"rgba({r}, {g}, {b}, {a})"
 
 
+def step(base, ratio, toward):
+    """The mix of base toward `toward` that sits `ratio`:1 from base."""
+    lo, hi = 0.0, 1.0
+    for _ in range(40):
+        mid = (lo + hi) / 2
+        if contrast(base, mix(base, toward, mid)) < ratio:
+            lo = mid
+        else:
+            hi = mid
+    return mix(base, toward, hi)
+
+
+# The luminance a dark page is lifted to, so black leaves room for a darker sidebar.
+DARK_PAGE_LUM = 0.0135
+
+
 def tokens(p, dark):
-    bg, side, text = p["bg"], p["side"], p["text"]
-    card = bg if dark else "#FFFFFF"
+    """Three clear layers in every palette: ground, raised, selected."""
+    text, tint = p["text"], p["muted"]
     if dark:
-        card = mix(bg, text, 0.06)
-    hover = mix(bg, text, 0.06 if not dark else 0.09)
-    active = mix(bg, text, 0.10 if not dark else 0.14)
-    tertiary = mix(bg, text, 0.07 if not dark else 0.11)
-    secondary = mix(bg, side, 0.5)
-    recessed = mix(bg, side, 0.8) if not dark else mix(bg, "#000000", 0.15)
-    surfaces = [bg, side, card, hover, secondary, tertiary, recessed]
+        bg = p["bg"]
+        t = 0.0
+        while lum(bg) < DARK_PAGE_LUM:
+            t += 0.002
+            bg = mix(p["bg"], text, t)
+        side = step(bg, 1.13, "#000000")
+        card = step(bg, 1.25, text)
+        secondary, tertiary = step(bg, 1.12, text), step(bg, 1.34, text)
+        hover, active = step(bg, 1.42, text), step(bg, 1.56, text)
+        recessed = step(bg, 1.06, "#000000")
+        selected = active
+    else:
+        bg = step("#FFFFFF", 1.13, tint)
+        side = step(bg, 1.13, tint)
+        card = selected = "#FFFFFF"
+        secondary, tertiary = step(bg, 1.05, tint), step(bg, 1.1, tint)
+        hover, active = step(bg, 1.08, tint), step(bg, 1.18, tint)
+        recessed = step(bg, 1.06, tint)
+    surfaces = [bg, side, card, hover, secondary, tertiary, recessed, active, selected]
     far = "#000000" if not dark else "#FFFFFF"
-    muted = ensure(p["muted"], surfaces + [active], 4.6, far)
-    border = mix(bg, text, 0.26 if not dark else 0.24)
-    border = ensure(border, [bg, card, side], 1.6, far)
+    muted = ensure(p["muted"], surfaces, 4.6, far)
+    # Rules between things stay quiet; the edge of something you type in or press does not.
+    border = step(bg if dark else side, 1.55 if dark else 1.35, text)
+    border_light = step(card, 1.55, text)
+    border_recessed = step(recessed, 1.55, text)
+    border = ensure(border, [bg], 1.52, far)
+    control = ensure(mix(bg, text, 0.4), [bg, card, side], 3.05, far)
     solid = ensure(p["solid"], [bg], 3.0, far)
-    atext = ensure(p["atext"], [bg, card, side], 4.6, far)
+    atext = ensure(p["atext"], [bg, card, side, selected], 4.6, far)
     fill = mix(card, solid, 0.14 if not dark else 0.22)
     fill_hover = mix(card, solid, 0.22 if not dark else 0.30)
     fill_text = ensure(atext, [fill, fill_hover], 4.6, far)
@@ -240,14 +294,16 @@ def tokens(p, dark):
         "--bg-card": card,
         "--bg-hover": hover,
         "--bg-active": active,
+        "--bg-selected": selected,
         "--bg-user-msg": card,
         "--bg-recessed": recessed,
         "--text-primary": text,
         "--text-secondary": muted,
         "--text-muted": muted,
         "--border": border,
-        "--border-light": border,
-        "--border-recessed": border,
+        "--border-light": border_light,
+        "--border-recessed": border_recessed,
+        "--border-control": control,
         "--accent": atext,
         "--accent-light": accent_light,
         "--accent-solid": solid,
@@ -259,7 +315,7 @@ def tokens(p, dark):
         "--accent-fill-text": fill_text,
         "--accent-fill-hover": fill_hover,
         "--tint-subtle": rgba(text, 0.03),
-        "--tint-hover": rgba(text, 0.05 if not dark else 0.06),
+        "--tint-hover": rgba(text, 0.05 if not dark else 0.07),
         **({"--text-inverse": bg, "--switch-knob": text} if dark else {}),
     }
 
@@ -278,6 +334,10 @@ HEADER = """/* Alternative color palettes, chosen in Settings > General > Colors
 
 
 def main():
+    if sys.argv[1] == "--default":
+        for sel, dark in ((":root", False), ('[data-theme="dark"]', True)):
+            print(block(sel, tokens(DEFAULT[1 + dark], dark)))
+        return
     out = [HEADER]
     for pid, (name, light, dark) in PALETTES.items():
         out.append(f"/* {name} */\n")

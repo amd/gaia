@@ -21,7 +21,7 @@ describe("titleBarOptions", () => {
   test("Windows hides the title bar and draws the controls as an overlay", () => {
     expect(titleBarOptions("win32")).toEqual({
       titleBarStyle: "hidden",
-      titleBarOverlay: { color: "#1A1917", symbolColor: "#EFECE6", height: 48 },
+      titleBarOverlay: { color: "#1D2024", symbolColor: "#F0F1F3", height: 48 },
     });
   });
 
@@ -41,7 +41,7 @@ describe("titleBarOptions", () => {
 
   test("each call returns a fresh overlay object", () => {
     titleBarOptions("win32").titleBarOverlay.color = "#000000";
-    expect(titleBarOptions("win32").titleBarOverlay.color).toBe("#1A1917");
+    expect(titleBarOptions("win32").titleBarOverlay.color).toBe("#1D2024");
   });
 });
 

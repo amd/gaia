@@ -225,8 +225,8 @@
     margin-block-start: 10px;
 }
 
-/* Doubled with .btn-secondary, whose nowrap would push a long agent name off a narrow window. */
-.agent-recovery-actions .btn-secondary {
+/* Doubled with the button's own class, whose nowrap would push a long agent name off a narrow window. */
+.agent-recovery-actions :is(.btn-primary, .btn-secondary) {
     max-inline-size: 100%;
     height: auto;
     min-height: 32px;

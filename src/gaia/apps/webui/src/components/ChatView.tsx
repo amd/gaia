@@ -762,7 +762,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             if (titleShown) return;
             titleShown = true;
             api.getSession(sessionId)
-                .then((s) => updateSessionInList(sessionId, { title: s.title }))
+                .then((s) => updateSessionInList(sessionId, { title: s.title, icon: s.icon, icon_hue: s.icon_hue }))
                 .catch((err) => log.chat.warn('Could not refresh the chat title', err));
         };
         streamBufferRef.current = '';
@@ -1745,8 +1745,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
             setActionError(null);
             try {
                 // Explicit rename — pin against the auto-retitler (#2165).
-                await api.updateSession(sessionId, { title, title_is_custom: true });
-                updateSessionInList(sessionId, { title });
+                const saved = await api.updateSession(sessionId, { title, title_is_custom: true });
+                updateSessionInList(sessionId, { title, icon: saved.icon, icon_hue: saved.icon_hue });
             } catch (err) {
                 log.chat.error(`Could not rename chat ${sessionId}`, err);
                 setActionError(t('chat.renameFailed', { error: requestErrorParam(err) }));

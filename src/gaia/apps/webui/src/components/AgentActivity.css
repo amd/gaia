@@ -62,7 +62,6 @@
 }
 .flow-steps-time {
     flex-shrink: 0;
-    opacity: 0.75;
 }
 /* The icon slot holds GAIA's mood or the icon it left; with neither, it takes no room. */
 .flow-steps-summary .step-glyph:empty {
@@ -81,6 +80,11 @@
 }
 .flow-live-row {
     color: var(--text-secondary);
+}
+/* Under a stage list, the live line sits on the same column. */
+.agent-activity.staged + .agent-activity .flow-live-row {
+    column-gap: 12px;
+    margin-block-start: 6px;
 }
 .flow-live-row .flow-tool-latency {
     margin-inline-end: 0;
@@ -110,17 +114,42 @@
     to { opacity: 1; }
 }
 
-/* ── The card a line opens to: one row per step, hairlines between ── */
+/* ── What a line opens to: one row per step, hung off it by thin connectors ── */
 .flow-card {
     display: flex;
     flex-direction: column;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
     overflow: hidden;
     animation: fadeIn var(--duration-fast) var(--ease);
 }
-.flow-card > * + * {
-    border-top: 1px solid var(--border-light);
+.flow-card:not(.lone) {
+    padding-inline-start: 6px;
+}
+.flow-card:not(.lone) :is(.flow-tool, .flow-reasoning) {
+    position: relative;
+    padding-inline-start: 14px;
+}
+/* The branch curves into its step; the trunk goes on while more steps follow. */
+.flow-card:not(.lone) :is(.flow-tool, .flow-reasoning)::before {
+    content: '';
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: 0;
+    width: 12px;
+    height: 16px;
+    border: solid var(--border);
+    border-width: 0;
+    border-block-end-width: 1.5px;
+    border-inline-start-width: 1.5px;
+    border-end-start-radius: 8px;
+    pointer-events: none;
+}
+.flow-card:not(.lone) :is(.flow-tool, .flow-reasoning):not(:last-child)::after {
+    content: '';
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 0;
+    border-inline-start: 1.5px solid var(--border);
+    pointer-events: none;
 }
 .flow-card > .flow-note,
 .flow-card > .flow-warning,
@@ -136,11 +165,8 @@
 .flow-card .flow-reasoning-toggle {
     width: 100%;
     margin: 0;
-    padding: 8px 12px;
-    border-radius: 0;
-}
-.flow-card.lone {
-    border-color: transparent;
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
 }
 .flow-card.lone .flow-tool-header,
 .flow-card.lone .flow-reasoning-toggle,
@@ -706,10 +732,6 @@
 .flow-plan-item.done .flow-plan-text {
     color: var(--text-muted);
 }
-.plan-icon-done { color: var(--accent-green); }
-.plan-icon-failed { color: var(--danger); }
-.plan-icon-stopped { color: var(--text-muted); }
-.plan-icon-pending { color: var(--text-muted); opacity: 0.6; }
 
 /* ── The model's stages, each holding the steps it took for them ── */
 .flow-stages {
@@ -718,19 +740,34 @@
     list-style: none;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+}
+/* A thin line runs from each stage's ring to the next. */
+.flow-stage {
+    position: relative;
+    padding-bottom: 18px;
+}
+.flow-stage:last-child {
+    padding-bottom: 0;
+}
+.flow-stage:not(:last-child)::before {
+    content: '';
+    position: absolute;
+    inset-block: 22px 0;
+    inset-inline-start: 7.25px;
+    width: 1.5px;
+    border-radius: var(--radius-full);
+    background: var(--border);
 }
 .agent-activity.staged.active {
     margin-bottom: 4px;
 }
 .agent-activity.staged.done .flow-stages {
-    padding-inline-start: 12px;
-    border-inline-start: 1px solid var(--border-light);
+    padding-block: 8px 4px;
 }
 .flow-stage-head {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 12px;
     min-width: 0;
     font-size: 13px;
     line-height: 1.4;
@@ -780,23 +817,21 @@ button.flow-stage-head:focus-visible .flow-stage-text {
 .flow-stage.stopped .flow-stage-text {
     color: var(--text-muted);
 }
-.stage-icon-running { color: var(--text-primary); }
 /* The stage under way while GAIA waits on the user's answer. */
 .flow-stage.waiting .flow-stage-text {
     color: var(--text-primary);
     font-weight: 500;
 }
-.stage-icon-waiting { color: var(--accent); }
 /* Stages a long list keeps out of view, one click from showing. */
 .flow-stage.more .flow-stage-text {
-    padding-inline-start: 22px;
+    padding-inline-start: 28px;
     font-size: 12px;
     color: var(--text-muted);
 }
 /* A stage's steps sit under its words, lined up with the text past the mark. */
 .flow-stage-steps {
-    margin-top: 4px;
-    padding-inline-start: 22px;
+    margin-top: 6px;
+    padding-inline-start: 28px;
     animation: fadeIn var(--duration-fast) var(--ease);
 }
 .flow-stage-steps > .agent-activity {

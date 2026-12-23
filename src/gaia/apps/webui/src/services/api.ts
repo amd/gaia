@@ -295,7 +295,7 @@ export async function createSession(data: Partial<Session> & { folders?: string[
     return apiFetch('POST', '/sessions', data);
 }
 
-export async function updateSession(id: string, data: { title?: string; title_is_custom?: boolean; system_prompt?: string; private?: boolean; agent_type?: string }): Promise<Session> {
+export async function updateSession(id: string, data: { title?: string; title_is_custom?: boolean; icon?: string; icon_hue?: string; system_prompt?: string; private?: boolean; agent_type?: string }): Promise<Session> {
     return apiFetch('PUT', `/sessions/${id}`, data);
 }
 

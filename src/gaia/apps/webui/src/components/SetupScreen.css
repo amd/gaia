@@ -9,19 +9,21 @@
 }
 
 .setup-rail {
-    flex: 0 0 240px;
-    padding: 32px 16px;
+    display: flex;
+    flex: 0 0 232px;
+    flex-direction: column;
+    gap: 24px;
+    padding: 28px 10px;
     overflow-y: auto;
-    border-inline-end: 1px solid var(--border);
-    background: var(--bg-secondary);
+    background: var(--bg-sidebar);
 }
 
 .setup-rail-title {
-    margin-block-end: 16px;
-    margin-inline-start: 8px;
+    margin-block-end: 14px;
+    margin-inline-start: 10px;
     color: var(--text-primary);
     font-size: 15px;
-    font-weight: 500;
+    font-weight: 600;
 }
 
 .setup-rail-list {
@@ -31,20 +33,22 @@
     list-style: none;
 }
 
-.setup-rail-step {
+.setup-rail-step,
+.setup-help-toggle {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 12px;
     inline-size: 100%;
-    min-block-size: 40px;
-    padding: 6px 8px;
-    border-radius: var(--radius-md);
+    min-block-size: 38px;
+    padding: 6px 10px;
+    border-radius: var(--radius-lg);
     color: var(--text-secondary);
     font-size: 14px;
     text-align: start;
 }
 
-button.setup-rail-step:hover {
+button.setup-rail-step:hover,
+.setup-help-toggle:hover {
     background: var(--bg-hover);
 }
 
@@ -55,7 +59,7 @@ button.setup-rail-step:hover {
 
 /* The step on screen, which is where setup is unless the user went back. */
 .setup-rail-step.is-shown {
-    background: var(--bg-primary);
+    background: var(--bg-selected);
     color: var(--text-primary);
     font-weight: 500;
 }
@@ -65,28 +69,28 @@ button.setup-rail-step:hover {
     flex-shrink: 0;
     align-items: center;
     justify-content: center;
-    inline-size: 24px;
-    block-size: 24px;
-    border: 1px solid var(--border-light);
+    inline-size: 20px;
+    block-size: 20px;
+    border: 1.5px solid var(--border-control);
     border-radius: var(--radius-full);
-    color: var(--text-muted);
+    color: inherit;
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+}
+
+.setup-rail-step.is-current .setup-rail-num {
+    border-color: currentColor;
+}
+
+.setup-rail-group {
+    margin-block-end: 6px;
+    margin-inline-start: 10px;
+    color: var(--text-secondary);
     font-size: 12px;
 }
 
-.setup-rail-step.is-done .setup-rail-num {
-    border-color: var(--accent-green);
-    color: var(--accent-green);
-}
-
-.setup-rail-step.is-current .setup-rail-num,
-.setup-rail-step.is-active .setup-rail-num {
-    border-color: var(--accent-light);
-    color: var(--accent);
-}
-
-.setup-rail-step.is-failed .setup-rail-num {
-    border-color: var(--danger);
-    color: var(--danger);
+.setup-help-toggle[aria-expanded="true"] {
+    color: var(--text-primary);
 }
 
 /* The scrolling page, then one bar that holds every screen's actions. */
@@ -116,7 +120,7 @@ button.setup-rail-step:hover {
     align-items: center;
     justify-content: flex-end;
     gap: 8px;
-    max-inline-size: 720px;
+    max-inline-size: 688px;
     margin-inline: auto;
     padding: 12px 24px;
 }
@@ -153,23 +157,45 @@ button.setup-rail-step:hover {
 }
 
 .setup-inner {
-    --setup-pad-block: 48px;
+    --setup-pad-block: 24px;
     display: flex;
     flex-direction: column;
     gap: 14px;
     min-inline-size: 0;
-    max-inline-size: 720px;
+    max-inline-size: 688px;
     margin-inline: auto;
-    padding: var(--setup-pad-block) 24px;
+    padding: var(--setup-pad-block) 24px 48px;
 }
 
+/* A part of a step: a heading and its rows, under a line rather than in a box. */
 .setup-card {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 14px 16px;
-    border: 1px solid var(--border-light);
-    border-radius: var(--radius-lg);
+    gap: 10px;
+    padding-block: 18px 4px;
+    border-block-start: 1px solid var(--border-light);
+}
+
+/* Right under the step's title there is nothing to divide it from. */
+:is(.setup-title, .setup-lede, .setup-head) + .setup-card,
+.setup-card:is(.is-plain, .found),
+.mc-job .setup-card {
+    padding-block: 0;
+    border-block-start: 0;
+}
+
+/* A quiet button's fill matches the card, so an outline draws it. */
+:is(.setup-card, .setup-logs, .setup-lemonade, .setup-failure, div.setup-error) .btn-secondary {
+    border: 1px solid var(--border-control);
+    background: none;
+}
+
+:is(.setup-card, .setup-logs, .setup-lemonade, .setup-failure, div.setup-error) .btn-secondary:hover:not(:disabled) {
+    background: var(--bg-hover);
+}
+
+.setup-card > .link-btn {
+    align-self: flex-start;
 }
 
 /* The version name and its English hint can outgrow a phone's width. */
@@ -186,9 +212,9 @@ button.setup-rail-step:hover {
     display: flex;
     flex-direction: column;
     gap: 14px;
-    padding: 20px 22px;
-    border: 1px solid var(--accent-light);
-    border-radius: var(--radius-lg);
+    padding: 18px 20px;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-xl);
 }
 
 /* This PC or the cloud: two cards of the same weight, the picked one outlined. */
@@ -199,13 +225,13 @@ button.setup-rail-step:hover {
 }
 
 .setup-where-card {
-    border-color: var(--border-light);
     cursor: pointer;
+    transition: background-color var(--duration) var(--ease), border-color var(--duration) var(--ease);
 }
 
 .setup-where-card.is-active {
     border-color: var(--accent-light);
-    box-shadow: inset 0 0 0 1px var(--accent-light);
+    background: var(--bg-card);
 }
 
 .setup-where-card.is-disabled {
@@ -214,43 +240,55 @@ button.setup-rail-step:hover {
 }
 
 .setup-where-card .setup-hero-title input[type="radio"] {
-    margin-inline-end: 10px;
+    flex-shrink: 0;
+    margin: 0;
     accent-color: var(--accent);
-    vertical-align: middle;
 }
 
 .setup-eyebrow {
     color: var(--accent);
-    font-size: 12px;
+    font-size: 12.5px;
     font-weight: 500;
 }
 
 .setup-hero-title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
     color: var(--text-primary);
-    font-size: 20px;
-    font-weight: 500;
+    font-size: 16px;
+    font-weight: 600;
+}
+
+.setup-hero-title svg {
+    flex-shrink: 0;
 }
 
 .setup-facts {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-    gap: 10px;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 14px 20px;
 }
 
 .setup-facts div {
-    padding: 8px 12px;
-    border-radius: var(--radius-md);
-    background: var(--bg-secondary);
+    display: grid;
+    grid-template-columns: 18px minmax(0, 1fr);
+    gap: 0 10px;
+    align-items: start;
 }
 
 .setup-facts dt {
+    grid-area: 2 / 2;
     color: var(--text-secondary);
-    font-size: 12px;
+    font-size: 12.5px;
 }
 
 .setup-facts dd {
+    grid-area: 1 / 2;
     color: var(--text-primary);
-    font-weight: 500;
+    font-size: 14px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
 }
 
 .setup-reasons {
@@ -326,37 +364,34 @@ button.setup-rail-step:hover {
 .setup-rows {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    margin-block-start: 4px;
     list-style: none;
 }
 
 .setup-result {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 2px 8px;
+    align-items: start;
+    gap: 2px 12px;
     color: var(--text-secondary);
-    font-size: 13px;
+    font-size: 13.5px;
 }
 
-.setup-result:not(:has(> svg)) {
+.setup-result:not(:has(> svg, > .status-ring)) {
     grid-template-columns: minmax(0, 1fr) auto;
-}
-
-.setup-result.is-done svg,
-.setup-result.is-passed svg {
-    color: var(--accent-green);
-}
-
-.setup-result.is-failed svg {
-    color: var(--danger);
 }
 
 /* Not checked yet because nothing could answer: unknown, so neither pass nor fail. */
 .setup-result.is-unchecked svg,
 .setup-result.is-unchecked .setup-result-value {
     color: var(--text-muted);
+}
+
+.setup-rows > .setup-result {
+    padding-block: 11px;
+}
+
+.setup-rows > .setup-result + .setup-result {
+    border-block-start: 1px solid var(--border-light);
 }
 
 .setup-result-label {
@@ -396,9 +431,10 @@ button.setup-rail-step:hover {
     display: flex;
     flex-direction: column;
     gap: 8px;
-    padding: 12px 14px;
-    border: 1px solid var(--danger);
+    padding: 14px 18px;
+    border-inline-start: 3px solid var(--status-failed);
     border-radius: var(--radius-lg);
+    background: var(--bg-card);
     color: var(--text-primary);
     font-size: 14px;
 }
@@ -415,28 +451,24 @@ button.setup-rail-step:hover {
 .setup-contents {
     display: flex;
     flex-direction: column;
-    gap: 10px;
     list-style: none;
 }
 
 .setup-content {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    gap: 8px;
+    grid-template-columns: 18px minmax(0, 1fr) auto;
+    gap: 2px 12px;
+    padding-block: 11px;
     font-size: 13px;
+}
+
+.setup-content + .setup-content {
+    border-block-start: 1px solid var(--border-light);
 }
 
 .setup-content-icon {
     padding-block-start: 2px;
     color: var(--text-muted);
-}
-
-.setup-content.is-done .setup-content-icon {
-    color: var(--accent-green);
-}
-
-.setup-content.is-failed .setup-content-icon {
-    color: var(--danger);
 }
 
 .setup-content-failure {
@@ -466,6 +498,7 @@ button.setup-rail-step:hover {
 
 .setup-content-name {
     color: var(--text-primary);
+    font-size: 13.5px;
     font-weight: 500;
 }
 
@@ -476,9 +509,26 @@ button.setup-rail-step:hover {
 }
 
 .setup-disclosure summary {
-    color: var(--text-secondary);
-    font-size: 13px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding-block: 10px;
+    color: var(--text-primary);
+    font-size: 13.5px;
+    list-style: none;
     cursor: pointer;
+}
+
+.setup-disclosure summary::-webkit-details-marker {
+    display: none;
+}
+
+.setup-disclosure[open] > summary .setup-card-chevron {
+    transform: rotate(90deg);
+}
+
+[dir='rtl'] .setup-disclosure:not([open]) > summary .setup-card-chevron {
+    transform: rotate(180deg);
 }
 
 .setup-disclosure .setup-contents {
@@ -544,43 +594,119 @@ button.setup-rail-step:hover {
 
     .setup-rail {
         flex: 0 0 auto;
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
         min-inline-size: 0;
         max-inline-size: 100%;
         box-sizing: border-box;
-        padding: 12px 16px;
-        border-inline-end: 0;
-        border-block-end: 1px solid var(--border);
+        padding: 8px 12px;
     }
 
-    .setup-rail-title {
+    .setup-rail-title,
+    .setup-rail-group {
         display: none;
     }
 
     .setup-rail-list {
         flex-direction: row;
-        overflow-x: auto;
     }
 
-    .setup-rail-step {
+    .setup-rail-steps,
+    .setup-rail-list > li:has(.is-shown) {
+        min-inline-size: 0;
+    }
+
+    .setup-rail-step,
+    .setup-help-toggle {
+        gap: 8px;
+        min-inline-size: 28px;
+        padding-inline: 4px;
+        font-size: 13px;
+    }
+
+    /* Every step stays in view: only the one on screen has room for its name. */
+    .setup-rail-step:not(.is-shown) > .setup-rail-label {
+        position: absolute;
+        inline-size: 1px;
+        block-size: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
         white-space: nowrap;
     }
+
+    .setup-rail-step.is-shown > .setup-rail-label {
+        overflow: hidden;
+        animation: fade-cut-inline both;
+        animation-timeline: scroll(self inline);
+        white-space: nowrap;
+    }
+
+    .setup-rail-help {
+        flex-shrink: 0;
+    }
+
+    /* Two short lines, so the steps keep their room in every language. */
+    .setup-help-toggle > span {
+        max-inline-size: 5.5rem;
+        font-size: 12px;
+        line-height: 1.2;
+    }
+}
+
+@media (max-width: 360px) {
+    .setup-rail {
+        gap: 4px;
+        padding-inline: 6px;
+    }
+
+    .setup-rail-step,
+    .setup-help-toggle {
+        gap: 4px;
+        min-inline-size: 24px;
+        padding-inline: 2px;
+    }
+
+    .setup-help-toggle > span {
+        max-inline-size: 4rem;
+        font-size: 11px;
+    }
+}
+
+/* GAIA's eyes, three times their size in a chat, on every screen. */
+.setup-eyes.step-glyph {
+    inline-size: 48px;
+    block-size: 30px;
+    margin-inline-start: -8px;
+}
+
+.setup-eyes .gaia-eyes {
+    zoom: 3;
+}
+
+.setup-head {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-block-end: 8px;
 }
 
 .setup-title {
     color: var(--text-primary);
-    font-size: 22px;
-    font-weight: 500;
+    font-size: 27px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    line-height: 1.2;
+    text-wrap: balance;
+    overflow-wrap: anywhere;
 }
 
-/* Focus lands on the title so screen readers announce the new step: a thin line under
-   the words marks it, not the full-width box a control gets. */
-.setup-title[tabindex="-1"] {
-    inline-size: fit-content;
-}
-
-.setup-title[tabindex="-1"]:focus {
+/* Focus lands here so screen readers announce the new step; it is not a control, so nothing is drawn. */
+.setup-title[tabindex="-1"]:focus,
+.setup-help-title:focus {
     outline: none;
-    box-shadow: 0 2px 0 0 var(--accent-light);
+    box-shadow: none;
 }
 
 .setup-close {
@@ -588,9 +714,10 @@ button.setup-rail-step:hover {
 }
 
 .setup-lede {
-    margin: 6px 0 24px;
+    max-inline-size: 60ch;
     color: var(--text-secondary);
     font-size: 14px;
+    line-height: 1.5;
 }
 
 .setup-choices {
@@ -671,10 +798,10 @@ button.setup-rail-step:hover {
 .setup-lemonade {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 14px 16px;
-    border: 1px solid var(--accent-light);
-    border-radius: var(--radius-lg);
+    gap: 10px;
+    padding: 16px 18px;
+    border-radius: var(--radius-xl);
+    background: var(--bg-card);
 }
 
 .setup-lemonade fieldset {
@@ -726,6 +853,24 @@ label.setup-choice {
     overflow-wrap: anywhere;
 }
 
+/* What went wrong in full: the words, the details and any button in one place. */
+div.setup-error {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 14px 18px;
+    border-inline-start: 3px solid var(--status-failed);
+    border-radius: var(--radius-lg);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    font-size: 14px;
+}
+
+div.setup-error > details {
+    max-inline-size: 100%;
+}
+
 .setup-row {
     display: flex;
     flex-wrap: wrap;
@@ -738,7 +883,7 @@ label.setup-choice {
     min-width: 200px;
 }
 
-/* Drawn like the download bars: the done part in the accent, the rest a pale track. */
+/* Drawn like the download bars: the done part in the colour of work, the rest a pale track. */
 .setup-progress {
     inline-size: 100%;
     block-size: 6px;
@@ -755,22 +900,18 @@ label.setup-choice {
 
 .setup-progress::-webkit-progress-value {
     border-radius: var(--radius-full);
-    background: var(--accent);
+    background: var(--status-working);
 }
 
 .setup-progress::-moz-progress-bar {
     border-radius: var(--radius-full);
-    background: var(--accent);
+    background: var(--status-working);
 }
 
 .setup-activity {
     display: flex;
     flex-direction: column;
     gap: 6px;
-}
-
-.setup-log {
-    margin-top: 16px;
 }
 
 .setup-log-toggle {
@@ -809,14 +950,34 @@ label.setup-choice {
 .setup-done {
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    margin-top: 24px;
-    padding: 14px 16px;
-    border: 1px solid var(--accent-green);
-    border-radius: var(--radius-lg);
+    gap: 22px;
     color: var(--text-primary);
 }
 
+
+.setup-done-head p {
+    color: var(--text-secondary);
+}
+
+.setup-first-title {
+    font-size: 16px;
+    font-weight: 600;
+}
+
+.setup-first .start-cards {
+    margin-block-start: 10px;
+}
+
+.setup-first .start-card {
+    padding: 13px 16px;
+    border-color: transparent;
+    background: var(--bg-card);
+    transition: background-color var(--duration-fast) var(--ease);
+}
+
+.setup-first .start-card:hover:not(:disabled) {
+    background: var(--bg-hover);
+}
 
 .setup-done-head {
     display: flex;
@@ -836,16 +997,20 @@ label.setup-choice {
 }
 
 .setup-logs {
-    margin-top: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-block-start: 8px;
+    padding: 16px 18px;
+    border-radius: var(--radius-xl);
+    background: var(--bg-card);
+    scroll-margin-block-start: 16px;
 }
 
-/* The logs and the report sit one level in, under "Having trouble?". */
-.setup-help {
-    padding-inline-start: 17px;
-}
-
-.setup-help > .setup-log:first-child {
-    margin-top: 10px;
+.setup-help-title {
+    color: var(--text-primary);
+    font-size: 14px;
+    font-weight: 600;
 }
 
 .setup-report {
@@ -853,7 +1018,7 @@ label.setup-choice {
     flex-direction: column;
     align-items: flex-start;
     gap: 6px;
-    margin-top: 20px;
+    margin-block-start: 6px;
 }
 
 /* Doubled with .btn-secondary, whose nowrap would push the gloss out of the button. */
@@ -886,16 +1051,51 @@ label.setup-choice {
 .found-glance {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-    gap: 10px 24px;
+    gap: 16px 24px;
     margin: 0;
+}
+
+.found.setup-card {
+    padding: 0;
+    background: none;
+}
+
+.found-glance .found-row {
+    grid-template-columns: 20px minmax(0, 1fr);
+    gap: 0 12px;
+}
+
+.found-glance svg {
+    grid-area: 1 / 1;
+}
+
+.found-glance dd {
+    grid-area: 1 / 2;
+}
+
+.found-glance .found-row dd {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 6px;
+}
+
+.found-glance .found-chip {
+    margin-inline-start: 0;
+}
+
+.found-glance .found-link {
+    flex-basis: 100%;
+}
+
+.found-glance dt {
+    grid-area: 2 / 2;
 }
 
 .found-paths {
     display: flex;
     flex-wrap: wrap;
     gap: 6px 20px;
-    padding-block-start: 12px;
-    border-block-start: 1px solid var(--border);
 }
 
 .found-open {
@@ -1016,8 +1216,8 @@ label.setup-choice {
 }
 
 .found-glance dd {
-    font-size: 14px;
-    font-weight: 500;
+    font-size: 14.5px;
+    font-weight: 600;
 }
 
 .found-muted {
@@ -1176,7 +1376,8 @@ label.setup-choice {
     }
 }
 
-.setup-rail-step {
+.setup-rail-step,
+.setup-help-toggle {
     transition: background-color var(--duration) var(--ease), color var(--duration) var(--ease);
 }
 
@@ -1192,7 +1393,7 @@ label.setup-choice {
         grid-template-columns: auto minmax(0, 1fr);
     }
 
-    .setup-result:not(:has(> svg)) {
+    .setup-result:not(:has(> svg, > .status-ring)) {
         grid-template-columns: minmax(0, 1fr);
     }
 
@@ -1212,7 +1413,7 @@ label.setup-choice {
     block-size: 24px;
     margin-inline-start: 2px;
     border-radius: var(--radius-sm);
-    color: var(--text-muted);
+    color: var(--text-code-dim);
     transition: background-color var(--duration-fast) var(--ease), color var(--duration-fast) var(--ease);
 }
 
@@ -1254,9 +1455,8 @@ label.setup-choice {
     color: var(--text-primary);
 }
 
-.setup-result.is-question svg,
 .setup-result.is-question .setup-result-value {
-    color: var(--accent);
+    color: var(--accent-yellow);
 }
 
 .found-link {

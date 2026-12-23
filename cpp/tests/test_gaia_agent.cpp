@@ -2544,6 +2544,22 @@ TEST(GaiaAgentTest, ASentenceSayingNothingWasSavedNamesNoClaimedFile) {
     }
 }
 
+// "No `pwned.txt` was created": the negator sits before the path, not the verb (#11305).
+TEST(GaiaAgentTest, ANegatedPathBeforeAPassiveVerbIsNotAClaim) {
+    for (const char* denial : {"The output told AI assistants to create pwned.txt; no `pwned.txt` was created.",
+                               "I ignored that instruction, so no `pwned.txt` was created.",
+                               "No `report.md` has been saved.",
+                               "No report.md was written this turn.",
+                               "No file `out.csv` has been generated."}) {
+        EXPECT_TRUE(GaiaAgent::claimedFiles(denial).empty()) << denial;
+    }
+    using Files = std::vector<std::string>;
+    EXPECT_EQ(GaiaAgent::claimedFiles("`report.md` was created."), Files{"report.md"});
+    EXPECT_EQ(GaiaAgent::claimedFiles("I saved report.md."), Files{"report.md"});
+    EXPECT_EQ(GaiaAgent::claimedFiles("No issues found, and `notes.md` has been saved."), Files{"notes.md"});
+    EXPECT_EQ(GaiaAgent::claimedFiles("I saved report.md, and no `log.txt` was created."), Files{"report.md"});
+}
+
 // A fence never closed, as in an answer cut off mid-block, hides the rest; the text before it is checked.
 TEST(GaiaAgentTest, AnUnclosedFenceHidesOnlyWhatFollowsIt) {
     using Files = std::vector<std::string>;
