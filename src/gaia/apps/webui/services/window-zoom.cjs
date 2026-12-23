@@ -42,11 +42,17 @@ function keepZoom(win, { getStore }) {
     }
   };
 
-  contents.on("did-navigate", () => {
+  const restore = () => {
     const store = getStore();
     if (!store) return;
     contents.setZoomLevel(store.zoomLevel);
     restoredOn = withoutHash(contents.getURL());
+  };
+  contents.on("did-navigate", restore);
+
+  // A restarted backend's port is swapped into the address without loading the page again.
+  contents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
+    if (isMainFrame && restoredOn !== null && withoutHash(url) !== restoredOn) restore();
   });
 
   // The macOS View menu zooms without telling anyone, so look before the zoom could be lost.

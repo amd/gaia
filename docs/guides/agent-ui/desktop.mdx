@@ -247,6 +247,13 @@ browser tool result says which browser answered.
   **Delete**, **Place order** or **Create account**, you get an **Allow once**
   prompt, even on a page on this PC. Pressing Enter or Space, or typing and
   pressing Enter, asks the same way on a page that shows such a button.
+- **The prompt names what GAIA will press.** It reads like *Click the button
+  "Open the gate" on http://localhost:5173*. The words in quotes are the page's
+  own name for the button, so check the site after them. If GAIA can't tell
+  what it would press, or the page has changed since it looked, the prompt says so.
+- **The GAIA window has to be open for clicks.** If GAIA started in the tray and
+  you never opened its window, pages don't get its clicks or typing. GAIA stops
+  after the first one and asks you to open the window.
 - **Dev servers GAIA started need no approval.** A server GAIA started for
   this chat is read straight away, so previewing what it built just works.
 - **Any other site asks first, `localhost` included,** with **Allow once**,

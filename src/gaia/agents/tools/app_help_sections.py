@@ -323,7 +323,7 @@ SECTIONS = (
     (
         "agent_ui",
         "What you can do › Ask and get answers › Keep typing while it works",
-        "Thought of something else? Send it. Messages queue up and go out in order, or join the reply already running. Changed your mind? **Edit** takes one back.\n\n**Good for:** long tasks, where waiting for each answer breaks your flow. · Type while GAIA works",
+        "Thought of something else? Send it. Messages queue up and go out in order, or join the reply already running. Changed your mind? **Edit** takes one back. It works while GAIA is starting, too.\n\n**Good for:** long tasks, where waiting for each answer breaks your flow. · Type while GAIA works",
     ),
     (
         "agent_ui",
@@ -548,7 +548,12 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › Type while GAIA works",
-        "You can keep typing while a reply runs. Press Enter and your message waits in a queue above the message box, then goes out when the reply ends. Press **Edit** on a queued message to change it before it goes, or **Add to this reply** to add a detail to the work already running.",
+        "You can keep typing while a reply runs. Press Enter and your message waits in a queue above the message box, then goes out when the reply ends. Press **Edit** on a queued message to change it before it goes, or **Add to this reply** to add a detail to the work already running. You can also type as soon as the window opens: a message sent while GAIA is still starting waits the same way.",
+    ),
+    (
+        "agent_ui",
+        "Chatting with GAIA › Type while GAIA works › Typing while GAIA starts",
+        "The message box works from the moment it appears, in a new chat or an open one.\nPress Enter while GAIA is still starting and the message waits above the box,\nmarked **Sends when GAIA is ready.** It goes out once, by itself. **Edit** takes\nit back into the box and **Remove** drops it. It is still there if the window\nreloads or GAIA restarts while it waits. If GAIA can't start, the message stays\nand the bar at the top says why. The **+** menu turns on once GAIA is ready.",
     ),
     (
         "agent_ui",
@@ -1433,7 +1438,12 @@ SECTIONS = (
     (
         "agent_ui",
         "The desktop app › Browser pane › GAIA uses the pane › When GAIA asks first",
-        "- **Buttons that can't be undone ask first.** Before GAIA clicks something like\n  **Delete**, **Place order** or **Create account**, you get an **Allow once**\n  prompt, even on a page on this PC. Pressing Enter or Space, or typing and\n  pressing Enter, asks the same way on a page that shows such a button.\n- **Dev servers GAIA started need no approval.** A server GAIA started for\n  this chat is read straight away, so previewing what it built just works.\n- **Any other site asks first, `localhost` included,** with **Allow once**,\n  **Always allow** (pages on that site, for this chat) or **Deny**. Other\n  programs on this PC listen on `localhost` too, so a local page is not\n  assumed to be yours. GAIA never reads a site you haven't approved: if a\n  page moves to another site while GAIA is reading it,\n  the move is stopped, and if it moves on its own later, you still see it but\n  GAIA is told only where it went.\n- **Frames from another site ask for that site.** GAIA can read, click and\n  type inside frames, including ones from another site, but a frame doesn't\n  inherit the page's approval: before reading or acting in a frame from a\n  site other than the page's own or the chat's dev servers, GAIA asks for that\n  site, with the same **Allow once**, **Always allow** and **Deny**. Until\n  you approve it, the frame is left out of what GAIA reads, and GAIA takes no\n  picture of a page that shows it. A sandboxed or `data:` frame has no site\n  to approve, so GAIA never reads or acts in one.",
+        "- **Buttons that can't be undone ask first.** Before GAIA clicks something like\n  **Delete**, **Place order** or **Create account**, you get an **Allow once**\n  prompt, even on a page on this PC. Pressing Enter or Space, or typing and\n  pressing Enter, asks the same way on a page that shows such a button.\n- **The prompt names what GAIA will press.** It reads like *Click the button\n  \"Open the gate\" on http://localhost:5173*. The words in quotes are the page's\n  own name for the button, so check the site after them. If GAIA can't tell\n  what it would press, or the page has changed since it looked, the prompt says so.\n- **The GAIA window has to be open for clicks.** If GAIA started in the tray and\n  you never opened its window, pages don't get its clicks or typing. GAIA stops\n  after the first one and asks you to open the window.\n- **Dev servers GAIA started need no approval.** A server GAIA started for\n  this chat is read straight away, so previewing what it built just works.\n- **Any other site asks first, `localhost` included,** with **Allow once**,\n  **Always allow** (pages on that site, for this chat) or **Deny**. Other\n  programs on this PC listen on `localhost` too, so a local page is not\n  assumed to be yours. GAIA never reads a site you haven't approved: if a\n  page moves to another site while GAIA is reading it,\n  the move is stopped, and if it moves on its own later, you still see it but\n  GAIA is told only where it went.\n- **Frames from another site ask for that site.** GAIA can read, click and",
+    ),
+    (
+        "agent_ui",
+        "The desktop app › Browser pane › GAIA uses the pane › When GAIA asks first",
+        "  type inside frames, including ones from another site, but a frame doesn't\n  inherit the page's approval: before reading or acting in a frame from a\n  site other than the page's own or the chat's dev servers, GAIA asks for that\n  site, with the same **Allow once**, **Always allow** and **Deny**. Until\n  you approve it, the frame is left out of what GAIA reads, and GAIA takes no\n  picture of a page that shows it. A sandboxed or `data:` frame has no site\n  to approve, so GAIA never reads or acts in one.",
     ),
     (
         "agent_ui",
@@ -2203,7 +2213,7 @@ SECTIONS = (
     (
         "tui",
         "Terminal UI › Which agent program answers › When the saved gaiacpp can't start",
-        "A `gaiacpp` the Agent UI downloaded has a record of its checksum next to it\n(`gaiacpp.install.json`), and the terminal UI checks the file against it before\nevery run. If the file no longer matches, or the record is damaged, GAIA does\nnot run it: a saved choice opens the same screen, offering the download again or\nFull-featured, and a flag or variable stops the launch and names the file. It\ndoes not run another copy or the other program instead. A `flagship_agent`\nvalue other than `gaiapy` or `gaiacpp` also stops the launch, naming the file\nand the key.\n\nThe Fast and light agent (`gaiacpp`) has no Claude provider. `--use-claude` is refused at launch\nwith it, and `/model` with a Claude model is refused in the chat, leaving the\nsession on its current model. Use `/provider` to pick a model on this PC or a\ncloud provider that Lemonade offers, or run Full-featured for Claude. The\ndeveloper manual has the full comparison.",
+        "A `gaiacpp` that the Agent UI, the one-line installer or the npm package put in\nplace has a record of its checksum next to it (`gaiacpp.install.json`), and the\nterminal UI checks the file against it before every run. If the file no longer matches, or the record is damaged, GAIA does\nnot run it: a saved choice opens the same screen, offering the download again or\nFull-featured, and a flag or variable stops the launch and names the file. It\ndoes not run another copy or the other program instead. A `flagship_agent`\nvalue other than `gaiapy` or `gaiacpp` also stops the launch, naming the file\nand the key.\n\nThe Fast and light agent (`gaiacpp`) has no Claude provider. `--use-claude` is refused at launch\nwith it, and `/model` with a Claude model is refused in the chat, leaving the\nsession on its current model. Use `/provider` to pick a model on this PC or a\ncloud provider that Lemonade offers, or run Full-featured for Claude. The\ndeveloper manual has the full comparison.",
     ),
     (
         "tui",

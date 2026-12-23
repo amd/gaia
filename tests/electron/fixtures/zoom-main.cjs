@@ -3,7 +3,7 @@
 //
 // One start of a real Electron window with the app's zoom keys and tray
 // settings. PORT is the backend port in the page's address; KEYS are pressed
-// with Ctrl. Driven by tests/electron/zoom-electron.test.mjs.
+// with Ctrl, and a > swaps in the next port as a restarted backend does. Driven by tests/electron/zoom-electron.test.mjs.
 
 const path = require("path");
 const { pathToFileURL } = require("url");
@@ -31,6 +31,13 @@ app.whenReady().then(async () => {
   await pane.webContents.loadURL(page.href);
   const opened = win.webContents.getZoomLevel();
   for (const keyCode of process.env.KEYS || "") {
+    if (keyCode === ">") {
+      await win.webContents.executeJavaScript(
+        `history.replaceState(null, "", location.href.replace(/:(\\d+)/, (_, port) => ":" + (Number(port) + 1)))`,
+      );
+      await new Promise((done) => setTimeout(done, 100));
+      continue;
+    }
     win.webContents.sendInputEvent({ type: "keyDown", keyCode, modifiers: ["control"] });
     await new Promise((done) => setTimeout(done, 100));
   }
