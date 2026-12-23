@@ -24,7 +24,7 @@ public:
     void SetUp() override {
         std::error_code ec;
         const fs::path systemTemp = fs::temp_directory_path(ec);
-        // Short, since tests put Unix sockets and deep trees in it.
+        // Short: tests put deep trees in it, and Windows limits a path to 260 characters.
         folder_ = systemTemp / ("gaiat" + std::to_string(std::random_device{}()));
         if (ec || !fs::create_directory(folder_, ec)) {
             folder_.clear();
@@ -47,6 +47,6 @@ private:
     std::vector<std::unique_ptr<testsupport::EnvGuard>> saved_;
 };
 
-const auto* const kPrivateTemp = ::testing::AddGlobalTestEnvironment(new PrivateTemp);
+[[maybe_unused]] const auto* const kPrivateTemp = ::testing::AddGlobalTestEnvironment(new PrivateTemp);
 
 }  // namespace
