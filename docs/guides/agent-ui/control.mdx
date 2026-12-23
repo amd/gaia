@@ -125,6 +125,22 @@ terminal UI too. Only levels GAIA has tested on that model are listed.
 
 </Accordion>
 
+### Ask about your models
+
+Ask GAIA which AI models are downloaded or in memory, and it answers without asking you first. The **Fast and light** agent (gaiacpp) can also load one more downloaded model ahead of time, so its first use is quick.
+
+<Accordion title="Loading a model from the chat, and grouping models">
+
+Say "load Whisper so it's ready" and GAIA asks before it loads anything. It doesn't change
+the model you chat with. GAIA says no, and why, when the load could push another
+model out of memory: for example a second chat model, or a model too big for the free memory.
+It never downloads or unloads a model this way.
+
+You can also ask it to group downloaded models under one name, a collection. It asks
+before it saves one, and won't replace one you already have.
+
+</Accordion>
+
 ### Switching models
 
 Pick another model from the run-mode chip or **Settings → Models → Model provider**. On most PCs a local model starts loading right away, and you can type while it loads.

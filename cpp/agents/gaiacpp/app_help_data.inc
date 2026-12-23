@@ -795,6 +795,13 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "What you can do \342\200\272 Stay in control \342\200\272 Ask about your models",
+     "Ask which AI models are on this PC, or have the **Fast and light** agent load one before you need it. It asks before loading, and won't push out a model you're using.\n"
+         "\n"
+         "**Try:** *\"Which AI models are downloaded on this PC\?\"* \302\267 Ask about your models",
+     "",
+     ""},
+    {"agent_ui",
      "What you can do \342\200\272 Stay in control \342\200\272 It asks first",
      "Before GAIA changes a file or runs a command, it shows you what it wants to do. Allow it once, always, or not at all. Want fewer questions\? **Auto** lets routine work run and asks only before risky steps, and **Workspace** lets edits and commands run freely inside the chat's folders.\n"
          "\n"
@@ -2260,6 +2267,22 @@ constexpr SectionEntry kSections[] = {
          "and can help on hard problems, and **Automatic** is the model's own level. The\n"
          "choice is kept for that model and applies from your next message, in the\n"
          "terminal UI too. Only levels GAIA has tested on that model are listed.",
+     "",
+     ""},
+    {"agent_ui",
+     "Models, control and privacy \342\200\272 Choose a model \342\200\272 Ask about your models",
+     "Ask GAIA which AI models are downloaded or in memory, and it answers without asking you first. The **Fast and light** agent (gaiacpp) can also load one more downloaded model ahead of time, so its first use is quick.",
+     "",
+     ""},
+    {"agent_ui",
+     "Models, control and privacy \342\200\272 Choose a model \342\200\272 Ask about your models \342\200\272 Loading a model from the chat, and grouping models",
+     "Say \"load Whisper so it's ready\" and GAIA asks before it loads anything. It doesn't change\n"
+         "the model you chat with. GAIA says no, and why, when the load could push another\n"
+         "model out of memory: for example a second chat model, or a model too big for the free memory.\n"
+         "It never downloads or unloads a model this way.\n"
+         "\n"
+         "You can also ask it to group downloaded models under one name, a collection. It asks\n"
+         "before it saves one, and won't replace one you already have.",
      "",
      ""},
     {"agent_ui",

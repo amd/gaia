@@ -15,6 +15,7 @@ namespace gaia {
 namespace {
 
 constexpr int kLoadTimeoutSec = 1800;
+constexpr double kHardwareWaitSec = 4;  // the approval card waits on this
 
 std::string text(const json& entry, const char* key) {
     const auto found = entry.find(key);
@@ -167,7 +168,7 @@ std::optional<json> checkLoad(const LemonadeHost& host, const json& args) {
     LemonadeLoadFacts facts{model, server.health, nullptr, isLocalServerUrl(client.baseUrl()), host.freeMemoryGb(),
                             host.chatModel()};
     try {
-        facts.hardware = client.getHardwareInfo();
+        facts.hardware = client.getHardwareInfo(kHardwareWaitSec);
     } catch (const std::exception&) {
         facts.hardware = nullptr;  // the refusal says so
     }
@@ -207,7 +208,10 @@ json loadNow(const LemonadeHost& host, const json& args) {
     if (auto stop = checkLoad(host, args)) return *stop;  // things can change while a card waits
     LemonadeClient& client = host.client();
     const std::string own = client.model();
-    const std::string id = text(*findModel(client.listModels(true).value("data", json::array()), args.value("model", "")), "id");
+    const json listed = client.listModels(true).value("data", json::array());
+    const json* model = findModel(listed, args.value("model", ""));
+    if (!model) return {{"status", "error"}, {"error", "Lemonade no longer lists a model called '" + args.value("model", "") + "'."}};
+    const std::string id = text(*model, "id");
     try {
         client.loadModel(id, /*ctxSize=*/0, kLoadTimeoutSec);  // no window, so nothing is saved on the server
     } catch (const std::exception& e) {

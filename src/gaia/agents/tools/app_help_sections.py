@@ -397,6 +397,11 @@ SECTIONS = (
     ),
     (
         "agent_ui",
+        "What you can do › Stay in control › Ask about your models",
+        "Ask which AI models are on this PC, or have the **Fast and light** agent load one before you need it. It asks before loading, and won't push out a model you're using.\n\n**Try:** *\"Which AI models are downloaded on this PC?\"* · Ask about your models",
+    ),
+    (
+        "agent_ui",
         "What you can do › Stay in control › It asks first",
         "Before GAIA changes a file or runs a command, it shows you what it wants to do. Allow it once, always, or not at all. Want fewer questions? **Auto** lets routine work run and asks only before risky steps, and **Workspace** lets edits and commands run freely inside the chat's folders.\n\n**Good for:** letting GAIA work in your folders while you keep the final say. · Permissions",
     ),
@@ -1004,6 +1009,16 @@ SECTIONS = (
         "agent_ui",
         "Models, control and privacy › Choose a model › The model in use › The model in use, in full",
         "**Context cap** sets the largest window GAIA gives any model, local or cloud. It is\noff by default, so each model gets its full window where memory allows. A cap lowers\na local model's **Automatic** size and the window a cloud chat's history and documents are fitted to,\nso it uses less memory and resends less with each message. It never takes a local\nmodel below its smallest window: the card says so when your cap is below it, and the\nmodel keeps that smallest window. A **Context size** you pick for one model wins over\nthe cap. `gaia config set max_context_tokens <tokens>` sets it too, and `0` removes it.\n\nSome models can think more or less before they answer. For those the card also\nhas **Thinking level**: a lower level answers sooner, a higher one takes longer\nand can help on hard problems, and **Automatic** is the model's own level. The\nchoice is kept for that model and applies from your next message, in the\nterminal UI too. Only levels GAIA has tested on that model are listed.",
+    ),
+    (
+        "agent_ui",
+        "Models, control and privacy › Choose a model › Ask about your models",
+        "Ask GAIA which AI models are downloaded or in memory, and it answers without asking you first. The **Fast and light** agent (gaiacpp) can also load one more downloaded model ahead of time, so its first use is quick.",
+    ),
+    (
+        "agent_ui",
+        "Models, control and privacy › Choose a model › Ask about your models › Loading a model from the chat, and grouping models",
+        "Say \"load Whisper so it's ready\" and GAIA asks before it loads anything. It doesn't change\nthe model you chat with. GAIA says no, and why, when the load could push another\nmodel out of memory: for example a second chat model, or a model too big for the free memory.\nIt never downloads or unloads a model this way.\n\nYou can also ask it to group downloaded models under one name, a collection. It asks\nbefore it saves one, and won't replace one you already have.",
     ),
     (
         "agent_ui",
