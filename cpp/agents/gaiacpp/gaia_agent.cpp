@@ -1413,6 +1413,22 @@ std::string GaiaAgent::shellApprovalNote(const std::string& command) const {
            (options_.webOff ? ", and GAIA can't tell whether it goes online." : ".");
 }
 
+namespace {
+void addOnce(std::vector<std::string>& names, const std::string& name) {
+    if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
+}
+
+// "a", "a and b", "a, b and c".
+std::string listed(const std::vector<std::string>& names) {
+    std::string out;
+    for (size_t i = 0; i < names.size(); ++i) {
+        if (i > 0) out += i + 1 == names.size() ? " and " : ", ";
+        out += names[i];
+    }
+    return out;
+}
+}  // namespace
+
 void GaiaAgent::installEgressGate(std::shared_ptr<const Workspace> startRoots) {
     toolRegistry().setCallGate([this, startRoots](const ToolInfo& tool, const json& args) -> std::string {
         // A shell fetch to this PC or the local network asks every time, as gaiapy's does; no grant covers it.
@@ -1441,11 +1457,15 @@ void GaiaAgent::installEgressGate(std::shared_ptr<const Workspace> startRoots) {
         // A call that asks sent nothing yet, its earlier steps included.
         std::optional<EgressGuard> before;
         if (sends.size() > 1) before = egress_;
+        // One approval covers the whole call, so its card names every place private text would go.
+        std::optional<EgressHit> asked;
+        std::vector<std::string> sources, destinations;
         for (const auto& sent : sends) {
             if (egress::userAskedFor(sent.kind, sent.url, request, tool.name)) continue;
             const auto hit = egress_.check(sent.fragments, request, sent.url);
             if (!hit) continue;
-            if (before) egress_ = std::move(*before);
+            if (!asked) asked = *hit;
+            addOnce(sources, hit->source);
             std::string destination;
             if (!sent.url.empty()) {
                 destination = egress::urlHost(sent.url);
@@ -1455,9 +1475,12 @@ void GaiaAgent::installEgressGate(std::shared_ptr<const Workspace> startRoots) {
             } else {
                 destination = sent.kind == egress::SEARCH ? "a web service" : "this page";
             }
-            return hit->note(destination);
+            addOnce(destinations, destination);
         }
-        return "";
+        if (!asked) return "";
+        if (before) egress_ = std::move(*before);
+        asked->source = listed(sources);
+        return asked->note(listed(destinations));
     });
 }
 

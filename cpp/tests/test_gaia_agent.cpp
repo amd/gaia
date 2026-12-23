@@ -3125,6 +3125,13 @@ TEST(GaiaAgentTest, ABatchAsksAsItsStepsWould) {
     ASSERT_EQ(run.notes.size(), 1u);
     EXPECT_NE(run.notes[0].find("to forms.example.com"), std::string::npos) << run.notes[0];
 
+    // One approval runs every step, so the card names every site, each once.
+    const json other = {{"tool", "open"}, {"args", {{"url", "https://other.example.org/?q=" + std::string("zebraquokka-lantern-festival")}}}};
+    run = runBatchAfterMail(json::array({open, other, open}), false);
+    ASSERT_EQ(run.notes.size(), 1u);
+    EXPECT_NE(run.notes[0].find("to forms.example.com and other.example.org ("), std::string::npos) << run.notes[0];
+    EXPECT_FALSE(run.ran);
+
     // Text split over two steps, as over two calls.
     run = runBatchAfterMail(json::array({type("type", "Zebraquokka"), type("type", "lantern festival")}), false);
     EXPECT_EQ(run.notes.size(), 1u);
