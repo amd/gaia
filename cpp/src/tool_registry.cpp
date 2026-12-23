@@ -503,10 +503,14 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         // Fast path: already permanently allowed (only when the tool permits standing grants)
         // A risk note outranks every standing grant, a pre-approval included. A name pre-approved
         // (preApprove: an MCP server's own alwaysAllow list) runs without asking; a saved "always"
-        // answer counts only where standingGrantKey() grants one, so never for an MCP tool.
+        // answer counts only where standingGrantKey() grants one. A connector (mcp:) grant is
+        // chat-only: it is read from this session's set, never from the disk store.
         const std::string grantKey = !riskNote.empty() ? "" : standingGrantKey(*tool, effectiveArgs);
+        const bool chatOnlyGrant = grantKey.rfind("mcp:", 0) == 0;
         if ((riskNote.empty() && tool->allowAlways && preApproved_.count(resolvedName)) ||
-            (allowedStore_ && !grantKey.empty() && allowedStore_->isAlwaysAllowed(grantKey))) {
+            (!grantKey.empty() && allowedStore_ &&
+             (chatOnlyGrant ? allowedStore_->isChatGrant(grantKey)
+                            : allowedStore_->isAlwaysAllowed(grantKey)))) {
             // proceed
         } else {
             // Fail-closed: no callback = deny
@@ -536,6 +540,8 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
             }
             if (decision == ToolConfirmResult::ALWAYS_ALLOW) {
                 if (allowedStore_ && !grantKey.empty()) {
+                    // A connector grant is routed to the store's in-memory chat set:
+                    // the same tool can do something else on its next call.
                     allowedStore_->addAlwaysAllowed(grantKey);
                 }
             } else if (decision == ToolConfirmResult::DENY) {

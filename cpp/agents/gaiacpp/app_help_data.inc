@@ -2613,27 +2613,33 @@ constexpr SectionEntry kSections[] = {
          "  notes.md*), and so do a subfolder, a file whose real location is outside the\n"
          "  folder, and a move out of it. For a folder this chat can't use yet, it covers\n"
          "  new files there and the files you gave this answer on; opening or changing any\n"
-         "  other file already there still asks\n"
+         "  other file already there still asks. For a connector (MCP) tool it covers that\n"
+         "  one tool in this chat, and **Keep for every chat** is not offered: the same\n"
+         "  tool can do something different on its next call\n"
          "- **Deny**\n"
          "\n"
          "For files outside the chat's folders, the buttons say what they do instead (see\n"
-         "**Several files in one question** below).\n"
-         "\n"
-         "Tick **Keep for every chat, even after GAIA restarts** above the buttons, and\n"
-         "**Always allow** reads \"\342\200\246in every chat\": that answer then covers the same\n"
-         "action in every chat, today's and future ones, until you remove it. GAIA\n"
-         "remembers the tick for the next question, so you set it once. It covers exactly\n"
-         "what the button names (`gh issue list`, changes to files in one folder), never\n"
-         "a whole tool, and is never offered where **Always allow** isn't. GAIA still\n"
-         "asks when it warns about a call, or when it asks again about one you declined.\n"
-         "Answers for every chat are made on the PC running GAIA, not over mobile access.\n"
-         "For a folder outside the chat's own, the answer covers this chat right away. A later\n"
-         "chat still asks before it uses that folder.",
+         "**Several files in one question** below). A connector's question names the\n"
+         "server (*Let GAIA use tide\?*) and the line under it is the tool with the\n"
+         "arguments the server receives (*tide height \302\267 harbour: Whitby*); **Details**\n"
+         "lists exactly those arguments.",
      "",
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Permissions \342\200\272 The three answers",
-     "When the same question comes back after you allowed it once, the prompt says\n"
+     "Tick **Keep for every chat, even after GAIA restarts** above the buttons, and\n"
+         "**Always allow** reads \"\342\200\246in every chat\": that answer then covers the same\n"
+         "action in every chat, today's and future ones, until you remove it. GAIA\n"
+         "remembers the tick for the next question, so you set it once. It covers exactly\n"
+         "what the button names (`gh issue list`, changes to files in one folder), never\n"
+         "a whole tool (except a connector's tool, which is this chat's only), and is\n"
+         "never offered where **Always allow** isn't. GAIA still\n"
+         "asks when it warns about a call, or when it asks again about one you declined.\n"
+         "Answers for every chat are made on the PC running GAIA, not over mobile access.\n"
+         "For a folder outside the chat's own, the answer covers this chat right away. A later\n"
+         "chat still asks before it uses that folder.\n"
+         "\n"
+         "When the same question comes back after you allowed it once, the prompt says\n"
          "so and highlights **Always allow**. It never answers for you, and a different\n"
          "tool or a riskier call gets no hint.\n"
          "\n"
@@ -2646,9 +2652,12 @@ constexpr SectionEntry kSections[] = {
          "  what you asked);\n"
          "- a shell line GAIA can't split into the programs it runs, or one that chains\n"
          "  a delete (`rm`, `git reset`) with other commands;\n"
-         "- sharing context with a coding app in developer mode.\n"
-         "\n"
-         "A line of several commands (`mkdir out && cp a out`) does get **Always allow**,\n"
+         "- sharing context with a coding app in developer mode.",
+     "",
+     ""},
+    {"agent_ui",
+     "Models, control and privacy \342\200\272 Permissions \342\200\272 The three answers",
+     "A line of several commands (`mkdir out && cp a out`) does get **Always allow**,\n"
          "for the programs it names (*Always allow running mkdir, cp commands*). For code\n"
          "of several lines the button reads *Always allow running this exact command in\n"
          "this chat*: it covers the command shown on the card, word for word, and nothing else.\n"

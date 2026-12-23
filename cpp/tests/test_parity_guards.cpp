@@ -704,7 +704,10 @@ TEST(StandingGrantTest, AnAlwaysOnAnMcpToolCoversThatToolForTheChat) {
     reg.executeTool("mcp_tracker_create_issue", {{"title", "a"}});
     reg.executeTool("mcp_tracker_create_issue", {{"title", "rm -rf"}});
     EXPECT_EQ(asked, 1) << "this chat's grant covers the tool";
-    EXPECT_TRUE(store->isAlwaysAllowed("mcp:tracker:create_issue"));
+    EXPECT_FALSE(store->isAlwaysAllowed("mcp:tracker:create_issue"));
+    EXPECT_TRUE(store->isChatGrant("mcp:tracker:create_issue"));
+    AllowedToolsStore reloaded(dir.u8string());
+    EXPECT_FALSE(reloaded.isChatGrant("mcp:tracker:create_issue")) << "a connector grant never reaches disk";
     fs::remove_all(dir);
 }
 

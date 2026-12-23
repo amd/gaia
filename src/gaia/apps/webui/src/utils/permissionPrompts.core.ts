@@ -3,21 +3,39 @@
 
 /** Permission-prompt wording and consent rules, with no store, so the phone app can import them. */
 
-import type { GaiaNotification } from '../types/agent';
-import { isMessageKey, ref, type MessageKey, type MessageRef, type Say } from '../i18n/registry';
-import { tEn, type Translate } from '../i18n/translator';
-import { askedFiles, askedFilesText, askedPaths } from './permissionFiles.core';
+import type { GaiaNotification } from "../types/agent";
+import {
+  isMessageKey,
+  ref,
+  type MessageKey,
+  type MessageRef,
+  type Say,
+} from "../i18n/registry";
+import { tEn, type Translate } from "../i18n/translator";
+import { askedFiles, askedFilesText, askedPaths } from "./permissionFiles.core";
 
 /** These decisions apply to one displayed snapshot or code scope, never a tool name. */
 /** The prompt raised when a tool reaches outside the chat's files (security.py). */
-export const PATH_ACCESS_TOOL = 'allow_path_access';
+export const PATH_ACCESS_TOOL = "allow_path_access";
 
 /** The prompt asking whether to read a folder's CLAUDE.md, AGENTS.md and skills. Answered per folder, never "always". */
-export const PROJECT_TRUST_TOOL = 'trust_project_folder';
+export const PROJECT_TRUST_TOOL = "trust_project_folder";
 
-function pathAccessArgs(args: unknown): { target: string | null; kind: unknown; removed: boolean } {
-  const { path, kind, removed } = (args ?? {}) as { path?: unknown; kind?: unknown; removed?: unknown };
-  return { target: typeof path === 'string' && path.trim() ? path : null, kind, removed: removed === true };
+function pathAccessArgs(args: unknown): {
+  target: string | null;
+  kind: unknown;
+  removed: boolean;
+} {
+  const { path, kind, removed } = (args ?? {}) as {
+    path?: unknown;
+    kind?: unknown;
+    removed?: unknown;
+  };
+  return {
+    target: typeof path === "string" && path.trim() ? path : null,
+    kind,
+    removed: removed === true,
+  };
 }
 
 /**
@@ -33,25 +51,39 @@ export function pathAccessQuestion(
 ): string {
   const { target, kind, removed } = pathAccessArgs(args);
   const several = askedPaths(args as Record<string, unknown> | undefined);
-  if (several.length) return t('prompt.path.askFiles', { n: several.length });
+  if (several.length) return t("prompt.path.askFiles", { n: several.length });
   // The user took this file off the chat; say so, so an Allow is a choice to bring it back.
   if (target && removed && !followUp) {
-    return t('prompt.path.askRemoved', { path: mark(target.split(/[\\/]/).pop() || target) });
+    return t("prompt.path.askRemoved", {
+      path: mark(target.split(/[\\/]/).pop() || target),
+    });
   }
   const what = !target
-    ? ref('prompt.path.what.unknown')
-    : ref(kind === 'folder' ? 'prompt.path.what.folder' : kind === 'file' ? 'prompt.path.what.file' : 'prompt.path.what.new', {
-      path: mark(target),
-    });
-  return t(followUp ? 'prompt.path.askAlso' : 'prompt.path.ask', { what });
+    ? ref("prompt.path.what.unknown")
+    : ref(
+        kind === "folder"
+          ? "prompt.path.what.folder"
+          : kind === "file"
+            ? "prompt.path.what.file"
+            : "prompt.path.what.new",
+        {
+          path: mark(target),
+        },
+      );
+  return t(followUp ? "prompt.path.askAlso" : "prompt.path.ask", { what });
 }
 
 /** The path-access prompt's heading, in the user's terms rather than the tool's name. */
-export function pathAccessTitle(args: unknown, followUp = false, t: Translate = tEn): string {
+export function pathAccessTitle(
+  args: unknown,
+  followUp = false,
+  t: Translate = tEn,
+): string {
   const { kind } = pathAccessArgs(args);
-  if (kind === 'files') return t('prompt.path.title.files');
-  const noun = kind === 'folder' ? 'folder' : kind === 'file' ? 'file' : 'location';
-  return t(`prompt.path.${followUp ? 'titleAlso' : 'title'}.${noun}`);
+  if (kind === "files") return t("prompt.path.title.files");
+  const noun =
+    kind === "folder" ? "folder" : kind === "file" ? "file" : "location";
+  return t(`prompt.path.${followUp ? "titleAlso" : "title"}.${noun}`);
 }
 
 /**
@@ -60,9 +92,9 @@ export function pathAccessTitle(args: unknown, followUp = false, t: Translate = 
  */
 /** Calls asked about in the user's words, not as "Allow running python?". */
 const PLAIN_TITLES: Record<string, MessageKey> = {
-  run_python: 'prompt.title.python',
-  execute_python_file: 'prompt.title.pythonFile',
-  run_shell_command: 'prompt.title.command',
+  run_python: "prompt.title.python",
+  execute_python_file: "prompt.title.pythonFile",
+  run_shell_command: "prompt.title.command",
 };
 
 export function permissionPromptText(
@@ -78,27 +110,31 @@ export function permissionPromptText(
     };
   }
   const files = askedFiles(n);
-  if (files) return { heading: askedFilesText(files, t, mark).heading, question: '' };
+  if (files)
+    return { heading: askedFilesText(files, t, mark).heading, question: "" };
   if (n.tool === PROJECT_TRUST_TOOL) {
-    return { heading: t('prompt.trust.title'), question: t('prompt.trust.ask') };
+    return {
+      heading: t("prompt.trust.title"),
+      question: t("prompt.trust.ask"),
+    };
   }
   const mcp = mcpCall(n);
   if (mcp) {
     const server = mark(mcp.server);
     const tool = mcp.tool ? mcpToolWords(mcp.tool) : server;
     return {
-      heading: t('prompt.mcp.title', { server }),
-      question: t('prompt.mcp.ask', { server, tool }),
+      heading: t("prompt.mcp.title", { server }),
+      question: t("prompt.mcp.ask", { server, tool }),
     };
   }
-  const plain = PLAIN_TITLES[n.tool ?? ''];
+  const plain = PLAIN_TITLES[n.tool ?? ""];
   const actionKey = toolActionKey(n);
   if (actionKey) {
     if (actionKey.isAction) {
       const tool = ref(actionKey.key);
       return {
-        heading: plain ? t(plain) : t('prompt.title.tool', { tool }),
-        question: t('prompt.needsOk', { tool }),
+        heading: plain ? t(plain) : t("prompt.title.tool", { tool }),
+        question: t("prompt.needsOk", { tool }),
       };
     }
     const lowerActive = (say: Say) => {
@@ -106,18 +142,28 @@ export function permissionPromptText(
       return label.charAt(0).toLowerCase() + label.slice(1);
     };
     return {
-      heading: plain ? t(plain) : t.compose((say) => say('prompt.title.tool', { tool: lowerActive(say) })),
-      question: t.compose((say) => say('prompt.needsOk', { tool: lowerActive(say) })),
+      heading: plain
+        ? t(plain)
+        : t.compose((say) =>
+            say("prompt.title.tool", { tool: lowerActive(say) }),
+          ),
+      question: t.compose((say) =>
+        say("prompt.needsOk", { tool: lowerActive(say) }),
+      ),
     };
   }
-  const tool = mark(n.toolLabel ?? n.tool ?? '');
+  const tool = mark(n.toolLabel ?? n.tool ?? "");
   return {
-    heading: plain ? t(plain) : t(n.toolLabel ? 'prompt.title.tool' : 'prompt.title.toolId', { tool }),
-    question: t('prompt.needsOk', { tool }),
+    heading: plain
+      ? t(plain)
+      : t(n.toolLabel ? "prompt.title.tool" : "prompt.title.toolId", { tool }),
+    question: t("prompt.needsOk", { tool }),
   };
 }
 
-function toolActionKey(n: GaiaNotification): { key: MessageKey; isAction: boolean } | null {
+function toolActionKey(
+  n: GaiaNotification,
+): { key: MessageKey; isAction: boolean } | null {
   if (!n.toolLabel || !n.tool) return null;
   const actionKey = `tool.${n.tool}.action`;
   if (isMessageKey(actionKey)) return { key: actionKey, isAction: true };
@@ -131,45 +177,40 @@ function toolAction(n: GaiaNotification, say: Say): string | null {
   const found = toolActionKey(n);
   if (!found) return null;
   const label = say(found.key);
-  return found.isAction ? label : label.charAt(0).toLowerCase() + label.slice(1);
+  return found.isAction
+    ? label
+    : label.charAt(0).toLowerCase() + label.slice(1);
 }
 
 /** The scope of a folder grant shared by writes, edits and renames. */
-const FILE_CHANGE_SCOPE = 'changes to files in ';
+const FILE_CHANGE_SCOPE = "changes to files in ";
 /** A connector's tool grant (`MCP_SCOPE_PREFIX` in tool_grants.py): this chat only. */
-const MCP_SCOPE = 'mcp:';
+const MCP_SCOPE = "mcp:";
 /** A chat's grants that also open a folder outside its own (`is_chat_only_scope` in native_tools.py). */
-const NEW_FILES_SCOPE = 'new files in ';
-const READING_SCOPE = 'reading files in ';
+const NEW_FILES_SCOPE = "new files in ";
+const READING_SCOPE = "reading files in ";
 /** A site grant in GAIA Browser: gaiacpp's key for it, or its words in `grantLabel` (cpp/src/approval_text.cpp). */
 const BROWSER_SCOPE = /^(?:browser_site:site:|Use GAIA Browser on )(.+)$/;
-const BASH_EXACT_SCOPE = 'bash_execute:exact:';
-const BASH_CMD_SCOPE = 'bash_execute:cmd:';
+const BASH_EXACT_SCOPE = "bash_execute:exact:";
+const BASH_CMD_SCOPE = "bash_execute:cmd:";
 
-/**
- * Localized message ref for a gaiacpp shell grant (`bash_execute:exact:` / `bash_execute:cmd:`),
- * so both the UI language and any bracketed English gloss translate without raw backticks.
- */
 export function alwaysCommandScopeRef(
   alwaysScope: string | undefined,
   formatCommand: (cmd: string) => string = (s) => s,
 ): MessageRef | null {
   if (alwaysScope?.startsWith(BASH_EXACT_SCOPE)) {
     const command = alwaysScope.slice(BASH_EXACT_SCOPE.length);
-    if (command) return ref('prompt.always.command', { command: formatCommand(command) });
+    if (command)
+      return ref("prompt.always.command", { command: formatCommand(command) });
   }
   if (alwaysScope?.startsWith(BASH_CMD_SCOPE)) {
     const command = alwaysScope.slice(BASH_CMD_SCOPE.length);
-    if (command) return ref('prompt.always.commands', { command: formatCommand(command) });
+    if (command)
+      return ref("prompt.always.commands", { command: formatCommand(command) });
   }
   return null;
 }
 
-/**
- * Localized message ref for a translated "always allow" scope (`changes to files in ...`,
- * `<tool> on ...`, `bash_execute:exact:...`, `bash_execute:cmd:...`), so both the UI
- * language and any bracketed English gloss translate without leaking UI words into English.
- */
 export function alwaysScopeRef(
   n: GaiaNotification,
   formatName: (value: string) => string = (s) => s,
@@ -177,108 +218,132 @@ export function alwaysScopeRef(
   const bashRef = alwaysCommandScopeRef(n.alwaysScope, formatName);
   if (bashRef) return bashRef;
   if (n.alwaysScope?.startsWith(FILE_CHANGE_SCOPE)) {
-    return ref('prompt.always.changes', { folder: formatName(n.alwaysScope.slice(FILE_CHANGE_SCOPE.length)) });
+    return ref("prompt.always.changes", {
+      folder: formatName(n.alwaysScope.slice(FILE_CHANGE_SCOPE.length)),
+    });
   }
-  for (const [start, key] of [[NEW_FILES_SCOPE, 'prompt.always.newFiles'], [READING_SCOPE, 'prompt.always.reading']] as const) {
-    if (n.alwaysScope?.startsWith(start)) return ref(key, { folder: formatName(n.alwaysScope.slice(start.length)) });
+  for (const [start, key] of [
+    [NEW_FILES_SCOPE, "prompt.always.newFiles"],
+    [READING_SCOPE, "prompt.always.reading"],
+  ] as const) {
+    if (n.alwaysScope?.startsWith(start))
+      return ref(key, {
+        folder: formatName(n.alwaysScope.slice(start.length)),
+      });
   }
   const site = n.alwaysScope && BROWSER_SCOPE.exec(n.alwaysScope)?.[1];
-  if (site) return ref('prompt.always.browser', { site: formatName(site) });
+  if (site) return ref("prompt.always.browser", { site: formatName(site) });
   const found = toolActionKey(n);
   const prefix = `${n.tool} `;
   if (!found?.isAction || !n.alwaysScope?.startsWith(prefix)) return null;
   const rest = n.alwaysScope.slice(prefix.length);
-  if (rest.startsWith('on files in ')) {
-    return ref('prompt.always.folder', {
+  if (rest.startsWith("on files in ")) {
+    return ref("prompt.always.folder", {
       action: ref(found.key),
-      folder: formatName(rest.slice('on files in '.length)),
+      folder: formatName(rest.slice("on files in ".length)),
     });
   }
-  return ref('prompt.always.file', {
+  return ref("prompt.always.file", {
     action: ref(found.key),
-    name: formatName(rest.startsWith('on ') ? rest.slice(3) : rest),
+    name: formatName(rest.startsWith("on ") ? rest.slice(3) : rest),
   });
 }
 
-/**
- * What an "always allow" answer covers, in the UI language. The backend words
- * its scope in English (`write_file on notes.txt`, `changes to files in /x`,
- * `bash_execute:exact:...`, `bash_execute:cmd:...`); null when the scope isn't
- * one of those, and the caller keeps the backend's text.
- */
-export function alwaysScopeText(n: GaiaNotification, t: Translate): string | null {
+export function alwaysScopeText(
+  n: GaiaNotification,
+  t: Translate,
+): string | null {
   return alwaysScopeWith(n, (key, params) => t.bare(key, params));
 }
 
-/** `alwaysScopeText` in the language `say` writes, for a line built inside `t.compose`. */
-export function alwaysScopeWith(n: GaiaNotification, say: Say, wrapName: (name: string) => string = (name) => name): string | null {
+export function alwaysScopeWith(
+  n: GaiaNotification,
+  say: Say,
+  wrapName: (name: string) => string = (name) => name,
+): string | null {
   const scopeRef = alwaysScopeRef(n, wrapName);
   if (scopeRef) return say(scopeRef.ref, scopeRef.params);
   const action = toolAction(n, say);
   const prefix = `${n.tool} `;
   if (!action || !n.alwaysScope?.startsWith(prefix)) return null;
   const rest = n.alwaysScope.slice(prefix.length);
-  if (rest.startsWith('on files in ')) return say('prompt.always.folder', { action, folder: wrapName(rest.slice('on files in '.length)) });
-  return say('prompt.always.file', { action, name: wrapName(rest.startsWith('on ') ? rest.slice(3) : rest) });
+  if (rest.startsWith("on files in "))
+    return say("prompt.always.folder", {
+      action,
+      folder: wrapName(rest.slice("on files in ".length)),
+    });
+  return say("prompt.always.file", {
+    action,
+    name: wrapName(rest.startsWith("on ") ? rest.slice(3) : rest),
+  });
 }
 
-/**
- * The path in the backend's "outside this chat's folders" risk note, else null.
- * The backend sends only that English sentence (`call_risk` has no structured flag), so the
- * phone matches it and words the note from the catalog.
- */
 export function outsideFolderPath(note: string): string | null {
-  const m = /^([^]+) is outside this chat's folders\. Allowing this also lets GAIA use that file for the rest of the chat\.$/.exec(note);
+  const m =
+    /^([^]+) is outside this chat's folders\. Allowing this also lets GAIA use that file for the rest of the chat\.$/.exec(
+      note,
+    );
   return m ? m[1] : null;
 }
 
 /** `C:\A\b.txt` and `c:/a/b.txt/` compare equal. Picks card wording only; too loose for an access check. */
 function normalizePath(p: string): string {
-  return p.trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  return p.trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 }
 
 /** The path a gated tool call acts on, if its arguments name one. */
-function toolTargetPath(args: Record<string, unknown> | undefined): string | null {
-  const value = ['file_path', 'path', 'directory', 'dir_path', 'destination']
+function toolTargetPath(
+  args: Record<string, unknown> | undefined,
+): string | null {
+  const value = ["file_path", "path", "directory", "dir_path", "destination"]
     .map((k) => args?.[k])
-    .find((v) => typeof v === 'string' && v.trim());
-  return typeof value === 'string' ? value : null;
+    .find((v) => typeof v === "string" && v.trim());
+  return typeof value === "string" ? value : null;
 }
 
-/**
- * Whether a path-access request backs the call this chat just allowed — the same
- * path, or a folder holding it. Only then may the prompt read as a follow-up.
- */
 export function isPathAccessFollowUp(
   notifications: GaiaNotification[],
   sessionId: string,
   args: unknown,
 ): boolean {
-  const previous = notifications.find((n) => n.type === 'permission_request' && n.sessionId === sessionId);
-  if (!previous || previous.response !== 'allow' || previous.tool === PATH_ACCESS_TOOL) return false;
+  const previous = notifications.find(
+    (n) => n.type === "permission_request" && n.sessionId === sessionId,
+  );
+  if (
+    !previous ||
+    previous.response !== "allow" ||
+    previous.tool === PATH_ACCESS_TOOL
+  )
+    return false;
   const acted = toolTargetPath(previous.toolArgs);
   const { path } = (args ?? {}) as { path?: unknown };
-  if (!acted || typeof path !== 'string' || !path.trim()) return false;
+  if (!acted || typeof path !== "string" || !path.trim()) return false;
   const a = normalizePath(acted);
   const p = normalizePath(path);
   if (a === p || a.startsWith(`${p}/`)) return true;
   // A relative argument resolves against a directory the prompt doesn't show.
-  const relative = !/^([a-z]:)?\//.test(a) && !a.startsWith('~');
-  return relative && p.endsWith(`/${a.replace(/^\.\//, '')}`);
+  const relative = !/^([a-z]:)?\//.test(a) && !a.startsWith("~");
+  return relative && p.endsWith(`/${a.replace(/^\.\//, "")}`);
 }
 
 export function requiresFreshConsent(tool: string | undefined): boolean {
-  return tool === 'share_engineering_context'
-    || tool === 'append_engineering_context'
-    || tool === 'approve_engineering_code'
-    || tool === PATH_ACCESS_TOOL
-    || tool === PROJECT_TRUST_TOOL;
+  return (
+    tool === "share_engineering_context" ||
+    tool === "append_engineering_context" ||
+    tool === "approve_engineering_code" ||
+    tool === PATH_ACCESS_TOOL ||
+    tool === PROJECT_TRUST_TOOL
+  );
 }
 
 /** The folder a chat-only grant covers, and whether it is for new files or for reading; null for any other scope. */
-export function chatOnlyScope(scope: string | undefined): { kind: 'new' | 'reading'; folder: string } | null {
-  if (scope?.startsWith(NEW_FILES_SCOPE)) return { kind: 'new', folder: scope.slice(NEW_FILES_SCOPE.length) };
-  if (scope?.startsWith(READING_SCOPE)) return { kind: 'reading', folder: scope.slice(READING_SCOPE.length) };
+export function chatOnlyScope(
+  scope: string | undefined,
+): { kind: "new" | "reading"; folder: string } | null {
+  if (scope?.startsWith(NEW_FILES_SCOPE))
+    return { kind: "new", folder: scope.slice(NEW_FILES_SCOPE.length) };
+  if (scope?.startsWith(READING_SCOPE))
+    return { kind: "reading", folder: scope.slice(READING_SCOPE.length) };
   return null;
 }
 
@@ -288,17 +353,27 @@ export function chatOnlyScope(scope: string | undefined): { kind: 'new' | 'readi
  * entirely (`is_chat_only_scope` in native_tools.py).
  */
 export function isChatOnlyGrant(
-  n: Pick<GaiaNotification, 'tool' | 'alwaysScope' | 'mcpServer' | 'mcpServerLabel' | 'mcpTool'>,
+  n: Pick<
+    GaiaNotification,
+    "tool" | "alwaysScope" | "mcpServer" | "mcpServerLabel" | "mcpTool"
+  >,
 ): boolean {
-  return chatOnlyScope(n.alwaysScope) !== null
-    || n.alwaysScope?.startsWith(MCP_SCOPE) === true
-    || mcpCall(n) !== null;
+  return (
+    chatOnlyScope(n.alwaysScope) !== null ||
+    n.alwaysScope?.startsWith(MCP_SCOPE) === true ||
+    mcpCall(n) !== null
+  );
 }
 
 /** The lasting answer a card may offer: none where every call asks afresh, but reading a folder's files is one. */
-export function offeredScope(n: Pick<GaiaNotification, 'tool' | 'alwaysScope'>): string | undefined {
+export function offeredScope(
+  n: Pick<GaiaNotification, "tool" | "alwaysScope">,
+): string | undefined {
   if (!requiresFreshConsent(n.tool)) return n.alwaysScope;
-  return n.tool === PATH_ACCESS_TOOL && chatOnlyScope(n.alwaysScope)?.kind === 'reading' ? n.alwaysScope : undefined;
+  return n.tool === PATH_ACCESS_TOOL &&
+    chatOnlyScope(n.alwaysScope)?.kind === "reading"
+    ? n.alwaysScope
+    : undefined;
 }
 
 /**
@@ -306,98 +381,198 @@ export function offeredScope(n: Pick<GaiaNotification, 'tool' | 'alwaysScope'>):
  * same tool, same "always" scope, same risk. Only counts when "always" is on
  * offer, so the prompt can point at it instead of asking a tenth time.
  */
-export function repeatedAllowCount(notifications: GaiaNotification[], prompt: GaiaNotification): number {
-  if (!prompt.alwaysScope || !prompt.sessionId || requiresFreshConsent(prompt.tool)) return 0;
-  if (prompt.risk === 'destructive') return 0;
-  return notifications.filter((n) =>
-    n.id !== prompt.id
-    && n.type === 'permission_request'
-    && n.sessionId === prompt.sessionId
-    && n.response === 'allow'
-    && n.tool === prompt.tool
-    && n.alwaysScope === prompt.alwaysScope
-    && n.risk === prompt.risk
+export function repeatedAllowCount(
+  notifications: GaiaNotification[],
+  prompt: GaiaNotification,
+): number {
+  if (
+    !prompt.alwaysScope ||
+    !prompt.sessionId ||
+    requiresFreshConsent(prompt.tool)
+  )
+    return 0;
+  if (prompt.risk === "destructive") return 0;
+  return notifications.filter(
+    (n) =>
+      n.id !== prompt.id &&
+      n.type === "permission_request" &&
+      n.sessionId === prompt.sessionId &&
+      n.response === "allow" &&
+      n.tool === prompt.tool &&
+      n.alwaysScope === prompt.alwaysScope &&
+      n.risk === prompt.risk,
   ).length;
 }
 
 /** One-line description of a tool call, e.g. `run_shell_command · git status`, and the argument it came from. */
 export function summarize(n: GaiaNotification): { key: string; text: string } {
-  if (mcpCall(n)) return { key: '', text: mcpCallLine(n) };
+  if (mcpCall(n)) return { key: "", text: mcpCallLine(n) };
   const args = n.toolArgs ?? {};
   // _site: the site a browser-pane read would show the model (SITE_ARG in tool_grants.py).
-  const key = ['command', 'file_path', 'path', 'url', '_site', 'query', 'name']
-    .find((k) => typeof args[k] === 'string' && (args[k] as string).trim());
-  return key ? { key, text: args[key] as string } : { key: '', text: '' };
+  const key = [
+    "command",
+    "file_path",
+    "path",
+    "url",
+    "_site",
+    "query",
+    "name",
+  ].find((k) => typeof args[k] === "string" && (args[k] as string).trim());
+  return key ? { key, text: args[key] as string } : { key: "", text: "" };
 }
 
 /** Tools whose relayed summary is a command and its risk note (`COMMAND_SUMMARY_TOOLS` in sse_translation.py). */
-export const COMMAND_SUMMARY_TOOLS = new Set(['run_shell_command', 'wait_for_condition']);
+export const COMMAND_SUMMARY_TOOLS = new Set([
+  "run_shell_command",
+  "wait_for_condition",
+]);
 
 /**
  * A connector's tool call: the server it reaches and the tool's own name, as
  * the backend sent them. Null for anything that is not an MCP tool.
  */
 export function mcpCall(
-  n: Pick<GaiaNotification, 'tool' | 'mcpServer' | 'mcpServerLabel' | 'mcpTool'>,
+  n: Pick<
+    GaiaNotification,
+    "tool" | "mcpServer" | "mcpServerLabel" | "mcpTool"
+  >,
 ): { server: string; tool: string } | null {
-  if (!n.tool?.startsWith('mcp_')) return null;
-  const rest = n.tool.slice('mcp_'.length);
-  const tool = (n.mcpTool ?? '').trim();
-  const raw = (n.mcpServer ?? '').trim();
-  const server = (n.mcpServerLabel ?? '').trim()
-    || raw
-    || (tool && rest.endsWith(`_${tool}`) ? rest.slice(0, -tool.length - 1) : rest)
-    || n.tool;
+  if (!n.tool?.startsWith("mcp_")) return null;
+  const rest = n.tool.slice("mcp_".length);
+  const tool = (n.mcpTool ?? "").trim();
+  const raw = (n.mcpServer ?? "").trim();
+  const server =
+    (n.mcpServerLabel ?? "").trim() ||
+    raw ||
+    (tool && rest.endsWith(`_${tool}`)
+      ? rest.slice(0, -tool.length - 1)
+      : rest) ||
+    n.tool;
   return {
     server,
     // A prompt saved before the identity travelled: read the tool off the tail.
-    tool: tool || (raw && rest.startsWith(`${raw}_`) ? rest.slice(raw.length + 1) : ''),
+    tool:
+      tool ||
+      (raw && rest.startsWith(`${raw}_`) ? rest.slice(raw.length + 1) : ""),
   };
 }
 
 /** An MCP tool's name for a sentence: `tide_height` -> "tide height". */
 function mcpToolWords(tool: string): string {
-  return tool.replace(/[_-]+/g, ' ').trim();
+  return tool.replace(/[_-]+/g, " ").trim();
+}
+
+/** Nesting past this depth prints as an ellipsis, the cap `argsText` uses too. */
+const MAX_ARG_DEPTH = 64;
+
+/**
+ * *value* as one line of JSON, built with a stack and a depth cap, never recursion:
+ * an argument nested deeply enough to overflow `JSON.stringify` still renders.
+ */
+function inlineArg(value: unknown): string {
+  type Step = { text: string } | { value: unknown; depth: number };
+  const out: string[] = [];
+  const steps: Step[] = [{ value, depth: 0 }];
+  while (steps.length) {
+    const step = steps.pop()!;
+    if ("text" in step) {
+      out.push(step.text);
+      continue;
+    }
+    const { value: v, depth } = step;
+    if (v === null || typeof v !== "object") {
+      out.push(JSON.stringify(v) ?? String(v));
+      continue;
+    }
+    if (depth >= MAX_ARG_DEPTH) {
+      out.push(Array.isArray(v) ? "[…]" : "{…}");
+      continue;
+    }
+    const list = Array.isArray(v);
+    const entries: Array<[string, unknown]> = list
+      ? (v as unknown[]).map((item, i) => [String(i), item])
+      : Object.entries(v as Record<string, unknown>).filter(
+          ([, x]) => x !== undefined && typeof x !== "function",
+        );
+    // Reading order, then pushed last-to-first below so the stack pops it in
+    // that same order: open, each key and value, close.
+    const next: Step[] = [{ text: list ? "[" : "{" }];
+    entries.forEach(([k, x], i) => {
+      next.push({
+        text: `${i ? "," : ""}${list ? "" : `${JSON.stringify(k)}:`}`,
+      });
+      next.push({ value: x, depth: depth + 1 });
+    });
+    next.push({ text: list ? "]" : "}" });
+    for (let i = next.length - 1; i >= 0; i--) steps.push(next[i]);
+  }
+  return out.join("");
 }
 
 /** A connector call's arguments on one line, e.g. `harbour: Whitby`. */
 function mcpArgsLine(args: Record<string, unknown>): string {
   return Object.entries(args)
     .filter(([, value]) => value !== undefined)
-    .map(([key, value]) => `${key}: ${typeof value === 'string' ? value : JSON.stringify(value) ?? String(value)}`)
-    .join(' · ');
+    .map(
+      ([key, value]) =>
+        `${key}: ${typeof value === "string" ? value : inlineArg(value)}`,
+    )
+    .join(" · ");
 }
 
 /** A connector call in one line: its tool, then the arguments sent, e.g. `tide height · harbour: Whitby`. */
 export function mcpCallLine(n: GaiaNotification): string {
   const call = mcpCall(n);
-  return [call?.tool ? mcpToolWords(call.tool) : '', mcpArgsLine(n.toolArgs ?? {})].filter(Boolean).join(' · ');
+  return [
+    call?.tool ? mcpToolWords(call.tool) : "",
+    mcpArgsLine(n.toolArgs ?? {}),
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 /** Tools whose relayed summary is the exact text being approved (`EXACT_TEXT_ARG` in call_risk.py). The flagship runs them from its send-email skill, so they also arrive namespaced. */
-const EXACT_MAIL_TOOLS = ['send_now', 'send_draft', 'reply_to_message', 'forward_message', 'discard_draft', 'update_draft'];
-export const EXACT_SUMMARY_TOOLS = new Set([...EXACT_MAIL_TOOLS, ...EXACT_MAIL_TOOLS.map((tool) => `send-email/${tool}`)]);
+const EXACT_MAIL_TOOLS = [
+  "send_now",
+  "send_draft",
+  "reply_to_message",
+  "forward_message",
+  "discard_draft",
+  "update_draft",
+];
+export const EXACT_SUMMARY_TOOLS = new Set([
+  ...EXACT_MAIL_TOOLS,
+  ...EXACT_MAIL_TOOLS.map((tool) => `send-email/${tool}`),
+]);
 
 /**
  * A relayed command prompt with no args: `command[\n…]\nin <folder>[\n(extras)]\n<risk note>`
  * (`render_command_summary` in sse_translation.py). The command keeps its own lines.
  */
-export function splitCommandSummary(summary: string): { command: string; folder: string; extras: string; note: string } | null {
-  const lines = summary.split('\n');
+export function splitCommandSummary(
+  summary: string,
+): { command: string; folder: string; extras: string; note: string } | null {
+  const lines = summary.split("\n");
   if (lines.length < 2) return null;
   // No note when the call carries no risk worth naming: the folder is then last.
-  const hasNote = !lines[lines.length - 1].startsWith('in ');
-  const note = hasNote ? lines[lines.length - 1].trim() : '';
+  const hasNote = !lines[lines.length - 1].startsWith("in ");
+  const note = hasNote ? lines[lines.length - 1].trim() : "";
   const body = hasNote ? lines.slice(0, -1) : lines;
   let at = -1;
   for (let i = body.length - 1; i > 0; i--) {
-    if (body[i].startsWith('in ')) { at = i; break; }
+    if (body[i].startsWith("in ")) {
+      at = i;
+      break;
+    }
   }
-  if (at < 0) return { command: body.join('\n'), folder: '', extras: '', note };
+  if (at < 0) return { command: body.join("\n"), folder: "", extras: "", note };
   return {
-    command: body.slice(0, at).join('\n'),
+    command: body.slice(0, at).join("\n"),
     folder: body[at].slice(3).trim(),
-    extras: body.slice(at + 1).join(' ').trim(),
+    extras: body
+      .slice(at + 1)
+      .join(" ")
+      .trim(),
     note,
   };
 }
@@ -413,9 +588,12 @@ export function exactCommandRef(n: GaiaNotification): MessageRef | null {
   if (!n.alwaysScope?.startsWith(BASH_EXACT_SCOPE)) return null;
   const granted = n.alwaysScope.slice(BASH_EXACT_SCOPE.length).trim();
   const arg = n.toolArgs?.command;
-  const shown = typeof arg === 'string' ? arg : splitCommandSummary(n.summary ?? '')?.command ?? '';
+  const shown =
+    typeof arg === "string"
+      ? arg
+      : (splitCommandSummary(n.summary ?? "")?.command ?? "");
   if (!granted || granted !== shown.trim()) return null;
-  return /[\r\n]/.test(granted) ? ref('prompt.always.exactCommand') : null;
+  return /[\r\n]/.test(granted) ? ref("prompt.always.exactCommand") : null;
 }
 
 /** A grant's folder by its name alone, for a button; the full path stays in its tooltip. */
@@ -423,15 +601,18 @@ export function shortScope(scope: string): string {
   // A command (gaiacpp quotes it in backticks) is never shortened by its paths: `cp /a/x /b/y`
   // would read `cp y`, and `mkdir /a && rm -rf /b` would read `mkdir b`. It is shown as written,
   // or cut where the cut shows.
-  if (scope.includes('`')) {
+  if (scope.includes("`")) {
     if (scope.length <= SCOPE_COMMAND_CHARS) return scope;
     return `${scope.slice(0, SCOPE_COMMAND_CHARS - 20)} … ${scope.slice(-16)}`;
   }
   // A translated scope wraps its path in direction isolates (U+2068 ... U+2069).
-  return scope.replace(/(\s\u2068?)((?:[A-Za-z]:)?[\\/][^\u2069]*)(\u2069?)$/, (_, lead: string, path: string, close: string) => {
-    const name = path.split(/[\\/]/).filter(Boolean).pop();
-    return `${lead}${name ?? path}${close}`;
-  });
+  return scope.replace(
+    /(\s\u2068?)((?:[A-Za-z]:)?[\\/][^\u2069]*)(\u2069?)$/,
+    (_, lead: string, path: string, close: string) => {
+      const name = path.split(/[\\/]/).filter(Boolean).pop();
+      return `${lead}${name ?? path}${close}`;
+    },
+  );
 }
 
 /** Lines of code a prompt shows before "Show all". */
@@ -442,6 +623,5 @@ export function formatCountdown(seconds: number): string {
   if (seconds < 60) return `${seconds}s`;
   const mins = Math.floor(seconds / 60);
   const secs = seconds % 60;
-  return `${mins}:${String(secs).padStart(2, '0')}`;
+  return `${mins}:${String(secs).padStart(2, "0")}`;
 }
-
