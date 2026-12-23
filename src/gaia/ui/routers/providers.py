@@ -23,7 +23,8 @@ from __future__ import annotations
 import os
 import threading
 import time
-from typing import Any, Dict, List, Literal, Optional, Tuple, Union
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, Union
 from urllib.parse import urlparse
 
 import requests
@@ -273,14 +274,17 @@ def _cloud_error(
     return ProviderError(f"Lemonade could not configure {name}: {message}.", 502)
 
 
-def _cloud_entry(provider: str) -> Optional[Dict[str, Any]]:
+def _cloud_entries() -> Dict[str, Dict[str, Any]]:
+    """Every cloud provider Lemonade has registered, by name, in one request."""
     status, info = _lemonade("GET", "system-info")
     if status >= 400:
         raise ProviderError(f"Lemonade answered /system-info with HTTP {status}.")
-    for entry in (info.get("cloud") or {}).get("providers") or []:
-        if entry.get("name") == provider:
-            return entry
-    return None
+    listed = (info.get("cloud") or {}).get("providers") or []
+    return {entry["name"]: entry for entry in listed if entry.get("name")}
+
+
+def _cloud_entry(provider: str) -> Optional[Dict[str, Any]]:
+    return _cloud_entries().get(provider)
 
 
 def _registration(provider: str, body: "ConnectRequest") -> Dict[str, Any]:
@@ -570,8 +574,16 @@ def _suggested_local_models() -> set:
     return {m.lower() for m in (*DEFAULT_MODEL_LADDER, default)}
 
 
-def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str, Any]]:
-    """Chat models for *provider*; *offer_optional* adds the optional ones that fit."""
+def _list_models(
+    provider: str,
+    *,
+    offer_optional: bool = True,
+    hardware: Optional[Callable[[], Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    """Chat models for *provider*; *offer_optional* adds the optional ones that fit.
+
+    *hardware* is a ``_read_hardware`` already under way.
+    """
     from gaia.installer import model_choice
     from gaia.llm.backend_support import (
         model_experimental,
@@ -604,6 +616,7 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
                 [str(m.get("id")) for m in listed if m.get("id")],
                 experimental=experimental,
                 keep=saved,
+                hardware=hardware,
             )
     added = _added_models() if provider == LOCAL else []
     offered += [e["id"] for e in added]
@@ -764,7 +777,11 @@ def _added_models() -> List[Dict[str, Any]]:
 
 
 def _optional_models_that_fit(
-    listed: List[str], *, experimental: bool, keep: List[str]
+    listed: List[str],
+    *,
+    experimental: bool,
+    keep: List[str],
+    hardware: Optional[Callable[[], Dict[str, Any]]] = None,
 ) -> List[str]:
     """Optional local models to offer for download: only those this PC holds.
     *listed* is the ids Lemonade lists; an untested NPU build also needs
@@ -773,7 +790,7 @@ def _optional_models_that_fit(
     from gaia.llm.model_fit import ModelFitError, capacity_from_system_info
 
     try:
-        capacity = capacity_from_system_info(_read_hardware())
+        capacity = capacity_from_system_info((hardware or _read_hardware)())
     except (ModelFitError, ProviderError) as e:
         # Not offering what may not fit; downloaded models still list.
         logger.warning("Not offering optional local models: %s", e)
@@ -1530,8 +1547,10 @@ def list_providers(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
     lemonade_error = None
     cloud_ids = _cloud_ids()
     try:
+        # /system-info can take seconds, so one answer serves every provider.
+        entries = _cloud_entries()
         for provider in cloud_ids:
-            entry = _cloud_entry(provider)
+            entry = entries.get(provider)
             view = _provider_view(provider, entry)
             # Hand a kept or environment key to a Lemonade that lacks it.
             if _needs_key(provider, entry, view["key_source"]):
@@ -1602,11 +1621,10 @@ class ProviderSummaryList(BaseModel):
 )
 def list_provider_summaries() -> Dict[str, Any]:
     """Every provider and whether it is set up, with no key or address."""
-    entries: Dict[str, Optional[Dict[str, Any]]] = {}
+    entries: Dict[str, Dict[str, Any]] = {}
     lemonade_error = None
     try:
-        for provider in (FIREWORKS, AMD):
-            entries[provider] = _cloud_entry(provider)
+        entries = _cloud_entries()
     except ProviderError as e:
         lemonade_error = str(e)
     blocked = cloud_blocked()
@@ -2355,10 +2373,18 @@ def provider_models(
             "blocked_reason": "Local only is on; turn it off in Settings to use cloud models.",
         }
     try:
-        models = _list_models(provider)
         if provider != LOCAL:
+            models = _list_models(provider)
             return {"provider": provider, "models": models, "blocked": False}
-        return {"provider": provider, **_local_report(models, db)}
+        # Each read can take seconds on a busy model server, so they overlap.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            hardware = pool.submit(_read_hardware).result
+            health = pool.submit(_read_health).result
+            models = _list_models(LOCAL, hardware=hardware)
+            return {
+                "provider": LOCAL,
+                **_local_report(models, db, hardware=hardware, health=health),
+            }
     except ProviderError as e:
         _raise(e)
 
@@ -2517,6 +2543,8 @@ def _annotate_local(
     *,
     preferred_backend: Optional[str],
     speeds: Dict[str, float],
+    hardware: Optional[Callable[[], Dict[str, Any]]] = None,
+    health: Optional[Callable[[], Dict[str, Any]]] = None,
 ):
     """``annotate_local_models`` over this Lemonade's state.
 
@@ -2526,8 +2554,8 @@ def _annotate_local(
 
     from ..local_models import annotate_local_models
 
-    system_info = _read_hardware()
-    health = _read_health()
+    system_info = (hardware or _read_hardware)()
+    health_body = (health or _read_health)()
     capacity, capacity_error = None, None
     try:
         capacity = capacity_from_system_info(system_info)
@@ -2535,7 +2563,7 @@ def _annotate_local(
         capacity_error = str(e)
     annotated = annotate_local_models(
         models,
-        health=health,
+        health=health_body,
         system_info=system_info,
         capacity=capacity,
         preferred_backend=preferred_backend,
@@ -2613,7 +2641,13 @@ def local_unavailable_reason(model_id: str) -> Optional[str]:
     return _local_unavailable(_list_models(LOCAL, offer_optional=False), model_id)
 
 
-def _local_report(models: List[Dict[str, Any]], db: ChatDatabase) -> Dict[str, Any]:
+def _local_report(
+    models: List[Dict[str, Any]],
+    db: ChatDatabase,
+    *,
+    hardware: Callable[[], Dict[str, Any]],
+    health: Callable[[], Dict[str, Any]],
+) -> Dict[str, Any]:
     from gaia.installer.model_choice import to_decimal_gb
 
     from ..local_models import measured_speeds
@@ -2623,6 +2657,8 @@ def _local_report(models: List[Dict[str, Any]], db: ChatDatabase) -> Dict[str, A
         models,
         preferred_backend=_preferred_backend(),
         speeds=measured_speeds(db.recent_inference_stats()),
+        hardware=hardware,
+        health=health,
     )
     for m in annotated:
         m["download_progress"] = _get_download_progress(m["id"])

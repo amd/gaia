@@ -56,3 +56,7 @@ export function runModeOfModelId(model: string): RunModeId | null {
     if (model.startsWith(`${GATEWAY_PROVIDER}.`)) return 'gateway';
     return /^fireworks\./.test(model) ? 'cloud' : null;
 }
+
+/** The providers every install has, for drawing their controls before the provider list answers. */
+export const LOCAL_PROVIDER: ProviderInfo = { id: 'local', name: 'Local', remote: false, privacy_notice: tEn('providers.local.notice') };
+export const FIREWORKS_PROVIDER: ProviderInfo = { id: 'fireworks', name: 'Fireworks AI', remote: true, privacy_notice: tEn('providers.fireworks.notice') };
