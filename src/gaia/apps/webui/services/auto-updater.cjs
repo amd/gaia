@@ -1767,8 +1767,12 @@ async function _cancelBackgroundDownload() {
 /**
  * What went wrong, in one line. electron-updater appends the response headers
  * and a stack trace to an HTTP error's message; the UI shows only the first line.
+ * A failed sha512 check names two hashes, which belong in the log.
  */
 function _reason(err) {
+  if (err && err.code === "ERR_CHECKSUM_MISMATCH") {
+    return "the download arrived damaged, so GAIA didn't keep it. Try again to download a fresh copy.";
+  }
   return String((err && err.message) || err).split("\n")[0].trim();
 }
 

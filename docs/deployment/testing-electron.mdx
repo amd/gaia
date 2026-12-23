@@ -38,9 +38,26 @@ node --test tests/electron/test_port_manager.mjs tests/electron/test_loadapp_que
 
 The Agent UI's React components have their own Vitest suite: `cd src/gaia/apps/webui && npm test`.
 
+### The real app
+
+Everything above mocks Electron. `npm run test:desktop` launches this checkout's app with the real Electron, its real backend and the real updater:
+
+```bash
+pip install -e ".[ui]"                     # the backend the app starts
+cd src/gaia/apps/webui
+npx -y npm@11 ci
+npm run test:desktop                       # about 5 minutes
+npm run test:desktop -- -g "corrupted"     # one test
+```
+
+- `desktop-e2e/shell.desktop.ts` - the window, the preload bridge, links, close to tray, quit and a second launch
+- `desktop-e2e/update.desktop.ts` - an update found, downloaded and checked against a local feed, a corrupted one refused, and "up to date"
+
+Each test runs in its own temporary home with its own Electron data folder, so it never touches your `~/.gaia` or a GAIA that is already open. No installer runs. Screenshots are saved in `desktop-e2e/test-results/screens/`.
+
 ## Test Structure
 
-All Electron tests live under `tests/electron/`. Shared setup is in `tests/electron/setup.js`; the `electron` and `electron-updater` mocks are under `tests/electron/mocks/`.
+The mocked tests live under `tests/electron/`. Shared setup is in `tests/electron/setup.js`; the `electron` and `electron-updater` mocks are under `tests/electron/mocks/`.
 
 - `test_electron_chat_app.js` - Agent UI structure, configuration and frontend wiring
 - `test_electron_chat_installer.js` - Packaging and first-run installer readiness
@@ -56,6 +73,7 @@ All Electron tests live under `tests/electron/`. Shared setup is in `tests/elect
 2. **test-webui-vitest** - type-check, Vitest component tests, the right-to-left layout check and the browser auto-scroll check
 3. **test-apps-integration** - the Agent UI process manager and notification service suites
 4. **test-sigterm-quit** - launches the real Electron on Linux and macOS and checks SIGTERM quits it
+5. **test-desktop-shell** - launches the checkout's app on Linux and Windows with its real backend and updater, and uploads screenshots
 
 ## Debugging Tests
 

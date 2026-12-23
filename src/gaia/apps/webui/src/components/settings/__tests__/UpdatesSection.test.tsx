@@ -183,6 +183,15 @@ describe('UpdatesSection', () => {
         expect(screen.queryByText(/up to date/i)).toBeNull();
     });
 
+    it('says the last check failed instead of claiming up to date', async () => {
+        state = { ...state, lastCheckError: 'sha512 checksum mismatch' };
+        render(<UpdatesSection />);
+        expect(await screen.findByText(/the last check didn't finish: sha512 checksum mismatch/i, { selector: '[role="status"]' })).toBeInTheDocument();
+        expect(screen.queryByText(/up to date/i)).toBeNull();
+        act(() => push({ lastCheckError: null }));
+        expect(await screen.findByText(/gaia is up to date/i, { selector: '[role="status"]' })).toBeInTheDocument();
+    });
+
     it('offers an available update and downloads it on request', async () => {
         state = { ...state, status: 'available', version: '0.26.0' };
         render(<UpdatesSection />);

@@ -27,6 +27,9 @@ on:
       - 'src/gaia/ui/csp.py'
       - 'src/gaia/ports.py'
       - 'src/gaia/cli.py'
+      # The desktop-shell job installs the backend from these.
+      - 'setup.py'
+      - 'pyproject.toml'
       - 'installer/headless/windows-journey.ps1'
       - 'installer/headless/posix-journey.sh'
       - '.github/workflows/build-installers.yml'
@@ -54,6 +57,9 @@ on:
       - 'src/gaia/ui/csp.py'
       - 'src/gaia/ports.py'
       - 'src/gaia/cli.py'
+      # The desktop-shell job installs the backend from these.
+      - 'setup.py'
+      - 'pyproject.toml'
       - 'installer/headless/windows-journey.ps1'
       - 'installer/headless/posix-journey.sh'
       - '.github/workflows/build-installers.yml'
@@ -316,6 +322,67 @@ jobs:
             node --test tests/electron/sigterm-electron.test.mjs
           fi
 
+  # The packaged journeys cover an installed app; this launches the checkout's
+  # main.cjs and real updater, which nothing else does before a merge.
+  test-desktop-shell:
+    name: Real desktop app launch (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: src/gaia/apps/webui/package-lock.json
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install the GAIA backend
+        run: python -m pip install -e ".[ui]"
+
+      - name: Install the Agent UI's Electron
+        working-directory: src/gaia/apps/webui
+        # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
+        run: npx -y npm@11 ci
+
+      # Minimizing the window needs a window manager, which a bare xvfb has not.
+      - name: Install a virtual display
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb openbox
+
+      - name: Launch, close, quit and update the real app
+        working-directory: src/gaia/apps/webui
+        shell: bash
+        run: |
+          if [ "${RUNNER_OS}" = Linux ]; then
+            xvfb-run -a -s "-screen 0 1600x1000x24" bash -c 'openbox & npm run test:desktop'
+          else
+            npm run test:desktop
+          fi
+
+      - name: Upload screenshots and app logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-shell-${{ matrix.os }}
+          path: src/gaia/apps/webui/desktop-e2e/test-results/
+          if-no-files-found: warn
+          retention-days: 7
+
   # Open or update a bot PR when an area rose past the baseline.
   coverage-raise-jest:
     name: Raise the Electron coverage baseline
@@ -349,7 +416,7 @@ jobs:
     # Not always(): a superseded run is cancelled and its replacement reports. A
     # child that was cancelled or timed out inside a live run fails this check.
     if: ${{ !cancelled() }}
-    needs: [test-electron-framework, test-webui-vitest, test-apps-integration, test-sigterm-quit]
+    needs: [test-electron-framework, test-webui-vitest, test-apps-integration, test-sigterm-quit, test-desktop-shell]
 
     steps:
       - name: Check test results
@@ -362,6 +429,7 @@ jobs:
           echo "Test Agent UI Vitest: ${{ needs.test-webui-vitest.result }}"
           echo "Test Apps Integration: ${{ needs.test-apps-integration.result }}"
           echo "SIGTERM quits the real Electron: ${{ needs.test-sigterm-quit.result }}"
+          echo "Real desktop app launch: ${{ needs.test-desktop-shell.result }}"
           echo ""
 
           FAILED=false
@@ -385,6 +453,11 @@ jobs:
 
           if bad "${{ needs.test-sigterm-quit.result }}"; then
             echo "❌ FAILED: SIGTERM did not quit the Agent UI's Electron"
+            FAILED=true
+          fi
+
+          if bad "${{ needs.test-desktop-shell.result }}"; then
+            echo "❌ FAILED: the real desktop app did not launch, quit or update as it should"
             FAILED=true
           fi
 

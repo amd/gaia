@@ -117,6 +117,13 @@ CASES = [
         CACHE_PATH,
     ),
     (
+        ".github/workflows/test_electron.yml",
+        "test-desktop-shell",
+        "22",
+        "npx -y npm@11 ci",
+        CACHE_PATH,
+    ),
+    (
         ".github/workflows/test_agent_ui_setup_hw.yml",
         "setup",
         "22",

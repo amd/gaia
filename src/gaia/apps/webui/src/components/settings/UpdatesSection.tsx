@@ -41,7 +41,10 @@ export function describeUpdateStatus(s: UpdateState, t: Translate): string {
         case 'disabled':
             return t('update.status.disabled');
         default:
-            return t('update.status.upToDate');
+            // A check that failed found out nothing, so it can't say "up to date".
+            return s.lastCheckError
+                ? t('update.settings.lastCheckError', { reason: s.lastCheckError })
+                : t('update.status.upToDate');
     }
 }
 
@@ -253,7 +256,7 @@ export function UpdatesSection() {
                         {t('update.settings.installFailed', { ...update.installFailed, url: RELEASES_PAGE })}
                     </p>
                 )}
-                {update.lastCheckError && (
+                {update.lastCheckError && update.status !== 'idle' && (
                     <p className="settings-hint">{t('update.settings.lastCheckError', { reason: update.lastCheckError })}</p>
                 )}
                 {update.configError && <p className="settings-error" role="alert">{update.configError}</p>}

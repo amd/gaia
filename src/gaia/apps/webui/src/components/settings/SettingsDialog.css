@@ -798,6 +798,8 @@
 .settings-disclosure-hint {
     color: var(--text-secondary);
     font-size: 12.5px;
+    /* Hints can quote a URL or an id, which has nowhere else to break. */
+    overflow-wrap: anywhere;
 }
 
 .settings-disclosure-count {

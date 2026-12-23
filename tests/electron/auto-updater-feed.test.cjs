@@ -763,6 +763,21 @@ describe("GitHub releases as the default feed", () => {
       expect(mod.getState()).toMatchObject({ status: "error", error: "disk full" });
     });
 
+    test("a damaged download is reported in plain words, with the hashes only in the log", async () => {
+      const { mod } = startWatched("0.25.0");
+      serveReleases([release("v0.26.0")]);
+      await mod.checkForUpdates();
+      mockAutoUpdaterInstance.emit("update-available", { version: "0.26.0" });
+      const logged = jest.spyOn(console, "log").mockImplementation(() => {});
+
+      const mismatch = new Error("sha512 checksum mismatch, expected AAA==, got BBB==");
+      mockAutoUpdaterInstance.emit("error", Object.assign(mismatch, { code: "ERR_CHECKSUM_MISMATCH" }));
+
+      expect(mod.getState().error).toMatch(/arrived damaged/);
+      expect(mod.getState().error).not.toMatch(/sha512|AAA/);
+      expect(logged.mock.calls.flat().join(" ")).toContain("expected AAA==, got BBB==");
+    });
+
     test("an unasked failure stays out of the chip but is kept for Settings", () => {
       writeConfig({ autoUpdate: true });
       const { mod } = startWatched("0.25.0");

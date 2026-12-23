@@ -13,6 +13,7 @@ npm run test:coverage                      # coverage report in coverage/
 node --test test_port_manager.mjs test_loadapp_query.mjs
 ```
 
+- These suites mock Electron. `npm run test:desktop` in `src/gaia/apps/webui` launches the real app.
 - `setup.js` holds shared Jest setup; `mocks/` maps `electron` and `electron-updater` to test doubles.
 - `.github/workflows/test_electron.yml` runs these on every PR that touches `src/gaia/apps/webui/` or `tests/electron/`.
 

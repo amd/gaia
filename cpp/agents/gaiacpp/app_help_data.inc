@@ -3487,7 +3487,8 @@ constexpr SectionEntry kSections[] = {
          "Checks read the GitHub releases and take the\n"
          "newest one on your channel that publishes this platform's update. When none does,\n"
          "the Updates section says so rather than \"up to date\", and you install from the\n"
-         "releases page instead.",
+         "releases page instead. A check that fails, or a download that arrives damaged, shows\n"
+         "its reason there too, and the next check tries again.",
      "",
      ""},
     {"agent_ui",

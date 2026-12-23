@@ -1498,7 +1498,7 @@ SECTIONS = (
     (
         "agent_ui",
         "The desktop app › Updates and installing a specific version › The Updates settings",
-        "An update downloads in the background, usually only the parts that changed, and\ninstalls with no setup wizard. Once it is ready, the corner chip offers the restart,\nwhenever suits you. The update carries the new\nversion's backend, so the first launch afterwards downloads nothing for it. A restart\nthat would leave no working app, such as one with no disk space, is refused with the\nreason.\n\nChecks read the GitHub releases and take the\nnewest one on your channel that publishes this platform's update. When none does,\nthe Updates section says so rather than \"up to date\", and you install from the\nreleases page instead.",
+        "An update downloads in the background, usually only the parts that changed, and\ninstalls with no setup wizard. Once it is ready, the corner chip offers the restart,\nwhenever suits you. The update carries the new\nversion's backend, so the first launch afterwards downloads nothing for it. A restart\nthat would leave no working app, such as one with no disk space, is refused with the\nreason.\n\nChecks read the GitHub releases and take the\nnewest one on your channel that publishes this platform's update. When none does,\nthe Updates section says so rather than \"up to date\", and you install from the\nreleases page instead. A check that fails, or a download that arrives damaged, shows\nits reason there too, and the next check tries again.",
     ),
     (
         "agent_ui",
