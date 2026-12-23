@@ -35,6 +35,8 @@
 .status-value { font-size: 13px; font-weight: 500; font-family: var(--font-sans);
     font-variant-numeric: tabular-nums;
 }
+.status-value.is-pending { color: var(--text-muted); }
+.settings-more.is-pending { visibility: hidden; }
 .status-value.ok { color: var(--accent-green); }
 .status-value.warn { color: var(--accent-yellow); }
 /* Model names can be very long; clip them and keep the full name in the tooltip. */

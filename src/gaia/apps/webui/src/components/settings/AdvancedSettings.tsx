@@ -135,7 +135,19 @@ export function AdvancedSettings() {
             <h2 className="settings-pane-title">{t('settings.section.advanced')}</h2>
             <section className="settings-card" aria-label={t('settings.advanced.status')}>
                 {loading ? (
-                    <p className="loading-text">{t('settings.advanced.checking')}</p>
+                    <>
+                        <p className="visually-hidden" role="status">{t('settings.advanced.checking')}</p>
+                        {/* The rows the answer fills, so nothing below moves when it comes. */}
+                        <div className="status-grid" aria-hidden="true">
+                            {(['settings.advanced.modelServer', 'settings.section.model', 'settings.advanced.disk'] as const).map((label) => (
+                                <div key={label} className="status-row">
+                                    <span className="status-label">{t(label)}</span>
+                                    <span className="status-value is-pending">…</span>
+                                </div>
+                            ))}
+                        </div>
+                        <details className="settings-more is-pending" aria-hidden="true"><summary tabIndex={-1}>{t('settings.advanced.details')}</summary></details>
+                    </>
                 ) : status ? (
                     <>
                         <div className="status-grid">
