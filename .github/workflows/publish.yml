@@ -1106,7 +1106,8 @@ jobs:
       !cancelled() &&
       needs.tui-installers.outputs.installers_ok == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The macOS and Linux installers are about 850 MB.
+    timeout-minutes: 60
     outputs:
       missing: ${{ steps.present.outputs.missing }}
     steps:
