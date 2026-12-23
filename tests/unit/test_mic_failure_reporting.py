@@ -51,8 +51,8 @@ def recorder():
         sd, "query_devices", return_value={"index": 0, "name": "Fake Mic"}
     ):
         rec = AudioRecorder(device_index=0)
-    rec.log = MagicMock()
-    return rec
+        rec.log = MagicMock()
+        yield rec
 
 
 class TestACaptureFailureStopsRecording:
