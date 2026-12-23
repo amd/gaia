@@ -23,6 +23,8 @@ export interface TurnOutcome {
     missing: boolean;
     /** The turn ended in an error instead of an answer. */
     failed: boolean;
+    /** Why it failed, as the server or the stream said it. */
+    reason?: string;
     /** The user stopped it. */
     stopped: boolean;
 }
@@ -51,6 +53,8 @@ export class VoiceTurnTap {
     private spokenSent = false;
     private completed = false;
     private ended = false;
+    private fatalError = '';
+    private refusal = '';
     private stepIds = { current: 0 };
 
     constructor(private out: TurnTapOutput, private buildStep: StepBuilder) {}
@@ -108,6 +112,11 @@ export class VoiceTurnTap {
 
     agentEvent(event: StreamEvent): void {
         if (this.ended) return;
+        // A recoverable error is one the agent carried on from.
+        if (event.type === 'agent_error' && !event.recoverable) {
+            if (event.fatal) this.fatalError = event.content || '';
+            else this.refusal = event.content || '';
+        }
         if (event.type === 'commentary') {
             this.restart();
             const line = (event.content || '').trim();
@@ -151,17 +160,26 @@ export class VoiceTurnTap {
             this.completed = true;
             this.out.spokenComplete();
         }
+        const stopped = event.cancelled === true;
+        // A stream cut before its `done` carries no message_id and no verdict.
+        const failed = !stopped && (event.failed === true
+            || (event.message_id == null && !!(this.fatalError || this.refusal)));
+        const reason = this.fatalError || splitSpoken(event.content || '').detail.trim() || this.refusal;
         this.out.finished({
             spoken: this.splitter.spokenText,
             missing: this.splitter.missing,
-            failed: false,
-            stopped: event.cancelled === true,
+            failed,
+            ...(failed && reason ? { reason } : {}),
+            stopped,
         });
     }
 
-    error(): void {
+    error(reason?: string): void {
         if (this.ended) return;
         this.ended = true;
-        this.out.finished({ spoken: this.splitter.spokenText, missing: true, failed: true, stopped: false });
+        this.out.finished({
+            spoken: this.splitter.spokenText, missing: true, failed: true, stopped: false,
+            reason: this.fatalError || reason || this.refusal || undefined,
+        });
     }
 }

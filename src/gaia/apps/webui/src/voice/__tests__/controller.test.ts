@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getT } from '../../i18n/useT';
 import type { VoiceStatus } from '../../services/voiceApi';
 import { useVoiceStore } from '../../stores/voiceStore';
 import type { StreamEvent } from '../../types';
@@ -206,6 +207,31 @@ describe('voice mode turn loop', () => {
         tap!.done({ type: 'done' } as StreamEvent);
         expect(socket().speak).toHaveBeenCalledWith('Done. The details are on screen.', 'spoken');
         expect(socket().speakEnd).toHaveBeenCalled();
+    });
+
+    it('shows why a turn was refused, and never says it is done', async () => {
+        await open();
+        serve({ type: 'ready', speech: true });
+        serve({ type: 'final', text: 'hello' });
+        const reason = getT()('server.voiceNeedsFullFeatured');
+        tap!.agentEvent({ type: 'agent_error', content: reason } as StreamEvent);
+        tap!.done({ type: 'done', message_id: 1, content: '', failed: true } as StreamEvent);
+        expect(state().caption).toEqual({ kind: 'status', text: reason, lit: Infinity });
+        expect(state().log[state().log.length - 1]).toMatchObject({ kind: 'note', text: reason });
+        expect(socket().speak).not.toHaveBeenCalled();
+    });
+
+    it('keeps the generic line for a failed turn with no reason, and sums up a raw error', async () => {
+        await open();
+        serve({ type: 'ready', speech: true });
+        serve({ type: 'final', text: 'hello' });
+        tap!.done({ type: 'done', message_id: 1, content: '', failed: true } as StreamEvent);
+        expect(state().caption).toMatchObject({ text: getT()('voice.turnFailed') });
+
+        serve({ type: 'final', text: 'again' });
+        tap!.done({ type: 'done', message_id: 2, content: 'RuntimeError: boom', failed: true } as StreamEvent);
+        expect(state().caption).toMatchObject({ text: getT()('failedTurn.unknown.body') });
+        expect(socket().speak).not.toHaveBeenCalled();
     });
 
     it('speaks status lines only when that setting is on', async () => {

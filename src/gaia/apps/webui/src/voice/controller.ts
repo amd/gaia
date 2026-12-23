@@ -17,6 +17,7 @@ import { ApiError } from '../services/api';
 import { downloadVoiceModel, getVoiceSettings, getVoiceStatus, updateVoiceSettings, type VoiceSettings, type VoiceStatus } from '../services/voiceApi';
 import { useChatStore } from '../stores/chatStore';
 import { useVoiceStore, VOICE_IDLE, type VoiceLogRow, type VoicePhase } from '../stores/voiceStore';
+import { describeFailedTurn, failedTurnDetails, serverMessageText } from '../utils/failedTurn';
 import { log } from '../utils/logger';
 import { checkVoiceStatus, VoiceReplyInvalidError } from '../utils/voiceReply.core';
 import { createVoiceContext, MicCapture, micErrorCode, micSupported, SpeechPlayer } from './audio';
@@ -89,6 +90,12 @@ function patchRow(id: number, patch: Partial<VoiceLogRow>): void {
 
 function note(key: Parameters<ReturnType<typeof getT>>[0]): void {
     addRow({ kind: 'note', text: getT()(key) });
+}
+
+/** A failed turn's reason, worded as the chat words it. */
+function failureLine(reason: string): string {
+    const failure = describeFailedTurn(reason);
+    return failure.raw ? getT()(`failedTurn.${failure.kind}.body`) : serverMessageText(getT(), failedTurnDetails(reason));
 }
 
 /** Where the loop rests when nobody has the floor. */
@@ -303,8 +310,10 @@ function endTurn(outcome: TurnOutcome): void {
     refreshSettings();
     set({ turnRunning: false });
     if (outcome.failed) {
-        note('voice.turnFailed');
         bargeIn();
+        const text = outcome.reason ? failureLine(outcome.reason) : getT()('voice.turnFailed');
+        addRow({ kind: 'note', text });
+        set({ caption: { kind: 'status', text, lit: Infinity } });
     } else if (outcome.stopped) {
         // Stopped by the user's own new words: that turn follows, so no notice.
         if (!live.replacing) note('voice.stopped');

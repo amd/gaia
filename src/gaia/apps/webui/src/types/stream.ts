@@ -203,6 +203,8 @@ export interface StreamEvent {
     latency_ms?: number;
     /** agent_error the agent recovers from by retrying, rather than a turn-ending one. */
     recoverable?: boolean;
+    /** agent_error a relayed agent can't go on from. */
+    fatal?: boolean;
     /** Governance decision (for policy_alert). */
     decision?: string;
     /** Governance policy reason (for policy_alert). */
