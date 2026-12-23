@@ -14,6 +14,8 @@ from gaia.utils.parsing import (
     PdfRenderError,
     detect_field_changes,
     extract_json_from_text,
+    password_protected_message,
+    pdf_open_error,
     pdf_page_to_image,
     validate_required_fields,
 )
@@ -28,6 +30,8 @@ __all__ = [
     "compute_bytes_hash",
     # Parsing utilities
     "extract_json_from_text",
+    "password_protected_message",
+    "pdf_open_error",
     "pdf_page_to_image",
     "PdfRenderError",
     "detect_field_changes",
