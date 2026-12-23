@@ -352,6 +352,8 @@ const messages: Messages = {
     'composer.queueNext': 'أضف رسالتك التالية إلى قائمة الانتظار',
     'composer.starting': 'جارٍ تشغيل GAIA…',
     'composer.startingPlaceholder': 'اكتب رسالتك. ستُرسل عندما يصبح GAIA جاهزًا.',
+    'composer.heldLabel': 'رسالة بانتظار الإرسال',
+    'composer.heldUntilStarted': 'ستُرسل بعد اكتمال تشغيل GAIA.',
     'composer.message': 'الرسالة',
     'composer.attached': 'الملفات المرفقة',
     'composer.pasteLines': 'نص ملصق · عدد الأسطر: {n}',

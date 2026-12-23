@@ -337,6 +337,8 @@ const messages: Messages = {
     'composer.queueNext': 'Nächste Nachricht einreihen',
     'composer.starting': 'GAIA startet…',
     'composer.startingPlaceholder': 'Schreib deine Nachricht. Sie wird gesendet, sobald GAIA bereit ist.',
+    'composer.heldLabel': 'Nachricht wartet auf das Senden',
+    'composer.heldUntilStarted': 'Wird gesendet, sobald GAIA gestartet ist.',
     'composer.message': 'Nachricht',
     'composer.attached': 'Angehängte Dateien',
     'composer.pasteLines': 'Eingefügter Text · {n} Zeilen',

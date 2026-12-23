@@ -353,6 +353,8 @@ export const enMessages = {
     'composer.queueNext': 'Queue your next message',
     'composer.starting': 'GAIA is starting…',
     'composer.startingPlaceholder': 'Type your message. It sends when GAIA is ready.',
+    'composer.heldLabel': 'Message waiting to send',
+    'composer.heldUntilStarted': 'Sends once GAIA has started.',
     'composer.message': 'Message',
     'composer.attached': 'Attached files',
     'composer.pasteLines': 'Pasted text · {n} lines',
