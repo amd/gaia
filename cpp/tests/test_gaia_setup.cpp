@@ -376,6 +376,18 @@ TEST_F(GaiaSetup, OnlyTheSavedExternalServerIsTheUsers) {
     EXPECT_FALSE(isUsersServer("http://localhost:13305/api/v1"));
 }
 
+TEST_F(GaiaSetup, OnlyGaiasRunningServerIsNotShared) {
+    GaiaServer running;
+    EXPECT_TRUE(isSharedLemonade("http://localhost:13305/api/v1", running)) << "GAIA runs no server";
+    running.runningPort = 41234;
+    EXPECT_FALSE(isSharedLemonade("http://127.0.0.1:41234/api/v1", running));
+    EXPECT_FALSE(isSharedLemonade("http://localhost:41234/api/v1/", running));
+    EXPECT_TRUE(isSharedLemonade("http://localhost:13305/api/v1", running)) << "another port";
+    EXPECT_TRUE(isSharedLemonade("http://10.0.0.2:41234/api/v1", running)) << "another host";
+    EXPECT_TRUE(isSharedLemonade("http://localhost:13305", running)) << "an address with no path is read as Lemonade's";
+    EXPECT_FALSE(isSharedLemonade("http://localhost:11434/v1", GaiaServer{})) << "not a Lemonade API";
+}
+
 TEST_F(GaiaSetup, ExternalWithoutUrlFailsLoudly) {
     writeConfig({{"lemonade_mode", "external"}});
     EXPECT_THROW(resolveGaiaServer(), std::runtime_error);

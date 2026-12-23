@@ -2392,6 +2392,31 @@ TEST_F(GaiacppCli, TheUsersOwnServerKeepsItsLoadedWindow) {
     EXPECT_GE(mock.loadRequestCount(), 1) << "a window too small on a server GAIA sizes is reloaded";
 }
 
+// A server GAIA doesn't run may be serving another app: its loaded model keeps its window.
+TEST_F(GaiacppCli, AModelLoadedOnAServerGaiaDoesNotRunIsNotReloaded) {
+    bench::MockLlmServer mock;  // reports mock-model loaded at ctx_size 16384
+    mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    const gaia::ProcessResult r = run(mock, "");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_EQ(mock.unloadRequestCount(), 0) << "another app's model was unloaded";
+    EXPECT_EQ(mock.loadRequestCount(), 0) << "another app's model was reloaded at GAIA's window";
+    ASSERT_EQ(mock.receivedBodies().size(), 1u);
+    EXPECT_LE(json::parse(mock.receivedBodies()[0])["max_tokens"].get<int>(), 8192) << "sized to the loaded window";
+
+    // --stdio with a named server is another app's agent, not the terminal UI's.
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const fs::path script = dir_ / "stdio.jsonl";
+    std::ofstream(script) << json{{"gaia_query", "hi"}}.dump() << "\n";
+    mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    const auto s = gaia::ProcessRunner::run(bin + " --stdio -m mock-model --base-url " + mock.baseUrl() +
+                                                " --native-tools always --no-memory --no-skills --no-web < \"" +
+                                                script.string() + "\"",
+                                            60000, (dir_ / "work").string(), isolated());
+    EXPECT_NE(s.stdout_output.find("\"final\""), std::string::npos) << s.stdout_output << s.stderr_output;
+    EXPECT_EQ(mock.loadRequestCount() + mock.unloadRequestCount(), 0);
+}
+
 // gaia -p reopens on the last pick; the apps' --stdio child starts on the saved default.
 TEST_F(GaiacppCli, APrintRunFollowsTheLastPickAndTheStdioChildTheSavedDefault) {
     bench::MockLlmServer mock;

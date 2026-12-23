@@ -261,7 +261,7 @@ Agent::Agent(const AgentConfig& config)
     : config_(config),
       lemonade_(LemonadeClientConfig{config.baseUrl, config.modelId, config.contextSize, config.debug}) {
     RunBudget::validate(config.maxTurnTokens, config.maxTurnSeconds);
-    lemonade_.setUsersServer(config.usersServer);
+    lemonade_.setUsersServer(config.usersServer, config.reloadBelowWindow);
 
     // GAIA_BASE_URL / GAIA_CPP_BASE_URL (deprecated fallback)
     std::string envUrl = gaia::setting(gaia::Setting::BaseUrl);
@@ -408,7 +408,7 @@ void Agent::setConfig(const AgentConfig& newConfig) {
     lemonade_.setBaseUrl(newConfig.baseUrl);
     lemonade_.setModel(newConfig.modelId);
     lemonade_.setContextSize(newConfig.contextSize);
-    lemonade_.setUsersServer(newConfig.usersServer);
+    lemonade_.setUsersServer(newConfig.usersServer, newConfig.reloadBelowWindow);
     lemonade_.setDebug(newConfig.debug);
 }
 

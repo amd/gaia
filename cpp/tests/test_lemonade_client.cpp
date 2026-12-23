@@ -573,6 +573,17 @@ TEST(LemonadeClientLoad, TheUsersModelIsNeverReloadedWhateverItsWindow) {
     }
 }
 
+TEST(LemonadeClientLoad, AGuestReloadsOnlyAWindowItCannotWorkInAndSavesNothing) {
+    for (const auto& [loaded, loads] : std::vector<std::pair<int, int>>{{8192, 0}, {16384, 0}, {0, 0}, {4096, 1}}) {
+        HealthServer server(loadedAt(loaded));
+        LemonadeClient c(LemonadeClientConfig{server.url(), "users-model", 32768});
+        c.setUsersServer(true, 8192);
+        c.ensureModelLoaded();
+        EXPECT_EQ(server.loads.load(), loads) << "loaded at " << loaded;
+        EXPECT_EQ(server.unloads.load(), loads) << "loaded at " << loaded;
+    }
+}
+
 TEST(LemonadeClientLoad, GaiasOwnServerStillReloadsATooSmallWindow) {
     for (const int loaded : {8192, 0}) {
         HealthServer server(loadedAt(loaded));

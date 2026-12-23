@@ -381,9 +381,13 @@ public:
         if (pollIntervalMs > 0) unloadSettlePollMs_ = pollIntervalMs;
     }
     /// The server is the user's own (GAIA's saved `external` choice): a model loaded there
-    /// keeps the window its owner gave it and is never reloaded, whatever that window is.
+    /// keeps the window its owner gave it and is never reloaded, unless that window is known and
+    /// below `reloadBelow`.
     bool usersServer() const { return usersServer_; }
-    void setUsersServer(bool users) { usersServer_ = users; }
+    void setUsersServer(bool users, int reloadBelow = 0) {
+        usersServer_ = users;
+        reloadBelowWindow_ = reloadBelow;
+    }
 
     bool debug() const { return debug_; }
     void setDebug(bool d) { debug_ = d; http_.setDebug(d); }
@@ -449,6 +453,7 @@ private:
     std::string model_;
     int contextSize_ = 0;
     bool usersServer_ = false;
+    int reloadBelowWindow_ = 0;
     std::string loadedRecipe_;
     std::string recipeModel_;
     std::string slotModel_;
