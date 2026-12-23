@@ -665,26 +665,29 @@ func (s *SubprocessClient) Send(ctx context.Context, query string) (<-chan inter
 		// non-zero one. The next Send respawns.
 		state := st.proc.reap()
 		s.discard(st.proc, nil)
-		if state != nil && !state.Success() {
-			stderrContent := st.stderr.String()
+		// A canonical turn always ends with a terminal event, so one that did not
+		// was cut short whatever the exit code says.
+		if state != nil && (!state.Success() || s.canonical) {
+			output := strings.TrimSpace(st.stderr.String())
 			msg := describeAgentExit(state.ExitCode())
-			// Labelled: unlabelled, this process's old "Loading model" lines read
-			// as what the restart was doing.
-			if stderrContent != "" {
-				msg += "\n" + exitedOutputLabel + "\n" + stderrContent
+			if output != "" {
+				path, err := saveExitLog(filepath.Base(s.path), state.ExitCode(), output)
+				if err != nil {
+					msg += fmt.Sprintf(" Its log could not be saved: %v.", err)
+				} else {
+					msg += " Its log: " + path
+				}
 			}
 			emit(event.AgentErrorEvent{
 				Type:    "agent_error",
 				Content: msg,
+				Output:  output,
 			})
 		}
 	}()
 
 	return ch, nil
 }
-
-// exitedOutputLabel heads the tail of the stderr a dead child wrote.
-const exitedOutputLabel = "Output from the process that exited:"
 
 // isTerminalEvent reports whether evt ends a turn in either dialect.
 func isTerminalEvent(evt interface{}) bool {
@@ -711,8 +714,11 @@ const windowsTerminated = 4294967295
 // child on the following Send, so recovery needs no action — and a user staring
 // at an error box has no way to know that unless it says so.
 func describeAgentExit(code int) string {
-	if code == windowsTerminated || code == -1 {
+	switch code {
+	case windowsTerminated, -1:
 		return "The agent process was stopped. Your next message will start it again."
+	case 0:
+		return "The agent process ended before it finished. Your next message will start it again."
 	}
 	return fmt.Sprintf(
 		"The agent process exited unexpectedly (code %d). "+

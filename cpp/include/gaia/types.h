@@ -534,6 +534,9 @@ struct AgentConfig {
     bool debug = false;
     bool showPrompts = false;
     bool streaming = defaultStreaming();  // also controlled by GAIA_STREAMING=1
+    /// Stream only on a turn whose model calls tools natively: a prompt-JSON model writes its
+    /// calls as text, which is not an answer. Set by the host, not JSON.
+    bool streamNativeOnly = false;
     bool silentMode = false;
     bool structuredEvents = false;  // Always emit structured events (thought, goal, answer)
                                     // even during streaming. Used by JsonEventOutputHandler

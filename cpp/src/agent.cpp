@@ -4504,6 +4504,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     } else {
         resolveCloudProvider(cfg);
     }
+    if (cfg.streamNativeOnly && !cfg.useNativeToolCalls()) cfg.streaming = false;
 
     if (cfg.maxTokensFromWindow || cfg.usersServer) {
         // Another client may have loaded the model with a larger window than the configured one.
