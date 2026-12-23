@@ -199,6 +199,19 @@ std::string spillFileName(const std::string& tool, const std::string& text) {
     return "tool-result-" + safe + "-" + sha.hex().substr(0, 16) + ".txt";
 }
 
+std::string searchableText(const json& result, const std::string& text) {
+    if (!result.is_object()) return text;
+    const json fields = json::parse(text);  // already valid UTF-8, which `result` may not be
+    std::string out;
+    for (const auto& [key, value] : fields.items()) {
+        const std::string body = value.is_string() ? value.get<std::string>() : value.dump(2);
+        const bool block = body.find('\n') != std::string::npos;
+        out += key + ":" + (block ? "\n" : " ") + body;
+        if (out.back() != '\n') out += '\n';
+    }
+    return out;
+}
+
 json spillToFile(const std::string& tool, const json& result, const std::string& text, const std::string& folder,
                  bool pageTool, int outputId) {
     // The folder may have been removed by a temp cleaner or another GAIA process.
@@ -220,7 +233,10 @@ json spillToFile(const std::string& tool, const json& result, const std::string&
         if (!out) throw std::runtime_error("could not open " + where + " for writing");
         out.write(masked.data(), static_cast<std::streamsize>(masked.size()));
         out.close();
-        if (!out) throw std::runtime_error("could not write " + where);
+        if (!out) {
+            fs::remove(path, ec);  // half a result would be searched as if it were all of it
+            throw std::runtime_error("could not write " + where + " (is the disk full?)");
+        }
     }
 
     const size_t lines = static_cast<size_t>(std::count(masked.begin(), masked.end(), '\n')) + 1;
@@ -238,7 +254,8 @@ json spillToFile(const std::string& tool, const json& result, const std::string&
                      where + ". Only its first " + std::to_string(shown.size()) +
                      " chars are shown below; do not answer from them alone. Find what you need with " + kSearchTool +
                      "(pattern=\"" + path.filename().u8string() + "\", path=\"" + dir.u8string() +
-                     "\", content_pattern=\"...\")." + page;
+                     "\", content_pattern=\"...\")." + page +
+                     " It is GAIA's temporary copy, deleted afterwards: don't point the user to it.";
     notice["head"] = printable(shown);
     return notice;
 }

@@ -2660,8 +2660,8 @@ std::string Agent::toolResultForModel(const std::string& tool, const json& toolA
             reason = std::string("this agent has no ") + trs::kSearchTool + " tool to search it with";
         } else {
             try {
-                const json notice = trs::spillToFile(name, toolResult, full, toolResultFolder_,
-                                                     tools_.isEnabled(trs::kPageTool), id);
+                const json notice = trs::spillToFile(name, toolResult, trs::searchableText(toolResult, full),
+                                                     toolResultFolder_, tools_.isEnabled(trs::kPageTool), id);
                 std::cerr << "gaia: saved a " << full.size() << "-char " << name << " result to "
                           << notice.value("saved_to_file", "") << " instead of the context" << std::endl;
                 return notice.dump(-1, ' ', false, json::error_handler_t::replace);
