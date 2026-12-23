@@ -27,6 +27,8 @@ export type StatusTone = 'idle' | 'running' | 'attention' | 'error' | 'success';
 export const GROUP_TITLE: Record<ListGroup['label'], MessageKey> = {
     'Needs you': 'sidebar.group.needsYou',
     Pinned: 'sidebar.group.pinned',
+    // Forms only where branches are read, which the phone doesn't do.
+    Repository: 'git.repoPicker',
     Today: 'sidebar.group.today',
     Yesterday: 'sidebar.group.yesterday',
     'Previous 7 days': 'sidebar.group.prev7',
