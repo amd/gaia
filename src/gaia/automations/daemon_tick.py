@@ -26,7 +26,7 @@ log = get_logger(__name__)
 
 NO_DELIVERER = (
     "Automations are due, but nothing can deliver them: they reach you through "
-    "Discord, and it isn't connected. Connect it under Settings → Messaging in "
+    "Discord, and it isn't connected. Connect it under Settings → Connectors → Messaging in "
     "the GAIA app; what is due runs then."
 )
 
@@ -109,7 +109,7 @@ class AutomationsTick:
             else:
                 log.warning(
                     "Ran %d automation(s); %d message(s) wait until the Discord "
-                    "bridge starts (Settings → Messaging in the GAIA app)",
+                    "bridge starts (Settings → Connectors → Messaging in the GAIA app)",
                     len(ran),
                     waiting,
                 )

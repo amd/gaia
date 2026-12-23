@@ -115,7 +115,7 @@ def tier_override() -> Tuple[str, bool]:
     if saved not in TIERS:
         raise ValueError(
             f"{TIER_CONFIG_KEY} in ~/.gaia/config.json is {saved!r}, not a feature "
-            f"tier; set it to one of {sorted(TIERS)} in Settings › Developer, or "
+            f"tier; set it to one of {sorted(TIERS)} in Settings › Advanced, or "
             "remove it to follow the model."
         )
     return saved, False

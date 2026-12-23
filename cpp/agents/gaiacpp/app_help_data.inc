@@ -2474,7 +2474,7 @@ constexpr SectionEntry kSections[] = {
      "**Usage** in the sidebar shows what the models on this PC and in the cloud\n"
          "have answered over the last 7, 30 or 90 days. It stays on this PC.\n"
          "\n"
-         "- **Answers**, **Tokens**, **Cloud spend** and **Saved by running local** at\n"
+         "- **Answers**, **Tokens**, **Cloud spend** and the tokens **Run on this PC** at\n"
          "  the top. Cloud spend is priced the same way as\n"
          "  the monthly total.\n"
          "- **Tokens per day**, split between this PC and the cloud.\n"
@@ -2486,13 +2486,18 @@ constexpr SectionEntry kSections[] = {
          "  chat grows, and answers too short to time are left out. A day more than 15% slower than the two weeks before it is\n"
          "  marked **Slower**, which can point to a busy or hot PC.\n"
          "- A table of each model: where it runs, its answers, tokens, speed, wait for\n"
-         "  the first word, and its cost or saving.",
+         "  the first word, and its cost, or its saving once you price local work.",
      "",
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 See your usage over time \342\200\272 How Saved by running local is worked out",
-     "**Saved by running local** prices what this PC answered at a cloud model's\n"
-         "list price, which you pick at the top (the cheapest listed model by default).\n"
+     "Work on this PC costs nothing per answer, so Usage puts no price on it. To see\n"
+         "what it would have cost in the cloud, pick a cloud model under\n"
+         "**Price local work as** at the top. GAIA keeps your choice until you go back to\n"
+         "**Don't price local work**.\n"
+         "\n"
+         "**Saved by running local** then prices what this PC answered at that model's\n"
+         "list price.\n"
          "It's billed the way a cloud provider bills: new prompt text at the input\n"
          "price, context re-sent from earlier turns at the cached price, and the answer\n"
          "at the output price. The panel of the same name shows each line of the sum.\n"

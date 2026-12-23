@@ -3654,7 +3654,7 @@ export const enMessages = {
     'gpu.copyAria': 'Copy {what}',
     'gpu.copyFailed': 'Couldn’t copy: {reason}. Select the text and copy it instead.',
 
-    // Settings > Model: the models on this PC, downloads
+    // Settings > Models > Model provider: the models on this PC, downloads
     'settings.models.title': 'Models on this PC',
     'settings.models.warn.kept': '{name} stays on this PC. Unticking it only stops setup from downloading it again; Remove deletes it.',
     'settings.models.warn.vision': 'Without {name}, GAIA can’t read images or screenshots. Tick it to download it.',
@@ -4294,7 +4294,7 @@ export const enMessages = {
     'banner.serverStopped': "The model server isn't answering.",
     'server.chosenServerAt': 'The model server GAIA uses is at {address}.',
     'server.otherServerStart': "GAIA doesn't run this model server, so it can't start it. Start it the way you usually do.",
-    'server.engineStartFailed': "The model server isn't answering, so GAIA can't reply yet. It normally starts again on its own, so send your message again in a moment. If it keeps happening, open Settings > Setup and press Run setup again.",
+    'server.engineStartFailed': "The model server isn't answering, so GAIA can't reply yet. It normally starts again on its own, so send your message again in a moment. If it keeps happening, open Settings > Models > Setup and press Run setup again.",
     'server.serverDown': "The model server isn't answering, so GAIA couldn't reply.",
     'server.serverDownHint': 'Send your message again and GAIA will start its model server. If it keeps happening, close GAIA and open it again.',
     'server.otherServerDownHint': "GAIA doesn't run this model server, so it can't start it. Start it the way you usually do, then send your message again.",
@@ -4336,7 +4336,7 @@ export const enMessages = {
     'server.startHint.serviceContext': "If Lemonade is stopped, run `{command}`. In Lemonade's model settings, set the context size to {contextSize} and reload the model. Starting an already running service does not change its context size.",
     'server.startHint.runCommand': 'Run: {command}',
     'server.startHint.macosAppOrCommand': 'Start the Lemonade app from Applications, or run: {command}',
-    'server.startHint.notInstalled': 'Lemonade Server is not installed. Open Settings > Setup and press Run setup again to install it, or point GAIA at an existing install in Settings.',
+    'server.startHint.notInstalled': 'Lemonade Server is not installed. Open Settings > Models > Setup and press Run setup again to install it, or point GAIA at an existing install in Settings.',
     'banner.finishSetup': 'Set up models on this PC, or choose a cloud model in Settings.',
     'banner.serverHung': "The model server isn't answering. It may be busy with another app or loading a model, so GAIA keeps checking.",
     'banner.unreachable': 'Can’t reach GAIA’s assistant.',
@@ -4540,7 +4540,7 @@ export const enMessages = {
     'settings.spend.phoneLowerOnly': 'On your phone you can only lower the limit. Raise or remove it on the PC running GAIA.',
     'settings.spend.how': 'Counts cloud chats in GAIA’s Agent UI at list price, with cached input at its cached rate, as each answer’s cost is. Your provider’s bill is the final word. Turns stopped before any reply aren’t counted, nor are turns that fail before any reply with no usage reported; an answer stopped partway still is, since your provider may bill it. Models with an unknown price, like the AMD LLM Gateway’s, add nothing to the total, but are stopped too once the limit is reached.',
 
-    // Settings > Model: the page itself
+    // Settings > Models > Model provider: the page itself
     'settings.model.inUseTitle': 'Model in use',
     'settings.model.noneInUse': 'No model is chosen yet. Pick one below.',
     'settings.model.waitingServer': 'Waiting for the model server to answer. It may be busy loading a model; this page fills in once it does.',
@@ -4923,6 +4923,7 @@ export const enMessages = {
     'schedules.card.errors': 'Errors: {n}',
     'schedules.card.last': 'Last: {when}',
     'schedules.card.next': 'Next: {when}',
+    'schedules.card.due': 'Due {when}',
     'schedules.card.lastFailed': 'Last run failed: {error}',
     'schedules.finished': 'Scheduled task "{name}" finished',
     'schedules.failed': 'Scheduled task "{name}" failed',
@@ -5405,6 +5406,7 @@ export const enMessages = {
     'usage.days': '{n} days',
     'usage.priceAs': 'Price local work as',
     'usage.lowest': '{model} (lowest listed)',
+    'usage.noPrice': "Don't price local work",
     'usage.loading': 'Reading your usage…',
     'usage.error': 'Couldn\'t read your usage: {reason}',
     'usage.retry': 'Try again',
@@ -5420,6 +5422,8 @@ export const enMessages = {
     'usage.kpi.cloudUnpriced.other': '{n} without a known price',
     'usage.kpi.saved': 'Saved by running local',
     'usage.kpi.savedSub': 'estimate at {model} price',
+    'usage.kpi.localTokens': 'Run on this PC',
+    'usage.kpi.localTokensSub': '{pct}% of all tokens',
     'usage.tokensPerDay': 'Tokens per day',
     'usage.legend.local': 'On this PC',
     'usage.legend.cloud': 'Cloud',

@@ -336,7 +336,7 @@ TEST(SkillUnavailableReasonTest, PromptNamesWhatThisSetupCantDo) {
     EXPECT_NE(full.find("Full-featured agent (gaiapy)"), std::string::npos) << full;
     EXPECT_EQ(full.find("creating pictures"), std::string::npos) << full;
     EXPECT_NE(full.find("install new skills from the skill library"), std::string::npos) << full;
-    EXPECT_NE(full.find("Settings > Skills > Add skills"), std::string::npos) << full;
+    EXPECT_NE(full.find("Settings > Abilities > Skills > Add skills"), std::string::npos) << full;
     const std::string compact = unavailableFeaturesPrompt("Qwen3.5-2B-GGUF", true, false);
     EXPECT_NE(compact.find("Qwen3.5-2B-GGUF, isn't offered creating pictures"), std::string::npos) << compact;
     EXPECT_NE(compact.find("larger model"), std::string::npos) << compact;

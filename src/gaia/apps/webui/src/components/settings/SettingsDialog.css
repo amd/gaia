@@ -148,7 +148,7 @@
     color: var(--text-primary);
 }
 
-/* Settings > About: one link per line. */
+/* Settings > General: one link per line. */
 .settings-about-links {
     display: flex;
     flex-direction: column;

@@ -1,7 +1,7 @@
 /* Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved. */
 /* SPDX-License-Identifier: MIT */
 
-/* Model state, device and fit marks shared by the composer chip, Settings › Model
+/* Model state, device and fit marks shared by the composer chip, Settings › Models › Model provider
    and the sidebar's model status popover. */
 
 /* Anchored in a narrow chip, the menu would shrink to its min-width; grow to fit names up to max-width. */
@@ -196,7 +196,7 @@
     color: var(--text-secondary);
 }
 
-/* Settings › Model: adding a model from a Hugging Face link */
+/* Settings › Models › Model provider: adding a model from a Hugging Face link */
 
 .custom-model-checks {
     display: flex;

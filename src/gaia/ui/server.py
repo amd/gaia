@@ -221,7 +221,7 @@ def _flagship_missing_message(registry) -> str:
     return (
         "The GAIA agent is not installed, so the scheduled task could not run"
         + (f" (it failed to load: {reason})" if reason else "")
-        + ". Open Settings > Setup and press Run setup again, then re-run the "
+        + ". Open Settings > Models > Setup and press Run setup again, then re-run the "
         "scheduled task."
     )
 
@@ -486,8 +486,8 @@ def create_app(
         try:
             harness_router_mod.settle(free_models=False)
         except (GaiaConfigError, ValueError) as e:
-            # Settings › Features reports the same error where it can be fixed.
-            logger.error("Could not apply Settings › Features at startup: %s", e)
+            # Settings › Abilities reports the same error where it can be fixed.
+            logger.error("Could not apply Settings › Abilities at startup: %s", e)
 
         # ── Boot-time initialization via DispatchQueue ──────────────────
         # Replaces the previous fire-and-forget asyncio.create_task() calls

@@ -501,12 +501,12 @@ void GaiaAgent::registerPlanTool() {
 
 const char* GaiaAgent::documentsOffNotice() {
     return "Document search is turned off (--no-documents), so GAIA can't index or search documents. "
-           "Turn it back on under Settings › Features in the Agent UI, or with /features in the TUI.";
+           "Turn it back on under Settings › Abilities in the Agent UI, or with /features in the TUI.";
 }
 
 const char* GaiaAgent::visionOffNotice() {
     return "Image reading is turned off (--no-vision), so GAIA can't look at images. "
-           "Turn it back on under Settings › Features in the Agent UI, or with /features in the TUI.";
+           "Turn it back on under Settings › Abilities in the Agent UI, or with /features in the TUI.";
 }
 
 std::vector<std::string> GaiaAgent::imageFiles(const std::vector<std::string>& paths) {
@@ -1681,7 +1681,7 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "use create_automation, list_automations, edit_automation, pause_automation, resume_automation, "
                       "and remove_automation rather than memory. For one-time reminders with fixed text, pass name, "
                       "at, and say. If create_automation notes that Discord is not connected yet, mention that "
-                      "automations deliver through Discord under Settings > Messaging.")
+                      "automations deliver through Discord under Settings > Connectors > Messaging.")
                 : std::string()) +
            (tools().hasTool("browser_open") && tools().isEnabled("browser_open")
                 ? std::string(
@@ -2610,13 +2610,13 @@ std::string GaiaAgent::systemContext() const {
     }
     if (options_.documentsOff) {
         out << "- Document search is off for this run: nothing is indexed. If the user asks to index or search "
-               "their documents, tell them document search is turned off, and that Settings > Features in the "
+               "their documents, tell them document search is turned off, and that Settings > Abilities in the "
                "app or /features in the terminal UI turns it back on.\n";
     }
     if (options_.visionOff) {
         out << "- Image reading is off for this run: you cannot look at images, photos, screenshots or scans. If "
                "the user asks about one, do not guess at what it shows: tell them image reading is turned off, "
-               "and that Settings > Features in the app or /features in the terminal UI turns it back on.\n";
+               "and that Settings > Abilities in the app or /features in the terminal UI turns it back on.\n";
     }
     if (options_.webOff) {
         out << "- Web access is off for this run. Do not search the web or fetch pages, repositories or "

@@ -56,7 +56,7 @@ export function purgeLegacyAlwaysAllow(): void {
             console.warn(
                 '[notificationStore] Discarded a persisted "always allow" tool list from an ' +
                 'earlier version. Grants now cover one call in one chat and are listed in ' +
-                'Settings → Permissions.'
+                'Settings → Safety and privacy.'
             );
         }
     } catch (err) {

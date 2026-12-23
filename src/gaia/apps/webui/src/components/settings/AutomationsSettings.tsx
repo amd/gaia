@@ -113,7 +113,7 @@ function AutomationCard({ item, busy, onToggle, onRemove }: {
     );
 }
 
-/** Settings > Automations: see, pause, resume and remove what GAIA runs on its own. */
+/** Settings > Abilities > Automations: see, pause, resume and remove what GAIA runs on its own. */
 export function AutomationsSettings() {
     const t = useT();
     const openSettings = useChatStore((s) => s.openSettings);

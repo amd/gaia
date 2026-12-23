@@ -154,7 +154,7 @@ export function DocumentLibrary() {
     const { documents, setDocuments, setShowDocLibrary, openFileBrowserFromLibrary, openSettings,
             currentSessionId, sessions, updateSessionInList,
             draftDocumentIds, addDraftDocuments, removeDraftDocument } = useChatStore();
-    // Document search off under Settings › Features: the server refuses adds, so don't offer them.
+    // Document search off under Settings › Abilities: the server refuses adds, so don't offer them.
     const [docsOff, setDocsOff] = useState(false);
     useEffect(() => {
         let live = true;

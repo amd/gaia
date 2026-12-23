@@ -3652,7 +3652,7 @@ const messages: Messages = {
     'gpu.copyAria': 'نسخ {what}',
     'gpu.copyFailed': 'تعذّر النسخ: {reason}. حدّد النص وانسخه بدلًا من ذلك.',
 
-    // Settings > Model: the models on this PC, downloads
+    // Settings > Models > Model provider: the models on this PC, downloads
     'settings.models.title': 'النماذج على هذا الجهاز',
     'settings.models.warn.kept': 'يبقى {name} على هذا الجهاز. إلغاء تحديده يمنع الإعداد فقط من تنزيله مجددًا؛ «إزالة» تحذفه.',
     'settings.models.warn.vision': 'من دون {name}، لا يستطيع GAIA قراءة الصور أو لقطات الشاشة. حدّده لتنزيله.',
@@ -4291,7 +4291,7 @@ const messages: Messages = {
     'banner.serverStopped': 'خادم النماذج لا يستجيب.',
     'server.chosenServerAt': 'خادم النماذج الذي يستخدمه GAIA موجود على {address}.',
     'server.otherServerStart': 'GAIA لا يشغّل خادم النماذج هذا، لذلك لا يستطيع بدء تشغيله. شغّله بالطريقة التي تعتادها.',
-    'server.engineStartFailed': 'خادم النماذج لا يستجيب، لذلك لا يستطيع GAIA الرد بعد. عادةً يعود للعمل من تلقاء نفسه، فأرسل رسالتك مرة أخرى بعد لحظات. إذا تكرر ذلك، فافتح الإعدادات > الإعداد واضغط تشغيل الإعداد مرة أخرى.',
+    'server.engineStartFailed': 'خادم النماذج لا يستجيب، لذلك لا يستطيع GAIA الرد بعد. عادةً يعود للعمل من تلقاء نفسه، فأرسل رسالتك مرة أخرى بعد لحظات. إذا تكرر ذلك، فافتح الإعدادات > النماذج > الإعداد واضغط تشغيل الإعداد مرة أخرى.',
     'server.serverDown': 'خادم النماذج لا يستجيب، لذلك لم يتمكن GAIA من الرد.',
     'server.serverDownHint': 'أرسل رسالتك مرة أخرى وسيبدأ GAIA تشغيل خادم النماذج الخاص به. إذا تكرر ذلك، فأغلق GAIA وافتحه مرة أخرى.',
     'server.otherServerDownHint': 'GAIA لا يشغّل خادم النماذج هذا، لذلك لا يستطيع بدء تشغيله. شغّله بالطريقة التي تعتادها، ثم أرسل رسالتك مرة أخرى.',
@@ -4333,7 +4333,7 @@ const messages: Messages = {
     'server.startHint.serviceContext': 'إذا كان Lemonade متوقفًا، فنفّذ `{command}`. في إعدادات النموذج في Lemonade، عيّن حجم السياق إلى {contextSize} وأعد تحميل النموذج. بدء خدمة تعمل أصلًا لا يغيّر حجم سياقها.',
     'server.startHint.runCommand': 'نفّذ: {command}',
     'server.startHint.macosAppOrCommand': 'شغّل تطبيق Lemonade من مجلد التطبيقات، أو نفّذ: {command}',
-    'server.startHint.notInstalled': 'خادم Lemonade غير مثبّت. افتح الإعدادات > الإعداد وشغّل الإعداد مرة أخرى لتثبيته، أو وجّه GAIA إلى تثبيت موجود في الإعدادات.',
+    'server.startHint.notInstalled': 'خادم Lemonade غير مثبّت. افتح الإعدادات > النماذج > الإعداد وشغّل الإعداد مرة أخرى لتثبيته، أو وجّه GAIA إلى تثبيت موجود في الإعدادات.',
     'banner.finishSetup': 'أعدّ النماذج على هذا الجهاز، أو اختر نموذجًا سحابيًا من الإعدادات.',
     'banner.serverHung': 'خادم النماذج لا يستجيب. قد يكون مشغولًا بتطبيق آخر أو بتحميل نموذج، لذا يواصل GAIA التحقق.',
     'banner.unreachable': 'تعذّر الوصول إلى مساعد GAIA.',
@@ -4535,7 +4535,7 @@ const messages: Messages = {
     'settings.spend.phoneLowerOnly': 'يمكنك من هاتفك خفض الحد فقط. ارفعه أو أزِله من الكمبيوتر الذي يشغّل GAIA.',
     'settings.spend.how': 'يحسب المحادثات السحابية في واجهة GAIA بسعر القائمة، مع احتساب المدخلات المخزّنة مؤقتًا بسعرها المخفّض، كما تُحسب تكلفة كل إجابة. فاتورة المزوّد هي المرجع النهائي. لا تُحتسب الأدوار التي تتوقف قبل أي رد، ولا التي تفشل قبل أي رد دون الإبلاغ عن استخدام؛ أما الإجابة التي تُوقفها في منتصفها فتُحتسب، لأن المزوّد قد يحاسب عليها. النماذج ذات السعر غير المعروف، مثل AMD LLM Gateway، لا تضيف شيئًا إلى المجموع، لكنها تتوقف أيضًا عند بلوغ الحد.',
 
-    // Settings > Model: the page itself
+    // Settings > Models > Model provider: the page itself
     'settings.model.inUseTitle': 'النموذج المستخدم',
     'settings.model.noneInUse': 'لم يُختر نموذج بعد. اختر واحدًا أدناه.',
     'settings.model.waitingServer': 'في انتظار رد خادم النماذج. قد يكون مشغولًا بتحميل نموذج، وستكتمل هذه الصفحة عندما يرد.',
@@ -4918,6 +4918,7 @@ const messages: Messages = {
     'schedules.card.errors': 'الأخطاء: {n}',
     'schedules.card.last': 'آخر تشغيل: {when}',
     'schedules.card.next': 'التشغيل التالي: {when}',
+    'schedules.card.due': 'مستحق {when}',
     'schedules.card.lastFailed': 'فشل آخر تشغيل: {error}',
     'schedules.finished': 'انتهت المهمة المجدولة «{name}»',
     'schedules.failed': 'فشلت المهمة المجدولة «{name}»',
@@ -5399,6 +5400,7 @@ const messages: Messages = {
     'usage.days': '{n} يومًا',
     'usage.priceAs': 'تسعير العمل المحلي بسعر',
     'usage.lowest': '{model} (الأقل سعرًا)',
+    'usage.noPrice': 'دون تسعير العمل المحلي',
     'usage.loading': 'جارٍ قراءة استخدامك…',
     'usage.error': 'تعذّرت قراءة استخدامك: {reason}',
     'usage.retry': 'إعادة المحاولة',
@@ -5414,6 +5416,8 @@ const messages: Messages = {
     'usage.kpi.cloudUnpriced.other': 'بلا سعر معروف: {n}',
     'usage.kpi.saved': 'الموفَّر بالتشغيل المحلي',
     'usage.kpi.savedSub': 'تقدير بسعر {model}',
+    'usage.kpi.localTokens': 'عولج على هذا الجهاز',
+    'usage.kpi.localTokensSub': '{pct}% من كل الرموز',
     'usage.tokensPerDay': 'الرموز في اليوم',
     'usage.legend.local': 'على هذا الجهاز',
     'usage.legend.cloud': 'السحابة',

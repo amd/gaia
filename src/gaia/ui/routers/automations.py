@@ -1,12 +1,12 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Settings → Automations: list, pause, resume and remove what GAIA runs on its own.
+"""Settings → Abilities → Automations: list, pause, resume and remove what GAIA runs on its own.
 
 Reads and writes the same store as ``gaia automation`` (``gaia.automations.
 store``), so the app, the terminal and chat always show the same list. A
 change made here is the user's own click, so it asks nothing further.
 
-**Local-PC only**, like Settings → Messaging: a trigger's check is a command
+**Local-PC only**, like Settings → Connectors → Messaging: a trigger's check is a command
 that runs on this PC, and its prompts can carry private detail.
 """
 

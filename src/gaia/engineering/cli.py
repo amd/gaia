@@ -86,7 +86,7 @@ def _fix(args) -> None:
     if not (args.developer_mode or developer_mode.is_requested()):
         raise PermissionError(
             "Fixing GAIA's own code needs developer mode. Turn it on in Settings › "
-            "Developer (or /developer in the terminal UI), or pass --developer-mode."
+            "Advanced (or /developer in the terminal UI), or pass --developer-mode."
         )
     result = coder.start_fix(
         args.problem,

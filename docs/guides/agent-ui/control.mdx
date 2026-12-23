@@ -394,7 +394,7 @@ it.
 **Usage** in the sidebar shows what the models on this PC and in the cloud
 have answered over the last 7, 30 or 90 days. It stays on this PC.
 
-- **Answers**, **Tokens**, **Cloud spend** and **Saved by running local** at
+- **Answers**, **Tokens**, **Cloud spend** and the tokens **Run on this PC** at
   the top. Cloud spend is priced the same way as
   [the monthly total](#cloud-cost-and-limits).
 - **Tokens per day**, split between this PC and the cloud.
@@ -406,14 +406,19 @@ have answered over the last 7, 30 or 90 days. It stays on this PC.
   chat grows, and answers too short to time are left out. A day more than 15% slower than the two weeks before it is
   marked **Slower**, which can point to a busy or hot PC.
 - A table of each model: where it runs, its answers, tokens, speed, wait for
-  the first word, and its cost or saving.
+  the first word, and its cost, or its saving once you price local work.
 
 </Accordion>
 
 <Accordion title="How Saved by running local is worked out">
 
-**Saved by running local** prices what this PC answered at a cloud model's
-list price, which you pick at the top (the cheapest listed model by default).
+Work on this PC costs nothing per answer, so Usage puts no price on it. To see
+what it would have cost in the cloud, pick a cloud model under
+**Price local work as** at the top. GAIA keeps your choice until you go back to
+**Don't price local work**.
+
+**Saved by running local** then prices what this PC answered at that model's
+list price.
 It's billed the way a cloud provider bills: new prompt text at the input
 price, context re-sent from earlier turns at the cached price, and the answer
 at the output price. The panel of the same name shows each line of the sum.

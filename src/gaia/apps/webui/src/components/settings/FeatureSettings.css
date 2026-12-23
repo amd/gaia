@@ -1,4 +1,4 @@
-/* Settings › Features: Automatic and three mode cards, then a switch per part. */
+/* Settings › Abilities: Automatic and three mode cards, then a switch per part. */
 .features-modes {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));

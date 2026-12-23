@@ -5134,7 +5134,7 @@ TEST_F(GaiacppSidecar, ASavedThinkingLevelTheModelNoLongerTakesStopsTheTurnWithT
         ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "error")) << t.describe();
         const std::string told = t.events().back().value("detail", "");
         EXPECT_NE(told.find(why), std::string::npos) << told;
-        EXPECT_NE(told.find("in Settings > Agent."), std::string::npos) << told;
+        EXPECT_NE(told.find("in Settings > Models."), std::string::npos) << told;
     }
     EXPECT_TRUE(modelRequests().empty()) << "a level the model refuses never reaches it";
 }
@@ -5144,7 +5144,7 @@ TEST_F(GaiacppSidecar, WithNoModelToReadImagesThePictureGoesNowhereAndTheUserIsT
     fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", pic);
     const std::string why =
         "GAIA can't read this image yet: it reads images with Gemma-4-E4B-it-GGUF, which isn't downloaded. "
-        "Download it under Settings > Model provider > Manage downloads and disk space, then ask again.";
+        "Download it under Settings > Models > Model provider > Manage downloads and disk space, then ask again.";
     mock().pushResponse(toolReply("analyze_image", {{"path", pic.string()}, {"question", "What is it?"}}));
     mock().pushResponse(answerReply("I can't read it: the image model isn't downloaded."));
     ASSERT_NO_FATAL_FAILURE(startSidecar());

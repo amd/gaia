@@ -74,7 +74,7 @@
 .drop-zone.is-off { cursor: not-allowed; opacity: 0.55; }
 .drop-zone.is-off:hover { border-color: var(--border); background: none; color: var(--text-secondary); }
 
-/* Document search is off under Settings › Features. */
+/* Document search is off under Settings › Abilities. */
 .doc-features-off {
     display: flex;
     flex-direction: column;

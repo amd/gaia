@@ -5629,7 +5629,7 @@ interface ModelPageOptions {
     fireworks?: Record<string, unknown>;
     localOnly?: boolean;
     agent?: AgentProgramsAnswers;
-    /** Settings › Agent (the agent, the model in use, its context and thinking) or Model provider. */
+    /** Settings › Models (the agent, the model in use, its context and thinking) or Model provider. */
     section?: 'agent' | 'model';
 }
 
@@ -5788,7 +5788,7 @@ for (const locale of ['ar', 'en']) {
             expect(await audit(page)).toEqual([]);
         });
 
-        test('Settings › Agent shows the model in use with its context and thinking controls in view', async ({ page }) => {
+        test('Settings › Models shows the model in use with its context and thinking controls in view', async ({ page }) => {
             await openModelPage(page, locale, { section: 'agent' });
             await expect(page.locator('#ctx-size')).toBeVisible();
             await expect(page.locator('#thinking-level')).toBeVisible();
@@ -6179,7 +6179,7 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
-// Settings › Privacy › Delete old chats: on, then saved with chats deleted.
+// Settings › Safety and privacy › Delete old chats: on, then saved with chats deleted.
 for (const locale of ['ar', 'en']) {
     test(`old-chat deletion (${locale})`, async ({ page }) => {
         await open(page, '', locale, withSettingsPanes);
@@ -6200,7 +6200,7 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
-// Settings › Features: the mode cards, the part switches and their notes, in each state.
+// Settings › Abilities: the mode cards, the part switches and their notes, in each state.
 async function openFeatures(page: Page, locale: string, view: Record<string, unknown>, put?: { status: number; json: unknown }): Promise<void> {
     await open(page, '', locale, (p) => withHarness(p, view, put));
     const sidebar = page.getByRole('button', { name: /Open sidebar/ });
@@ -6661,7 +6661,7 @@ for (const locale of ['en', 'ar']) {
     });
 }
 
-/** Settings › Model provider's run-mode cards, opened from the run-mode menu's Customize (the way in at every width). */
+/** Settings › Models › Model provider's run-mode cards, opened from the run-mode menu's Customize (the way in at every width). */
 async function openRunModes(page: Page, locale: string, before: (page: Page) => Promise<void>, theme: 'light' | 'dark' = 'light'): Promise<void> {
     await open(page, '', locale, before, theme);
     await modeChip(page).click();
@@ -13259,7 +13259,7 @@ const MODEL_SERVER_EXPERIMENTAL = {
 
 for (const locale of ['ar', 'en']) {
     for (const on of [true, false]) {
-        test(`Experimental backends in Settings › Model server, ${on ? 'on with untested backends tagged' : 'asking before it turns on'} (${locale})`, async ({ page }) => {
+        test(`Experimental backends in Settings › Advanced › Model server, ${on ? 'on with untested backends tagged' : 'asking before it turns on'} (${locale})`, async ({ page }) => {
             const info = on ? MODEL_SERVER_EXPERIMENTAL : {
                 ...MODEL_SERVER_EXPERIMENTAL, available_backends: MODEL_SERVER_EXPERIMENTAL.available_backends.slice(0, 1),
                 preferred_backend: null, preferred_backend_tested: true, experimental_backends: false,

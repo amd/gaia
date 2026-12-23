@@ -544,7 +544,7 @@ def _forget_saved(gid: str) -> None:
             detail=(
                 "That prompt closed before your answer reached it, and the rule "
                 f"saved for every chat couldn't be taken back ({exc}). Remove it "
-                "in Settings › Permissions."
+                "in Settings › Safety and privacy."
             ),
         ) from exc
     session_permissions.saved_grants_changed(
@@ -1708,7 +1708,7 @@ async def retry_with(
         raise HTTPException(
             status_code=400,
             detail="Local only is on, so Retry with… can't use a cloud model. "
-            "Turn it off in Settings › Privacy, or pick a model on this PC.",
+            "Turn it off in Settings › Safety and privacy, or pick a model on this PC.",
         )
     try:
         local = same_cloud or await asyncio.to_thread(_runs_on_this_pc, request.model)
@@ -1720,7 +1720,7 @@ async def retry_with(
             status_code=503,
             detail="Retry with… couldn't confirm the model runs on this PC because "
             "Lemonade's model list didn't load. Check that Lemonade is running in "
-            "Settings > Setup, then try again.",
+            "Settings > Models > Setup, then try again.",
         ) from exc
     if not local:
         raise HTTPException(

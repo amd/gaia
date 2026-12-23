@@ -42,7 +42,7 @@ def _delivery_note() -> str:
         return " It arrives in your Discord DM."
     return (
         " Nothing delivers it yet: automations reach you through Discord, so "
-        "connect it under Settings → Messaging in the GAIA app."
+        "connect it under Settings → Connectors → Messaging in the GAIA app."
     )
 
 

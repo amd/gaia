@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** Settings > Automations: what GAIA runs on its own (`/api/automations`). */
+/** Settings > Abilities > Automations: what GAIA runs on its own (`/api/automations`). */
 
 import { apiFetch, UI_HEADER } from './api';
 

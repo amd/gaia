@@ -33,7 +33,7 @@ function usable(m: ProviderModel, remote: boolean): boolean {
 
 /**
  * Where GAIA runs: Local, AMD LLM Gateway and Cloud side by side, what serves each
- * capability, and Reset to defaults: the top of Settings › Model provider.
+ * capability, and Reset to defaults: the top of Settings › Models › Model provider.
  */
 export function RunModeSettings() {
     const t = useT();

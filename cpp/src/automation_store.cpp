@@ -421,7 +421,7 @@ bool tokenizeCommand(const std::string& command, std::vector<std::string>& out) 
 std::string deliveryNote(bool paired) {
     if (paired) return " It arrives in your Discord DM.";
     return " Nothing delivers it yet: automations reach you through Discord, so connect it under "
-           "Settings > Messaging in the GAIA app.";
+           "Settings > Connectors > Messaging in the GAIA app.";
 }
 
 std::string creationMessage(const Automation& item, double nowEpoch, bool paired) {
