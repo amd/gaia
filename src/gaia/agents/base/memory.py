@@ -7169,18 +7169,16 @@ class MemoryMixin(ProceduralMemoryMixin):
             time_from: str = "",
             time_to: str = "",
         ) -> dict:
-            """Search or browse memory — a search engine and a filtered list in one.
+            """Search or browse memory: a search engine and a filtered list in one.
 
-            This chat answers first: when the conversation already holds the
-            answer, answer from it and do not search. Use this for what the chat
-            does not hold, such as an earlier chat or a saved detail the user
-            asks about.
+            This chat answers first: if the conversation already holds the
+            answer, use it and do not search. Use this for what the chat does
+            not hold, such as an earlier chat or a saved detail the user asks
+            about.
 
             With query=, runs hybrid semantic + keyword search. Without it,
-            lists every entry matching the filters — use that to list, browse,
-            or count rather than to find one specific memory. A bare recall()
-            lists the recent non-sensitive memories about the user, the ones
-            Memory > About you shows.
+            lists entries matching the filters, to list, browse or count.
+            A bare recall() lists the recent non-sensitive memories.
 
             Args:
                 query: Free-text search; enables hybrid search mode.
