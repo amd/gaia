@@ -195,33 +195,6 @@ func authorizedRequest(pcId: String, url: String, headers: [String: String]) thr
   return (request, pin)
 }
 
-/// Opens a WebSocket to the paired PC: `url` must be `wss://` on one of its saved origins, with no query or user
-/// info, and the device token goes only in the upgrade's Authorization header.
-func openPinnedSocket(pcId: String, url: String, events: PinnedSocketEvents) throws -> PinnedSocket {
-  guard var parts = URLComponents(string: url), parts.scheme?.lowercased() == "wss" else {
-    throw transportError("origin_mismatch", "A voice connection goes to the paired PC's wss:// address only.")
-  }
-  guard parts.query == nil, parts.user == nil, parts.password == nil, parts.fragment == nil else {
-    throw transportError(
-      "origin_mismatch", "A voice address carries no query or user info, so the connection wasn't opened.")
-  }
-  // The saved origins are https; the upgrade is checked against them under that scheme, then dialed as checked.
-  parts.scheme = "https"
-  guard let checked = parts.string else {
-    throw transportError("origin_mismatch", "That address isn't the paired PC's, so the connection wasn't opened.")
-  }
-  let (authorized, pin) = try authorizedRequest(pcId: pcId, url: checked, headers: [:])
-  parts.scheme = "wss"
-  guard let dialed = parts.url else {
-    throw transportError("origin_mismatch", "That address isn't a valid wss:// address, so the connection wasn't opened.")
-  }
-  var request = authorized
-  request.url = dialed
-  let socket = PinnedSocket(pin: pin, events: events)
-  socket.open(request)
-  return socket
-}
-
 private func describe(_ response: HTTPURLResponse) -> [String: Any] {
   var headers: [String: String] = [:]
   for (name, value) in response.allHeaderFields {

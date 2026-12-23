@@ -34,7 +34,7 @@ private func constantTimeEqual(_ a: Data, _ b: Data) -> Bool {
 }
 
 /// Answers a TLS challenge by the pin alone: the leaf's SHA-256 must match, and nothing else about the certificate
-/// is checked. Every pinned connection (PinnedRequest, PinnedSocket) answers its challenges here; `onMismatch` runs
+/// is checked. Every pinned connection answers its challenges here; `onMismatch` runs
 /// before the challenge is refused, so the failure that follows is already named.
 func answerByPin(
   _ challenge: URLAuthenticationChallenge, pin: Data, onMismatch: () -> Void,
