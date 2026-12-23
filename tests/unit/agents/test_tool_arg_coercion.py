@@ -23,6 +23,7 @@ rather than passed through to fail somewhere deeper.
 from __future__ import annotations
 
 import inspect
+from typing import List, Optional, Union
 
 import pytest
 
@@ -82,6 +83,64 @@ class TestNumbersArriveAsStrings:
     def test_a_number_for_a_string_parameter(self, host):
         args, err = host._coerce_tool_args("t", _sig(sample), {"path": 42})
         assert err is None and args["path"] == "42"
+
+
+def optional_sample(
+    path: str,
+    start_line: Optional[int] = None,
+    ratio: float | None = None,
+    force: Optional[bool] = None,
+    note: Optional[str] = None,
+):
+    """The shape of ``read_file``: numbers and flags that may be left out."""
+
+
+class TestOptionalNumbersAndFlags:
+    """``read_file(start_line="8380")`` failed every retry with "'<' not supported"
+    and blocked editing too, since a file must be read before it is edited."""
+
+    @pytest.mark.parametrize(
+        "sent,expected",
+        [
+            ({"start_line": "8380"}, {"start_line": 8380}),
+            ({"ratio": "0.25"}, {"ratio": 0.25}),
+            ({"force": "false"}, {"force": False}),
+            ({"start_line": "null"}, {"start_line": None}),
+            ({"start_line": ""}, {"start_line": None}),
+            ({"start_line": 5, "force": True}, {"start_line": 5, "force": True}),
+        ],
+    )
+    def test_fitted_to_the_declared_type(self, host, sent, expected):
+        args, err = host._coerce_tool_args("t", _sig(optional_sample), sent)
+        assert err is None and args == expected
+        assert [type(v) for v in args.values()] == [type(v) for v in expected.values()]
+
+    def test_a_word_where_a_number_belongs_is_refused(self, host):
+        _, err = host._coerce_tool_args(
+            "t", _sig(optional_sample), {"start_line": "soon"}
+        )
+        assert err is not None and "start_line" in err and "int" in err
+
+    def test_optional_text_is_left_alone(self, host):
+        sent = {"note": ["a", "b"]}
+        args, err = host._coerce_tool_args("t", _sig(optional_sample), dict(sent))
+        assert err is None and args == sent
+
+    @pytest.mark.parametrize(
+        "annotation,expected",
+        [
+            (Optional[int], (int, True)),
+            (Union[None, float], (float, True)),
+            (bool | None, (bool, True)),
+            ("None | int", (int, True)),
+            (int, (int, False)),
+            (Optional[List[int]], (None, False)),
+            (Union[int, str], (None, False)),
+            ("Optional[Dict[str, int]]", (None, False)),
+        ],
+    )
+    def test_which_annotations_are_fitted(self, annotation, expected):
+        assert Agent._coercion_target(annotation) == expected
 
 
 class TestAlreadyCorrectValuesAreUntouched:
