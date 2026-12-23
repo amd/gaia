@@ -394,6 +394,8 @@ export const MODEL_THINKING = {
 
 const ROUTES: Record<string, unknown> = {
     'GET /setup/plan': VISION_PLAN,
+    // Settings opens Connectors on the way to Messaging and Devices.
+    'GET /connectors/agent-mcps': { agent_mcps: [] },
     'GET /sessions': { sessions: SESSIONS, total: SESSIONS.length },
     // Typing in the sidebar search asks for matches after a short pause.
     'GET /sessions/search': { query: '', results: [], truncated: false },
