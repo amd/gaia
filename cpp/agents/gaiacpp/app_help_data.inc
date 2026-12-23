@@ -1107,7 +1107,8 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Type while GAIA works \342\200\272 Stopped answers: Continue and Try again",
      "A stopped answer keeps what it wrote so far. **Continue** asks GAIA to carry on\n"
-         "from there, and **Try again** asks the question afresh.\n"
+         "from there, and **Try again** asks the question afresh. The stopped answer goes away only\n"
+         "once the new one is finished.\n"
          "\n"
          "If the model server stops while GAIA is answering, the reply also keeps what it\n"
          "wrote, with a line under it saying the model server stopped. Send your message\n"
@@ -1125,16 +1126,23 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Edit a message or try again",
-     "Hover a sent message and choose **Edit message**, change it and press Enter: GAIA answers the edited message. **Try again** on the latest answer asks the same question again.",
+     "Hover a sent message and choose **Edit message**, change it and press Enter: GAIA answers the edited message. **Try again** on the latest answer asks the same question again. The answer you had stays until the new one is finished.",
      "",
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Edit a message or try again \342\200\272 Edit shortcuts and what gets replaced",
      "To fix a sent message, hover it and choose **Edit message**, or press the up\n"
          "arrow in an empty message box to open your last one. Change the text and press\n"
-         "Enter: GAIA answers the edited message, and the turns after it are replaced.\n"
-         "Escape leaves the message as it was. **Try again** on the latest answer asks\n"
-         "the same question again with the same model.",
+         "Enter: once GAIA has answered the edited message, that answer replaces the old\n"
+         "one and the turns after it. Escape leaves the message as it was. **Try again** on\n"
+         "the latest answer asks the same question again with the same model.\n"
+         "\n"
+         "If the new answer never finishes, nothing is lost: your spending limit was\n"
+         "reached, the provider or your connection failed, you pressed Stop, or GAIA\n"
+         "closed. The earlier answer and the turns after it come back, with their file\n"
+         "changes still undoable, and the failed try is shown under them with the reason\n"
+         "and \"Your earlier answer is still above.\" Press **Try again** there to ask once\n"
+         "more. An answer you stop partway is kept too, below the earlier one.",
      "",
      ""},
     {"agent_ui",
@@ -3128,7 +3136,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Close, quit and restart \342\200\272 What happens to work in progress, by case",
-     "A command the reply ran may have started work that keeps going without GAIA, such as a job running in the background. Such a reply says so and offers **Continue** beside Try again. Continue keeps the reply and asks GAIA to pick up from what it already did: GAIA reads the commands it ran and the end of what each printed, so it can check on that job instead of starting a second one. Try again deletes the reply and asks the question from the start.",
+     "A command the reply ran may have started work that keeps going without GAIA, such as a job running in the background. Such a reply says so and offers **Continue** beside Try again. Continue keeps the reply and asks GAIA to pick up from what it already did: GAIA reads the commands it ran and the end of what each printed, so it can check on that job instead of starting a second one. Try again asks the question from the start, and the new answer replaces the reply once it is finished.",
      "",
      ""},
     {"agent_ui",
