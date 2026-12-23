@@ -5107,6 +5107,14 @@ constexpr SectionEntry kSections[] = {
          "delivery fails you are told why, and the text goes back to the queue (or to the\n"
          "composer, if the turn has already ended) rather than disappearing.\n"
          "\n"
+         "A message can be as long as you like: the composer never cuts it. Text the model\n"
+         "has no room for is still limited by the model's context window.\n"
+         "\n"
+         "If the agent stops unexpectedly, what it had written stays in the conversation\n"
+         "and your next message starts it again, without the earlier messages. The error\n"
+         "names a log, `~/.gaia/logs/agent-exit.log`, with the last lines the agent wrote;\n"
+         "attach it to a bug report.\n"
+         "\n"
          "Mid-turn messages need agent contract 2.15 or newer. On an older one `Enter`\n"
          "queues as before, and the TUI says so with the command to update.",
      "",

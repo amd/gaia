@@ -48,6 +48,11 @@ struct GAIA_API Automation {
 inline constexpr const char* kDesktopAppOnlyNote =
     "This shows up in the GAIA desktop app, not in this terminal. If the app is closed, it shows the next time you open it.";
 
+/// The same card's note when nothing here can deliver it: no GAIA app has used this data folder.
+inline constexpr const char* kNothingDeliversNote =
+    "Nothing here can deliver this yet: the GAIA desktop app has never been opened with this data folder, and "
+    "Discord isn't connected. It is saved, and waits until the GAIA desktop app is opened.";
+
 class GAIA_API AutomationStore {
 public:
     static constexpr int kMaxAutomations = 25;
@@ -158,9 +163,13 @@ public:
     /// Whether automations also reach the user's Discord DM: Discord is paired.
     bool reachesDiscord() const;
 
+    /// Whether GAIA's desktop app is installed for, or has ever used, this data folder.
+    bool reachesDesktopApp() const;
+
 private:
     std::string resolvePath() const;
     bool discordPaired(const std::string& storePath) const;
+    static bool desktopAppUsed(const std::string& storePath);
     CheckResult executeTrialCheck(const std::string& command) const;
     static void dropWaitingFor(const std::string& storePath, const std::string& automationId);
     static std::optional<Automation> dropWaitingById(const std::string& storePath, const std::string& deliveryId);
