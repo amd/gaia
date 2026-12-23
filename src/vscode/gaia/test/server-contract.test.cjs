@@ -154,3 +154,10 @@ test('advertised limits are the server\'s, and modest when it gives none', async
         .provideLanguageModelChatInformation({ silent: true }, running);
     assert.deepEqual(infos.map((i) => [i.maxInputTokens, i.maxOutputTokens]), [[32768, 16384], [8192, 4096]]);
 });
+
+test('a chat too long for the model says how long, the limit and what to do', async (t) => {
+    const messages = [{ role: 1, content: [new LanguageModelTextPart('word '.repeat(2000))] }];
+    const { error, sent } = await chat(t, [STOP], { messages });
+    assert.equal(sent, undefined);
+    assert.match(error?.message ?? '', /needs about \d{4} tokens, and gaia holds 1000\. Start a new chat/);
+});

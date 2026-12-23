@@ -315,7 +315,10 @@ export class GaiaChatModelProvider implements LanguageModelChatProvider {
             const tokenLimit = Math.max(1, model.maxInputTokens);
             if (inputTokenCount + toolTokenCount > tokenLimit) {
                 console.error("[GAIA Model Provider] Message exceeds token limit", { total: inputTokenCount + toolTokenCount, tokenLimit });
-                throw new Error("Message exceeds token limit.");
+                throw new Error(
+                    `This chat needs about ${inputTokenCount + toolTokenCount} tokens, and ${model.name || model.id} holds ${tokenLimit}. ` +
+                    "Start a new chat, attach less, or load the model with a larger context window."
+                );
             }
 
             requestBody = {
