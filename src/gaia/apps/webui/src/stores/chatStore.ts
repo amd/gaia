@@ -191,6 +191,8 @@ export interface QuestionOption {
 
 export interface LiveQuestion {
     sessionId: string;
+    /** When this window was told of it (ms). */
+    openedAt: number;
     expiresAt: number | null;
     /** Lets the message box answer it: the choices, and whether any text will do. */
     options?: QuestionOption[];
@@ -795,6 +797,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
                 ...state.liveQuestions,
                 [requestId]: {
                     sessionId,
+                    openedAt: Date.now(),
                     expiresAt: timeoutSeconds != null && timeoutSeconds > 0 ? Date.now() + timeoutSeconds * 1000 : null,
                     ...shape,
                 },

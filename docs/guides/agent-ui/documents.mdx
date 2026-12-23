@@ -516,7 +516,8 @@ A step that never ran says why. "You declined" means you said no at a prompt,
 "Timed out" means nobody answered it, "Not run, not needed for this request"
 means GAIA judged the step unnecessary, and "Blocked by GAIA" means one of
 GAIA's own rules stopped it without asking. A finished turn's line says how many
-steps failed, for example "Ran 3 commands, 1 failed".
+steps failed, for example "Ran 3 commands, 1 failed". It counts only the files
+GAIA really wrote. A save cut off when GAIA closed says it "didn't finish".
 
 </Accordion>
 
@@ -540,7 +541,8 @@ The sidebar lists your chats under search, **New chat**, **Memory**, **Usage**, 
   **Documents** and **Skills**, then your chats. Memory opens as a page;
   Scheduled and Documents open as dialogs over your chat; Connectors and
   Skills open their tabs in Settings.
-  **Needs you** at the top holds chats waiting on a permission or a question;
+  **Needs you** at the top holds chats waiting on a permission or a question, and a chat
+  leaves it once there is nothing left to answer: you answered, the time ran out, or the turn ended;
   **Pinned** comes next, then Today, Yesterday, Previous 7 days
   and older. A mark and a word on each chat say how it stands: **Working**,
   **Needs your OK**, **Has a question**, **Ready**, **Stopped** or **Failed**. A finished chat keeps
@@ -664,5 +666,6 @@ you from it stays under **About you** in Memory. The chat menus and the
 | `Ctrl+Shift+B` | Show or hide the [browser pane](/guides/agent-ui/desktop#browser-pane) (desktop app) |
 | `Ctrl+Shift+S` | [Select an element](/guides/agent-ui/desktop#send-page-elements-to-the-chat) in the browser pane |
 | `` Ctrl+` `` | Show or hide the [terminal](/guides/agent-ui/desktop#terminal) (desktop app) |
+| `Ctrl` and `+`, `-` or `0` | [Zoom](/guides/agent-ui/desktop#text-size-and-zoom) in, out or back to normal size (desktop app) |
 
 On macOS, press `⌘` where this table says `Ctrl`; the app labels its shortcuts that way there. `Ctrl+/` lists every shortcut.

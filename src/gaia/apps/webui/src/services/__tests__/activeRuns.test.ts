@@ -6,8 +6,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUSY_INTERVAL_MS, IDLE_MAX_MS, refreshActiveRuns, startActiveRunsPoll } from '../activeRuns';
 import { useChatStore } from '../../stores/chatStore';
+import { selectPromptingSessionIds, useNotificationStore } from '../../stores/notificationStore';
+import { buildTrayActivity } from '../../utils/trayActivity';
 import * as api from '../api';
-import type { Session } from '../../types';
+import type { GaiaNotification } from '../../types/agent';
+import type { ActiveRuns, Session } from '../../types';
 
 vi.mock('../api');
 const mockedApi = vi.mocked(api);
@@ -69,6 +72,103 @@ describe('a turn that ended', () => {
         useChatStore.setState({ currentSessionId: 'a' });
         await refreshActiveRuns();
         expect(mockedApi.getSession).not.toHaveBeenCalled();
+    });
+});
+
+describe('a chat that waited on the user', () => {
+    const chat = { id: 'a', title: 'A', updated_at: '' } as Session;
+    const WAITING: ActiveRuns = { session_ids: ['a'], queued: [], awaiting_user: { a: 'permission' } };
+    const ASKING: ActiveRuns = { session_ids: ['a'], queued: [], awaiting_user: { a: 'question' } };
+    const prompt = (): GaiaNotification => ({
+        id: 'p-1', type: 'permission_request', agentId: 'a', agentName: 'GAIA', sessionId: 'a', title: 'Save 2 new files?',
+        message: '', timestamp: Date.now(), read: false, dismissed: false, priority: 'high', tool: 'write_file',
+    });
+    const prompting = () => selectPromptingSessionIds(useNotificationStore.getState());
+    const questions = () => Object.keys(useChatStore.getState().liveQuestions);
+    const trayNeedsYou = () => {
+        const chatState = useChatStore.getState();
+        return buildTrayActivity({
+            ...chatState, setupRunning: false, notifications: useNotificationStore.getState().notifications,
+        }).needsYou;
+    };
+    const poll = async (runs: ActiveRuns) => {
+        await advance(10);
+        mockedApi.getActiveRuns.mockResolvedValue(runs);
+        await refreshActiveRuns();
+    };
+
+    beforeEach(async () => {
+        useChatStore.setState({ sessions: [chat], currentSessionId: 'b', liveQuestions: {}, awaitingUser: false });
+        useNotificationStore.setState({ notifications: [prompt()] });
+        mockedApi.getSession.mockResolvedValue({ ...chat, last_run_status: 'done', unread: true });
+        await poll(WAITING);
+        expect(prompting()).toEqual(['a']);
+        expect(trayNeedsYou()).toHaveLength(1);
+    });
+
+    it('stops asking when its prompt timed out in the background, though the turn goes on', async () => {
+        await poll(BUSY);
+        expect(prompting()).toEqual([]);
+        expect(trayNeedsYou()).toEqual([]);
+        expect(useChatStore.getState().runningSessionIds).toEqual(['a']);
+    });
+
+    it('stops asking when its turn finished or was stopped in the background, and shows how it ended', async () => {
+        await poll(IDLE);
+        expect(prompting()).toEqual([]);
+        expect(trayNeedsYou()).toEqual([]);
+        expect(useChatStore.getState().sessions[0]).toMatchObject({ last_run_status: 'done', unread: true });
+    });
+
+    it('stops asking once a restarted backend answers, and shows the turn failed', async () => {
+        mockedApi.getActiveRuns.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+        await refreshActiveRuns();
+        // A lost connection alone does not say the prompt is gone.
+        expect(prompting()).toEqual(['a']);
+        mockedApi.getSession.mockResolvedValue({ ...chat, last_run_status: 'failed' });
+        await poll(IDLE);
+        expect(prompting()).toEqual([]);
+        expect(useChatStore.getState().awaitingBySession).toEqual({});
+        expect(useChatStore.getState().sessions[0].last_run_status).toBe('failed');
+    });
+
+    it('drops the dead card of the chat that is open with nothing running', async () => {
+        useChatStore.setState({ currentSessionId: 'a' });
+        await poll(IDLE);
+        expect(prompting()).toEqual([]);
+    });
+
+    it('keeps asking while GAIA still waits', async () => {
+        await poll(WAITING);
+        expect(prompting()).toEqual(['a']);
+    });
+
+    it('keeps a prompt that arrived after the list was asked for', async () => {
+        await advance(10);
+        let answer!: (runs: ActiveRuns) => void;
+        mockedApi.getActiveRuns.mockReturnValue(new Promise((done) => { answer = done; }));
+        const polled = refreshActiveRuns();
+        useNotificationStore.setState({ notifications: [prompt()] });
+        answer(BUSY);
+        await polled;
+        expect(prompting()).toEqual(['a']);
+    });
+
+    it('leaves the chat followed live to its own stream', async () => {
+        useChatStore.setState({ currentSessionId: 'a', isStreaming: true });
+        useChatStore.getState().openQuestion('q-1', 'a', null);
+        await poll(BUSY);
+        expect(prompting()).toEqual(['a']);
+        expect(questions()).toEqual(['q-1']);
+    });
+
+    it('closes a question GAIA stopped waiting on, and keeps one it still waits on', async () => {
+        useNotificationStore.setState({ notifications: [] });
+        useChatStore.getState().openQuestion('q-1', 'a', null);
+        await poll(ASKING);
+        expect(questions()).toEqual(['q-1']);
+        await poll(BUSY);
+        expect(questions()).toEqual([]);
     });
 });
 

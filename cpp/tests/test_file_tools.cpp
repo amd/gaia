@@ -697,6 +697,32 @@ TEST_F(FileToolsTest, OnlyANarrowFolderIsOfferedAndRiskyFilesNeverShareACard) {
 #endif
 }
 
+// Chats save in ~/.gaia/documents by default, so its hidden parent must not split every save into its own card.
+TEST_F(FileToolsTest, FilesInGaiasDocumentsFolderShareACard) {
+    const fs::path home = fs::canonical(tempDir_) / "home";
+    const fs::path moved = fs::canonical(tempDir_) / ".moved-gaia";
+    for (const fs::path& gaia : {home / ".gaia", moved}) {
+        for (const char* name : {"documents/icons", "documents/.git", "chat", "skills"}) fs::create_directories(gaia / name);
+    }
+    testsupport::EnvGuard homeVar("HOME"), profile("USERPROFILE"), gaiaHome("GAIA_HOME"), configDir("GAIA_CONFIG_DIR");
+    homeVar.set(home.string());
+    profile.set(home.string());
+    gaiaHome.set(moved.string());
+    configDir.clear();
+    for (const fs::path& gaia : {home / ".gaia", moved}) {
+        const auto shares = [&](const char* name) { return FileIOTools::sharesCard((gaia / name).string()); };
+        EXPECT_TRUE(shares("documents/a.svg")) << gaia;
+        EXPECT_TRUE(shares("documents/icons/a.svg")) << gaia;
+        EXPECT_EQ(FileIOTools::offerableFolder((gaia / "documents/icons/a.svg").string()),
+                  (gaia / "documents/icons").generic_u8string() + "/*");
+        for (const char* name : {"documents/.env", "documents/.hidden/a.md", "documents/.git/config", "chat/a.md",
+                                 "documents/../config.json", "skills/a.md", "documentsx/a.md"}) {
+            EXPECT_FALSE(shares(name)) << gaia << " " << name;
+        }
+    }
+    EXPECT_FALSE(FileIOTools::sharesCard((home / ".other" / "documents" / "a.md").string()));
+}
+
 // The shell check and the file tools read one PATH: an entry means the same folder to both.
 TEST_F(FileToolsTest, AFolderOnPathIsFoundHoweverPathSpellsIt) {
     const fs::path bin = fs::path(writeFile("bin/notes.txt", "n")).parent_path();

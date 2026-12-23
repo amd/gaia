@@ -1337,10 +1337,11 @@ for (const locale of ['en', 'ar']) {
 
 for (const locale of ['en', 'ar']) {
     test(`the keyboard shortcuts sheet (${locale})`, async ({ page }) => {
-        await open(page, '', locale);
+        await open(page, '', locale, withDesktopBridges);
         await page.locator('textarea').first().focus();
         await page.keyboard.press('Control+/');
         await expect(page.locator('.shortcuts-dialog')).toBeVisible();
+        await expect(page.locator('.shortcuts-dialog kbd', { hasText: 'Ctrl++' })).toBeVisible();
         await shot(page, `shortcuts-${locale}`);
         expect(await audit(page)).toEqual([]);
     });
@@ -9894,6 +9895,65 @@ for (const [locale, left] of [['en', /^10:00 left$|^9:5\d left$/], ['de', /^noch
         expect(box.x >= head.x && box.x + box.width <= head.x + head.width + 0.5).toBe(true);
         expect(await audit(page)).toEqual([]);
         await page.locator('.perm-card').screenshot({ path: `visual/test-results/permission-countdown-${locale}.png` });
+    });
+}
+
+for (const locale of ['ar', 'en'] as const) {
+    test(`a prompt that timed out while its chat was out of view asks for nothing any more (${locale})`, async ({ page }) => {
+        await page.addInitScript(streamThenWait, [{
+            type: 'permission_request', tool: 'write_file', tool_label: 'writing file', confirm_id: 'c-dead', timeout_seconds: 600,
+            args: { file_path: 'C:\\Users\\you\\Desktop\\project\\tip.py', content: 'print(1)' },
+        }]);
+        const chatA = SESSIONS[0];
+        let turn: 'none' | 'waiting' | 'over' = 'none';
+        const write = (id: number, extra: object) => ({
+            id, type: 'tool', label: 'Using write_file', tool: 'write_file', active: false, timestamp: id * 1000,
+            narration: `Writing file: tip${id}.py`, detail: `path: tip${id}.py`, ...extra,
+        });
+        const steps = [
+            write(1, { success: false, result: 'Disk full' }), write(2, { success: false, result: 'Disk full' }),
+            write(3, { success: false, timedOut: true, result: 'Timed out with no answer. Nothing ran.' }), write(4, {}),
+        ];
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await p.route('**/api/chat/active', (route) => route.fulfill({
+                json: turn !== 'waiting' ? { session_ids: [], queued: [], awaiting_user: {} }
+                    : { session_ids: [ANSWER_SESSION], queued: [], awaiting_user: { [ANSWER_SESSION]: 'permission' } },
+            }));
+            const chat = () => ({ ...chatA, ...(turn === 'over' ? { last_run_status: 'failed' } : {}) });
+            await p.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}`, (route) => route.fulfill({ json: chat() }));
+            await p.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) => route.fulfill({
+                json: turn !== 'over' ? MESSAGES : { messages: [
+                    { ...MESSAGES.messages[0], content: 'Write the two files and test them' },
+                    { ...MESSAGES.messages[1], content: 'This answer was interrupted when GAIA closed. Send again to retry.', agent_steps: steps },
+                ], total: 2 },
+            }));
+        });
+        await page.locator('textarea').first().fill('Write the two files and test them');
+        turn = 'waiting';
+        await page.keyboard.press('Enter');
+        await expect(page.locator('.perm-card')).toBeVisible();
+        await page.locator('.sb-nav-item').filter({ hasText: translateBare(locale, 'sidebar.newChat') }).click();
+        await expect(page.locator('.new-chat')).toBeVisible();
+        const waiting = page.locator('.sb .status-ring.is-needs');
+        await expect(waiting).toHaveCount(1);
+
+        await page.clock.setFixedTime(new Date(NOW.getTime() + 11 * 60_000));
+        turn = 'over';
+        await page.waitForResponse((response) => response.url().endsWith('/api/chat/active'));
+        await nextFrames(page);
+        try {
+            await expect(waiting).toHaveCount(0);
+        } finally {
+            await shot(page, `dead-prompt-sidebar-${locale}`);
+        }
+        expect(await audit(page)).toEqual([]);
+
+        await page.locator('.sb-row-main').filter({ hasText: chatA.title }).click();
+        await page.locator('.flow-steps-summary').first().click();
+        await expect(page.locator('.flow-tool.declined')).toHaveCount(1);
+        await expect(page.locator('.perm-card')).toHaveCount(0);
+        await shot(page, `dead-prompt-chat-${locale}`);
+        expect(await audit(page)).toEqual([]);
     });
 }
 

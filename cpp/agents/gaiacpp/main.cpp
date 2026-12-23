@@ -1648,6 +1648,7 @@ int runStdio(const Cli& cli) {
         g_agent = nullptr;
         // The reader may still be blocked on stdin, which a normal exit would wait for.
         if (code != 0 || server.hostGone()) {
+            gaia::releaseAllScratchDirs();
             std::cerr.flush();
             std::_Exit(code);
         }
@@ -1739,6 +1740,7 @@ int runAcp(const Cli& cli) {
     }
     // A model call in flight can't be interrupted, and the client is no longer there to read its answer.
     if (server.busy()) {
+        gaia::releaseAllScratchDirs();
         std::cerr.flush();
         std::_Exit(code);
     }

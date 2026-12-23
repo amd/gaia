@@ -256,7 +256,10 @@ void StdioServer::hostLeft(const std::string& why) {
         log() << "[gaiacpp] the host left (" << why << "): stopping" << std::endl;
     }
     // A model call or a tool in flight can't be interrupted, and nobody is left to read its result.
-    if (options_.exitWhenHostGone) std::_Exit(0);
+    if (options_.exitWhenHostGone) {
+        releaseAllScratchDirs();
+        std::_Exit(0);
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     cancelInFlightLocked("the host left");
     queue_.clear();
@@ -295,7 +298,8 @@ std::string lemonadeStatusOf(const HttpError& e) {
             return "unreachable";
         case TransportFailure::Timeout:
             return "unresponsive";
-        case TransportFailure::Dropped:  // only a streamed reply, never a status ping
+        case TransportFailure::Dropped:  // these two: only a streamed reply, never a status ping
+        case TransportFailure::EndedEarly:
         case TransportFailure::None:
             break;
     }
