@@ -526,7 +526,8 @@ jobs:
       && needs.version.result == 'success'
       && (needs.tui.outputs.installers_ok == 'true' || needs.windows-setup.outputs.ok == 'true')
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The installers are about 1.6 GB together.
+    timeout-minutes: 90
     permissions:
       contents: write
       actions: write
