@@ -5,7 +5,7 @@
 
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { UsageDashboard, formatTokens, localSavings, niceMax, runs, spacedLabels } from '../UsageDashboard';
+import { UsageDashboard, localSavings, niceMax, runs, spacedLabels } from '../UsageDashboard';
 import { useChatStore } from '../../stores/chatStore';
 import type { UsageReport, UsageTokens } from '../../types';
 import { formatUsd } from '../../utils/format';
@@ -75,7 +75,7 @@ describe('UsageDashboard', () => {
         expect(kpi('Answers')).toHaveTextContent('75% on this PC');
         // 60K + 1.2K local and 20K + 300 cloud.
         expect(kpi('Tokens')).toHaveTextContent('81.5K');
-        expect(kpi('Tokens')).toHaveTextContent('80.0K read · 1.5K written');
+        expect(kpi('Tokens')).toHaveTextContent('80K read · 1.5K written');
         expect(kpi('Cloud spend')).toHaveTextContent('$0.01');
         expect(kpi('Cloud spend')).toHaveTextContent(/1 cloud answer$/);
     });
@@ -99,9 +99,9 @@ describe('UsageDashboard', () => {
         expect(kpi('Saved by running local')).toHaveTextContent(formatUsd(expected));
         expect(kpi('Saved by running local')).toHaveTextContent('estimate at glm-5p3-flash price');
         const math = document.querySelector('.usage-math')!;
-        expect(math).toHaveTextContent('15.0K × $0.15/M = $0.0022');
+        expect(math).toHaveTextContent('15K × $0.15/M = $0.0022');
         expect(math).toHaveTextContent('saved$0.0042');
-        expect(math).toHaveTextContent('45.0K × $0.03/M = $0.0014');
+        expect(math).toHaveTextContent('45K × $0.03/M = $0.0014');
         expect(math).toHaveTextContent('1.2K × $0.50/M = $0.0006');
     });
 
@@ -206,10 +206,7 @@ describe('UsageDashboard', () => {
 });
 
 describe('usage formatting', () => {
-    it('words token counts and money', () => {
-        expect(formatTokens(812)).toBe('812');
-        expect(formatTokens(12400)).toBe('12.4K');
-        expect(formatTokens(3.1e6)).toBe('3.1M');
+    it('words money', () => {
         expect(formatUsd(0.0023)).toBe('$0.0023');
         expect(formatUsd(1.5)).toBe('$1.50');
     });

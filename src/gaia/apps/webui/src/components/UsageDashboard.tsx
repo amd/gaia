@@ -11,18 +11,11 @@ import * as api from '../services/api';
 import { useChatStore } from '../stores/chatStore';
 import { displayModelName } from '../stores/modelStore';
 import type { RateCard, UsageReport, UsageSpeedSeries, UsageTimeSplit, UsageTokens } from '../types';
-import { formatUsd } from '../utils/format';
+import { formatTokens, formatUsd } from '../utils/format';
 import { log } from '../utils/logger';
 import './UsageDashboard.css';
 
 export const WINDOWS = [7, 30, 90] as const;
-
-/** "812", "12.4K", "3.1M". */
-export function formatTokens(n: number): string {
-    if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
-    if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
-    return String(Math.round(n));
-}
 
 export interface Savings {
     fresh: number;
