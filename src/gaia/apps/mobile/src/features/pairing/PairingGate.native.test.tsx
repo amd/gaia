@@ -33,8 +33,8 @@ let recheckAnswer: PcRecheck;
 const recheck = jest.fn(async () => recheckAnswer);
 const forget = jest.fn(async (id: string) => {
     pcs = pcs.filter((p) => p.id !== id);
-    if (pcs[0]) useConnectionStore.getState().setConnection(pcs[0].connection);
-    else useConnectionStore.getState().clearConnection();
+    // As the app's service: no other PC is picked for the person.
+    if (useConnectionStore.getState().connection?.pcId === id) useConnectionStore.getState().clearConnection();
 });
 
 async function advance(ms: number) {
@@ -147,5 +147,68 @@ describeNative('PairingGate with a PC connected', () => {
         expect(screen.getByText(t('mobileApp.pairing.again.otherDevice.title', { pc: office.name }))).toBeTruthy();
         expect(useConnectionStore.getState().connection?.pcId).toBe('office');
         expect(forget).not.toHaveBeenCalled();
+    });
+
+    const den: PairedPc = { id: 'den', name: 'Den PC', connection: { baseUrl: 'https://192.168.1.30:4243', pcId: 'den', pinned: true } };
+    const press = async (testID: string) => {
+        // A sheet that is closing still hides the screen behind it from the accessibility tree.
+        await act(async () => void fireEvent.press(screen.getByTestId(testID, { includeHiddenElements: true })));
+        await advance(1_000);
+    };
+    const reset = async () => {
+        pcs = [office, den];
+        await open('changed');
+        recheckAnswer = { state: 'otherDevice' };
+        await pairAgain();
+    };
+    const welcomeShown = () => screen.queryByText(t('mobileApp.pairing.welcome.title')) !== null;
+
+    it('goes from a reset PC to the pairing screen once Forget is confirmed, leaving other PCs', async () => {
+        await reset();
+        await press('pair-again-forget');
+        expect(screen.getByText(t('mobileApp.pairing.again.forgetConfirmTitle', { pc: office.name }))).toBeTruthy();
+        expect(forget).not.toHaveBeenCalled();
+        await press('pair-again-forget-confirm');
+        expect(forget.mock.calls).toEqual([['office']]);
+        expect(useConnectionStore.getState().connection).toBeNull();
+        expect(welcomeShown()).toBe(true);
+        expect(pcs).toEqual([den]);
+    });
+
+    it('keeps everything when the confirmation is canceled', async () => {
+        await reset();
+        await press('pair-again-forget');
+        await press('pair-again-forget-cancel');
+        expect(forget).not.toHaveBeenCalled();
+        expect(useConnectionStore.getState().connection?.pcId).toBe('office');
+        expect(pcs).toEqual([office, den]);
+    });
+
+    it('says why forgetting failed, and can try again', async () => {
+        forget.mockRejectedValueOnce(new Error('The phone could not save the change.'));
+        await reset();
+        await press('pair-again-forget');
+        await press('pair-again-forget-confirm');
+        expect(screen.getByText(/The phone could not save the change\./)).toBeTruthy();
+        expect(useConnectionStore.getState().connection?.pcId).toBe('office');
+        await press('pair-again-forget');
+        await press('pair-again-forget-confirm');
+        expect(welcomeShown()).toBe(true);
+    });
+
+    it('asks over the old pin again on Try again, and forgets nothing when the PC still knows this phone', async () => {
+        await reset();
+        recheckAnswer = { state: 'known' };
+        answer = 'ok';
+        await press('pair-again');
+        expect(recheck).toHaveBeenCalledTimes(2);
+        expect(appShown()).toBe(true);
+        expect(forget).not.toHaveBeenCalled();
+    });
+
+    it('offers no Forget for a PC that can\'t be reached', async () => {
+        await open('changed');
+        await pairAgain();
+        expect(screen.queryByTestId('pair-again-forget')).toBeNull();
     });
 });

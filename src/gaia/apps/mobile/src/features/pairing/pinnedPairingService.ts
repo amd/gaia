@@ -411,12 +411,18 @@ export function createPinnedPairingService(onAllowed?: (pcId: string) => void): 
             if (!pc) throw new Error(`This phone isn't paired with a PC whose id is ${pcId}.`);
             // The list first: after a kill here the next start moves the secret aside and finishes; a secret moved
             // first would leave the PC listed without it.
-            await save({
-                ...state,
-                pcs: state.pcs.filter((p) => p.id !== pcId),
-                currentId: state.currentId === pcId ? null : state.currentId,
-                leaving: [...state.leaving.filter((p) => leavingId(p) !== leavingId(pc)), pc],
-            });
+            try {
+                await save({
+                    ...state,
+                    pcs: state.pcs.filter((p) => p.id !== pcId),
+                    currentId: state.currentId === pcId ? null : state.currentId,
+                    leaving: [...state.leaving.filter((p) => leavingId(p) !== leavingId(pc)), pc],
+                });
+            } catch (err) {
+                // Nothing was written, so the PC stays listed here too and can be forgotten again.
+                saved = state;
+                throw err;
+            }
             // Off the PC before its secret moves, so a failed move can't leave the app talking to it. No other PC is made current.
             const connection = useConnectionStore.getState();
             if (connection.connection?.pcId === pcId) connection.clearConnection();

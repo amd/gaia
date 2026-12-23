@@ -6,7 +6,6 @@ import { Platform } from 'react-native';
 
 import { GaiaPinMismatchError } from '@/api/errors';
 import { useQueryFailure, useSystemStatus } from '@/data';
-import { describeError, useT } from '@/i18n/useT';
 import { useConnectionStore } from '@/state/connection';
 import { Screen, Spinner, Stack } from '@/ui';
 
@@ -40,21 +39,20 @@ export function PairingGate({ children }: { children: ReactNode }) {
 
 /** An unreachable PC is the connection banner's to show, never a reason to re-pair; a PC whose certificate changed is one. */
 function CertificateGate({ children }: { children: ReactNode }) {
-    const t = useT();
     const status = useSystemStatus();
     const held = useQueryFailure(status).error;
     const { refetch } = status;
     const pairAgain = usePairAgain(useCallback(() => void refetch(), [refetch]));
     if (!((status.error ?? held) instanceof GaiaPinMismatchError)) return <>{children}</>;
-    const failure =
-        pairAgain.state === 'unreachable'
-            ? t('mobileApp.pairing.again.unreachable', { pc: pairAgain.pcName })
-            : pairAgain.state === 'otherDevice'
-              ? t('mobileApp.pairing.again.otherDevice.title', { pc: pairAgain.pcName })
-              : pairAgain.forgetError
-                ? describeError(pairAgain.forgetError, t)
-                : undefined;
     return (
-        <PinMismatchScreen onPairAgain={pairAgain.run} busy={pairAgain.state === 'checking'} failure={failure} />
+        <PinMismatchScreen
+            onPairAgain={pairAgain.run}
+            checking={pairAgain.state === 'checking'}
+            unreachablePc={pairAgain.state === 'unreachable' ? pairAgain.pcName : null}
+            otherDevicePc={pairAgain.otherDevice?.name ?? null}
+            onForget={pairAgain.forget}
+            forgetting={pairAgain.forgetting}
+            forgetError={pairAgain.forgetError}
+        />
     );
 }

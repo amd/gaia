@@ -291,3 +291,18 @@ describe('a second PC with the same name on the same host', () => {
         expect((await relaunched.list()).map((pc) => pc.id)).toEqual([PC_ID, SECOND_ID]);
     });
 });
+
+describe('forgetting a PC when the phone cannot save it', () => {
+    it('fails with the reason, keeps the PC, and succeeds when tried again', async () => {
+        const service = createPinnedPairingService();
+        await service.list();
+        jest.spyOn(AsyncStorage, 'setItem').mockRejectedValueOnce(new Error('disk full'));
+        await expect(service.forget(PC_ID)).rejects.toThrow('disk full');
+        expect((await service.list()).map((pc) => pc.id)).toEqual([PC_ID]);
+        expect(mockVault.get(PC_ID)).toBe('working secret');
+
+        await service.forget(PC_ID);
+        expect(await service.list()).toEqual([]);
+        expect(mockVault.has(PC_ID)).toBe(false);
+    });
+});
