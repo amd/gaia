@@ -72,6 +72,14 @@ These come from earlier passes that went wrong:
 - **Look before you pass.** Read every screenshot before you mark an item passed. A
   pass needs what you saw (`--note`) and, for anything visual, a saved image
   (`--evidence`).
+- **Know which agent answered.** To try a pull request's gaiacpp in the packaged app, stop
+  the app, set `GAIA_GAIACPP_PATH`, start it, and read the running `gaiacpp` process's path
+  before you believe a result. A daemon left from the last run keeps the old agent.
+- **Use CI's gaiacpp for folder limits and links,** from the `cpp-agents-win-x64` artifact.
+  A MinGW build doesn't resolve folder links as the release does, so its results there don't count.
+- **Test Ctrl+C with a control.** A console started from a script can pass on "ignore
+  Ctrl+C", so every program seems to hang. Clear that flag, and stop a plain
+  `python -c "sleep"` the same way first.
 - **Copy a test home without its running state.** Delete `.gaia/host/*.json`, the locks,
   `isolated-run.json` and `.gaia/lemonade/last_port.json` from the copy, or it drives the first
   app's daemon and its older agent. Before testing, check the path of the running `gaiacpp`.

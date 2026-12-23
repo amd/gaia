@@ -912,3 +912,30 @@ def test_controls_lost_names_a_dropped_label_but_not_a_moved_one():
     # The locale file still holds "Context size"; no component shows it any more.
     assert controls.lost(before, after) == {"chat.size": '"Context size"'}
     assert controls.lost(before, before) == {}
+
+
+@pytest.mark.parametrize(
+    "recorded_after_launch, process_age, stops",
+    [
+        (5, 2, True),
+        (-3600, 2, False),  # a copied home names the original home's daemon
+        (5, 4000, False),  # another process had the number long before
+        (5, None, False),  # it already exited
+    ],
+)
+def test_stop_ends_only_the_daemon_its_own_run_started(
+    tmp_path, monkeypatch, recorded_after_launch, process_age, stops
+):
+    launch = _load("launch_isolated")
+    launch.state_path(tmp_path).write_text("{}", encoding="utf-8")
+    recorded = launch.state_path(tmp_path).stat().st_mtime + recorded_after_launch
+    record = tmp_path / ".gaia" / "host" / "instance.json"
+    record.parent.mkdir(parents=True)
+    record.write_text(
+        json.dumps({"pid": 4321, "started_at": recorded}), encoding="utf-8"
+    )
+    started = None if process_age is None else recorded - process_age
+    monkeypatch.setattr(launch, "process_start", lambda pid: started)
+    monkeypatch.setattr(launch, "image_name", lambda pid: "gaia.exe")
+    expected = (4321, "gaia.exe") if stops else None
+    assert launch.daemon_started_by(tmp_path) == expected

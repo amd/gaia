@@ -406,7 +406,11 @@ def cmd_stop(a) -> None:
     # The daemon and its agent sidecars are detached by design and outlive the
     # window, and "Restart GAIA" relaunches the app under a new PID; stop what
     # runs from this home's install or on its profile, nothing else.
-    for pid, exe in processes_under(home.resolve()):
+    own = processes_under(home.resolve())
+    daemon = daemon_started_by(home)
+    if daemon and daemon[0] not in [pid for pid, _ in own]:
+        own.append(daemon)
+    for pid, exe in own:
         subprocess.run(
             ["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=60
         )
@@ -418,6 +422,44 @@ def cmd_stop(a) -> None:
             # `start` wrote this file, so the folder is a test home and nothing else.
             shutil.rmtree("\\\\?\\" + str(home.resolve()))
             print(f"deleted {home}")
+
+
+def daemon_started_by(home: Path) -> tuple[int, str] | None:
+    """(pid, exe) of the daemon this run started, or None.
+
+    A packaged app's daemon runs from the app folder, so processes_under misses
+    it, and one left running keeps the old environment for the next `start`.
+    """
+    record = home / ".gaia" / "host" / "instance.json"
+    try:
+        info = json.loads(record.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    # A copied home still names the original home's daemon, which is older.
+    if info["started_at"] < state_path(home).stat().st_mtime:
+        return None
+    started = process_start(info["pid"])
+    # The daemon writes its record moments after it starts; Windows reuses PIDs.
+    if started is None or not 0 <= info["started_at"] - started < 120:
+        return None
+    return info["pid"], image_name(info["pid"]) or "daemon"
+
+
+def process_start(pid: int) -> float | None:
+    """When *pid* started, in seconds since 1970, or None when nothing runs as it."""
+    out = subprocess.run(
+        [
+            "powershell",
+            "-NoProfile",
+            "-Command",
+            f"$p = Get-Process -Id {int(pid)} -ErrorAction SilentlyContinue; "
+            "if ($p) { ([DateTimeOffset]$p.StartTime).ToUnixTimeMilliseconds() }",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    ).stdout.strip()
+    return int(out) / 1000 if out.isdigit() else None
 
 
 def processes_under(root: Path) -> list[tuple[int, str]]:
