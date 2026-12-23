@@ -103,7 +103,7 @@ def test_relay_uses_configured_read_timeout(monkeypatch):
             pass
 
     class _Client:
-        def __init__(self, *, timeout):
+        def __init__(self, *, timeout, verify):
             observed["timeout"] = timeout
 
         def build_request(self, *_args, **_kwargs):
@@ -1362,7 +1362,7 @@ class _WindowUpstream:
                 pass
 
         class _Client:
-            def __init__(self, *, timeout):
+            def __init__(self, *, timeout, verify):
                 pass
 
             async def get(self, url, headers=None):

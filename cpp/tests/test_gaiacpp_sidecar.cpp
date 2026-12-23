@@ -1491,7 +1491,7 @@ TEST_F(GaiacppSidecar, VersionReportsWhatTheLaunchFlagsSet) {
 
 // Where the refusals send the user to turn a part back on.
 void expectNamesFeatures(const std::string& said) {
-    EXPECT_NE(said.find("Features"), std::string::npos) << said;
+    EXPECT_NE(said.find("Abilities"), std::string::npos) << said;
     EXPECT_NE(said.find("/features"), std::string::npos) << said;
 }
 
@@ -2117,27 +2117,21 @@ TEST_F(GaiacppSidecar, AnUncheckedShellCommandCarriesARiskNote) {
 }
 #endif
 
-// #9784: the desktop card says before approval that nothing delivers a reminder until Discord is paired.
-TEST_F(GaiacppSidecar, AnAutomationNothingCanDeliverCarriesARiskNote) {
-    const json call = {{"name", "Stretch"}, {"at", "2m"}, {"say", "Stretch"}};
-    for (int i = 0; i < 2; ++i) {
-        mock().pushResponse(toolReply("create_automation", call));
-        mock().pushResponse(answerReply("ok"));
-    }
+// #11300: the app shows an automation itself, so its card carries no warning, and the saved record names the chat.
+TEST_F(GaiacppSidecar, AnAutomationRemembersTheChatItWasAskedForIn) {
+    mock().pushResponse(toolReply("create_automation", {{"name", "Stretch"}, {"at", "2m"}, {"say", "Stretch"}}));
+    mock().pushResponse(answerReply("ok"));
     ASSERT_NO_FATAL_FAILURE(startSidecar());
-    const json allowed = json::array({work_.string()});
 
-    auto unpaired = runTurn(*this, port_, "run-auto1", "chat-auto", allowed, "deny");
-    ASSERT_TRUE(unpaired);
-    const std::string note = (*unpaired)["prompt_context"].value("risk_note", "");
-    EXPECT_NE(note.find("only through Discord, which isn't connected"), std::string::npos) << unpaired->dump();
+    auto card = runTurn(*this, port_, "run-auto1", "chat-auto", json::array({work_.string()}), "allow");
+    ASSERT_TRUE(card);
+    EXPECT_FALSE(card->contains("prompt_context") && (*card)["prompt_context"].contains("risk_note")) << card->dump();
 
-    fs::create_directories(root_ / "home" / "discord");
-    std::ofstream(root_ / "home" / "discord" / "bridge.json") << R"({"owner_id": "1234"})";
-    auto paired = runTurn(*this, port_, "run-auto2", "chat-auto", allowed, "deny");
-    ASSERT_TRUE(paired);
-    EXPECT_FALSE(paired->contains("prompt_context") && (*paired)["prompt_context"].contains("risk_note"))
-        << paired->dump();
+    std::ifstream in(root_ / "home" / "automations" / "automations.json");
+    ASSERT_TRUE(in);
+    const json saved = json::parse(in);
+    ASSERT_EQ(saved["automations"].size(), 1u) << saved.dump();
+    EXPECT_EQ(saved["automations"][0].value("session_id", ""), "chat-auto") << saved.dump();
 }
 
 TEST_F(GaiacppSidecar, AlwaysOnAShellCommandCoversThatScopeInThatChatOnly) {
@@ -4521,9 +4515,18 @@ TEST_F(GaiacppSidecar, ACloudProviderThatDropsTheConnectionIsNamedAndTheSocketEr
     writeGaiaServer(server.port(), "k");
     server.setModelsList(R"({"data":[{"id":"fireworks.some-model","recipe":"cloud","cloud_provider":"fireworks"}]})");
     server.pushSseStream(broke("CURL error: Server returned nothing (no headers, no data)"));
+    server.pushSseStream("data: " + json{{"choices", json::array({{{"delta", {{"content", "Hello."}}}}})}}.dump() + "\n\ndata: [DONE]\n\n");
+    for (int i = 0; i < 4; ++i) server.pushSseStream(broke("CURL error: Server returned nothing (no headers, no data)"));
     server.pushSseStream(text + broke("backend connection failed during SSE stream before DONE: CURL error: Failure when "
                                       "receiving data from the peer"));
     ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
+
+    Turn once(port_, queryBody("run-drop-0", "Say hello.",
+                               {{"session_id", "run-drop-0"}, {"surface", "agent_ui"}, {"model", "fireworks.some-model"}}));
+    ASSERT_TRUE(once.waitDone(seconds(120))) << once.describe();
+    EXPECT_EQ(once.events().back().value("answer", ""), "Hello.") << once.describe();
+    EXPECT_NE(once.describe().find("Fireworks AI closed the connection before it finished. Retry 1/3 in "), std::string::npos)
+        << once.describe();
 
     const std::pair<const char*, std::string> cases[] = {
         {"run-drop-1", "Fireworks AI closed the connection before it finished. Try again."},

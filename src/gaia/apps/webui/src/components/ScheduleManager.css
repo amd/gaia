@@ -32,7 +32,7 @@
     padding: 2px 6px;
     border-radius: var(--radius-sm);
     color: var(--accent);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     white-space: nowrap;
 }
 .schedule-undo:hover { background: var(--bg-hover); }
@@ -68,7 +68,7 @@
 
 .schedule-field-label {
     font-size: var(--fs-label);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-secondary);
 }
 
@@ -168,7 +168,7 @@
 
 .schedule-section h4 {
     font-size: var(--fs-label);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-muted);
     margin-bottom: 10px;
 }
@@ -229,7 +229,7 @@
 
 .schedule-card-name {
     font-size: 13px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     flex: 1;
     overflow: hidden;
     text-overflow: clip;
@@ -240,7 +240,7 @@
 
 .schedule-card-status {
     font-size: var(--fs-caption);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     text-transform: capitalize;
 }
 
@@ -343,7 +343,7 @@
 .schedule-form-title {
     margin: 0;
     font-size: 14px;
-    font-weight: 500;
+    font-weight: var(--fw-title);
     color: var(--text-primary);
 }
 
@@ -379,7 +379,7 @@
 
 .schedule-results h4 {
     font-size: var(--fs-label);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-muted);
     margin-bottom: 10px;
 }
@@ -473,7 +473,7 @@
 }
 
 .schedule-parsed-description {
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-primary);
     margin-bottom: 4px;
 }
@@ -522,14 +522,3 @@
     font-size: var(--fs-caption);
     color: var(--text-muted);
 }
-
-.schedule-delivery-note {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin-bottom: 8px;
-    font-size: 12px;
-    color: var(--text-muted);
-}
-.schedule-delivery-note .btn-sm { flex-shrink: 0; white-space: nowrap; }

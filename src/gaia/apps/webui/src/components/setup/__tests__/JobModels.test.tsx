@@ -153,6 +153,19 @@ describe('models by job: reading images', () => {
         expect(fact('Reading images')).toHaveTextContent(GEMMA.name);
     });
 
+    it('recommends only the model GAIA would pick for reading images, and keeps the others Verified', () => {
+        const onDisk = { downloaded: true, size_gb: 0 };
+        render(<Harness plan={plan([{ ...QWEN_READS, ...onDisk }, { ...GEMMA_CHAT, ...onDisk }, GPT_OSS, EMBED])} />);
+        fireEvent.click(chat(/gpt-oss 20B/));
+        const tagged = () => job('Reading images').getAllByText('Recommended for this PC').map((tag) => tag.closest('li'));
+        expect(tagged()).toEqual([vision(/Gemma-4-E4B-it/).closest('li')]);
+        expect(vision(/Qwen3\.6-35B-A3B/).closest('li')).toHaveTextContent('Verified');
+
+        // The label is GAIA's advice, so it stays put when the user picks another.
+        fireEvent.click(vision(/Qwen3\.6-35B-A3B/));
+        expect(tagged()).toEqual([vision(/Gemma-4-E4B-it/).closest('li')]);
+    });
+
     it('offers no experimental model for reading images unless experimental backends are on', () => {
         const loom = entry({ id: 'Qwen4-35B-A3B-Loom', name: 'Qwen4 35B A3B on Loom', recipe: 'loom', experimental: true, downloaded: true, size_gb: 0, reads_images: true });
         const catalog = [QWEN_READS, GEMMA_CHAT, GPT_OSS, EMBED, loom];

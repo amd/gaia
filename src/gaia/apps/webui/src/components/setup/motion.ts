@@ -21,8 +21,8 @@ export function useTweened(value: number, ms = 150): number {
             return;
         }
         const start = from.current;
-        // The first frame's own time: performance.now() can be later than it, and run the number backwards.
-        let began: number | null = null;
+        // Set by the first frame: its timestamp can be earlier than performance.now().
+        let began: number | undefined;
         let frame = 0;
         const step = (now: number) => {
             began ??= now;

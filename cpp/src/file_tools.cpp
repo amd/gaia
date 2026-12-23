@@ -2306,6 +2306,20 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
         // getline reads a file with no line breaks into one string.
         constexpr std::uintmax_t kMaxSearchedFileBytes = 64u * 1024u * 1024u;
 
+        // Whether file_read refuses `file`. A walk visits a folder's files together, so its folder is checked once.
+        fs::path checkedFolder;
+        bool folderHoldsCredentials = false;
+        const auto holdsCredentials = [&](const fs::path& file, const std::string& filename) {
+            if (isCredentialFileName(filename)) return true;
+            std::error_code linkEc;
+            if (fs::is_symlink(file, linkEc) || linkEc) return !credentialFileReason(file.u8string()).empty();
+            if (file.parent_path() != checkedFolder) {
+                checkedFolder = file.parent_path();
+                folderHoldsCredentials = !credentialFolderOf(checkedFolder.u8string()).empty();
+            }
+            return folderHoldsCredentials;
+        };
+
         // Records a file whose name matched: as one hit, or as its lines holding content_pattern.
         const auto consider = [&](const fs::path& file, const std::string& filename, const std::string& shown) {
             if (contentPattern.empty()) {
@@ -2314,7 +2328,7 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
                 return;
             }
             // A match line would hand over what file_read refuses to show.
-            if (isCredentialFileName(filename)) {
+            if (holdsCredentials(file, filename)) {
                 ++credentialSkipped;
                 return;
             }

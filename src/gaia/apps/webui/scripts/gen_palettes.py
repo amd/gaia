@@ -10,22 +10,24 @@ text tokens are nudged until they clear 4.5:1 on every surface they sit on.
 
 import sys
 
-# The default look, which lives in index.css: `gen_palettes.py --default` prints it.
+# The default look. index.css holds its tuned values; `gen_palettes.py --default`
+# prints these inputs solved to the same layers, within a step or two of them.
 DEFAULT = (
     "Slate",
     dict(
-        bg="#F1F2F3",
-        side="#E4E5E7",
-        text="#1B1D21",
-        muted="#565B63",
+        bg="#F2F1EE",
+        side="#E4E3E0",
+        text="#1E1D1A",
+        muted="#5C5A57",
+        tint="#5D5743",
         solid="#B08D57",
         atext="#7A5A22",
     ),
     dict(
-        bg="#1C1F23",
-        side="#111214",
-        text="#F0F1F3",
-        muted="#ABB1B9",
+        bg="#20201E",
+        side="#141312",
+        text="#F3F1EE",
+        muted="#B2B0AE",
         solid="#D9B77C",
         atext="#D9B77C",
     ),
@@ -250,7 +252,7 @@ DARK_PAGE_LUM = 0.0135
 
 def tokens(p, dark):
     """Three clear layers in every palette: ground, raised, selected."""
-    text, tint = p["text"], p["muted"]
+    text, tint = p["text"], p.get("tint", p["muted"])
     if dark:
         bg = p["bg"]
         t = 0.0

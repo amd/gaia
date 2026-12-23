@@ -89,6 +89,15 @@ describe('a group of any files', () => {
     });
 });
 
+describe('a document and another file in one answer', () => {
+    it('gives each its card', async () => {
+        render(<DocumentCards files={['notes.md', 'totals.csv'].map(path)} message={2} />);
+        await ready();
+        expect(cards().map((c) => c.querySelector('.doc-card-name')!.textContent)).toEqual(['notes.md', 'totals.csv']);
+        expect(group()).toBeNull();
+    });
+});
+
 describe('one file on its own', () => {
     it.each([
         ['a.xlsx', 'Spreadsheet'], ['a.csv', 'Spreadsheet'], ['a.docx', 'Word document'], ['a.pptx', 'Presentation'], ['a.pdf', 'PDF'],

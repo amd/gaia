@@ -1108,7 +1108,8 @@ for (const locale of ['en', 'ar']) {
             const gaps = groups.slice(1).map((g, i) => g.getBoundingClientRect().top - groups[i].getBoundingClientRect().bottom);
             const row = css('.sb-row.is-active');
             return {
-                titleSize: css('.sb-row-title').fontSize, titleWeight: css('.sb-row:not(.is-unread) .sb-row-title').fontWeight,
+                titleSize: css('.sb-row-title').fontSize, titleWeight: css('.sb-row:not(.is-unread, .is-active) .sb-row-title').fontWeight,
+                selectedWeight: css('.sb-row.is-active .sb-row-title').fontWeight,
                 navSize: css('.sb-nav-item').fontSize, navWeight: css('.sb-nav-item').fontWeight,
                 labelSize: css('.sb-group-label').fontSize,
                 word: css('.sb-row.is-unread .status-word').color, ready,
@@ -1119,10 +1120,11 @@ for (const locale of ['en', 'ar']) {
             };
         });
         expect(m.titleSize, 'chat title size').toBe('14px');
-        expect(Number(m.titleWeight), 'chat title weight').toBeGreaterThanOrEqual(500);
+        expect(Number(m.titleWeight), 'chat title weight').toBe(400);
         expect(Number(m.unreadWeight), 'an unread chat is no heavier than a read one').toBeGreaterThan(Number(m.titleWeight));
         expect(m.navSize, 'nav label size').toBe('14px');
-        expect(Number(m.navWeight), 'nav label weight').toBeGreaterThanOrEqual(500);
+        expect(Number(m.navWeight), 'nav label weight').toBe(400);
+        expect(Number(m.selectedWeight), 'the selected chat is no heavier than the rest').toBeGreaterThan(Number(m.titleWeight));
         expect(m.labelSize, 'group label size').toBe('11px');
         expect(m.word, 'an unread answer does not say Ready in the ready colour').toBe(m.ready);
         expect(m.pillFill, 'selected row is not the selected surface').toBe(m.pill);
@@ -1996,10 +1998,16 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
-/** A cloud provider drops one reply before any text and the next part-way. */
+/** A cloud provider drops one reply before any text and the next part-way; the last fails because the PC is offline. */
 const PROVIDER_DROPPED = 'Fireworks AI closed the connection before it finished.';
 const PROVIDER_DROPPED_IN: Record<string, RegExp> = {
     en: /Fireworks AI closed the connection/, de: /Fireworks AI hat die Verbindung geschlossen/, ar: /أغلق .*Fireworks AI.* الاتصال/,
+};
+const PROVIDER_OFFLINE = 'Fireworks AI could not be reached, because this PC looks offline. Check your internet connection.';
+const PROVIDER_OFFLINE_IN: Record<string, RegExp> = { en: /this PC looks offline/, de: /offline zu sein scheint/, ar: /يبدو غير متصل/ };
+const PROVIDER_FAILED = "Fireworks AI's connection failed: Out of memory.";
+const PROVIDER_FAILED_IN: Record<string, RegExp> = {
+    en: /connection failed: Out of memory\./, de: /Verbindungsfehler: Out of memory\./, ar: /فشل الاتصال مع .*Out of memory\./,
 };
 const DROPPED_ANSWER = 'Rivers shape the land they cross. They carve valleys and carry silt to the sea.';
 
@@ -2014,8 +2022,10 @@ async function withProviderDrops(page: Page): Promise<void> {
                 messages: [
                     ask(1), dropped(2, `${PROVIDER_DROPPED} Try again.`),
                     ask(3), dropped(4, `${DROPPED_ANSWER}\n\n${PROVIDER_DROPPED} What was already written is kept above. Try again.`),
+                    ask(5), dropped(6, `${PROVIDER_OFFLINE} Try again.`),
+                    ask(7), dropped(8, `${PROVIDER_FAILED} Try again.`),
                 ],
-                total: 4,
+                total: 8,
             },
         }),
     );
@@ -2025,8 +2035,10 @@ for (const locale of ['ar', 'en', 'de']) {
     test(`a reply the cloud provider dropped names it in the interface language (${locale})`, async ({ page }) => {
         await open(page, `#${ANSWER_SESSION}`, locale, withProviderDrops);
         const notes = page.locator('.msg-assistant .msg-cut-off', { hasText: 'Fireworks AI' });
-        await expect(notes).toHaveCount(2);
+        await expect(notes).toHaveCount(4);
         await expect(page.getByText(PROVIDER_DROPPED_IN[locale])).toHaveCount(2);
+        await expect(page.getByText(PROVIDER_OFFLINE_IN[locale])).toBeVisible();
+        await expect(page.getByText(PROVIDER_FAILED_IN[locale])).toBeVisible();
         await expect(page.getByText(DROPPED_ANSWER)).toBeVisible();
         if (locale !== 'de') await expectVisibleTryAgain(page, locale);
         await shot(page, `provider-dropped-${locale}`);
@@ -3745,10 +3757,22 @@ for (const locale of ['en', 'de', 'ar'] as const) {
                     cut: tiles.filter((li) => [...li.querySelectorAll('.resource-value, .resource-detail')].some((el) => el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== 'inline')).map((li) => li.dataset.kind),
                     rows: new Set(tiles.map((li) => Math.round(li.getBoundingClientRect().top))).size,
                     graphs: tiles.filter((li) => li.querySelector('.resource-spark')!.getClientRects().length > 0).length,
+                    gap: Math.min(...tiles.flatMap((li, i) => {
+                        const next = tiles[i + 1];
+                        if (!next || Math.abs(next.getBoundingClientRect().top - li.getBoundingClientRect().top) > 1) return [];
+                        const drawn = (el: HTMLElement) => {
+                            const range = document.createRange();
+                            range.selectNodeContents(el.querySelector('.resource-reading')!);
+                            return range.getBoundingClientRect();
+                        };
+                        const [a, b] = [drawn(li), drawn(next)];
+                        return [Math.max(b.left - a.right, a.left - b.right)];
+                    })),
                 };
             });
             expect(seen.outside, 'readings past the strip').toEqual([]);
             expect(seen.cut, 'readings cut short').toEqual([]);
+            expect(seen.gap, 'two readings nearly touch').toBeGreaterThanOrEqual(10);
             // Arabic labels carry the English too, so a small window takes one row more.
             expect(seen.rows).toBeLessThanOrEqual(width < 500 || (width === 800 && locale === 'ar') ? 3 : width >= 1800 ? 1 : 2);
             expect(seen.graphs).toBe(width >= 1200 ? 10 : 0);
@@ -4025,19 +4049,19 @@ for (const locale of ['en', 'ar']) {
         const titles = modal.locator('.library-group-title');
         await expect(titles).toHaveCount(2);
         await expect(modal.locator('.library-group').first().locator('.doc-row')).toHaveCount(1);
-        // Rows: no border, a bolder name than the muted line under it, and its actions in view without a hover.
+        // Rows: no border, a larger name than the muted line under it, and its actions in view without a hover.
         const look = await modal.locator('.doc-row').first().evaluate((row) => {
             const name = getComputedStyle(row.querySelector('.doc-name')!);
             const meta = getComputedStyle(row.querySelector('.doc-meta')!);
             return {
                 border: getComputedStyle(row).borderTopWidth,
-                nameWeight: Number(name.fontWeight), metaWeight: Number(meta.fontWeight),
+                nameSize: parseFloat(name.fontSize), metaSize: parseFloat(meta.fontSize),
                 nameColor: name.color, metaColor: meta.color,
                 actions: getComputedStyle(row.querySelector('.doc-row-actions')!).opacity,
             };
         });
         expect(look.border).toBe('0px');
-        expect(look.nameWeight).toBeGreaterThan(look.metaWeight);
+        expect(look.nameSize).toBeGreaterThan(look.metaSize);
         expect(look.nameColor).not.toBe(look.metaColor);
         expect(look.actions).toBe('1');
         // A long name loses its middle, so the extension stays in view.
@@ -4415,6 +4439,37 @@ for (const locale of ['ar', 'en']) {
         await expect(toast).not.toContainText(/file\(s\)|Could not read PDF/);
         if (locale === 'ar') expect(await untranslated(page, '.upload-error-toast', 'bdi')).toEqual([]);
         await shot(page, `files-${locale}-folder-damaged`);
+    });
+
+    // A refused attach was only logged, and GAIA was asked about a file the chat didn't have.
+    test(`a file that can't be attached to the chat says so and asks nothing (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await withOldFile(p);
+            await p.route('**/api/documents/upload-path', (route) => route.fulfill({ json: {
+                id: 'd1', filename: OLD_FILE.name, filepath: OLD_FILE.path, file_size: OLD_FILE.size, chunk_count: 40,
+                indexed_at: OLD_FILE.at, last_accessed_at: null, sessions_using: 0, indexing_status: 'complete',
+            } }));
+            await p.route(`**/api/sessions/${ANSWER_SESSION}/documents`, (route) => route.fulfill({ status: 500, json: { detail: 'The chat database is locked' } }));
+        });
+        await page.locator('.sb').getByRole('button', { name: /Documents/ }).click();
+        await page.getByRole('button', { name: /Browse files/ }).click();
+        await page.locator('.fb-entry').getByRole('checkbox').click();
+        await page.locator('.fb-action-btn.primary').click();
+        const toast = page.locator('.upload-error-toast');
+        await expect(toast).toContainText('The chat database is locked');
+        await expect(toast).toContainText(OLD_FILE.name);
+        await expect(page.locator('.fb-entry').getByRole('checkbox')).toBeChecked();
+        await shot(page, `files-${locale}-attach-failed`);
+    });
+
+    test(`a path that can't be opened says why beside it (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await p.route('**/api/files/open', (route) => route.fulfill({ status: 404, json: { detail: 'File not found' } }));
+        });
+        await page.locator('.file-path-link').first().click();
+        await expect(page.locator('.path-link-error')).toContainText('action-items.md');
+        await shot(page, `path-${locale}-open-failed`);
+        expect(await audit(page)).toEqual([]);
     });
 
     // A long path scrolls inside the path bar; the open folder and Go up stayed out of reach.
@@ -7251,6 +7306,43 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
+/** Local times, so the picture reads the same in every time zone. */
+const dueAt = (day: number, hour: number) => new Date(2026, 10, day, hour, 5).getTime() / 1000;
+const automationRow = (id: number, content: string, automation: object, extra: object = {}) => ({
+    id, session_id: ANSWER_SESSION, role: 'system', content, created_at: '2026-11-13T09:05:00Z', rag_sources: null, automation, ...extra,
+});
+const DELIVERED_IN_CHAT = [
+    automationRow(901, 'Call Sam about the venue deposit.', { name: 'Call Sam', kind: 'reminder', due_at: dueAt(13, 9), late: false }),
+    automationRow(902, '**3 pull requests** merged overnight:\n\n- `#481` fixes the login loop\n- `#482` updates the docs\n\nNothing needs a reply today.', { name: 'Repo digest', kind: 'summary', due_at: dueAt(12, 18), late: true }),
+    automationRow(903, 'Qwen4-35B-A3B-GGUF is not downloaded. Download it in Settings › Agent & model.', { name: 'Heartbeat', kind: 'alert', due_at: dueAt(13, 9), late: false }, { failed: true }),
+];
+const delivery = (id: string, text: string, extra: object) => ({
+    id, name: 'Call Sam', kind: 'reminder', text, due_at: dueAt(13, 9), delivered_at: dueAt(13, 9), late: false, failed: false,
+    session_id: null, announced: true, read: false, ...extra,
+});
+const DELIVERED_AS_NOTICES = [
+    delivery('n1', 'Call Sam about the venue deposit.', { read: true }),
+    delivery('n2', '**3 pull requests** merged overnight:\n\n- `#481` fixes the login loop\n- `#482` updates the docs', { name: 'Repo digest', kind: 'summary', due_at: dueAt(12, 18), late: true }),
+];
+
+for (const [locale, theme] of [['ar', 'light'], ['en', 'light'], ['en', 'dark'], ['de', 'light']] as const) {
+    test(`what automations say, in their chat and in the notifications (${locale} ${theme})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await answersLike(p, ANSWER_SESSION, { messages: [...MESSAGES.messages, ...DELIVERED_IN_CHAT], total: MESSAGES.messages.length + 3 });
+            await p.route('**/api/automations/deliveries', (route) => route.fulfill({ json: { deliveries: DELIVERED_AS_NOTICES } }));
+        }, theme);
+        await expect(page.locator('.automation-note')).toHaveCount(3);
+        await page.locator('.automation-note').last().scrollIntoViewIfNeeded();
+        await shot(page, `automation-notes-${locale}-${theme}`);
+        expect(await audit(page)).toEqual([]);
+        await page.locator('.sb-bottom-actions .sb-icon-btn').first().click();
+        await expect(page.locator('.notif-type-automation')).toHaveCount(2);
+        await shot(page, `automation-notices-${locale}-${theme}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.notification-center', '.notification-agent, .notification-automation-text, bdi')).toEqual([]);
+    });
+}
+
 const openAutomations = async (page: Page) => {
     await page.getByRole('button', { name: /Settings/ }).first().click();
     await openSection(page.getByRole('dialog'), 'automations');
@@ -7264,24 +7356,6 @@ for (const locale of ['ar', 'en']) {
         await shot(page, `automations-${locale}-list`);
         await scrollPane(page, 'bottom');
         await shot(page, `automations-${locale}-list-end`);
-        expect(await audit(page)).toEqual([]);
-        if (locale === 'ar') expect(await untranslated(page)).toEqual([]);
-    });
-
-    test(`settings automations: nothing delivers them (${locale})`, async ({ page }) => {
-        await open(page, '', locale, (p) => withAutomations(p, AUTOMATIONS.slice(0, 2), false));
-        await openAutomations(page);
-        await expect(page.locator('.settings-warning')).toBeVisible();
-        await shot(page, `automations-${locale}-no-delivery`);
-        expect(await audit(page)).toEqual([]);
-        if (locale === 'ar') expect(await untranslated(page)).toEqual([]);
-    });
-
-    test(`settings automations: delivery not checked (${locale})`, async ({ page }) => {
-        await open(page, '', locale, (p) => withAutomations(p, AUTOMATIONS.slice(0, 1), null));
-        await openAutomations(page);
-        await expect(page.locator('.automation-unchecked')).toBeVisible();
-        await shot(page, `automations-${locale}-unchecked`);
         expect(await audit(page)).toEqual([]);
         if (locale === 'ar') expect(await untranslated(page)).toEqual([]);
     });
@@ -7415,6 +7489,27 @@ for (const locale of ['ar', 'en']) {
         await openSection(page.getByRole('dialog'), 'notifications');
         await expect(page.locator('#battery-floor')).toBeVisible();
         await shot(page, `notifications-${locale}-desktop`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page)).toEqual([]);
+    });
+
+    test(`notifications test banner sent (${locale})`, async ({ page }) => {
+        await open(page, '', locale, async (p) => {
+            await withSettingsPanes(p);
+            await withDesktopBridges(p);
+            await p.addInitScript(() => {
+                const api = (window as unknown as { gaiaAPI: Record<string, Record<string, unknown>> }).gaiaAPI;
+                const stubbed = api.notification;
+                api.notification = new Proxy({ show: async () => true }, {
+                    get: (t, key) => (key in t ? t[key as keyof typeof t] : stubbed[key as string]),
+                });
+            });
+        });
+        await page.getByRole('button', { name: /Settings/ }).first().click();
+        await openSection(page.getByRole('dialog'), 'notifications');
+        await page.getByRole('button', { name: locale === 'ar' ? 'إرسال إشعار تجريبي' : 'Send a test banner' }).click();
+        await expect(page.locator('.settings-pane [role="status"]')).toContainText('GAIA');
+        await shot(page, `notifications-${locale}-test-sent`);
         expect(await audit(page)).toEqual([]);
         if (locale === 'ar') expect(await untranslated(page)).toEqual([]);
     });
@@ -7742,14 +7837,13 @@ for (const locale of ['ar', 'en']) {
             }
         };
 
-        test('with what GAIA set up in chat, and nothing to deliver it', async ({ page }) => {
+        test('with what GAIA set up in chat', async ({ page }) => {
             await open(page, '', locale, async (p) => {
                 await withSchedules(p, undefined);
-                await withAutomations(p, AUTOMATIONS.slice(0, 2), false);
+                await withAutomations(p, AUTOMATIONS.slice(0, 2));
             });
             await page.locator('.sb').getByRole('button', { name: locale === 'ar' ? /المجدولة/ : /^Scheduled$/ }).click();
             await expect(page.locator('.schedule-card.automation')).toHaveCount(2);
-            await expect(page.locator('.schedule-delivery-note')).toBeVisible();
             await page.locator('.schedule-card.automation').first().scrollIntoViewIfNeeded();
             await check(page, 'automations');
         });
@@ -9788,8 +9882,6 @@ for (const locale of ['ar', 'en']) {
     }
 }
 
-const UNDELIVERED_NOTE = "Nothing will deliver this yet: automations reach you only through Discord, which isn't connected.";
-
 for (const locale of ['ar', 'en'] as const) {
     test(`a file-write prompt words its heading and always button in the UI language (${locale})`, async ({ page }) => {
         await page.addInitScript(streamThenWait, [{
@@ -9839,28 +9931,24 @@ for (const locale of ['ar', 'en'] as const) {
     test(`an automation prompt asks in plain words (${locale})`, async ({ page }) => {
         await page.addInitScript(streamThenWait, [{
             type: 'permission_request', tool: 'create_automation', tool_label: 'Creating automation', confirm_id: 'c-automation',
-            // Fast and light's note while Discord isn't paired (#9784).
-            args: { name: 'Water the plants', at: 'tomorrow 9am', prompt: 'Remind me to water the plants.', _risk_note: UNDELIVERED_NOTE },
+            args: { name: 'Water the plants', at: 'tomorrow 9am', prompt: 'Remind me to water the plants.' },
         }]);
         await open(page, `#${ANSWER_SESSION}`, locale);
         await page.locator('textarea').first().fill('remind me tomorrow at 9am to water the plants');
         await page.keyboard.press('Enter');
         const card = page.locator('.perm-card');
         await expect(card).toBeVisible();
-        const risk = card.locator('.perm-card-risk');
         if (locale === 'ar') {
             await expect(card.locator('.perm-card-title')).toContainText('إنشاء مهمة تلقائية');
-            await expect(risk).toContainText('لن يصلك هذا بعد');
-            // The translation's own bidi isolates are layout, not hidden characters to show.
-            await expect(risk).not.toContainText('[U+');
             expect(await untranslated(page, '.perm-card', 'bdi, pre, code')).toEqual([]);
         } else {
             await expect(card.locator('.perm-card-title')).toHaveText('Allow creating an automation?');
-            await expect(risk).toHaveText(UNDELIVERED_NOTE);
         }
         await shot(page, `permission-automation-${locale}`);
         expect(await audit(page)).toEqual([]);
     });
+
+    // Read "Allow Creating an automation?" from the backend's step label (#9585).
 }
 
 // Fast and light, a document it can't read, then a command it can't check: its English risk note and
@@ -10974,6 +11062,19 @@ for (const [shown, missing, prep] of [
     }
 }
 
+// Hidden at 540px, it left about 90px empty beside the chips.
+test('the customize button stays while the row has room for it', async ({ page }) => {
+    await page.setViewportSize({ width: 560, height: 844 });
+    await open(page, `#${ANSWER_SESSION}`, 'en');
+    const button = page.locator('.composer-status .run-mode-customize');
+    await expect(button).toBeInViewport({ ratio: 1 });
+    const tops = await page.locator('.composer-status .composer-chip').evaluateAll((els) =>
+        els.map((el) => Math.round(el.getBoundingClientRect().top + el.getBoundingClientRect().height / 2)));
+    expect(Math.max(...tops) - Math.min(...tops), 'it pushed the chips onto a second line').toBeLessThan(4);
+    await shot(page, 'composer-customize-560');
+    expect(await composerOverlaps(page)).toEqual([]);
+});
+
 /** Composer controls that sit on top of one another, as readable lines. */
 async function composerOverlaps(page: Page): Promise<string[]> {
     return page.locator('.composer-status > *, .composer-status .run-mode-customize').evaluateAll((els) => {
@@ -11476,6 +11577,25 @@ for (const locale of ['ar', 'en']) {
             await openMemory(page, locale, { failed: true });
             await expect(page.getByText('Memory store is locked', { exact: false })).toBeVisible();
             await checkMemory(page, locale, 'about-failed');
+        });
+
+        // Every read failing once looked like a memory with nothing in it.
+        test('advanced, failed to load', async ({ page }) => {
+            await openMemory(page, locale, { failed: true });
+            await memoryTab(page, /Advanced/);
+            await expect(page.locator('.memory-dashboard-body [role="alert"] .btn-secondary')).toBeVisible();
+            await expect(page.locator('.mem-stat-cards')).toHaveCount(0);
+            await checkMemory(page, locale, 'advanced-failed');
+        });
+
+        test('advanced, one panel failed to load', async ({ page }) => {
+            await openMemory(page, locale);
+            await page.route('**/api/memory/tools', (route) => route.fulfill({ status: 500, json: { detail: 'Memory store is locked by another process' } }));
+            await page.locator('.memory-dashboard-page .btn-icon').last().click();
+            await memoryTab(page, /Advanced/);
+            await expect(page.locator('.mem-advanced-error .btn-secondary')).toBeVisible();
+            await expect(page.locator('.mem-stat-cards')).toBeVisible();
+            await checkMemory(page, locale, 'advanced-panel-failed');
         });
 
         test('goals, suggested and one open with its tasks', async ({ page }) => {

@@ -30,6 +30,11 @@ Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
 - **The context meter works with online models on `gaiacpp`.** It now sends
   `context_usage` and `final.context` after each call to one, from the provider's
   own token count, with the new `measured.source: "provider"`.
+- **A cloud provider that times out or can't be reached is named too, and asked
+  again where that helps.** The same `failure: "reply_cut"` sentence says the
+  provider took too long, couldn't be reached, that the PC looks offline, or that
+  a secure connection failed; a network fault with no plain sentence quotes the
+  connection error instead of claiming the answer was cut off.
 
 ## [0.3.14]
 

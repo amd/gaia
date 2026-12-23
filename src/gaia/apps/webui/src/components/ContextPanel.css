@@ -35,7 +35,7 @@
 .cp-header h2 {
     margin: 0;
     font-size: 15px;
-    font-weight: 500;
+    font-weight: var(--fw-title);
 }
 
 .cp-icon {
@@ -70,14 +70,14 @@
 .cp-body h3 {
     margin: 0 0 10px;
     font-size: 13px;
-    font-weight: 600;
+    font-weight: var(--fw-title);
     color: var(--text-primary);
 }
 
 /* The same parts docked in the session panel: one heading size, a line between them. */
 .sp-context h3 {
     font-size: 13px;
-    font-weight: 600;
+    font-weight: var(--fw-title);
 }
 
 .sp-context section > h3 {

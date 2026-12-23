@@ -124,7 +124,7 @@
 
 .resource-label {
     font-size: 12px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: clip;
@@ -141,7 +141,7 @@
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
 }
-.resource-value { color: var(--text-primary); font-weight: 600; }
+.resource-value { color: var(--text-primary); font-weight: var(--fw-title); }
 .resource-sr-only {
     position: absolute;
     width: 1px;
@@ -263,5 +263,5 @@
     .resource-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px 6px; }
     .resource-tile { padding-inline: 0; }
     .resource-tile .resource-text { min-width: 0; }
-    .kind-network { grid-column: span 2; }
+    .kind-network, .kind-speed { grid-column: span 2; }
 }

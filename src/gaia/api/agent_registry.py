@@ -17,7 +17,7 @@ now a skill the flagship loads on demand.
 import logging
 import os
 import time
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from gaia.agents.base.agent import Agent
 from gaia.agents.base.api_agent import ApiAgent
@@ -86,6 +86,35 @@ def _apply_env_overrides():
 
 # Apply environment overrides at module import time
 _apply_env_overrides()
+
+
+def _model_limits(model: Optional[str]) -> Dict[str, int]:
+    """What a caller may send and get back in one turn on *model*.
+
+    An agent keeps at most half its window for the conversation; its own prompt,
+    tools and reply take the rest. *model* None is this machine's default.
+    """
+    from gaia.agents.base.agent import CLOUD_MAX_OUTPUT_TOKENS, local_max_output_tokens
+    from gaia.agents.base.history import model_context_window
+    from gaia.llm.lemonade_client import (
+        LemonadeClient,
+        is_cloud_model_with_catalog,
+        resolve_default_chat_model,
+    )
+
+    model = model or resolve_default_chat_model()
+    claude = model.startswith("claude-")
+    cloud = not claude and is_cloud_model_with_catalog(model)
+    if claude or cloud:
+        window = model_context_window(model, claude=claude, cloud=cloud)
+        max_output = min(CLOUD_MAX_OUTPUT_TOKENS, window // 2)
+    else:
+        # GAIA never reloads on the user's server, so its loaded window decides.
+        window = LemonadeClient(verbose=False).users_server_window(
+            model
+        ) or model_context_window(model)
+        max_output = local_max_output_tokens(window)
+    return {"max_input_tokens": window // 2, "max_output_tokens": max_output}
 
 
 class AgentRegistry:
@@ -206,11 +235,7 @@ class AgentRegistry:
                         f"Agent {model_id} provides custom model info: {model_info}"
                     )
                 else:
-                    model_info = {
-                        "max_input_tokens": 8192,
-                        "max_output_tokens": 4096,
-                    }
-                    logger.debug(f"Agent {model_id} using default model info")
+                    model_info = _model_limits(config["init_params"].get("model_id"))
             except Exception as e:
                 # Agent not available or initialization failed, use defaults
                 logger.warning(f"Agent {model_id} not available ({e}), using defaults")

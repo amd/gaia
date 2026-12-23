@@ -105,5 +105,5 @@
 .status-word {
     flex-shrink: 0;
     color: var(--status);
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }

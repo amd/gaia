@@ -4,9 +4,8 @@
 
 Whoever owns the tick (see :mod:`.tick`) supplies a :class:`Sink`: how to
 post a message, and how to run an agent turn whose final answer may be
-filtered before anyone sees it. The daemon's sink queues both in the
-:mod:`.outbox` for the Discord bridge; a bridge running without a daemon
-delivers them itself. Everything about *when GAIA speaks* lives here, so
+filtered before anyone sees it. The sink in use queues both in the
+:mod:`.outbox`, which the GAIA app and the Discord bridge deliver. Everything about *when GAIA speaks* lives here, so
 each app behaves the same:
 
 * a reminder speaks once; a summary always;
@@ -106,9 +105,13 @@ def _bold(text: str) -> str:
     return "**" + " ".join(text.replace("*", "").split())[:90] + "**"
 
 
+def reminder_text(item: store.Automation) -> str:
+    return f"⏰ {_bold(item.say)}"
+
+
 def _reminder(item: store.Automation, sink: Sink) -> None:
     if item.say:
-        if not sink.post(f"⏰ {_bold(item.say)}"):
+        if not sink.post(reminder_text(item)):
             _requeue(item)
         return
     sink.start_turn(

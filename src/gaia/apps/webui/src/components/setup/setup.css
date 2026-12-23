@@ -139,7 +139,7 @@
 .mc-name {
     color: var(--text-primary);
     font-size: 14px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     overflow-wrap: anywhere;
 }
 
@@ -165,7 +165,7 @@
     border-radius: var(--radius-full);
     color: var(--accent);
     font-size: 11.5px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     line-height: 1.5;
 }
 
@@ -215,7 +215,7 @@
     align-items: center;
     gap: 8px 12px;
 }
-.mc-default-label { color: var(--text-primary); font-size: 13px; font-weight: 500; }
+.mc-default-label { color: var(--text-primary); font-size: 13px; font-weight: var(--fw-text); }
 /* Scoped under .mc-default to win over .settings-input's flex: 1, which loads later. */
 .mc-default .mc-select { flex: 1 1 12rem; min-inline-size: 0; max-inline-size: 100%; }
 
@@ -252,7 +252,7 @@
 .mc-summary-stats { display: flex; flex-wrap: wrap; gap: 4px 20px; }
 .mc-stat { display: inline-flex; align-items: baseline; gap: 6px; font-size: 13px; }
 .mc-stat-label { display: inline-flex; align-items: center; gap: 4px; color: var(--text-secondary); }
-.mc-stat-value { color: var(--text-primary); font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.mc-stat-value { color: var(--text-primary); font-weight: var(--fw-title); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .mc-stat-path { overflow-wrap: anywhere; }
 
 .mc-disk {
@@ -295,7 +295,7 @@
 /* ── Download progress ──────────────────────────────────────────── */
 .dl { display: flex; flex-direction: column; gap: 12px; }
 .dl-overall { display: flex; flex-direction: column; gap: 6px; }
-.dl-overall-line { color: var(--text-primary); font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.dl-overall-line { color: var(--text-primary); font-size: 13px; font-weight: var(--fw-title); font-variant-numeric: tabular-nums; }
 
 .dl-list { display: flex; flex-direction: column; list-style: none; }
 
@@ -309,7 +309,7 @@
 }
 
 .dl-row-head { display: flex; align-items: center; gap: 8px; min-inline-size: 0; }
-.dl-name { flex: 1; min-inline-size: 0; color: var(--text-primary); font-size: 13.5px; font-weight: 500; overflow-wrap: anywhere; }
+.dl-name { flex: 1; min-inline-size: 0; color: var(--text-primary); font-size: 13.5px; font-weight: var(--fw-text); overflow-wrap: anywhere; }
 .dl-state { color: var(--text-secondary); font-size: 12.5px; }
 .dl-pct { color: var(--text-primary); font-size: 12.5px; font-variant-numeric: tabular-nums; }
 
@@ -491,7 +491,7 @@
     transition: background var(--duration-fast) var(--ease), border-color var(--duration-fast) var(--ease);
 }
 .gpu-preset:hover { background: var(--bg-hover); }
-.gpu-preset.is-active { border-color: var(--accent-light); background: var(--accent-dim); color: var(--accent); font-weight: 500; }
+.gpu-preset.is-active { border-color: var(--accent-light); background: var(--accent-dim); color: var(--accent); font-weight: var(--fw-title); }
 .gpu-preset:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .gpu-tag {
@@ -499,12 +499,12 @@
     padding: 1px 6px;
     border-radius: var(--radius-full);
     font-size: 11px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 .gpu-tag.is-recommended { background: var(--accent-dim); color: var(--accent); }
 .gpu-tag.is-max { border: 1px solid var(--accent-yellow); color: var(--text-secondary); }
 
-.gpu-unlock { color: var(--text-primary); font-size: 13.5px; font-weight: 500; }
+.gpu-unlock { color: var(--text-primary); font-size: 13.5px; font-weight: var(--fw-text); }
 .gpu-unlock.is-keep,
 .gpu-unlock.is-warn { display: flex; align-items: flex-start; gap: 6px; font-weight: 400; }
 .gpu-unlock > svg { flex: none; margin-block-start: 3px; }
@@ -559,7 +559,7 @@
     color: var(--text-primary);
     animation: confirmIn var(--duration) var(--ease);
 }
-.confirm-title { font-size: 16px; font-weight: 500; }
+.confirm-title { font-size: 16px; font-weight: var(--fw-title); }
 .confirm-body { display: flex; flex-direction: column; gap: 6px; color: var(--text-secondary); font-size: 13.5px; }
 .confirm-note { color: var(--text-muted); font-size: 12.5px; }
 .confirm-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-block-start: 4px; }
@@ -669,7 +669,7 @@
 .mc-chip.is-untested-backend { background: var(--accent-orange-dim); color: var(--accent-orange); }
 .mc-chip.is-experimental { background: var(--accent-orange-dim); color: var(--accent-orange); }
 .mc-job { display: flex; flex-direction: column; gap: 8px; }
-.mc-job-title { display: flex; align-items: center; gap: 8px; color: var(--text-primary); font-size: 14px; font-weight: 600; }
+.mc-job-title { display: flex; align-items: center; gap: 8px; color: var(--text-primary); font-size: 14px; font-weight: var(--fw-title); }
 .mc-job-line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; color: var(--text-primary); font-size: 14px; }
 .mc-row.is-off { opacity: 0.7; }
 
@@ -720,7 +720,7 @@
 .agent-choice-row > .setup-choice-tag { margin-inline-start: 0; }
 .agent-choice-what { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
 .agent-choice-name { color: var(--text-secondary); font-family: var(--font-mono); font-size: 12px; }
-.agent-choice-label { font-size: 14px; font-weight: 600; }
+.agent-choice-label { font-size: 14px; font-weight: var(--fw-title); }
 /* Only the name and label fade, so the "Not installed" tag stays readable. */
 .agent-choice .agent-choice-row.is-disabled { opacity: 1; }
 .agent-choice .agent-choice-row.is-disabled:hover { background: none; }

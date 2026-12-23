@@ -137,7 +137,8 @@ downloads, and stir under the pointer and with each keystroke. The eyes greet yo
 once, then rest, and read along while you type. The message box
 stays put while you type; send, and it drops to the bottom of the window and the
 dots clear away so the chat starts on a clean page. With reduced motion turned on in your
-system settings, the dots and the eyes hold still.
+system settings, the dots and the eyes hold still. The dots also come to rest after a minute without you, to save power, and
+move again as soon as you do.
 
 - **"Loading Qwen4-35B-A3B on your GPU… 12s"** under the message box means
   the model is loading and reading GAIA's instructions ahead of your first
@@ -173,7 +174,8 @@ each check and the full details on request. If a model server (Lemonade)
 already runs on the PC, it asks which one GAIA should use: **Install
 GAIA's own**, recommended because it is the version GAIA is tested with
 and keeps its own copy of each model, or **Use the one I have**, which
-keeps one copy of each model. **Your setup** then offers two cards of equal
+keeps one copy of each model. **Continue** saves that choice and opens
+**Your setup**, unless GAIA's own server still has to be installed: that runs first. **Your setup** offers two cards of equal
 weight, three on AMD's network, where **Use the AMD LLM Gateway** sits between them: a model on this PC, recommended and picked, with its
 download size and the reasons (where gaiacpp is on the PC or can be
 downloaded, it also names the agent, and **Change** opens Customize at the
@@ -259,7 +261,7 @@ a chat model updates the jobs that depend on it:
 | Job | What you choose |
 |---|---|
 | Chat | One model, from the ones that fit this PC. **Recommended** is what GAIA evaluated as the default for this PC, and **Verified** passed GAIA's evaluations. **Untested** models run at your own risk and wait behind **Show untested models**, which opens on its own when your chat model is one. **Experimental** marks a model GAIA offers but setup never picks, because it may crash mid-chat: Qwen4 35B A3B on Loom, on a PC where Lemonade runs Loom. Pick it and its warning says to switch to Qwen4 35B A3B if chat stops. A model too big for this PC isn't listed, unless it is already your chat model |
-| Reading images | Nothing, when the chat model reads images itself. Otherwise Gemma 4 E4B is preselected, and you can pick another or skip it. With **Experimental backends** on, a downloaded model Lemonade labels `vision` is listed too, marked **Untested**. On the NPU, Gemma 4 E4B NPU reads images itself and nothing else downloads. An NPU model that doesn't read images turns it off: setup says so and downloads nothing for it, and a chat with an image says the image won't be read. With **Experimental backends** on, you can still pick such an NPU model under **Reading images** in Settings if Lemonade labels it `vision` |
+| Reading images | Nothing, when the chat model reads images itself. Otherwise Gemma 4 E4B is preselected and is the one marked **Recommended for this PC**; you can pick another or skip it. With **Experimental backends** on, a downloaded model Lemonade labels `vision` is listed too, marked **Untested**. On the NPU, Gemma 4 E4B NPU reads images itself and nothing else downloads. An NPU model that doesn't read images turns it off: setup says so and downloads nothing for it, and a chat with an image says the image won't be read. With **Experimental backends** on, you can still pick such an NPU model under **Reading images** in Settings if Lemonade labels it `vision` |
 | Documents and memory | The embedding model. Full-featured and the document library search with it; Fast and light chats search by words, and the Ready screen says so |
 | Optional extras | Speech to text, text to speech and creating images, off by default. Creating images isn't available with Gemma 4 E4B |
 

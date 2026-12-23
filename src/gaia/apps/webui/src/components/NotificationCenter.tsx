@@ -14,6 +14,7 @@ import {
   AlertCircle,
   Check,
   Trash2,
+  CalendarClock,
 } from 'lucide-react';
 import {
   useNotificationStore,
@@ -25,6 +26,8 @@ import {
 import type { GaiaNotification, NotificationType } from '../types/agent';
 import { dateLocale, useT, type Translate } from '../i18n/useT';
 import { MarkedText, markLtr } from './MarkedText';
+import { AutomationDue, AutomationHeading } from './AutomationNote';
+import { RenderedContent } from './MessageBubble';
 import { ApiError } from '../services/api';
 import { removeDevice } from '../services/devicesApi';
 import { useDeviceStore } from '../stores/deviceStore';
@@ -68,6 +71,10 @@ const NOTIFICATION_META: Record<
   error: {
     icon: <AlertCircle size={16} />,
     colorClass: 'notif-type-error',
+  },
+  automation: {
+    icon: <CalendarClock size={16} />,
+    colorClass: 'notif-type-automation',
   },
 };
 
@@ -191,6 +198,7 @@ export function NotificationCenter({ onClose, onOpenChat }: NotificationCenterPr
     { key: 'security_alert', label: t('notifications.filter.security') },
     { key: 'status_change', label: t('notifications.filter.status') },
     { key: 'info', label: t('notifications.filter.info') },
+    { key: 'automation', label: t('settings.section.automations') },
   ];
   const filterTypes = allFilters.filter((ft) => ft.key === null || ft.key === typeFilter || presentTypes.includes(ft.key));
   const showFilters = filterTypes.length > 2 || typeFilter !== null;
@@ -269,7 +277,17 @@ export function NotificationCenter({ onClose, onOpenChat }: NotificationCenterPr
                       {formatNotifTime(n.timestamp, t)}
                     </span>
                   </div>
-                  {prompt ? (
+                  {n.automation ? (
+                    <>
+                      <span className="notification-title">
+                        <AutomationHeading origin={n.automation} text={n.automation.text} failed={n.automation.failed} />
+                      </span>
+                      <div className="notification-automation-text">
+                        <RenderedContent content={n.automation.text} />
+                      </div>
+                      <AutomationDue origin={n.automation} />
+                    </>
+                  ) : prompt ? (
                     <>
                       <span className="notification-title"><MarkedText text={prompt.heading} /></span>
                       <span className="notification-message" dir="auto"><MarkedText text={prompt.question} /></span>
