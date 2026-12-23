@@ -60,7 +60,8 @@ export type ServerEvent =
 
 export type ClientMessage =
     | { type: 'start'; purpose: VoicePurpose; language: string }
-    | { type: 'speak'; text: string; kind: SpeakKind }
+    /** A status line is cut to its first sentence unless it is a `question` awaiting an answer. */
+    | { type: 'speak'; text: string; kind: SpeakKind; question?: boolean }
     | { type: 'speak_end' }
     | { type: 'interrupt' }
     | { type: 'commit' }

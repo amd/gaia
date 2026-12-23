@@ -266,9 +266,12 @@ class VoiceSession:
 
     # ---- speech ----------------------------------------------------------
 
-    async def speak(self, text: str, kind: str = "spoken") -> None:
+    async def speak(
+        self, text: str, kind: str = "spoken", question: bool = False
+    ) -> None:
         """Queue streamed text. ``spoken`` text is cut into clauses as it
-        arrives; a ``status`` line is spoken whole, first sentence only."""
+        arrives. A ``status`` line is spoken as one piece: its first sentence,
+        or all of it when it is a *question* the user has to answer."""
         if kind not in SPEAK_KINDS:
             raise VoiceError("bad_request", f"speak kind must be one of {SPEAK_KINDS}")
         if self._speaker is None:
@@ -284,7 +287,7 @@ class VoiceSession:
                 self.options.chime,
             ) = await asyncio.to_thread(self._voice_settings)
         if kind == "status":
-            line = first_sentence(text)
+            line = text.strip() if question else first_sentence(text)
             if line:
                 self._queue_pieces([line], "status")
             return

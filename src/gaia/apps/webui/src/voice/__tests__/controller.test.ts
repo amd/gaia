@@ -21,7 +21,7 @@ vi.mock('../socket', () => ({
     VoiceSocket: vi.fn(function (this: Record<string, unknown>, purpose: string, language: string, handlers: unknown) {
         const s = {
             purpose, language, handlers,
-            speak: vi.fn(), speakEnd: vi.fn(), commit: vi.fn(), close: vi.fn(), sendAudio: vi.fn(), expect: vi.fn(), playback: vi.fn(),
+            speak: vi.fn(), speakQuestion: vi.fn(), speakEnd: vi.fn(), commit: vi.fn(), close: vi.fn(), sendAudio: vi.fn(), expect: vi.fn(), playback: vi.fn(),
             interrupt: vi.fn(() => fx.calls.push('interrupt')),
         };
         fx.sockets.push(s);
@@ -319,7 +319,8 @@ describe('voice mode turn loop', () => {
         serve({ type: 'ready', speech: true });
         serve({ type: 'final', text: 'clean up my downloads' });
         tap!.agentEvent({ type: 'permission_request', tool: 'run_shell_command' } as StreamEvent);
-        expect(socket().speak).toHaveBeenCalledWith('I need your OK for that. Yes or no?', 'status');
+        expect(socket().speakQuestion).toHaveBeenCalledWith('I need your OK for that. Yes or no?');
+        expect(socket().speak).not.toHaveBeenCalled();
         expect(socket().expect).toHaveBeenLastCalledWith(true);
         serve({ type: 'final', text: 'Yes, go ahead.' });
         expect(h.answerPermission).toHaveBeenCalledWith(true);
@@ -355,6 +356,7 @@ describe('voice mode turn loop', () => {
         serve({ type: 'final', text: 'book it' });
         tap!.agentEvent({ type: 'needs_input', request_id: 'q1' } as StreamEvent);
         expect(socket().speak).toHaveBeenCalledWith("I need your OK to go on. It's on screen.", 'status');
+        expect(socket().speakQuestion).not.toHaveBeenCalled();
         expect(socket().expect).not.toHaveBeenCalled();
     });
 

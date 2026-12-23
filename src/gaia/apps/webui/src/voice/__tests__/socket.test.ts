@@ -73,12 +73,14 @@ describe('VoiceSocket', () => {
         socket.speak('Found two invoices.', 'spoken');
         socket.speak('Looking in Downloads.', 'status');
         socket.speak('', 'spoken');
+        socket.speakQuestion('I need your OK for that. Yes or no?');
         socket.speakEnd();
         socket.interrupt();
         socket.commit();
         expect(ws.json().slice(1)).toEqual([
             { type: 'speak', text: 'Found two invoices.', kind: 'spoken' },
             { type: 'speak', text: 'Looking in Downloads.', kind: 'status' },
+            { type: 'speak', text: 'I need your OK for that. Yes or no?', kind: 'status', question: true },
             { type: 'speak_end' },
             { type: 'interrupt' },
             { type: 'commit' },

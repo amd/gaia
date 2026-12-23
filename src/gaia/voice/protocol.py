@@ -4,7 +4,9 @@
 
 Client → server (JSON text frames):
     {"type": "start", "purpose": "dictation"|"voice"}   first message, once
-    {"type": "speak", "text": str, "kind": "spoken"|"status"}
+    {"type": "speak", "text": str, "kind": "spoken"|"status", "question"?: bool}
+                                     a status line is cut to its first sentence
+                                     unless it is a question awaiting an answer
     {"type": "speak_end"}            the spoken block is complete
     {"type": "interrupt"}            barge-in: drop queued and playing speech
     {"type": "commit"}               end the utterance now
@@ -76,7 +78,11 @@ async def run_voice_socket(
             kind = command.get("type")
             if kind == "speak":
                 text = str(command.get("text") or "")[:MAX_TEXT]
-                await session.speak(text, str(command.get("kind") or "spoken"))
+                await session.speak(
+                    text,
+                    str(command.get("kind") or "spoken"),
+                    question=command.get("question") is True,
+                )
             elif kind == "speak_end":
                 await session.speak_end()
             elif kind == "interrupt":

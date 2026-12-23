@@ -225,8 +225,9 @@ function setAsking(on: boolean): void {
 
 /** Say a fixed line out loud, or caption it when this language has no voice. */
 function say(key: Parameters<ReturnType<typeof getT>>[0]): void {
-    if (speaks()) live?.socket?.speak(tEn(key), 'status');
-    else set({ caption: { kind: 'status', text: getT()(key), lit: Infinity } });
+    if (!speaks()) set({ caption: { kind: 'status', text: getT()(key), lit: Infinity } });
+    else if (key === 'voice.askYesNo') live?.socket?.speakQuestion(tEn(key));
+    else live?.socket?.speak(tEn(key), 'status');
 }
 
 function startTurn(text: string): void {

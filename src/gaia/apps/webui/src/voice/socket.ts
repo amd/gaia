@@ -63,6 +63,11 @@ export class VoiceSocket {
         if (text) this.send({ type: 'speak', text, kind });
     }
 
+    /** A status line that asks for an answer, so it is heard to its end. */
+    speakQuestion(text: string): void {
+        if (text) this.send({ type: 'speak', text, kind: 'status', question: true });
+    }
+
     speakEnd(): void { this.send({ type: 'speak_end' }); }
     interrupt(): void { this.send({ type: 'interrupt' }); }
     commit(): void { this.send({ type: 'commit' }); }

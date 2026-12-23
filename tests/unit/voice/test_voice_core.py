@@ -594,6 +594,51 @@ async def test_protocol_end_to_end(fake_lemonade):
     assert sent[-1] == {"type": "closed"}
 
 
+async def _said(target, message):
+    """What one ``speak`` message sent over the socket makes GAIA say."""
+    inbox = asyncio.Queue()
+    for m in [{"type": "start", "purpose": "voice"}, {"type": "speak", **message}]:
+        inbox.put_nowait(json.dumps(m))
+    sent = []
+
+    async def send(e):
+        sent.append(e)
+        if e["type"] == "spoken_piece":
+            inbox.put_nowait(json.dumps({"type": "stop"}))
+
+    async def make(_):
+        s, _, _ = await _session(target)
+        s._emit = send
+        return s
+
+    await asyncio.wait_for(
+        run_voice_socket(inbox.get, send, make, accepts_mic_frames=True), 5
+    )
+    return [e["text"] for e in sent if e["type"] == "spoken_piece"]
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "I need your OK for that. Yes or no?",
+        "Dafür brauche ich dein Okay. Ja oder nein?",
+        "Necesito tu visto bueno para eso. ¿Sí o no?",
+        "Preciso do seu OK para isso. Sim ou não?",
+        "أحتاج إلى موافقتك على ذلك. نعم أم لا؟",
+    ],
+)
+async def test_a_question_is_spoken_whole(fake_lemonade, question):
+    _, target = await fake_lemonade()
+    message = {"text": question, "kind": "status", "question": True}
+    assert await _said(target, message) == [question]
+
+
+async def test_any_other_status_line_is_cut_to_its_first_sentence(fake_lemonade):
+    _, target = await fake_lemonade()
+    message = {"text": "Looking in Downloads. Then the desktop.", "kind": "status"}
+    assert await _said(target, message) == ["Looking in Downloads."]
+
+
 async def test_protocol_rejects_frames_when_host_has_mic():
     sent = []
     inbox = [json.dumps({"type": "start"}), b"\x00\x00"]
