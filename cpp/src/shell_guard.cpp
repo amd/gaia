@@ -3028,7 +3028,11 @@ ShellJudgement judgeShellCommand(const std::string& command, const std::string& 
         (void)value;
     }
     Judge judge(ws, env, out);
+#ifdef _WIN32
+    judge.script(rewriteCmdNullRedirects(command), st, 0);  // as ShellSession hands it to bash
+#else
     judge.script(command, st, 0);
+#endif
     // Which branch runs, and what each round of a loop names, is not known here.
     if (judge.branches()) out.writes.complete = false;
     // A link that appears part-way through a line can't be followed by a check made before the line runs.
