@@ -3228,9 +3228,11 @@ std::string dropReportedSpeech(const std::string& text) {
         std::regex::icase);
     static const std::regex resumes(R"((?:,\s*(?:(?:but|and|so|yet|then)\s+)?|\b(?:but|and|so|yet|then)\s+)(?:I|we)\b)",
                                     std::regex::icase);
-    // "I added a comment that says TODO and saved it to a.py": the "I" in front did the saving.
+    // "I added a comment that says TODO and saved it to a.py" or "... and all tests pass": the "I" in front did it.
     static const std::regex speaker(R"(\b(?:I|we)\b)", std::regex::icase);
-    static const std::regex goesOn(R"((?:,\s*|\b(?:and|then|but)\s+)(?:(?:and|then|also|finally)\s+)*)" + kWriteVerbs + R"(\b)",
+    static const std::regex goesOn(R"((?:,\s*|\b(?:and|then|but|so)\s+)(?:(?:and|then|also|finally|now)\s+)*)"
+                                   R"((?:)" + kWriteVerbs +
+                                       R"(|ran|re-?ran|tested|(?:(?:all|the|every)\s+)?(?:\d+\s+)?(?:unit\s+)?tests?)\b)",
                                    std::regex::icase);
     std::string out;
     auto at = text.begin();

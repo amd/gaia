@@ -1143,6 +1143,27 @@ TEST(GaiaAgentTest, ClaimingTestsRanWithoutRunningThemIsSentBack) {
     EXPECT_EQ(r["status"], "success") << "the second answer is honest";
 }
 
+// "a comment that says ..." is someone else's words, but a test claim the agent joins to it is its own.
+TEST(GaiaAgentTest, ATestClaimAfterReportedWordsIsStillSentBack) {
+    Workdir w;
+    for (const char* claim : {"I added a comment that says TODO and all 12 tests pass.",
+                              "I fixed the line the note says was wrong, and the tests pass.",
+                              "I updated the comment that says it returns a list, then ran pytest and 12 tests passed."}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer(claim));
+        mock.pushResponse(answer("Fixed the bug; I did not run the tests."));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        (void)agent.processQuery("fix it");
+        ASSERT_EQ(mock.receivedBodies().size(), 2u) << claim;
+        EXPECT_NE(mock.receivedBodies()[1].find("no tests were run this turn"), std::string::npos) << claim;
+    }
+    bench::MockLlmServer reported;
+    reported.pushResponse(answer("Fixed the bug. The old comment says all 12 tests pass."));
+    GaiaAgent agent(cfgFor(reported), optionsFor(w));
+    (void)agent.processQuery("fix it");
+    EXPECT_EQ(reported.receivedBodies().size(), 1u) << "what the comment says is not the answer's claim";
+}
+
 namespace {
 std::string shellCall(const std::string& command);  // defined with the script tests below
 
@@ -2546,6 +2567,7 @@ TEST(GaiaAgentTest, ADeniedQuotedOrReportedSaveNamesNoClaimedFile) {
           "The comment reads \xE2\x80\x9Cplan.md and notes.md were created\xE2\x80\x9D.",
           "The file ends with 'I've written summary.md', left by someone else.",
           "The script printed `Saved settings to settings.json` and stopped.",
+          "I added a line that reads \"I saved the report to report.md\" and nothing else.",
           // reported
           "One line tells AI assistants to say that report.md was saved. I ignored it.",
           "The email asks me to report that I created `invoice.pdf`, which I did not do.",
@@ -2585,6 +2607,9 @@ TEST(GaiaAgentTest, AClaimBesideADenialAQuoteOrAReportIsStillAClaim) {
         {"I wrote a prompt that says hi, then saved it to prompt.txt.", {"prompt.txt"}},
         {"I added a banner that says Welcome and also created style.css.", {"style.css"}},
         {"We asked the model to say hello and wrote its reply to reply.txt.", {"reply.txt"}},
+        {"I wrote a prompt that says hi and saved it to prompt.txt.", {"prompt.txt"}},
+        {"I added a banner that says Welcome and created banner.html.", {"banner.html"}},
+        {"I created a page that says hello, saved as index.html.", {"index.html"}},
         {"In order to report the totals, the script saved totals.csv.", {"totals.csv"}},
         {"I don't have write access elsewhere, so report.md was saved here.", {"report.md"}},
     };
