@@ -29,7 +29,7 @@ const RAW_MAX_CHARS = 1500;
 // A remedy written for a terminal never reads as the answer in the app.
 const COMMAND_RE = /\brun:\s|re-run your|`gaia [a-z]/i;
 
-const MODEL_UNAVAILABLE_RE = /no model called|doesn't list (?:it|this model)|must include the .?user.? namespace|isn't installed on the local LLM server|\bmodel\b[^\n]{0,80}\bwas not found\b/i;
+const MODEL_UNAVAILABLE_RE = /no model called|doesn't list (?:it|this model)|must include the .?user.? namespace|isn't installed on the local LLM server|\bmodel\b[^\n]{0,80}\bwas not found\b|doesn't offer [^\n]{0,80} any more|doesn't let your account use/i;
 // Anchored on the model: "GAIA's assistant failed to load" is a setup fault, not a model one.
 const MODEL_LOAD_RE = /\bmodel\b[^\n]{0,40}\b(?:couldn't|didn't|failed to) (?:pre)?load|failed to (?:pre)?load (?:lemonade )?model/i;
 const CONTEXT_RE = /context (?:window|size|length|limit)|exceeds the available context|maximum context|too many tokens/i;

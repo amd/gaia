@@ -644,6 +644,11 @@ class TestTurnRetryable:
             CLOUD_404,
             UNKNOWN_MODEL,
             "Model 'nope' was not found.",
+            # gaiacpp's words for a provider's streamed 404 and 403 (#11354).
+            "Fireworks AI doesn't offer gpt-oss-120b any more. Pick another model "
+            "with /model in the TUI.",
+            "Fireworks AI doesn't let your account use flux-pro: it needs another "
+            "service or plan. Pick another model with /model in the TUI.",
         ],
     )
     def test_a_model_that_is_not_there_is_not_retryable(self, text):
@@ -672,6 +677,9 @@ class TestTurnRetryable:
             # send again.
             "The local model server isn't answering. Start the model server, "
             "then send the message again.",
+            # Wait out the provider's rate limit, then send again.
+            "Fireworks AI is over its rate limit for gpt-oss-120b, so try again "
+            "shortly. Pick another model with /model in the TUI.",
         ],
     )
     def test_a_fixable_failure_stays_retryable(self, text):
