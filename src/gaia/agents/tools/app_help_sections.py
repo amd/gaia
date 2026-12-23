@@ -387,6 +387,11 @@ SECTIONS = (
     ),
     (
         "agent_ui",
+        "What you can do › Work with your files › Fold away the pages you rarely open",
+        "Click **Pages** in the sidebar to fold Memory, Usage, Scheduled, Connectors, Documents and Skills into one row. GAIA remembers your choice, and the row still shows the page you're on and a scheduled task that is running.\n\n**Good for:** more room for your chats. · Your chats",
+    ),
+    (
+        "agent_ui",
         "What you can do › Stay in control › Local or Cloud",
         "One switch in the message box: **Local** keeps everything on this PC, **Cloud** sends chat to a provider you've connected. Each remembers its own model.\n\n**Good for:** private work locally, heavier work in the cloud. · Choose where GAIA runs",
     ),
@@ -888,12 +893,17 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Your chats",
-        "The sidebar lists your chats under search, **New chat**, **Memory**, **Usage**, **Scheduled**, **Connectors**, **Documents** and **Skills**. Press `Ctrl+K` (`⌘K` on macOS) to search chats by title or by anything said in them.",
+        "The sidebar lists your chats under search, **New chat**, **Memory**, **Usage**, **Scheduled**, **Connectors**, **Documents** and **Skills**. Press `Ctrl+K` (`⌘K` on macOS) to search chats by title or by anything said in them. Don't use those pages often? Click **Pages** to fold them into one row.",
     ),
     (
         "agent_ui",
         "Documents, files and history › Your chats › The sidebar",
         "- **Sidebar:** search, New chat, **Memory**, **Usage**, **Scheduled**, **Connectors**,\n  **Documents** and **Skills**, then your chats. Memory opens as a page;\n  Scheduled and Documents open as dialogs over your chat; Connectors and\n  Skills open their tabs in Settings.\n  **Needs you** at the top holds chats waiting on a permission or a question;\n  **Pinned** comes next, then Today, Yesterday, Previous 7 days\n  and older. A mark and a word on each chat say how it stands: **Working**,\n  **Needs your OK**, **Has a question**, **Ready**, **Stopped** or **Failed**. A finished chat keeps\n  its ring and word until you open it, then goes back to a plain line; a failed\n  one keeps its ring until your next message. A working chat shows GAIA's eyes and\n  says its step and how long it has run\n  (every state). Chats with the same title show when each was last used,\n  so you can tell them apart. Eval and\n  scheduled runs are hidden behind **Show background runs** at the end of\n  the list. To rename a chat, double-click it or click the pencil on its row;\n  Enter saves, Escape cancels. Right-click any chat in the sidebar to open its\n  menu with **Rename**, **Change icon**, **Pin**, **Copy session ID**, **Copy title** and\n  **Delete**. Deleting a chat hides it at once and shows a toast with **Undo**\n  for 10 seconds; Undo brings it back where it was. On a phone, each chat has one\n  **⋯** button instead of the pencil, pin and delete icons; it opens the same\n  menu, and Delete acts at once the same way.",
+    ),
+    (
+        "agent_ui",
+        "Documents, files and history › Your chats › Fold the pages away",
+        "**Pages**, under **New chat**, folds **Memory**, **Usage**, **Scheduled**,\n**Connectors**, **Documents** and **Skills** into one row with their icons, so your\nchats get the room. Click it again to unfold them. They start unfolded, and GAIA\nremembers your choice.\n\n- Folded, the row shows the name of the page you have open.\n- While a scheduled task runs, GAIA's eyes show beside **Scheduled**, and on the\n  folded row too.\n- **New chat** and search never fold.\n- With the whole sidebar collapsed to icons (`Ctrl+B`, `⌘B` on macOS), each page\n  keeps its own icon.",
     ),
     (
         "agent_ui",

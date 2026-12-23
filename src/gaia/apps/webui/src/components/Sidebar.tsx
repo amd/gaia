@@ -3,7 +3,7 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
-    BarChart3, Bell, Brain, Check, Clock, EyeOff, FileText, MoreHorizontal, PanelLeft,
+    BarChart3, Bell, Brain, Check, ChevronDown, Clock, EyeOff, FileText, MoreHorizontal, PanelLeft,
     Pencil, Pin, PinOff, Plug, Search, Settings, Smartphone, Sparkles, SquarePen, TabletSmartphone, Trash2, Undo2, X,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
@@ -15,6 +15,7 @@ import { CollapsedRuns, RowStatusLine, RowStatusMark, STATUS_LABEL, placeText } 
 import { DownloadChip } from './setup/DownloadChip';
 import { useNotificationStore, selectUnreadCount, selectPromptingSessionIds } from '../stores/notificationStore';
 import { useDeviceStore } from '../stores/deviceStore';
+import { useScheduleStore } from '../stores/scheduleStore';
 import * as api from '../services/api';
 import { log } from '../utils/logger';
 import {
@@ -33,6 +34,7 @@ import { sameTitleTimes, shortAgo } from '../utils/rowTime';
 import { setVisibleInterval } from '../utils/visibleInterval';
 import { Popover } from './Popover';
 import { newChatShortcut } from './ShortcutsDialog';
+import { StatusEyes } from './StatusEyes';
 import { SessionContextMenu, SessionRowMenuItems } from './SessionRowMenu';
 import gaiaRobot from '../assets/gaia-robot.png';
 import { useSidebarWidth } from './SidebarResizer';
@@ -377,6 +379,9 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
     const showMemory = useChatStore((s) => s.showMemoryDashboard);
     const showUsage = useChatStore((s) => s.showUsageDashboard);
     const showSchedules = useChatStore((s) => s.showSchedules);
+    const scheduleRunning = useScheduleStore((s) => s.schedules.some((task) => task.running));
+    const pagesFolded = useChatStore((s) => s.sidebarPagesFolded);
+    const togglePages = useChatStore((s) => s.toggleSidebarPagesFolded);
     const unread = useNotificationStore(selectUnreadCount);
     const showNotifications = useNotificationStore((s) => s.showPanel);
     const setShowNotifications = useNotificationStore((s) => s.setShowPanel);
@@ -743,14 +748,31 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
     const pane = useSidebarWidth(collapse);
     const resizable = !phone && !isCollapsed;
 
+    // `busy` is what a page has going on, in words; folded or not, its eyes show in the sidebar.
     const nav = [
         { key: 'memory', hue: 'violet', label: t('sidebar.memory'), icon: Brain, on: showMemory, onClick: () => { setShowMemoryDashboard(true); closeOnMobile(); } },
         { key: 'usage', hue: 'teal', label: t('sidebar.usage'), icon: BarChart3, on: showUsage, onClick: () => { setShowUsageDashboard(true); closeOnMobile(); } },
-        { key: 'schedules', hue: 'sky', label: t('sidebar.schedules'), icon: Clock, on: showSchedules, onClick: () => { setShowSchedules(true); closeOnMobile(); } },
+        { key: 'schedules', hue: 'sky', label: t('sidebar.schedules'), icon: Clock, on: showSchedules, busy: scheduleRunning ? t('schedules.card.running') : undefined, onClick: () => { setShowSchedules(true); closeOnMobile(); } },
         { key: 'connectors', hue: 'moss', label: t('settings.section.connectors'), icon: Plug, on: false, onClick: () => { openSettings('connectors'); closeOnMobile(); } },
         { key: 'documents', hue: 'coral', label: t('sidebar.documents'), icon: FileText, on: false, onClick: () => { setShowDocLibrary(true); closeOnMobile(); } },
         { key: 'skills', hue: 'rose', label: t('settings.section.skills'), icon: Sparkles, on: skillsOpen, onClick: () => { openSettings('skills'); closeOnMobile(); } },
     ];
+    const currentPage = nav.find((page) => page.on);
+    const pages = nav.map(({ key, hue, label, icon: Icon, on, busy, onClick }) => (
+        <button
+            key={key}
+            type="button"
+            className={`sb-nav-item${on ? ' is-active' : ''}`}
+            onClick={onClick}
+            aria-current={on ? 'page' : undefined}
+            aria-label={busy ? `${label}, ${busy}` : label}
+            title={isCollapsed ? label : undefined}
+        >
+            {isCollapsed && busy ? <StatusEyes act="tool" /> : <Icon size={18} className="duo" data-hue={hue} aria-hidden="true" />}
+            {!isCollapsed && <span className="sb-nav-label">{label}</span>}
+            {!isCollapsed && busy && <StatusEyes act="tool" />}
+        </button>
+    ));
 
     return (
         <aside
@@ -810,20 +832,37 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                     <SquarePen size={18} className="duo" data-hue="accent" aria-hidden="true" />
                     {!isCollapsed && <span className="sb-nav-label">{t('sidebar.newChat')}</span>}
                 </button>
-                {nav.map(({ key, hue, label, icon: Icon, on, onClick }) => (
-                    <button
-                        key={key}
-                        type="button"
-                        className={`sb-nav-item${on ? ' is-active' : ''}`}
-                        onClick={onClick}
-                        aria-current={on ? 'page' : undefined}
-                        aria-label={label}
-                        title={isCollapsed ? label : undefined}
-                    >
-                        <Icon size={18} className="duo" data-hue={hue} aria-hidden="true" />
-                        {!isCollapsed && <span>{label}</span>}
-                    </button>
-                ))}
+                {isCollapsed ? pages : (
+                    <>
+                        <button
+                            type="button"
+                            className={`sb-pages-toggle${pagesFolded ? ' is-folded' : ''}${pagesFolded && currentPage ? ' is-active' : ''}`}
+                            onClick={togglePages}
+                            aria-expanded={!pagesFolded}
+                            aria-controls="sb-pages"
+                            aria-label={[
+                                t('sidebar.pages'),
+                                ...(pagesFolded ? [currentPage?.label, ...nav.filter((page) => page.busy).map((page) => `${page.label}: ${page.busy}`)] : []),
+                            ].filter(Boolean).join(', ')}
+                            aria-current={pagesFolded && currentPage ? 'page' : undefined}
+                            title={pagesFolded ? nav.map((page) => page.label).join(', ') : undefined}
+                        >
+                            <ChevronDown size={14} className="sb-pages-chevron" aria-hidden="true" />
+                            {/* Folded, the page you are on takes the label's place. */}
+                            <span className="sb-pages-label">{(pagesFolded && currentPage?.label) || t('sidebar.pages')}</span>
+                            {pagesFolded && (
+                                <span className="sb-pages-icons" aria-hidden="true">
+                                    {nav.map(({ key, hue, icon: Icon, busy }) => (busy
+                                        ? <StatusEyes key={key} act="tool" />
+                                        : <Icon key={key} size={14} className="duo" data-hue={hue} />))}
+                                </span>
+                            )}
+                        </button>
+                        <div id="sb-pages" className={`sb-pages${pagesFolded ? ' is-folded' : ''}`} inert={pagesFolded}>
+                            <div className="sb-pages-inner">{pages}</div>
+                        </div>
+                    </>
+                )}
             </div>
 
             {isCollapsed && (

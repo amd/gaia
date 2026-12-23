@@ -14,6 +14,7 @@ const messages: Messages = {
     'sidebar.newChat': 'Nuevo chat',
     'chat.title.schedule': 'Programación: {name}',
     'chat.title.goals': 'Metas en segundo plano',
+    'sidebar.pages': 'Páginas',
     'sidebar.memory': 'Memoria',
     'sidebar.schedules': 'Programadas',
     'sidebar.documents': 'Documentos',

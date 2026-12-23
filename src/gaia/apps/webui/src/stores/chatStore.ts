@@ -411,6 +411,8 @@ interface ChatState {
     draftFolder: string | null;
     sidebarOpen: boolean;
     sidebarCollapsed: boolean;
+    /** Memory, Usage, Scheduled… folded into one sidebar row. */
+    sidebarPagesFolded: boolean;
     isLoadingMessages: boolean;
     /** A message queued for one chat; only that chat's view sends it. */
     pendingPrompt: PendingPrompt | null;
@@ -467,6 +469,7 @@ interface ChatState {
     setSidebarOpen: (open: boolean) => void;
     toggleSidebarCollapsed: () => void;
     setSidebarCollapsed: (collapsed: boolean) => void;
+    toggleSidebarPagesFolded: () => void;
     setLoadingMessages: (loading: boolean) => void;
     setPendingPrompt: (prompt: PendingPrompt | null) => void;
 }
@@ -908,6 +911,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     },
     sidebarOpen: typeof window !== 'undefined' ? window.innerWidth > MOBILE_MAX_PX : true,
     sidebarCollapsed: readPref('gaia-chat-sidebar-collapsed', 'false') === 'true',
+    sidebarPagesFolded: readPref('gaia-chat-sidebar-pages-folded', 'false') === 'true',
     isLoadingMessages: false,
     pendingPrompt: null,
     setShowDocLibrary: (show) =>
@@ -996,6 +1000,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
             const next = !state.sidebarCollapsed;
             writePref('gaia-chat-sidebar-collapsed', String(next));
             return { sidebarCollapsed: next };
+        }),
+    toggleSidebarPagesFolded: () =>
+        set((state) => {
+            const next = !state.sidebarPagesFolded;
+            writePref('gaia-chat-sidebar-pages-folded', String(next));
+            return { sidebarPagesFolded: next };
         }),
     setSidebarCollapsed: (collapsed) => {
         writePref('gaia-chat-sidebar-collapsed', String(collapsed));

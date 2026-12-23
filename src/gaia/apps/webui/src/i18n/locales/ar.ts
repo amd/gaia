@@ -17,6 +17,7 @@ const messages: Messages = {
     'sidebar.newChat': 'محادثة جديدة',
     'chat.title.schedule': 'مهمة مجدولة: {name}',
     'chat.title.goals': 'أهداف في الخلفية',
+    'sidebar.pages': 'الصفحات',
     'sidebar.memory': 'الذاكرة',
     'sidebar.usage': 'الاستخدام',
     'sidebar.schedules': 'المجدولة',

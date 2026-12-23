@@ -1169,6 +1169,65 @@ for (const locale of ['en', 'ar']) {
         expect(await audit(page)).toEqual([]);
     });
 
+    for (const [width, sidebar] of [[1440, 260], [1440, 200], [390, 300]]) {
+        test(`the sidebar's pages fold into one row that still says what is going on (${locale}, ${width}px, sidebar ${sidebar})`, async ({ page }) => {
+            await page.setViewportSize({ width, height: 844 });
+            await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+                await p.addInitScript((w) => window.localStorage.setItem('gaia-chat-sidebar-width', String(w)), sidebar);
+                await withSchedules(p, SCHEDULE_ROWS.map((s, i) => ({ ...(s as object), running: i === 0 })));
+            });
+            // At its narrowest, the model name in the sidebar's footer is squeezed; this test is about the pages.
+            const problems = async () => (await audit(page)).filter((p) => sidebar !== 200 || !p.includes('sb-location-name'));
+            const drawer = page.locator('.sidebar-toggle');
+            if (width === 390) await drawer.click();
+            const toggle = page.locator('.sb-pages-toggle');
+            const group = page.locator('#sb-pages');
+            await expect(group.locator('.status-eyes')).toBeVisible();
+            await shot(page, `sidebar-pages-open-${width}-${sidebar}-${locale}`);
+            expect(await problems()).toEqual([]);
+
+            await toggle.focus();
+            await page.keyboard.press('Enter');
+            await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+            await expect.poll(async () => (await group.boundingBox())?.height ?? 0).toBe(0);
+            await page.mouse.move(width - 10, 700);
+            const seen = () => toggle.evaluate((el) => {
+                const strip = el.querySelector('.sb-pages-icons')!.getBoundingClientRect();
+                const label = el.querySelector('.sb-pages-label')!;
+                const whole = [...el.querySelectorAll('.sb-pages-icons > *')].map((icon) => icon.getBoundingClientRect())
+                    .filter((r) => r.top < strip.bottom && r.bottom > strip.top);
+                const eyes = el.querySelector('.status-eyes')?.getBoundingClientRect();
+                return {
+                    cut: whole.filter((r) => r.left < strip.left - 1 || r.right > strip.right + 1).length,
+                    icons: whole.length,
+                    eyesShown: !!eyes && eyes.top >= strip.top - 1 && eyes.bottom <= strip.bottom + 1,
+                    labelCut: label.scrollWidth - label.clientWidth,
+                };
+            });
+            const folded = await seen();
+            expect(folded.eyesShown, 'the running mark is lost when folded').toBe(true);
+            expect(folded.cut, 'an icon is cut in half').toBe(0);
+            expect(folded.icons).toBeGreaterThanOrEqual(sidebar === 200 ? 3 : 6);
+            expect(folded.labelCut, 'the label is cut').toBeLessThanOrEqual(0);
+            await shot(page, `sidebar-pages-folded-${width}-${sidebar}-${locale}`);
+            expect(await problems()).toEqual([]);
+            // Tab goes past the folded pages, straight to the chats.
+            await page.keyboard.press('Tab');
+            await expect(page.locator('.sb-list :focus')).toHaveCount(1);
+
+            await toggle.click();
+            await group.locator('.sb-nav-item').nth(1).click();
+            if (width === 390) await drawer.click();
+            await toggle.click();
+            await expect(toggle.locator('.sb-pages-label')).toContainText(translateBare(locale, 'sidebar.usage'));
+            await expect(toggle).toHaveAttribute('aria-current', 'page');
+            await page.mouse.move(width - 10, 700);
+            expect((await seen()).labelCut, "the open page's name is cut").toBeLessThanOrEqual(0);
+            await shot(page, `sidebar-pages-current-${width}-${sidebar}-${locale}`);
+            expect(await problems()).toEqual([]);
+        });
+    }
+
     test(`right-clicking a sidebar chat opens its context menu cleanly (${locale})`, async ({ page }) => {
         await open(page, '', locale);
         const row = page.locator('.sb-row').filter({ hasText: 'Compare two lease PDFs' });
