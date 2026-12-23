@@ -14,8 +14,10 @@ import { useChatStore } from '../../stores/chatStore';
 import * as messageQueue from '../../utils/messageQueue';
 import type { QueuedMessage } from '../../utils/messageQueue';
 import type { StreamEvent } from '../../types';
+import type { StatusOutcome } from '../statusPoll';
 import {
     QUEUE_BUSY_WAIT_MS,
+    applyStatusOutcome,
     claimView,
     dispatchNext,
     idleByPoll,
@@ -70,6 +72,7 @@ beforeEach(() => {
         currentSessionId: null,
         systemStatus: null,
         backendConnected: true,
+        awaitingStatus: false,
         sessions: [],
     });
     mockedApi.getActiveRuns.mockResolvedValue({ session_ids: [], queued: [], awaiting_user: {} });
@@ -229,6 +232,67 @@ describe('GAIA cannot be reached (#6588)', () => {
 
         await refreshActiveRuns();
         expect(calls.map((c) => c.text)).toEqual(['follow-up']);
+    });
+});
+
+describe('GAIA answering a status check without a status', () => {
+    /** A status check ending, with the store changes App.tsx's applyStatus makes for it. */
+    function statusCheck(outcome: StatusOutcome) {
+        applyStatusOutcome(outcome, (o) => {
+            if (o.kind === 'unreachable') {
+                useChatStore.setState({ backendConnected: false, systemStatus: null });
+            } else if (o.kind === 'ok') {
+                useChatStore.setState({ systemStatus: o.status });
+                useChatStore.setState({ backendConnected: true });
+            } else {
+                useChatStore.setState({ backendConnected: true });
+            }
+        });
+    }
+    const READY: StatusOutcome = { kind: 'ok', status: { init_state: 'ready' } as never };
+
+    it('holds a message typed at launch through a slow first check, and sends it once a status says GAIA is up', () => {
+        const { send, calls } = manualSender();
+        useChatStore.setState({ awaitingStatus: true });
+        queue(A, ['typed at launch', 'queued']);
+        stop = startQueueDispatcher(send);
+        poll([], 10);
+
+        statusCheck({ kind: 'slow' });
+        statusCheck({ kind: 'error', httpStatus: 500, message: 'boom' });
+        poll([], 20);
+        expect(calls).toHaveLength(0);
+
+        statusCheck(READY);
+        expect(calls.map((c) => c.text)).toEqual(['typed at launch']);
+    });
+
+    it('sends nothing when a restarted backend answers slowly after being unreachable', () => {
+        const { send, calls } = manualSender();
+        stop = startQueueDispatcher(send);
+        statusCheck(READY);
+        statusCheck({ kind: 'unreachable', error: new TypeError('Failed to fetch') });
+        queue(A, ['during restart', 'queued']);
+        poll([], 10);
+
+        statusCheck({ kind: 'slow' });
+        poll([], 20);
+        expect(useChatStore.getState().backendConnected).toBe(true);
+        expect(calls).toHaveLength(0);
+        expect(states(A)).toEqual([['during restart', 'queued']]);
+    });
+
+    it('sends the held message once a status check after the restart says GAIA is up', () => {
+        const { send, calls } = manualSender();
+        stop = startQueueDispatcher(send);
+        statusCheck(READY);
+        statusCheck({ kind: 'unreachable', error: new TypeError('Failed to fetch') });
+        queue(A, ['during restart', 'queued']);
+        poll([], 10);
+        statusCheck({ kind: 'slow' });
+
+        statusCheck(READY);
+        expect(calls.map((c) => c.text)).toEqual(['during restart']);
     });
 });
 

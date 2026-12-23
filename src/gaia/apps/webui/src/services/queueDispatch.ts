@@ -15,7 +15,7 @@
 import * as api from './api';
 import type { StreamEvent } from '../types';
 import { wakeActiveRunsPoll } from './activeRuns';
-import { mayBeStarting } from './statusPoll';
+import { mayBeStarting, type StatusOutcome } from './statusPoll';
 import { useChatStore } from '../stores/chatStore';
 import * as messageQueue from '../utils/messageQueue';
 import { describeStreamError, isStreamInterrupted } from '../utils/streamErrors';
@@ -58,6 +58,16 @@ export function idleByPoll(sessionId: string): boolean {
 /** Up, and done starting: a queued message sent now has something to answer it. */
 export function backendReady(s: Pick<ReturnType<typeof useChatStore.getState>, 'backendConnected' | 'awaitingStatus' | 'systemStatus'>): boolean {
     return s.backendConnected && !mayBeStarting(s);
+}
+
+/** Applies a status check's outcome so that no state along the way lets a held message go early. */
+export function applyStatusOutcome(outcome: StatusOutcome, apply: (outcome: StatusOutcome) => void): void {
+    // An answer with no status says nothing of startup: hold before `apply` marks the backend up.
+    if ((outcome.kind === 'slow' || outcome.kind === 'error') && useChatStore.getState().systemStatus === null) {
+        useChatStore.setState({ awaitingStatus: true });
+    }
+    apply(outcome);
+    if (outcome.kind === 'ok' || outcome.kind === 'unreachable') useChatStore.setState({ awaitingStatus: false });
 }
 
 /** An open view takes over sending this chat's queue until the returned release is called. */

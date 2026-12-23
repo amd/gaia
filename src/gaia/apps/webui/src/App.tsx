@@ -41,7 +41,7 @@ import { useWindowTitle } from './hooks/useWindowTitle';
 import { isModalOpen } from './hooks/useEscapeToClose';
 import { useMediaQuery } from './hooks/useMediaQuery';
 import { startActiveRunsPoll } from './services/activeRuns';
-import { startQueueDispatcher } from './services/queueDispatch';
+import { applyStatusOutcome, startQueueDispatcher } from './services/queueDispatch';
 import * as api from './services/api';
 import { createStatusPoller, mayBeStarting, modelServerHealth, type StatusOutcome } from './services/statusPoll';
 import { log, logBanner } from './utils/logger';
@@ -469,10 +469,7 @@ function App() {
     }, [setBackendConnected, setSystemStatus]);
     const applyStatusRef = useRef(applyStatus);
     applyStatusRef.current = applyStatus;
-    const [statusPoller] = useState(() => createStatusPoller((outcome) => {
-        applyStatusRef.current(outcome);
-        useChatStore.setState({ awaitingStatus: false });
-    }));
+    const [statusPoller] = useState(() => createStatusPoller((outcome) => applyStatusOutcome(outcome, applyStatusRef.current)));
     const checkSystemStatus = statusPoller.check;
     refreshStatus.current = checkSystemStatus;
 

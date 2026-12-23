@@ -362,7 +362,7 @@ interface ChatState {
     setBackendConnected: (connected: boolean) => void;
     /** A message got no start from GAIA in time; cleared once a status check answers. */
     backendStalled: boolean;
-    /** The window just opened and no status check has ended, so GAIA may still be starting. */
+    /** No status yet: the window just opened, or GAIA answered without one, so it may still be starting. */
     awaitingStatus: boolean;
     setBackendStalled: (stalled: boolean) => void;
 
