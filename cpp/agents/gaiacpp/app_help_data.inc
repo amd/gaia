@@ -3274,6 +3274,13 @@ constexpr SectionEntry kSections[] = {
          "  **Delete**, **Place order** or **Create account**, you get an **Allow once**\n"
          "  prompt, even on a page on this PC. Pressing Enter or Space, or typing and\n"
          "  pressing Enter, asks the same way on a page that shows such a button.\n"
+         "- **The prompt names what GAIA will press.** It reads like *Click the button\n"
+         "  \"Open the gate\" on http://localhost:5173*. The words in quotes are the page's\n"
+         "  own name for the button, so check the site after them. If GAIA can't tell\n"
+         "  what it would press, or the page has changed since it looked, the prompt says so.\n"
+         "- **The GAIA window has to be open for clicks.** If GAIA started in the tray and\n"
+         "  you never opened its window, pages don't get its clicks or typing. GAIA stops\n"
+         "  after the first one and asks you to open the window.\n"
          "- **Dev servers GAIA started need no approval.** A server GAIA started for\n"
          "  this chat is read straight away, so previewing what it built just works.\n"
          "- **Any other site asks first, `localhost` included,** with **Allow once**,\n"
@@ -3283,8 +3290,12 @@ constexpr SectionEntry kSections[] = {
          "  page moves to another site while GAIA is reading it,\n"
          "  the move is stopped, and if it moves on its own later, you still see it but\n"
          "  GAIA is told only where it went.\n"
-         "- **Frames from another site ask for that site.** GAIA can read, click and\n"
-         "  type inside frames, including ones from another site, but a frame doesn't\n"
+         "- **Frames from another site ask for that site.** GAIA can read, click and",
+     "",
+     ""},
+    {"agent_ui",
+     "The desktop app \342\200\272 Browser pane \342\200\272 GAIA uses the pane \342\200\272 When GAIA asks first",
+     "  type inside frames, including ones from another site, but a frame doesn't\n"
          "  inherit the page's approval: before reading or acting in a frame from a\n"
          "  site other than the page's own or the chat's dev servers, GAIA asks for that\n"
          "  site, with the same **Allow once**, **Always allow** and **Deny**. Until\n"
