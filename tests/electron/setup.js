@@ -20,7 +20,7 @@ if (!process.env.DEBUG) {
 }
 
 // A throwaway home per test file: the services resolve ~/.gaia (tray-config.json,
-// crash-log.json, agents/) from os.homedir() when first required, and a test
+// notifications.json, agents/) from os.homedir() when first required, and a test
 // must never read or write the developer's real one. Assigned, not spied, so
 // jest.restoreAllMocks() in a test can't hand back the real home; Jest's
 // sandboxed process.env never reaches os.homedir(), so HOME can't do this.

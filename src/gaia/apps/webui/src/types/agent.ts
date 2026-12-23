@@ -160,10 +160,6 @@ export interface DamagedFileRepair {
 /** The part of window.gaiaAPI (preload.cjs) the UI calls. Present only in Electron. */
 export interface GaiaElectronAPI {
   notification: {
-    /** Each `on*` returns its unsubscribe. */
-    onPermissionRequest: (cb: (data: GaiaNotification) => void) => () => void;
-    respondPermission: (id: string, action: 'allow' | 'deny', remember: boolean) => Promise<void>;
-    onNotification: (cb: (data: GaiaNotification) => void) => () => void;
     /** OS banner for a chat event; resolves false when the OS has no notifications. */
     show: (payload: { title: string; body: string; sessionId: string }) => Promise<boolean>;
     /** Flash the taskbar button until the window is focused. */

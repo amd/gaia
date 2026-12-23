@@ -5,16 +5,13 @@
 Native agents are standalone binaries that speak **JSON-RPC 2.0 over stdio** —
 one JSON object per line on the subprocess's stdin (requests) and stdout
 (responses), with stderr reserved for diagnostics. This is the same wire
-protocol the Electron desktop app's Agent Process Manager uses and that the
-C++ ``StdioTransport`` (``cpp/src/mcp_client.cpp``) and the Python MCP
-``StdioTransport`` (``gaia.mcp.client.transports.stdio``) already implement.
+protocol the C++ ``StdioTransport`` (``cpp/src/mcp_client.cpp``) and the Python
+MCP ``StdioTransport`` (``gaia.mcp.client.transports.stdio``) already implement.
 
-Until now those binaries could only be driven from Electron, so web-backend
-users couldn't start native agents (the registry stubbed them with a
-``_noop_factory`` that raised). :class:`NativeAgentLauncher` lifts that
-restriction: it spawns ``<binary> --stdio``, performs the ``initialize``
-handshake, exchanges JSON-RPC requests, and shuts the process down gracefully —
-all from plain Python, no Electron required.
+The registry can only list these binaries (its ``_noop_factory`` raises).
+:class:`NativeAgentLauncher` runs one: it spawns ``<binary> --stdio``, performs
+the ``initialize`` handshake, exchanges JSON-RPC requests, and shuts the process
+down gracefully — all from plain Python.
 
 Design notes:
 

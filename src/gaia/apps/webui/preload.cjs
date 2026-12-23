@@ -9,7 +9,7 @@
  *
  * Channels:
  *   tray:*           — Tray icon/config (T1)
- *   notification:*   — Desktop notifications & permission prompts (T5)
+ *   notification:*   — Desktop banners, taskbar flash and badge (T5)
  *   install:*        — Backend install status, retry and log (Phase A)
  *   gaia:update:*    — Auto-update status & manual check (Phase F)
  *   power:*          — Keep the PC awake while a chat turn runs (#5226)
@@ -39,14 +39,8 @@ contextBridge.exposeInMainWorld("gaiaAPI", {
     onNavigate: (cb) => onEvent("tray:navigate", cb),
   },
 
-  // ── Notifications & permission prompts (T5) ───────────────────────────
+  // ── Chat alerts (T5, #5226) ───────────────────────────────────────────
   notification: {
-    onPermissionRequest: (cb) =>
-      onEvent("notification:permission-request", cb),
-    respondPermission: (id, action, remember) =>
-      ipcRenderer.invoke("notification:respond", id, action, remember),
-    onNotification: (cb) => onEvent("notification:new", cb),
-    // Chat alerts (#5226)
     show: (payload) => ipcRenderer.invoke("notification:show", payload),
     flash: () => ipcRenderer.invoke("notification:flash"),
     setAttentionCount: (count) =>

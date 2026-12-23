@@ -22,9 +22,9 @@
       "run_id": 50620260131,
       "areas": {
         "webui/electron": {
-          "percent": 70.2,
-          "lines": 5251,
-          "covered": 3686
+          "percent": 68.17,
+          "lines": 4995,
+          "covered": 3405
         }
       }
     },

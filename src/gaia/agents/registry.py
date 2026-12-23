@@ -967,12 +967,9 @@ class AgentRegistry:
     def _discover_native_agents(self) -> None:
         """Register native agents from ``agent-manifest.json``.
 
-        The Electron desktop app seeds ``~/.gaia/agent-manifest.json`` with
-        metadata for C++/.NET/native binary agents managed by the Agent
-        Process Manager.  We read this manifest so ``GET /api/agents``
-        returns a unified list of all agents — Python and native alike.
-        Native agents cannot be instantiated in-process; their factory
-        raises at call time.
+        Nothing in GAIA writes this file; one a user wrote lists its native
+        agents in ``GET /api/agents`` next to the Python ones. They cannot be
+        instantiated in-process; their factory raises at call time.
         """
         manifest_locations = [
             gaia_home() / "agent-manifest.json",
