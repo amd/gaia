@@ -113,7 +113,12 @@ def cmd_fetch(a) -> None:
     if app_exe(app):
         print(f"Already unpacked: {app_exe(app)}")
         return
-    unpack(setup, app)
+    # A failed unpack must never pass for a finished one on the next run.
+    partial = app.with_name(app.name + "-partial")
+    if partial.exists():
+        shutil.rmtree(partial)
+    unpack(setup, partial)
+    partial.rename(app)
     exe = app_exe(app)
     if not exe:
         sys.exit(

@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import json
 import os
@@ -939,3 +940,32 @@ def test_stop_ends_only_the_daemon_its_own_run_started(
     monkeypatch.setattr(launch, "image_name", lambda pid: "gaia.exe")
     expected = (4321, "gaia.exe") if stops else None
     assert launch.daemon_started_by(tmp_path) == expected
+
+
+def test_an_unpack_that_failed_halfway_is_not_taken_for_a_finished_app(
+    tmp_path, monkeypatch
+):
+    launch = _load("launch_isolated")
+    exe = launch.APP_EXES[0]
+
+    def download(*cmd, **kw):
+        (tmp_path / "dl-v1" / "gaia-agent-ui-1-x64-setup.exe").write_bytes(b"x")
+
+    def half(setup, dest):
+        dest.mkdir()
+        (dest / exe).write_bytes(b"x")
+        raise MemoryError
+
+    def whole(setup, dest):
+        dest.mkdir()
+        (dest / exe).write_bytes(b"x")
+        (dest / "rest").write_bytes(b"x")
+
+    monkeypatch.setattr(launch, "sh", download)
+    args = argparse.Namespace(tag="v1", run=None, root=str(tmp_path))
+    monkeypatch.setattr(launch, "unpack", half)
+    with pytest.raises(MemoryError):
+        launch.cmd_fetch(args)
+    monkeypatch.setattr(launch, "unpack", whole)
+    launch.cmd_fetch(args)
+    assert (tmp_path / "app-v1" / "rest").exists()
