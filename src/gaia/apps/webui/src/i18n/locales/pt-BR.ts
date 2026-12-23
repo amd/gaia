@@ -4088,6 +4088,7 @@ const messages: Messages = {
     'server.cut.unreachable': '{provider} não pôde ser acessado.',
     'server.cut.offline': '{provider} não pôde ser acessado porque este PC parece estar offline. Verifique sua conexão com a internet.',
     'server.cut.insecure': '{provider} não pôde ser acessado por uma conexão segura. Verifique a data e a hora deste PC e qualquer proxy ou software de segurança.',
+    'server.cut.failed': '{provider} teve um erro de conexão: {text}',
     'server.cut.tryAgain': 'Tente novamente.',
     'server.reply.nativeStopped': 'O servidor de modelos do GAIA parou, então esta mensagem não foi respondida. Pressione “Iniciar o servidor de modelos” abaixo e envie sua mensagem de novo.',
     'banner.restartHint': 'Se continuar assim, reinicie-o:',

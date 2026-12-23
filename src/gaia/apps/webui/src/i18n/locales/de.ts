@@ -3785,6 +3785,7 @@ const messages: Messages = {
     'server.cut.unreachable': '{provider} war nicht erreichbar.',
     'server.cut.offline': '{provider} war nicht erreichbar, weil dieser PC offline zu sein scheint. Prüfe deine Internetverbindung.',
     'server.cut.insecure': '{provider} war nicht über eine sichere Verbindung erreichbar. Prüfe Datum und Uhrzeit dieses PCs sowie Proxy und Sicherheitssoftware.',
+    'server.cut.failed': '{provider} hatte einen Verbindungsfehler: {text}',
     'server.cut.tryAgain': 'Versuche es erneut.',
     'server.reply.nativeStopped': 'GAIAs Modellserver ist ausgefallen, sodass diese Nachricht nicht beantwortet wurde. Drücke unten auf „Modellserver starten“ und sende deine Nachricht dann erneut.',
     'banner.restartHint': 'Wenn es so bleibt, starte ihn neu:',

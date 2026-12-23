@@ -1890,6 +1890,10 @@ const PROVIDER_DROPPED_IN: Record<string, RegExp> = {
 };
 const PROVIDER_OFFLINE = 'Fireworks AI could not be reached, because this PC looks offline. Check your internet connection.';
 const PROVIDER_OFFLINE_IN: Record<string, RegExp> = { en: /this PC looks offline/, de: /offline zu sein scheint/, ar: /يبدو غير متصل/ };
+const PROVIDER_FAILED = "Fireworks AI's connection failed: Out of memory.";
+const PROVIDER_FAILED_IN: Record<string, RegExp> = {
+    en: /connection failed: Out of memory\./, de: /Verbindungsfehler: Out of memory\./, ar: /فشل الاتصال مع .*Out of memory\./,
+};
 const DROPPED_ANSWER = 'Rivers shape the land they cross. They carve valleys and carry silt to the sea.';
 
 async function withProviderDrops(page: Page): Promise<void> {
@@ -1904,8 +1908,9 @@ async function withProviderDrops(page: Page): Promise<void> {
                     ask(1), dropped(2, `${PROVIDER_DROPPED} Try again.`),
                     ask(3), dropped(4, `${DROPPED_ANSWER}\n\n${PROVIDER_DROPPED} What was already written is kept above. Try again.`),
                     ask(5), dropped(6, `${PROVIDER_OFFLINE} Try again.`),
+                    ask(7), dropped(8, `${PROVIDER_FAILED} Try again.`),
                 ],
-                total: 6,
+                total: 8,
             },
         }),
     );
@@ -1915,9 +1920,10 @@ for (const locale of ['ar', 'en', 'de']) {
     test(`a reply the cloud provider dropped names it in the interface language (${locale})`, async ({ page }) => {
         await open(page, `#${ANSWER_SESSION}`, locale, withProviderDrops);
         const notes = page.locator('.msg-assistant .msg-cut-off', { hasText: 'Fireworks AI' });
-        await expect(notes).toHaveCount(3);
+        await expect(notes).toHaveCount(4);
         await expect(page.getByText(PROVIDER_DROPPED_IN[locale])).toHaveCount(2);
         await expect(page.getByText(PROVIDER_OFFLINE_IN[locale])).toBeVisible();
+        await expect(page.getByText(PROVIDER_FAILED_IN[locale])).toBeVisible();
         await expect(page.getByText(DROPPED_ANSWER)).toBeVisible();
         if (locale !== 'de') await expectVisibleTryAgain(page, locale);
         await shot(page, `provider-dropped-${locale}`);

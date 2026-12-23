@@ -14,6 +14,9 @@ const CAUSES: ReadonlyArray<readonly [string, MessageKey]> = [
     ['The cloud provider closed the connection before it finished.', 'server.cut.cloud'],
 ];
 
+/** The fault whose sentence ends in the connection's own words (`kReplyProviderFailed`). */
+const FAILED: MessageKey = 'server.cut.failed';
+
 /** What went wrong with the cloud provider, after its name (`kReplyProvider*`). */
 const PROVIDER_FAULTS: ReadonlyArray<readonly [string, MessageKey]> = [
     [' closed the connection before it finished.', 'server.cut.provider'],
@@ -21,6 +24,7 @@ const PROVIDER_FAULTS: ReadonlyArray<readonly [string, MessageKey]> = [
     [' could not be reached.', 'server.cut.unreachable'],
     [' could not be reached, because this PC looks offline. Check your internet connection.', 'server.cut.offline'],
     [" could not be reached over a secure connection. Check this PC's date and time, and any proxy or security software.", 'server.cut.insecure'],
+    ["'s connection failed: ", FAILED],
 ];
 const UNNAMED_PROVIDER = 'The cloud provider';
 
@@ -60,6 +64,12 @@ export function splitReplyCut(content: string, failure?: string | null): { body:
 /** What the server itself said, up to the next sentence GAIA wrote. */
 const SAID = 'The model server said: ';
 
+/** Where the words quoted at the start of *text* end: at the next sentence GAIA wrote, or -1. */
+function quoteEnd(text: string): number {
+    const ends = SENTENCES.map(([english]) => text.indexOf(` ${english}`)).filter((at) => at >= 0);
+    return ends.length ? Math.min(...ends) : -1;
+}
+
 /** *note* in the interface language; the server's own words and the report's id stay as written. */
 export function localizeReplyCut(t: Translate, note: string): string {
     const parts: Array<(say: (key: MessageKey, params?: Record<string, string>) => string) => string> = [];
@@ -74,16 +84,18 @@ export function localizeReplyCut(t: Translate, note: string): string {
         }
         const fault = providerFault(next);
         if (fault) {
+            const end = fault.key === FAILED ? quoteEnd(next) : fault.length;
+            if (end < 0) break;
+            const text = next.slice(fault.length, end);
             // "The AMD LLM Gateway": the article is English, the name is not.
             const name = t.locale === 'en' ? fault.provider : fault.provider.replace(/^The /, '');
-            parts.push((say) => say(fault.key, { provider: fault.provider === UNNAMED_PROVIDER ? say('server.cut.cloudName') : name }));
-            rest = next.slice(fault.length);
+            parts.push((say) => say(fault.key, { provider: fault.provider === UNNAMED_PROVIDER ? say('server.cut.cloudName') : name, text }));
+            rest = next.slice(end);
             continue;
         }
         if (!next.startsWith(SAID)) break;
-        const ends = SENTENCES.map(([english]) => next.indexOf(` ${english}`)).filter((at) => at >= 0);
-        if (ends.length === 0) break;
-        const end = Math.min(...ends);
+        const end = quoteEnd(next);
+        if (end < 0) break;
         parts.push((say) => say('server.cut.said', { text: next.slice(SAID.length, end) }));
         rest = next.slice(end);
     }

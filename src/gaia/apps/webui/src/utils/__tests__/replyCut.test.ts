@@ -74,6 +74,32 @@ describe('a reply that broke off', () => {
         }
     });
 
+    it("keeps the connection's own words when a fault has no sentence of its own", () => {
+        const failed = "Fireworks AI's connection failed: Out of memory.";
+        const kept = `${failed} What was already written is kept above. Try again.`;
+        expect(splitReplyCut(`Once upon a time\n\n${kept}\n\n${REPORT}`, 'reply_cut'))
+            .toEqual({ body: 'Once upon a time', note: `${kept}\n\n${REPORT}` });
+        expect(splitReplyCut(`${failed} Try again.`, 'reply_cut')).toEqual({ body: '', note: `${failed} Try again.` });
+        const opening = {
+            de: 'Fireworks AI hatte einen Verbindungsfehler: Out of memory. Was bereits geschrieben war',
+            'es-419': 'Fireworks AI tuvo un error de conexión: Out of memory. Lo que ya se había escrito',
+            'pt-BR': 'Fireworks AI teve um erro de conexão: Out of memory. O que já havia sido escrito',
+            ar: 'فشل الاتصال مع \u2068Fireworks AI\u2069: \u2068Out of memory.\u2069 ما كُتب منها',
+        } as const;
+        for (const [locale, words] of Object.entries(opening) as [keyof typeof opening, string][]) {
+            expect(localizeReplyCut(translator(locale), kept)).toContain(words);
+        }
+        for (const provider of ['Fireworks AI', 'The AMD LLM Gateway', 'The cloud provider']) {
+            const note = `${provider}'s connection failed: Out of memory. Try again.`;
+            expect(splitReplyCut(note, 'reply_cut')).toEqual({ body: '', note });
+            expect(localizeReplyCut(translator('en'), note)).toBe(note);
+            const de = localizeReplyCut(translator('de'), note);
+            expect(de).toContain('Verbindungsfehler: Out of memory. Versuche es erneut.');
+            expect(de).not.toContain('The ');
+            if (provider === 'The cloud provider') expect(de).toMatch(/^Der Cloud-Anbieter hatte/);
+        }
+    });
+
     it('matches the sentences gaiacpp writes', () => {
         const agent = readFileSync(resolve(__dirname, '../../../../../../../cpp/src/agent.cpp'), 'utf-8');
         for (const key of ['stopped', 'lost', 'other', 'kept', 'sendAgain', 'tryAgain'] as const) {
@@ -82,6 +108,7 @@ describe('a reply that broke off', () => {
         for (const key of ['provider', 'slow', 'unreachable', 'offline', 'insecure'] as const) {
             expect(agent).toContain(`"${tEn(`server.cut.${key}`, { provider: '' })}"`);
         }
+        expect(agent).toContain(`"${tEn('server.cut.failed', { provider: '', text: '' })}"`);
         expect(agent).toContain('"The cloud provider"');
     });
 });

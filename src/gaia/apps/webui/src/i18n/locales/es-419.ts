@@ -4088,6 +4088,7 @@ const messages: Messages = {
     'server.cut.unreachable': 'No se pudo conectar con {provider}.',
     'server.cut.offline': 'No se pudo conectar con {provider} porque esta PC parece no tener conexión. Revisa tu conexión a internet.',
     'server.cut.insecure': 'No se pudo establecer una conexión segura con {provider}. Revisa la fecha y la hora de esta PC y cualquier proxy o software de seguridad.',
+    'server.cut.failed': '{provider} tuvo un error de conexión: {text}',
     'server.cut.tryAgain': 'Inténtalo de nuevo.',
     'server.reply.nativeStopped': 'El servidor de modelos de GAIA se detuvo, así que este mensaje no fue respondido. Presiona «Iniciar el servidor de modelos» abajo y envía tu mensaje otra vez.',
     'banner.restartHint': 'Si sigue así, reinícialo:',

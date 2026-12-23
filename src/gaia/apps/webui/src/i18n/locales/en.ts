@@ -4152,6 +4152,7 @@ export const enMessages = {
     'server.cut.unreachable': '{provider} could not be reached.',
     'server.cut.offline': '{provider} could not be reached, because this PC looks offline. Check your internet connection.',
     'server.cut.insecure': '{provider} could not be reached over a secure connection. Check this PC\'s date and time, and any proxy or security software.',
+    'server.cut.failed': "{provider}'s connection failed: {text}",
     'server.cut.tryAgain': 'Try again.',
     'server.reply.nativeStopped': "GAIA's model server stopped, so this message wasn't answered. Press Start the model server below, then send your message again.",
     'banner.restartHint': 'If it stays this way, restart it:',

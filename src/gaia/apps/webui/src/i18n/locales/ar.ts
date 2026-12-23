@@ -4149,6 +4149,7 @@ const messages: Messages = {
     'server.cut.unreachable': 'تعذّر الوصول إلى {provider}.',
     'server.cut.offline': 'تعذّر الوصول إلى {provider} لأن هذا الكمبيوتر يبدو غير متصل. تحقّق من اتصالك بالإنترنت.',
     'server.cut.insecure': 'تعذّر الوصول إلى {provider} عبر اتصال آمن. تحقّق من تاريخ هذا الكمبيوتر ووقته، ومن أي وكيل أو برنامج أمان.',
+    'server.cut.failed': 'فشل الاتصال مع {provider}: {text}',
     'server.cut.tryAgain': 'حاول مجددًا.',
     'server.reply.nativeStopped': 'توقف خادم النماذج في GAIA، لذلك لم تُجب عن هذه الرسالة. اضغط «تشغيل خادم النماذج» أدناه، ثم أرسل رسالتك مرة أخرى.',
     'banner.restartHint': 'إذا استمرّ على هذه الحال، فأعد تشغيله:',
