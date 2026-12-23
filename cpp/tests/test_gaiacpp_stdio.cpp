@@ -396,6 +396,7 @@ struct Start {
     NativeToolCalls nativeTools = NativeToolCalls::Always;
     std::string launchEffort;
     int unsetWindow = 0;
+    bool asLaunched = false;  // the model settings main.cpp gives --stdio
 };
 
 class GaiacppStdio : public ::testing::Test {
@@ -434,6 +435,7 @@ protected:
         c.maxSteps = 6;
         c.llmRetries = 0;
         c.nativeToolCalls = s.nativeTools;
+        if (s.asLaunched) applyStdioModel(c, s.model, s.nativeTools);
         GaiaAgent::Options o;
         o.skills = false;
         o.webTools = s.webTools;
@@ -1092,6 +1094,43 @@ TEST_F(GaiacppStdio, AnUnparseableJsonLineIsAnErrorNotAPrompt) {
     ASSERT_TRUE(asked.is_object());
     EXPECT_EQ(mock_.requestCount(), 1) << "only the plain-text line is a prompt";
     EXPECT_EQ(asked["answer"], "asked");
+}
+
+TEST_F(GaiacppStdio, AModelOnlyTheServerCallsToolCallingStreamsItsAnswer) {
+    mock_.setModelsList(R"({"data":[{"id":"mock-model","labels":["chat","tool-calling"]}]})");
+    mock_.enableSseStreaming(true);
+    mock_.pushSseStream(sse({"Paris ", "is the ", "capital."}));
+    Start s;
+    s.nativeTools = NativeToolCalls::Auto;
+    s.asLaunched = true;
+    start(s);
+    ask("What is the capital of France?");
+    const json final = waitTerminal(1);
+    ASSERT_TRUE(final.is_object());
+    EXPECT_EQ(final["answer"], "Paris is the capital.");
+    const json body = json::parse(mock_.receivedBodies().back());
+    EXPECT_TRUE(body.contains("tools"));
+    EXPECT_EQ(body.value("stream", false), true);
+    std::string streamed;
+    for (const auto& e : events()) {
+        if (e["type"] == "token") streamed += e["delta"].get<std::string>();
+    }
+    EXPECT_EQ(streamed, "Paris is the capital.");
+}
+
+TEST_F(GaiacppStdio, AModelThatCallsToolsInTextIsStillNotStreamed) {
+    mock_.setModelsList(R"({"data":[{"id":"mock-model","labels":["chat"]}]})");
+    mock_.pushResponse(answer(R"({"thought":"t","answer":"Paris."})"));
+    Start s;
+    s.nativeTools = NativeToolCalls::Auto;
+    s.asLaunched = true;
+    start(s);
+    ask("What is the capital of France?");
+    const json final = waitTerminal(1);
+    ASSERT_TRUE(final.is_object());
+    EXPECT_EQ(final["answer"], "Paris.");
+    EXPECT_FALSE(json::parse(mock_.receivedBodies().back()).value("stream", false));
+    for (const auto& e : events()) EXPECT_NE(e["type"], "token") << e.dump();
 }
 
 // ---- approvals ----
