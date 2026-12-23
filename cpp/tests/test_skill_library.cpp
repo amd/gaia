@@ -428,7 +428,7 @@ TEST(SkillLibraryTest, ListSkillsSaysWhichSkillsTheModelOpened) {
     ASSERT_EQ(reg.executeTool("load_skill", json{{"name", "coding"}})["status"], "success");
     const json after = reg.executeTool("list_skills", json::object());
     EXPECT_EQ(loaded(after), std::set<std::string>{"coding"}) << after.dump();
-    EXPECT_NE(after["note"].get<std::string>().find("load_skill"), std::string::npos);
+    EXPECT_NE(after.value("note", std::string()).find("load_skill"), std::string::npos);
 }
 
 TEST(SkillLibraryTest, LoaderSeamPutsBodyInPrompt) {
