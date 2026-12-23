@@ -3445,6 +3445,37 @@ TEST_F(FewerCards, AShellListingOfFilesJustWrittenGoesToTheFileToolsInsteadOfAsk
     EXPECT_EQ(!run("r4", kDeny).empty(), shellAsksHere) << "a folder holding a file GAIA didn't write still asks";
 }
 
+// Checking what was just saved with awk or a checksum is still only a look; a write or a program isn't.
+TEST_F(FewerCards, ALookAtFilesJustSavedDoesNotAskForTheirFolderAgain) {
+    const std::string at = "cd \"" + tabs_.generic_string() + "\" && ";
+    const std::vector<std::string> looks = {
+        "ls -l && echo \"--- one ---\" && cat note1.md && awk -F, 'NR>1{s+=$2} END{print s}' note2.md",
+        "md5sum *.md | sort", "stat -c %s note1.md; echo \"exit=$?\""};
+    const std::vector<std::string> works = {"awk '{print}' note1.md > sum.txt", "sed -i s/text/other/ note1.md",
+                                            "rm note1.md", "python -c \"print(1)\"", "cat note1.md | sh"};
+    mock().pushResponse(nativeBatchReply(writes(tabs_, 2)));
+    mock().pushResponse(answerReply("Done."));
+    for (const auto& list : {looks, works}) {
+        for (const auto& command : list) oneByOne({{"bash_execute", {{"command", at + command}}}});
+    }
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    ASSERT_EQ(run("r1", kAllowOnce).size(), 1u);
+    int turn = 1;
+    const auto next = [&] { return run("r" + std::to_string(++turn), kDeny); };
+#ifdef _WIN32
+    for (const auto& command : looks) {
+        const auto cards = next();
+        EXPECT_TRUE(cards.empty()) << command << cardList(cards);
+    }
+#else
+    // The temp folder, where these tests run, is open to the shell here: no folder is asked for.
+    for (size_t i = 0; i < looks.size(); ++i) next();
+#endif
+    for (const auto& command : works) EXPECT_GE(next().size(), 1u) << command;
+    EXPECT_EQ(made(tabs_, 2), 2);
+    EXPECT_FALSE(fs::exists(tabs_ / "sum.txt"));
+}
+
 // Ask mode tells the model to check its work with what asks nothing, and still to run code it wrote.
 TEST_F(FewerCards, OnlyAChatThatAsksIsToldToCheckItsWorkWithoutQuestions) {
     const std::string asking = "5. Verify, without asking the user for more than the job needs.";
