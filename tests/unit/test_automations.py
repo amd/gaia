@@ -467,6 +467,39 @@ def test_a_gap_day_does_not_move_a_daily_run_for_good(monkeypatch):
         time.tzset()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="time.tzset is POSIX only")
+def test_a_half_hour_gap_day_does_not_move_a_daily_run_for_good(monkeypatch):
+    # Australia/Lord_Howe starts DST Sun 3 Oct 2027 by only 30 minutes
+    # (02:00 -> 02:30): a 02:15 run lands at 02:45 that Sunday, but Monday
+    # is a valid 02:15 again. A weekday repeat skips the Sunday entirely.
+    # Guards against a fix that assumes a one-hour correction.
+    monkeypatch.setenv("TZ", "Australia/Lord_Howe")
+    time.tzset()
+    try:
+        for days, expected in [
+            ("", [(2, 2, 15), (3, 2, 45), (4, 2, 15)]),
+            ("mon,tue,wed,thu,fri", [(4, 2, 15), (5, 2, 15)]),
+        ]:
+            item = store.Automation(
+                "demo",
+                "Brief",
+                store.KIND_SUMMARY,
+                prompt="News",
+                every_seconds=86400,
+                next_at=datetime(2027, 10, 1, 2, 15).timestamp(),
+                days=days,
+            )
+            seen = []
+            for _ in expected:
+                item.next_at = store._next_run(item, item.next_at)
+                local = datetime.fromtimestamp(item.next_at)
+                seen.append((local.day, local.hour, local.minute))
+            assert seen == expected
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
 def test_an_edit_while_a_check_runs_keeps_the_new_baseline():
     item = store.add(
         store.Automation(
