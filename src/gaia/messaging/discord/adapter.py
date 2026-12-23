@@ -597,6 +597,8 @@ class ReplyTarget:
     quiet: bool = False
     #: Decides what of the final answer is posted; None from it posts nothing.
     answer_filter: Optional[Callable[[str], Optional[str]]] = None
+    #: Told why the turn failed, in the words posted.
+    on_failure: Optional[Callable[[str], None]] = None
 
 
 @dataclass
@@ -963,6 +965,7 @@ class DiscordAdapter:
                         # A retry shows no placeholder: one dead message is enough.
                         quiet=delivery.quiet or delivery.id in self._stalled,
                         answer_filter=outbox.copying_filter(delivery),
+                        on_failure=outbox.copying_failure(delivery),
                     )
                 except Exception as e:  # noqa: BLE001 - kept queued, said once
                     self._stalled.add(delivery.id)
@@ -1271,6 +1274,7 @@ class DiscordAdapter:
         *,
         quiet: bool = False,
         answer_filter: Optional[Callable[[str], Optional[str]]] = None,
+        on_failure: Optional[Callable[[str], None]] = None,
     ) -> None:
         target = ReplyTarget(
             channel_id=channel_id,
@@ -1278,6 +1282,7 @@ class DiscordAdapter:
             heading=heading,
             quiet=quiet,
             answer_filter=answer_filter,
+            on_failure=on_failure,
             question=question if message_id else "",
             asked=question,
         )
@@ -1791,6 +1796,8 @@ class DiscordAdapter:
                 )
                 answer = f"{answer}\n\n{note}" if answer else note
                 asked = []
+        if failed and target.on_failure is not None:
+            target.on_failure(answer)
         # A failure is shown as it is: it is not an alert's news, nor silence.
         if target.answer_filter is not None and not failed:
             kept = target.answer_filter(answer)
@@ -1921,6 +1928,7 @@ class _DiscordSink:
         *,
         quiet: bool,
         answer_filter: Optional[Callable[[str], Optional[str]]] = None,
+        on_failure: Optional[Callable[[str], None]] = None,
     ) -> None:
         self._adapter._start_turn(
             self._adapter.config.dm_channel_id,
@@ -1930,6 +1938,7 @@ class _DiscordSink:
             heading=heading,
             quiet=quiet,
             answer_filter=answer_filter,
+            on_failure=on_failure,
         )
 
     def check_env(self) -> Optional[Dict[str, str]]:

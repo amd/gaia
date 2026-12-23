@@ -233,6 +233,39 @@ def test_a_turn_discord_runs_reaches_the_app_too():
     assert (copy.to, copy.text, copy.name) == (outbox.TO_APP, "3 merged.", "Digest")
 
 
+def test_a_turn_discord_runs_that_fails_reaches_the_app_too():
+    ad, clock = make()
+    state.save_config(ad.config)
+    ad.on_ready()
+    _summary(clock.now - 1)
+    daemon_tick.AutomationsTick()(clock.now)
+    ad.tick()
+    (turn,) = ad._agent().turns
+    ad._on_agent_event({"type": "error", "detail": "The model server stopped."}, turn)
+    assert "The model server stopped." in _texts(ad)[-1]
+    (copy,) = outbox.pending()
+    assert (copy.to, copy.text, copy.failed) == (
+        outbox.TO_APP,
+        "The model server stopped.",
+        True,
+    )
+
+
+def test_the_apps_copy_of_a_discord_turn_has_no_discord_small_print():
+    ad, clock = make()
+    state.save_config(ad.config)
+    ad.on_ready()
+    _summary(clock.now - 1)
+    daemon_tick.AutomationsTick()(clock.now)
+    ad.tick()
+    (turn,) = ad._agent().turns
+    answer = "3 merged.\n-# Not sent: `a.txt`. You didn't ask for a file."
+    ad._on_agent_event({"type": "final", "answer": answer}, turn)
+    (copy,) = outbox.pending()
+    assert copy.text == "3 merged."
+    assert outbox.without_discord_notes("-# Sent.") == "-# Sent."
+
+
 def test_a_repeating_run_waits_once_however_many_times_it_came_due():
     _paired()
     now = time.time()

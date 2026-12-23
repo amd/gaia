@@ -227,6 +227,21 @@ def answers_for(
     return out
 
 
+def _copy_for_app(turn: Delivery, text: str, failed: bool) -> None:
+    try:
+        enqueue(*answers_for(turn, text, discord=False, failed=failed))
+    except (files.StateFileError, OSError) as e:
+        log.error("Could not queue %s for the GAIA app: %s", turn.name, e)
+
+
+def without_discord_notes(text: str) -> str:
+    """*text* less Discord's small-print lines (``-# …``), which mean nothing in the app."""
+    kept = "\n".join(
+        line for line in text.splitlines() if not line.lstrip().startswith("-# ")
+    ).strip()
+    return kept or text
+
+
 def copying_filter(turn: Delivery) -> AnswerFilter:
     """For the Discord bridge: *turn*'s own filter, and a copy for the app."""
     own = answer_filter(turn)
@@ -234,13 +249,19 @@ def copying_filter(turn: Delivery) -> AnswerFilter:
     def keep(answer: str) -> Optional[str]:
         kept = own(answer) if own is not None else answer
         if kept is not None:
-            try:
-                enqueue(*answers_for(turn, kept, discord=False))
-            except (files.StateFileError, OSError) as e:
-                log.error("Could not queue %s for the GAIA app: %s", turn.name, e)
+            _copy_for_app(turn, without_discord_notes(kept), failed=False)
         return kept
 
     return keep
+
+
+def copying_failure(turn: Delivery) -> Callable[[str], None]:
+    """For the Discord bridge: why *turn* failed, copied to the app."""
+
+    def copy(why: str) -> None:
+        _copy_for_app(turn, why.removeprefix("⚠️ ").strip(), failed=True)
+
+    return copy
 
 
 def _drop(gone: Callable[[Delivery], bool]) -> List[Delivery]:
