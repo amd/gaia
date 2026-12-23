@@ -7,7 +7,7 @@ import type { AgentStep, StreamEvent } from '../types';
 import { getT } from '../i18n/useT';
 import { knownPermissionPrompt, permissionRequestNotification, policyAlertNotification as buildPolicyAlert, toolResultUpdates as buildToolResultUpdates } from './toolEvents.core';
 
-export { denial } from './toolEvents.core';
+export { denial, toolArgsUpdates } from './toolEvents.core';
 
 /** What a `tool_result` adds to the tool step it finishes, clearing any live command output. */
 export function toolResultUpdates(event: StreamEvent): Partial<AgentStep> {

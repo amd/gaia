@@ -9,7 +9,7 @@ import { VoiceTurnTap, withVoiceTap, type TurnTapOutput } from '../turnTap';
 function tap() {
     const out = {
         spokenPiece: vi.fn(), spokenComplete: vi.fn(), statusLine: vi.fn(),
-        toolStarted: vi.fn(), toolFinished: vi.fn(), needsYou: vi.fn(), resumed: vi.fn(), detail: vi.fn(), finished: vi.fn(),
+        toolStarted: vi.fn(), toolDetailed: vi.fn(), toolFinished: vi.fn(), needsYou: vi.fn(), resumed: vi.fn(), detail: vi.fn(), finished: vi.fn(),
     } satisfies TurnTapOutput;
     return { t: new VoiceTurnTap(out), out };
 }
@@ -85,6 +85,12 @@ describe('VoiceTurnTap', () => {
         t.agentEvent({ type: 'permission_resolved' } as StreamEvent);
         t.agentEvent({ type: 'tool_end', success: true } as StreamEvent);
         expect(out.resumed).toHaveBeenCalledOnce();
+    });
+
+    it("passes a call's arguments on, as the chat adds them to its step", () => {
+        const { t, out } = tap();
+        t.agentEvent({ type: 'tool_args', tool: 'run_shell_command', args: { command: 'ls' }, detail: 'command: ls', narration: 'Listing files' } as unknown as StreamEvent);
+        expect(out.toolDetailed).toHaveBeenCalledWith({ detail: 'command: ls', narration: 'Listing files' });
     });
 
     it('reports a stopped turn and a failed one', () => {

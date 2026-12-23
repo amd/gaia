@@ -22,7 +22,7 @@ import { RecordingProgress } from './RecordingProgress';
 import { ensureModel, modelKnownReady } from '../stores/modelNeededStore';
 import { ensureSearchModel } from '../utils/ensureSearchModel';
 import { useNotificationStore, selectSessionPermissionPrompt } from '../stores/notificationStore';
-import { policyAlertNotification, showPermissionRequest, toolResultUpdates } from '../utils/toolEvents';
+import { policyAlertNotification, showPermissionRequest, toolArgsUpdates, toolResultUpdates } from '../utils/toolEvents';
 import * as api from '../services/api';
 import { isStarting, mayBeStarting } from '../services/statusPoll';
 import { refreshActiveRuns } from '../services/activeRuns';
@@ -1086,14 +1086,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 }
                 // Tool args update the last TOOL step with detail
                 if (event.type === 'tool_args') {
-                    // A call with no arguments keeps its tool_start label, not "{}".
-                    const hasArgs = !!event.args && Object.keys(event.args).length > 0;
-                    const detail = event.detail || (hasArgs ? JSON.stringify(event.args) : '');
-                    updateLastToolStep({
-                        ...(detail ? { detail } : {}),
-                        ...(event.narration ? { narration: event.narration } : {}),
-                        ...(event.model_title ? { modelTitle: true } : {}),
-                    });
+                    updateLastToolStep(toolArgsUpdates(event));
                     const store = useChatStore.getState();
                     const tool = [...store.agentSteps].reverse().find((s) => s.type === 'tool');
                     if (event.narration && tool?.active && store.livePhase === 'tool') {

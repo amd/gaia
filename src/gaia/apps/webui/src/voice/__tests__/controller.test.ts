@@ -234,34 +234,46 @@ describe('voice mode turn loop', () => {
         expect(socket().speak).not.toHaveBeenCalled();
     });
 
+    // What the server's SSE handler sends for `rm old-leaf-list.txt`, in order.
+    const command = { command: 'rm old-leaf-list.txt' };
+    const send = (event: object) => tap!.agentEvent(event as StreamEvent);
     async function commandAsks() {
         await open();
         serve({ type: 'ready', speech: true });
         serve({ type: 'final', text: 'delete the list' });
-        tap!.agentEvent({ type: 'tool_start', tool: 'run_shell_command' } as StreamEvent);
-        tap!.agentEvent({ type: 'permission_request', tool: 'run_shell_command' } as StreamEvent);
+        send({ type: 'tool_start', tool: 'run_shell_command', detail: 'Executing a shell command', narration: 'Running a shell command' });
+        send({ type: 'tool_args', tool: 'run_shell_command', args: command, detail: 'command: rm old-leaf-list.txt', narration: 'Deleting old-leaf-list.txt' });
+        send({ type: 'permission_request', tool: 'run_shell_command', args: command, confirm_id: 'c1' });
+    }
+    function answer(approved: boolean) {
+        send({ type: 'permission_resolved', confirm_id: 'c1', approved });
+        send(approved
+            ? { type: 'tool_result', tool: 'run_shell_command', title: 'Result', summary: 'Command completed (no output)', success: true, status: 'success' }
+            : { type: 'tool_result', tool: 'run_shell_command', title: 'Result', summary: 'denied: declined by the user', success: false, status: 'denied' });
+        send({ type: 'tool_end', success: approved });
     }
     const toolRow = () => state().log.find((r) => r.kind === 'tool')!;
 
     it('a command waiting for an OK is waiting, and running again once allowed', async () => {
         await commandAsks();
         expect(state().waiting).toBe(true);
-        tap!.agentEvent({ type: 'permission_resolved' } as StreamEvent);
+        expect(toolRow()).toMatchObject({ done: false, label: 'Deleting old-leaf-list.txt' });
+        send({ type: 'permission_resolved', confirm_id: 'c1', approved: true });
         expect(state().waiting).toBe(false);
-        expect(toolRow()).toMatchObject({ done: false, label: getT()('tool.run_shell_command.active') });
+        expect(toolRow()).toMatchObject({ done: false, label: 'Deleting old-leaf-list.txt' });
     });
 
     it('words a finished command in the past tense, as the chat does', async () => {
         await commandAsks();
-        tap!.agentEvent({ type: 'tool_end', success: true } as StreamEvent);
+        answer(true);
         expect(state().waiting).toBe(false);
-        expect(toolRow()).toMatchObject({ done: true, ok: true, label: getT()('tool.run_shell_command.done') });
+        expect(toolRow()).toMatchObject({ done: true, ok: true, label: 'Deleted old-leaf-list.txt' });
     });
 
     it('never words a denied command as one that ran', async () => {
         await commandAsks();
-        tap!.agentEvent({ type: 'tool_result', status: 'denied', success: false, summary: 'Denied' } as StreamEvent);
-        expect(toolRow()).toMatchObject({ done: true, ok: false, label: getT()('tool.declined', { label: getT()('tool.run_shell_command.active') }) });
+        answer(false);
+        expect(toolRow()).toMatchObject({ done: true, ok: false, label: 'You declined: Deleting old-leaf-list.txt' });
     });
 
     it('speaks status lines only when that setting is on', async () => {

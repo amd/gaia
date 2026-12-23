@@ -267,6 +267,12 @@ function startTurn(text: string): void {
         toolStarted: own((step) => {
             addRow({ kind: 'tool', text: '', tool: step.tool, step, label: toolRowText(step, getT()), done: false });
         }),
+        toolDetailed: own((updates) => {
+            const row = [...get().log].reverse().find((r) => r.kind === 'tool' && !r.done);
+            if (!row?.step) return;
+            const step = { ...row.step, ...updates };
+            patchRow(row.id, { step, label: toolRowText(step, getT()) });
+        }),
         needsYou: own((kind) => {
             // A permission can be answered out loud; a question card is answered on screen.
             const key = kind === 'permission' ? 'voice.askYesNo' : 'voice.needsYou';

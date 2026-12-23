@@ -12,6 +12,18 @@ export function knownPermissionPrompt(event: StreamEvent, notifications: readonl
     return event.confirm_id ? notifications.find((n) => n.id === event.confirm_id) : undefined;
 }
 
+/** What a `tool_args` adds to the tool step of its call. */
+export function toolArgsUpdates(event: StreamEvent): Partial<AgentStep> {
+    // A call with no arguments keeps its tool_start label, not "{}".
+    const hasArgs = !!event.args && Object.keys(event.args).length > 0;
+    const detail = event.detail || (hasArgs ? JSON.stringify(event.args) : '');
+    return {
+        ...(detail ? { detail } : {}),
+        ...(event.narration ? { narration: event.narration } : {}),
+        ...(event.model_title ? { modelTitle: true } : {}),
+    };
+}
+
 /** The notification for a `permission_request` that is not already known. */
 export function permissionRequestNotification(
     event: StreamEvent,
