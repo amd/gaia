@@ -409,7 +409,7 @@ TEST(WebSearchRateLimit, ASearchWaitsOutABlockAndSaysSo) {
     EXPECT_TRUE(has(said[0], "DuckDuckGo is limiting searches. Trying again in ")) << said[0];
 }
 
-// Two go at once and the rest take turns, also when each comes from a new process.
+// DuckDuckGo refused gaiacpp's second search when it came within 12 seconds, from a new process too.
 TEST(WebSearchRateLimit, ManySearchesAreSpacedOutAcrossProcesses) {
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
     const auto file = std::filesystem::temp_directory_path() / ("gaia-pace-" + std::to_string(stamp)) / "search.json";
@@ -434,10 +434,10 @@ TEST(WebSearchRateLimit, ManySearchesAreSpacedOutAcrossProcesses) {
     const auto patience = std::make_shared<SearchPatience>(std::chrono::seconds(20),
                                                            [&said](const std::string& m) { said.push_back(m); });
     const auto started = std::chrono::steady_clock::now();
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < 4; ++i) {
         WebTools::resetSearchCooldownsForTests();  // a new process knows only the file
         EXPECT_EQ(search("http" + s.at("/s"), patience).value("status", ""), "success");
-        if (i == 1) EXPECT_TRUE(said.empty()) << "the first two go at once";
+        if (i == 0) EXPECT_TRUE(said.empty()) << "the first goes at once";
     }
     EXPECT_GE(secondsSince(started), 1.1);
     EXPECT_EQ(said.size(), 3u);
@@ -608,8 +608,8 @@ TEST(WebSearchRateLimit, AfterASearchIsTurnedAwayTheProviderIsLeftAlone) {
     const std::string endpoint = "http" + s.at("/s");
     const json first = search(endpoint);
     ASSERT_EQ(first.value("search_unavailable", false), true) << first.dump();
-    EXPECT_EQ(first.value("retry_after_seconds", 0), 20) << first.dump();
-    EXPECT_TRUE(has(first.value("error", ""), "will not search again for about 20 seconds")) << first.dump();
+    EXPECT_EQ(first.value("retry_after_seconds", 0), 60) << first.dump();
+    EXPECT_TRUE(has(first.value("error", ""), "will not search again for about 60 seconds")) << first.dump();
     const int sent = s.served.load();
 
     const auto started = std::chrono::steady_clock::now();
@@ -765,6 +765,25 @@ TEST(WebSearchFallback, ATavilyKeyIsUsedOnlyAfterDuckDuckGoTurnsTheSearchAway) {
     EXPECT_EQ(providers.brave.hits.load(), 0) << "Brave Search has no key";
     std::lock_guard<std::mutex> lock(providers.mu);
     EXPECT_EQ(providers.tavilyAuth, "Bearer tvly-test");
+    WebTools::resetSearchCooldownsForTests();
+}
+
+TEST(WebSearchFallback, AKeyAnswersAtOnceInsteadOfWaitingForDuckDuckGosTurn) {
+    WebTools::resetSearchCooldownsForTests();
+    EmptyGaiaHome home;
+    FallbackProviders providers;
+    setEnv("TAVILY_API_KEY", "tvly-test");
+    RateLimitedSearch ddg(0, "");
+    AllowPrivateFetch allow;
+    WebTools::setSearchIntervalForTests(std::chrono::seconds(30));
+    const auto patience = std::make_shared<SearchPatience>();
+    const std::string endpoint = "http" + ddg.at("/s");
+    const auto started = std::chrono::steady_clock::now();
+    EXPECT_EQ(search(endpoint, patience).value("provider", ""), "duckduckgo");
+    EXPECT_EQ(search(endpoint, patience).value("provider", ""), "tavily");
+    EXPECT_LT(secondsSince(started), 10.0);
+    EXPECT_EQ(ddg.served.load(), 1);
+    WebTools::setSearchIntervalForTests(std::chrono::milliseconds(-1));
     WebTools::resetSearchCooldownsForTests();
 }
 

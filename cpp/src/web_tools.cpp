@@ -26,6 +26,7 @@
 #include <set>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -729,16 +730,15 @@ bool isSearchBlockStatus(int status) {
     return status == 202 || status == 403 || status == 429 || status == 503;
 }
 
-// Measured on one PC: DuckDuckGo refuses a run of quick searches for five minutes, but answered
-// every search sent this far apart. So a few go at once and the rest take turns.
-constexpr std::chrono::milliseconds kSearchInterval{10000};
-constexpr int kSearchBurst = 2;
+// Measured on one PC: a second search 9 to 12 s after the first was refused, and then every search
+// for minutes; 29 of 29 sent 20 to 60 s apart were answered.
+constexpr std::chrono::milliseconds kSearchInterval{20000};
 std::atomic<long long> searchIntervalOverrideMs{-1};  // tests: paces every site
 
-// A search provider that turned a search away is left alone this long before it is asked again.
-// Measured: a DuckDuckGo block ended after 304 to 308 s, whether asked every 30 or every 60 s.
-constexpr long long kSearchFirstRetrySeconds = 20;
+// A search provider that turned a search away is left alone this long, and this much longer after
+// each refusal in a row. Measured: DuckDuckGo blocks lasted from 1 minute to over 30.
 constexpr long long kSearchRetrySeconds = 60;
+constexpr long long kSearchRetryMaxSeconds = 5 * 60;
 constexpr long long kSearchCooldownMaxSeconds = 15 * 60;
 std::atomic<long long> searchRetryOverrideMs{-1};
 
@@ -762,7 +762,7 @@ std::string& searchStateFile() {
     return path;
 }
 
-// When a site's searches, one an interval, would be used up to, in unix milliseconds.
+// When the next search of a site may be sent, in unix milliseconds.
 std::map<std::string, long long>& searchPaces() {
     static std::map<std::string, long long> bySite;
     return bySite;
@@ -794,9 +794,9 @@ void readSharedCooldowns() {
     }
     const auto paces = state.find("pace");
     if (paces == state.end() || !paces->is_object()) return;
-    for (const auto& [site, usedUpTo] : paces->items()) {
-        if (!usedUpTo.is_number_integer()) continue;
-        const long long at = usedUpTo.get<long long>();
+    for (const auto& [site, nextAt] : paces->items()) {
+        if (!nextAt.is_number_integer()) continue;
+        const long long at = nextAt.get<long long>();
         if (at > unixMs() + kSearchCooldownMaxSeconds * 1000) continue;  // a clock set back
         searchPaces()[site] = (std::max)(searchPaces()[site], at);
     }
@@ -811,8 +811,8 @@ void writeSharedCooldowns() {
         const auto left = std::chrono::ceil<std::chrono::seconds>(c.until - std::chrono::steady_clock::now()).count();
         if (left > -kSearchCooldownMaxSeconds) state[provider] = {{"until", now + left}, {"blocked", c.blockedInARow}};
     }
-    for (const auto& [site, usedUpTo] : searchPaces()) {
-        if (usedUpTo > unixMs()) state["pace"][site] = usedUpTo;
+    for (const auto& [site, nextAt] : searchPaces()) {
+        if (nextAt > unixMs()) state["pace"][site] = nextAt;
     }
     const std::filesystem::path target = std::filesystem::u8path(searchStateFile());
     std::filesystem::path tmp = target;
@@ -858,10 +858,10 @@ std::optional<std::chrono::milliseconds> bookSearch(const std::string& site, std
     std::lock_guard<std::mutex> lock(searchCooldownMutex());
     readSharedCooldowns();
     const long long now = unixMs();
-    long long& usedUpTo = searchPaces()[site];
-    const long long wait = (std::max)(0LL, usedUpTo - interval * (kSearchBurst - 1) - now);
+    long long& nextAt = searchPaces()[site];
+    const long long wait = (std::max)(0LL, nextAt - now);
     if (wait > longest.count()) return std::nullopt;
-    usedUpTo = (std::max)(usedUpTo, now) + interval;
+    nextAt = now + wait + interval;
     writeSharedCooldowns();
     return std::chrono::milliseconds(wait);
 }
@@ -870,16 +870,12 @@ std::optional<std::chrono::milliseconds> bookSearch(const std::string& site, std
 void searchTurnedAway(const std::string& provider, long long retryAfter) {
     std::lock_guard<std::mutex> lock(searchCooldownMutex());
     SearchCooldown& c = searchCooldowns()[provider];
-    std::chrono::milliseconds gap = std::chrono::seconds(c.blockedInARow == 0 ? kSearchFirstRetrySeconds : kSearchRetrySeconds);
+    std::chrono::milliseconds gap =
+        std::chrono::seconds((std::min)(kSearchRetryMaxSeconds, kSearchRetrySeconds * (c.blockedInARow + 1LL)));
     if (const long long ms = searchRetryOverrideMs.load(); ms >= 0) gap = std::chrono::milliseconds(ms);
     ++c.blockedInARow;
     const std::chrono::milliseconds asked = std::chrono::seconds((std::clamp)(retryAfter, 0LL, kSearchCooldownMaxSeconds));
     c.until = std::chrono::steady_clock::now() + (std::max)(gap, asked);
-    // The first search after a block is answered and a quick second one is not: no burst then.
-    const auto interval = searchInterval(provider);
-    if (interval.count() > 0) {
-        searchPaces()[provider] = (std::max)(searchPaces()[provider], unixMs() + interval.count() * (kSearchBurst - 1));
-    }
     writeSharedCooldowns();
 }
 
@@ -1802,7 +1798,9 @@ json WebTools::doWebSearch(const json& args, SearchPatience& patience) {
     }
     // After DuckDuckGo turns a search away, only a provider the user set a key or URL for is asked.
     std::vector<std::string> fallbackNotes;
+    bool triedFallback = false;
     auto tryFallback = [&]() -> std::optional<json> {
+        if (std::exchange(triedFallback, true)) return std::nullopt;
         std::string ended;
         auto found = searchKeyedProviders(query, numResults, CallClock(), fallbackNotes, ended);
         if (!ended.empty()) return json{{"status", "error"}, {"query", query}, {"error", ended}};
@@ -1940,27 +1938,33 @@ json WebTools::doWebSearch(const json& args, SearchPatience& patience) {
     const json stopped = {{"status", "error"}, {"query", query}, {"error", "Stopped while waiting to search DuckDuckGo."}};
     for (size_t round = 0;; ++round) {
         // Another search, in this process or another, may have been turned away meanwhile.
+        bool asked = true;
         if (searchCooldownLeft(provider).count() == 0) {
             retryAfter = -1;
-            bool asked = false;
+            asked = false;
             for (const std::string& endpoint : endpointsForRound(attempts, round)) {
                 const std::string site = searchSiteOf(endpoint);
-                const auto wait = bookSearch(site, patience.total + searchInterval(site));
+                auto wait = bookSearch(site, std::chrono::milliseconds::zero());
+                if (!wait) {
+                    // A service the user set up answers now; DuckDuckGo's turn is seconds away.
+                    if (auto found = tryFallback()) return *found;
+                    wait = bookSearch(site, patience.total + searchInterval(site));
+                }
                 if (!wait) continue;  // too many other GAIA runs are waiting for a turn
-                if (!waitToSearch(*wait, patience, "DuckDuckGo answers a few searches at a time. Searching")) return stopped;
+                if (!waitToSearch(*wait, patience, "DuckDuckGo refuses quick searches. Searching")) return stopped;
                 asked = true;
                 if (auto out = ask(endpoint)) return *out;
             }
             if (asked) searchTurnedAway(provider, retryAfter);
         }
-        if (round == 0) {
-            if (auto found = tryFallback()) return *found;
-        }
-        const std::chrono::milliseconds wait = searchCooldownLeft(provider);
+        if (auto found = tryFallback()) return *found;
+        // Too many other GAIA runs waiting for a turn: look again in a second.
+        const std::chrono::milliseconds wait =
+            (std::max)(searchCooldownLeft(provider), std::chrono::milliseconds(asked ? 0 : 1000));
         if (wait > patience.left) break;
         const auto started = std::chrono::steady_clock::now();
         const bool finished =
-            waitToSearch((std::max)(wait, std::chrono::milliseconds(50)), patience, "DuckDuckGo is limiting searches. Trying again");
+            waitToSearch(wait, patience, "DuckDuckGo is limiting searches. Trying again");
         const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
         waited += took;
         patience.left -= took;

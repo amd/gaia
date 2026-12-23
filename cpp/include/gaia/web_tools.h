@@ -61,7 +61,7 @@ private:
 /// How long searches wait for a site that turned them away to answer again. The searches sharing
 /// one of these share its time, so many in one answer don't each wait the whole of it.
 struct GAIA_API SearchPatience {
-    static constexpr std::chrono::milliseconds kDefault{10 * 60 * 1000};
+    static constexpr std::chrono::milliseconds kDefault{11 * 60 * 1000};  // tries after 1, 3, 6 and 10 minutes
 
     explicit SearchPatience(std::chrono::milliseconds limit = kDefault,
                             std::function<void(const std::string& message)> onWait = nullptr)
@@ -116,9 +116,9 @@ public:
     static std::string forwardedUrl(const std::string& url);
 
     /// web_search: query DuckDuckGo and return structured results ({title, url, snippet}). A
-    /// search turned away waits and asks again, a minute apart, until it is answered, stopped or
-    /// out of `patience` (null: each search has its own). After two quick searches the next ones
-    /// are spaced out, across every GAIA run on the PC. Before waiting out a refusal, Tavily, Brave
+    /// search turned away waits and asks again, a minute later and then less often, until it is answered, stopped or
+    /// out of `patience` (null: each search has its own). Searches are spaced
+    /// out, across every GAIA run on the PC. Before waiting out a refusal, Tavily, Brave
     /// Search or SearXNG is asked, only when the user set its key or URL (TAVILY_API_KEY,
     /// BRAVE_API_KEY or their Settings > Connectors entry, SEARXNG_URL). A search that succeeded is reused for five minutes. Policy: ALLOW (matches
     /// Full-featured search_web; still refused when internet-off or --no-web is active).
@@ -166,7 +166,7 @@ public:
     /// Tests: replace the seconds between two tries of a search that was turned away; -1 restores them.
     static void setSearchRetryForTests(std::chrono::milliseconds gap);
 
-    /// Tests: space the searches of every site this far apart, after a burst of two; below 0
+    /// Tests: space the searches of every site this far apart; below 0
     /// restores the default, which spaces DuckDuckGo's only.
     static void setSearchIntervalForTests(std::chrono::milliseconds interval);
 
