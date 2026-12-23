@@ -161,8 +161,12 @@ class TestExtractionFailsLoudly:
 
     def test_a_password_protected_pdf_raises_saying_so(self, tmp_path):
         locked = _encrypted(tmp_path / "locked.pdf", user_password="secret")
-        with pytest.raises(PdfImageExtractionError, match="password"):
+        with pytest.raises(PdfImageExtractionError, match="password") as excinfo:
             extract_images_from_page_pdfium(str(locked), page_num=1)
+        # The agent reads this: it must ask for an unlocked copy, not try
+        # passwords of its own.
+        assert "save an unlocked copy" in str(excinfo.value)
+        assert "Never guess or try passwords" in str(excinfo.value)
 
     def test_an_owner_password_only_pdf_opens_like_any_viewer(self, tmp_path):
         """Permission-restricted PDFs (most SEC filings) need no password to read."""
