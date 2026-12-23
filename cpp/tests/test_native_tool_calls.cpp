@@ -469,6 +469,32 @@ TEST(ModelRegistryTest, KnownThinkingAndSamplingFollowReasoningEffort) {
     EXPECT_DOUBLE_EQ((*qwen4On)["presence_penalty"].get<double>(), 0.0);
 }
 
+TEST(NativeToolCallsTest, TheThinkingSettingWorksOnAModelGaiaDoesNotList) {
+    bench::MockLlmServer mock;
+    for (int i = 0; i < 4; ++i) mock.pushResponse(kPlainAnswer);
+    ToolAgent agent(makeCfg(mock.baseUrl(), "user.Some-Hybrid-3B-GGUF"));
+    agent.initForTest();
+    const auto run = [&](const std::string& model, const std::string& thinking, const std::string& effort) {
+        AgentConfig c = agent.config();
+        c.modelId = model;
+        c.thinking = thinking;
+        c.reasoningEffort = effort;
+        agent.setConfig(c);
+        agent.processQuery("hello", 1);
+        return json::parse(mock.receivedBodies().back());
+    };
+    EXPECT_FALSE(run("user.Some-Hybrid-3B-GGUF", "auto", "").contains("chat_template_kwargs"));
+    const json off = run("user.Some-Hybrid-3B-GGUF", "off", "high");
+    EXPECT_EQ(off["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+    EXPECT_FALSE(off.contains("reasoning_effort")) << "an effort would contradict the switch";
+    EXPECT_EQ(run("user.Some-Hybrid-3B-GGUF", "on", "")["chat_template_kwargs"], (json{{"enable_thinking", true}}));
+    // This model thinks on a turn's first reply by default; the setting wins over that too.
+    EXPECT_EQ(run("Qwen3.5-2B-GGUF", "off", "")["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+
+    EXPECT_EQ(AgentConfig::fromJson(json{{"thinking", "off"}}).thinking, "off");
+    EXPECT_THROW(AgentConfig::fromJson(json{{"thinking", "maybe"}}), std::invalid_argument);
+}
+
 TEST(NativeToolCallsTest, Qwen4ThinkingAndSamplingAgreeWithReasoningEffort) {
     bench::MockLlmServer mock;
     mock.pushResponse(kPlainAnswer);

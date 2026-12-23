@@ -257,6 +257,11 @@ bool AgentConfig::compactFeatures() const {
     return isCompactModel(modelId);
 }
 
+std::optional<bool> AgentConfig::requestedThinking() const {
+    if (thinking != "auto") return thinking == "on";
+    return knownThinking(modelId, reasoningEffort);
+}
+
 int localMaxOutputTokens(int contextSize) {
     const int window = std::max(contextSize, 0);
     return std::max(std::min(8192, window / 2), std::min(32768, window / 4));
@@ -325,6 +330,8 @@ void AgentConfig::validate() const {
     if (!validReasoningEffort(reasoningEffort))
         throw std::invalid_argument("reasoningEffort must be a word such as low or high, got \"" +
                                     reasoningEffort + "\"");
+    if (thinking != "auto" && thinking != "on" && thinking != "off")
+        throw std::invalid_argument("thinking must be \"auto\", \"on\" or \"off\", got \"" + thinking + "\"");
     if (llmRetries < 0)
         throw std::invalid_argument("llmRetries must be >= 0");
     if (maxToolResultChars < 1000)
@@ -476,7 +483,7 @@ AgentConfig AgentConfig::fromJson(const json& j) {
                             "structuredEvents"}) {
         if (j.contains(key) && !j.at(key).is_boolean()) throw std::invalid_argument(wrongType(j, key, "true or false"));
     }
-    for (const char* key : {"baseUrl", "modelId", "reasoningEffort", "apiKeyEnv", "featureTier", "responseMode",
+    for (const char* key : {"baseUrl", "modelId", "reasoningEffort", "thinking", "apiKeyEnv", "featureTier", "responseMode",
                             "nativeToolCalls"}) {
         if (j.contains(key) && !j.at(key).is_string()) throw std::invalid_argument(wrongType(j, key, "a string"));
     }
@@ -508,6 +515,7 @@ AgentConfig AgentConfig::fromJson(const json& j) {
     c.resendReasoning       = j.value("resendReasoning",       c.resendReasoning);
     c.headless              = j.value("headless",              c.headless);
     c.reasoningEffort       = j.value("reasoningEffort",       c.reasoningEffort);
+    c.thinking              = j.value("thinking",              c.thinking);
     c.toolChoice            = j.value("toolChoice",            c.toolChoice);
     for (const auto& [key, field] : {std::pair<const char*, std::string*>{"skillSet", &c.skillSet},
                                      {"skillManifest", &c.skillManifest}}) {
@@ -609,6 +617,7 @@ json AgentConfig::toJson() const {
         {"resendReasoning",       resendReasoning},
         {"headless",              headless},
         {"reasoningEffort",       reasoningEffort},
+        {"thinking",              thinking},
         {"responseMode",          responseModeToString(responseMode)},
         {"nativeToolCalls",       nativeToolCallsToString(nativeToolCalls)},
         {"toolChoice",            toolChoice},

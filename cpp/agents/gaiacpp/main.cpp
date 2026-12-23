@@ -162,6 +162,7 @@ struct Cli {
     std::string transcribeModel;
     std::string imageModel;
     std::string effort;
+    std::string thinking;
     std::string configFile;
     std::string host = "127.0.0.1";
     std::string serveKeyEnv;
@@ -261,6 +262,10 @@ void printUsage() {
         "                            low or high; the levels differ by model, and one\n"
         "                            it refuses ends the run with the levels it takes\n"
         "                            (env GAIA_REASONING_EFFORT; default: not sent)\n"
+        "  --thinking on|off|auto    off: answer without thinking first, which is faster;\n"
+        "                            works on any model whose template has the switch\n"
+        "                            (settings \"thinking\"; default auto: GAIA's choice\n"
+        "                            for the model)\n"
         "Run:\n"
         "  -p, --print [PROMPT]      Headless: answer on stdout, exit 0/1 (pass -- before\n"
         "                            a flag-shaped prompt)\n"
@@ -623,6 +628,11 @@ Cli parseArgs(int argc, char** argv) {
             if (cli.reasoningBudget < 0) usageError(a + " needs a whole number, 0 for no budget, got '" + v + "'");
         }
         else if (a == "--effort" || a == "--reasoning-effort") cli.effort = toEffort(a, need(i, a));
+        else if (a == "--thinking") {
+            cli.thinking = need(i, a);
+            if (cli.thinking != "auto" && cli.thinking != "on" && cli.thinking != "off")
+                usageError(a + " needs on, off or auto, got '" + cli.thinking + "'");
+        }
         else if (a == "--max-steps") cli.maxSteps = toStepLimit(a, need(i, a));
         else if (a == "--max-helpers") cli.maxHelpers = toHelperCount(a, need(i, a));
         else if (a == "--cwd") cli.cwd = need(i, a);
@@ -827,7 +837,7 @@ void checkSettingsFile(const gaia::json& j, const std::string& where) {
     };
     for (const char* key : {"baseUrl", "modelId", "apiKeyEnv", "apiKeyHeader", "featureTier", "responseMode",
                             "nativeToolCalls", "embeddingModel", "transcribeModel", "audioBaseUrl",
-                            "imageModel", "mcpConfig", "provider", "reasoningEffort",
+                            "imageModel", "mcpConfig", "provider", "reasoningEffort", "thinking",
                             "appendSystemPrompt"}) {
         if (j.contains(key) && !j[key].is_string()) fail(key, "a string");
     }
@@ -887,6 +897,9 @@ void checkSettingsFile(const gaia::json& j, const std::string& where) {
     if (j.contains("reasoningEffort") && j["reasoningEffort"].is_string() &&
         !gaia::validReasoningEffort(j["reasoningEffort"].get<std::string>())) {
         fail("reasoningEffort", "one word such as low or high");
+    }
+    if (j.contains("thinking") && j["thinking"] != "auto" && j["thinking"] != "on" && j["thinking"] != "off") {
+        fail("thinking", "\"on\", \"off\" or \"auto\"");
     }
     if (j.contains("temperature") &&
         !(j["temperature"].is_number() && validTemperature(j["temperature"].get<double>()))) {
@@ -1123,6 +1136,7 @@ Settings buildSettings(const Cli& cli) {
     if (cli.maxTurnSeconds) merged["maxTurnSeconds"] = *cli.maxTurnSeconds;
     if (cli.maxTurnTokens) merged["maxTurnTokens"] = *cli.maxTurnTokens;
     if (!cli.effort.empty()) merged["reasoningEffort"] = cli.effort;
+    if (!cli.thinking.empty()) merged["thinking"] = cli.thinking;
     if (cli.temperature) merged["temperature"] = *cli.temperature;
     if (cli.temperature) userTemperature = true;
     merged["cardSampling"] = !userTemperature;

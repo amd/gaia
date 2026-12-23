@@ -3048,7 +3048,8 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
         AgentConfig readerCfg = c;
         readerCfg.modelId = model;
         const std::string readerCloud = resolveCloudProvider(readerCfg);
-        const std::optional<bool> thinking = knownThinking(model);
+        const std::optional<bool> thinking =
+            c.thinking != "auto" && model == c.modelId ? c.requestedThinking() : knownThinking(model);
         // Same per-model choice as the main request and Python's vision path, unless an earlier
         // reasoning cut-off on this local model already switched thinking off.
         if (readerCloud.empty() && noThinking) {

@@ -1228,9 +1228,8 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     requestBody["model"] = cfg.modelId;
     requestBody["max_tokens"] = cfg.replyTokenLimit();
     requestBody["temperature"] = cfg.temperature;
-    if (!cfg.reasoningEffort.empty()) requestBody["reasoning_effort"] = cfg.reasoningEffort;
-    const std::optional<bool> thinking =
-        thinkingOverride.has_value() ? thinkingOverride : knownThinking(cfg.modelId, cfg.reasoningEffort);
+    if (!cfg.reasoningEffort.empty() && cfg.thinking != "off") requestBody["reasoning_effort"] = cfg.reasoningEffort;
+    const std::optional<bool> thinking = thinkingOverride.has_value() ? thinkingOverride : cfg.requestedThinking();
     if (cfg.cardSampling) {
         if (const auto sampling = knownSampling(cfg.modelId, thinking)) {
             for (const auto& [key, value] : sampling->items()) requestBody[key] = value;
@@ -4703,7 +4702,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     bool retryWithoutThinking = false;    // the next call runs with thinking off
     const auto canRetryWithoutThinking = [&] {
         return !retriedWithoutThinking && resolveCloudProvider(cfg).empty() &&
-               knownThinking(cfg.modelId, cfg.reasoningEffort) != std::optional<bool>(false);
+               cfg.requestedThinking() != std::optional<bool>(false);
     };
     const auto startNoThinkingRetry = [&] {
         retriedWithoutThinking = true;
@@ -5302,7 +5301,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const int retriesBefore = turnLlmRetries_;
         const int rateLimitedBefore = turnRateLimited_;
         try {
-            const bool thinkFirst = !firstReplyDone && !thinkingCutOff && !shortNext &&
+            const bool thinkFirst = !firstReplyDone && !thinkingCutOff && !shortNext && cfg.thinking == "auto" &&
                                     knownThinking(cfg.modelId) == std::optional<bool>(false) &&
                                     knownThinkFirstReply(cfg.modelId);
             firstReplyDone = true;
