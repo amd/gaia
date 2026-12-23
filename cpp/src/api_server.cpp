@@ -186,7 +186,7 @@ Image imageFromPart(const json& part) {
                                     " bytes");
     }
     try {
-        return Image::fromBytes(std::move(bytes), mime);
+        return Image::fromBytes(std::move(bytes), mime).fitWithin();
     } catch (const std::invalid_argument& e) {
         throw RequestError(400, std::string("invalid image: ") + e.what());
     }
@@ -312,6 +312,7 @@ public:
             if (gate_ == Gate::Hold) break;
             if (gate_ == Gate::Undecided) {
                 if (std::isspace(static_cast<unsigned char>(c))) continue;
+                turnStart_ = contentSent_.size();
                 // A JSON envelope or fenced block is a tool call / planning
                 // reply, not answer prose.
                 if (c == '{' || c == '`') { gate_ = Gate::Hold; break; }
@@ -389,6 +390,13 @@ public:
             sent.compare(sent.size() - want.size(), want.size(), want) == 0) {
             return "";
         }
+        // This reply's prose went out as it arrived and stopped where it looked like JSON.
+        size_t from = contentSent_.find_first_not_of(" \t\r\n", turnStart_);
+        if (from != std::string::npos) {
+            std::string started = contentSent_.substr(from);
+            if (want.compare(0, started.size(), started) != 0) started = detail::trim(started);
+            if (want.compare(0, started.size(), started) == 0) return want.substr(started.size());
+        }
         return contentSent_.empty() ? want : "\n\n" + want;
     }
 
@@ -417,6 +425,7 @@ private:
     Gate gate_ = Gate::Undecided;
     bool atLineStart_ = true;
     std::string contentSent_;
+    size_t turnStart_ = 0;  // where this reply's text starts in contentSent_
     const bool holdAnswer_;
     std::string held_;
 };

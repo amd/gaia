@@ -12,10 +12,22 @@ Each example below was run against `gaiacpp` built from this repository, with a 
 gaiacpp -p "How many CSV files are in this folder?" --output-format json
 ```
 
-stdout is one JSON record ([its fields](/spec/gaiacpp-wire-protocol#headless-p)); the exit code is 0 for `success` and 1 otherwise. Tools that change things are denied unless you pass `--dangerously-skip-permissions`:
+stdout is one JSON record ([its fields](/spec/gaiacpp-wire-protocol#headless-p)); the exit code is 0 for `success` and 1 otherwise. `gaiacpp -p` runs fully unattended with full access by default: it uses every tool and reaches any file you can, without asking and without any switch or variable. Switches only narrow it. Starting the run is your yes. Switches that narrow it:
+
+| Switch | What it narrows |
+|---|---|
+| `--accept-edits` | Only file edits inside the working folder run; every other gated tool and every command GAIA can't check is refused, and the first refusal ends the run with exit 1 |
+| `--disallowed-tools` / `--allowed-tools` | Withhold the named tools, or allow only those |
+| `--no-web` | No web tools, and shell fetches are refused |
+| `--no-skills` | Leave out installed skills |
+| `--no-memory` | Don't remember or recall facts across sessions. `GAIA_MEMORY_DISABLED=1` does the same |
+| `--allow-dir DIR` (repeatable) or `GAIA_ALLOWED_PATHS` | Holds the run to the working folder plus those folders, with the shell guardrails back on (credential files, protected folders and paths outside are refused). A command GAIA can't check (`python`, a script) still runs and is not held to the folders. `--allow-dir .` holds a run to just its working folder |
+| `--max-steps`, `--max-turn-seconds` | Bound the run by steps or time |
+
+`--cwd` only sets where the run works; to hold a run to that folder, add `--allow-dir .`. For example, a run that can change things, but only inside `./sandbox`:
 
 ```bash
-gaiacpp -p --prompt-file task.md --cwd ./sandbox --dangerously-skip-permissions --output-format json > result.json
+gaiacpp -p --prompt-file task.md --cwd ./sandbox --allow-dir . --output-format json > result.json
 status=$(python -c "import json; print(json.load(open('result.json'))['status'])")
 ```
 
@@ -52,7 +64,7 @@ The key goes out as `Authorization: Bearer`. A named variable that is unset stop
 gaiacpp -p "Find the CSV files" --mcp-config mcp.json
 ```
 
-This example uses a second `gaiacpp` as the server. Its tools join the agent's as `mcp_files_<tool>`. `timeout` is seconds per call, at most 600 (30 by default). `alwaysAllow` lists the server's own tool names that run without asking; without it, a headless run denies `mcp_files_file_search` and says so on stderr. See [the MCP config file](/cpp/gaiacpp-reference#mcp-config-file).
+This example uses a second `gaiacpp` as the server. Its tools join the agent's as `mcp_files_<tool>`. `timeout` is seconds per call, at most 600 (30 by default). `alwaysAllow` lists the server's own tool names that run without asking; without it, an `--mcp` run, or a `-p` run started with `--accept-edits`, denies `mcp_files_file_search` and says so on stderr. See [the MCP config file](/cpp/gaiacpp-reference#mcp-config-file).
 
 ## Give a deployment its own role
 
@@ -273,8 +285,8 @@ Behind the Agent UI, `POST /v1/gaia/events` hands an event to a chat. See [the w
 | `GAIA's model server isn't running, and the GAIA daemon couldn't start it: <why> …` | GAIA's service is running but its server failed to start | Run `gaia daemon status` and read the service log the message names |
 | `<model> is not downloaded (<size>), and there is no terminal to ask whether to download it, so nothing was downloaded.` | The model isn't on the Lemonade Server yet, and nobody could be asked | Pass `--yes`, or `-m` with a model you have. `gaiacpp models list` shows them |
 | `API key variable <VAR> is not set. Export it with the key for <url>, or remove apiKeyEnv for a server without a key.` | `--api-key-env` or `apiKeyEnv` names an empty variable | Export it |
-| `[gaiacpp] denied <tool> (headless run; pass --dangerously-skip-permissions to allow)` on stderr | A `-p` run has nobody to approve a gated tool | Add `--dangerously-skip-permissions`, or `alwaysAllow` for an MCP tool you trust |
-| ``Not run: `<command>` needs a person's approval, because …, so GAIA can't check that it stays inside the folders this agent may use.`` | A headless run met a shell command the check can't read (a script, `python`, `make`). The quote is that command, not the whole line: in `cd src && make`, just `make` | Do it with commands GAIA can check, or run with `--full-access` in a sandbox |
+| `[gaiacpp] denied <tool> (headless run started with --accept-edits)` on stderr | The `-p` run was started with `--accept-edits`, so every gated tool but a file edit in the working folder is refused | Drop `--accept-edits`, or add `alwaysAllow` for an MCP tool you trust |
+| ``Not run: `<command>` needs a person's approval, because …, so GAIA can't check that it stays inside the folders this agent may use.`` | A `-p` run started with `--accept-edits`, or an `--mcp` or `serve` run, met a shell command the check can't read (a script, `python`, `make`). The quote is that command, not the whole line: in `cd src && make`, just `make` | Do it with commands GAIA can check, drop `--accept-edits` from a `-p` run, or run with `--full-access` in a sandbox |
 | `--disallowed-tools: No tool matches <name>. This agent's tools: …` | A typo, or a tool this run doesn't have | Fix the name; the list shows what there is |
 | `"disallowedTools" in settings file <path>: No tool matches <pattern>. This agent's tools: …` | A role's withheld name matches nothing in this run | Fix the name, or drop it |
 | `Skill set '<name>' is not declared by this agent. Valid sets: …` | `skillSet` or `--skill-set` names a set the manifest lacks | Use one of the listed sets, or add it to `skill_sets:` |
@@ -289,11 +301,11 @@ Behind the Agent UI, `POST /v1/gaia/events` hands an event to a chat. See [the w
 | `The memory store at <path> could not be opened: …` | `memory.db` can't be read or upgraded | Move the file aside to start a new memory, or run with `--no-memory` |
 | `serve needs --server-key-env VAR naming a variable that holds the clients' key` | `serve` always needs a key | `SERVE_KEY=$(openssl rand -hex 32) gaiacpp serve --server-key-env SERVE_KEY` |
 | `-p and --stdio are different ways to run gaiacpp: pick one` (exit 2) | Two modes given | Pass one |
-| `--accept-edits goes with --stdio or -p` (exit 2) | `--accept-edits` given to an interactive, `serve` or `--mcp` run | Drop it, or use `-p` or `--stdio` |
+| `--accept-edits goes with --stdio, acp or -p` (exit 2) | `--accept-edits` given to an interactive, `serve` or `--mcp` run | Drop it, or use `-p`, `--stdio` or `acp` |
 | `--dev goes with --stdio` (exit 2) | `--dev` is for the terminal UI's protocol | Drop it, or add `--stdio` |
 | An answer ending in `Raise the limit (--max-tokens; at most half the context window, --ctx-size)` | The reply used its whole token limit before finishing | Raise `--max-tokens`, and `--ctx-size` if the limit is already half the window |
 | `the model put its whole reply in its reasoning and left the answer empty. This model likely needs native tool calls` | The model can't follow the text tool protocol | `--native-tools always` |
 | `<url> didn't say whether <model> takes native tool calls (…), so tools are called through the JSON text protocol.` | The server answered none of the checks for tool-calling support | `--native-tools always` if the model calls tools, `never` to silence it |
 | `<url> answered without advertising native tool calls for <model> (…), so tools are called through the JSON text protocol.` | The server answered, but labels the model as not taking tools | `--native-tools always` if the model does take tool calls |
-| `This conversation has outgrown the model's context window, so the oldest turns are no longer sent to the model.` | A long session is past the window, with chat summaries off or a window under about 8K | Start a new chat for a new topic, raise `--ctx-size`, or turn summaries back on (`GAIA_HISTORY_COMPACTION=on`) |
+| `This conversation has outgrown the model's context window, so the oldest turns are no longer sent to the model.` | A long session is past the window, with chat summaries off or a window under about 20K | Start a new chat for a new topic, raise `--ctx-size`, or turn summaries back on (`GAIA_HISTORY_COMPACTION=on`) |
 | `Couldn't summarize earlier messages (...), so the oldest N turns are no longer sent to the model.` | The call that summarizes old turns failed or took over 5 minutes, and the chat no longer fits | Check the model server; repeat what the model should still know. It tries again once the chat outgrows the window |

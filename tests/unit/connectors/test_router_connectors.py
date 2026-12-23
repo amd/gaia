@@ -1254,7 +1254,17 @@ class TestGrantsEndpoints:
         assert resp.status_code == 200
         assert "grants" in resp.json()
 
-    def test_put_grant_with_header_succeeds(self, ui_api_client):
+    def test_put_grant_with_header_succeeds(self, google_provider, ui_api_client):
+        from gaia.connectors.store import save_connection
+
+        save_connection(
+            provider="google",
+            account_email="alice@example.com",
+            refresh_token="rt",
+            scopes=["openid"],
+            # The server's startup sweep clears a connection made under another client.
+            client_id_hash=google_provider.client_id_hash,
+        )
         resp = ui_api_client.put(
             "/api/connectors/google/grants/builtin:chat",
             json={"scopes": ["openid"]},
@@ -1264,6 +1274,45 @@ class TestGrantsEndpoints:
         body = resp.json()
         assert body["connector_id"] == "google"
         assert "openid" in body["scopes"]
+
+    def test_put_grant_without_connection_returns_401(self, ui_api_client):
+        resp = ui_api_client.put(
+            "/api/connectors/google/grants/builtin:chat",
+            json={"scopes": ["openid"]},
+            headers=UI_HEADER,
+        )
+        assert resp.status_code == 401
+        assert resp.json()["detail"]["error"] == "not_connected"
+
+    def test_put_grant_exceeding_connection_scopes_returns_403(
+        self, google_provider, ui_api_client
+    ):
+        from gaia.connectors.store import save_connection
+
+        save_connection(
+            provider="google",
+            account_email="alice@example.com",
+            refresh_token="rt",
+            scopes=["openid"],
+            # The server's startup sweep clears a connection made under another client.
+            client_id_hash=google_provider.client_id_hash,
+        )
+        resp = ui_api_client.put(
+            "/api/connectors/google/grants/builtin:chat",
+            json={
+                "scopes": [
+                    "openid",
+                    "https://www.googleapis.com/auth/gmail.send",
+                ]
+            },
+            headers=UI_HEADER,
+        )
+        assert resp.status_code == 403
+        detail = resp.json()["detail"]
+        assert detail["error"] == "connection_missing_scopes"
+        assert detail["missing_scopes"] == [
+            "https://www.googleapis.com/auth/gmail.send"
+        ]
 
     def test_delete_grant_with_header_succeeds(self, ui_api_client):
         resp = ui_api_client.delete(

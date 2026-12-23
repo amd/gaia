@@ -8,27 +8,6 @@ import type { OpenAIChatMessage, OpenAIChatRole, OpenAIFunctionToolDef, OpenAITo
 
 // Tool calling sanitization helpers
 
-function isIntegerLikePropertyName(propertyName: string | undefined): boolean {
-    if (!propertyName){
-		return false;
-	}
-    const lowered = propertyName.toLowerCase();
-    const integerMarkers = [
-        "id",
-        "limit",
-        "count",
-        "index",
-        "size",
-        "offset",
-        "length",
-        "results_limit",
-        "maxresults",
-        "debugsessionid",
-        "cellid",
-    ];
-    return integerMarkers.some((m) => lowered.includes(m)) || lowered.endsWith("_id");
-}
-
 function sanitizeFunctionName(name: unknown): string {
     if (typeof name !== "string" || !name){
 		return "tool";
@@ -37,8 +16,28 @@ function sanitizeFunctionName(name: unknown): string {
     if (!/^[a-zA-Z]/.test(sanitized)) {
         sanitized = `tool_${sanitized}`;
     }
-    sanitized = sanitized.replace(/_+/g, "_");
     return sanitized.slice(0, 64);
+}
+
+/** Pick a distinct API-safe name per tool; the map leads back to VS Code's name. */
+function nameTools(tools: readonly vscode.LanguageModelChatTool[]): Map<string, string> {
+	const names = new Map<string, string>();
+	// Names that need no cleaning go first, so none of them is displaced.
+	const clean = (t: vscode.LanguageModelChatTool) => sanitizeFunctionName(t.name) === t.name;
+	for (const tool of [...tools.filter(clean), ...tools.filter((t) => !clean(t))]) {
+		const base = sanitizeFunctionName(tool.name);
+		let sent = base;
+		for (let n = 2; names.has(sent) && names.get(sent) !== tool.name; n++) {
+			const suffix = `_${n}`;
+			sent = base.slice(0, 64 - suffix.length) + suffix;
+		}
+		names.set(sent, tool.name);
+	}
+	return names;
+}
+
+function invert(names: Map<string, string> | undefined): Map<string, string> {
+	return new Map(Array.from(names ?? [], ([sent, original]) => [original, sent]));
 }
 
 function pruneUnknownSchemaKeywords(schema: unknown): Record<string, unknown> {
@@ -70,7 +69,7 @@ function pruneUnknownSchemaKeywords(schema: unknown): Record<string, unknown> {
     return out;
 }
 
-function sanitizeSchema(input: unknown, propName?: string): Record<string, unknown> {
+function sanitizeSchema(input: unknown): Record<string, unknown> {
     if (!input || typeof input !== "object" || Array.isArray(input)) {
         return { type: "object", properties: {} } as Record<string, unknown>;
     }
@@ -95,14 +94,10 @@ function sanitizeSchema(input: unknown, propName?: string): Record<string, unkno
     schema = pruneUnknownSchemaKeywords(schema);
 
     let t = schema.type as string | undefined;
-    if (t == null) {
+    // An enum's values say what it accepts; calling it an object contradicts them.
+    if (t == null && !Array.isArray(schema.enum)) {
         t = "object";
         schema.type = t;
-    }
-
-    if (t === "number" && propName && isIntegerLikePropertyName(propName)) {
-        schema.type = "integer";
-        t = "integer";
     }
 
     if (t === "object") {
@@ -110,7 +105,7 @@ function sanitizeSchema(input: unknown, propName?: string): Record<string, unkno
         const newProps: Record<string, unknown> = {};
         if (props && typeof props === "object") {
             for (const [k, v] of Object.entries(props)) {
-                newProps[k] = sanitizeSchema(v, k);
+                newProps[k] = sanitizeSchema(v);
             }
         }
         schema.properties = newProps;
@@ -143,9 +138,14 @@ function sanitizeSchema(input: unknown, propName?: string): Record<string, unkno
 /**
  * Convert VS Code chat request messages into OpenAI-compatible message objects.
  * @param messages The VS Code chat messages to convert.
+ * @param toolNames Sent tool name to VS Code tool name, from {@link convertTools}.
  * @returns OpenAI-compatible messages array.
  */
-export function convertMessages(messages: readonly vscode.LanguageModelChatRequestMessage[]): OpenAIChatMessage[] {
+export function convertMessages(
+	messages: readonly vscode.LanguageModelChatRequestMessage[],
+	toolNames?: Map<string, string>,
+): OpenAIChatMessage[] {
+	const sentNames = invert(toolNames);
 	const out: OpenAIChatMessage[] = [];
 	for (const m of messages) {
 		const role = mapRole(m);
@@ -164,7 +164,7 @@ export function convertMessages(messages: readonly vscode.LanguageModelChatReque
 				} catch {
 					args = "{}";
 				}
-				toolCalls.push({ id, type: "function", function: { name: part.name, arguments: args } });
+				toolCalls.push({ id, type: "function", function: { name: sentNames.get(part.name) ?? part.name, arguments: args } });
 			} else if (isToolResultPart(part)) {
 				const callId = (part as { callId?: string }).callId ?? "";
 				const content = collectToolResultText(part as { content?: ReadonlyArray<unknown> });
@@ -197,16 +197,19 @@ export function convertMessages(messages: readonly vscode.LanguageModelChatReque
 export function convertTools(options: { tools?: readonly vscode.LanguageModelChatTool[]; toolMode?: vscode.LanguageModelChatToolMode }): {
 	tools?: OpenAIFunctionToolDef[];
 	tool_choice?: "auto" | { type: "function"; function: { name: string } };
+	toolNames?: Map<string, string>;
 } {
 	const tools = options.tools ?? [];
 	if (!tools || tools.length === 0) {
 		return {};
 	}
 
-	const toolDefs: OpenAIFunctionToolDef[] = tools
-		.filter((t): t is vscode.LanguageModelChatTool => t && typeof t === "object")
+	const usable = tools.filter((t): t is vscode.LanguageModelChatTool => t && typeof t === "object");
+	const toolNames = nameTools(usable);
+	const sentNames = invert(toolNames);
+	const toolDefs: OpenAIFunctionToolDef[] = usable
 		.map((t: vscode.LanguageModelChatTool) => {
-			const name = sanitizeFunctionName(t.name);
+			const name = sentNames.get(t.name) ?? sanitizeFunctionName(t.name);
 			const description = typeof t.description === "string" ? t.description : "";
 			const params = sanitizeSchema(t.inputSchema ?? { type: "object", properties: {} });
 			return {
@@ -225,10 +228,10 @@ export function convertTools(options: { tools?: readonly vscode.LanguageModelCha
             console.error("[GAIA Model Provider] ToolMode.Required but multiple tools:", tools.length);
             throw new Error("LanguageModelChatToolMode.Required is not supported with more than one tool");
 		}
-		tool_choice = { type: "function", function: { name: sanitizeFunctionName(tools[0].name) } };
+		tool_choice = { type: "function", function: { name: toolDefs[0].function.name } };
 	}
 
-	return { tools: toolDefs, tool_choice };
+	return { tools: toolDefs, tool_choice, toolNames };
 }
 
 /**

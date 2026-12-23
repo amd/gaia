@@ -70,9 +70,9 @@ beforeEach(() => {
 });
 
 describe('formatPrice', () => {
-    it('says price unknown rather than $0', () => {
-        expect(formatPrice(null)).toBe('price unknown');
-        expect(formatPrice(undefined)).toBe('price unknown');
+    it('gives nothing to show for a missing price, never $0', () => {
+        expect(formatPrice(null)).toBeNull();
+        expect(formatPrice(undefined)).toBeNull();
         expect(formatPrice(FLASH)).toBe('$0.15 in · $0.50 out per 1M tokens');
     });
 });
@@ -86,10 +86,11 @@ describe('CloudPrices', () => {
         expect(screen.getByText(/list price, checked 2026-09-19/)).toBeInTheDocument();
     });
 
-    it('says the gateway price is unknown and why', async () => {
-        render(<CloudPrices provider="amd" />);
-        expect(await screen.findByText(/Price unknown\./)).toHaveTextContent(/Price unknown\. Prices are set by the organization/);
-        expect(screen.queryByText(/\$0/)).not.toBeInTheDocument();
+    it('shows nothing for the gateway, whose prices GAIA does not know', async () => {
+        const { container } = render(<CloudPrices provider="amd" />);
+        await waitFor(() => expect(mockedApi.getCloudPrices).toHaveBeenCalledWith('amd'));
+        await waitFor(() => expect(container).toBeEmptyDOMElement());
+        expect(screen.queryByText(/unknown|\$0/i)).not.toBeInTheDocument();
     });
 });
 
@@ -168,7 +169,7 @@ describe('SpendingLimit', () => {
     });
 });
 
-describe('Settings › Model', () => {
+describe('Settings › Models › Model provider', () => {
     it('shows Fireworks prices before it is connected', async () => {
         mockedApi.listProviders.mockResolvedValue({ providers: [LOCAL, fireworks()], active: LOCAL_ACTIVE, lemonade_error: null });
         mockedApi.listProviderModels.mockResolvedValue({ provider: 'local', models: [] });
@@ -179,7 +180,7 @@ describe('Settings › Model', () => {
         expect(await within(card).findByText('Cloud spending this month')).toBeInTheDocument();
     });
 
-    it('shows each connected model’s price, or price unknown', async () => {
+    it('shows each connected model’s price, and nothing for a model with none', async () => {
         mockedApi.listProviders.mockResolvedValue({
             providers: [LOCAL, fireworks({ models_discovered: true, key_source: 'stored' })], active: LOCAL_ACTIVE, lemonade_error: null,
         });
@@ -195,7 +196,8 @@ describe('Settings › Model', () => {
         const card = await screen.findByRole('region', { name: 'Fireworks AI' });
         expect(await within(card).findByText('$0.15 in · $0.50 out per 1M tokens')).toBeInTheDocument();
         fireEvent.click(within(card).getByRole('button', { name: 'Show all models' }));
-        expect(within(card).getByText('price unknown')).toBeInTheDocument();
+        expect(within(card).getByText(/new-model/)).toBeInTheDocument();
+        expect(within(card).queryByText(/price unknown/i)).not.toBeInTheDocument();
     });
 });
 

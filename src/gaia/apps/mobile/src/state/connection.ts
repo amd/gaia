@@ -37,6 +37,11 @@ export function seedUrl(env: string | undefined, dev: boolean, os: string): stri
 }
 const SEED_URL = seedUrl(process.env.EXPO_PUBLIC_GAIA_URL, __DEV__, Platform.OS);
 
+/** Which PC a connection reaches: one paired again at a new address is still the same PC. */
+export function pcOf(connection: ConnectionConfig | null): string | null {
+    return connection && (connection.pcId ?? connection.baseUrl);
+}
+
 export const useConnectionStore = create<ConnectionState>((set) => ({
     connection: SEED_URL ? { baseUrl: normalizeBaseUrl(SEED_URL) } : null,
     restored: true,

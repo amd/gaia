@@ -62,7 +62,7 @@ var paletteCommands = []paletteCommand{
 	{"/agents", "List installed agents and switch this session to one"},
 	{developerCommand, "Developer settings: turn developer mode on or off, and see this launch's diagnostics"},
 	{"/image", "Choose the image model, size and steps; /image open shows the last image"},
-	{"/update", "Check for a newer GAIA, install one (/update now, /update v0.25.1), or set auto-update"},
+	{"/update", "Check for a newer GAIA, install one (/update now, /update v0.28.0), or set auto-update"},
 	{"/sessions", "Reopen a past session — ones waiting on you come first"},
 	{"/sessions all", "Every session, eval and scheduled runs included"},
 	{quitCommand, "Quit GAIA; /exit and Ctrl+C do the same"},

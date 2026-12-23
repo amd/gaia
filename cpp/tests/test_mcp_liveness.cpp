@@ -65,6 +65,10 @@ constexpr bool kWindows = false;
 
 std::string hostileCommand() { return StdioTransport::quoteArgument(MCP_HOSTILE_SERVER_BIN, kWindows); }
 
+/// The server with no shell in front of it: dash outlives the server it ran for a moment, and the
+/// transport counts the server as running until the shell is gone.
+std::string hostileCommandWithoutShell() { return (kWindows ? "" : "exec ") + hostileCommand(); }
+
 /// A fresh log file per test; the server appends every line it reads to it.
 class ServerLog {
 public:
@@ -607,6 +611,85 @@ TEST(MCPAgentLivenessTest, AnMcpCallEndedByTheTurnsTimeLimitSaysSo) {
     EXPECT_TRUE(contains(told, "the user did not stop it")) << told;
 }
 
+TEST(MCPAgentLivenessTest, APausedServerStopsKeepsItsToolsAndStartsAgainOnTheNextCall) {
+    ServerLog log("agent-paused");
+    AgentConfig cfg;
+    cfg.silentMode = true;
+    McpTestAgent agent(cfg);
+    agent.initForTest();
+    ASSERT_TRUE(agent.connectMcpServer("h", hostileConfig(log)));
+    ASSERT_EQ(log.pids().size(), 1u);
+    const long first = log.pids().front();
+
+    EXPECT_EQ(agent.pauseMcpServers(), std::vector<std::string>{"h"});
+    ASSERT_TRUE(testsupport::waitUntil([&] { return processExited(first); }, "the paused server to exit"));
+    EXPECT_TRUE(agent.pauseMcpServers().empty()) << "already paused";
+    EXPECT_TRUE(agent.tools().hasTool("mcp_h_get_script"));
+    EXPECT_EQ(log.pids().size(), 1u) << "nothing called it yet";
+
+    const json r = agent.toolRegistry().executeTool("mcp_h_get_script", {{"x", 7}});
+    EXPECT_TRUE(contains(r.dump(), "echo")) << r.dump();
+    ASSERT_EQ(log.pids().size(), 2u);
+    EXPECT_TRUE(processAlive(log.pids().back()));
+    EXPECT_EQ(agent.pauseMcpServers().size(), 1u) << "it can be paused again";
+}
+
+TEST(MCPAgentLivenessTest, StopEndsTheWaitForAPausedServerToStart) {
+    ServerLog log("agent-paused-stop");
+    const std::string hang = log.path() + ".hang";
+    AgentConfig cfg;
+    cfg.silentMode = true;
+    McpTestAgent agent(cfg);
+    agent.initForTest();
+    json config = hostileConfig(log);
+    config["args"].push_back(hang);
+    ASSERT_TRUE(agent.connectMcpServer("h", config));
+    agent.pauseMcpServers();
+
+    std::ofstream(hang) << "x";
+    agent.setCancelCheck(cancelAfterMs(500));
+    const auto start = Clock::now();
+    const json r = agent.toolRegistry().executeTool("mcp_h_get_script", json::object());
+    EXPECT_LT(secondsSince(start), 15.0);
+    EXPECT_TRUE(contains(r.dump(), "cancelled while starting")) << r.dump();
+
+    fs::remove(hang);
+    agent.setCancelCheck([] { return false; });
+    const json back = agent.toolRegistry().executeTool("mcp_h_get_script", {{"x", 7}});
+    EXPECT_TRUE(contains(back.dump(), "echo")) << back.dump();
+}
+
+TEST(MCPAgentLivenessTest, AServerThatFailsToComeBackIsTriedAgainOnTheNextCall) {
+    ServerLog log("agent-retry");
+    const fs::path exe = fs::path(log.path()).parent_path() / fs::path(MCP_HOSTILE_SERVER_BIN).filename();
+    fs::copy_file(MCP_HOSTILE_SERVER_BIN, exe);
+    AgentConfig cfg;
+    cfg.silentMode = true;
+    McpTestAgent agent(cfg);
+    agent.initForTest();
+    json config = hostileConfig(log);
+    config["command"] = StdioTransport::quoteArgument(exe.string(), kWindows);
+    ASSERT_TRUE(agent.connectMcpServer("h", config));
+    const long first = log.pids().front();
+    agent.pauseMcpServers();
+    ASSERT_TRUE(testsupport::waitUntil([&] { return processExited(first); }, "the paused server to exit"));
+
+    const fs::path away = exe.string() + ".away";
+    ASSERT_TRUE(testsupport::waitUntil(
+        [&] {
+            std::error_code ec;
+            fs::rename(exe, away, ec);
+            return !ec;
+        },
+        "the server's file to be free"));
+    const json failed = agent.toolRegistry().executeTool("mcp_h_get_script", json::object());
+    EXPECT_TRUE(contains(failed.dump(), "reconnect failed")) << failed.dump();
+    fs::rename(away, exe);
+    const json back = agent.toolRegistry().executeTool("mcp_h_get_script", {{"x", 7}});
+    EXPECT_TRUE(contains(back.dump(), "echo")) << back.dump();
+    agent.disconnectAllMcp();
+}
+
 TEST(MCPAgentLivenessTest, AStoppedTurnDoesNotStartTheServerAgainJustToStopIt) {
     ServerLog log("agent-no-reconnect");
     bench::MockLlmServer mock;
@@ -616,7 +699,7 @@ TEST(MCPAgentLivenessTest, AStoppedTurnDoesNotStartTheServerAgainJustToStopIt) {
     cfg.silentMode = true;
     McpTestAgent agent(cfg);
     agent.initForTest();
-    ASSERT_TRUE(agent.connectMcpServer("h", hostileConfig(log)));
+    ASSERT_TRUE(agent.connectMcpServer("h", hostileConfig(log, {{"command", hostileCommandWithoutShell()}})));
     agent.toolRegistry().executeTool("mcp_h_get_script", {{"script", {{{"reply", json::object()}}, {{"exit", 0}}}}});
     ASSERT_EQ(log.pids().size(), 1u);
     const long first = log.pids().front();
@@ -651,7 +734,7 @@ TEST(MCPAgentLivenessTest, AStopRightAfterAReconnectSaysWhyLikeAnyOther) {
     cfg.maxTurnSeconds = 1.5;  // the model call and the reconnect both fit; the hung call does not
     McpTestAgent agent(cfg);
     agent.initForTest();
-    ASSERT_TRUE(agent.connectMcpServer("h", hostileConfig(log)));
+    ASSERT_TRUE(agent.connectMcpServer("h", hostileConfig(log, {{"command", hostileCommandWithoutShell()}})));
 
     // The server exits after this reply, so the turn's call finds it gone and reconnects first.
     agent.toolRegistry().executeTool("mcp_h_get_script", {{"script", {{{"reply", json::object()}}, {{"exit", 0}}}}});

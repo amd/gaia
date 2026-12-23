@@ -7,6 +7,7 @@ import type { SettingsSection } from '../../stores/chatStore';
 import { useDeviceStore } from '../../stores/deviceStore';
 import type { ProviderId } from '../../types';
 import { isMacPlatform } from '../../utils/platform';
+import { ADD_PROVIDER_TARGET, pageLabel, sectionLabel } from './settingsGroups';
 
 export interface SearchEntry {
     label: MessageKey;
@@ -14,7 +15,7 @@ export interface SearchEntry {
     section: SettingsSection;
     /** The setting inside the section; without one the result opens the section. */
     target?: string;
-    /** The Agent & model view the setting is on. */
+    /** The Model provider tab the setting is on. */
     provider?: ProviderId;
     /** Text shown beside the setting (hints, option names): searched, never displayed. */
     also?: MessageKey[];
@@ -25,7 +26,7 @@ export interface SearchEntry {
 }
 
 export const SETTINGS_SECTIONS: SettingsSection[] = [
-    'general', 'setup', 'mode', 'model', 'features', 'images', 'permissions', 'skills', 'connectors', 'messaging', 'devices', 'automations', 'memory', 'notifications', 'voice', 'privacy', 'advanced', 'developer', 'about',
+    'general', 'setup', 'agent', 'model', 'features', 'images', 'permissions', 'skills', 'connectors', 'messaging', 'devices', 'automations', 'memory', 'browser', 'notifications', 'voice', 'privacy', 'advanced', 'developer', 'about',
 ];
 
 const inDesktopApp = () => !!window.gaiaAPI;
@@ -38,8 +39,8 @@ const pick = (name: string) => `[data-settings-target="${name}"]`;
 
 const SECTION_EXTRA: Partial<Record<SettingsSection, Pick<SearchEntry, 'also' | 'words'>>> = {
     setup: { also: ['settings.setup.lede'], words: 'settings.search.words.setup' },
-    mode: { also: ['runMode.settings.lede'], words: 'settings.search.words.mode' },
-    model: { also: ['settings.model.lede', 'settings.model.whereRuns'] },
+    agent: { words: 'settings.search.words.agent' },
+    model: { also: ['runMode.settings.lede', 'settings.model.lede', 'settings.model.whereRuns'], words: 'settings.search.words.mode' },
     features: { also: ['features.lede', 'features.modesLabel'], words: 'settings.search.words.features' },
     images: { also: ['images.settings.lede'], words: 'settings.search.words.images' },
     permissions: { also: ['settings.permissions.lede'] },
@@ -48,7 +49,7 @@ const SECTION_EXTRA: Partial<Record<SettingsSection, Pick<SearchEntry, 'also' | 
     messaging: { also: ['settings.messaging.pitch'], words: 'settings.search.words.messaging' },
     automations: { also: ['settings.automations.lede'], words: 'settings.search.words.automations' },
     memory: { also: ['settings.memory.lede'], words: 'settings.search.words.memory' },
-    notifications: { also: ['settings.alerts.lede'], words: 'settings.search.words.alerts' },
+    notifications: { also: ['settings.alerts.ledeAutomations'], words: 'settings.search.words.alerts' },
     voice: { also: ['readAloud.settings.lede'], words: 'settings.search.words.voice' },
     developer: { words: 'settings.search.words.developer' },
     about: { words: 'settings.search.words.about' },
@@ -57,8 +58,9 @@ const SECTION_EXTRA: Partial<Record<SettingsSection, Pick<SearchEntry, 'also' | 
 // A setting that only some installs show carries `shown`; one that depends on the
 // model in use still opens its section when the setting itself is absent.
 const SETTINGS: SearchEntry[] = [
-    { label: 'settings.language', section: 'general', target: '#ui-language', also: ['settings.languageHint'], words: 'settings.search.words.language' },
+    { label: 'settings.language', section: 'general', target: '#ui-language', words: 'settings.search.words.language' },
     { label: 'settings.appearance', section: 'general', target: '#appearance-label', also: ['settings.theme.light', 'settings.theme.dark', 'settings.theme.system'], words: 'settings.search.words.appearance' },
+    { label: 'settings.chatIcons', section: 'general', target: '#chat-icons-hint', also: ['settings.chatIconsHint'] },
     { label: 'resources.settings', section: 'general', target: '#resources-hint', also: ['resources.settingsHint'], words: 'settings.search.words.resources' },
     { label: 'resources.choose', section: 'general', target: '#resource-choices-label', words: 'settings.search.words.stats' },
     { label: 'settings.colors', section: 'general', target: '#palette-label', also: ['settings.colors.accentHint', 'settings.colors.baseHint'], words: 'settings.search.words.colors' },
@@ -70,12 +72,13 @@ const SETTINGS: SearchEntry[] = [
 
     { label: 'settings.setup.runAgain', section: 'setup', target: '[data-testid="setup-run-again"]', words: 'settings.search.words.setup' },
 
-    { label: 'settings.model.inUseTitle', section: 'model', target: '.model-in-use', also: ['settings.model.switch'], words: 'settings.search.words.switchModel' },
-    { label: 'settings.ctx.label', section: 'model', target: '#ctx-size', words: 'settings.search.words.context' },
-    { label: 'settings.cap.label', section: 'model', target: '#ctx-cap', also: ['settings.cap.hint'], words: 'settings.search.words.context' },
-    { label: 'settings.think.label', section: 'model', target: '#thinking-level', words: 'settings.search.words.thinking' },
+    { label: 'settings.model.inUseTitle', section: 'agent', target: '.model-in-use' },
+    { label: 'settings.ctx.label', section: 'agent', target: '#ctx-size', words: 'settings.search.words.context' },
+    { label: 'settings.cap.label', section: 'agent', target: '#ctx-cap', also: ['settings.cap.hint'], words: 'settings.search.words.context' },
+    { label: 'settings.think.label', section: 'agent', target: '#thinking-level', words: 'settings.search.words.thinking' },
+    { label: 'runMode.settings.title', section: 'model', target: '.run-mode-settings', also: ['runMode.local', 'runMode.gateway', 'runMode.cloud'], words: 'settings.search.words.switchModel' },
     { label: 'settings.key.title', section: 'model', target: pick('cloud-key'), provider: 'fireworks', also: ['settings.setup.cloudKeys'], words: 'settings.search.words.apiKey' },
-    { label: 'settings.providers.addTitle', section: 'model', target: pick('add-provider'), also: ['settings.providers.addHint', 'settings.providers.baseUrl'], words: 'settings.search.words.provider' },
+    { label: 'settings.providers.addTitle', section: 'model', target: ADD_PROVIDER_TARGET, provider: 'local', also: ['settings.providers.addHint', 'settings.providers.baseUrl'], words: 'settings.search.words.provider' },
     { label: 'settings.spend.title', section: 'model', target: '#spend-limit', provider: 'fireworks', also: ['settings.spend.limit', 'settings.model.prices'], words: 'settings.search.words.spending' },
     { label: 'settings.models.manage', section: 'model', target: pick('manage-models'), provider: 'local', also: ['settings.models.manageHint', 'settings.models.title', 'settings.models.downloads'], words: 'settings.search.words.downloads' },
     { label: 'gpu.settingsTitle', section: 'model', target: '#settings-gpu-title', provider: 'local', words: 'settings.search.words.gpu' },
@@ -135,11 +138,14 @@ const SETTINGS: SearchEntry[] = [
     { label: 'settings.about.license', section: 'about' },
 ];
 
-const sectionLabel = (section: SettingsSection) => `settings.section.${section}` as MessageKey;
-
 export const SEARCH_ENTRIES: SearchEntry[] = [
     ...SETTINGS_SECTIONS.map((section) => ({
-        label: sectionLabel(section), section, ...SECTION_EXTRA[section], ...(section === 'devices' ? { shown: devicesAvailable } : {}),
+        label: sectionLabel(section),
+        section,
+        ...SECTION_EXTRA[section],
+        // Found by the name of the page it is on, too.
+        also: [...(SECTION_EXTRA[section]?.also ?? []), ...(pageLabel(section) === sectionLabel(section) ? [] : [pageLabel(section)])],
+        ...(section === 'devices' ? { shown: devicesAvailable } : {}),
     })),
     ...SETTINGS,
 ];

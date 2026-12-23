@@ -19,7 +19,7 @@ import pytest
 from gaia.agents.tools.browser_use_tools import BrowserUseToolsMixin
 from gaia.browser import session as session_store
 from gaia.browser.errors import SessionStoreError
-from gaia.browser.snapshot import REF_ATTR, ref_selector, render
+from gaia.browser.snapshot import REF_ATTR, as_ref, ref_selector, render
 
 # --------------------------------------------------------------------- refs
 
@@ -104,6 +104,13 @@ def test_render_lists_every_element_with_its_ref():
     assert "(options: Small, Large)" in out
     assert "(disabled)" in out
     assert "Body text here." in out
+
+
+def test_render_names_the_tools_that_act_outside_the_page_block():
+    """Inside the block it would be page data, which the model must not follow."""
+    before, _, _ = render(_snap()).partition("<page_data_")
+    assert "browser_click" in before and "browser_type" in before
+    assert "browser_click" not in render(_snap(elements=[]))
 
 
 def test_render_can_omit_page_text():
@@ -348,6 +355,141 @@ def test_signing_in_is_always_gated():
     assert _Agent().browser_call_needs_confirmation("browser_login") is True
 
 
+A_SITE, B_SITE = "https://a.example", "https://b.example"
+
+
+def _state(host, value="saved"):
+    return {
+        "cookies": [{"name": "sid", "value": value, "domain": host, "path": "/"}],
+        "origins": [
+            {
+                "origin": f"https://{host}",
+                "localStorage": [{"name": "t", "value": value}],
+            }
+        ],
+    }
+
+
+def _values(state):
+    return {c["domain"]: c["value"] for c in state["cookies"]}
+
+
+@pytest.fixture
+def browsers(monkeypatch):
+    """Two saved sign-ins, and every browser the tools launched, newest last."""
+    from gaia.browser import driver as browser_driver
+
+    launched = []
+
+    class Browser:
+        where = "(headless browser)"
+
+        def __init__(self, *, headless, allow_navigation, storage_state=None):
+            self.state = storage_state or {"cookies": [], "origins": []}
+            self.started = False
+            launched.append(self)
+
+        def start(self):
+            self.started = True
+
+        def close(self):
+            self.started = False
+
+        def storage_state(self):
+            return self.state
+
+        def goto(self, url):
+            return {"url": url, "title": "", "elements": [], "text": ""}
+
+        def wait_for_login(self, url):
+            self.state = _state("b.example", "fresh")
+            return self.goto(url)
+
+    monkeypatch.setattr(browser_driver, "PlaywrightDriver", Browser)
+    monkeypatch.setattr(browser_driver, "installed", lambda: True)
+    saved = {A_SITE: _state("a.example"), B_SITE: _state("b.example")}
+    origin_of = session_store.origin_of
+    monkeypatch.setattr(session_store, "load", lambda url: saved.get(origin_of(url)))
+    monkeypatch.setattr(session_store, "has_saved", lambda url: origin_of(url) in saved)
+
+    def save(url, state):
+        saved[origin_of(url)] = state
+        return origin_of(url)
+
+    monkeypatch.setattr(session_store, "save", save)
+    monkeypatch.setattr(
+        BrowserUseToolsMixin, "_check_navigable", staticmethod(lambda url: None)
+    )
+    return launched
+
+
+@pytest.fixture
+def signed_in_agent(browsers):
+    from gaia.agents.base import tools as tools_mod
+
+    before = dict(tools_mod._TOOL_REGISTRY)
+    agent = _Agent()
+    agent.register_browser_use_tools()
+    agent.call = lambda name, url: tools_mod._TOOL_REGISTRY[name]["function"](url=url)
+    yield agent
+    tools_mod._TOOL_REGISTRY.clear()
+    tools_mod._TOOL_REGISTRY.update(before)
+
+
+def test_restoring_a_second_sign_in_keeps_the_first(signed_in_agent, browsers):
+    signed_in_agent.call("browser_open", A_SITE)
+    browsers[-1].state["cookies"][0]["value"] = "renewed"
+    signed_in_agent.call("browser_open", B_SITE)
+    assert _values(browsers[-1].state) == {"a.example": "renewed", "b.example": "saved"}
+    assert {o["origin"] for o in browsers[-1].state["origins"]} == {A_SITE, B_SITE}
+    launches = len(browsers)
+    signed_in_agent.call("browser_open", A_SITE)
+    assert len(browsers) == launches
+
+
+def test_a_new_sign_in_saves_only_its_own_site(signed_in_agent, browsers):
+    signed_in_agent.call("browser_open", A_SITE)
+    signed_in_agent.call("browser_login", B_SITE)
+    assert _values(session_store.load(B_SITE)) == {"b.example": "fresh"}
+
+
+def test_a_site_signed_out_by_a_new_sign_in_window_is_restored(
+    signed_in_agent, browsers
+):
+    signed_in_agent.call("browser_open", A_SITE)
+    signed_in_agent.call("browser_login", B_SITE)
+    assert not signed_in_agent.browser_origin_is_authenticated(A_SITE)
+    # The user already let this chat use it, so it is not asked about again.
+    assert signed_in_agent._saved_signin_to_ask({"url": A_SITE}) is None
+    signed_in_agent.call("browser_open", A_SITE)
+    assert _values(browsers[-1].state) == {"a.example": "saved", "b.example": "fresh"}
+
+
+def test_a_closed_window_is_replaced_and_its_sign_in_restored(
+    signed_in_agent, browsers
+):
+    signed_in_agent.call("browser_login", B_SITE)
+    browsers[-1].started = False
+    signed_in_agent.call("browser_open", B_SITE)
+    assert browsers[-1].started
+    assert _values(browsers[-1].state) == {"b.example": "fresh"}
+
+
+def test_merging_prefers_the_saved_sign_in_on_its_own_site_only():
+    live = {
+        "cookies": _state(".b.example", "visitor")["cookies"]
+        + _state("idp.example", "live")["cookies"],
+        "origins": _state("app.b.example", "visitor")["origins"],
+    }
+    saved = {
+        "cookies": _state(".b.example")["cookies"] + _state("idp.example")["cookies"],
+        "origins": _state("app.b.example")["origins"],
+    }
+    merged = session_store.merge_states(live, saved, "https://app.b.example/x")
+    assert _values(merged) == {".b.example": "saved", "idp.example": "live"}
+    assert merged["origins"] == saved["origins"]
+
+
 def test_cleanup_is_safe_when_no_browser_was_opened():
     _Agent().cleanup_browser_use()
 
@@ -529,6 +671,45 @@ def test_an_irreversible_click_is_gated_with_no_session_at_all():
     a = _Agent()
     a._browser_last_elements = {"g1e1": "Send transfer now"}
     assert a.browser_call_needs_confirmation("browser_click", {"ref": "g1e1"}) is True
+
+
+@pytest.mark.parametrize(
+    "sent, ref",
+    [
+        ('g1e1 button "Show specials"', "g1e1"),
+        ("g4f2e12 link Home", "g4f2e12"),
+        ("p3 picked", "p3"),
+        ("g1e1", "g1e1"),
+        # Anything not led by a ref is left for ref_selector to refuse.
+        ('button "Show specials"', 'button "Show specials"'),
+        ('g1e1"] , [href^="http', 'g1e1"] , [href^="http'),
+        ("", ""),
+    ],
+)
+def test_a_copied_snapshot_line_is_read_as_its_ref(sent, ref):
+    assert as_ref(sent) == ref
+
+
+def test_a_copied_line_for_an_irreversible_control_is_still_gated():
+    a = _Agent()
+    a._browser_last_elements = {"g1e1": "Send transfer now"}
+    sent = 'g1e1 button "Send transfer now"'
+    assert a.browser_call_needs_confirmation("browser_click", {"ref": sent}) is True
+
+
+def test_a_copied_line_for_a_harmless_control_is_not_gated():
+    a = _Agent()
+    a._browser_last_elements = {"g1e1": "Send transfer now", "g1e2": "Back to account"}
+    sent = 'g1e2 link "Back to account"'
+    assert a.browser_call_needs_confirmation("browser_click", {"ref": sent}) is False
+
+
+def test_a_batch_step_with_a_copied_line_is_read_as_its_ref():
+    from gaia.agents.tools.browser_use_tools import _parse_batch
+
+    plan = _parse_batch([{"tool": "browser_click", "ref": 'g1e1 button "Go"'}])
+
+    assert plan == [("browser_click", {"ref": "g1e1"})]
 
 
 def test_a_harmless_click_on_the_same_page_is_not_gated():
@@ -1177,3 +1358,182 @@ def test_an_unexpected_lookup_failure_is_not_read_as_signed_out(monkeypatch):
     monkeypatch.setattr(session_store, "origin_of", _broken)
     with pytest.raises(RuntimeError, match="session store is broken"):
         _Agent().browser_origin_is_authenticated("https://bank.example")
+
+
+def test_a_tab_still_loading_is_not_taken_for_a_closed_browser():
+    """Reading a page mid-navigation fails; its browser is still there."""
+    from types import SimpleNamespace
+
+    from gaia.browser.driver import PlaywrightDriver
+    from gaia.browser.errors import ElementNotFound
+
+    class Page:
+        def __init__(self, closed):
+            self.closed = closed
+
+        def is_closed(self):
+            return self.closed
+
+        def evaluate(self, *_args):
+            raise RuntimeError("Execution context was destroyed")
+
+        def locator(self, selector):
+            return selector
+
+    opener = Page(closed=False)
+    driver = PlaywrightDriver(headless=True)
+    driver._context = SimpleNamespace(cookies=lambda: [], pages=[opener])
+    driver._page = Page(closed=True)
+    driver._generation = 4
+
+    assert driver._usable()
+    assert driver._page is opener
+    with pytest.raises(ElementNotFound):
+        driver._locator_for("g4e1")
+    assert driver._locator_for("g5e1")
+
+
+# --- browser_upload safety gates -------------------------------------------
+
+
+class _FakeValidator:
+    def __init__(self, allowed_root):
+        self._root = allowed_root.resolve()
+
+    def validate_read(self, path):
+        try:
+            p = Path(path).resolve()
+            p.relative_to(self._root)
+            return True, ""
+        except ValueError:
+            return False, "outside workspace"
+
+
+@pytest.mark.allow_network
+def test_browser_upload_refuses_credential_file(pane, tmp_path):
+    agent, handler, bridge = pane
+    agent.path_validator = _FakeValidator(tmp_path)
+    secret = tmp_path / ".env"
+    secret.write_text("API_KEY=secret\n")
+    _full_access(handler, watching=True)
+    result, _ = _drive(
+        agent,
+        handler,
+        "browser_upload",
+        {"ref": "g1e1", "paths": [str(secret)]},
+        answer=(True, False),
+    )
+    assert "Upload blocked" in result
+    assert "act" not in bridge.ops()
+
+
+@pytest.mark.allow_network
+def test_browser_upload_refuses_file_outside_workspace(pane, tmp_path):
+    agent, handler, bridge = pane
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("private")
+    agent.path_validator = _FakeValidator(workspace)
+    _full_access(handler, watching=True)
+    result, _ = _drive(
+        agent,
+        handler,
+        "browser_upload",
+        {"ref": "g1e1", "paths": [str(outside)]},
+        answer=(True, False),
+    )
+    assert "Upload blocked by workspace policy" in result
+    assert "act" not in bridge.ops()
+
+
+@pytest.mark.allow_network
+def test_browser_upload_refuses_when_no_path_validator_configured(pane, tmp_path):
+    agent, handler, bridge = pane
+    agent.path_validator = None
+    agent._path_validator = None
+    doc = tmp_path / "report.txt"
+    doc.write_text("hello")
+    _full_access(handler, watching=True)
+    result, _ = _drive(
+        agent,
+        handler,
+        "browser_upload",
+        {"ref": "g1e1", "paths": [str(doc)]},
+        answer=(True, False),
+    )
+    assert "no workspace path validator configured" in result
+    assert "act" not in bridge.ops()
+
+
+@pytest.mark.allow_network
+def test_browser_upload_always_asks_even_under_full_access(pane, tmp_path):
+    agent, handler, bridge = pane
+    agent.path_validator = _FakeValidator(tmp_path)
+    doc = tmp_path / "report.txt"
+    doc.write_text("hello")
+
+    assert (
+        agent.pane_call_needs_person(
+            "browser_upload", {"ref": "g1e1", "paths": [str(doc)]}
+        )
+        is True
+    )
+
+    _full_access(handler, watching=True)
+    result, prompts = _drive(
+        agent, handler, "browser_upload", {"ref": "g1e1", "paths": [str(doc)]}
+    )
+    assert len(prompts) == 1
+    assert result["status"] == "denied"
+    assert "act" not in bridge.ops()
+
+
+@pytest.mark.allow_network
+def test_browser_upload_refuses_under_full_access_with_nobody_to_ask(pane, tmp_path):
+    agent, handler, bridge = pane
+    agent.path_validator = _FakeValidator(tmp_path)
+    doc = tmp_path / "report.txt"
+    doc.write_text("hello")
+    _full_access(handler, watching=False)
+    result, prompts = _drive(
+        agent, handler, "browser_upload", {"ref": "g1e1", "paths": [str(doc)]}
+    )
+    assert prompts == []
+    assert "needs your approval and nobody can answer" in result["error"]
+    assert "act" not in bridge.ops()
+
+
+@pytest.mark.allow_network
+def test_browser_upload_refuses_more_than_ten_paths_and_non_regular_files(
+    pane, tmp_path
+):
+    agent, handler, bridge = pane
+    agent.path_validator = _FakeValidator(tmp_path)
+    _full_access(handler, watching=True)
+
+    files = []
+    for i in range(11):
+        f = tmp_path / f"f{i}.txt"
+        f.write_text("ok")
+        files.append(str(f))
+    too_many, _ = _drive(
+        agent,
+        handler,
+        "browser_upload",
+        {"ref": "g1e1", "paths": files},
+        answer=(True, False),
+    )
+    assert "1 to 10 local file paths" in too_many
+
+    subdir = tmp_path / "folder"
+    subdir.mkdir()
+    not_file, _ = _drive(
+        agent,
+        handler,
+        "browser_upload",
+        {"ref": "g1e1", "paths": [str(subdir)]},
+        answer=(True, False),
+    )
+    assert "does not exist or is not a regular file" in not_file
+    assert "act" not in bridge.ops()

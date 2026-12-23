@@ -26,20 +26,24 @@ import re
 import signal
 import tempfile
 import threading
+import time
 from enum import Enum
-from typing import Callable, Dict, Optional, Set
+from typing import Awaitable, Callable, Dict, Optional, Set
 
 from gaia.chat.sdk import AgentConfig, AgentSDK
+from gaia.home import gaia_home
 from gaia.llm.lemonade_client import resolve_default_chat_model
 from gaia.logger import get_logger
 from gaia.mcp.ports import TELEGRAM_HEALTH_PORT
-from gaia.messaging.bridge import turn_idle_message
+from gaia.messaging.bridge import split_reply, turn_idle_message
 from gaia.messaging.ingest import ingest_document_to_rag, ingest_image_to_vlm
 from gaia.messaging.telegram_api import (
     TelegramAPIError,
     TelegramBotAPI,
+    TelegramFileTooBig,
     TelegramNetworkError,
     TelegramRetryAfter,
+    TelegramTimedOut,
     TelegramUpdate,
     require_token,
 )
@@ -55,6 +59,16 @@ _INITIAL_BACKOFF = 1.0
 _MAX_BACKOFF = 30.0
 #: How long a background start waits for getMe/deleteWebhook before giving up.
 _STARTUP_WAIT = 60.0
+
+#: Telegram rejects a longer message. It counts UTF-16 units, so most emoji
+#: count as two.
+TELEGRAM_MESSAGE_LIMIT = 4096
+#: Seconds between progress edits of one reply.
+EDIT_INTERVAL = 1.0
+#: The longest one message waits out Telegram's rate limit before giving up.
+MAX_RATE_LIMIT_WAIT = 300.0
+#: Ends the live preview of an answer whose rest arrives as further messages.
+MORE_COMING = "\n…"
 
 # Simple per-user session store: user_id -> AgentSDK
 _USER_SESSIONS: Dict[int, AgentSDK] = {}
@@ -80,6 +94,19 @@ def get_or_create_session(user_id: int) -> AgentSDK:
 
 
 _SAFE_SUFFIX = re.compile(r"\.[A-Za-z0-9]{1,10}")
+
+
+def telegram_length(text: str) -> int:
+    """*text*'s length as Telegram counts it: UTF-16 code units."""
+    return len(text) + sum(ord(char) > 0xFFFF for char in text)
+
+
+def _preview(text: str) -> str:
+    """What the live message shows of an answer still being written."""
+    pages = split_reply(
+        text, TELEGRAM_MESSAGE_LIMIT - len(MORE_COMING), telegram_length
+    )
+    return pages[0] + MORE_COMING if len(pages) > 1 else pages[0]
 
 
 def _upload_suffix(file_name: Optional[str]) -> str:
@@ -123,16 +150,26 @@ FINAL_DELIVERY_WARNING = (
     "⚠️ GAIA could not finish its reply here. Please resend your message and try again."
 )
 
-#: Posted when Telegram itself rejected the final edit, for example because it
-#: was too long. Resending the same request cannot help, so the wording does not
-#: ask the user to do that. It repeats neither the answer nor the API error.
+#: Posted when Telegram itself rejected the final edit. Resending the same
+#: request cannot help, so the wording does not ask the user to do that. It
+#: repeats neither the answer nor the API error.
 FINAL_CONTENT_WARNING = (
     "⚠️ GAIA could not send its reply here because Telegram rejected the message."
 )
 
 
+#: Posted instead of an answer when an upload could not be fetched.
+FILE_TOO_BIG_REPLY = (
+    "That file is too big for me to download: Telegram limits bots to 20 MB. "
+    "Please send a smaller file."
+)
+DOWNLOAD_FAILED_REPLY = (
+    "I couldn't download that from Telegram, so I didn't answer. Please send it again."
+)
+
+
 class EditOutcome(Enum):
-    """Result of one stream edit, including why a final edit was not delivered."""
+    """Result of one message edit or post, including why it was not delivered."""
 
     DELIVERED = "delivered"
     TEMPORARY_FAILURE = "temporary_failure"
@@ -271,6 +308,8 @@ class TelegramAdapter:
         self._loop_lock = threading.Lock()
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._poll_task: Optional[asyncio.Task] = None
+        #: Paces the progress edits; a test swaps in a fake clock.
+        self._clock: Callable[[], float] = time.monotonic
         log.info(
             "Telegram adapter configured with %d allowed user id(s)",
             len(self.allowed_users),
@@ -290,77 +329,107 @@ class TelegramAdapter:
             "Hello! I'm Gaia. Send a message and I'll respond (streaming)."
         )
 
-    async def _edit_stream_reply(
-        self, reply, text: str, user, *, final: bool
-    ) -> EditOutcome:
-        """Edit the streaming reply and report whether Telegram accepted it.
+    async def _pause_unless_done(self, finished: asyncio.Event, seconds: float) -> None:
+        """Wait ``seconds`` before the next progress edit, or until the reply ends."""
+        try:
+            await asyncio.wait_for(finished.wait(), timeout=seconds)
+        except asyncio.TimeoutError:
+            pass
 
-        Mid-stream failures stay tolerant: the next chunk retries with newer
-        text. Only a network failure gets one final retry. A Telegram refusal
-        is not retried, and "message is not modified" means the earlier edit
-        did land even when its response was lost.
+    async def _edit_preview(self, reply, text: str, user) -> tuple[EditOutcome, float]:
+        """Show progress on the reply; also how long Telegram asks to wait.
+
+        Failures stay tolerant: the next edit retries with newer text.
         """
         try:
             await reply.edit_text(text)
-            return EditOutcome.DELIVERED
         except TelegramRetryAfter as e:
-            if not final:
-                log.debug("Transient telegram edit failure: %s", e)
-                return EditOutcome.TEMPORARY_FAILURE
-            log.warning(
-                "Final Telegram edit was rate limited for user %s: %s", user.id, e
-            )
-            return EditOutcome.TEMPORARY_FAILURE
+            log.debug("Telegram asked to slow down: %s", e)
+            return EditOutcome.TEMPORARY_FAILURE, e.retry_after
         except TelegramNetworkError as e:
-            if not final:
-                log.debug("Transient telegram edit failure: %s", e)
-                return EditOutcome.TEMPORARY_FAILURE
-            log.warning("Final Telegram edit failed for user %s: %s", user.id, e)
+            log.debug("Transient telegram edit failure: %s", e)
+            return EditOutcome.TEMPORARY_FAILURE, 0.0
         except TelegramAPIError as e:
             if "not modified" in (e.description or "").lower():
-                return EditOutcome.DELIVERED
-            if not final:
-                log.exception("Unexpected error editing telegram message: %s", e)
-            else:
-                log.warning(
-                    "Final Telegram edit was rejected for user %s: %s", user.id, e
-                )
-            return EditOutcome.CONTENT_REJECTED
+                return EditOutcome.DELIVERED, 0.0
+            log.exception("Telegram refused an edit for user %s: %s", user.id, e)
+            return EditOutcome.CONTENT_REJECTED, 0.0
         except Exception as e:
-            if not final:
-                log.exception("Unexpected error editing telegram message: %s", e)
-                return EditOutcome.TEMPORARY_FAILURE
-            log.warning(
-                "Unexpected final Telegram edit failure for user %s: %s",
-                user.id,
-                e,
-                exc_info=True,
-            )
-            return EditOutcome.TEMPORARY_FAILURE
+            log.exception("Unexpected error editing telegram message: %s", e)
+            return EditOutcome.TEMPORARY_FAILURE, 0.0
+        return EditOutcome.DELIVERED, 0.0
 
-        try:
-            await reply.edit_text(text)
-            return EditOutcome.DELIVERED
-        except TelegramRetryAfter as e:
-            log.warning(
-                "Final Telegram edit retry was rate limited for user %s: %s",
-                user.id,
-                e,
-            )
-            return EditOutcome.TEMPORARY_FAILURE
-        except TelegramNetworkError as e:
-            log.warning("Final Telegram edit retry failed for user %s: %s", user.id, e)
-            return EditOutcome.TEMPORARY_FAILURE
-        except TelegramAPIError as e:
-            if "not modified" in (e.description or "").lower():
+    async def _deliver(
+        self, send: Callable[[str], Awaitable], text: str, user, *, posts: bool
+    ) -> EditOutcome:
+        """Send finished text, and report whether Telegram accepted it.
+
+        A rate limit is waited out, up to ``MAX_RATE_LIMIT_WAIT`` in all, and a
+        network failure gets one retry, except a timeout when *send* ``posts`` a new
+        message, which may have arrived. A Telegram refusal is not retried, and
+        "message is not modified" means an earlier edit did land even when its
+        response was lost.
+        """
+        waited = 0.0
+        retried = False
+        while True:
+            try:
+                await send(text)
                 return EditOutcome.DELIVERED
-            log.warning(
-                "Final Telegram edit retry was rejected for user %s: %s", user.id, e
-            )
-            return EditOutcome.CONTENT_REJECTED
-        except Exception as e:
-            log.warning("Final Telegram edit retry failed for user %s: %s", user.id, e)
-            return EditOutcome.TEMPORARY_FAILURE
+            except TelegramRetryAfter as e:
+                pause = max(e.retry_after, 1.0)
+                waited += pause
+                if waited > MAX_RATE_LIMIT_WAIT:
+                    log.warning(
+                        "Final Telegram message was rate limited for user %s: %s",
+                        user.id,
+                        e,
+                    )
+                    return EditOutcome.TEMPORARY_FAILURE
+                log.info("Waiting %gs for Telegram's rate limit", pause)
+                await asyncio.sleep(pause)
+            except TelegramNetworkError as e:
+                if retried or (posts and isinstance(e, TelegramTimedOut)):
+                    log.warning(
+                        "Final Telegram message failed for user %s: %s", user.id, e
+                    )
+                    return EditOutcome.TEMPORARY_FAILURE
+                log.info("Retrying a Telegram message that failed: %s", e)
+                retried = True
+            except TelegramAPIError as e:
+                if "not modified" in (e.description or "").lower():
+                    return EditOutcome.DELIVERED
+                log.warning(
+                    "Final Telegram message was rejected for user %s: %s", user.id, e
+                )
+                return EditOutcome.CONTENT_REJECTED
+            except Exception as e:
+                log.warning(
+                    "Unexpected final Telegram message failure for user %s: %s",
+                    user.id,
+                    e,
+                    exc_info=True,
+                )
+                return EditOutcome.TEMPORARY_FAILURE
+
+    async def _download(self, message, attachment, suffix: str) -> Optional[str]:
+        """Fetch an upload to a private temp file, or tell its sender why not."""
+        tmp_path = _private_download_path(suffix)
+        try:
+            file = await attachment.get_file()
+            await file.download_to_drive(tmp_path)
+            return tmp_path
+        except (TelegramAPIError, OSError) as e:
+            log.warning("Could not download a Telegram upload: %s", e)
+            too_big = isinstance(e, TelegramFileTooBig)
+        except BaseException:
+            _remove_download(tmp_path)
+            raise
+        _remove_download(tmp_path)
+        await message.reply_text(
+            FILE_TOO_BIG_REPLY if too_big else DOWNLOAD_FAILED_REPLY
+        )
+        return None
 
     @require_allowed
     async def _handle_message(self, update, _context):
@@ -371,10 +440,12 @@ class TelegramAdapter:
         loop = asyncio.get_running_loop()
         media_note = ""
         if update.message.photo:
-            file = await update.message.photo[-1].get_file()
-            tmp_path = _private_download_path(".jpg")
+            tmp_path = await self._download(
+                update.message, update.message.photo[-1], ".jpg"
+            )
+            if tmp_path is None:
+                return
             try:
-                await file.download_to_drive(tmp_path)
                 vlm_result = await loop.run_in_executor(
                     None, ingest_image_to_vlm, tmp_path
                 )
@@ -391,10 +462,12 @@ class TelegramAdapter:
                 media_note = "[photo uploaded - VLM failed]"
         elif update.message.document:
             file_name = update.message.document.file_name
-            file = await update.message.document.get_file()
-            tmp_path = _private_download_path(_upload_suffix(file_name))
+            tmp_path = await self._download(
+                update.message, update.message.document, _upload_suffix(file_name)
+            )
+            if tmp_path is None:
+                return
             try:
-                await file.download_to_drive(tmp_path)
                 chat = await loop.run_in_executor(None, get_or_create_session, user.id)
                 indexed = await loop.run_in_executor(
                     None, ingest_document_to_rag, tmp_path, chat
@@ -431,6 +504,13 @@ class TelegramAdapter:
 
         # Use an asyncio.Queue to bridge generator (blocking) -> async edits
         queue: asyncio.Queue = asyncio.Queue()
+        finished = asyncio.Event()
+
+        def publish(accumulated_text: str, done: bool) -> None:
+            queue.put_nowait((accumulated_text, done))
+            if done:
+                finished.set()
+
         stopped = threading.Event()
         # The session this turn sends on, once it has one; guarded by
         # _SESSIONS_LOCK together with `stopped`.
@@ -454,16 +534,16 @@ class TelegramAdapter:
                         return
                     full += chunk.text
                     # Put the current accumulated text into the async queue
-                    loop.call_soon_threadsafe(queue.put_nowait, (full, False))
+                    loop.call_soon_threadsafe(publish, full, False)
                 # Signal completion
-                loop.call_soon_threadsafe(queue.put_nowait, (full, True))
+                loop.call_soon_threadsafe(publish, full, True)
             except Exception as e:  # pragma: no cover - runtime errors bubble up
                 log.exception(
                     "Error during generation for user %s: %s",
                     getattr(user, "id", None),
                     e,
                 )
-                loop.call_soon_threadsafe(queue.put_nowait, (f"Error: {e}", True))
+                loop.call_soon_threadsafe(publish, f"Error: {e}", True)
             finally:
                 # Closing the generator ends the model stream behind it.
                 close = getattr(stream, "close", None)
@@ -480,12 +560,19 @@ class TelegramAdapter:
         # so a turn that never finishes would hold every other chat.
         accumulated = ""
         last_edited = None
-        content_rejected_text = None
+        rejected = None
+        edit_at = 0.0
         while True:
             try:
+                # The model writes faster than Telegram allows edits.
+                pause = edit_at - self._clock()
+                if pause > 0:
+                    await self._pause_unless_done(finished, pause)
                 text_chunk, done = await asyncio.wait_for(
                     queue.get(), timeout=self._idle_limit
                 )
+                while not queue.empty():
+                    text_chunk, done = queue.get_nowait()
             except asyncio.CancelledError:
                 # The adapter is stopping; the generator quits at its next chunk.
                 stopped.set()
@@ -519,45 +606,50 @@ class TelegramAdapter:
                 text_chunk = f"{accumulated}\n\n{note}" if accumulated else note
                 done = True
             accumulated = text_chunk
-            delivered = True
-            outcome = EditOutcome.DELIVERED
-            # Nothing to show yet while the model reasons: keep "Thinking...".
-            if accumulated != last_edited and (accumulated or done):
-                if done and accumulated == content_rejected_text:
-                    log.warning(
-                        "Final Telegram edit for user %s was already rejected", user.id
-                    )
-                    outcome = EditOutcome.CONTENT_REJECTED
-                else:
-                    outcome = await self._edit_stream_reply(
-                        reply, accumulated, user, final=done
-                    )
-                if outcome is EditOutcome.DELIVERED:
-                    delivered = True
-                    last_edited = accumulated
-                    content_rejected_text = None
-                elif outcome is EditOutcome.CONTENT_REJECTED:
-                    delivered = False
-                    content_rejected_text = accumulated
-                else:
-                    delivered = False
             if done:
-                if not delivered:
-                    warning = (
-                        FINAL_CONTENT_WARNING
-                        if outcome is EditOutcome.CONTENT_REJECTED
-                        else FINAL_DELIVERY_WARNING
-                    )
-                    try:
-                        await update.message.reply_text(warning)
-                    except Exception as e:
-                        log.warning(
-                            "Could not post the final Telegram warning for user %s: %s",
-                            user.id,
-                            e,
-                        )
-                        raise
                 break
+            preview = _preview(accumulated)
+            # Nothing to show yet while the model reasons: keep "Thinking...".
+            if not preview.strip() or preview == last_edited:
+                continue
+            outcome, retry_after = await self._edit_preview(reply, preview, user)
+            edit_at = self._clock() + max(EDIT_INTERVAL, retry_after)
+            if outcome is EditOutcome.DELIVERED:
+                last_edited, rejected = preview, None
+            elif outcome is EditOutcome.CONTENT_REJECTED:
+                rejected = preview
+
+        if not accumulated.strip():
+            accumulated = "The model returned no text."
+        first, *rest = split_reply(accumulated, TELEGRAM_MESSAGE_LIMIT, telegram_length)
+        outcome = EditOutcome.DELIVERED
+        if first == rejected:
+            log.warning("Final Telegram edit for user %s was already rejected", user.id)
+            outcome = EditOutcome.CONTENT_REJECTED
+        elif first != last_edited:
+            outcome = await self._deliver(reply.edit_text, first, user, posts=False)
+        for page in rest:
+            if outcome is not EditOutcome.DELIVERED:
+                break
+            outcome = await self._deliver(
+                update.message.reply_text, page, user, posts=True
+            )
+        if outcome is EditOutcome.DELIVERED:
+            return
+        warning = (
+            FINAL_CONTENT_WARNING
+            if outcome is EditOutcome.CONTENT_REJECTED
+            else FINAL_DELIVERY_WARNING
+        )
+        try:
+            await update.message.reply_text(warning)
+        except Exception as e:
+            log.warning(
+                "Could not post the final Telegram warning for user %s: %s",
+                user.id,
+                e,
+            )
+            raise
 
     async def _dispatch(self, raw: dict) -> None:
         """Route one update: ``/start`` to its handler, other commands nowhere,
@@ -729,7 +821,7 @@ class TelegramAdapter:
 
         pid_path = None
         if background:
-            pid_dir = os.path.expanduser("~/.gaia")
+            pid_dir = str(gaia_home())
             os.makedirs(pid_dir, exist_ok=True)
             pid_path = os.path.join(pid_dir, "telegram.pid")
             try:

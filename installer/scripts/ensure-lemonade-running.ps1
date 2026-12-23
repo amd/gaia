@@ -191,6 +191,7 @@ if ($JobScoped) {
         # installed, so we use LemonadeServer.exe for serving and ``lemonade`` for pull.
         Write-Host "=== Checking Installation ==="
         # Resolve LemonadeServer.exe from -ServerExe (LEMONADE_SERVER_PATH) or the install dirs.
+        # Mirrors resolve_lemonade() in src/gaia/llm/lemonade_launcher.py: LEMONADE_SERVER_PATH (-ServerExe) first, then modern canonical %LOCALAPPDATA%\lemonade_server\bin, then MSI Program Files layouts; no legacy PATH fallback for the server binary.
         $lemonadeServerExe = $null
         foreach ($cand in @(
             $ServerExe,
@@ -526,7 +527,9 @@ if (-not $ForceRestart -and (Test-Health)) {
 # subcommand -- the listen port lives in config.json, and a stale config in this
 # profile (e.g. a pre-v10.1 default of 8000) is what pins the server to the wrong
 # port. We pass `--port` to override it AND clear the stale config so the 13305
-# default regenerates. The search includes the SYSTEM profile because the task
+# default regenerates.
+# Mirrors resolve_lemonade() in src/gaia/llm/lemonade_launcher.py: LEMONADE_SERVER_PATH (-ServerExe) first, then modern canonical %LOCALAPPDATA%\lemonade_server\bin, then SYSTEM-profile modern, then the MSI Program Files glob; the signature and ownership screens below stay as they are.
+# The search includes the SYSTEM profile because the task
 # runs as SYSTEM. It never looks in another account's profile: the task runs the
 # file as SYSTEM, so only a copy this account or an administrator owns is eligible.
 if (-not $ServerExe -or -not (Test-Path $ServerExe)) {

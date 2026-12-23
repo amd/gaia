@@ -21,6 +21,7 @@ on:
       - 'tests/unit/mcp/client/test_mcp_http_sdk_server.py'
       - 'setup.py'
       - '.github/workflows/test_agent_mcp_server.yml'
+      - '.github/actions/setup-venv/**'
       - 'conftest.py'
       - 'tests/conftest.py'
       - 'pyproject.toml'
@@ -47,6 +48,7 @@ on:
       - 'tests/unit/mcp/client/test_mcp_http_sdk_server.py'
       - 'setup.py'
       - '.github/workflows/test_agent_mcp_server.yml'
+      - '.github/actions/setup-venv/**'
       - 'conftest.py'
       - 'tests/conftest.py'
       - 'pyproject.toml'
@@ -89,16 +91,10 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install uv (Linux)
-        if: matrix.os == 'ubuntu-latest'
-        run: curl -LsSf https://astral.sh/uv/install.sh | sh
-
-      - name: Install uv (Windows)
-        if: matrix.os == 'windows-latest'
-        run: |
-          irm https://astral.sh/uv/install.ps1 | iex
-          echo "$env:USERPROFILE\.local\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-        shell: pwsh
+      - name: Install uv
+        uses: ./.github/actions/setup-venv
+        with:
+          uv-only: 'true'
 
       - name: Install dependencies
         run: |

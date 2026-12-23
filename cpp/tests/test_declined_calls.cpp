@@ -93,6 +93,40 @@ std::string lastRequest(const bench::MockLlmServer& mock) { return mock.received
 
 }  // namespace
 
+// A call's description only titles it: rewording it is the same call, a turn later too.
+TEST(DeclinedCalls, ARewordedDescriptionIsTheSameDeclinedCall) {
+    ToolRegistry registry;
+    int ran = 0;
+    int asked = 0;
+    ToolInfo info;
+    info.name = "shell";
+    info.description = "Run a command";
+    info.parameters = {{"command", ToolParamType::STRING, true, "The command"},
+                       {"description", ToolParamType::STRING, false, "What it is for"}};
+    info.callback = [&ran](const json&) {
+        ++ran;
+        return json{{"status", "success"}};
+    };
+    info.policy = ToolPolicy::CONFIRM;
+    info.displayOnlyArgs = {"description"};
+    registry.registerTool(info);
+    registry.setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+
+    registry.beginTurn("tidy the folder");
+    registry.executeTool("shell", {{"command", "rm notes.txt"}, {"description", "Tidying up"}});
+    registry.beginTurn("what else can you do?");
+    const json again =
+        registry.executeTool("shell", {{"command", "rm notes.txt"}, {"description", "Removing an old file"}});
+
+    EXPECT_EQ(asked, 1);
+    EXPECT_EQ(ran, 0);
+    EXPECT_TRUE(again.value("already_declined", false)) << again.dump();
+    EXPECT_EQ(registry.callIdentity("shell", {{"command", "ls"}, {"description", "x"}}), json({{"command", "ls"}}));
+}
+
 // The release-test turn: one denied rm, then the same thing by eight other routes.
 TEST(DeclinedCalls, ADeniedCommandIsNotAskedAgainByOtherRoutes) {
     bench::MockLlmServer mock;
@@ -294,6 +328,95 @@ TEST(DeclinedCalls, AskingAgainPutsTheCallToTheUserAgain) {
 
     EXPECT_EQ(agent.asked.size(), 2u);
     EXPECT_EQ(agent.ran, (std::vector<std::string>{"rm old.log"}));
+}
+
+TEST(DeclinedCalls, ABareYesPutsTheDeclinedCallToTheCardAgain) {
+    bench::MockLlmServer mock;
+    DeclineAgent agent(cfgFor(mock));
+    agent.initForTest();
+    mock.pushResponse(shell("c1", "rm old.log"));
+    mock.pushResponse(answer("You declined it. Run it now?"));
+    agent.processQuery("clean up");
+
+    agent.reply = ToolConfirmResult::ALLOW_ONCE;
+    mock.pushResponse(shell("c2", "rm old.log"));
+    mock.pushResponse(answer("ok"));
+    agent.processQuery("yes");
+
+    EXPECT_EQ(agent.asked.size(), 2u) << json(agent.asked).dump();
+    EXPECT_EQ(agent.ran, (std::vector<std::string>{"rm old.log"}));
+}
+
+TEST(DeclinedCalls, ABareYesRunsNothingWhenTheCardSaysNoAgain) {
+    bench::MockLlmServer mock;
+    DeclineAgent agent(cfgFor(mock));
+    agent.initForTest();
+    mock.pushResponse(shell("c1", "rm old.log"));
+    mock.pushResponse(answer("You declined it. Run it now?"));
+    agent.processQuery("clean up");
+
+    mock.pushResponse(shell("c2", "rm old.log"));
+    mock.pushResponse(answer("ok"));
+    agent.processQuery("yes");
+
+    EXPECT_EQ(agent.asked.size(), 2u) << json(agent.asked).dump();
+    EXPECT_TRUE(agent.ran.empty());
+}
+
+TEST(DeclinedCalls, ABareYesLiftsOnlyTheMostRecentDecline) {
+    bench::MockLlmServer mock;
+    DeclineAgent agent(cfgFor(mock));
+    agent.initForTest();
+    agent.replies = {ToolConfirmResult::DENY, ToolConfirmResult::DENY};
+    mock.pushResponse(shell("c1", "rm a.log"));
+    mock.pushResponse(shell("c2", "rm b.log"));
+    mock.pushResponse(answer("You declined both. Run it now?"));
+    agent.processQuery("clean up");
+
+    agent.reply = ToolConfirmResult::ALLOW_ONCE;
+    mock.pushResponse(shell("c3", "rm a.log"));
+    mock.pushResponse(shell("c4", "rm b.log"));
+    mock.pushResponse(answer("ok"));
+    agent.processQuery("yes");
+
+    ASSERT_EQ(agent.asked.size(), 3u) << json(agent.asked).dump();
+    EXPECT_EQ(agent.asked[2], "shell rm b.log");
+    EXPECT_EQ(agent.ran, (std::vector<std::string>{"rm b.log"}));
+}
+
+TEST(DeclinedCalls, AnAcknowledgementDoesNotLiftADecline) {
+    for (const char* message : {"ok", "okay", "sure"}) {
+        bench::MockLlmServer mock;
+        DeclineAgent agent(cfgFor(mock));
+        agent.initForTest();
+        mock.pushResponse(shell("c1", "rm old.log"));
+        mock.pushResponse(answer("ok"));
+        agent.processQuery("clean up");
+        ASSERT_EQ(agent.asked.size(), 1u) << message;
+
+        agent.reply = ToolConfirmResult::ALLOW_ONCE;
+        mock.pushResponse(shell("c2", "rm old.log"));
+        mock.pushResponse(answer("ok"));
+        agent.processQuery(message);
+
+        EXPECT_EQ(agent.asked.size(), 1u) << message;
+        EXPECT_TRUE(agent.ran.empty()) << message;
+    }
+}
+
+TEST(DeclinedCalls, ADeclineSaysTheUserDeclinedIt) {
+    bench::MockLlmServer mock;
+    DeclineAgent agent(cfgFor(mock));
+    agent.initForTest();
+    mock.pushResponse(shell("c1", "rm notes.txt"));
+    mock.pushResponse(answer("Not deleted."));
+
+    agent.processQuery("delete notes.txt");
+
+    const std::string sent = lastRequest(mock);
+    EXPECT_NE(sent.find("was declined by the user, so it did not run"), std::string::npos) << sent;
+    EXPECT_NE(sent.find("because the user said no"), std::string::npos) << sent;
+    EXPECT_NE(sent.find("Run it now?"), std::string::npos) << sent;
 }
 
 TEST(DeclinedCalls, AWordThatOnlyContainsAgainIsNotARetry) {

@@ -5,7 +5,6 @@ import { useCallback, useState } from 'react';
 import { AlertTriangle, FileDiff as FileDiffIcon, Undo2 } from 'lucide-react';
 import * as api from '../services/api';
 import { useTurnChanges } from '../hooks/useTurnChanges';
-import { useSessionProgram } from '../hooks/useSessionProgram';
 import { pluralKey, type PluralKey, type Say } from '../i18n/registry';
 import { useT } from '../i18n/useT';
 import { announceUndo } from '../utils/undoEvents';
@@ -21,24 +20,14 @@ type Phase = 'idle' | 'confirm' | 'working' | 'conflict' | 'done';
 interface TurnChangesProps {
     sessionId: string;
     messageId: number;
-    /** The turn ran a tool that writes files or runs commands. */
-    ranChangingTool?: boolean;
-    /** The flagship program recorded on this message (`gaiapy` or `gaiacpp`), if known. */
-    agentProgram?: string;
 }
 
 /** "Undo this turn" and "Review changes" under an answer whose turn changed files. */
-export function TurnChanges({ sessionId, messageId, ranChangingTool = false, agentProgram }: TurnChangesProps) {
+export function TurnChanges({ sessionId, messageId }: TurnChangesProps) {
     const t = useT();
-    const { turn, error: loadError, checked, refresh } = useTurnChanges(sessionId, messageId);
+    const { turn, error: loadError, refresh } = useTurnChanges(sessionId, messageId);
+    // An agent that keeps no record of a turn's changes (gaiacpp) simply shows nothing here.
     const unrecorded = !turn || (turn.files.length === 0 && !turn.incomplete);
-    const knownProgram = agentProgram === 'gaiacpp' || agentProgram === 'gaiapy' ? agentProgram : null;
-    // gaiacpp keeps no record of a turn's file changes, so Undo has nothing to work from.
-    const queriedProgram = useSessionProgram(
-        sessionId,
-        checked && !loadError && unrecorded && ranChangingTool && knownProgram === null,
-    );
-    const program = knownProgram ?? queriedProgram;
     const [phase, setPhase] = useState<Phase>('idle');
     const [message, setMessage] = useState<string | null>(null);
     const [reviewing, setReviewing] = useState(false);
@@ -77,18 +66,7 @@ export function TurnChanges({ sessionId, messageId, ranChangingTool = false, age
             </div>
         );
     }
-    if (!turn || unrecorded) {
-        if (!ranChangingTool || program !== 'gaiacpp') return null;
-        return (
-            <div className="turn-changes is-unavailable">
-                <QuietNote
-                    icon={<Undo2 size={12} aria-hidden="true" />}
-                    label={t('turnChanges.nativeNoUndoShort')}
-                    text={t('turnChanges.nativeNoUndo', { name: 'gaiacpp' })}
-                />
-            </div>
-        );
-    }
+    if (!turn || unrecorded) return null;
 
     const count = turn.files.length;
     const undone = Boolean(turn.restored_at);

@@ -174,6 +174,8 @@ std::string hostOf(const std::string& url) {
     return detail::lowerAscii(host.substr(0, host.find(':')));
 }
 
+}  // namespace
+
 // Servers that only ever run models in the cloud, named so the refusal can say where.
 std::string cloudServerName(const std::string& baseUrl) {
     const std::string host = hostOf(baseUrl);
@@ -185,8 +187,6 @@ std::string cloudServerName(const std::string& baseUrl) {
     if (under("anthropic.com")) return "Anthropic";
     return "";
 }
-
-}  // namespace
 
 std::string policyPath() {
     const std::string file = paths::trim(paths::envValue("GAIA_POLICY_FILE"));

@@ -649,3 +649,43 @@ def test_gaiacpps_final_is_priced_on_what_the_model_wrote_and_names_the_missing_
         "reason": reason,
         "reason_code": "not_reported",
     }
+
+
+def test_a_live_report_from_gaiacpp_carries_the_panels_rows():
+    """gaiacpp streams the load after each call; the session panel follows it."""
+    h = SSEOutputHandler()
+    # What gaiacpp's measuredContextUsage sends (cpp/src/context_load.cpp).
+    live = {
+        "type": "context_usage",
+        "window": 1048576,
+        "reply_reserve": 4096,
+        "system": 3000,
+        "skills": 0,
+        "memory": 0,
+        "tools": 40000,
+        "tool_definitions": 6000,
+        "documents": 0,
+        "history": 300000,
+        "query": 0,
+        "thinking": 0,
+        "history_budget": 0,
+        "history_used": 0,
+        "turns_in_view": 3,
+        "turns_hidden": 0,
+        "turns_summarized": 0,
+        "at_risk": [],
+        "at_risk_tokens": 0,
+        "used": 430000,
+        "estimated_used": 343000,
+        "other": 87000,
+        "measured": {"source": "lemonade", "prompt_tokens": 429000},
+    }
+
+    relay._dispatch_one(h, live, GAIA_PROFILE)
+
+    event = h.event_queue.get_nowait()
+    assert event["type"] == "context_usage"
+    rows = {c["key"]: c["tokens"] for c in event["categories"]}
+    assert sum(rows.values()) == event["used"]
+    assert rows["tools"] == 6000
+    assert rows["messages"] == 334000

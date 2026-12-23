@@ -30,7 +30,7 @@ import threading
 import time
 import wave
 import zlib
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, Optional, Tuple
@@ -456,20 +456,23 @@ def _retired_default_upgrade(client, configured: str) -> Optional[ChatModelChoic
     GAIA records nothing about who set ``default_model``, and `gaia init` saved
     Qwen3.6 there on every PC it picked it for, so it reads as the hardware's
     pick. A PC Qwen4 does not fit keeps Qwen3.6, which already runs there. Once
-    Qwen4 is downloaded the move has happened, so a Qwen3.6 picked after it stays.
+    either Qwen4 build is downloaded the move has happened, so a Qwen3.6 picked
+    after it stays.
     """
     from gaia.llm.lemonade_client import (
         LARGE_DEFAULT_MODEL_NAME,
+        LOOM_DEFAULT_MODEL_NAME,
         RETIRED_LARGE_DEFAULT_MODEL_NAME,
         recommend_default_chat_model,
     )
 
     if not model_choice.ids_match(configured, RETIRED_LARGE_DEFAULT_MODEL_NAME):
         return None
-    if client.check_model_available(LARGE_DEFAULT_MODEL_NAME):
+    qwen4 = (LARGE_DEFAULT_MODEL_NAME, LOOM_DEFAULT_MODEL_NAME)
+    if any(client.check_model_available(m) for m in qwen4):
         return None
     model_id, skipped, capacity = recommend_default_chat_model(client)
-    if model_id != LARGE_DEFAULT_MODEL_NAME:
+    if model_id not in qwen4:
         return None
     return ChatModelChoice(
         model_id=model_id,
@@ -544,6 +547,7 @@ def _refuse_if_it_does_not_fit(client, model_id: str) -> None:
         _model_ids_match,
         find_model_requirement,
         kv_cache_for,
+        listed_download_gb,
         runs_on_npu,
     )
     from gaia.llm.model_fit import (
@@ -562,7 +566,7 @@ def _refuse_if_it_does_not_fit(client, model_id: str) -> None:
             size = entry.get("size")
             break
     mr = find_model_requirement(model_id)
-    size = size or (mr.size_gb if mr else None)
+    size = listed_download_gb(model_id, size) or (mr.size_gb if mr else None)
     if size:
         capacity = capacity_from_system_info(client.get_system_info(timeout=15))
         if runs_on_npu(model_id):
@@ -596,7 +600,11 @@ def pending_download_sizes(client, model_ids, full: bool = False) -> dict:
     when neither Lemonade's catalog nor GAIA's registry knows its size.
 
     *full* gives a downloaded model's size instead of 0.0."""
-    from gaia.llm.lemonade_client import _model_ids_match, find_model_requirement
+    from gaia.llm.lemonade_client import (
+        _model_ids_match,
+        find_model_requirement,
+        listed_download_gb,
+    )
 
     catalog = client.list_models(show_all=True).get("data", [])
     sizes = {}
@@ -607,7 +615,7 @@ def pending_download_sizes(client, model_ids, full: bool = False) -> dict:
         if entry and entry.get("downloaded") and not full:
             sizes[model_id] = 0.0
             continue
-        size = entry.get("size") if entry else None
+        size = listed_download_gb(model_id, entry.get("size") if entry else None)
         if not isinstance(size, (int, float)):
             mr = find_model_requirement(model_id)
             size = mr.size_gb if mr else None
@@ -1287,7 +1295,7 @@ def _load_model_once(client, model_id: str) -> "ModelLoad":
             str(e) if isinstance(e, LemonadeClientError) else f"{type(e).__name__}: {e}"
         )
         reason = _test_error(e)
-        if isinstance(reason, (CheckTimedOut, ServerRefused)):
+        if isinstance(reason, (CheckTimedOut, ServerRefused, MemoryShortfall)):
             return failed(type(reason)(said))
         return failed(said)
     return ModelLoad(model_id, role, size_gb, True)
@@ -1295,6 +1303,15 @@ def _load_model_once(client, model_id: str) -> "ModelLoad":
 
 class MemoryShortfall(str):
     """A verification failure from too little free memory, not a broken model."""
+
+    #: Why, more narrowly than the kind: the Test step words the remedy by it.
+    cause: Optional[str] = None
+
+
+class GraphicsMemoryShortfall(MemoryShortfall):
+    """The model server couldn't get graphics memory: another program may hold it."""
+
+    cause = "graphics_memory"
 
 
 class MemoryInUseShortfall(MemoryShortfall):
@@ -1319,6 +1336,14 @@ AGENT_KEPT_EXIT = 5
 
 class CheckTimedOut(str):
     """A verification that never finished, such as a server stuck reloading."""
+
+    cause: Optional[str] = None
+
+
+class ServerCrashed(CheckTimedOut):
+    """The model server died partway through the test: the file loaded, so it isn't broken."""
+
+    cause = "server_crashed"
 
 
 class WrongAnswer(str):
@@ -1354,6 +1379,21 @@ def kind_of_test_failure(error) -> Optional[str]:
     )
 
 
+#: A GPU allocation the driver refused: Windows' STATUS_GRAPHICS_NO_VIDEO_MEMORY,
+#: Vulkan's out-of-device-memory, ROCm's out-of-memory.
+_GRAPHICS_MEMORY_RE = re.compile(
+    r"0xC01E0100|STATUS_GRAPHICS_NO_VIDEO_MEMORY|ErrorOutOfDeviceMemory"
+    r"|VK_ERROR_OUT_OF_DEVICE_MEMORY|out of device memory|hipErrorOutOfMemory"
+    r"|Device memory allocation of size \d+ failed",
+    re.IGNORECASE,
+)
+
+#: Lemonade's watchdog reset a backend (loom-serve, llama-server) that died mid-request.
+_SERVER_CRASHED_RE = re.compile(
+    r"backend_watchdog_reset|backend connection failed during request"
+)
+
+
 def _test_error(e: Exception, limit: int = 200) -> str:
     """A failed test's reason; a server that stopped answering is not a broken model."""
     import requests
@@ -1381,7 +1421,16 @@ def _test_error(e: Exception, limit: int = 200) -> str:
             return CheckTimedOut(f"The model server didn't answer: {str(e)[:limit]}")
         cause = cause.__cause__ or cause.__context__
     text = str(e)
-    return text if len(text) <= limit else text[:limit] + "..."
+    short = text if len(text) <= limit else text[:limit] + "..."
+    # Only the file failing to load is worth a fresh download; these are the server.
+    if _GRAPHICS_MEMORY_RE.search(text):
+        return GraphicsMemoryShortfall(
+            "The model server couldn't get the graphics memory it needed. Another "
+            f"program may be using it: {short}"
+        )
+    if _SERVER_CRASHED_RE.search(text):
+        return ServerCrashed(f"The model server stopped during the test: {short}")
+    return short
 
 
 #: A model gets this long to load and answer, plus _TEST_S_PER_GB per GB of size.
@@ -1400,19 +1449,24 @@ def _test_limit_s(model_id: str) -> int:
     return max(_TEST_MIN_S, int(size_gb * _TEST_S_PER_GB))
 
 
-def _solid_red_png(size: int = 64) -> bytes:
-    """A PNG with one known answer, built here so the test needs no image library."""
+def _solid_red_png(width: int = 1264, height: int = 791) -> bytes:
+    """A PNG with one known answer, built here so the test needs no image library.
+
+    Its default size is just under the million pixels GAIA sends a picture at
+    (``MAX_MODEL_IMAGE_PIXELS``), so a model that can't take a real screenshot
+    fails this test instead of passing on a thumbnail.
+    """
 
     def chunk(tag: bytes, data: bytes) -> bytes:
         crc = zlib.crc32(tag + data) & 0xFFFFFFFF
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
 
-    header = struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)
-    row = b"\x00" + b"\xdc\x14\x14" * size
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    row = b"\x00" + b"\xdc\x14\x14" * width
     return (
         b"\x89PNG\r\n\x1a\n"
         + chunk(b"IHDR", header)
-        + chunk(b"IDAT", zlib.compress(row * size))
+        + chunk(b"IDAT", zlib.compress(row * height))
         + chunk(b"IEND", b"")
     )
 
@@ -1445,27 +1499,136 @@ def _hf_hub_cache() -> str:
 
 
 class _DownloadProgress:
-    """Draws a model pull's streamed events as a live progress bar."""
+    """Draws a model pull's streamed events as a live progress bar.
+
+    As a context manager it also watches for a download that stops moving,
+    which Lemonade reports with silence while it retries.
+    """
 
     REDRAW_S = 0.2
+    #: Seconds without new bytes before saying so, as in the Agent UI and TUI.
+    STALL_NOTICE_S = 15
+    STALL_CHECK_S = 1.0
 
-    def __init__(self, console, model_id: str):
+    def __init__(
+        self,
+        console,
+        model_id: str,
+        warn: Callable[[str], None] = print,
+        success: Callable[[str], None] = print,
+        clock: Callable[[], float] = time.monotonic,
+    ):
         self.console = console
         self.model_id = model_id
         self.events = 0
         self.reported_error = False
+        self._warn = warn
+        self._success = success
+        self._clock = clock
         self._last_bytes = 0
-        self._last_time = time.monotonic()
+        self._last_time = clock()
         self._drawn_at = None
+        self._shown: Optional[Tuple[int, int, int]] = None
         self._speed_mbps = 0.0
+        self._file: Optional[str] = None
+        self._file_done = 0
+        self._file_total = 0
+        # None until the first bytes are reported: nothing to stall before that.
+        self._moved_at: Optional[float] = None
+        self._stalled = False
+        self._explained = False
+        self._lock = threading.RLock()
+        self._closed = threading.Event()
+        self._watcher: Optional[threading.Thread] = None
+
+    def __enter__(self) -> "_DownloadProgress":
+        self._watcher = threading.Thread(
+            target=self._watch, name="gaia-download-stall", daemon=True
+        )
+        self._watcher.start()
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self._closed.set()
+        self._watcher.join()
+
+    @property
+    def watching(self) -> bool:
+        return self._watcher is not None and self._watcher.is_alive()
+
+    def _watch(self) -> None:
+        while not self._closed.wait(self.STALL_CHECK_S):
+            self.check_stall()
+
+    def check_stall(self) -> None:
+        """Say once that the download stopped moving."""
+        with self._lock:
+            if self._stalled or self._moved_at is None:
+                return
+            # Lemonade is also silent for minutes while it hashes a finished file.
+            if self._file_total and self._file_done >= self._file_total:
+                return
+            if self._clock() - self._moved_at < self.STALL_NOTICE_S:
+                return
+            self._stalled = True
+            self._speed_mbps = 0.0
+            if self._shown is not None:
+                self._draw(*self._shown)
+                print()  # end the in-place progress line
+            if self._explained:
+                self._warn(f"No data for {self.STALL_NOTICE_S} seconds. Still trying…")
+                return
+            self._explained = True
+            self._warn(
+                f"No data for {self.STALL_NOTICE_S} seconds: the connection seems "
+                "to have dropped. GAIA keeps trying, and the download resumes "
+                "where it stopped. Ctrl+C is safe: what has downloaded is kept."
+            )
+
+    def _track(self, event: dict, now: float) -> None:
+        """Note whether *event* brought new bytes; retries repeat the last count."""
+        name, done = event.get("file") or "", event.get("bytes_downloaded") or 0
+        new_file = name != self._file
+        if new_file:
+            self._file, self._file_total = name, 0
+        # Mid-file events can carry bytes_total 0, so keep the largest seen.
+        self._file_total = max(self._file_total, event.get("bytes_total") or 0)
+        moved = new_file or done > self._file_done
+        self._file_done = done
+        if not moved:
+            return
+        self._moved_at = now
+        if self._stalled:
+            self._stalled = False
+            self._last_bytes, self._last_time = done, now
+            self._success("Connection is back. The download resumed.")
+
+    def _draw(self, percent: int, done: int, total: int) -> None:
+        self._shown = (percent, done, total)
+        self.console.print_download_progress(
+            percent=percent,
+            bytes_downloaded=done,
+            bytes_total=total,
+            speed_mbps=self._speed_mbps,
+        )
 
     def __call__(self, event: dict) -> None:
+        with self._lock:
+            self._on_event(event)
+
+    def _on_event(self, event: dict) -> None:
         self.events += 1
         kind = event.get("event")
         if kind == "progress":
             done = event.get("bytes_downloaded", 0)
             total = event.get("bytes_total", 0)
-            now = time.monotonic()
+            now = self._clock()
+            self._track(event, now)
+            if self._stalled:
+                return
+            # A resume first reports the part on disk as if it were the whole file.
+            if done == total < self._file_total:
+                return
             # Lemonade streams thousands of events, many for 0-byte metadata.
             if not total or (
                 self._drawn_at is not None and now - self._drawn_at < self.REDRAW_S
@@ -1477,12 +1640,7 @@ class _DownloadProgress:
                 )
                 self._last_bytes, self._last_time = done, now
             self._drawn_at = now
-            self.console.print_download_progress(
-                percent=int(event.get("percent", 0)),
-                bytes_downloaded=done,
-                bytes_total=total,
-                speed_mbps=self._speed_mbps,
-            )
+            self._draw(int(event.get("percent", 0)), done, total)
         elif kind == "complete" and self._drawn_at is not None:
             print()  # end the in-place progress line
         elif kind == "error":
@@ -1493,9 +1651,15 @@ class _DownloadProgress:
 
 
 def _failure_kind(exc: BaseException) -> str:
-    """``transient`` when running setup again may get past *exc*, else ``other``."""
+    """``transient`` when running setup again may get past *exc*, ``no_release``
+    when this GAIA release has no gaiacpp to download, ``custom_build`` when
+    GAIA is a build of your own with none, else ``other``."""
+    from gaia.daemon.sidecars.errors import KIND_CUSTOM_BUILD, KIND_NO_RELEASE
     from gaia.hub import prerelease
 
+    kind = getattr(exc, "kind", None)
+    if kind in (KIND_NO_RELEASE, KIND_CUSTOM_BUILD):
+        return kind
     return "transient" if prerelease.is_transient_failure(exc) else "other"
 
 
@@ -1639,6 +1803,7 @@ class InitCommand:
         keep_trying: bool = False,
         extra_models: Optional[list] = None,
         server_only: bool = False,
+        choose_model: Optional[Callable[[], Optional[int]]] = None,
     ):
         """
         Initialize the init command.
@@ -1678,6 +1843,9 @@ class InitCommand:
                 vision model when ``default_model`` replaced it.
             server_only: Start the model server and stop, fetching nothing
                 else, so the user can choose before anything downloads.
+            choose_model: Saves the chat model asked for. Called once the
+                server is up, which judging its fit needs; returns the exit
+                code to stop with, or None to go on.
         """
         if lemonade_url and gaia_lemonade:
             raise ValueError(
@@ -1711,6 +1879,7 @@ class InitCommand:
         self.keep_trying = keep_trying
         self.extra_models = list(extra_models or [])
         self.server_only = server_only
+        self._choose_model = choose_model
         # Models in skipped_models that this run left out.
         self._skipped_now: list = []
         self.progress_callback = progress_callback
@@ -2107,6 +2276,10 @@ class InitCommand:
                 self._component("server", "failed")
                 return self._fail_before_agent(has_hub_agent_check)
             self._component("server", "done")
+            if self._choose_model is not None:
+                refused = self._choose_model()
+                if refused is not None:
+                    return refused
             if self.server_only:
                 return 0
 
@@ -2143,7 +2316,7 @@ class InitCommand:
                     "   Skipped the llama.cpp backend: chat runs in the cloud and the "
                     "memory model is turned off, so nothing runs on this PC. Memory "
                     "and document search stay off until you add the memory model "
-                    "(Agent UI: Settings > Agent & model)."
+                    "(Agent UI: Settings > Models > Model provider)."
                 )
             else:
                 self._component("backend", "active")
@@ -3112,6 +3285,62 @@ class InitCommand:
                 )
         return self._chat_choice.model_id
 
+    def _ready_chat_engine(self, client) -> bool:
+        """Install the engine the chat model runs on before downloading it.
+
+        When that fails on a model GAIA picked, setup says so and moves to the
+        next model on the ladder; on a model the user chose, setup stops.
+        False when setup should stop.
+        """
+        from dataclasses import replace
+
+        from gaia.llm.lemonade_client import (
+            EngineBackendError,
+            recommend_default_chat_model,
+        )
+
+        if self.profile not in HARDWARE_CHAT_PROFILES:
+            return True
+        choice = self._chat_model_choice(client)
+        if client.check_model_available(choice.model_id):
+            return True
+        try:
+            client.ensure_engine_backend(choice.model_id)
+            return True
+        except EngineBackendError as e:
+            failed, why = choice.model_id, str(e)
+        if choice.user_set:
+            message = (
+                f"{why} You chose {failed} as default_model; run "
+                f"`{self._rerun_command()}` again later, or choose another model "
+                "with `gaia init --use-model <id>`."
+            )
+            self._print_error(message)
+            self.events.emit("error", model=failed, message=message)
+            return False
+        # No ladder pick needs an engine install today (Loom is experimental,
+        # so only a user's choice); kept for an engine a future pick needs.
+        ruled_out = {failed: why}
+        model_id, skipped, capacity = recommend_default_chat_model(
+            client, ruled_out=ruled_out
+        )
+        capacity_pick = recommend_default_chat_model(
+            client, judge_free_memory=False, ruled_out=ruled_out
+        )[0]
+        self._chat_choice = replace(
+            choice,
+            model_id=model_id,
+            skipped=skipped,
+            capacity=capacity,
+            capacity_pick=capacity_pick,
+        )
+        self._print_warning(
+            f"{why} Using {model_id} instead, the next model that fits this PC. "
+            f"To try {failed} again later: `gaia init --use-model {failed}`."
+        )
+        self._print(f"   Chat model: {model_id} (in place of {failed})")
+        return True
+
     def _models_to_ensure(self, client) -> list:
         """The profile's models plus this PC's chat model, minus the user's skips."""
         profile_config = INIT_PROFILES[self.profile]
@@ -3301,10 +3530,13 @@ class InitCommand:
                 LemonadeClientError,
                 runs_on_npu,
             )
+            from gaia.llm.retry import model_retry_notices
 
             client = LemonadeClient(verbose=self.verbose)
 
             profile_config = INIT_PROFILES[self.profile]
+            if not self.skip_chat_model and not self._ready_chat_engine(client):
+                return False
             model_ids = self._models_to_ensure(client)
             if not model_ids:
                 self.events.emit(
@@ -3454,15 +3686,27 @@ class InitCommand:
                         _gb_to_bytes(sizes.get(model_id)),
                     )
                 else:
-                    progress = _DownloadProgress(self.agent_console, model_id)
-                if model_choice.pull_model(
-                    client,
-                    model_id,
-                    progress,
-                    budget=retry_budget,
-                    on_retry=lambda until, m=model_id: self._say_retrying(m, until),
-                    **model_choice.pull_kwargs_for(model_id),
+                    progress = _DownloadProgress(
+                        self.agent_console,
+                        model_id,
+                        warn=self._print_warning,
+                        success=self._print_success,
+                    )
+                # The Stop hook moves the read off this thread, so Ctrl+C works
+                # while Lemonade sends nothing.
+                with (
+                    nullcontext() if self.events.enabled else progress,
+                    model_retry_notices(lambda _notice: None, lambda: False),
                 ):
+                    downloaded = model_choice.pull_model(
+                        client,
+                        model_id,
+                        progress,
+                        budget=retry_budget,
+                        on_retry=lambda until, m=model_id: self._say_retrying(m, until),
+                        **model_choice.pull_kwargs_for(model_id),
+                    )
+                if downloaded:
                     if progress.events:
                         self._print_success(f"Downloaded {model_id}")
                     else:
@@ -3828,6 +4072,8 @@ class InitCommand:
         if isinstance(error, MemoryInUseShortfall):
             extra["in_use_models"] = list(error.models)
             extra["in_use_chats"] = list(error.chats)
+        if getattr(error, "cause", None):
+            extra["cause"] = error.cause
         self.events.emit(
             "test",
             job=job,
@@ -3907,9 +4153,13 @@ class InitCommand:
         if self.skip_chat_model:
             return None
         chat = self._chat_model(client)
-        if runs_on_npu(chat):
-            return chat if model_choice.reads_images(chat) else None
         chosen = GaiaConfig.load().vision_model
+        if runs_on_npu(chat):
+            if model_choice.reads_images(chat) or (
+                chosen and model_choice.ids_match(chosen, chat)
+            ):
+                return chat
+            return None
         if chosen:
             return chosen
         if model_choice.reads_images(chat):
@@ -3961,20 +4211,14 @@ class InitCommand:
                 from gaia.llm.lemonade_client import (
                     fit_ctx_to_free_memory,
                     resolve_ctx_size,
-                    runs_on_npu,
                 )
                 from gaia.llm.lemonade_manager import LemonadeManager
 
-                # The window the chat model gets in the memory free right now.
+                # The window the chat model gets in the memory free right now:
+                # its own, as the apps size it, or they would keep a smaller load.
                 min_ctx = fit_ctx_to_free_memory(
                     self._chat_model(client),
-                    # An NPU model's window is its own (64K for the twins, 32K
-                    # for other FLM builds), not one profile-wide number.
-                    (
-                        resolve_ctx_size(self._chat_model(client))
-                        if runs_on_npu(self._chat_model(client))
-                        else resolve_ctx_size(device="gpu")
-                    ),
+                    resolve_ctx_size(self._chat_model(client)),
                     client.base_url,
                 )
 
@@ -4149,6 +4393,10 @@ class InitCommand:
                     )
                     vision_tested = True
                     if success:
+                        self.console.print(
+                            f"   [green]✓[/green]  [cyan]{vision}[/cyan] "
+                            "[dim]- reads images[/dim]"
+                        )
                         models_passed += 1
                     else:
                         self.console.print(
@@ -4204,7 +4452,7 @@ class InitCommand:
                 self.console.print(
                     "   [dim]Close memory-heavy apps and re-run, or choose a cloud "
                     "model or a smaller local model in the Agent UI (Settings > "
-                    "Model).[/dim]"
+                    "Models > Model provider).[/dim]"
                 )
             if stuck:
                 names = ", ".join(m for m, _ in stuck)
@@ -4285,7 +4533,7 @@ class InitCommand:
                 names = ", ".join(m for m, _ in extras_failed)
                 self._print_warning(f"Optional models that failed their test: {names}")
             if not models_failed:
-                self._print_success(f"All {models_passed} model(s) verified")
+                self._print_success(f"All {models_passed} check(s) passed")
 
             if models_ctx_unverified:
                 self.console.print()
@@ -4433,14 +4681,25 @@ class InitCommand:
         setup ends incomplete unless a working older copy stays.
         """
         from gaia.daemon.sidecars import fetch, gaiacpp_fetch
-        from gaia.daemon.sidecars.errors import SidecarError
+        from gaia.daemon.sidecars.errors import (
+            KIND_CUSTOM_BUILD,
+            KIND_NO_RELEASE,
+            SidecarError,
+        )
 
         self._native_problem = None
         if fetch.saved_flagship() != fetch.NATIVE_FLAGSHIP:
+            if self._custom_build_defaulted_to_gaiapy():
+                self._print("   No gaiacpp for this custom build. Using Full-featured.")
             return
         installed = fetch.native_flagship()
         if installed is not None and not gaiacpp_fetch.update_available(installed):
-            self._print_success("gaiacpp agent is installed")
+            if installed in fetch.checkout_native_flagships():
+                self._print_success(
+                    "gaiacpp agent is installed, built from this checkout"
+                )
+            else:
+                self._print_success("gaiacpp agent is installed")
             return
         self._print(
             "   Updating gaiacpp, the GAIA agent..."
@@ -4459,18 +4718,40 @@ class InitCommand:
                     "to retry."
                 )
                 return
+            kind = _failure_kind(e)
+            if kind == "transient":
+                remedy = f"Run `{self._flagship_install_command()}` again."
+            elif kind in (KIND_NO_RELEASE, KIND_CUSTOM_BUILD):
+                # The reason already says to use the Full-featured agent.
+                remedy = "To switch: gaia config set flagship_agent gaiapy"
+            else:
+                remedy = (
+                    "Use the Full-featured agent: gaia config set flagship_agent gaiapy"
+                )
             self._native_problem = (
-                f"gaiacpp, the GAIA agent, could not be downloaded: "
-                f"{str(e).rstrip('.')}. Run "
-                f"`{self._flagship_install_command()}` again, or use the "
-                "Full-featured agent instead: gaia config set flagship_agent gaiapy"
+                f"gaiacpp could not be downloaded: {str(e).rstrip('.')}. {remedy}"
             )
             self._agent_problem = self._native_problem
-            self._agent_problem_kind = _failure_kind(e)
+            self._agent_problem_kind = kind
             self._agent_kept = False
             self._print_error(self._native_problem)
             return
         self._print_success(f"Installed gaiacpp at {target}")
+
+    @staticmethod
+    def _custom_build_defaulted_to_gaiapy() -> bool:
+        """True when nobody chose an agent and GAIA from source has no gaiacpp to run."""
+        from gaia.config import GaiaConfig
+        from gaia.daemon.sidecars import fetch, gaiacpp_fetch
+        from gaia.daemon.sidecars import platform as plat
+        from gaia.harnesses import NATIVE_DEFAULT_PLATFORMS
+
+        return (
+            not GaiaConfig.load().flagship_agent
+            and plat.current_platform_key() in NATIVE_DEFAULT_PLATFORMS
+            and gaiacpp_fetch.runs_from_source()
+            and fetch.native_flagship() is None
+        )
 
     def _ensure_hub_agent_package(self) -> None:
         """Install this profile's hub agent from the Agent Hub catalog if it
@@ -5118,6 +5399,7 @@ def run_init(
     keep_trying: bool = False,
     extra_models: Optional[list] = None,
     server_only: bool = False,
+    choose_model: Optional[Callable[[], Optional[int]]] = None,
 ) -> int:
     """
     Entry point for `gaia init` command.
@@ -5141,6 +5423,7 @@ def run_init(
         keep_trying: Retry a dropped download for up to two minutes
         extra_models: Models to download beside the profile's
         server_only: Start the model server and stop
+        choose_model: Saves the chat model asked for, once the server is up
 
     Returns:
         Exit code (0 for success, non-zero for failure)
@@ -5166,6 +5449,7 @@ def run_init(
             keep_trying=keep_trying,
             extra_models=extra_models,
             server_only=server_only,
+            choose_model=choose_model,
         )
         return cmd.run()
     except GaiaConfigError as e:

@@ -672,6 +672,30 @@ class TestUseExternal:
         assert (cfg.lemonade_mode, cfg.lemonade_base_url) == ("external", USER_URL)
         assert cfg.lemonade_api_key_stored is False
 
+    def test_no_saved_key_never_touches_the_keyring(self, http, monkeypatch):
+        # A locked keyring on a headless Linux blocks forever (#10619).
+        from gaia.connectors import store as store_mod
+
+        def blocked(*_args):
+            raise AssertionError("the OS keyring was touched with no key saved")
+
+        for name in ("save_secret", "peek_secret", "delete_secret"):
+            monkeypatch.setattr(store_mod, name, blocked)
+        http.routes[f"{USER_URL}/health"] = _lemonade()
+        choice.use_external(USER_URL)
+        choice.use_external(USER_URL)
+        assert GaiaConfig.load().lemonade_mode == "external"
+
+    def test_connecting_without_a_key_drops_a_saved_one(self, http, keyring):
+        keyring[choice.API_KEY_SECRET_NAME] = "old"
+        _save(
+            lemonade_base_url="http://other:13305/api/v1", lemonade_api_key_stored=True
+        )
+        http.routes[f"{USER_URL}/health"] = _lemonade()
+        choice.use_external(USER_URL)
+        assert choice.API_KEY_SECRET_NAME not in keyring
+        assert GaiaConfig.load().lemonade_api_key_stored is False
+
     @pytest.mark.parametrize(
         "response,status",
         [

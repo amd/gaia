@@ -124,9 +124,10 @@ The adapter deletes `~/.gaia/telegram.pid` when it exits. `stop` signals the rec
 - **No link previews** — replies are sent with link previews off, so Telegram never fetches a URL in an answer.
 - **No tool loop** — a Telegram session is a chat session, not an agent. There are no shell, file-write, or other action tools for a message to reach.
 - **Per-user sessions** — the adapter keeps one Agent SDK session per Telegram user ID, so conversation history stays separated between users. Sessions live in memory and are lost when the adapter restarts.
-- **Streaming replies** — responses stream back into the Telegram chat as the model generates them.
+- **Streaming replies** — responses stream back into the Telegram chat as the model generates them, updating about once a second. If Telegram still asks the bot to slow down, it waits as long as Telegram says, up to 5 minutes for each message, and then sends it. Other chats wait too, because the bot answers one message at a time.
+- **Long answers** — Telegram allows 4,096 characters in a message, so a longer answer arrives as several. While it is being written you see the first part, ending in `…`; the rest follows when it is done.
 - **Stuck replies are stopped** — the bot answers one message at a time, so a reply that stops streaming for 75 minutes (`GAIA_STREAM_TIMEOUT` seconds, if set) is stopped and the text so far is kept. If it stopped mid-answer, your next message starts a new conversation.
-- **Attachments** — photos and files sent to the bot are saved to a temporary path, read into the conversation, then deleted. A file is indexed into the sender's own session, so later questions can draw on it, and text sent with a photo or file is read as the message.
+- **Attachments** — photos and files sent to the bot are saved to a temporary path, read into the conversation, then deleted. A file is indexed into the sender's own session, so later questions can draw on it, and text sent with a photo or file is read as the message. Telegram lets bots download files up to 20 MB; if a file is bigger, or its download fails, the bot says so and doesn't answer the message it came with.
 - **Local inference** — all model calls go through your local Lemonade backend; message content is processed on your machine.
 
 Implementation lives in [`src/gaia/messaging/telegram.py`](https://github.com/amd/gaia/blob/main/src/gaia/messaging/telegram.py).

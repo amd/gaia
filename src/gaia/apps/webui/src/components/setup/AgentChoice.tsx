@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { ChevronDown, Download, Loader2 } from 'lucide-react';
+import { Bot, ChevronDown, Download, Loader2 } from 'lucide-react';
 import { BusyChatLinks } from '../BusyChatLinks';
 import { RadioGroup } from '../RadioGroup';
 import { useT } from '../../i18n/useT';
@@ -37,6 +37,7 @@ const DIFFERENCES: MessageKey[] = [
 /** Why gaiacpp can't be downloaded, in the UI's words rather than the server's English. */
 export const WHY: Record<NonNullable<AgentProgram['unavailable_code']>, MessageKey> = {
     no_release: 'setup.agent.why.noRelease',
+    custom_build: 'setup.agent.why.customBuild',
     unreachable: 'setup.agent.why.unreachable',
     unverifiable: 'setup.agent.why.unverifiable',
 };
@@ -215,6 +216,7 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
     return (
         <section className={`agent-choice${inSettings ? ' settings-card' : ''}`} aria-labelledby={titleId} aria-busy={saving || downloading || (!listing && !loadError)}>
             <h3 className={`agent-choice-title ${inSettings ? 'settings-label' : 'mc-job-title'}`} id={titleId} tabIndex={headingId ? -1 : undefined}>
+                {!inSettings && <Bot size={18} className="duo" data-hue="moss" aria-hidden="true" />}
                 {t('setup.agent.title')}
                 {saving && <Loader2 size={13} className="spin" aria-hidden="true" />}
             </h3>
@@ -247,6 +249,7 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
                                     </span>
                                     {o.id === recommended && <span className="setup-choice-tag">{t('setup.offer.recommended')}</span>}
                                     {unavailable && <span className="setup-choice-tag agent-choice-off">{t('setup.agent.notInstalled')}</span>}
+                                    {p?.from_checkout && <span className="setup-choice-tag agent-choice-off is-quiet">{t('setup.agent.fromCheckout')}</span>}
                                     {old && !updateShown && <span className="setup-choice-tag agent-choice-off">{t('setup.agent.outOfDate')}</span>}
                                     {p && !installed(p) && !unavailable && !inSettings && (
                                         <span className="setup-choice-tag agent-choice-off is-quiet">{t('settings.model.notDownloaded')}</span>

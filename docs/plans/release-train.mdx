@@ -8,6 +8,8 @@ icon: "train"
 
 > **Status:** Accepted. Decisions recorded 2026-10-29 (see [Decisions](#7-decisions)). Phases 1 and 2 are done; nothing else below is implemented unless marked *exists today*.
 >
+> **Update 2026-12-15:** the RC critical path was shortened separately, under [#6611](https://github.com/amd/gaia/issues/6611): an RC now reaches its GitHub release in about 40 minutes, down from 61–68 on the v0.28.0 RCs. See [RC critical path](#rc-critical-path). Phases 3–8 are unchanged, and six amendments wait on the maintainer ([Proposed amendments](#proposed-amendments-2026-12-15)).
+>
 > **Priority:** P1. Phases 3 onward target v0.26.0.
 >
 > **Tracks:** [#5172](https://github.com/amd/gaia/issues/5172) (folds in [#5170](https://github.com/amd/gaia/issues/5170); [#3922](https://github.com/amd/gaia/issues/3922) closed as its duplicate). Eval baseline: [#5197](https://github.com/amd/gaia/issues/5197).
@@ -177,6 +179,14 @@ Evals inform the promotion decision and record it. They never block an RC.
   - There's no score threshold: the 80% target stays a goal, not a gate.
 - **A final tag doesn't re-run the eval** when its SHA already has a concluded RC run. Today `v*.*.*` matches the final and spends another ~3 hours of Strix Halo time on identical code (v0.25.0 final: 3 h 20 min).
 
+## RC critical path
+
+Several RCs are cut a day, so how long one takes from tag to GitHub release matters as much as how a final is cut. This work is separate from the phases below and changes no gate.
+
+- **Shipped:** the core is frozen once per run and reused by the desktop, terminal and Windows setup builds ([#10336](https://github.com/amd/gaia/pull/10336), [#10340](https://github.com/amd/gaia/pull/10340), [#10634](https://github.com/amd/gaia/pull/10634)). gaiacpp builds release-only static triplets ([#10342](https://github.com/amd/gaia/pull/10342)). A checksum-pinned prebuilt OpenSSL is ready but off ([#10346](https://github.com/amd/gaia/pull/10346)). The Windows setup no longer unpacks its whole payload on every run ([#10741](https://github.com/amd/gaia/pull/10741)).
+- **Measured:** v0.28.1-rc2, rc3 and rc4 released in 41, 44 and 43 minutes. The v0.28.0 RCs took 61–68.
+- **Next:** [#10743](https://github.com/amd/gaia/issues/10743) publishes the core and agent in about 20 minutes and attaches the installers to the same release as they finish. [#10744](https://github.com/amd/gaia/issues/10744) starts the Windows setup as soon as its input exists, uploads release assets in parallel, and cancels superseded RC runs.
+
 ## 5. Phases
 
 Each phase is one mergeable PR that leaves releases working (Phase 8 is several). **S** ≤ 1 day, **M** 2–4 days, **L** 1–2 weeks.
@@ -224,6 +234,17 @@ Recorded 2026-10-29.
 3. **Agents.** Only the flagship agent exists and ships, at core's version. Every other GAIA-built agent harness is removed (Phase 8): chat, email, the teaching templates, and any other registered agent. Removal is decided, not conditional; the in-progress parity audit only sets which capabilities the flagship must gain before each removal lands. `ChatAgent` folds into the flagship package or core; the SDK base classes in `src/gaia/agents/base/` stay. Agent wheels on PyPI (#2240) stay a separate issue.
 4. **Evals.** Promotion needs a finished eval run on the RC's SHA: `success`, or `failure` with a maintainer's `release-waived` label. No score threshold. A final doesn't re-run the eval.
 5. **`@amd-gaia/agent` bin name:** `gaia-agent`, decided by default. `gaia` would shadow the core CLI on PATH; the deprecated `@amd-gaia/gaia` shim keeps `gaia` for existing scripts.
+
+### Proposed amendments (2026-12-15)
+
+Not yet decided; listed on [#5172](https://github.com/amd/gaia/issues/5172) for the maintainer. Items 4 and 5 change a gate.
+
+1. RCs stay on `main`; `release/vX.Y` is cut only when an RC is nominated (narrows decision 1).
+2. The final-stamped twin is built only for the nominated RC, not for every RC (narrows decision 2).
+3. Phase 5's agent work waits until the Python and npm agents are thin wrappers around gaiacpp, so the agent ships as this run's gaiacpp.
+4. One approval for the whole release, in place of the separate `agent-publish` approval.
+5. The flagship-pin check retires once the shipped agent is the gaiacpp built in the same run.
+6. The prebuilt OpenSSL is switched on together with [#10743](https://github.com/amd/gaia/issues/10743).
 
 ## 8. What's riskier than #5172 assumes
 

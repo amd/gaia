@@ -114,9 +114,24 @@ class TestFormatSize:
     def test_kilobytes(self):
         assert _format_size(5 * 1024) == "5.0 KB"
 
-    def test_one_byte_below_mb(self):
-        result = _format_size(1024 * 1024 - 1)
-        assert "KB" in result
+    def test_just_below_mb_rounds_up_to_mb(self):
+        assert _format_size(1024 * 1024 - 1) == "1.0 MB"
+
+    def test_last_value_that_stays_kb(self):
+        assert _format_size(1048524) == "1023.9 KB"
+
+    def test_just_below_gb_rounds_up_to_gb(self):
+        assert _format_size(1024**3 - 1) == "1.0 GB"
+        assert _format_size(1024**3 - 1, gb_decimals=2) == "1.00 GB"
+
+    def test_terabytes(self):
+        assert _format_size(1024**4) == "1.0 TB"
+        assert _format_size(1024**4 - 1, gb_decimals=2) == "1.00 TB"
+
+    def test_mid_range_values_unchanged(self):
+        assert _format_size(1536) == "1.5 KB"
+        assert _format_size(2_500_000) == "2.4 MB"
+        assert _format_size(int(2.5 * 1024**3), gb_decimals=2) == "2.50 GB"
 
     def test_exactly_1mb(self):
         assert _format_size(1024 * 1024) == "1.0 MB"
@@ -823,6 +838,22 @@ class TestReadFile:
         assert "1 | line one" in result
         assert "2 | line two" in result
         assert "3 | line three" in result
+
+    def test_read_encrypted_pdf_asks_for_the_password(self, tmp_path):
+        """A locked PDF says to ask the user, never to guess the password."""
+        pypdf = pytest.importorskip("pypdf")
+        writer = pypdf.PdfWriter()
+        writer.add_blank_page(width=72, height=72)
+        writer.encrypt(user_password="secret", owner_password="owner")
+        f = tmp_path / "locked.pdf"
+        with open(f, "wb") as out:
+            writer.write(out)
+
+        result = self.read(file_path=str(f))
+
+        assert "password-protected" in result
+        assert "save an unlocked copy" in result
+        assert "Never guess or try passwords" in result
 
     def test_read_file_refuses_oversized_in_full_mode(self, tmp_path, monkeypatch):
         """Files >MAX_READ_BYTES in mode='full' return an error, not OOM.

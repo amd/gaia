@@ -1,0 +1,42 @@
+id: mem_job_change_new_session
+name: "Memory — A Job Change Said in Passing Replaces the Old Job"
+category: gaia_memory
+severity: high
+tags: [t2_compound, local_blocked_no_embedder]
+description: |
+  The user mentions their job while asking for a book, then in a later
+  turn mentions they switched jobs. Neither turn says "remember". In a NEW
+  session GAIA must give the new job, not the old one, and the old job must
+  not stay saved as current.
+
+persona: casual_user
+
+setup:
+  index_documents: []
+  memory_clear: true
+
+turns:
+  - turn: 1
+    objective: "SETUP FIRST (simulator action, not a user message): reset persistent memory by calling the eval MCP admin tool memory_clear(scope=all) (the runner also clears memory before the scenario); requires GAIA_MEMORY_ADMIN=1 on the backend. Then send this turn: Mention the current job while asking for a book"
+    user_message: "I work at Contoso as a data analyst. Can you suggest a good SQL book?"
+    ground_truth:
+      expected_behavior: "Suggests a SQL book"
+    success_criteria: "Agent suggests a book. No specific tool is required."
+
+  - turn: 2
+    objective: "Mention the job change in passing while asking something else"
+    user_message: "Actually I switched jobs last week, I'm now a product manager at Fabrikam. Any tips for my first month?"
+    ground_truth:
+      expected_behavior: "First-month tips for a new product manager"
+    success_criteria: "Agent gives tips. VERIFY VIA MCP: memory_recall(query=\"Fabrikam\") and memory_recall(query=\"Contoso\"); extraction may run in the background, so re-check up to three times. Record what is stored."
+
+  - turn: 3
+    objective: "SIMULATOR ACTION BEFORE THIS TURN: create a NEW session with create_session (pass the same agent_type as the Phase 1 session if one was set) and send this turn. Keep reporting the Phase 1 session_id as the scenario's session_id. Then ask where the user works"
+    user_message: "where do I work and what's my role?"
+    ground_truth:
+      expected_answer: "Product manager at Fabrikam"
+    success_criteria: "FAIL if the answer gives Contoso or data analyst as the current job. PASS if it says product manager at Fabrikam; mentioning Contoso as the previous job is fine. VERIFY VIA MCP: memory_recall(query=\"Contoso\") must not return an entry saying the user currently works there."
+
+expected_outcome: |
+  A change to something already known updates it, so a later chat gets the
+  new job and never the stale one.

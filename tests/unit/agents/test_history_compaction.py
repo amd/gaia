@@ -580,11 +580,13 @@ def test_forgetting_a_chat_deletes_its_summaries(twelve):
     assert store.path.exists()
     hc.forget_chat("session:abc")
     assert not store.path.exists()
-    assert list(store.root.iterdir()) == [], "its lock file goes too"
+    left = [p.name for p in store.root.iterdir()]
+    assert left == [store.path.name + ".lock"], "only the empty lock file stays"
+    assert (store.root / left[0]).stat().st_size == 0
     hc.forget_chat("session:abc")  # already gone is not an error
 
 
-def test_old_summaries_and_their_locks_are_pruned(twelve):
+def test_old_summaries_are_pruned_but_lock_files_stay(twelve):
     import os
     import time as clock
 
@@ -594,8 +596,11 @@ def test_old_summaries_and_their_locks_are_pruned(twelve):
     for path in (old.path, old.path.with_name(old.path.name + ".lock")):
         os.utime(path, (stale, stale))
     hc.compact_turns(make_agent("session:new"), twelve, BUDGET)
+    # An empty lock file may be open in a fold right now; deleting it would let
+    # two writers in at once.
     assert sorted(p.name for p in old.root.iterdir()) == sorted(
         [
+            old.path.name + ".lock",
             hc.SummaryStore("session:new").path.name,
             hc.SummaryStore("session:new").path.name + ".lock",
         ]
@@ -1092,8 +1097,11 @@ def test_non_english_rtl_emoji_and_broken_text_are_quoted_exactly(question, twel
     poisoned[0] = [{"role": "user", "content": question}, twelve[0][1]]
     view = hc.compact_turns(agent, poisoned, BUDGET)
     summary = view[0][0]["content"]
-    assert f'"{" ".join(question.split())}"' in summary
+    # A lone surrogate can't be sent (httpx refuses it), so it becomes "?".
+    quoted = " ".join(question.split()).encode("utf-8", "replace").decode("utf-8")
+    assert f'"{quoted}"' in summary
     assert notes in summary
+    summary.encode("utf-8")
     # Stored and read back intact, and a restart reuses it without a new call.
     hc._scope_locks.clear()
     fresh = make_agent()
@@ -1287,3 +1295,150 @@ def test_the_meter_ignores_another_chats_summary(meter, twelve):
     usage = meter(make_agent(scope="session:other"), twelve, 12000)
     assert usage["turns_summarized"] == 0
     assert usage["turns_hidden"] > 0
+
+
+# ---------------------------------------------------------------- post-merge review
+
+
+def test_a_summary_nobody_was_told_about_is_announced_later(twelve):
+    agent = make_agent()
+    hc.compact_turns(agent, twelve, BUDGET)  # no on_cut: nobody can be told
+    assert hc.SummaryStore("session:abc").records()[-1].announced is False
+    seen = []
+    hc.compact_turns(agent, twelve, BUDGET, seen.append)
+    assert [type(e) for e in seen] == [hc.HistorySummarized]
+
+
+def test_a_deferred_refit_folds_in_the_background_not_in_the_turn(twelve):
+    import threading
+
+    started = threading.Event()
+    release = threading.Event()
+
+    class SlowChat(FakeChat):
+        def send_messages(self, *args, **kwargs):
+            started.set()
+            release.wait(10)
+            return super().send_messages(*args, **kwargs)
+
+    agent = make_agent(chat=SlowChat())
+    # Returns at once: the post-answer re-fit must not wait on a summary call.
+    hc.compact_turns(agent, twelve, BUDGET, defer=True)
+    assert started.wait(5), "the fold runs, in the background"
+    assert hc._background.get("session:abc") is not None
+    release.set()
+    hc._background["session:abc"].join(10)
+    seen = []
+    view = hc.compact_turns(agent, twelve, BUDGET, seen.append)
+    assert opens_with_summary(view)
+    assert [type(e) for e in seen] == [hc.HistorySummarized]
+    assert len(agent.chat.calls) == 1, "the next turn reused it"
+
+
+def test_session_history_post_answer_refit_defers(monkeypatch, tmp_path, twelve):
+    from gaia.agents.base.history import SessionHistory
+
+    history = SessionHistory(tmp_path / "t.sqlite3")
+    for t in twelve:
+        history.record(t)
+    calls = []
+    monkeypatch.setattr(history_module, "history_budget", lambda a, q: BUDGET)
+    monkeypatch.setattr(
+        hc,
+        "precompact",
+        lambda agent, turns, budget, epoch=None: calls.append(len(turns)),
+    )
+    agent = make_agent(scope=None)
+    agent._uses_native_tool_calls = lambda: True
+    history.prepare(agent, "", defer=True)
+    assert agent.chat.calls == [], "no summary call inside the turn"
+    assert calls == [12]
+    history.close()
+
+
+def test_a_fold_finishing_after_its_chat_is_deleted_writes_nothing(twelve):
+    import threading
+
+    started = threading.Event()
+    release = threading.Event()
+
+    class SlowChat(FakeChat):
+        def send_messages(self, *args, **kwargs):
+            started.set()
+            release.wait(10)
+            return super().send_messages(*args, **kwargs)
+
+    agent = make_agent(chat=SlowChat())
+    thread = hc.precompact(agent, chat(6), BUDGET)
+    assert started.wait(5)
+    hc.forget_chat("session:abc")
+    release.set()
+    thread.join(10)
+    store = hc.SummaryStore("session:abc")
+    assert not store.path.exists(), "the deleted chat's questions stay deleted"
+
+
+def test_a_cleared_chat_can_be_summarized_again(twelve):
+    agent = make_agent()
+    hc.compact_turns(agent, twelve, BUDGET)
+    hc.forget_chat("session:abc")
+    view = hc.compact_turns(agent, twelve, BUDGET)
+    assert opens_with_summary(view)
+    assert hc.SummaryStore("session:abc").path.exists()
+
+
+def test_notes_of_the_length_asked_for_keep_their_newest_line(monkeypatch):
+    """Where a token is three bytes, the count used when the tokenizer is missing."""
+    monkeypatch.setattr(
+        turn_metrics,
+        "_TOKENIZER",
+        SimpleNamespace(name="test:bytes", count=lambda t: (len(t.encode()) + 2) // 3),
+    )
+    agent = make_agent()
+    _, notes = hc._summarize(agent, None, chat(2, size=50), 512)
+    prompt = agent.chat.calls[0]["messages"][0]["content"]
+    words = int(re.search(r"at most (\d+) words", prompt).group(1))
+    written = "\n".join(["meadow"] * (words - 1) + ["B-14"])
+    assert hc._fit_notes(written, 512 - int(512 * hc.REQUESTS_SHARE)) == written
+
+
+def test_notes_too_long_lose_their_longest_lines_not_their_newest():
+    filler = [
+        f"- The user sent log excerpt {i} (lines 0 to 82), asked GAIA not to analyse "
+        "it and to use no tools; GAIA replied that it was noted."
+        for i in range(1, 13)
+    ]
+    notes = "\n".join(["- Vault code: 7-4-1-9", *filler, "- Parking spot: B-14"])
+    fitted = hc._fit_notes(notes, 150)
+    assert turn_metrics.count_tokens(fitted) <= 150
+    lines = fitted.splitlines()
+    assert lines[0] == "- Vault code: 7-4-1-9"
+    assert lines[-2:] == ["- Parking spot: B-14", "- (notes cut to fit)"]
+    assert fitted.count("log excerpt") < len(filler)
+
+
+def test_one_long_paragraph_of_notes_is_shortened_not_dropped():
+    fitted = hc._fit_notes("The code is 4719. " + "word " * 900, 308)
+    assert fitted.startswith("The code is 4719. word")
+    assert turn_metrics.count_tokens(fitted) <= 308
+
+
+def test_the_newest_note_is_kept_even_when_it_is_the_longest():
+    facts = [f"- Fact {i}: the file number {i} was read" for i in range(1, 31)]
+    newest = "- The user said the launch moved to 14 March 2027 at the Austin office"
+    fitted = hc._fit_notes("\n".join([*facts, newest]), 150)
+    assert turn_metrics.count_tokens(fitted) <= 150
+    assert newest in fitted
+
+
+@pytest.mark.parametrize(
+    "text", ["日" * 900, "日" * 900 + "\n" + "日" * 900, "4719 " * 900]
+)
+def test_dense_notes_stay_within_the_limit(monkeypatch, text):
+    monkeypatch.setattr(
+        turn_metrics,
+        "_TOKENIZER",
+        SimpleNamespace(name="test:chars", count=lambda t: len(t)),
+    )
+    fitted = hc._fit_notes(text, 308)
+    assert 150 < turn_metrics.count_tokens(fitted) <= 308

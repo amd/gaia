@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 from gaia.agents.base.turn_metrics import count_tokens
+from gaia.folder_note import without_folder_note
 from gaia.llm.context_choice import cloud_context_window
 from gaia.logger import get_logger
 
@@ -735,16 +736,18 @@ def fit_agent_turns(
     on_cut: Optional[Callable[[Any], None]] = None,
     reporter: Optional[CutReporter] = None,
     cancel: Optional[threading.Event] = None,
+    defer: bool = False,
 ) -> list[list[dict[str, Any]]]:
     """``fit_turns`` over a chat's whole transcript, summarizing when that is on.
 
     Only a caller holding every turn, first turn first, may use this; a
     re-fit of a view already chosen uses ``pin_turns``. *cancel* is this
-    turn's Stop, which ends a summary the turn is waiting for.
+    turn's Stop, which ends a summary the turn is waiting for. *defer* moves
+    a due summary to the background, for a re-fit after the answer.
     """
     from gaia.agents.base.history_compaction import compact_turns
 
-    return compact_turns(agent, turns, budget, on_cut, reporter, cancel)
+    return compact_turns(agent, turns, budget, on_cut, reporter, cancel, defer)
 
 
 def pushed_turns(messages: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
@@ -891,11 +894,24 @@ def with_session_context(
     return [*messages[:first_user], framed, *messages[first_user + 1 :]]
 
 
+#: Opens the note GAIA puts before a huge message (``_with_long_message_file``).
+LONG_MESSAGE_NOTE_HEAD = "[GAIA: the user's message is "
+#: Ends it; the user's words follow after a blank line.
+LONG_MESSAGE_NOTE_TAIL = "never copy the message into a tool call.]"
+_LONG_MESSAGE_BREAK = LONG_MESSAGE_NOTE_TAIL + "\n\n"
+
+
 def user_text_of(content: str) -> str:
-    """The user's own words in a message ``frame_user_message`` built."""
+    """The user's own words in a message GAIA framed.
+
+    Drops the note GAIA puts before a huge message, then the per-turn memory
+    block ``frame_user_message`` adds, then the Agent UI's folder note.
+    """
+    if content.startswith(LONG_MESSAGE_NOTE_HEAD) and _LONG_MESSAGE_BREAK in content:
+        content = content.partition(_LONG_MESSAGE_BREAK)[2]
     if content.startswith(MEMORY_CONTEXT_HEADER) and _FOOTER_BREAK in content:
-        return content.partition(_FOOTER_BREAK)[2]
-    return content
+        content = content.partition(_FOOTER_BREAK)[2]
+    return without_folder_note(content)
 
 
 def _turn_preview(turn: list[dict[str, Any]], limit: int = 60) -> str:
@@ -972,6 +988,7 @@ def context_usage(
         "documents": 0,
         "history": 0,
         "query": count(query) if query else 0,
+        "thinking": 0,
         "history_budget": max(budget, 0),
         "history_used": 0,
         "turns_in_view": 0,
@@ -1014,11 +1031,20 @@ def context_usage(
         turns = view
         usage["turns_in_view"] = len(plan.retained)
         usage["turns_hidden"] = plan.evicted + plan.unreplayable
-        texts: dict[str, list[str]] = {"documents": [], "tools": [], "history": []}
+        texts: dict[str, list[str]] = {
+            "documents": [],
+            "tools": [],
+            "history": [],
+            "thinking": [],
+        }
+        # Earlier turns' reasoning is stripped before sending unless resent.
+        resent = bool(getattr(agent, "resend_reasoning_across_requests", False))
         for (_, cost), turn in zip(replayed, kept):
             usage["history_used"] += cost
             for message in turn:
                 texts[_message_kind(message)].append(_message_text(message))
+                if resent:
+                    texts["thinking"].append(_reasoning_text(message))
         # One count per kind: *count* may be a request to the model server.
         for kind, parts in texts.items():
             if parts:
@@ -1032,14 +1058,202 @@ def context_usage(
                 remaining -= cost
                 usage["at_risk"].append(_turn_preview(turns[index]))
                 usage["at_risk_tokens"] += cost
-    usage["used"] = (
-        usage["system"]
-        + usage["tools"]
-        + usage["documents"]
-        + usage["history"]
-        + usage["query"]
-    )
+    agent._context_forecast = {key: deepcopy(usage[key]) for key in _FORECAST_FIELDS}
+    return _with_latest_load(agent, usage)
+
+
+# ── The load on the model server ─────────────────────────────────────────────
+
+#: The parts of one request the meter itemizes; together they are the estimate.
+LOAD_PARTS = ("system", "tools", "documents", "history", "query", "thinking")
+#: Parts inside parts: skills and memory are in ``system``, schemas in ``tools``.
+_SUB_PARTS = ("skills", "memory", "tool_definitions")
+#: ``context_usage`` fields about the next turn's history, not one request.
+_FORECAST_FIELDS = (
+    "reply_reserve",
+    "history_budget",
+    "history_used",
+    "turns_in_view",
+    "turns_hidden",
+    "turns_summarized",
+    "at_risk",
+    "at_risk_tokens",
+)
+#: The fields a measured request sets in a later ``context_usage``.
+_LOAD_FIELDS = (
+    ("window", "used", "estimated_used", "other", "measured") + LOAD_PARTS + _SUB_PARTS
+)
+
+
+def _reasoning_text(message: dict[str, Any]) -> str:
+    reasoning = message.get("reasoning_content")
+    return reasoning if isinstance(reasoning, str) else ""
+
+
+def _whole(value: Any) -> Optional[int]:
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
+
+
+def sent_model(agent: Any) -> Optional[str]:
+    """The model the agent's requests go to: a mid-session switch counts."""
+    model = getattr(getattr(agent, "chat", None), "effective_model", None)
+    if isinstance(model, str) and model:
+        return model
+    model = getattr(agent, "model_id", None)
+    return model if isinstance(model, str) and model else None
+
+
+def context_measurement(stats: Any, model: Optional[str]) -> Optional[dict[str, Any]]:
+    """Lemonade's own count of one request, from that step's backend *stats*.
+
+    Only ``x_lemonade_context`` (``stats["context"]``) is taken: it belongs to
+    the request, while ``/stats`` is whichever request the server finished
+    last. None for any other server; the meter estimates there.
+    """
+    context = stats.get("context") if isinstance(stats, dict) else None
+    if not isinstance(context, dict):
+        return None
+    prompt = _whole(context.get("last_prompt_tokens"))
+    if not prompt:
+        # Zero can mean "fully cached, not counted", never an empty prompt.
+        return None
+    measured: dict[str, Any] = {
+        "source": "lemonade",
+        "model": model,
+        "prompt_tokens": prompt,
+        "completion_tokens": _whole(stats.get("completion_tokens")) or 0,
+    }
+    window = _whole(context.get("capacity_tokens"))
+    if window:
+        measured["window"] = window
+    cached = _whole(context.get("cached_prompt_tokens"))
+    if cached is not None:
+        measured["cached_tokens"] = cached
+    slot = _whole(context.get("slot_id"))
+    if slot is not None:
+        measured["slot"] = slot
+    return measured
+
+
+def _with_load(
+    usage: dict[str, Any], measured: Optional[dict[str, Any]]
+) -> dict[str, Any]:
+    """*usage* totalled: the server's count when *measured*, else the estimate.
+
+    The parts stay estimates. When they add up to more than the server
+    counted they are scaled down to fit; what they leave over is ``other``:
+    chat formatting and whatever else the estimate cannot itemize.
+    """
+    estimated = sum(usage[key] for key in LOAD_PARTS)
+    usage["estimated_used"] = estimated
+    usage["other"] = 0
+    usage["measured"] = measured
+    if measured is None:
+        usage["used"] = estimated
+        return usage
+    total = measured["prompt_tokens"] + measured["completion_tokens"]
+    if estimated > total:
+        for key in LOAD_PARTS + _SUB_PARTS:
+            usage[key] = usage[key] * total // estimated
+    usage["other"] = total - sum(usage[key] for key in LOAD_PARTS)
+    usage["used"] = total
+    if measured.get("window"):
+        usage["window"] = measured["window"]
     return usage
+
+
+def _with_latest_load(agent: Any, usage: dict[str, Any]) -> dict[str, Any]:
+    """*usage*, showing the server's count of the chat's latest request if it has one.
+
+    Until the next request goes out the server holds that one, so the meter
+    shows its load and parts. The forecast fields (history budget, turns at
+    risk) stay this estimate's own. A count taken before a switch of model or
+    window describes another load and is not used.
+    """
+    latest = getattr(agent, "_request_context", None)
+    if (
+        isinstance(latest, dict)
+        and isinstance(latest.get("measured"), dict)
+        and latest["measured"].get("model") == sent_model(agent)
+        and getattr(agent, "_request_context_window", None) == usage["window"]
+    ):
+        usage.update({key: deepcopy(latest[key]) for key in _LOAD_FIELDS})
+        return usage
+    return _with_load(usage, None)
+
+
+def _request_counter(agent: Any) -> Callable[[str], int]:
+    """``count_tokens`` remembering the texts of the agent's last request.
+
+    A turn re-sends everything before its newest step, so each request only
+    counts what is new. Only the texts this request sends are kept.
+    """
+    previous = getattr(agent, "_request_token_counts", None) or {}
+    current: dict[str, int] = {}
+    agent._request_token_counts = current
+
+    def count(text: str) -> int:
+        if not text:
+            return 0
+        tokens = current.get(text)
+        if tokens is None:
+            tokens = previous.get(text)
+            if tokens is None:
+                tokens = count_tokens(text)
+            current[text] = tokens
+        return tokens
+
+    return count
+
+
+def request_context_usage(
+    agent: Any,
+    messages: list[dict[str, Any]],
+    measured: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """What one request held, by kind: the ``context_usage`` shape, live in a turn.
+
+    *messages* are the ones sent with the reply they got; reasoning sent back
+    inside a turn is ``thinking``. With *measured* (:func:`context_measurement`)
+    the total is the server's count of the prompt and the reply. The forecast
+    fields are the latest ``context_usage`` estimate's, as they concern the
+    next turn.
+    """
+    count = _request_counter(agent)
+    forecast = getattr(agent, "_context_forecast", None)
+    if not isinstance(forecast, dict):
+        forecast = {
+            "reply_reserve": _reply_reserve(agent),
+            "history_budget": 0,
+            "history_used": 0,
+            "turns_in_view": 0,
+            "turns_hidden": 0,
+            "turns_summarized": 0,
+            "at_risk": [],
+            "at_risk_tokens": 0,
+        }
+    prompt = prompt_text(agent)
+    schemas = getattr(agent, "_openai_tools", None) or []
+    definitions = count(json.dumps(schemas, ensure_ascii=False)) if schemas else 0
+    usage: dict[str, Any] = {
+        "window": context_window(agent),
+        **deepcopy(forecast),
+        "system": count(prompt),
+        "skills": count(_fragments(agent, prompt, _SKILL_FRAGMENTS)),
+        "memory": count(_fragments(agent, prompt, _MEMORY_FRAGMENTS)),
+        "tools": definitions,
+        "tool_definitions": definitions,
+        "documents": 0,
+        "history": 0,
+        "query": 0,
+        "thinking": 0,
+    }
+    for message in messages:
+        usage[_message_kind(message)] += count(_message_text(message))
+        usage["thinking"] += count(_reasoning_text(message))
+    return _with_load(usage, measured)
 
 
 def _locked(method):
@@ -1161,8 +1375,14 @@ class SessionHistory(list):
         agent: Any,
         query: str,
         on_cut: Optional[Callable[[HistoryCut], None]] = None,
+        defer: bool = False,
     ) -> None:
-        """Rebuild the bounded view for the currently selected model."""
+        """Rebuild the bounded view for the currently selected model.
+
+        *defer* is for a rebuild nobody watches (after the answer, or when a
+        session opens): a due summary is written in the background and the
+        next turn's rebuild announces it.
+        """
         turns = self.turns(agent)
         agent._history_scope = self.scope
         # Only a reporting rebuild moves the baseline; the others tell nobody.
@@ -1174,6 +1394,7 @@ class SessionHistory(list):
                 history_budget(agent, query),
                 on_cut,
                 self._cuts if on_cut is not None else None,
+                defer=defer,
             )
             for message in turn
         ]

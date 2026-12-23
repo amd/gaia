@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** Settings > Phones and tablets: the pairing code never outlives its window, and the section stays hidden while pairing is off. */
+/** Settings > Connectors > Phones and tablets: the pairing code never outlives its window, and the section stays hidden while pairing is off. */
 
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -256,7 +256,7 @@ describe('DevicesSettings', () => {
         await waitFor(() => expect(sentKeys()).toContain('DELETE /devices/listener'));
         await waitFor(() => expect(screen.getByRole('switch')).not.toBeChecked());
         expect(screen.getByRole('button', { name: 'Pair a phone or tablet' })).toBeDisabled();
-        expect(screen.getByText('Turn on “Allow paired devices to connect” to pair a device.')).toBeInTheDocument();
+        expect(screen.queryByText(/to pair a device/)).toBeNull();
 
         replies['GET /devices/status'] = { body: STATUS };
         fireEvent.click(screen.getByRole('switch'));

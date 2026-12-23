@@ -14,6 +14,7 @@ in the response that pairs it.
 
 from __future__ import annotations
 
+import sqlite3
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator
 
@@ -137,6 +138,13 @@ def _folder_checked(request: Request) -> Iterator[None]:
     except UnsafeDeviceFolderError as e:
         detail = str(e) if from_local_pc(request) else DEVICE_ACCESS_ERROR
         raise _refused("unsafe_folder", detail) from e
+    except ListenerError as e:
+        detail = e.detail if from_local_pc(request) else DEVICE_ACCESS_ERROR
+        raise _refused(e.code, detail) from e
+    except sqlite3.Error as e:
+        error = DeviceAccess.unreadable(e)
+        detail = error.detail if from_local_pc(request) else DEVICE_ACCESS_ERROR
+        raise _refused(error.code, detail) from e
 
 
 def _status_for(request: Request) -> Dict[str, Any]:

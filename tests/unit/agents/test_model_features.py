@@ -10,6 +10,7 @@ import pytest
 import gaia.config
 from gaia.agents.base.model_features import (
     COMPACT,
+    FEATURE_LABELS,
     FEATURE_TOOLS,
     FULL,
     SPEECH_OUTPUT_TOOLS,
@@ -19,6 +20,7 @@ from gaia.agents.base.model_features import (
     features_for_model,
     platform_withheld_prompt,
     platform_withheld_tools,
+    withheld_features_prompt,
     withheld_tools,
 )
 from gaia.llm.lemonade_client import (
@@ -68,9 +70,39 @@ def test_every_feature_names_its_tools():
     assert set(FEATURE_TOOLS) == {f.name for f in fields(ModelFeatures)}
 
 
+def test_every_feature_has_a_label_to_tell_the_user():
+    assert set(FEATURE_LABELS) == {f.name for f in fields(ModelFeatures)}
+
+
+def test_a_full_model_is_told_of_no_missing_feature():
+    assert withheld_features_prompt(FULL) == ""
+
+
+def test_a_compact_model_is_told_what_it_lacks_and_to_say_so():
+    block = withheld_features_prompt(COMPACT)
+    assert "The model in use isn't offered" in block
+    for label in FEATURE_LABELS.values():
+        assert label in block
+    assert "larger model" in block
+    assert "shell" in block
+
+
 def test_full_withholds_nothing_and_compact_withholds_every_feature_tool():
     assert withheld_tools(FULL) == frozenset()
     assert withheld_tools(COMPACT) == frozenset().union(*FEATURE_TOOLS.values())
+
+
+def test_compact_keeps_every_memory_tool():
+    """Withheld, "forget everything you know about me" runs no tool and the model
+    claims memory was cleared while every fact stays on disk (#10933)."""
+    memory_tools = {
+        "remember",
+        "recall",
+        "update_memory",
+        "forget",
+        "forget_everything",
+    }
+    assert not withheld_tools(COMPACT) & memory_tools
 
 
 def test_the_email_feature_names_every_email_tool():

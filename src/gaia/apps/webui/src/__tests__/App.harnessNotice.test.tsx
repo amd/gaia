@@ -49,6 +49,7 @@ beforeEach(() => {
     mocked.getActiveRuns.mockResolvedValue({ session_ids: [], queued: [], awaiting_user: {} });
     mocked.getTunnelStatus.mockResolvedValue({ active: false } as never);
     mocked.requestWarmUp.mockResolvedValue({ state: 'ready' as const });
+    mocked.getWarmUp.mockResolvedValue({ state: 'ready' as const });
     mocked.getHarness.mockResolvedValue(LIGHT_UNTOLD);
     // First-run setup reads these.
     mocked.getSetupPlan.mockRejectedValue(new Error('no plan'));
@@ -95,7 +96,7 @@ describe('the Features mode notice in the app', () => {
         mocked.checkSetup.mockResolvedValue(MISSING);
         render(<App />);
         await advance(3_000);
-        expect(text()).toMatch(/Checking this PC|This PC is checked/);
+        expect(text()).toMatch(/Checking this PC|This PC is checked|This PC can run GAIA/);
         expect(text()).not.toContain(TITLE);
         expect(mocked.getHarness).not.toHaveBeenCalled();
     });

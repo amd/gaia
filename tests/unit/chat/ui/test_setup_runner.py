@@ -2461,6 +2461,44 @@ def test_a_second_timeout_on_model_retry_offers_a_redownload(monkeypatch):
     assert "would not load" in row["error"]
 
 
+def test_a_server_that_crashes_on_every_retest_never_offers_a_redownload(monkeypatch):
+    from gaia.installer import init_command
+
+    runner, _row = _extra_run(monkeypatch, "stuck", "It didn't finish")
+    crashed = init_command.ServerCrashed("The model server stopped during the test")
+    monkeypatch.setattr(
+        init_command,
+        "retest_model",
+        lambda client, model_id, job=None: (False, crashed, "stuck"),
+    )
+
+    for _ in range(2):
+        runner.download_model(_NoPullClient(), VOICE)
+        assert _wait_until(lambda: _models(runner)[VOICE]["state"] == "failed")
+
+    row = _models(runner)[VOICE]
+    assert row["error_kind"] == "stuck"
+    assert row["cause"] == "server_crashed"
+
+
+def test_a_crashed_test_row_keeps_its_cause(monkeypatch):
+    runner, _row = _extra_run(monkeypatch, "stuck", "It didn't finish")
+    with runner._lock:
+        runner._record_test(
+            runner._run,
+            {
+                "job": "voice",
+                "subject": VOICE,
+                "state": "failed",
+                "error": "stopped",
+                "kind": "stuck",
+                "cause": "server_crashed",
+            },
+        )
+    row = next(t for t in runner.status()["tests"] if t["subject"] == VOICE)
+    assert row["cause"] == "server_crashed"
+
+
 def test_a_passing_model_retest_clears_its_timeout_count(monkeypatch):
     from gaia.installer import init_command
 

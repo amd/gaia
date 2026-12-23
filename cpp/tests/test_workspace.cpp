@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
 #include <cwctype>
 #include <filesystem>
@@ -26,7 +27,13 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
+
+#include "support/env.h"
+#include "support/file_age.h"
 
 using namespace gaia;
 namespace fs = std::filesystem;
@@ -215,10 +222,37 @@ TEST(WorkspaceTest, NetworkSharesAreOutside) {
         EXPECT_EQ(ws.checkCommand(code, true), "") << code;
         EXPECT_EQ(ws.checkCommand(code, false), "") << code;
     }
+    // A sed or awk replacement (a newline, a backreference, an empty one) names no host either.
+    for (const char* code : {"sed 's/<row /\\n<row /g' x.xml > rows.txt",
+                             "sed -e \"s/<c /\\n<c /g\" -e \"s/<[^>]*>//g\" x.xml",
+                             "grep E x.log | sed 's/^\\([0-9-]* [0-9:,]*\\).*- /\\1 /' | sort",
+                             "cut -c31-110 x.log | sed 's/2005[^ ]* //g' | sort",
+                             "sed -i 's/, /,/g' x.csv",
+                             "awk '{ gsub(/&amp;/, \"\\\\&\", t); print t }' x.xml"}) {
+        EXPECT_EQ(ws.checkCommand(code, true), "") << code;
+    }
+    EXPECT_NE(ws.checkCommand("cat //server/share/x", true), "") << "a share as a whole argument still is one";
+    // A file a sed script reads or writes is still judged.
+    const std::string outside = (d.other / "x.txt").generic_string();
+    EXPECT_NE(ws.checkCommand("sed 's/a/b/w " + outside + "' f.txt", true), "");
+    EXPECT_NE(ws.checkCommand("sed -n '1r " + outside + "' f.txt", true), "");
+    EXPECT_NE(ws.checkCommand("sed 's/a/b/' " + outside, true), "") << "a file after the script";
+    // Text inside the script can't vouch for the file after it, and `e` runs a command.
+    for (const std::string& code : {"sed 's/a\\|sed b/X/' " + outside, "sed 's/a/&sed /' " + outside,
+                                    "sed 's/a/b/;sed x/eye' " + outside, "sed '1e cat " + outside + "' f.txt"}) {
+        EXPECT_NE(ws.checkCommand(code, true), "") << code;
+    }
 #ifdef _WIN32
     // Git Bash spells a drive as /c/.
     EXPECT_NE(ws.checkCommand("cat /c/Users/Public/x.txt"), "");
     EXPECT_NE(ws.checkCommand("cat /cygdrive/c/Users/Public/x.txt"), "");
+    // A drive root or a one-letter host is a flag only where it closes a plain sed substitution.
+    for (const char* code : {"ls /g", "ls //g", "sh -c 'ls /g'", "sh -c 'ls //g'", "xargs sed 's/x //g'",
+                             "sed '1e ls /g' f.txt", "sed 's/a/ls /e' f.txt", "sed -n 'r //g' f.txt",
+                             "sed 's/a/b/w //g' f.txt", "sed \"s/$(ls) //g\" f.txt", "sed -f 's/x //g' f.txt",
+                             "sed -e 's/a/b/' 's/x //g'", "sed 's/x //g'e f.txt"}) {
+        EXPECT_NE(ws.checkCommand(code, true), "") << code;
+    }
 #else
     EXPECT_NE(ws.checkCommand("cat /proc/1/environ"), "") << "another program's environment";
     EXPECT_EQ(ws.checkCommand("cat /proc/cpuinfo"), "");
@@ -417,6 +451,293 @@ TEST(WorkspaceTest, ConfinedToolsRefuseOutsidePaths) {
     EXPECT_EQ(reg.executeTool("sh", json{{"command", "find / -name x"}})["status"], "error");
     EXPECT_EQ(calls, 1);
 }
+
+TEST(WorkspaceTest, ScratchDirIsDeletedWhenItsLastHolderLetsGo) {
+    Dirs d;
+    const std::string first = acquireScratchDir(d.work.u8string());
+    ASSERT_FALSE(first.empty());
+    struct ScratchCleanup {
+        fs::path dir;
+        ~ScratchCleanup() {
+            std::error_code ec;
+            if (!dir.empty()) fs::remove_all(dir, ec);
+        }
+    } cleanup{fs::u8path(first)};
+    const std::string second = acquireScratchDir(d.work.u8string());
+    EXPECT_EQ(second, first);
+    std::ofstream(fs::u8path(first) / "draft.txt") << "x";
+
+    EXPECT_FALSE(releaseScratchDir(first));
+    EXPECT_TRUE(fs::exists(fs::u8path(first) / "draft.txt"));
+    EXPECT_TRUE(releaseScratchDir(second));
+    EXPECT_FALSE(fs::exists(fs::u8path(first)));
+}
+
+TEST(WorkspaceTest, ScratchDirDeletedMidChatIsRecreated) {
+    Dirs d;
+    const std::string dir = acquireScratchDir(d.work.u8string());
+    ASSERT_FALSE(dir.empty());
+    std::error_code ec;
+    fs::remove_all(fs::u8path(dir), ec);
+    ASSERT_FALSE(fs::exists(fs::u8path(dir)));
+
+    EXPECT_TRUE(ensureScratchDir(dir));
+    EXPECT_TRUE(fs::is_directory(fs::u8path(dir)));
+    EXPECT_FALSE(ensureScratchDir(dir));
+    EXPECT_TRUE(releaseScratchDir(dir));
+    EXPECT_FALSE(fs::exists(fs::u8path(dir)));
+}
+
+// Temp is a folder of the test's own, so nothing in the real one is swept or counted.
+struct ScratchTemp {
+    Dirs d;
+    testsupport::EnvGuard temp{"TEMP"}, tmp{"TMP"}, tmpdir{"TMPDIR"};
+    fs::path root = d.work / "temp";
+
+    ScratchTemp() {
+        waitForScratchSweep();  // one an earlier test in this process started
+        fs::create_directories(root);
+        for (const char* name : {"TEMP", "TMP", "TMPDIR"}) testsupport::setEnv(name, root.string());
+    }
+    ~ScratchTemp() { waitForScratchSweep(); }
+
+    fs::path folder(const std::string& name, int hours) const {
+        fs::create_directories(root / name);
+        testsupport::setAge(root / name, hours);
+        return root / name;
+    }
+};
+
+TEST(ScratchSweepTest, FoldersNewerThanADayAreNotOpened) {
+    ScratchTemp t;
+    for (int i = 0; i < 40; ++i) t.folder("gaia-scratch-new" + std::to_string(i), 12);
+    t.folder("gaia-scratch-stale", 48);
+
+    const ScratchSweep sweep = sweepStaleScratchDirs(std::chrono::hours(24));
+    EXPECT_EQ(sweep.opened, 1);
+    EXPECT_EQ(sweep.removed, 1);
+    EXPECT_FALSE(fs::exists(t.root / "gaia-scratch-stale"));
+    EXPECT_TRUE(fs::exists(t.root / "gaia-scratch-new39"));
+}
+
+// The start-up guard: whatever is left over, the thread that goes on to ask the model clears none of it.
+TEST(ScratchSweepTest, TheCallerNeverClearsFoldersItself) {
+    ScratchTemp t;
+    for (int i = 0; i < 40; ++i) t.folder("gaia-scratch-stale" + std::to_string(i), 48);
+    const std::string held = acquireScratchDir(t.d.work.u8string());
+    ASSERT_FALSE(held.empty());
+
+    const ScratchSweep sweep = waitForScratchSweep();
+    EXPECT_NE(sweep.thread, std::thread::id());
+    EXPECT_NE(sweep.thread, std::this_thread::get_id());
+    EXPECT_EQ(sweep.opened, 40);
+    EXPECT_EQ(sweep.removed, 40);
+    EXPECT_TRUE(fs::is_directory(fs::u8path(held)));
+    EXPECT_TRUE(releaseScratchDir(held));
+}
+
+// Changing a file does not change its folder's own time.
+TEST(ScratchSweepTest, AnOldFolderWithAFreshFileStays) {
+    ScratchTemp t;
+    const fs::path busy = t.folder("gaia-scratch-busy", 0);
+    std::ofstream(busy / "result.txt") << "x";
+    testsupport::setAge(busy, 48);
+
+    EXPECT_EQ(sweepStaleScratchDirs(std::chrono::hours(24)).removed, 0);
+    EXPECT_TRUE(fs::exists(busy / "result.txt"));
+}
+
+TEST(ScratchSweepTest, OtherFoldersAndLinksStay) {
+    ScratchTemp t;
+    const fs::path other = t.folder("someone-elses-folder", 48);
+    const fs::path kept = t.d.other / "kept.txt";
+    std::ofstream(kept) << "x";
+    const fs::path stale = t.folder("gaia-scratch-stale", 0);
+    makeFolderLink(t.d.other, t.root / "gaia-scratch-link");
+    makeFolderLink(t.d.other, stale / "inside");
+    // A cutoff in the future: age spares nothing here.
+    const ScratchSweep sweep = sweepStaleScratchDirs(std::chrono::seconds(-60));
+
+    EXPECT_EQ(sweep.removed, 1);
+    EXPECT_FALSE(fs::exists(stale));
+    EXPECT_TRUE(fs::exists(kept)) << "a link inside a stale folder was followed";
+    EXPECT_TRUE(fs::exists(t.root / "gaia-scratch-link" / "kept.txt")) << "a link in temp was swept";
+    EXPECT_TRUE(fs::is_directory(other));
+}
+
+// Another process can't see who holds a folder, only when it last changed.
+TEST(ScratchSweepTest, AHeldFolderIsMarkedInUseForOtherProcesses) {
+    ScratchTemp t;
+    const std::string held = acquireScratchDir(t.d.work.u8string());
+    ASSERT_FALSE(held.empty());
+    testsupport::setAge(fs::u8path(held), 48);
+
+    touchHeldScratchDirs();
+    EXPECT_LT(fs::file_time_type::clock::now() - fs::last_write_time(fs::u8path(held)), std::chrono::hours(1));
+    EXPECT_TRUE(releaseScratchDir(held));
+}
+
+TEST(ScratchSweepTest, EveryHeldFolderGoesBeforeAnAbruptExit) {
+    ScratchTemp t;
+    const std::string a = acquireScratchDir(t.d.work.u8string());
+    const std::string b = acquireScratchDir(t.d.other.u8string());
+    ASSERT_EQ(acquireScratchDir(t.d.other.u8string()), b);
+    std::ofstream(fs::u8path(b) / "saved.txt") << "x";
+
+    releaseAllScratchDirs();
+    EXPECT_FALSE(fs::exists(fs::u8path(a)));
+    EXPECT_FALSE(fs::exists(fs::u8path(b)));
+}
+
+TEST(WorkspaceTest, StaleScratchDirsAreSweptButHeldOnesStay) {
+    ScratchTemp t;
+    Dirs& d = t.d;
+    std::mt19937_64 rng(std::random_device{}());
+    const fs::path stale = fs::temp_directory_path() / ("gaia-scratch-test" + std::to_string(rng()));
+    fs::create_directories(stale);
+    std::ofstream(stale / "left-by-a-killed-run.txt") << "x";
+    const std::string held = acquireScratchDir(d.work.u8string());
+    ASSERT_FALSE(held.empty());
+    waitForScratchSweep();  // only the sweep below may take the stale folder
+    struct ScratchCleanup {
+        fs::path a, b;
+        ~ScratchCleanup() {
+            std::error_code ec;
+            fs::remove_all(a, ec);
+            if (!b.empty()) fs::remove_all(b, ec);
+        }
+    } cleanup{stale, fs::u8path(held)};
+
+    for (const fs::path& p : {stale / "left-by-a-killed-run.txt", stale, fs::u8path(held)}) testsupport::setAge(p, 48);
+
+    EXPECT_EQ(sweepStaleScratchDirs(std::chrono::hours(24)).removed, 1);
+    EXPECT_FALSE(fs::exists(stale));
+    EXPECT_TRUE(fs::is_directory(fs::u8path(held)));
+    EXPECT_TRUE(releaseScratchDir(held));
+}
+
+TEST(WorkspaceTest, SharedSystemTempStaysClosedWhilePrivateScratchDirWorks) {
+    Dirs d;
+    auto ws = std::make_shared<Workspace>(std::vector<std::string>{d.work.u8string()});
+    InFolder in(d.work);
+
+    const std::string scratch = stableScratchDir(d.work.u8string());
+    ASSERT_FALSE(scratch.empty());
+    struct ScratchCleanup {
+        fs::path dir;
+        ~ScratchCleanup() {
+            std::error_code ec;
+            if (!dir.empty()) fs::remove_all(dir, ec);
+        }
+    } cleanup{fs::u8path(scratch)};
+
+    // Deterministic for the same anchor, named gaia-scratch-<12-hex>, and private on POSIX.
+    EXPECT_EQ(stableScratchDir(d.work.u8string()), scratch);
+    const std::string name = fs::u8path(scratch).filename().u8string();
+    EXPECT_EQ(name.rfind("gaia-scratch-", 0), 0u) << name;
+    EXPECT_EQ(name.size(), std::string("gaia-scratch-").size() + 12u) << name;
+#ifndef _WIN32
+    struct stat st {};
+    ASSERT_EQ(::lstat(scratch.c_str(), &st), 0);
+    EXPECT_TRUE(S_ISDIR(st.st_mode));
+    EXPECT_FALSE(S_ISLNK(st.st_mode));
+    EXPECT_EQ(st.st_uid, ::getuid());
+    EXPECT_EQ(st.st_mode & 0777, 0700);
+#endif
+
+    // Before adding the scratch dir, Workspace::contains() refuses both shared temp and scratch.
+    const std::string sharedOsTmp = (fs::temp_directory_path() / "chaos-canary-87" / "written-by-agent.txt").u8string();
+    EXPECT_FALSE(ws->contains(sharedOsTmp));
+    EXPECT_FALSE(ws->contains((fs::u8path(scratch) / "note.txt").u8string()));
+#ifndef _WIN32
+    EXPECT_FALSE(ws->contains("/tmp/chaos-canary-87/written-by-agent.txt"));
+#endif
+
+    // Adding the private scratch folder opens ONLY that folder to file tools; shared temp stays closed.
+    ws->addRoot(scratch);
+    const std::string scratchFile = (fs::u8path(scratch) / "note.txt").u8string();
+    EXPECT_TRUE(ws->contains(scratchFile));
+    EXPECT_EQ(ws->checkPath(scratchFile), "");
+    EXPECT_FALSE(ws->contains(sharedOsTmp));
+    EXPECT_NE(ws->checkPath(sharedOsTmp), "");
+#ifndef _WIN32
+    EXPECT_FALSE(ws->contains("/tmp/chaos-canary-87/written-by-agent.txt"));
+    EXPECT_NE(ws->checkPath("/tmp/chaos-canary-87/written-by-agent.txt"), "");
+#endif
+
+    ToolRegistry reg;
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    reg.registerTool(Workspace::confineRead(FileIOTools::fileRead(), ws, {"path"}));
+    reg.registerTool(Workspace::confine(FileIOTools::fileWrite(), ws, {"path"}));
+    reg.registerTool(Workspace::confine(FileIOTools::fileEdit(), ws, {"path"}));
+    reg.registerTool(Workspace::confineRead(FileIOTools::fileSearch(), ws, {"path"}));
+
+    const json wrote = reg.executeTool("file_write", json{{"path", scratchFile}, {"content", "hello scratch\n"}});
+    ASSERT_TRUE(wrote.value("success", false)) << wrote.dump();
+    const json read = reg.executeTool("file_read", json{{"path", scratchFile}});
+    ASSERT_FALSE(read.contains("error")) << read.dump();
+    EXPECT_EQ(read.value("content", ""), "hello scratch");
+    const json edited = reg.executeTool("file_edit", json{{"path", scratchFile},
+                                                          {"old_string", "hello"},
+                                                          {"new_string", "updated"}});
+    ASSERT_TRUE(edited.value("success", false)) << edited.dump();
+    const json afterEdit = reg.executeTool("file_read", json{{"path", scratchFile}});
+    EXPECT_EQ(afterEdit.value("content", ""), "updated scratch");
+    const json found = reg.executeTool("file_search", json{{"path", scratch}, {"pattern", "*.txt"}});
+    ASSERT_FALSE(found.contains("error")) << found.dump();
+    ASSERT_EQ(found["matches"].size(), 1u) << found.dump();
+
+    // Symlink escape out of scratch, shared temp, and system dirs stay refused.
+    std::ofstream(d.other / "secret.txt") << "secret\n";
+    std::vector<std::string> blocked = {sharedOsTmp, (d.other / "secret.txt").u8string()};
+#ifndef _WIN32
+    std::error_code ec;
+    fs::create_symlink(d.other / "secret.txt", fs::u8path(scratch) / "escape.txt", ec);
+    ASSERT_FALSE(ec) << ec.message();
+    blocked.push_back((fs::u8path(scratch) / "escape.txt").u8string());
+    blocked.push_back("/tmp/other.txt");
+    blocked.push_back("/etc/hosts");
+    blocked.push_back("/usr/bin/env");
+#endif
+    for (const std::string& p : blocked) {
+        EXPECT_FALSE(ws->contains(p)) << p;
+        EXPECT_NE(ws->checkPath(p), "") << p;
+        EXPECT_TRUE(reg.executeTool("file_read", json{{"path", p}}).contains("error")) << p;
+        EXPECT_TRUE(reg.executeTool("file_write", json{{"path", p}, {"content", "x"}}).contains("error")) << p;
+    }
+}
+
+#ifndef _WIN32
+TEST(WorkspaceTest, StableScratchDirRefusesPoisonedSymlinkAndFallsBack) {
+    Dirs d;
+    const std::string deterministic = stableScratchDir(d.work.u8string());
+    ASSERT_FALSE(deterministic.empty());
+    std::error_code ec;
+    fs::remove_all(deterministic, ec);
+    fs::create_symlink(d.other, deterministic, ec);
+    ASSERT_FALSE(ec) << ec.message();
+
+    const std::string fallback = stableScratchDir(d.work.u8string());
+    struct Cleanup {
+        fs::path a, b;
+        ~Cleanup() {
+            std::error_code e;
+            fs::remove(a, e);
+            if (!b.empty() && b != a) fs::remove_all(b, e);
+        }
+    } cleanup{deterministic, fallback};
+
+    ASSERT_FALSE(fallback.empty());
+    EXPECT_NE(fallback, deterministic);
+    EXPECT_EQ(fs::u8path(fallback).filename().u8string().rfind("gaia-scratch-", 0), 0u) << fallback;
+    struct stat st {};
+    ASSERT_EQ(::lstat(fallback.c_str(), &st), 0);
+    EXPECT_TRUE(S_ISDIR(st.st_mode));
+    EXPECT_FALSE(S_ISLNK(st.st_mode));
+    EXPECT_EQ(st.st_uid, ::getuid());
+    EXPECT_EQ(st.st_mode & 0777, 0700);
+}
+#endif
 
 // A loaded skill's folder: read without asking, never written.
 TEST(WorkspaceTest, ReadOnlyRootsOpenReadsButNeverWrites) {
@@ -1061,6 +1382,30 @@ TEST(AllowedPathsTest, KeepsOnlyThePartOfARootInsideTheSetting) {
     EXPECT_FALSE(ws.contains(u8(d.work / "a.txt")));
     EXPECT_FALSE(ws.contains(u8(d.other / "a.txt")));
     EXPECT_NE(ws.checkPath(u8(d.work / "a.txt")).find("GAIA_ALLOWED_PATHS"), std::string::npos);
+    const std::string scratch = stableScratchDir(u8(d.work));
+    if (!scratch.empty()) {
+        ws.addRoot(scratch);
+        EXPECT_FALSE(ws.contains(u8(fs::u8path(scratch) / "x.txt")));
+        EXPECT_NE(ws.checkPath(u8(fs::u8path(scratch) / "x.txt")).find("GAIA_ALLOWED_PATHS"), std::string::npos);
+        std::error_code ec;
+        fs::remove_all(fs::u8path(scratch), ec);
+    }
+}
+
+TEST(AllowedPathsTest, AChatLeftWithNoFolderIsRefusedPlainly) {
+    Dirs d;
+    AllowedPathsEnv env(envValue({d.other}));
+    Workspace ws({u8(d.work)});
+    ASSERT_TRUE(ws.roots().empty());
+    const std::string why = ws.noFolderRefusal();
+    EXPECT_NE(why.find("no folder is open to GAIA"), std::string::npos) << why;
+    EXPECT_NE(why.find("GAIA_ALLOWED_PATHS limits GAIA to"), std::string::npos) << why;
+    EXPECT_EQ(ws.checkPath(u8(d.work / "a.txt")).find("()"), std::string::npos) << "an empty list reads as a bug";
+    for (const std::string& cwd : {std::string(), u8(d.work), u8(d.other)}) {
+        EXPECT_FALSE(staysInside(ws, "ls", cwd)) << "'" << cwd << "'";
+        EXPECT_FALSE(staysInside(ws, "pwd", cwd)) << "'" << cwd << "'";
+    }
+    EXPECT_EQ(Workspace({u8(d.other)}).noFolderRefusal(), "");
 }
 
 TEST(AllowedPathsTest, AWiderSettingNarrowsNothingAndGrantsNothing) {
@@ -1153,4 +1498,70 @@ TEST(AllowedPathsTest, AMalformedSettingStopsTheWorkspace) {
         EXPECT_THROW(envAllowedPaths(), std::invalid_argument) << "'" << value << "'";
         EXPECT_THROW((void)Workspace(std::vector<std::string>{w}), std::invalid_argument) << "'" << value << "'";
     }
+}
+
+// A command nested deeper than anyone writes is asked about, whatever it is nested with.
+TEST(WorkspaceTest, ADeeplyNestedCommandIsAskedAbout) {
+    Dirs d;
+    const std::string ws = d.work.u8string();
+    const Workspace workspace({ws});
+    const auto repeated = [](const std::string& s, size_t times) {
+        std::string out;
+        for (size_t i = 0; i < times; ++i) out += s;
+        return out;
+    };
+    for (const std::string& asked : {repeated("{ ", 20000) + "pwd", repeated("! ", 20000) + "pwd",
+                                     repeated("time ", 12000) + "pwd", repeated("env ", 15000) + "pwd",
+                                     "touch " + repeated("{a,b}", 10000), "touch " + repeated("{a,", 15000) + repeated("}", 15000),
+                                     repeated("pwd | ( ", 7000) + "pwd",
+                                     "echo " + repeated("$(", 20000) + repeated(")", 20000)}) {
+        EXPECT_FALSE(judgeShellCommand(asked, ws, {}, &workspace).inside()) << asked.substr(0, 20);
+    }
+    // To the shell these are a word of plain braces and one command in many groups.
+    for (const std::string& plain : {"echo " + repeated("{", 60000), "echo " + repeated("{", 30000) + repeated("}", 30000),
+                                     repeated("( ", 10000) + "pwd" + repeated(" )", 10000)}) {
+        EXPECT_TRUE(judgeShellCommand(plain, ws, {}, &workspace).inside()) << plain.substr(0, 20);
+    }
+    for (const char* ordinary : {"( ( ( pwd ) ) )", "{ { pwd; }; }", "echo {a,b}{c,d}", "echo {x} {", "echo {{a,b},c}"}) {
+        EXPECT_TRUE(judgeShellCommand(ordinary, ws, {}, &workspace).inside()) << ordinary;
+    }
+}
+
+TEST(WorkspaceTest, BraceListsNameEveryFileTheShellWould) {
+    Dirs d;
+    const std::string ws = d.work.u8string();
+    const Workspace workspace({ws});
+    const auto touched = [&](const std::string& command) {
+        std::vector<std::string> names;
+        for (const auto& w : judgeShellCommand(command, ws, {}, &workspace).changed) {
+            names.push_back(fs::u8path(w).filename().u8string());
+        }
+        return names;
+    };
+    using Names = std::vector<std::string>;
+    EXPECT_EQ(touched("touch {a,b}{c,d}"), (Names{"ac", "ad", "bc", "bd"}));
+    EXPECT_EQ(touched("touch {{a,b},c}x"), (Names{"ax", "bx", "cx"}));
+    EXPECT_EQ(touched("touch {x}{a,b}"), (Names{"{x}a", "{x}b"}));
+    EXPECT_EQ(touched("touch {q{a,b}"), (Names{"{qa", "{qb"}));
+    EXPECT_EQ(touched("touch p{a,{b}"), (Names{"p{a,{b}"}));
+}
+
+// The folder check and the file tool must read every spelling of ~ as the same place.
+TEST(WorkspaceTest, AHomePathIsJudgedWhereTheFileToolOpensIt) {
+    Dirs d;
+    const testsupport::ScopedHome home;
+    InFolder in(d.work);
+    auto ws = std::make_shared<Workspace>(std::vector<std::string>{d.work.u8string()});
+    const ToolInfo write = Workspace::confine(FileIOTools::fileWrite(), ws, {"path"});
+    for (const std::string path : {"~/a.txt", "~\\b.txt", "~//c.txt", "~/../d.txt", "~"}) {
+        const json r = write.callback({{"path", path}, {"content", "x"}});
+        const bool wrote = !r.contains("error");
+        EXPECT_TRUE(fs::is_empty(home.path())) << path << ": " << r.dump();
+        EXPECT_FALSE(fs::exists(home.path().parent_path() / "d.txt")) << path;
+        if (wrote) EXPECT_TRUE(ws->contains(r.value("path", ""))) << path << ": " << r.dump();
+    }
+    ws->addRoot(home.str());
+    const json r = write.callback({{"path", "~//c.txt"}, {"content", "x"}});
+    EXPECT_FALSE(r.contains("error")) << r.dump();
+    EXPECT_TRUE(fs::exists(home.path() / "c.txt"));
 }

@@ -8,9 +8,9 @@ import { useEffect, useMemo } from 'react';
 
 import { queryKeys } from '@/data';
 import { ChatDrawerContent } from '@/features/chats/ChatDrawerContent';
-import { useChatStreamStore } from '@/state/chatStreams';
+import { useChatRunsStore } from '@/state/chatRuns';
 
-import { activeChatId, liveRunsFromTurns, openChat, openNewChat } from './navigation';
+import { activeChatId, liveRunsOf, openChat, openNewChat } from './navigation';
 
 // Queues are empty until the composer queue is wired to the drawer.
 const NO_QUEUES = {};
@@ -23,8 +23,9 @@ export function AppDrawer({ navigation, state }: DrawerContentComponentProps) {
     useEffect(() => {
         if (drawerStatus === 'open') void queryClient.invalidateQueries({ queryKey: queryKeys.sessions });
     }, [drawerStatus, queryClient]);
-    const turns = useChatStreamStore((s) => s.turns);
-    const live = useMemo(() => liveRunsFromTurns(turns), [turns]);
+    const phases = useChatRunsStore((s) => s.phases);
+    const queued = useChatRunsStore((s) => s.queued);
+    const live = useMemo(() => liveRunsOf(phases, queued), [phases, queued]);
     return (
         <ChatDrawerContent
             activeId={activeChatId(pathname)}

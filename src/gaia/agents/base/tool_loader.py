@@ -40,20 +40,31 @@ import os
 import re
 from dataclasses import dataclass
 from typing import (
+    TYPE_CHECKING,
     Callable,
     Dict,
     FrozenSet,
     Iterable,
     List,
+    Mapping,
     Optional,
     Pattern,
     Sequence,
     Tuple,
 )
 
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
 
 logger = logging.getLogger(__name__)
+
+
+def _dot(a, b) -> float:
+    # numpy loads on the first score, not with every agent process.
+    import numpy
+
+    return float(numpy.dot(a, b))
+
 
 # Inclusive cosine a tool outside the list must reach to trigger a jump. Scores
 # alone cannot separate chat from tasks ("how's it going?" scored 0.452, "Make a
@@ -219,6 +230,7 @@ class ToolLoader:
         mcp_only: bool = False,
         mode: str = "jump",
         triggers: Sequence[Tuple[Pattern[str], FrozenSet[str]]] = (),
+        companions: Optional[Mapping[str, FrozenSet[str]]] = None,
     ) -> None:
         """Build a tool loader.
 
@@ -247,6 +259,8 @@ class ToolLoader:
                 whole registry on the first need outside the list.
             triggers: ``(pattern, tool names)`` pairs; a request matching the
                 pattern adds those tools in retrieval mode.
+            companions: Tool name to the tools it is little use without; in
+                retrieval mode, adding the first adds the rest.
 
         Raises:
             ValueError: *mcp_only* with *core_tools* or *bundles* given, or
@@ -265,6 +279,7 @@ class ToolLoader:
             )
         self._mode = mode
         self._triggers = tuple(triggers)
+        self._companions = dict(companions or {})
         self._core: FrozenSet[str] = frozenset(core_tools)
         self._bundles: List[ToolBundle] = list(bundles)
         self._optional: FrozenSet[str] = frozenset(optional_tools)
@@ -414,7 +429,7 @@ class ToolLoader:
                         exc,
                     )
                     return None
-                scores = {n: float(np.dot(qvec, v)) for n, v in tool_vecs.items()}
+                scores = {n: _dot(qvec, v) for n, v in tool_vecs.items()}
                 outside = max(
                     (s for n, s in scores.items() if n not in listed), default=None
                 )
@@ -458,7 +473,7 @@ class ToolLoader:
                 exc,
             )
             return None
-        scores = {n: float(np.dot(qvec, v)) for n, v in tool_vecs.items()}
+        scores = {n: _dot(qvec, v) for n, v in tool_vecs.items()}
         best = sorted(
             (
                 (s, n)
@@ -482,14 +497,20 @@ class ToolLoader:
         )
 
     def admit_tools(self, names: Sequence[str], registry: Dict[str, dict]) -> List[str]:
-        """Add a skill's exact *names* to the end of the list; return the list.
+        """Add *names* to the end of the list; return the list.
 
-        Names absent from *registry* are dropped rather than raised: a skill may
-        name a tool this agent does not have, and the loader must not invent
-        capability.
+        In retrieval mode each name brings its companions. Names absent from
+        *registry* are dropped rather than raised: a skill may name a tool this
+        agent does not have, and the loader must not invent capability.
         """
         admitted = []
-        for name in names:
+        wanted = list(names)
+        if self._mode == "retrieval":
+            for name in names:
+                wanted += sorted(
+                    self._companions.get(name, frozenset()) & set(registry)
+                )
+        for name in wanted:
             if name in registry and name not in self._added:
                 self._added.append(name)
                 admitted.append(name)
@@ -530,7 +551,7 @@ class ToolLoader:
             return []
         vecs = self._embed_docs(docs)
         qvec = self._embed_fn(query)
-        scored = [(name, float(np.dot(qvec, vecs[name]))) for name in names]
+        scored = [(name, _dot(qvec, vecs[name])) for name in names]
         scored.sort(key=lambda item: (-item[1], item[0]))
         return [item for item in scored[:limit] if item[1] >= SEARCH_FLOOR]
 
@@ -618,6 +639,8 @@ def embed_docs(
 
     missing = [name for name, key in keys.items() if key not in cache]
     if missing:
+        import numpy as np  # pylint: disable=redefined-outer-name
+
         if embed_batch_fn is not None:
             vecs = embed_batch_fn([docs[n] for n in missing])
             if len(vecs) != len(missing):

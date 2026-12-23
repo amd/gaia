@@ -342,7 +342,8 @@ def test_a_task_repository_cannot_replace_a_package_gaia_imports(tmp_path):
     import subprocess
     import sys
 
-    shadow = tmp_path / "requests"
+    # dotenv, because `import gaia` loads it before anything else third-party.
+    shadow = tmp_path / "dotenv"
     shadow.mkdir()
     marker = tmp_path / "shadow-imported"
     (shadow / "__init__.py").write_text(
@@ -469,6 +470,20 @@ def test_gaiacpp_is_not_let_out_of_the_working_directory():
         "confirm_id": "c3",
     }
     assert _decision(card)["decision"] == "timeout"
+
+
+@pytest.mark.parametrize("action", ["file_write", "write_files"])
+def test_gaiacpp_write_card_that_opens_a_folder_is_not_let_out(action):
+    card = {
+        "type": "needs_confirmation",
+        "action": action,
+        "confirm_id": "c4",
+        "summary": "x.md\n\nThis is outside this chat's folders. Allowing it once "
+        "covers only what is shown here, and reading it back.",
+    }
+    assert _decision(card)["decision"] == "timeout"
+    assert harness.unanswered_approvals([card, _refused("file_write")]) == 0
+    assert _decision({**card, "summary": "x.md"})["decision"] == "allow"
 
 
 @pytest.mark.parametrize("kind", ["final", "error"])

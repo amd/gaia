@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "keys": [
+    {
+      "key_id": "51f413486be3f2fb300a705d4e2a1052",
+      "public_key": "LT9mkB/NzwsVJMofJ9u9B1IkG/rcKbUmDdXnEmvZLYk=",
+      "publisher": "Test Publisher",
+      "role": "publisher"
+    }
+  ]
+}

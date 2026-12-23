@@ -17,6 +17,32 @@ How Lemonade Server installs on each platform:
   flag and no environment variable for it. GAIA sends the window with every
   ``/load`` instead.
 
+Detection precedence (the contract the PowerShell mirrors cite):
+
+1. The ``LEMONADE_SERVER_PATH`` env override, used verbatim, with
+   no existence check (a missing file fails launch).
+2. The modern canonical install per OS: Windows
+   ``%LOCALAPPDATA%\\lemonade_server\\bin\\LemonadeServer.exe`` (client
+   ``lemonade.exe`` alongside), Linux ``/usr/bin/lemonade`` (daemon
+   ``/usr/bin/lemond``), macOS ``/usr/local/bin/lemond`` then
+   ``/opt/homebrew/bin/lemond`` (client ``lemonade`` alongside).
+3. macOS only: ``lemond`` on PATH under a non-standard prefix. Windows and
+   Linux have no PATH fallback, and a lone legacy ``lemonade-server``
+   binary is not a supported install.
+
+The PowerShell sites (the install-lemonade CI action,
+``ensure-lemonade-running.ps1`` and ``reset-lemonade.ps1``) mirror steps
+1 and 2 in pure PowerShell, because they run before GAIA is pip-installed
+or on machines where it may not be installed yet. One exception:
+``ensure-lemonade-running.ps1`` falls through to its probes when its
+env-defaulted ``-ServerExe`` override is missing. After the modern
+canonical path they probe documented extra Windows layouts this module
+does not: the MSI dir ``%ProgramFiles%\\Lemonade Server\\bin`` and its
+x86 twin, and the SYSTEM-profile ``lemonade_server\\bin`` used on CI
+runners. Only the CI action then falls back to legacy
+``lemonade-server`` names and PATH, so it can detect a drifted install
+and reconcile it to the pinned version.
+
 This module is the single shared primitive for detecting which tooling is
 installed and how to launch it; the installer
 (`gaia.installer`) and the runtime client (`gaia.llm.lemonade_client`)

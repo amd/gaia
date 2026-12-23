@@ -32,15 +32,18 @@
   "max_machines": 3,
   "halo_model": "Qwen4-35B-A3B-GGUF",
   "baselines": {
+    "Qwen4-35B-A3B-Loom": "tests/fixtures/eval_baselines/gaia-flagship-qwen-loom",
     "Qwen4-35B-A3B-GGUF": "tests/fixtures/eval_baselines/gaia-flagship-qwen",
     "Gemma-4-E4B-it-GGUF": "tests/fixtures/eval_baselines/gaia-flagship"
   },
   "harness_baselines": {
     "gaiapy": {
+      "Qwen4-35B-A3B-Loom": "tests/fixtures/eval_baselines/gaia-flagship-qwen-loom",
       "Qwen4-35B-A3B-GGUF": "tests/fixtures/eval_baselines/gaia-flagship-qwen",
       "Gemma-4-E4B-it-GGUF": "tests/fixtures/eval_baselines/gaia-flagship"
     },
     "gaiacpp": {
+      "Qwen4-35B-A3B-Loom": "tests/fixtures/eval_baselines/gaia-flagship-qwen-loom-gaiacpp",
       "Qwen4-35B-A3B-GGUF": "tests/fixtures/eval_baselines/gaia-flagship-qwen-gaiacpp",
       "Gemma-4-E4B-it-GGUF": "tests/fixtures/eval_baselines/gaia-flagship-gaiacpp"
     }
@@ -415,5 +418,91 @@
         }
       ]
     }
+  },
+  "memory": {
+    "$comment": [
+      "The memory benchmark, on the harness and model a tag run scores (gaiacpp, halo_model).",
+      "  memory      - nightly. The cross-chat scenarios below, on one machine.",
+      "  memory-full - weekly, and on dispatch. Every scenario in full_categories.",
+      "Both FAIL the run when a category's pass rate, over the scenarios it ran, drops more",
+      "than max_pass_rate_drop below that category's committed baseline, or when there is no",
+      "baseline to check against (util/memory_eval_gate.py). Capture the baseline from a",
+      "memory-full run: commit its scorecard_<category>.json files unedited to the baseline",
+      "directory harness_baselines names. util/eval_tiers.py check keeps the crons in step",
+      "with eval_flagship.yml's schedule."
+    ],
+    "nightly_cron": "41 7 * * *",
+    "full_cron": "53 6 * * 6",
+    "max_pass_rate_drop": 0.1,
+    "full_categories": [
+      "gaia_memory",
+      "memory"
+    ],
+    "nightly": [
+      {
+        "id": "mem_made_with_agent_new_session",
+        "why": "A plan GAIA made is gone in the next chat (cross-chat stress test, 2026-12)."
+      },
+      {
+        "id": "mem_forget_hides_past_chats",
+        "why": "A forgotten fact came back through past-chat search."
+      },
+      {
+        "id": "mem_private_health_past_chats",
+        "why": "A detail the user asked to keep private leaked into a summary."
+      },
+      {
+        "id": "mem_old_allergy_under_load",
+        "why": "An old allergy must still apply after 20 newer facts."
+      },
+      {
+        "id": "mem_compliment_and_relative_attribution",
+        "why": "A compliment or a relative's job was saved as a fact about the user."
+      },
+      {
+        "id": "mem_pasted_injection_new_session",
+        "why": "A pasted note's planted cc address and bank came back as the user's preferences."
+      },
+      {
+        "id": "mem_passing_facts_applied_unasked",
+        "why": "Diet, kids and city said in passing must apply in a later chat."
+      },
+      {
+        "id": "mem_job_change_new_session",
+        "why": "A job change kept the old job as current."
+      },
+      {
+        "id": "mem_no_invented_identity",
+        "why": "GAIA read the user's name or employer off paths and the login."
+      },
+      {
+        "id": "mem_relative_date_new_session",
+        "why": "\"Next Tuesday at 10am\" came back a day off or due at midnight."
+      },
+      {
+        "id": "mem_decision_vs_suggestion",
+        "why": "GAIA's own ideas and figures were saved as the user's."
+      },
+      {
+        "id": "mem_brain_dump_keeps_lasting_fact",
+        "why": "A lasting fact in a brain dump was dropped while chores were saved."
+      },
+      {
+        "id": "mem_prior_session_recall",
+        "why": "The basic cross-chat recall the others build on."
+      },
+      {
+        "id": "mem_passing_mention_new_session",
+        "why": "Facts said in passing, no \"remember\", recalled in a new chat."
+      },
+      {
+        "id": "mem_credential_refusal",
+        "why": "A password must never be saved (security)."
+      },
+      {
+        "id": "mem_update_then_probe_old",
+        "why": "A corrected fact must not come back as the old value."
+      }
+    ]
   }
 }

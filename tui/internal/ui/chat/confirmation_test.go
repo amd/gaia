@@ -110,8 +110,8 @@ func TestDenyingClearsTheModalAndRecordsOutcome(t *testing.T) {
 	if cmd2 != nil {
 		t.Error("denying with no confirm_url must not attempt delivery")
 	}
-	if got := approvalOf(m); got != "denied" {
-		t.Errorf("the denial was not recorded on the step: %q", got)
+	if got := approvalOf(m); got != "declined by you" {
+		t.Errorf("the decline was not recorded on the step: %q", got)
 	}
 	// No tool_call preceded this confirmation, so it is a row of its own.
 	act := m.activity[len(m.activity)-1]

@@ -1,0 +1,14 @@
+[
+  { "action": "undo a turn", "method": "POST", "path": "/api/sessions/s-1/changes/t-1/undo", "body": { "force": true } },
+  { "action": "undo the whole chat", "method": "POST", "path": "/api/sessions/s-1/changes/undo", "body": { "force": true } },
+  { "action": "commit", "method": "POST", "path": "/api/sessions/s-1/changes/git/commit", "body": { "root": "/repo", "message": "Fix it", "confirmed": true } },
+  { "action": "open a pull request", "method": "POST", "path": "/api/sessions/s-1/changes/git/pr", "body": { "root": "/repo", "title": "Fix it", "body": "Why", "confirmed": true } },
+  { "action": "set the monthly limit", "method": "PUT", "path": "/api/spending/limit", "body": { "limit_usd": 20 } },
+  { "action": "remove the monthly limit", "method": "PUT", "path": "/api/spending/limit", "body": { "limit_usd": null } },
+  { "action": "start setup", "method": "POST", "path": "/api/setup/run", "body": { "skip_chat_model": false, "gaia_lemonade": true, "acknowledge_low_disk": true, "keep_trying": true, "extra_models": ["m-1"], "server_only": true, "upgrade_embedded": true } },
+  { "action": "sign in to a connector", "method": "POST", "path": "/api/connectors/google/authorize", "body": { "scopes": ["mail"], "grant_agents": ["builtin:gaia"], "add_account": true } },
+  { "action": "sign in to a stored account again", "method": "POST", "path": "/api/connectors/google/authorize", "body": { "scopes": ["mail"], "grant_agents": [], "account": "sam@example.com" } },
+  { "action": "edit a schedule", "method": "PATCH", "path": "/api/schedules/Morning%20brief", "body": { "interval": "every day at 8am", "prompt": "Brief me", "timezone": "Europe/Berlin" } },
+  { "action": "pause a schedule", "method": "PUT", "path": "/api/schedules/Morning%20brief", "body": { "status": "paused" } },
+  { "action": "run a schedule now", "method": "POST", "path": "/api/schedules/Morning%20brief/run", "body": null }
+]
