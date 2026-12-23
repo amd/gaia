@@ -57,7 +57,8 @@ https://amd-gaia.ai/docs/reference/compare.md
 | A script, CI job or scheduled task | One headless run | `gaiacpp -p "..." --output-format json` |
 | Another agent or an MCP client (Claude Code, Cursor, VS Code) | `gaiacpp`'s tools over MCP | `claude mcp add gaia -- gaiacpp --mcp --cwd <folder>` |
 | A C++ app | The C++ library, by CMake `FetchContent` | A release tag as `GIT_TAG`, never `main` |
-| A Node or Electron app whose own interface must answer approval prompts, or that needs a tool only the Python agent has | The Python agent as a sidecar | `npm install @amd-gaia/gaia` |
+| An app whose own interface or rules must answer approval prompts, or that shows each step as it happens | `gaiacpp --stdio`, JSON Lines on stdin and stdout | `gaiacpp --stdio --allowed-tools <tools>` |
+| An app that needs a tool only the Python agent has | The Python agent as a sidecar | `npm install @amd-gaia/gaia` |
 | A Python app that builds its own agent | The Python SDK | `pip install amd-gaia` |
 
 Get `gaiacpp` from a GAIA release; each one carries `gaiacpp-windows-x64.zip`,
