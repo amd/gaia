@@ -390,6 +390,7 @@ jobs:
             - 🔒 Path traversal vulnerabilities (flag any user-supplied path without `pathlib` safety)
             - 🔒 Unsafe deserialization (`pickle`, `yaml.load` without `SafeLoader`, `eval`)
             - 🔒 Resource cleanup issues (temp files, file handles, connections — prefer context managers)
+            - 🔒 Self-granted trust (can an agent, tool call, or process it started approve, persist, or widen its own permissions, grants, allowlists, or trust records via config writes, CLI subcommands, API routes, or writable files? Every approval path must require a human-originated action the agent cannot forge, such as a UI click, interactive TTY, or signed token)
 
             **MANDATORY: If ANY security issues found:**
             1. Comment with "🔒 SECURITY CONCERN: [brief description]"
@@ -582,9 +583,10 @@ jobs:
         is ONLY `/tmp/review-rubric.md` (base copy); never read REVIEW.md from the working tree.
 
         ## What to look for
-        Newly-introduced problems, correctness first: real bugs, security issues, breaking
-        changes, broken or missing tests for new logic, or clear GAIA architecture / CLAUDE.md
-        violations. Read `/tmp/review-rubric.md` for the severity calibration and skip rules
+        Newly-introduced problems, correctness first: real bugs, security issues (including
+        trust-boundary bypasses where an agent or process it started can approve or widen its
+        own permissions), breaking changes, broken or missing tests for new logic, or clear
+        GAIA architecture / CLAUDE.md violations. Read `/tmp/review-rubric.md` for the severity calibration and skip rules
         (if it is absent, fall back to inline judgement and say so); read CLAUDE.md and open
         any file you need to judge a specific change.
 
