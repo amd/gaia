@@ -2848,6 +2848,9 @@ TEST_F(GaiacppCli, ALocalModelRunsAtTheContextSizeTheUserChoseInGaia) {
         bench::MockLlmServer mock;
         mock.setModelsList(R"({"data":[
             {"id":"mock-model","recipe":"llamacpp","downloaded":true},
+            {"id":"other-model","recipe":"llamacpp","downloaded":true},
+            {"id":"Qwen4-35B-A3B-GGUF","recipe":"llamacpp","downloaded":true},
+            {"id":"Qwen3-8B-GGUF","recipe":"llamacpp","downloaded":true},
             {"id":"short-model","recipe":"llamacpp","downloaded":true,"max_context_window":40960},
             {"id":"venice.fast","recipe":"cloud","cloud_provider":"venice","max_context_window":200000},
             {"id":"fireworks.big","recipe":"cloud","max_context_window":200000}]})");
