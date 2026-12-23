@@ -1800,10 +1800,9 @@ class GaiaAgent(
 
     def _saved_preference_wants_short(self) -> bool:
         # A saved "keep it short" sits in the system prompt, which the note beside the question would outweigh.
-        store = getattr(self, "_memory_store", None)
-        if store is None:
+        if self._memory_off():
             return False
-        saved = store.get_by_category("preference", limit=50)
+        saved = self._memory_store.get_by_category("preference", limit=50)
         return any(prefers_short_answers(row["content"]) for row in saved)
 
     def get_memory_dynamic_context(self) -> str:

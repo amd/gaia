@@ -294,6 +294,19 @@ def test_with_memory_off_the_advice_note_still_comes(monkeypatch):
     assert ADVICE_NOTE in _with_turn_context(monkeypatch, agent, asked)
 
 
+def test_an_incognito_chat_does_not_read_saved_preferences(monkeypatch):
+    from gaiapy.agent import ADVICE_NOTE
+
+    class _Unread:
+        def get_by_category(self, category, limit=10):
+            raise AssertionError("an incognito chat read saved preferences")
+
+    agent = _wired(monkeypatch, [], memory_store=_Unread())
+    agent._incognito = True
+    asked = "what gift would you recommend for my son's two coaches?"
+    assert ADVICE_NOTE in _with_turn_context(monkeypatch, agent, asked)
+
+
 def test_advice_requests_match_the_cases_shared_with_gaiacpp():
     # The C++ GaiaVoiceTest reads the same file, so both harnesses match alike.
     import json
