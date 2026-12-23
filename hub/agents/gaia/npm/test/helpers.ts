@@ -1,6 +1,6 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
-/** Shared fixtures: a synthetic two-lane lock with the real shape. */
+/** Shared fixtures: a synthetic lock with the real shape. */
 
 import fsp from "node:fs/promises";
 import path from "node:path";
@@ -16,6 +16,14 @@ export const TUI_VERSION = "0.23.0";
 export const SIDECAR_BASE = `https://example.test/agents/gaia/${SIDECAR_VERSION}`;
 export const TUI_BASE = `https://example.test/agents/terminal-hub/${TUI_VERSION}`;
 
+export const GAIACPP_VERSION = "0.23.0";
+export const GAIACPP_BASE = `https://example.test/releases/download/v${GAIACPP_VERSION}`;
+
+const GAIACPP_FILES: Record<string, string> = {
+  "win32-x64": "gaiacpp-windows-x64.exe",
+  "linux-x64": "gaiacpp-linux-x64",
+  "darwin-arm64": "gaiacpp-darwin-arm64",
+};
 const SIDECAR_PLATFORMS = ["win32-x64", "darwin-arm64", "darwin-x64", "linux-x64"];
 const TUI_PLATFORMS = [...SIDECAR_PLATFORMS, "linux-arm64", "win32-arm64"];
 
@@ -51,12 +59,26 @@ function tuiEntries(sha256: string): Record<string, BinaryLockEntry> {
   return out;
 }
 
+function gaiacppEntries(sha256: string): Record<string, BinaryLockEntry> {
+  const out: Record<string, BinaryLockEntry> = {};
+  for (const [p, filename] of Object.entries(GAIACPP_FILES)) {
+    const executable = p.startsWith("win32") ? "gaiacpp.exe" : "gaiacpp";
+    out[p] = { filename, executable, sha256, size: 0 };
+  }
+  return out;
+}
+
 /** A lock with the real platform coverage. `sha256` applies to every entry. */
 export function makeLock(sha256: string = FAKE_SHA): BinaryLock {
   return {
     schemaVersion: "3.0",
     agentVersion: SIDECAR_VERSION,
     components: {
+      gaiacpp: {
+        componentVersion: GAIACPP_VERSION,
+        baseUrl: GAIACPP_BASE,
+        platforms: gaiacppEntries(sha256),
+      },
       sidecar: {
         componentVersion: SIDECAR_VERSION,
         baseUrl: SIDECAR_BASE,
