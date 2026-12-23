@@ -13,7 +13,7 @@
             "where": [
               "Settings › General"
             ],
-            "text_bytes": 1407
+            "text_bytes": 1465
           },
           {
             "app": "GAIA desktop app",
@@ -119,7 +119,7 @@
             "where": [
               "Settings › Memory"
             ],
-            "text_bytes": 237
+            "text_bytes": 375
           },
           {
             "app": "GAIA desktop app",
@@ -191,7 +191,7 @@
             "where": [
               "Settings › Memory"
             ],
-            "text_bytes": 237
+            "text_bytes": 375
           },
           {
             "app": "GAIA desktop app",
@@ -533,7 +533,7 @@
             "app": "GAIA desktop app",
             "title": "Documents, files and history › Your chats › The sidebar",
             "where": [],
-            "text_bytes": 1385
+            "text_bytes": 1474
           },
           {
             "app": "GAIA desktop app",
@@ -585,7 +585,7 @@
             "app": "GAIA desktop app",
             "title": "Documents, files and history › Your chats › The sidebar",
             "where": [],
-            "text_bytes": 1385
+            "text_bytes": 1474
           },
           {
             "app": "GAIA desktop app",
@@ -809,7 +809,7 @@
             "where": [
               "Settings › General"
             ],
-            "text_bytes": 1407
+            "text_bytes": 1465
           },
           {
             "app": "GAIA desktop app",
@@ -845,7 +845,7 @@
             "app": "GAIA terminal app",
             "title": "Terminal UI › Installing",
             "where": [],
-            "text_bytes": 1274
+            "text_bytes": 1484
           },
           {
             "app": "GAIA terminal app",
@@ -875,7 +875,7 @@
             "where": [
               "Settings › General"
             ],
-            "text_bytes": 1407
+            "text_bytes": 1465
           },
           {
             "app": "GAIA desktop app",
@@ -905,13 +905,13 @@
             "where": [
               "Settings › General"
             ],
-            "text_bytes": 1407
+            "text_bytes": 1465
           },
           {
             "app": "GAIA desktop app",
             "title": "Settings and troubleshooting › Settings",
             "where": [],
-            "text_bytes": 1546
+            "text_bytes": 1558
           },
           {
             "app": "GAIA desktop app",
@@ -971,7 +971,7 @@
             "where": [
               "Settings › General"
             ],
-            "text_bytes": 1407
+            "text_bytes": 1465
           },
           {
             "app": "GAIA desktop app",
@@ -1195,7 +1195,7 @@
             "where": [
               "Settings › General"
             ],
-            "text_bytes": 1407
+            "text_bytes": 1465
           },
           {
             "app": "GAIA desktop app",

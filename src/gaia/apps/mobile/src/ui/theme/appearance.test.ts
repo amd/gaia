@@ -37,8 +37,8 @@ describe('appearance to theme', () => {
     });
 
     it('derives the ripple token, 12% of the text color, for both themes, a palette and custom colors', () => {
-        expect(withDerivedColors(colors.dark).ripple).toBe('rgba(239, 236, 230, 0.12)');
-        expect(withDerivedColors(colors.light).ripple).toBe('rgba(31, 29, 26, 0.12)');
+        expect(withDerivedColors(colors.dark).ripple).toBe('rgba(240, 241, 243, 0.12)');
+        expect(withDerivedColors(colors.light).ripple).toBe('rgba(27, 29, 33, 0.12)');
         expect(withDerivedColors(palettes.marble.dark).ripple).toMatch(/^rgba\(\d+, \d+, \d+, 0\.12\)$/);
         expect(withDerivedColors(themeColors('light', 'custom', { accent: '#C0392B', base: '#445566' })).ripple).toMatch(/^rgba\(\d+, \d+, \d+, 0\.12\)$/);
         expect(() => withDerivedColors({ ...colors.dark, textPrimary: 'white' })).toThrow(/textPrimary/);

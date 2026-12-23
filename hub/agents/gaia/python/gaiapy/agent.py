@@ -328,6 +328,75 @@ _SMALL_TALK = re.compile(
 _SMALL_TALK_WORDS = 60
 
 
+#: Added to the turn's context when the user asks for personal advice: a small
+#: model skips this rule in the system prompt and answers in a few thin lines.
+ADVICE_NOTE = (
+    "The user is asking for advice. Unless they want short answers, give a full, "
+    "considered answer, not a short one. Fit it to the people and occasion exactly "
+    "as described. Offer a few specific options under short headings, each with why "
+    "it suits them, and the practical points people forget (a typical amount, "
+    "etiquette, what to check first). Finish with the one you would pick and a "
+    "question that would let you narrow it."
+)
+#: Wording that asks what to buy, give, say or choose. gaiacpp matches the same
+#: pattern (``asksForAdvice``); ``advice_requests.json`` pins the two together.
+_ADVICE_REQUEST = re.compile(
+    r"\b(?:recommend(?:ation)?s?|suggest(?:ion)?s?|advice|advise|"
+    r"(?:gift|present|birthday|party|date|dinner|name)\s+ideas?|ideas?\s+for|"
+    r"what\s+(?:should|could|can|do)\s+(?:i|we)\s+"
+    r"(?:get|buy|give|bring|say|write|wear|cook|make|serve|do\s+(?:for|about))|"
+    r"should\s+(?:i|we)\b[^.?!]*\bor|what\s+(?:gift|present)|"
+    r"help\s+me\s+(?:choose|decide|pick)|"
+    r"how\s+much\s+(?:should|do)\s+(?:i|we)\s+(?:tip|give|spend)|should\s+(?:i|we)\s+tip|"
+    r"what\s+would\s+you\s+(?:pick|choose|get|buy|give))\b",
+    re.IGNORECASE,
+)
+#: A path, a link or a word for the agent's own work: that request is a task.
+_ADVICE_ABOUT_WORK = re.compile(
+    r"[\\`]|://|\w\.[A-Za-z]{2,5}\b|/\w+/|(?:^|\s)[~.]*/\w|"
+    r"\b(?:files?|folders?|director(?:y|ies)|repo\w*|code|scripts?|functions?|class|"
+    r"bugs?|errors?|tests?|commit\w*|branch\w*|database|sql|server|logs?|csv|pdf|"
+    r"spreadsheets?|workbook|deck|slides?|documents?|docs?|reports?|emails?|inbox|"
+    r"skills?|tools?|settings?|models?|gaia|pc|machine|computer|apps?|programs?|regex\w*|"
+    r"api|librar(?:y|ies)|framework|python|javascript|typescript|postgres\w*|sqlite|"
+    r"mysql|tabs|spaces|summar\w*|translat\w*|sentences?|paragraphs?|notes)\b",
+    re.IGNORECASE,
+)
+#: Longest request, in words, read as a question rather than a brief.
+_ADVICE_REQUEST_WORDS = 80
+# The model reads "unless they want short answers" past the note's other asks, so a short ask gets none.
+_WANTS_IT_SHORT = re.compile(
+    r"\b(?:keep\s+it\s+(?:short|brief)|short\s+(?:answer|version|list)|briefly|"
+    r"in\s+brief|quick\s+(?:answer|list|ideas?|suggestions?)|tl;?dr|"
+    r"one[-\s](?:line|word|sentence)|in\s+(?:a|one)\s+(?:word|sentence|line)|"
+    r"concise(?:ly)?|be\s+brief|just\s+(?:one|a\s+name|the\s+name))\b",
+    re.IGNORECASE,
+)
+
+
+#: A saved preference for short answers; gaiacpp's ``prefersShortAnswers`` matches alike.
+_SHORT_ANSWERS = re.compile(
+    r"\b(?:short(?:er)?|brief(?:ly)?|concise|terse|succinct|to\s+the\s+point|"
+    r"(?:one|two|three|a\s+few|[1-3])\s+sentences?)\b",
+    re.IGNORECASE,
+)
+
+
+def prefers_short_answers(preference: str) -> bool:
+    """True when a saved preference asks for short answers."""
+    return bool(_SHORT_ANSWERS.search(preference))
+
+
+def asks_for_advice(request: str) -> bool:
+    """True when the request asks what to buy, give, say or choose in the user's life."""
+    return (
+        len(request.split()) <= _ADVICE_REQUEST_WORDS
+        and bool(_ADVICE_REQUEST.search(request))
+        and not _ADVICE_ABOUT_WORK.search(request)
+        and not _WANTS_IT_SHORT.search(request)
+    )
+
+
 def _too_long_for_small_talk(request: str, answer: str) -> bool:
     """True when a short greeting or "what can you do?" got a long or listed reply."""
     if len(request.split()) > 8 or not _SMALL_TALK.search(request):
@@ -1729,6 +1798,13 @@ class GaiaAgent(
         auto, refused = self._autoload_skills(matches.auto_load, user_input)
         self._turn_skill_lines = (user_input, auto, refused + matches.suggest)
 
+    def _saved_preference_wants_short(self) -> bool:
+        # A saved "keep it short" sits in the system prompt, which the note beside the question would outweigh.
+        if self._memory_off():
+            return False
+        saved = self._memory_store.get_by_category("preference", limit=50)
+        return any(prefers_short_answers(row["content"]) for row in saved)
+
     def get_memory_dynamic_context(self) -> str:
         """Per-turn context, plus the skills loaded for or fitting this request.
 
@@ -1751,6 +1827,11 @@ class GaiaAgent(
         parts = (
             super().get_memory_dynamic_context(),
             getattr(self, "_research_brief", None),
+            (
+                ADVICE_NOTE
+                if asks_for_advice(query) and not self._saved_preference_wants_short()
+                else None
+            ),
             render_autoloaded(auto),
             render_suggestion(suggested, after_autoload=bool(auto)),
         )

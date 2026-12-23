@@ -224,6 +224,9 @@ def pid_alive(pid: int) -> bool:
     """True if *pid* refers to a running process (cross-platform via psutil)."""
     import psutil
 
+    if sys.platform == "win32":
+        # No zombies here, and psutil's status() lists every thread on the PC.
+        return psutil.pid_exists(pid)
     try:
         return psutil.pid_exists(pid) and psutil.Process(pid).status() not in (
             psutil.STATUS_ZOMBIE,

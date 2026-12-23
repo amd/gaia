@@ -15,6 +15,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, CHAT_PERFORMANCE, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, answersLike, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
 import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, WRAPPED_DOCUMENT_TEXT, declineDraft, holdOnDraft, withDocument } from './document-scenes';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, agentRow, expectSnugTags, scene, withSetup } from './setup-scenes';
+import { CHAT_ICONS, type ChatIconName } from '../src/utils/chatIcons';
 import { SETTINGS_GROUPS, groupOf, hasOwnPage } from '../src/components/settings/settingsGroups';
 import { stripIsolates, translateBare } from '../src/i18n/registry';
 import type { SettingsSection } from '../src/stores/chatStore';
@@ -1034,7 +1035,7 @@ for (const locale of ['en', 'ar']) {
         const rowBox = (await row.boundingBox())!;
         const titleBox = (await row.locator('.sb-row-title').boundingBox())!;
         // Rename, pin and delete appear over the row on hover, not in space kept beside the title.
-        expect(titleBox.width + 30, 'title cut short to leave room for hidden buttons').toBeGreaterThan(rowBox.width * 0.85);
+        expect(titleBox.width + 54, 'title cut short to leave room for hidden buttons').toBeGreaterThan(rowBox.width * 0.85);
         await row.hover();
         await expect(row.locator('.sb-row-delete')).toBeVisible();
         await shot(page, `sidebar-row-hover-${locale}`);
@@ -1051,7 +1052,7 @@ for (const locale of ['en', 'ar']) {
     });
 
     // The sidebar once read as one blob: same size and weight everywhere, a gold unread dot.
-    test(`sidebar rows have a type hierarchy, a selection pill and an orange unread dot (${locale})`, async ({ page }) => {
+    test(`sidebar rows have a type hierarchy, a selection pill and a status for what is unread (${locale})`, async ({ page }) => {
         const unreadTitle = SESSIONS[1].title;
         await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
             await p.route((url) => url.pathname === '/api/sessions', (route) => (route.request().method() === 'GET'
@@ -1060,38 +1061,40 @@ for (const locale of ['en', 'ar']) {
         });
         const active = page.locator('.sb-row.is-active');
         await expect(active).toBeVisible();
-        await expect(page.locator('.sb-row.is-unread .sb-dot')).toBeVisible();
+        await expect(page.locator('.sb-row.is-unread .status-ring.is-ready')).toBeVisible();
         await page.mouse.move(700, 450);
         await shot(page, `sidebar-hierarchy-${locale}`);
         const m = await page.evaluate(() => {
             const probe = document.createElement('span');
-            probe.style.cssText = 'position:absolute;background:var(--accent-orange);color:var(--accent-dim)';
+            probe.style.cssText = 'position:absolute;background:var(--bg-selected);color:var(--status-ready)';
             document.body.append(probe);
             const want = getComputedStyle(probe);
-            const orange = want.backgroundColor;
-            const pill = want.color;
+            const pill = want.backgroundColor;
+            const ready = want.color;
             probe.remove();
             const css = (sel: string) => getComputedStyle(document.querySelector(sel)!);
             const groups = [...document.querySelectorAll('.sb-group')];
             const gaps = groups.slice(1).map((g, i) => g.getBoundingClientRect().top - groups[i].getBoundingClientRect().bottom);
             const row = css('.sb-row.is-active');
             return {
-                titleSize: css('.sb-row-title').fontSize, titleWeight: css('.sb-row-title').fontWeight,
+                titleSize: css('.sb-row-title').fontSize, titleWeight: css('.sb-row:not(.is-unread) .sb-row-title').fontWeight,
                 navSize: css('.sb-nav-item').fontSize, navWeight: css('.sb-nav-item').fontWeight,
                 labelSize: css('.sb-group-label').fontSize,
-                dot: css('.sb-row.is-unread .sb-dot').backgroundColor, orange,
+                word: css('.sb-row.is-unread .status-word').color, ready,
+                unreadWeight: css('.sb-row.is-unread .sb-row-title').fontWeight,
                 pillFill: row.backgroundColor, pill, pillBorder: row.borderTopWidth,
                 gaps,
                 kbd: document.querySelectorAll('.sb-nav-kbd').length,
             };
         });
         expect(m.titleSize, 'chat title size').toBe('14px');
-        expect(Number(m.titleWeight), 'chat title weight').toBeGreaterThanOrEqual(600);
+        expect(Number(m.titleWeight), 'chat title weight').toBeGreaterThanOrEqual(500);
+        expect(Number(m.unreadWeight), 'an unread chat is no heavier than a read one').toBeGreaterThan(Number(m.titleWeight));
         expect(m.navSize, 'nav label size').toBe('14px');
-        expect(Number(m.navWeight), 'nav label weight').toBeGreaterThanOrEqual(600);
+        expect(Number(m.navWeight), 'nav label weight').toBeGreaterThanOrEqual(500);
         expect(m.labelSize, 'group label size').toBe('11px');
-        expect(m.dot, 'unread dot is not the warm orange').toBe(m.orange);
-        expect(m.pillFill, 'selected row is not the accent pill').toBe(m.pill);
+        expect(m.word, 'an unread answer does not say Ready in the ready colour').toBe(m.ready);
+        expect(m.pillFill, 'selected row is not the selected surface').toBe(m.pill);
         expect(m.pillBorder, 'selected row has a border').toBe('0px');
         for (const gap of m.gaps) expect(gap, 'groups sit too close together').toBeGreaterThanOrEqual(23);
         expect(m.kbd, 'New chat still shows a shortcut box').toBe(0);
@@ -1108,7 +1111,7 @@ for (const locale of ['en', 'ar']) {
         await shot(page, `sidebar-hierarchy-snippet-${locale}`);
         const line = await snippet.evaluate((el) => ({ size: getComputedStyle(el).fontSize, weight: getComputedStyle(el).fontWeight }));
         expect(line.size, 'second line size').toBe('12px');
-        expect(Number(line.weight), 'second line weight').toBeLessThan(600);
+        expect(Number(line.weight), 'second line weight').toBeLessThan(500);
         expect(await audit(page)).toEqual([]);
     });
 
@@ -1141,7 +1144,7 @@ for (const locale of ['en', 'ar']) {
         const menu = page.getByRole('menu');
         await expect(menu).toBeVisible();
         await expect(menu).toHaveCSS('opacity', '1');
-        await expect(menu.getByRole('menuitem')).toHaveCount(5);
+        await expect(menu.getByRole('menuitem')).toHaveCount(6);
         const idEl = menu.locator('.sb-row-menu-id');
         await expect(idEl).toHaveAttribute('dir', 'ltr');
         await expect(idEl).toHaveCSS('direction', 'ltr');
@@ -1152,6 +1155,51 @@ for (const locale of ['en', 'ar']) {
         expect(box.x + box.width).toBeLessThanOrEqual(vp.width);
         expect(box.y + box.height).toBeLessThanOrEqual(vp.height);
         await shot(page, `sidebar-context-menu-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+
+    test(`twenty chats of every kind keep their icons and marks in line, and the icon picker fits (${locale})`, async ({ page }) => {
+        const chats = [
+            ['Weekend in Lisbon', 'travel', { pinned: true }], ['Why the login test fails', 'bug', { last_run_status: 'done', unread: true }],
+            ['Rename my scanned receipts', 'tasks', { last_run_status: 'failed' }], ['Sleep and headaches', 'health', { private: true }],
+            ['Hello there', 'chat'], ['وصفة حساء العدس', 'food'], ['رحلة إلى عمّان', 'travel', { private: true }], ['Reply to the landlord', 'mail'],
+            ['Python script to rename files', 'code'], ['Monthly household budget', 'money'], ['Birthday plan for Maya', 'party'],
+            ['Lease agreement questions', 'legal'], ['Quantum tunnelling explained from the very beginning', 'science'], ['New laptop comparison', 'computer'],
+            ['Tomato plants turning yellow', 'nature'], ['Team offsite agenda', 'calendar'], ['Guitar practice chords', 'music'],
+            ['Investor pitch deck', 'presentation'], ['Half marathon plan', 'sport'], ['An icon from a newer version', 'hologram'],
+        ].map(([title, icon, over], i) => ({
+            ...SESSIONS[1], id: `icon-${i}`, title, icon, icon_hue: CHAT_ICONS[icon as ChatIconName]?.hue ?? 'gold', icon_is_custom: i === 0,
+            updated_at: new Date(NOW.getTime() - i * 9 * 3_600_000).toISOString(), ...(over as object),
+        }));
+        await open(page, '', locale, (p) => p.route((url) => url.pathname === '/api/sessions',
+            (route) => route.fulfill({ json: { sessions: chats, total: chats.length } })));
+        await expect(page.locator('.sb-row')).toHaveCount(20);
+        await expect(page.locator('.sb-row .chat-icon')).toHaveCount(18);
+        await expect(page.locator('.sb-row .status-ring')).toHaveCount(2);
+        const starts = await page.locator('.sb-row-lead').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().left)));
+        expect(new Set(starts).size, 'the icon column is ragged').toBe(1);
+        await shot(page, `sidebar-chat-icons-${locale}`);
+        expect(await audit(page)).toEqual([]);
+
+        // Its first frame, not only where it settles: it was once drawn outside the window first.
+        await page.evaluate(() => new MutationObserver((_, seen) => {
+            const el = document.querySelector('.icon-picker');
+            if (!el) return;
+            document.body.dataset.pickerEdge = String(el.getBoundingClientRect().right);
+            seen.disconnect();
+        }).observe(document.body, { childList: true }));
+        await page.locator('.sb-row').first().click({ button: 'right' });
+        await page.getByRole('menuitem').nth(1).click();
+        const picker = page.locator('.icon-picker');
+        await expect(picker.getByRole('radio', { checked: true })).toHaveCount(2);
+        await expect(picker.locator('.icon-picker-auto')).toBeVisible();
+        const firstEdge = await page.evaluate(() => Number(document.body.dataset.pickerEdge));
+        expect(firstEdge).toBeGreaterThan(0);
+        expect(firstEdge, 'the picker opens outside the window').toBeLessThanOrEqual(page.viewportSize()!.width);
+        const box = (await picker.boundingBox())!;
+        expect(box.x).toBeGreaterThanOrEqual(0);
+        expect(box.x + box.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+        await shot(page, `sidebar-icon-picker-${locale}`);
         expect(await audit(page)).toEqual([]);
     });
 
@@ -1904,10 +1952,16 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
-/** A cloud provider drops one reply before any text and the next part-way. */
+/** A cloud provider drops one reply before any text and the next part-way; the last fails because the PC is offline. */
 const PROVIDER_DROPPED = 'Fireworks AI closed the connection before it finished.';
 const PROVIDER_DROPPED_IN: Record<string, RegExp> = {
     en: /Fireworks AI closed the connection/, de: /Fireworks AI hat die Verbindung geschlossen/, ar: /أغلق .*Fireworks AI.* الاتصال/,
+};
+const PROVIDER_OFFLINE = 'Fireworks AI could not be reached, because this PC looks offline. Check your internet connection.';
+const PROVIDER_OFFLINE_IN: Record<string, RegExp> = { en: /this PC looks offline/, de: /offline zu sein scheint/, ar: /يبدو غير متصل/ };
+const PROVIDER_FAILED = "Fireworks AI's connection failed: Out of memory.";
+const PROVIDER_FAILED_IN: Record<string, RegExp> = {
+    en: /connection failed: Out of memory\./, de: /Verbindungsfehler: Out of memory\./, ar: /فشل الاتصال مع .*Out of memory\./,
 };
 const DROPPED_ANSWER = 'Rivers shape the land they cross. They carve valleys and carry silt to the sea.';
 
@@ -1922,8 +1976,10 @@ async function withProviderDrops(page: Page): Promise<void> {
                 messages: [
                     ask(1), dropped(2, `${PROVIDER_DROPPED} Try again.`),
                     ask(3), dropped(4, `${DROPPED_ANSWER}\n\n${PROVIDER_DROPPED} What was already written is kept above. Try again.`),
+                    ask(5), dropped(6, `${PROVIDER_OFFLINE} Try again.`),
+                    ask(7), dropped(8, `${PROVIDER_FAILED} Try again.`),
                 ],
-                total: 4,
+                total: 8,
             },
         }),
     );
@@ -1933,8 +1989,10 @@ for (const locale of ['ar', 'en', 'de']) {
     test(`a reply the cloud provider dropped names it in the interface language (${locale})`, async ({ page }) => {
         await open(page, `#${ANSWER_SESSION}`, locale, withProviderDrops);
         const notes = page.locator('.msg-assistant .msg-cut-off', { hasText: 'Fireworks AI' });
-        await expect(notes).toHaveCount(2);
+        await expect(notes).toHaveCount(4);
         await expect(page.getByText(PROVIDER_DROPPED_IN[locale])).toHaveCount(2);
+        await expect(page.getByText(PROVIDER_OFFLINE_IN[locale])).toBeVisible();
+        await expect(page.getByText(PROVIDER_FAILED_IN[locale])).toBeVisible();
         await expect(page.getByText(DROPPED_ANSWER)).toBeVisible();
         if (locale !== 'de') await expectVisibleTryAgain(page, locale);
         await shot(page, `provider-dropped-${locale}`);
@@ -4227,6 +4285,37 @@ for (const locale of ['ar', 'en']) {
         await expect(toast).not.toContainText(/file\(s\)|Could not read PDF/);
         if (locale === 'ar') expect(await untranslated(page, '.upload-error-toast', 'bdi')).toEqual([]);
         await shot(page, `files-${locale}-folder-damaged`);
+    });
+
+    // A refused attach was only logged, and GAIA was asked about a file the chat didn't have.
+    test(`a file that can't be attached to the chat says so and asks nothing (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await withOldFile(p);
+            await p.route('**/api/documents/upload-path', (route) => route.fulfill({ json: {
+                id: 'd1', filename: OLD_FILE.name, filepath: OLD_FILE.path, file_size: OLD_FILE.size, chunk_count: 40,
+                indexed_at: OLD_FILE.at, last_accessed_at: null, sessions_using: 0, indexing_status: 'complete',
+            } }));
+            await p.route(`**/api/sessions/${ANSWER_SESSION}/documents`, (route) => route.fulfill({ status: 500, json: { detail: 'The chat database is locked' } }));
+        });
+        await page.locator('.sb').getByRole('button', { name: /Documents/ }).click();
+        await page.getByRole('button', { name: /Browse files/ }).click();
+        await page.locator('.fb-entry').getByRole('checkbox').click();
+        await page.locator('.fb-action-btn.primary').click();
+        const toast = page.locator('.upload-error-toast');
+        await expect(toast).toContainText('The chat database is locked');
+        await expect(toast).toContainText(OLD_FILE.name);
+        await expect(page.locator('.fb-entry').getByRole('checkbox')).toBeChecked();
+        await shot(page, `files-${locale}-attach-failed`);
+    });
+
+    test(`a path that can't be opened says why beside it (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await p.route('**/api/files/open', (route) => route.fulfill({ status: 404, json: { detail: 'File not found' } }));
+        });
+        await page.locator('.file-path-link').first().click();
+        await expect(page.locator('.path-link-error')).toContainText('action-items.md');
+        await shot(page, `path-${locale}-open-failed`);
+        expect(await audit(page)).toEqual([]);
     });
 
     // A long path scrolls inside the path bar; the open folder and Go up stayed out of reach.
@@ -7063,6 +7152,43 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
+/** Local times, so the picture reads the same in every time zone. */
+const dueAt = (day: number, hour: number) => new Date(2026, 10, day, hour, 5).getTime() / 1000;
+const automationRow = (id: number, content: string, automation: object, extra: object = {}) => ({
+    id, session_id: ANSWER_SESSION, role: 'system', content, created_at: '2026-11-13T09:05:00Z', rag_sources: null, automation, ...extra,
+});
+const DELIVERED_IN_CHAT = [
+    automationRow(901, 'Call Sam about the venue deposit.', { name: 'Call Sam', kind: 'reminder', due_at: dueAt(13, 9), late: false }),
+    automationRow(902, '**3 pull requests** merged overnight:\n\n- `#481` fixes the login loop\n- `#482` updates the docs\n\nNothing needs a reply today.', { name: 'Repo digest', kind: 'summary', due_at: dueAt(12, 18), late: true }),
+    automationRow(903, 'Qwen4-35B-A3B-GGUF is not downloaded. Download it in Settings › Agent & model.', { name: 'Heartbeat', kind: 'alert', due_at: dueAt(13, 9), late: false }, { failed: true }),
+];
+const delivery = (id: string, text: string, extra: object) => ({
+    id, name: 'Call Sam', kind: 'reminder', text, due_at: dueAt(13, 9), delivered_at: dueAt(13, 9), late: false, failed: false,
+    session_id: null, announced: true, read: false, ...extra,
+});
+const DELIVERED_AS_NOTICES = [
+    delivery('n1', 'Call Sam about the venue deposit.', { read: true }),
+    delivery('n2', '**3 pull requests** merged overnight:\n\n- `#481` fixes the login loop\n- `#482` updates the docs', { name: 'Repo digest', kind: 'summary', due_at: dueAt(12, 18), late: true }),
+];
+
+for (const [locale, theme] of [['ar', 'light'], ['en', 'light'], ['en', 'dark'], ['de', 'light']] as const) {
+    test(`what automations say, in their chat and in the notifications (${locale} ${theme})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await answersLike(p, ANSWER_SESSION, { messages: [...MESSAGES.messages, ...DELIVERED_IN_CHAT], total: MESSAGES.messages.length + 3 });
+            await p.route('**/api/automations/deliveries', (route) => route.fulfill({ json: { deliveries: DELIVERED_AS_NOTICES } }));
+        }, theme);
+        await expect(page.locator('.automation-note')).toHaveCount(3);
+        await page.locator('.automation-note').last().scrollIntoViewIfNeeded();
+        await shot(page, `automation-notes-${locale}-${theme}`);
+        expect(await audit(page)).toEqual([]);
+        await page.locator('.sb-bottom-actions .sb-icon-btn').first().click();
+        await expect(page.locator('.notif-type-automation')).toHaveCount(2);
+        await shot(page, `automation-notices-${locale}-${theme}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.notification-center', '.notification-agent, .notification-automation-text, bdi')).toEqual([]);
+    });
+}
+
 const openAutomations = async (page: Page) => {
     await page.getByRole('button', { name: /Settings/ }).first().click();
     await openSection(page.getByRole('dialog'), 'automations');
@@ -7076,24 +7202,6 @@ for (const locale of ['ar', 'en']) {
         await shot(page, `automations-${locale}-list`);
         await scrollPane(page, 'bottom');
         await shot(page, `automations-${locale}-list-end`);
-        expect(await audit(page)).toEqual([]);
-        if (locale === 'ar') expect(await untranslated(page)).toEqual([]);
-    });
-
-    test(`settings automations: nothing delivers them (${locale})`, async ({ page }) => {
-        await open(page, '', locale, (p) => withAutomations(p, AUTOMATIONS.slice(0, 2), false));
-        await openAutomations(page);
-        await expect(page.locator('.settings-warning')).toBeVisible();
-        await shot(page, `automations-${locale}-no-delivery`);
-        expect(await audit(page)).toEqual([]);
-        if (locale === 'ar') expect(await untranslated(page)).toEqual([]);
-    });
-
-    test(`settings automations: delivery not checked (${locale})`, async ({ page }) => {
-        await open(page, '', locale, (p) => withAutomations(p, AUTOMATIONS.slice(0, 1), null));
-        await openAutomations(page);
-        await expect(page.locator('.automation-unchecked')).toBeVisible();
-        await shot(page, `automations-${locale}-unchecked`);
         expect(await audit(page)).toEqual([]);
         if (locale === 'ar') expect(await untranslated(page)).toEqual([]);
     });
@@ -7575,14 +7683,13 @@ for (const locale of ['ar', 'en']) {
             }
         };
 
-        test('with what GAIA set up in chat, and nothing to deliver it', async ({ page }) => {
+        test('with what GAIA set up in chat', async ({ page }) => {
             await open(page, '', locale, async (p) => {
                 await withSchedules(p, undefined);
-                await withAutomations(p, AUTOMATIONS.slice(0, 2), false);
+                await withAutomations(p, AUTOMATIONS.slice(0, 2));
             });
             await page.locator('.sb').getByRole('button', { name: locale === 'ar' ? /المجدولة/ : /^Scheduled$/ }).click();
             await expect(page.locator('.schedule-card.automation')).toHaveCount(2);
-            await expect(page.locator('.schedule-delivery-note')).toBeVisible();
             await page.locator('.schedule-card.automation').first().scrollIntoViewIfNeeded();
             await check(page, 'automations');
         });
@@ -8160,7 +8267,7 @@ for (const locale of ['ar', 'en']) {
         await expect(page.getByText(/Failed to fetch/)).toHaveCount(0);
         await expect(page.getByText(/may still finish/)).toHaveCount(0);
         await expectVisibleTryAgain(page, locale);
-        await expect(page.locator('.sb-dot.is-running')).toHaveCount(0);
+        await expect(page.locator('.sb .status-ring.is-working')).toHaveCount(0);
         await shot(page, `gaia-stopped-mid-answer-${locale}`);
         expect(await audit(page)).toEqual([]);
     });
@@ -9593,8 +9700,6 @@ for (const locale of ['ar', 'en']) {
     }
 }
 
-const UNDELIVERED_NOTE = "Nothing will deliver this yet: automations reach you only through Discord, which isn't connected.";
-
 for (const locale of ['ar', 'en'] as const) {
     test(`a file-write prompt words its heading and always button in the UI language (${locale})`, async ({ page }) => {
         await page.addInitScript(streamThenWait, [{
@@ -9644,28 +9749,24 @@ for (const locale of ['ar', 'en'] as const) {
     test(`an automation prompt asks in plain words (${locale})`, async ({ page }) => {
         await page.addInitScript(streamThenWait, [{
             type: 'permission_request', tool: 'create_automation', tool_label: 'Creating automation', confirm_id: 'c-automation',
-            // Fast and light's note while Discord isn't paired (#9784).
-            args: { name: 'Water the plants', at: 'tomorrow 9am', prompt: 'Remind me to water the plants.', _risk_note: UNDELIVERED_NOTE },
+            args: { name: 'Water the plants', at: 'tomorrow 9am', prompt: 'Remind me to water the plants.' },
         }]);
         await open(page, `#${ANSWER_SESSION}`, locale);
         await page.locator('textarea').first().fill('remind me tomorrow at 9am to water the plants');
         await page.keyboard.press('Enter');
         const card = page.locator('.perm-card');
         await expect(card).toBeVisible();
-        const risk = card.locator('.perm-card-risk');
         if (locale === 'ar') {
             await expect(card.locator('.perm-card-title')).toContainText('إنشاء مهمة تلقائية');
-            await expect(risk).toContainText('لن يصلك هذا بعد');
-            // The translation's own bidi isolates are layout, not hidden characters to show.
-            await expect(risk).not.toContainText('[U+');
             expect(await untranslated(page, '.perm-card', 'bdi, pre, code')).toEqual([]);
         } else {
             await expect(card.locator('.perm-card-title')).toHaveText('Allow creating an automation?');
-            await expect(risk).toHaveText(UNDELIVERED_NOTE);
         }
         await shot(page, `permission-automation-${locale}`);
         expect(await audit(page)).toEqual([]);
     });
+
+    // Read "Allow Creating an automation?" from the backend's step label (#9585).
 }
 
 // Fast and light, a document it can't read, then a command it can't check: its English risk note and
@@ -11122,6 +11223,25 @@ for (const locale of ['ar', 'en']) {
             await openMemory(page, locale, { failed: true });
             await expect(page.getByText('Memory store is locked', { exact: false })).toBeVisible();
             await checkMemory(page, locale, 'about-failed');
+        });
+
+        // Every read failing once looked like a memory with nothing in it.
+        test('advanced, failed to load', async ({ page }) => {
+            await openMemory(page, locale, { failed: true });
+            await memoryTab(page, /Advanced/);
+            await expect(page.locator('.memory-dashboard-body [role="alert"] .btn-secondary')).toBeVisible();
+            await expect(page.locator('.mem-stat-cards')).toHaveCount(0);
+            await checkMemory(page, locale, 'advanced-failed');
+        });
+
+        test('advanced, one panel failed to load', async ({ page }) => {
+            await openMemory(page, locale);
+            await page.route('**/api/memory/tools', (route) => route.fulfill({ status: 500, json: { detail: 'Memory store is locked by another process' } }));
+            await page.locator('.memory-dashboard-page .btn-icon').last().click();
+            await memoryTab(page, /Advanced/);
+            await expect(page.locator('.mem-advanced-error .btn-secondary')).toBeVisible();
+            await expect(page.locator('.mem-stat-cards')).toBeVisible();
+            await checkMemory(page, locale, 'advanced-panel-failed');
         });
 
         test('goals, suggested and one open with its tasks', async ({ page }) => {
@@ -12830,5 +12950,192 @@ for (const locale of ['en', 'ar'] as const) {
         await toast.getByRole('button').click();
         await expect(page.locator('.sb-row').filter({ hasText: 'Compare two lease PDFs' })).toBeVisible();
         await expect(page.locator('.sb-delete-toast')).toHaveCount(0);
+    });
+}
+
+const STATUS_CHATS = SESSIONS.map((s, i) => ({
+    ...s,
+    title: ['Plan the autumn trail workday', 'Fix the flaky upload test before the release', 'Weekly report', 'Weekly report', 'Order cedar posts for the ridge trail'][i],
+    unread: i === 1 || i === 4,
+    last_run_status: i === 4 ? 'failed' : 'done',
+}));
+
+/** Chats that work, ask, finished and failed, and a send that holds on the second of four stages. */
+async function withStatusChats(page: Page): Promise<void> {
+    await page.route((url) => url.pathname === '/api/sessions', (route) => (route.request().method() === 'GET'
+        ? route.fulfill({ json: { sessions: STATUS_CHATS, total: STATUS_CHATS.length } }) : route.fallback()));
+    await page.route('**/api/chat/active', (route) => route.fulfill({ json: {
+        session_ids: [STATUS_CHATS[2].id], queued: [], awaiting_user: { [STATUS_CHATS[2].id]: 'permission' },
+    } }));
+    await page.addInitScript((texts) => {
+        const real = window.fetch.bind(window);
+        const plan = { type: 'plan', steps: texts, step_narrations: texts, stage_statuses: ['completed', 'in_progress', 'pending'] };
+        const events = [{ ...plan, stage_statuses: ['in_progress', 'pending', 'pending'] }, { type: 'tool_start', tool: 'read_file', narration: 'Reading crew-minutes.md' },
+            { type: 'tool_end', success: true }, plan, { type: 'tool_start', tool: 'fetch_page', narration: 'Reading web page: weather.gov' }];
+        window.fetch = (input, init) => (String(input).includes('/chat/send')
+            ? Promise.resolve(new Response(new ReadableStream({
+                start(c) { for (const e of events) c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(e)}\n\n`)); },
+            }), { headers: { 'Content-Type': 'text/event-stream' } }))
+            : real(input, init));
+    }, STAGE_TEXTS);
+}
+
+/** Text under 4.5:1 and switches under 3:1 inside `roots`, measured as drawn, opacity included. */
+const faint = (page: Page, roots: string[]) => page.evaluate((selectors) => {
+    const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
+    const rgba = (c: string) => { ctx.clearRect(0, 0, 1, 1); ctx.fillStyle = c; ctx.fillRect(0, 0, 1, 1); const d = ctx.getImageData(0, 0, 1, 1).data; return [d[0], d[1], d[2], d[3] / 255]; };
+    const over = (f: number[], b: number[]) => [0, 1, 2].map((i) => f[i] * f[3] + b[i] * (1 - f[3])).concat(1);
+    const lum = (c: number[]) => [0.2126, 0.7152, 0.0722].reduce((sum, w, i) => { const v = c[i] / 255; return sum + w * (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); }, 0);
+    const ratio = (a: number[], b: number[]) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
+    const ground = (e: Element | null): number[] => { if (!e) return [255, 255, 255, 1]; const c = rgba(getComputedStyle(e).backgroundColor); return c[3] === 1 ? c : over(c, ground(e.parentElement)); };
+    const out: string[] = [];
+    let read = 0;
+    for (const e of document.querySelectorAll<HTMLElement>(selectors.map((r) => `${r} *`).join(','))) {
+        if (e.closest(':disabled') || !e.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+        if (e.matches('[role="switch"]')) {
+            const r = ratio(ground(e), ground(e.parentElement));
+            if (r < 3) out.push(`switch ${e.getAttribute('aria-label')} ${r.toFixed(2)}`);
+        }
+        if (![...e.childNodes].some((n) => n.nodeType === 3 && n.textContent!.trim())) continue;
+        let opacity = 1;
+        for (let p: Element | null = e; p; p = p.parentElement) opacity *= Number(getComputedStyle(p).opacity);
+        const b = ground(e);
+        const f = rgba(getComputedStyle(e).color);
+        f[3] *= opacity;
+        read++;
+        const r = ratio(over(f, b), b);
+        if (r < 4.5) out.push(`${e.className} "${e.textContent!.slice(0, 24)}" ${r.toFixed(2)}`);
+    }
+    if (read < 20) out.push(`read only ${read} labels`);
+    return out;
+}, roots);
+
+for (const [theme, palette, locale] of [['light', 'default', 'en'], ['dark', 'default', 'en'], ['dark', 'default', 'ar'], ['light', 'forest', 'en'], ['dark', 'dusk', 'en']] as const) {
+    test(`statuses, steps and the side panel read clearly (${theme}, ${palette}, ${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        await page.addInitScript((id) => window.localStorage.setItem('gaia-chat-palette', id), palette);
+        await open(page, `#${ANSWER_SESSION}`, locale, withStatusChats, theme);
+        const box = page.getByRole('textbox').last();
+        await box.fill('Plan the workday');
+        await box.press('Enter');
+        await expect(page.locator('.flow-live-row')).toContainText('weather.gov');
+        await expect(page.locator('.sb .status-ring.is-needs')).toHaveCount(1);
+        await shot(page, `status-${theme}-${palette}-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        expect(await faint(page, ['.sb', '.session-panel', '.agent-activity', '.composer'])).toEqual([]);
+
+        const m = await page.evaluate(() => {
+            const mid = (e: Element) => { const r = e.getBoundingClientRect(); return r.x + r.width / 2; };
+            const start = (e: Element) => { const r = e.getBoundingClientRect(); return document.dir === 'rtl' || document.documentElement.dir === 'rtl' ? r.right : r.left; };
+            const stages = [...document.querySelectorAll('.flow-stage')];
+            return {
+                marks: [...stages.map((s) => mid(s.querySelector('.status-ring')!)), mid(document.querySelector('.flow-live-row .step-glyph')!)],
+                words: [...stages.map((s) => start(s.querySelector('.flow-stage-text')!)), start(document.querySelector('.flow-live-title')!)],
+                lines: stages.map((s) => getComputedStyle(s, '::before').content !== 'none'),
+                turning: document.querySelectorAll('.agent-activity .status-ring.is-working').length,
+                // A title gives up no width to a time.
+                titles: [...document.querySelectorAll('.sb-row')].map((r) => r.querySelector('.sb-row-title')!.getBoundingClientRect().width / r.querySelector('.sb-row-text')!.getBoundingClientRect().width),
+                cut: [...document.querySelectorAll('.sb-row')].filter((r) => { const t = r.querySelector('.sb-row-title')!; const time = r.querySelector('.sb-row-time'); return time && t.scrollWidth > t.clientWidth + 1 && Math.abs(time.getBoundingClientRect().top - t.getBoundingClientRect().top) < 8; }).length,
+            };
+        });
+        for (const x of m.marks) expect(Math.abs(x - m.marks[0]), "a step's mark, or GAIA's eyes, is out of the column").toBeLessThan(1);
+        for (const x of m.words) expect(Math.abs(x - m.words[0]), "a step's words don't line up").toBeLessThan(1);
+        expect(m.lines, 'the connecting line runs past the last step, or misses one').toEqual([true, true, false]);
+        expect(m.turning, "a turning ring competes with GAIA's eyes").toBe(0);
+        expect(m.cut, 'a title is cut to fit a time').toBe(0);
+    });
+}
+
+for (const theme of ['light', 'dark'] as const) {
+    test(`colour stays rare in the conversation (${theme})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, 'en', withStatusChats, theme);
+        await expect(page.locator('.sb-row.is-active')).toBeVisible();
+        const sidebar = (await page.locator('.sb').boundingBox())!;
+        const png = await page.screenshot({ clip: { x: sidebar.width, y: 0, width: 1440 - sidebar.width, height: 900 } });
+        const share = await page.evaluate(async (data) => {
+            const img = new Image();
+            img.src = `data:image/png;base64,${data}`;
+            await img.decode();
+            const canvas = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height });
+            const ctx = canvas.getContext('2d')!;
+            ctx.drawImage(img, 0, 0);
+            const d = ctx.getImageData(0, 0, img.width, img.height).data;
+            let strong = 0;
+            for (let i = 0; i < d.length; i += 4) if (Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]) > 60) strong++;
+            return strong / (d.length / 4);
+        }, png.toString('base64'));
+        console.log(`strongly coloured pixels, ${theme}: ${(share * 100).toFixed(2)}%`);
+        expect(share, 'strong colour covers too much of the conversation').toBeLessThan(0.05);
+    });
+}
+
+for (const locale of ['ar', 'en']) {
+    // A still picture misses this: the bright copy once slid across beside the word, not on it.
+    test(`the light sweeping over Working lies on the word (${locale})`, async ({ page }) => {
+        await open(page, '', locale, (p) => p.route('**/api/chat/active', (route) => route.fulfill({ json: { session_ids: [SESSIONS[1].id], queued: [], awaiting_user: {} } })).then(() => undefined));
+        await page.emulateMedia({ reducedMotion: 'no-preference' });
+        const word = page.locator('.sb .status-word.is-working');
+        await expect(word).toBeVisible();
+        await expect(word.locator('.status-sweep')).toHaveCSS('display', 'block');
+        // The two moves cancel at every moment, so the copy stays where it is laid out.
+        const drift = await page.evaluate(() => {
+            const sweep = document.querySelector('.sb .status-sweep')!;
+            const x = (pseudo?: string) => new DOMMatrix(getComputedStyle(sweep, pseudo).transform).m41;
+            return [0.1, 0.35, 0.5, 0.65, 0.9].map((part) => {
+                for (const a of sweep.getAnimations({ subtree: true })) {
+                    a.pause();
+                    a.currentTime = Number(a.effect!.getTiming().duration) * part;
+                }
+                return Math.abs(x() + x('::before'));
+            });
+        });
+        expect(Math.max(...drift)).toBeLessThan(0.1);
+        // Held still and unmasked, the copy must cover the word's own letters.
+        await page.addStyleTag({ content: '.status-sweep, .status-sweep::before { animation: none !important; } .status-sweep { mask-image: none !important; -webkit-mask-image: none !important; }' });
+        const box = (await word.boundingBox())!;
+        const clip = { x: box.x - 4, y: box.y, width: box.width + 8, height: box.height + 8 };
+        const shot = async () => (await page.screenshot({ clip })).toString('base64');
+        await page.evaluate(() => document.fonts.ready);
+        // Two equal pictures in a row: the last frame has been painted.
+        const still = async (take: () => Promise<string>) => {
+            let last = await take();
+            for (let n = 0; n < 20; n++) {
+                await page.waitForTimeout(100);
+                const next = await take();
+                if (next === last) return next;
+                last = next;
+            }
+            throw new Error('the word never held still');
+        };
+        const lit = await still(shot);
+        await word.locator('.status-sweep').evaluate((e) => { (e as HTMLElement).style.visibility = 'hidden'; });
+        const plain = await still(shot);
+        const m = await page.evaluate(async (shots) => {
+            const read = async (data: string) => {
+                const img = new Image();
+                img.src = `data:image/png;base64,${data}`;
+                await img.decode();
+                const c = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height });
+                const ctx = c.getContext('2d')!;
+                ctx.drawImage(img, 0, 0);
+                return ctx.getImageData(0, 0, img.width, img.height).data;
+            };
+            const [a, b] = [await read(shots[0]), await read(shots[1])];
+            let changed = 0;
+            let stray = 0;
+            let blank = 0;
+            const bare = (p: number) => [0, 1, 2].every((k) => Math.abs(b[p + k] - b[k]) < 12);
+            for (let i = 0; i < a.length; i += 4) {
+                if (bare(i)) blank++;
+                if (![0, 1, 2].some((k) => Math.abs(a[i + k] - b[i + k]) > 16)) continue;
+                changed++;
+                // Painted where the word itself has no ink.
+                if (bare(i)) stray++;
+            }
+            return { changed, stray, blank: blank / (a.length / 4) };
+        }, [lit, plain]);
+        expect(m.blank, 'the corner pixel is not the background').toBeGreaterThan(0.4);
+        expect(m.changed, 'the copy paints nothing').toBeGreaterThan(20);
+        expect(m.stray, `the bright copy is drawn beside the word: ${JSON.stringify(m)}`).toBeLessThanOrEqual(2);
     });
 }

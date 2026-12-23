@@ -243,6 +243,7 @@ json automationToJson(const Automation& a) {
         {"checked", a.checked},
         {"failures", a.failures},
         {"last_alert", a.lastAlert},
+        {"session_id", a.sessionId},
     };
 }
 
@@ -284,6 +285,7 @@ Automation automationFromJson(const json& j, const fs::path& path) {
     a.checked = field("checked", false);
     a.failures = field("failures", static_cast<std::int64_t>(0));
     a.lastAlert = field("last_alert", std::string());
+    a.sessionId = field("session_id", std::string());
     return a;
 }
 
@@ -418,10 +420,10 @@ bool tokenizeCommand(const std::string& command, std::vector<std::string>& out) 
     return !out.empty();
 }
 
-std::string deliveryNote(bool paired) {
-    if (paired) return " It arrives in your Discord DM.";
-    return " Nothing delivers it yet: automations reach you through Discord, so connect it under "
-           "Settings > Messaging in the GAIA app.";
+std::string deliveryNote(const Automation& item, bool paired) {
+    const std::string where = item.sessionId.empty() ? "in the GAIA desktop app" : "in this chat";
+    return " It arrives " + where + (paired ? " and in your Discord DM" : "") +
+           ". If the app is closed when it is due, it shows the next time you open it.";
 }
 
 std::string creationMessage(const Automation& item, double nowEpoch, bool paired) {
@@ -446,7 +448,7 @@ std::string creationMessage(const Automation& item, double nowEpoch, bool paired
               AutomationStore::formatInterval(item.everySeconds) + quiet + ", first at " +
               AutomationStore::formatShortWhen(item.nextAt, nowEpoch) + ".";
     }
-    return msg + " It also shows under Scheduled in the Agent UI." + deliveryNote(paired);
+    return msg + " It also shows under Scheduled in the Agent UI." + deliveryNote(item, paired);
 }
 
 }  // namespace
@@ -1289,7 +1291,7 @@ std::string AutomationStore::confirmSummaryNamed(const std::string& tool, const 
     return confirmSummary(tool, shown);
 }
 
-bool AutomationStore::delivers() const { return discordPaired(resolvePath()); }
+bool AutomationStore::reachesDiscord() const { return discordPaired(resolvePath()); }
 
 bool AutomationStore::discordPaired(const std::string& storePath) const {
     const fs::path bridge = fs::u8path(storePath).parent_path().parent_path() / "discord" / "bridge.json";
@@ -1469,6 +1471,7 @@ Automation AutomationStore::create(const CreateRequest& req, double nowEpoch) co
     Automation item;
     item.name = name;
     item.createdAt = now;
+    item.sessionId = req.sessionId;
     if (!at.empty() && every.empty()) {
         if (!check.empty() || req.alert) {
             throw std::invalid_argument("A trigger or alert repeats; pass 'every'.");
@@ -1763,7 +1766,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
     createTool.name = "create_automation";
     createTool.description =
         "Create a scheduled reminder, summary, alert, or trigger that GAIA runs on its own and shows under "
-        "Scheduled in the Agent UI (delivered via Discord). For a one-time reminder (e.g. 'remind me at 5pm to call Sam'), "
+        "Scheduled in the Agent UI. When due, it arrives in the GAIA desktop app, and in Discord if connected. For a one-time reminder (e.g. 'remind me at 5pm to call Sam'), "
         "pass 'name', 'at' (like '10m', '5pm', '17:30', 'tomorrow 9am', or ISO datetime), and 'say' (exact message) or "
         "'prompt'. For repeating automations, pass 'every' (min '5m', e.g. '30m', '6h', '1d') and 'prompt', plus "
         "optional 'at' (time of day), 'alert'=true (stay silent unless something needs attention), 'check' (read-only "
@@ -1800,6 +1803,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
             req.check = a.value("check", std::string());
             req.quiet = a.value("quiet", std::string());
             req.days = a.value("days", std::string());
+            req.sessionId = this->chatSession_;
             const double now = nowSeconds();
             const Automation created = this->create(req, now);
             const bool paired = this->discordPaired(this->resolvePath());
@@ -1807,7 +1811,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
                 {"status", "success"},
                 {"automation", describe(created)},
                 {"message", creationMessage(created, now, paired)},
-                {"delivers", paired},
+                {"discord", paired},
             };
         } catch (const std::exception& e) {
             return {{"status", "error"}, {"error", e.what()}};

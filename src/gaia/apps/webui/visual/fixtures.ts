@@ -458,7 +458,8 @@ const ROUTES: Record<string, unknown> = {
     'GET /tunnel/status': { active: false, url: null, token: null, startedAt: null, error: null },
     'GET /mcp/status': { servers: [] },
     'GET /schedules': SCHEDULES,
-    'GET /automations': { automations: [], delivers: true },
+    'GET /automations': { automations: [] },
+    'GET /automations/deliveries': { deliveries: [] },
     'GET /goals/health': { error: null },
     'GET /memory/health': { damaged: false, path: null, reason: null },
     'GET /documents': DOCUMENTS,
@@ -891,8 +892,8 @@ export const AUTOMATIONS = [
     { ...AUTOMATION, id: 'b4b4b4b4', name: 'Mount Rainier weekend weather window for a two-day climb', kind: 'alert', paused: true, every_seconds: 21600, next_at: AT + 3600, prompt: 'Tell me when a two-day window opens with low wind and no storms.' },
 ];
 
-export async function withAutomations(page: Page, automations: unknown[], delivers: boolean | null = true): Promise<void> {
-    await page.route('**/api/automations', (route) => route.fulfill({ json: { automations, delivers } }));
+export async function withAutomations(page: Page, automations: unknown[]): Promise<void> {
+    await page.route('**/api/automations', (route) => route.fulfill({ json: { automations } }));
 }
 
 /** The desktop app's backend as services/backend-supervisor.cjs reports it; no apiBase, so requests stay mocked. */

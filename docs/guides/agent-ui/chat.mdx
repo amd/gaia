@@ -142,6 +142,7 @@ Under each answer, a line says how long it took and where it ran, for example "A
   such as a saved deliverable, open in your file explorer when clicked. So does
   a file the answer names only by file name, in code formatting, when it is one
   of the files that turn wrote; two written files with the same name stay plain.
+  When a path can't be opened, the reason shows beside it.
 
 </Accordion>
 
@@ -183,9 +184,13 @@ wrote, with a line under it saying the model server stopped. Send your message
 again, or press **Try again**. If the server is still down, press **Start the
 model server** first.
 
-If a cloud provider drops the connection, the reply says which one, such as
-"Fireworks AI closed the connection before it finished." Your key is fine: press
-**Try again**.
+If a cloud provider drops the connection before any of the answer has arrived,
+GAIA asks it again a few times. If that doesn't help, or part of the answer
+was already there, the reply says which provider it was, such as "Fireworks AI
+closed the connection before it finished." Your key is fine: press **Try again**.
+It also says when the provider took too long to answer, when your PC looks
+offline, or when a secure connection couldn't be made. Any other network
+fault is shown in the connection's own words.
 
 </Accordion>
 

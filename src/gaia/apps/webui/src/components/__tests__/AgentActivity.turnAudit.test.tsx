@@ -71,14 +71,14 @@ describe('a stopped turn with stages', () => {
         expect(document.querySelector('.flow-stages')).toBeNull();
         expect(document.querySelectorAll('.flow-steps-summary')).toHaveLength(1);
         // A calm stop mark, not a check that claims the work finished.
-        expect(document.querySelector('.flow-steps-summary .lucide-circle-stop')).not.toBeNull();
-        expect(document.querySelector('.flow-steps-summary .lucide-circle-check')).toBeNull();
+        expect(document.querySelector('.flow-steps-summary .status-ring.is-stopped')).not.toBeNull();
+        expect(document.querySelector('.flow-steps-summary .status-ring.is-ready')).toBeNull();
     });
 
     it('marks a stopped turn without stages the same way', () => {
         render(<AgentActivity steps={stopped.slice(1)} isActive={false} running={false} keepOpen />);
         expect(document.querySelectorAll('.flow-steps-summary')).toHaveLength(1);
-        expect(document.querySelector('.flow-steps-summary .lucide-circle-stop')).not.toBeNull();
+        expect(document.querySelector('.flow-steps-summary .status-ring.is-stopped')).not.toBeNull();
         expect(document.querySelector('.activity-filter-input')).toBeNull();
     });
 
@@ -86,8 +86,8 @@ describe('a stopped turn with stages', () => {
         render(<AgentActivity steps={stopped} isActive={false} running={false} keepOpen />);
         fireEvent.click(document.querySelector('.flow-steps-summary')!);
         const stage = document.querySelector('.flow-stage.stopped')!;
-        expect(stage.querySelector('.lucide-circle-alert')).toBeNull();
-        expect(stage.querySelector('.plan-icon-stopped')).not.toBeNull();
+        expect(stage.querySelector('.status-ring.is-failed')).toBeNull();
+        expect(stage.querySelector('.status-ring.is-stopped')).not.toBeNull();
         expect(stage.querySelector('button.flow-stage-head')).toHaveAttribute('aria-expanded', 'true');
         expect(stage.querySelectorAll('.flow-tool')).toHaveLength(8);
         expect(document.querySelector('.activity-filter-input')).toBeNull();

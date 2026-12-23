@@ -660,19 +660,55 @@ function Get-GaiacppVersion {
     return $out
 }
 
-# gaiacpp, the native GAIA agent. gaia-cli runs it from beside itself once the
-# user picks it, so it comes from the same release as gaia-cli into $GAIA_BIN.
+# True when the user chose the Python agent, which runs without a gaiacpp.
+function Test-PythonAgentSaved {
+    $config = "$GAIA_HOME\config.json"
+    if (-not (Test-Path -LiteralPath $config)) { return $false }
+    return (Get-Content -LiteralPath $config -Raw) -match '"flagship_agent" *: *"gaiapy"'
+}
+
+# No gaiacpp landed on a PC it is built for. GAIA never swaps in the Python agent
+# by itself, so say what to run. Returns $true when GAIA still has its agent.
+function Resolve-MissingGaiacpp {
+    param(
+        [Parameter(Mandatory)][string]$Reason,
+        [bool]$FlagshipInstalled,
+        # Trying again can help.
+        [switch]$Retry
+    )
+    Remove-StaleGaiacpp
+    Write-GaiaWarning "$Reason."
+    if (Test-PythonAgentSaved) {
+        Write-Host "  You chose the Python GAIA agent, so GAIA keeps running that one." -ForegroundColor $COLOR_YELLOW
+        return $true
+    }
+    Write-Host "  gaiacpp is the default GAIA agent on this PC, and GAIA cannot answer without it." -ForegroundColor $COLOR_YELLOW
+    if ($Retry) {
+        Write-Host "  Retry:  run this installer again, or open gaia-cli, which offers the download." -ForegroundColor $COLOR_YELLOW
+    }
+    $command = "gaia config set flagship_agent gaiapy"
+    # Not &&: Windows PowerShell 5.1 has no such operator.
+    if (-not $FlagshipInstalled) { $command += "; gaia init" }
+    Write-Host "  Use the Python GAIA agent instead:  $command" -ForegroundColor $COLOR_YELLOW
+    return $false
+}
+
+# gaiacpp, the native GAIA agent and the default where it is built. gaia-cli runs
+# it from beside itself, so it comes from the same release into $GAIA_BIN.
 #
-# A PC or release with no gaiacpp keeps the Python agent, and says so. A
-# checksum mismatch, or a binary from another release, fails the install.
+# A PC with no gaiacpp build uses the Python agent. A checksum mismatch, or a
+# binary from another release, fails the install. Returns $false when GAIA is left
+# without the agent it runs.
 function Install-Gaiacpp {
+    param([bool]$FlagshipInstalled = $true)
+
     Write-Step "Installing the native GAIA agent (gaiacpp)"
 
     $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
     if ($arch -ne "AMD64") {
         Remove-StaleGaiacpp
         Write-GaiaWarning "No native GAIA agent is built for processor architecture '$arch', so only the Python GAIA agent (the default) is available."
-        return
+        return $true
     }
     $filename = "gaiacpp-windows-x64.exe"
 
@@ -689,12 +725,10 @@ function Install-Gaiacpp {
             Invoke-WebRequest -Uri $sumsUrl -OutFile "$stage\$GAIACPP_SUMS_FILE" -UseBasicParsing -TimeoutSec $HTTP_TIMEOUT_SEC
         }
         catch {
-            Remove-StaleGaiacpp
-            Write-GaiaWarning "Could not fetch the native GAIA agent's checksums for $tag, so only the Python GAIA agent (the default) is available."
+            $hasAgent = Resolve-MissingGaiacpp -Reason "Could not fetch the native GAIA agent's checksums for $tag" -FlagshipInstalled $FlagshipInstalled -Retry
             Write-Host "  URL:  $sumsUrl" -ForegroundColor $COLOR_YELLOW
-            Write-Host "  A release from before the native agent shipped has none. Otherwise check your" -ForegroundColor $COLOR_YELLOW
-            Write-Host "  network and re-run this installer." -ForegroundColor $COLOR_YELLOW
-            return
+            Write-Host "  Releases before v0.28.1 run the Python GAIA agent by default and need none of this." -ForegroundColor $COLOR_YELLOW
+            return $hasAgent
         }
         # Same rule as Resolve-TuiAsset: exactly one line for the file, lowercase hex.
         $found = @()
@@ -703,9 +737,7 @@ function Install-Gaiacpp {
             if ($parts.Count -eq 2 -and $parts[1].TrimStart('*') -ceq $filename) { $found += $parts[0] }
         }
         if ($found.Count -eq 0) {
-            Remove-StaleGaiacpp
-            Write-GaiaWarning "$tag publishes no native GAIA agent for this PC ($filename), so only the Python GAIA agent (the default) is available."
-            return
+            return Resolve-MissingGaiacpp -Reason "$tag publishes no native GAIA agent for this PC ($filename)" -FlagshipInstalled $FlagshipInstalled
         }
         if ($found.Count -ne 1 -or $found[0] -cnotmatch '^[0-9a-f]{64}\z') {
             Write-GaiaError "$tag publishes no single valid SHA-256 for $filename - refusing to install unverified."
@@ -717,20 +749,17 @@ function Install-Gaiacpp {
         $resolved = @{ Version = $tag; Sha256 = $found[0]; Url = "$releaseUrl/$filename" }
         $ok = Install-VerifiedBinary -Resolved $resolved -Filename $filename -DestName "gaiacpp.exe" -DestDir $stage -Label "native GAIA agent" -Optional
         if (-not $ok) {
-            Remove-StaleGaiacpp
-            Write-GaiaWarning "The native GAIA agent did not install, so only the Python GAIA agent (the default) is available. Re-run this installer to retry."
-            return
+            return Resolve-MissingGaiacpp -Reason "The native GAIA agent did not install" -FlagshipInstalled $FlagshipInstalled -Retry
         }
 
-        # A user can switch gaia-cli to this gaiacpp, so one that cannot start
-        # on this PC must not be put there.
+        # gaia-cli runs this gaiacpp, so one that cannot start on this PC must
+        # not be put there.
         $expected = "gaiacpp " + ($tag.Substring(1) -replace '-rc([0-9]+)\z', '-rc.$1')
         $got = Get-GaiacppVersion -Path "$stage\gaiacpp.exe"
         if ($null -eq $got) {
-            Remove-StaleGaiacpp
-            Write-GaiaWarning "The native GAIA agent $tag does not start on this PC, so only the Python GAIA agent (the default) is available."
+            $hasAgent = Resolve-MissingGaiacpp -Reason "The native GAIA agent $tag does not start on this PC" -FlagshipInstalled $FlagshipInstalled
             Write-Host "  Report it at https://github.com/amd/gaia/issues with your Windows version." -ForegroundColor $COLOR_YELLOW
-            return
+            return $hasAgent
         }
         if ($got -cne $expected) {
             Write-GaiaError "The native GAIA agent on $tag reports '$got', not '$expected' - refusing to install it."
@@ -755,7 +784,8 @@ function Install-Gaiacpp {
     finally {
         if (Test-Path $stage) { Remove-Item -Path $stage -Recurse -Force }
     }
-    Write-Success "Native GAIA agent $tag installed to $GAIA_BIN\gaiacpp.exe. The Python GAIA agent stays the default; switch with /agent gaiacpp in the GAIA Terminal UI"
+    Write-Success "Native GAIA agent $tag installed to $GAIA_BIN\gaiacpp.exe. Switch between it and the Python GAIA agent with /agent in the GAIA Terminal UI"
+    return $true
 }
 
 # The user environment key Add-ToPath edits. Tests point it at a scratch key.
@@ -872,7 +902,9 @@ function Show-NextSteps {
         # False when the flagship sidecar was skipped — no published build for
         # this platform (ARM64 Windows), or its download failed. The banner must
         # not promise an agent that is not on disk.
-        [bool]$FlagshipInstalled = $true
+        [bool]$FlagshipInstalled = $true,
+        # False when gaiacpp, the agent GAIA would run, did not install.
+        [bool]$DefaultAgentReady = $true
     )
     Write-Host "`n" -NoNewline
     Write-Host "================================" -ForegroundColor $COLOR_GREEN
@@ -902,6 +934,10 @@ function Show-NextSteps {
         Write-Host "gaia-cli" -ForegroundColor $COLOR_GREEN
         Write-Host "     The GAIA agent was skipped - see the warning above - so this" -ForegroundColor $COLOR_YELLOW
         Write-Host "     opens the agent list, not a chat. Re-run this installer to retry." -ForegroundColor $COLOR_YELLOW
+    }
+    if (-not $DefaultAgentReady) {
+        Write-Host "  Before chatting: gaiacpp, the native GAIA agent, is not installed." -ForegroundColor $COLOR_YELLOW
+        Write-Host "  The warning above says what to run." -ForegroundColor $COLOR_YELLOW
     }
     Write-Host "`n"
 
@@ -942,11 +978,11 @@ function Main {
     # the hub looks for its agent first.
     $flagshipInstalled = Install-FlagshipAgent -Pin $pin
 
-    # The native agent the hub can switch to (/agent gaiacpp), from the same release.
-    Install-Gaiacpp
+    # The native agent, the default where it is built, from the same release.
+    $defaultAgentReady = Install-Gaiacpp -FlagshipInstalled $flagshipInstalled
 
     # Show next steps
-    Show-NextSteps -FlagshipInstalled:$flagshipInstalled
+    Show-NextSteps -FlagshipInstalled:$flagshipInstalled -DefaultAgentReady:$defaultAgentReady
 }
 
 # Run installer

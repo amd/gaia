@@ -17,7 +17,10 @@ import pytest
 
 from gaia import tls
 
-UI = Path(tls.__file__).parent / "ui"
+GAIA = Path(tls.__file__).parent
+UI = GAIA / "ui"
+#: Servers outside ui/ that open a client per request.
+PER_REQUEST = [GAIA / "api", GAIA / "daemon"]
 
 
 @pytest.fixture(autouse=True)
@@ -49,9 +52,9 @@ def test_context_is_built_once_off_the_loop_and_still_verifies(monkeypatch):
     assert first.check_hostname
 
 
-def test_every_async_client_in_the_ui_backend_uses_it():
+def test_every_async_client_on_a_server_loop_uses_it():
     clients, missing = 0, []
-    for path in UI.rglob("*.py"):
+    for path in (p for root in (UI, *PER_REQUEST) for p in root.rglob("*.py")):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if not (
                 isinstance(node, ast.Call)
@@ -62,7 +65,7 @@ def test_every_async_client_in_the_ui_backend_uses_it():
             clients += 1
             verify = next((k.value for k in node.keywords if k.arg == "verify"), None)
             if verify is None or "client_ssl_context" not in ast.unparse(verify):
-                missing.append(f"{path.relative_to(UI)}:{node.lineno}")
+                missing.append(f"{path.relative_to(GAIA)}:{node.lineno}")
     assert clients, "no httpx.AsyncClient found; has the scan gone stale?"
     assert not missing, (
         "These load the CA bundle on the event loop; pass "
