@@ -233,7 +233,7 @@ MIRRORS = [
     Mirror(
         "chat summary: size bounds",
         "cpp/src/history_summary.cpp",
-        r"int summaryCap\(long budgetTokens\)[^;]*budgetTokens / 8, (\d+, \d+)\)",
+        r"int summaryCap\(long budgetTokens\)[^}]*budgetTokens / 8, (\d+, \d+)\)",
         numbers,
         "history_compaction.SUMMARY_MIN_TOKENS, SUMMARY_MAX_TOKENS",
         lambda: (
