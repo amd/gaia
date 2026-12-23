@@ -412,7 +412,7 @@ The extension communicates with the GAIA API server (see [API documentation](/re
 Returns list of available GAIA models with metadata.
 
 #### POST /v1/chat/completions
-Sends chat requests. Supports streaming via Server-Sent Events (SSE).
+Sends chat requests. Supports streaming via Server-Sent Events (SSE). Status lines get an icon based on the chunk's `gaia_event`; answer text is shown as written. If GAIA fails partway, the chat shows its error message.
 
 ### Building for Distribution
 

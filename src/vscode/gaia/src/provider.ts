@@ -64,70 +64,37 @@ export class GaiaChatModelProvider implements LanguageModelChatProvider {
 	constructor(private readonly secrets: vscode.SecretStorage, private readonly userAgent: string) {}
 
 	/**
-	 * Format GAIA status messages for better display in GitHub Copilot.
-	 * Adds emojis, separators, and visual structure to clean status text from API.
+	 * Decorate a GAIA status line for display in GitHub Copilot.
+	 * @param text The chunk's text.
+	 * @param event The server's `gaia_event` for the chunk; answer text is never touched.
 	 */
-	private formatGAIAStatus(text: string): string {
-		// Don't format if text is part of the final answer (contains substantive content)
-		if (text.length > 100 && !text.startsWith("Step ") && !text.startsWith("Processing") && !text.startsWith("Using tool")) {
-			return text;
+	private formatGAIAStatus(text: string, event: unknown): string {
+		switch (event) {
+			case "processing_start":
+				return "🚀 " + text;
+			case "step_header":
+				return "\n📍 " + text + "\n";
+			case "tool_usage":
+				return "🔧 " + text;
+			case "completion":
+				return "\n✅ " + text + "\n";
+			case "warning":
+				return "⚠️ " + text;
+			case "state":
+				// Internal agent bookkeeping, not meant for end users
+				if (text.includes("ERROR RECOVERY") || text.includes("COMPLETION:")) {
+					return "";
+				}
+				if (text.includes("PLANNING")) {
+					return "🔄 " + text;
+				}
+				if (text.includes("EXECUTING")) {
+					return "⚙️ " + text;
+				}
+				return text;
+			default:
+				return text;
 		}
-
-		// Processing start
-		if (text.startsWith("Processing request")) {
-			return "🚀 " + text;
-		}
-
-		// Step headers - add separator with just newline
-		if (text.match(/^Step \d+\/\d+/)) {
-			return "\n📍 " + text + "\n";
-		}
-
-		// Tool usage
-		if (text.startsWith("Using tool:")) {
-			return "🔧 " + text;
-		}
-
-		// File preview
-		if (text.startsWith("Previewing file:")) {
-			return "📄 " + text;
-		}
-		if (text.startsWith("File preview complete")) {
-			return "✓ " + text;
-		}
-
-		// Status messages (PLANNING, EXECUTING, etc.)
-		if (text.includes("PLANNING") || text.includes("Plan")) {
-			return "🔄 " + text;
-		}
-		if (text.includes("EXECUTING") || text.includes("Executing")) {
-			return "⚙️ " + text;
-		}
-
-		// Completion
-		if (text.startsWith("Completed in")) {
-			return "\n✅ " + text + "\n";
-		}
-
-		// Hide errors and error recovery unless in debug mode
-		// These are internal agent messages not meant for end users
-		if (text.startsWith("Error:") || text.includes("ERROR RECOVERY")) {
-			return ""; // Don't show to user
-		}
-
-		// Warnings - only show if important
-		if (text.startsWith("Warning:")) {
-			return "⚠️ " + text;
-		}
-
-		// COMPLETION messages - clean up the formatting
-		if (text.includes("COMPLETION:")) {
-			// Skip internal completion markers
-			return "";
-		}
-
-		// Default: return text as-is
-		return text;
 	}
 
 	/** Roughly estimate tokens for VS Code chat messages (text only) */
@@ -469,7 +436,7 @@ export class GaiaChatModelProvider implements LanguageModelChatProvider {
 					if (!line.startsWith("data: ")) {
 						continue;
 					}
-					const data = line.slice(6);
+					const data = line.slice(6).trim();
 					console.log("[GAIA Model Provider] SSE line:", data);
                     if (data === "[DONE]") {
                         // Do not throw on [DONE]; any incomplete/empty buffers are ignored.
@@ -485,12 +452,22 @@ export class GaiaChatModelProvider implements LanguageModelChatProvider {
                         return;
                     }
 
+					let parsed: Record<string, unknown>;
 					try {
-						const parsed = JSON.parse(data);
-                        await this.processDelta(parsed, progress);
-                    } catch {
-                        // Silently ignore malformed SSE lines temporarily
-                    }
+						parsed = JSON.parse(data);
+					} catch (error) {
+						console.error("[GAIA Model Provider] Unreadable stream line", error);
+						throw new Error(
+							`GAIA sent a reply this extension can't read: ${data.slice(0, 200)}\nCheck the terminal running \`gaia api start\`.`
+						);
+					}
+					if (parsed.error) {
+						const message = (parsed.error as { message?: unknown }).message;
+						throw new Error(
+							`GAIA couldn't finish this reply: ${typeof message === "string" && message ? message : JSON.stringify(parsed.error)}\nCheck the terminal running \`gaia api start\`.`
+						);
+					}
+                    await this.processDelta(parsed, progress);
                 }
             }
             if (!token.isCancellationRequested) {
@@ -575,7 +552,7 @@ export class GaiaChatModelProvider implements LanguageModelChatProvider {
 				console.log("[GAIA Model Provider] Content delta:", content);
 
                 // Apply GAIA-specific formatting before processing
-                const formattedContent = this.formatGAIAStatus(content);
+                const formattedContent = this.formatGAIAStatus(content, delta.gaia_event);
 
                 const res = this.processTextContent(formattedContent, progress);
                 if (res.emittedText) {

@@ -197,6 +197,10 @@ Supports both **streaming** (SSE) and **non-streaming** responses.
 
     data: [DONE]
     ```
+
+    Chunks with text also carry `gaia_event`, which says what the text is:
+    `final_answer` for the answer, or a status line such as `processing_start`,
+    `tool_usage` or `completion`. OpenAI clients ignore it.
   </Tab>
 </Tabs>
 

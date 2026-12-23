@@ -21,7 +21,7 @@ import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
-from typing import AsyncGenerator, List, Tuple
+from typing import AsyncGenerator, List, Set, Tuple
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -476,14 +476,20 @@ async def create_chat_completion(request: ChatCompletionRequest):
 
 
 def _drain_content_chunks(
-    output_handler, completion_id: str, created: int, model: str
+    output_handler, completion_id: str, created: int, model: str, seen: Set[str]
 ) -> List[str]:
-    """SSE content chunks for the events the output handler has queued so far."""
+    """SSE content chunks for the events the output handler has queued so far.
+
+    ``gaia_event`` names what a chunk's text is (``tool_usage``, ``final_answer``,
+    ...), so a client can tell a status line from the answer; others ignore it.
+    The types drained are added to *seen*.
+    """
     if not (hasattr(output_handler, "has_events") and output_handler.has_events()):
         return []
     chunks = []
     for event in output_handler.get_events():
         event_type = event.get("type", "message")
+        seen.add(event_type)
         if not output_handler.should_stream_as_content(event_type):
             if _api_debug_enabled():
                 logger.debug(f"📝 Skipping event: {event_type}")
@@ -496,6 +502,7 @@ def _drain_content_chunks(
             "object": "chat.completion.chunk",
             "created": created,
             "model": model,
+            "gaia_event": event_type,
             "choices": [
                 {
                     "index": 0,
@@ -579,6 +586,7 @@ async def create_sse_stream(agent, query: str, model: str) -> AsyncGenerator[str
     agent._cancel_event = cancel_event
     task = None
     failure = None
+    seen_events: Set[str] = set()
 
     try:
         # Start processing in background
@@ -587,7 +595,7 @@ async def create_sse_stream(agent, query: str, model: str) -> AsyncGenerator[str
         # Stream events as they are generated
         while not task.done():
             for chunk in _drain_content_chunks(
-                output_handler, completion_id, created, model
+                output_handler, completion_id, created, model, seen_events
             ):
                 yield chunk
 
@@ -598,9 +606,22 @@ async def create_sse_stream(agent, query: str, model: str) -> AsyncGenerator[str
         result = await task
 
         for chunk in _drain_content_chunks(
-            output_handler, completion_id, created, model
+            output_handler, completion_id, created, model, seen_events
         ):
             yield chunk
+
+        # Some failures only return their explanation; without it the reply is empty.
+        if (
+            isinstance(result, dict)
+            and result.get("status") == "failed"
+            and result.get("result")
+            and "final_answer" not in seen_events
+        ):
+            output_handler.print_final_answer(result["result"])
+            for chunk in _drain_content_chunks(
+                output_handler, completion_id, created, model, seen_events
+            ):
+                yield chunk
 
         # Debug logging: show what agent returned
         if _api_debug_enabled():

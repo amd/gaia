@@ -1,0 +1,109 @@
+/*
+Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: MIT
+*/
+
+const assert = require('node:assert/strict');
+const Module = require('node:module');
+const { test } = require('node:test');
+
+class LanguageModelTextPart {
+    constructor(value) { this.value = value; }
+}
+class LanguageModelToolCallPart {
+    constructor(callId, name, input) { Object.assign(this, { callId, name, input }); }
+}
+const vscode = {
+    LanguageModelTextPart,
+    LanguageModelToolCallPart,
+    LanguageModelChatMessageRole: { User: 1, Assistant: 2 },
+    LanguageModelChatToolMode: { Auto: 1, Required: 2 },
+    window: { showWarningMessage() {} },
+    workspace: {},
+};
+const originalLoad = Module._load;
+Module._load = function(name, parent, main) {
+    return name === 'vscode' ? vscode : originalLoad.call(this, name, parent, main);
+};
+const { GaiaChatModelProvider } = require('../out/provider');
+Module._load = originalLoad;
+
+const secrets = { get: async () => undefined };
+const running = { isCancellationRequested: false };
+const chunk = (content, event) => ({
+    ...(event && { gaia_event: event }), choices: [{ delta: { content }, finish_reason: null }],
+});
+const STOP = { choices: [{ delta: {}, finish_reason: 'stop' }] };
+
+/** Send one chat request against a server answering with *frames*. */
+async function chat(t, frames, { messages, tools } = {}) {
+    t.mock.method(console, 'log', () => {});
+    t.mock.method(console, 'error', () => {});
+    let sent;
+    t.mock.method(globalThis, 'fetch', async (_url, options) => {
+        sent = JSON.parse(options.body);
+        const lines = [...frames, '[DONE]']
+            .map((f) => `data: ${typeof f === 'string' ? f : JSON.stringify(f)}\n\n`);
+        return new Response(lines.join(''));
+    });
+    const parts = [];
+    let error;
+    try {
+        await new GaiaChatModelProvider(secrets, 'test').provideLanguageModelChatResponse(
+            { id: 'gaia', maxInputTokens: 1000, maxOutputTokens: 1000 },
+            messages ?? [{ role: 1, content: [new LanguageModelTextPart('hi')] }],
+            { tools }, { report: (part) => parts.push(part) }, running,
+        );
+    } catch (caught) { error = caught; }
+    return {
+        error, sent,
+        text: parts.filter((p) => p instanceof LanguageModelTextPart).map((p) => p.value).join(''),
+        calls: parts.filter((p) => p instanceof LanguageModelToolCallPart),
+    };
+}
+
+test('a server error chunk fails the request with the server\'s message', async (t) => {
+    const { error, text } = await chat(t, [
+        chunk('Partial'), { error: { message: 'model crashed', type: 'server_error' } },
+    ]);
+    assert.match(error?.message ?? '', /model crashed/);
+    assert.equal(text, 'Partial');
+});
+
+test('an unreadable stream line fails the request', async (t) => {
+    const { error } = await chat(t, ['{"choices":', STOP]);
+    assert.match(error?.message ?? '', /can't read/);
+});
+
+test('a tool call with broken arguments fails the request', async (t) => {
+    const { error } = await chat(t, [
+        { choices: [{ delta: { tool_calls: [{ index: 0, id: 'c', function: { name: 'x', arguments: '{"a":' } }] } }] },
+        STOP,
+    ]);
+    assert.match(error?.message ?? '', /Invalid JSON for tool call/);
+});
+
+for (const answer of [
+    'Your Plan B is fine\n', 'Error: handling in Go works like this.\n',
+    'Warning: hot\n', 'Using tool: grep\n', 'COMPLETION: done\n', 'Step 1/3\n',
+]) {
+    test(`answer text is shown as written: ${JSON.stringify(answer)}`, async (t) => {
+        assert.equal((await chat(t, [chunk(answer, 'final_answer'), STOP])).text, answer);
+        assert.equal((await chat(t, [chunk(answer), STOP])).text, answer);
+    });
+}
+
+test('status lines are decorated by event, and bookkeeping is hidden', async (t) => {
+    const { text } = await chat(t, [
+        chunk('Processing request...\n', 'processing_start'),
+        chunk('PLANNING: Creating or refining plan\n', 'state'),
+        chunk('Using tool: read_file\n', 'tool_usage'),
+        chunk('ERROR RECOVERY: Handling previous error\n', 'state'),
+        chunk('COMPLETION: Finalizing response\n', 'state'),
+        chunk('Warning: low memory\n', 'warning'),
+        chunk('Completed in 2 steps\n', 'completion'),
+        STOP,
+    ]);
+    assert.equal(text, '🚀 Processing request...\n🔄 PLANNING: Creating or refining plan\n'
+        + '🔧 Using tool: read_file\n⚠️ Warning: low memory\n\n✅ Completed in 2 steps\n\n');
+});
