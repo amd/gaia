@@ -13,7 +13,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
 import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, CHAT_PERFORMANCE, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, USAGE_REPORT, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, answersLike, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
-import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, GROUP_DOCUMENTS, WRAPPED_DOCUMENT_TEXT, declineDraft, holdOnDraft, withDocument, withDocumentGroup } from './document-scenes';
+import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, GROUP_DOCUMENTS, GROUP_ICONS, GROUP_MIXED, WRAPPED_DOCUMENT_TEXT, declineDraft, holdOnDraft, withDocument, withDocumentGroup } from './document-scenes';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, agentRow, expectSnugTags, scene, withSetup } from './setup-scenes';
 import { CHAT_ICONS, type ChatIconName } from '../src/utils/chatIcons';
 import * as R from './reading-scenes';
@@ -12375,6 +12375,75 @@ for (const locale of ['en', 'ar'] as const) {
         expect(await groupAudit(page)).toEqual([]);
     });
 }
+
+for (const [locale, count] of [['en', '8 images'], ['de', '8 Bilder'], ['ar', 'الصور: 8']] as const) {
+    for (const [where, width, height] of [['desktop', 1440, 900], ['phone', 390, 844]] as const) {
+        test(`eight pictures fold into one group and open as pictures (${locale}, ${where})`, async ({ page }) => {
+            await page.setViewportSize({ width, height });
+            await open(page, `#${ANSWER_SESSION}`, locale, async (p) => { await withDocumentGroup(p, GROUP_ICONS, ['fog.svg']); });
+            const head = page.locator('.doc-group-head');
+            await expect(head).toContainText(count);
+            await expect(page.locator('.doc-stack .doc-page-picture')).toHaveCount(3);
+            await head.scrollIntoViewIfNeeded();
+            await shot(page, `picture-group-closed-${where}-${locale}`);
+            expect(await groupAudit(page)).toEqual([]);
+            await head.press('Enter');
+            await expect(page.locator('.doc-card .doc-page-picture')).toHaveCount(7);
+            await expect(page.locator('.doc-card.is-gone')).toBeDisabled();
+            const drawn = await page.locator('.doc-card .doc-page-picture').evaluateAll((all) => all.filter((img) => !(img as HTMLImageElement).naturalWidth).length);
+            expect(drawn, 'pictures that did not load').toBe(0);
+            expect(await gridProblems(page)).toEqual([]);
+            await shot(page, `picture-group-open-${where}-${locale}`);
+            expect(await groupAudit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.doc-group', '.doc-page, .doc-card-name')).toEqual([]);
+            await page.locator('.doc-card').first().click();
+            await expect(page.getByRole('dialog').locator('.image-viewer-img')).toBeVisible();
+            await shot(page, `picture-viewer-${where}-${locale}`);
+        });
+
+        test(`every kind of file has its card, and one the app can't show offers its actions (${locale}, ${where})`, async ({ page }) => {
+            await page.setViewportSize({ width, height });
+            await open(page, `#${ANSWER_SESSION}`, locale, async (p) => { await withDocumentGroup(p, GROUP_MIXED); });
+            await page.locator('.doc-group-head').press('Enter');
+            await expect(page.locator('.doc-card')).toHaveCount(GROUP_MIXED.length);
+            await expect(page.locator('.doc-card').first()).toContainText('47');
+            expect(await gridProblems(page)).toEqual([]);
+            // A scroll closes the menu, so the card is brought into view before it is pressed.
+            await page.locator('.doc-card').first().scrollIntoViewIfNeeded();
+            await page.waitForTimeout(400);
+            await page.locator('.doc-card').first().click();
+            const menu = page.locator('.floating-menu');
+            await expect(menu.getByRole('menuitem')).toHaveCount(2);
+            await expect(menu.getByRole('menuitem').first()).toBeFocused();
+            const box = (await menu.boundingBox())!;
+            expect(box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= height, 'the menu is inside the window').toBe(true);
+            await shot(page, `file-group-menu-${where}-${locale}`);
+            expect(await groupAudit(page)).toEqual([]);
+            if (locale === 'ar') {
+                expect((await untranslated(page, '.doc-group', '.doc-page, .doc-card-name')).filter((text) => text !== 'PDF')).toEqual([]);
+                expect(await untranslated(page, '.floating-menu')).toEqual([]);
+            }
+            await page.keyboard.press('Escape');
+            await expect(menu).toHaveCount(0);
+            await expect(page.locator('.doc-card').first()).toBeFocused();
+        });
+    }
+}
+
+test('pictures and file icons read on the dark theme, still and folded', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.setViewportSize({ width: 1440, height: 1200 });
+    await open(page, `#${ANSWER_SESSION}`, 'en', async (p) => { await withDocumentGroup(p, GROUP_MIXED, ['berths.json']); }, 'dark');
+    await page.locator('.doc-group-head').press('Enter');
+    await expect(page.locator('.doc-card').first()).toContainText('47');
+    await expect(page.locator('.doc-card.is-gone')).toContainText('No longer on disk');
+    await page.locator('.doc-group').evaluate((el) => el.scrollIntoView({ block: 'start' }));
+    await shot(page, 'file-group-dark-en');
+    expect(await gridProblems(page)).toEqual([]);
+    expect(await groupAudit(page)).toEqual([]);
+    await page.locator('.doc-card .doc-page-picture').click();
+    await shot(page, 'picture-viewer-dark-en');
+});
 
 test('fifty documents scroll inside the group instead of filling the chat', async ({ page }) => {
     const fifty = Array.from({ length: 50 }, (_, i) => [`minutes-${String(i + 1).padStart(2, '0')}.md`, `# Minutes ${i + 1}\n\nAgreed.\n`] as const);

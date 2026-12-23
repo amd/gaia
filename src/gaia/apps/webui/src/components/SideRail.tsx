@@ -178,6 +178,9 @@ function SourcesSection({ summary }: { summary: TurnSummary }) {
 /** How often listed files are re-checked, so a later delete or edit shows up. */
 export const FILE_RECHECK_MS = 4000;
 
+/** Files listed before "Show more". */
+export const FILES_SHOWN = 30;
+
 interface FileState {
     exists?: boolean | null;
     mtime?: number | null;
@@ -223,7 +226,9 @@ function FilesSection({ summary, sessionId }: { summary: TurnSummary; sessionId?
     const t = useT();
     const files = summary.files ?? [];
     const [error, setError] = useState<string | null>(null);
-    const { status, error: checkError } = useFileStatus(files.map((f) => f.path));
+    const [all, setAll] = useState(false);
+    const shown = all ? files : files.slice(0, FILES_SHOWN);
+    const { status, error: checkError } = useFileStatus(shown.map((f) => f.path));
     if (files.length === 0) return null;
 
     const run = (action: Promise<unknown>, name: string) => {
@@ -237,7 +242,7 @@ function FilesSection({ summary, sessionId }: { summary: TurnSummary; sessionId?
     return (
         <Section title={t('rail.files')}>
             <ul className="side-rail-list">
-                {files.map((f) => {
+                {shown.map((f) => {
                     const now = status.get(f.path);
                     if (now?.exists === false) {
                         return (
@@ -274,6 +279,11 @@ function FilesSection({ summary, sessionId }: { summary: TurnSummary; sessionId?
                     );
                 })}
             </ul>
+            {files.length > FILES_SHOWN && (
+                <button type="button" className="link-btn sp-more" onClick={() => setAll((v) => !v)}>
+                    {all ? t('out.fewer') : t('out.more', { n: files.length - FILES_SHOWN })}
+                </button>
+            )}
             {error && <p className="side-rail-error" role="alert">{error}</p>}
             {checkError && (
                 <p className="side-rail-error">{t('rail.checkFailed', { error: checkError })}</p>

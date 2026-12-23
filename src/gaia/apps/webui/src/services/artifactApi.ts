@@ -18,9 +18,14 @@ export async function readDocument(sessionId: string, path: string): Promise<Doc
     return apiFetch('GET', `${base(sessionId)}/content?path=${encodeURIComponent(path)}`);
 }
 
-/** The first lines of each of *paths*, at most 50; a file that can't be shown says why instead. */
+/** The size and first lines of each of *paths*, at most 50; a file that can't be shown says why instead. */
 export async function previewDocuments(sessionId: string, paths: readonly string[]): Promise<DocumentPreviews> {
     return apiFetch('GET', `${base(sessionId)}/previews?${paths.map((p) => `path=${encodeURIComponent(p)}`).join('&')}`);
+}
+
+/** Where an `<img>` loads a picture the chat made. *stamp* changes with the file, so an edited one is drawn again. */
+export function documentImageUrl(sessionId: string, path: string, stamp: string | number): string {
+    return `${getApiBase()}${base(sessionId)}/image?path=${encodeURIComponent(path)}&v=${encodeURIComponent(stamp)}`;
 }
 
 /** Rejects with an ApiError whose `reason` is `conflict` (its `body.version` is the file's) or `busy`. */

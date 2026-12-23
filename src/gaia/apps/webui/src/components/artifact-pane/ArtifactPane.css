@@ -526,6 +526,16 @@
     color: var(--paper-ink-soft);
 }
 
+/* The whole picture on the page, never cropped: an icon cut at its edge says the wrong thing. */
+.doc-page-picture {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    height: 100%;
+    padding: 5cqi;
+    object-fit: contain;
+}
+
 .doc-stack-sheet.is-current .doc-page,
 .doc-card[aria-current="true"] .doc-page { outline: 2px solid var(--accent); outline-offset: 2px; }
 :is(.doc-stack-sheet, .doc-card):is(.is-gone, .is-stopped, .is-declined) .doc-page { opacity: 0.45; }

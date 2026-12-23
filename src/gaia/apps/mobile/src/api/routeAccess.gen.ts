@@ -125,6 +125,7 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccessClass>> = {
     'GET /api/sessions/{session_id}/artifacts': 'not_on_listener',
     'GET /api/sessions/{session_id}/artifacts/content': 'not_on_listener',
     'GET /api/sessions/{session_id}/artifacts/events': 'not_on_listener',
+    'GET /api/sessions/{session_id}/artifacts/image': 'not_on_listener',
     'GET /api/sessions/{session_id}/artifacts/previews': 'not_on_listener',
     'GET /api/sessions/{session_id}/capabilities': 'not_on_listener',
     'GET /api/sessions/{session_id}/changes': 'not_on_listener',

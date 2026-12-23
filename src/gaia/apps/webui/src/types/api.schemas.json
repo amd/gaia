@@ -1400,6 +1400,57 @@
     "title": "ArtifactContent",
     "type": "object"
   },
+  "ArtifactFile": {
+    "properties": {
+      "change": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Change"
+      },
+      "created_at": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Created At"
+      },
+      "message_id": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Message Id"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "path": {
+        "title": "Path",
+        "type": "string"
+      }
+    },
+    "required": [
+      "path",
+      "name"
+    ],
+    "title": "ArtifactFile",
+    "type": "object"
+  },
   "ArtifactItem": {
     "properties": {
       "change": {
@@ -1459,6 +1510,14 @@
   },
   "ArtifactList": {
     "properties": {
+      "files": {
+        "description": "The other files this chat wrote, which the pane doesn't show.",
+        "items": {
+          "$ref": "#/components/schemas/ArtifactFile"
+        },
+        "title": "Files",
+        "type": "array"
+      },
       "items": {
         "items": {
           "$ref": "#/components/schemas/ArtifactItem"
@@ -1480,18 +1539,53 @@
   },
   "ArtifactPreview": {
     "properties": {
+      "modified": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Modified"
+      },
+      "openable": {
+        "default": false,
+        "description": "Its own app may open it: not a script or web page.",
+        "title": "Openable",
+        "type": "boolean"
+      },
       "path": {
         "title": "Path",
         "type": "string"
       },
+      "picture": {
+        "default": false,
+        "description": "The image route serves it.",
+        "title": "Picture",
+        "type": "boolean"
+      },
+      "size": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Bytes on disk.",
+        "title": "Size"
+      },
       "status": {
-        "description": "'ok', or why there is no text.",
+        "description": "'ok', or why the file can't be shown.",
         "title": "Status",
         "type": "string"
       },
       "text": {
         "default": "",
-        "description": "The file's first lines.",
+        "description": "A document's first lines.",
         "title": "Text",
         "type": "string"
       }

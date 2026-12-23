@@ -12,6 +12,8 @@ import './ImageViewer.css';
 export interface ViewerImage {
     src: string;
     name: string;
+    /** An SVG: it has no size of its own to respect, so it fills the room there is. */
+    drawing?: boolean;
 }
 
 interface ImageViewerProps {
@@ -69,7 +71,7 @@ export function ImageViewer({ images, index, onIndex, onClose }: ImageViewerProp
                         <ChevronLeft size={20} aria-hidden="true" />
                     </button>
                 )}
-                <img className="image-viewer-img" src={image.src} alt={image.name} />
+                <img className={`image-viewer-img${image.drawing ? ' is-drawing' : ''}`} src={image.src} alt={image.name} />
                 {many && (
                     <button type="button" className="image-viewer-btn image-viewer-next" onClick={() => step(1)} aria-label={t('imageViewer.next')}>
                         <ChevronRight size={20} aria-hidden="true" />

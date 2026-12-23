@@ -205,6 +205,37 @@ export const GROUP_DOCUMENTS: ReadonlyArray<readonly [name: string, text: string
     ['lighthouse-maintenance.md', '# Lighthouse maintenance\n\nLamp, lens and fog-signal checks carried out each quarter.\n\n## Lamp\n\nReplace the bulb at 4,000 hours.\n'],
 ];
 
+const icon = (body: string): string => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" stroke="#2f3b46" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
+const CLOUD = '<path d="M18 42a10 10 0 0 1 1-20 14 14 0 0 1 27 3 9 9 0 0 1 0 17z"/>';
+
+/** Eight icons one answer drew, as gaiacpp's own test job makes them. */
+export const GROUP_ICONS: ReadonlyArray<readonly [name: string, text: string]> = [
+    ['sun.svg', icon('<circle cx="32" cy="32" r="11" fill="#f5b83d" stroke="#d9942b"/><path stroke="#d9942b" d="M32 8v6M32 50v6M8 32h6M50 32h6M15 15l4 4M45 45l4 4M49 15l-4 4M19 45l-4 4"/>')],
+    ['cloud.svg', icon(CLOUD)],
+    ['rain.svg', icon(`${CLOUD}<path stroke="#3b82c4" d="M22 48l-3 8M33 48l-3 8M44 48l-3 8"/>`)],
+    ['snow.svg', icon(`${CLOUD}<path stroke="#7fb2d9" d="M22 49v6M19 52h6M33 49v6M30 52h6M44 49v6M41 52h6"/>`)],
+    ['wind.svg', icon('<path stroke="#3b82c4" d="M8 24h30a7 7 0 1 0-7-7M8 34h42a7 7 0 1 1-7 7M8 44h22"/>')],
+    ['fog.svg', icon('<path stroke="#8b949c" d="M12 20h40M8 30h48M12 40h40M18 50h28"/>')],
+    ['storm.svg', icon(`${CLOUD}<path fill="#f5b83d" stroke="#d9942b" d="M34 44l-7 9h7l-3 8 9-11h-7z"/>`)],
+    ['moon.svg', icon('<path fill="#e9d9a8" stroke="#b59a4c" d="M42 44a18 18 0 1 1-6-32 15 15 0 0 0 6 32z"/>')],
+];
+
+/** One of each kind of file an answer can make, a document and a picture among them. */
+export const GROUP_MIXED: ReadonlyArray<readonly [name: string, text: string]> = [
+    ['harbour-budget-2027.xlsx', 'x'.repeat(48_230)],
+    GROUP_DOCUMENTS[0],
+    GROUP_ICONS[0],
+    ['board-letter.docx', 'x'.repeat(22_100)],
+    ['spring-briefing.pptx', 'x'.repeat(1_840_000)],
+    ['berth-plan.pdf', 'x'.repeat(310_500)],
+    ['tide_table.py', 'x'.repeat(2_340)],
+    ['berths.json', 'x'.repeat(912)],
+    ['foghorn.mp3', 'x'.repeat(640_000)],
+    ['approach.mp4', 'x'.repeat(8_400_000)],
+    ['charts.zip', 'x'.repeat(5_100_000)],
+    ['Makefile', 'x'.repeat(310)],
+];
+
 export const groupPath = (name: string): string => FOLDER + name;
 
 /** The answer chat whose answer wrote *documents*; *gone* names ones no longer on disk. */
@@ -230,11 +261,21 @@ export async function withDocumentGroup(
             json: {
                 items: new URL(route.request().url()).searchParams.getAll('path').map((path) => {
                     const found = documents.find(([name]) => groupPath(name) === path);
-                    return found && !gone.includes(found[0]) ? { path, status: 'ok', text: found[1] } : { path, status: 'gone', text: '' };
+                    if (!found || gone.includes(found[0])) return { path, status: 'gone', text: '' };
+                    const [name, text] = found;
+                    return {
+                        path, status: 'ok', size: text.length, modified: 1, picture: /\.svg$/.test(name),
+                        text: /\.(md|txt)$/.test(name) ? text : '',
+                        openable: /\.(md|txt|xlsx|docx|pptx|pdf|json|mp3)$/.test(name),
+                    };
                 }),
             },
         }),
     );
+    await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/artifacts/image`, (route) => {
+        const found = documents.find(([name]) => groupPath(name) === new URL(route.request().url()).searchParams.get('path'));
+        return found ? route.fulfill({ contentType: 'image/svg+xml', body: found[1] }) : route.fulfill({ status: 404 });
+    });
     await page.route('**/api/files/status', (route) => route.fulfill({ json: { files: paths.map((path) => ({ path, exists: true, mtime: null })) } }));
 }
 

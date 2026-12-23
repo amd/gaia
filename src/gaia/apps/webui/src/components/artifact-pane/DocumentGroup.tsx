@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Three or more documents from one answer, folded into a small stack of pages.
+ * Three or more files from one answer, folded into a small stack of pages.
  * Opening it deals the pages out into a grid; closing gathers them back.
  */
 
@@ -14,7 +14,9 @@ import { groupKey, useDocumentGroupStore } from '../../stores/documentGroupStore
 import { announceToggle } from '../../hooks/useFollowScroll';
 import { durationMs, prefersReducedMotion } from '../../utils/motion';
 import { useT } from '../../i18n/useT';
-import { DocumentCard, Page, useShownDocuments, type DocumentStatus } from './DocumentCard';
+import { groupNoun } from '../../utils/fileKind';
+import { Page, useShownDocuments, type DocumentStatus } from './DocumentCard';
+import { DocumentGrid } from './DocumentGrid';
 
 /** Two cards sit side by side; the third is what starts a second row and a wall of boxes. */
 export const GROUP_FROM = 3;
@@ -23,6 +25,8 @@ export const GROUP_FROM = 3;
 const STACKED = 3;
 /** The last page sets off this long after the first, however many there are. */
 const STAGGER_MS = 90;
+
+const COUNT = { images: 'docGroup.images', documents: 'docGroup.count', files: 'docGroup.files' } as const;
 
 interface Fan {
     animations: Animation[];
@@ -209,12 +213,12 @@ export function DocumentGroup({ chat, cards, shown, message, latest }: DocumentG
             >
                 <span className="doc-stack" aria-hidden="true">
                     {names.map((d) => (
-                        <span key={d.path} className={`doc-stack-sheet is-${d.status}${d.current ? ' is-current' : ''}`}><Page path={d.path} text={d.text} /></span>
+                        <span key={d.path} className={`doc-stack-sheet is-${d.status}${d.current ? ' is-current' : ''}`}><Page path={d.path} text={d.text} picture={d.picture} /></span>
                     ))}
                 </span>
                 <span className="doc-group-text">
                     <span className="doc-group-title">
-                        <span className="doc-group-count">{t.plural('docGroup.count', docs.length)}</span>
+                        <span className="doc-group-count">{t.plural(COUNT[groupNoun(docs.map((d) => d.path))], docs.length)}</span>
                         {docs.some((d) => d.current) && <span className="doc-group-shown">{t('docGroup.shown')}</span>}
                         {trouble.length > 0 && <span className="doc-group-failed"><AlertTriangle size={12} aria-hidden="true" />{trouble.join(' · ')}</span>}
                         {count('declined') > 0 && <span className="doc-group-note">{t.plural('docGroup.declined', count('declined'))}</span>}
@@ -238,9 +242,7 @@ export function DocumentGroup({ chat, cards, shown, message, latest }: DocumentG
             </button>
             {out && (
                 <div id={gridId} className="doc-group-window" inert={!open}>
-                    <div className="doc-group-grid">
-                        {docs.map((d) => <DocumentCard key={d.path} chat={chat} doc={d} quiet />)}
-                    </div>
+                    <DocumentGrid chat={chat} docs={docs} quiet />
                 </div>
             )}
         </div>

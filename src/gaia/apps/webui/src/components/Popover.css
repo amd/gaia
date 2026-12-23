@@ -14,6 +14,15 @@
     box-shadow: var(--shadow-md);
 }
 
+.floating-menu {
+    position: fixed;
+    z-index: 100;
+    min-width: 210px;
+    max-width: min(270px, calc(100vw - 16px));
+    border: 1px solid var(--border-light);
+    user-select: none;
+}
+
 .popover-above { bottom: calc(100% + 6px); }
 .popover-below { top: calc(100% + 6px); }
 .popover-start { inset-inline-start: 0; }

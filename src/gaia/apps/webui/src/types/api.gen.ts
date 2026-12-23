@@ -29,6 +29,7 @@ export interface ApiSchemas {
   AgentTool: AgentTool;
   AgentUiHealthResponse: AgentUiHealthResponse;
   ArtifactContent: ArtifactContent;
+  ArtifactFile: ArtifactFile;
   ArtifactItem: ArtifactItem;
   ArtifactList: ArtifactList;
   ArtifactPreview: ArtifactPreview;
@@ -755,6 +756,13 @@ export interface ArtifactContent {
    */
   version: string;
 }
+export interface ArtifactFile {
+  change?: string | null;
+  created_at?: string | null;
+  message_id?: number | null;
+  name: string;
+  path: string;
+}
 export interface ArtifactItem {
   change?: string | null;
   created_at?: string | null;
@@ -767,17 +775,34 @@ export interface ArtifactItem {
   path: string;
 }
 export interface ArtifactList {
+  /**
+   * The other files this chat wrote, which the pane doesn't show.
+   */
+  files?: ArtifactFile[];
   items: ArtifactItem[];
   session_id: string;
 }
 export interface ArtifactPreview {
+  modified?: number | null;
+  /**
+   * Its own app may open it: not a script or web page.
+   */
+  openable?: boolean;
   path: string;
   /**
-   * 'ok', or why there is no text.
+   * The image route serves it.
+   */
+  picture?: boolean;
+  /**
+   * Bytes on disk.
+   */
+  size?: number | null;
+  /**
+   * 'ok', or why the file can't be shown.
    */
   status: string;
   /**
-   * The file's first lines.
+   * A document's first lines.
    */
   text?: string;
 }
