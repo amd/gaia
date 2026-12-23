@@ -12,6 +12,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -24,10 +25,15 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <winreg.h>
+// After windows.h, whose types they use.
+#include <psapi.h>
+#include <tlhelp32.h>
 #else
 #include <sys/utsname.h>
+#include <unistd.h>
 #endif
 #ifdef __APPLE__
+#include <libproc.h>
 #include <mach/mach.h>
 #include <mach/vm_page_size.h>
 #include <sys/sysctl.h>
@@ -647,6 +653,131 @@ std::string cpuModel() {
     return {};
 }
 
+struct ProgramUse {
+    int processes = 0;
+    double memory = 0;
+};
+
+// What is running, by program name. Never a command line: one can hold a password.
+// A process this account may not look into counts with no memory.
+std::map<std::string, ProgramUse> runningPrograms() {
+    std::map<std::string, ProgramUse> out;
+#ifdef _WIN32
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) return out;
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof entry;
+    for (BOOL more = Process32FirstW(snapshot, &entry); more; more = Process32NextW(snapshot, &entry)) {
+        if (entry.th32ProcessID == 0) continue;  // the idle process
+        ProgramUse& use = out[std::filesystem::path(entry.szExeFile).u8string()];
+        ++use.processes;
+        if (const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID)) {
+            PROCESS_MEMORY_COUNTERS counters{};
+            if (K32GetProcessMemoryInfo(process, &counters, sizeof counters)) {
+                use.memory += static_cast<double>(counters.WorkingSetSize);
+            }
+            CloseHandle(process);
+        }
+    }
+    CloseHandle(snapshot);
+#elif defined(__APPLE__)
+    std::vector<pid_t> pids(static_cast<size_t>(std::max(0, proc_listallpids(nullptr, 0))) + 64);
+    const int count = proc_listallpids(pids.data(), static_cast<int>(pids.size() * sizeof(pid_t)));
+    for (int i = 0; i < count && i < static_cast<int>(pids.size()); ++i) {
+        char name[2 * MAXCOMLEN + 1]{};
+        if (pids[i] <= 0 || proc_name(pids[i], name, sizeof name) <= 0) continue;
+        ProgramUse& use = out[name];
+        ++use.processes;
+        proc_taskinfo task{};
+        if (proc_pidinfo(pids[i], PROC_PIDTASKINFO, 0, &task, sizeof task) == static_cast<int>(sizeof task)) {
+            use.memory += static_cast<double>(task.pti_resident_size);
+        }
+    }
+#else
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it("/proc", ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string pid = it->path().filename().string();
+        if (pid.find_first_not_of("0123456789") != std::string::npos) continue;
+        std::string name;
+        std::ifstream comm(it->path() / "comm");
+        if (!std::getline(comm, name) || name.empty()) continue;  // it ended meanwhile
+        double pages = 0, resident = 0;
+        std::ifstream statm(it->path() / "statm");
+        statm >> pages >> resident;
+        if (pages <= 0) continue;  // a kernel thread
+        ProgramUse& use = out[name];
+        ++use.processes;
+        use.memory += resident * static_cast<double>(sysconf(_SC_PAGESIZE));
+    }
+#endif
+    return out;
+}
+
+json largestPrograms(const std::map<std::string, ProgramUse>& programs) {
+    constexpr size_t kShown = 12;
+    std::vector<std::pair<std::string, ProgramUse>> sorted(programs.begin(), programs.end());
+    std::stable_sort(sorted.begin(), sorted.end(),
+                     [](const auto& a, const auto& b) { return a.second.memory > b.second.memory; });
+    if (sorted.size() > kShown) sorted.resize(kShown);
+    json out = json::array();
+    for (const auto& [name, use] : sorted) {
+        json row = {{"name", name}, {"memory_gb", std::round(use.memory / 1e7) / 100.0}};
+        if (use.processes > 1) row["processes"] = use.processes;
+        out.push_back(std::move(row));
+    }
+    return out;
+}
+
+// Null where there is no battery, or on macOS, where asking takes another framework.
+json batteryStatus() {
+#ifdef _WIN32
+    SYSTEM_POWER_STATUS power{};
+    if (!GetSystemPowerStatus(&power) || power.BatteryFlag == 255 || (power.BatteryFlag & 128) ||
+        power.BatteryLifePercent > 100) {
+        return nullptr;
+    }
+    return {{"percent", power.BatteryLifePercent}, {"plugged_in", power.ACLineStatus == 1}};
+#elif defined(__linux__)
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it("/sys/class/power_supply", ec), end; !ec && it != end; it.increment(ec)) {
+        std::string type, status;
+        int percent = -1;
+        std::ifstream(it->path() / "type") >> type;
+        std::ifstream(it->path() / "capacity") >> percent;
+        std::ifstream state(it->path() / "status");
+        std::getline(state, status);
+        if (type == "Battery" && percent >= 0) return {{"percent", percent}, {"plugged_in", status != "Discharging"}};
+    }
+    return nullptr;
+#else
+    return nullptr;
+#endif
+}
+
+// The models in the model server's memory, from its /health reply.
+json loadedModels(const json& health) {
+    json out = json::array();
+    if (!health.is_object() || !health.contains("all_models_loaded") || !health["all_models_loaded"].is_array()) return out;
+    for (const auto& entry : health["all_models_loaded"]) {
+        if (!entry.is_object()) continue;
+        const auto text = [&](const char* key) {
+            const auto found = entry.find(key);
+            return found != entry.end() && found->is_string() ? found->get<std::string>() : std::string();
+        };
+        json model = {{"name", text("model_name")}};
+        for (const char* key : {"type", "device"}) {
+            if (!text(key).empty()) model[key] = text(key);
+        }
+        const auto options = entry.find("recipe_options");
+        if (options != entry.end() && options->is_object() && options->contains("ctx_size") &&
+            (*options)["ctx_size"].is_number_integer()) {
+            model["context_tokens"] = (*options)["ctx_size"];
+        }
+        out.push_back(std::move(model));
+    }
+    return out;
+}
+
 void addNamedDevices(json& result, const json& devices) {
     if (!devices.is_object()) return;
     for (const char* key : {"amd_igpu", "amd_dgpu", "amd_gpu", "nvidia_gpu", "metal", "amd_npu"}) {
@@ -670,19 +801,24 @@ void addNamedDevices(json& result, const json& devices) {
 
 }  // namespace
 
-ToolInfo BashTools::systemInfo(std::function<json()> hardwareInfo) {
+ToolInfo BashTools::systemInfo(std::function<json()> hardwareInfo, std::function<json()> serverHealth) {
     ToolInfo info;
     info.name = "get_system_info";
     info.description =
-        "Get information about the current system (OS, CPU model, GPU/NPU, memory, disk). Answers \"how much free disk "
-        "space / memory do I have?\" directly; no shell command is needed.";
+        "Get information about the current system (OS, CPU model, GPU/NPU, memory, disk, battery), the running "
+        "programs that use the most memory, and the AI models loaded in the local model server (Lemonade). Answers "
+        "\"how much free disk space / memory do I have?\", \"what is using my memory?\" and \"which models are "
+        "loaded?\" directly; no shell command is needed.";
     info.parameters = {};
-    info.callback = [hardwareInfo = std::move(hardwareInfo)](const json& args) { return doSystemInfo(args, hardwareInfo); };
+    info.callback = [hardwareInfo = std::move(hardwareInfo), serverHealth = std::move(serverHealth)](const json& args) {
+        return doSystemInfo(args, hardwareInfo, serverHealth);
+    };
     info.policy = ToolPolicy::ALLOW;
     return info;
 }
 
-json BashTools::doSystemInfo(const json& /*args*/, const std::function<json()>& hardwareInfo) {
+json BashTools::doSystemInfo(const json& /*args*/, const std::function<json()>& hardwareInfo,
+                             const std::function<json()>& serverHealth) {
     json result = {{"status", "success"}, {"os", osName()}};
     std::vector<std::string> missing;
 
@@ -744,6 +880,25 @@ json BashTools::doSystemInfo(const json& /*args*/, const std::function<json()>& 
             tenths(static_cast<double>(disk.capacity - disk.available) / static_cast<double>(disk.capacity) * 100.0);
     } else {
         missing.push_back("disk space (" + (ec ? ec.message() : std::string("no size reported")) + ")");
+    }
+
+    const std::map<std::string, ProgramUse> programs = runningPrograms();
+    if (!programs.empty()) {
+        result["running_programs"] = programs.size();
+        result["programs_using_most_memory"] = largestPrograms(programs);
+    } else {
+        missing.push_back("running programs");
+    }
+    if (json battery = batteryStatus(); !battery.is_null()) result["battery"] = std::move(battery);
+#ifdef __APPLE__
+    else missing.push_back("battery");
+#endif
+    if (serverHealth) {
+        try {
+            result["loaded_models"] = loadedModels(serverHealth());
+        } catch (const std::exception&) {
+            missing.push_back("loaded models (model server unavailable)");
+        }
     }
 
     if (!missing.empty()) {
