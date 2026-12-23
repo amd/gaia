@@ -4440,7 +4440,7 @@ for (const locale of ['ar', 'en']) {
             await p.route(`**/api/sessions/${ANSWER_SESSION}/documents`, (route) => route.fulfill({ status: 500, json: { detail: 'The chat database is locked' } }));
         });
         await page.locator('.sb').getByRole('button', { name: /Documents/ }).click();
-        await page.getByRole('button', { name: /Browse files/ }).click();
+        await page.locator('.drop-zone-browse').click();
         await page.locator('.fb-entry').getByRole('checkbox').click();
         await page.locator('.fb-action-btn.primary').click();
         const toast = page.locator('.upload-error-toast');
@@ -13903,6 +13903,7 @@ for (const locale of ['en', 'ar'] as const) {
                 documents: [{ id: 'd1', filename: 'report.pdf', filepath: 'C:/report.pdf', file_size: 10_485_760, chunk_count: 0, indexing_status: 'indexing', indexed_at: null }],
                 total: 1, total_size_bytes: 10_485_760, total_chunks: 0,
             } }));
+            await p.route('**/api/documents/d1/status', json({ id: 'd1', indexing_status: 'indexing', chunk_count: 0 }));
         });
         await page.locator('.sb').getByRole('button', { name: locale === 'ar' ? /المستندات/ : /Documents/ }).click();
         const indexing = page.locator('.doc-indexing-status');
