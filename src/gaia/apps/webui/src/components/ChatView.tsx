@@ -96,9 +96,8 @@ import { useOpeningMessage } from '../hooks/useOpeningMessage';
 import { getT, useT } from '../i18n/useT';
 import { STOP_GRACE_MS } from '../utils/turnEnding.core';
 import { withVoiceTap, type VoiceTurnTap } from '../voice/turnTap';
-import { chatIdle, closeVoice, openVoice, type VoiceHost } from '../voice/controller';
-import { useVoiceStore } from '../stores/voiceStore';
-import { useMediaQuery } from '../hooks/useMediaQuery';
+import { useVoiceMode } from '../hooks/useVoiceMode';
+import { useTurnTiming } from '../hooks/useTurnTiming';
 import { VoiceScreen } from './voice/VoiceScreen';
 import { TerminalToggle, useTerminalShortcut } from './terminal/TerminalToggle';
 import { useTerminalStore } from '../stores/terminalStore';
@@ -177,29 +176,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const pendingPrompt = useChatStore((s) => (s.pendingPrompt?.sessionId === sessionId ? s.pendingPrompt : null));
     const liveStatus = useChatStore((s) => s.liveStatus);
     const toolStatus = useChatStore(selectToolStatus);
-    const awaitingUser = useChatStore((s) => s.awaitingUser);
-    const sentAt = useChatStore((s) => s.turnStarts[sessionId]);
-    // The running turn's start: when it was sent from this window, else (after a reload) when its message was saved.
-    const turnStartedAt = useMemo(() => {
-        const asked = [...messages].reverse().find((m) => m.role === 'user');
-        const askedAt = asked ? Date.parse(asked.created_at) : NaN;
-        const known = [sentAt, Number.isFinite(askedAt) ? askedAt : undefined].filter((at): at is number => at != null);
-        return known.length ? Math.max(...known) : undefined;
-    }, [messages, sentAt]);
-    // Other events can arrive while a question waits; it still waits on the user.
-    const hasLiveQuestion = useChatStore((s) => Object.values(s.liveQuestions).some((q) => q.sessionId === sessionId));
     // While GAIA waits on a question, the message box answers it instead of queueing a new message.
     const answeringId = useChatStore((s) => waitingQuestionId(s.liveQuestions, sessionId));
-    // An unanswered prompt means GAIA is waiting on the user, whatever event arrived last.
-    const hasOpenPrompt = useNotificationStore((s) => selectSessionPermissionPrompt(sessionId)(s) !== null);
-    const waitingOnUser = isStreaming && (awaitingUser || hasLiveQuestion || hasOpenPrompt);
-    /** How long this turn has waited for the user, which is no part of how long the job took. */
-    const waitedMsRef = useRef(0);
-    useEffect(() => {
-        if (!waitingOnUser) return;
-        const from = Date.now();
-        return () => { waitedMsRef.current += Date.now() - from; };
-    }, [waitingOnUser]);
+    const { turnStartedAt, waitingOnUser, waitedMsRef } = useTurnTiming(sessionId, messages, isStreaming);
 
     const session = sessions.find((s) => s.id === sessionId);
     const sessionKnown = session !== undefined;
@@ -1499,28 +1478,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
     // Keep ref in sync so event listeners always call the latest sendMessage
     sendMessageRef.current = sendMessage;
 
-    // Voice mode: each utterance is this chat's next message; Stop is the chat's own.
-    const handleStopRef = useRef(handleStop);
-    handleStopRef.current = handleStop;
-    const phone = useMediaQuery('(max-width: 640px)');
-    const voiceOpen = useVoiceStore((s) => s.open && s.sessionId === sessionId);
-    const voiceHost = useMemo<VoiceHost>(() => ({
-        sendTurn: (text, tap) => {
-            if (useChatStore.getState().isStreaming) return false;
-            sendMessageRef.current(text, { voice: tap });
-            return true;
-        },
-        stopTurn: () => handleStopRef.current(),
-        answerPermission: (allow) => {
-            const prompt = selectSessionPermissionPrompt(sessionId)(useNotificationStore.getState());
-            if (!prompt) return false;
-            void useNotificationStore.getState().respondToPermission(prompt.id, allow ? 'allow' : 'deny');
-            return true;
-        },
-    }), [sessionId]);
-    const openVoiceMode = useCallback(() => openVoice(sessionId, voiceHost, { phone }), [sessionId, voiceHost, phone]);
-    useEffect(() => () => { if (useVoiceStore.getState().sessionId === sessionId) closeVoice(); }, [sessionId]);
-    useEffect(() => { if (!isStreaming) chatIdle(); }, [isStreaming]);
+    const { phone, voiceOpen, openVoiceMode } = useVoiceMode(sessionId, isStreaming, sendMessageRef, handleStop);
 
     // Re-attach to a turn still running server-side (#1580), whenever this view
     // isn't streaming it: on open, on reload, and after leaving a chat that was
