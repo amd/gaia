@@ -60,6 +60,18 @@ function sameIds(a: readonly string[], b: readonly string[]): boolean {
     return a.length === b.length && a.every((id) => b.includes(id));
 }
 
+/** `runs` without the chats whose turn is over; the same object when there are none. */
+function withoutEnded(runs: ActiveRuns, ended: (id: string) => boolean): ActiveRuns {
+    if (!runs.session_ids.some(ended)) return runs;
+    const keep = <T,>(map: Record<string, T>) => Object.fromEntries(Object.entries(map).filter(([id]) => !ended(id)));
+    return {
+        session_ids: runs.session_ids.filter((id) => !ended(id)),
+        queued: runs.queued.filter((id) => !ended(id)),
+        awaiting_user: keep(runs.awaiting_user),
+        activity: keep(runs.activity ?? {}),
+    };
+}
+
 export function readPref(key: string, fallback: string): string {
     if (typeof window === 'undefined') return fallback;
     try {
@@ -236,8 +248,12 @@ interface ChatState {
     activityBySession: Record<string, RunActivity>;
     /** When the last applied GET /api/chat/active was sent (ms); 0 before the first, or while GAIA is unreachable. */
     activeRunsAt: number;
-    /** Apply one GET /api/chat/active poll, sent at `requestedAt`. */
-    setActiveRuns: (runs: ActiveRuns, requestedAt: number) => void;
+    /** Apply one GET /api/chat/active poll, sent at `requestedAt` and answered at `answeredAt`. */
+    setActiveRuns: (runs: ActiveRuns, requestedAt: number, answeredAt?: number) => void;
+    /** When this window saw each chat's last turn end; a poll sent before that can't bring the turn back. */
+    turnEnds: Record<string, number>;
+    /** The chat's turn ended: it stops counting as running now, not at the next poll. */
+    endRun: (sessionId: string) => void;
     /** GAIA is unreachable: show no chat running, and treat none as idle until a poll lands. */
     loseActiveRuns: () => void;
     /** Messages typed while a chat answered, by chat. Each goes out when that
@@ -514,15 +530,27 @@ export const useChatStore = create<ChatState>((set, get) => ({
     awaitingBySession: {},
     activityBySession: {},
     activeRunsAt: 0,
-    setActiveRuns: (runs, requestedAt) =>
+    turnEnds: {},
+    endRun: (sessionId) =>
         set((state) => {
+            const left = withoutEnded({
+                session_ids: state.runningSessionIds, queued: state.queuedSessionIds, awaiting_user: state.awaitingBySession,
+            }, (id) => id === sessionId);
+            return {
+                turnEnds: { ...state.turnEnds, [sessionId]: Date.now() },
+                runningSessionIds: left.session_ids, queuedSessionIds: left.queued, awaitingBySession: left.awaiting_user,
+            };
+        }),
+    setActiveRuns: (polled, requestedAt, answeredAt) =>
+        set((state) => {
+            const runs = withoutEnded(polled, (id) => requestedAt <= (state.turnEnds[id] ?? -1));
             const next: Partial<ChatState> = { activeRunsAt: requestedAt };
             if (!sameIds(state.runningSessionIds, runs.session_ids)) next.runningSessionIds = runs.session_ids;
             if (state.queuedSessionIds.join() !== runs.queued.join()) next.queuedSessionIds = runs.queued;
             if (JSON.stringify(state.awaitingBySession) !== JSON.stringify(runs.awaiting_user)) {
                 next.awaitingBySession = runs.awaiting_user;
             }
-            const activity = nextActivity(state.activityBySession, runs.activity ?? {}, requestedAt);
+            const activity = nextActivity(state.activityBySession, runs.activity ?? {}, requestedAt, answeredAt);
             if (activity !== state.activityBySession) next.activityBySession = activity;
             return next;
         }),

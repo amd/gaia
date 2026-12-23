@@ -54,8 +54,9 @@ export function refreshActiveRuns(): Promise<void> {
     const requestedAt = Date.now();
     inFlight = api.getActiveRuns()
         .then(async (runs) => {
+            const answeredAt = Date.now();
             await readOutcomes(runs.session_ids);
-            useChatStore.getState().setActiveRuns(runs, requestedAt);
+            useChatStore.getState().setActiveRuns(runs, requestedAt, answeredAt);
         })
         .catch((err) => {
             log.api.warn('Could not read which chats are running', err);

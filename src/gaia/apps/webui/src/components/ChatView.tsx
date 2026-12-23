@@ -1195,8 +1195,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 // `done` is the run's last event, so it is no longer running.
                 streamEndedAtRef.current = Date.now();
                 observedEndRef.current = true;
-                const store = useChatStore.getState();
-                store.setRunningSessions(store.runningSessionIds.filter((id) => id !== sessionId));
+                useChatStore.getState().endRun(sessionId);
 
                 const content = event.content || fullContent;
                 log.chat.timed(`Agent response complete: ${content.length} chars${stopState ? ` (${stopState})` : ''}`, streamStart);
