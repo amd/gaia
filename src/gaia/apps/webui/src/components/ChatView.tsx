@@ -97,6 +97,7 @@ import { STOP_GRACE_MS } from '../utils/turnEnding.core';
 import { TerminalToggle, useTerminalShortcut } from './terminal/TerminalToggle';
 import { useTerminalStore } from '../stores/terminalStore';
 import { TerminalPanelPage } from './terminal/terminalPanelPage';
+import { openMessages } from '../services/messagePrefetch';
 
 /** Events that only come after the agent got past a permission prompt. */
 const RESOLVES_PROMPTS = new Set(['tool_start', 'tool_end', 'tool_result', 'permission_resolved']);
@@ -347,7 +348,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     const total = await api.getMessageCount(sessionId);
                     if (cancelled || total === lastMsgCountRef.current || useChatStore.getState().isStreaming) return;
                 }
-                const data = await api.getMessages(sessionId);
+                const data = await (isInitial ? openMessages(sessionId) : api.getMessages(sessionId));
                 if (cancelled) return;
                 const msgs = fromApiMessages(data.messages);
                 if (isInitial && sentRef.current !== sentBefore) {

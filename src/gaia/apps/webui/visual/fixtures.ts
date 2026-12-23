@@ -549,6 +549,11 @@ export async function mockApi(page: Page): Promise<string[]> {
             await route.fulfill({ status: 200, contentType: 'audio/wav', body: silentWav() });
             return;
         }
+        // The pointer resting on any chat's row reads that chat ahead of the click.
+        if (!(key in ROUTES) && /^GET \/sessions\/[^/]+\/messages$/.test(key)) {
+            await route.fulfill({ json: { messages: [], total: 0 } });
+            return;
+        }
         if (!(key in ROUTES)) {
             unhandled.push(key);
             await route.fulfill({ status: 501, contentType: 'application/json', body: JSON.stringify({ detail: `no fixture for ${key}` }) });
