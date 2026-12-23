@@ -1989,7 +1989,8 @@ constexpr SectionEntry kSections[] = {
          "\"Timed out\" means nobody answered it, \"Not run, not needed for this request\"\n"
          "means GAIA judged the step unnecessary, and \"Blocked by GAIA\" means one of\n"
          "GAIA's own rules stopped it without asking. A finished turn's line says how many\n"
-         "steps failed, for example \"Ran 3 commands, 1 failed\".",
+         "steps failed, for example \"Ran 3 commands, 1 failed\". It counts only the files\n"
+         "GAIA really wrote. A save cut off when GAIA closed says it \"didn't finish\".",
      "",
      ""},
     {"agent_ui",
@@ -2010,7 +2011,8 @@ constexpr SectionEntry kSections[] = {
          "  **Documents** and **Skills**, then your chats. Memory opens as a page;\n"
          "  Scheduled and Documents open as dialogs over your chat; Connectors and\n"
          "  Skills open their tabs in Settings.\n"
-         "  **Needs you** at the top holds chats waiting on a permission or a question;\n"
+         "  **Needs you** at the top holds chats waiting on a permission or a question, and a chat\n"
+         "  leaves it once there is nothing left to answer: you answered, the time ran out, or the turn ended;\n"
          "  **Pinned** comes next, then Today, Yesterday, Previous 7 days\n"
          "  and older. A mark and a word on each chat say how it stands: **Working**,\n"
          "  **Needs your OK**, **Has a question**, **Ready**, **Stopped** or **Failed**. A finished chat keeps\n"
@@ -2025,8 +2027,12 @@ constexpr SectionEntry kSections[] = {
          "  menu with **Rename**, **Change icon**, **Pin**, **Copy session ID**, **Copy title** and\n"
          "  **Delete**. Deleting a chat hides it at once and shows a toast with **Undo**\n"
          "  for 10 seconds; Undo brings it back where it was. On a phone, each chat has one\n"
-         "  **\342\213\257** button instead of the pencil, pin and delete icons; it opens the same\n"
-         "  menu, and Delete acts at once the same way.",
+         "  **\342\213\257** button instead of the pencil, pin and delete icons; it opens the same",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 Your chats \342\200\272 The sidebar",
+     "  menu, and Delete acts at once the same way.",
      "",
      ""},
     {"agent_ui",
