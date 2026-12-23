@@ -255,6 +255,10 @@ func TestReadAloudPullsTheModelThenPlaysEveryPiece(t *testing.T) {
 	if m.readAloud != nil {
 		t.Error("a finished reading is still marked as playing")
 	}
+	if strings.Contains(fitHints(m.statusHints(), 120), "/read-aloud stops") ||
+		strings.Contains(readAloudTranscript(m), "again stops it") {
+		t.Error("a completed reading still offers to stop playback")
+	}
 }
 
 func readAloudTranscript(m ChatModel) string {
@@ -296,6 +300,9 @@ func TestReadAloudAgainStopsThePlayer(t *testing.T) {
 	m = next.(ChatModel)
 	go func() { cmd() }()
 	<-playing
+	if !strings.Contains(fitHints(m.statusHints(), 60), "/read-aloud stops") {
+		t.Error("the active player has no stop hint")
+	}
 
 	next, _ = m.submit("/read-aloud")
 	m = next.(ChatModel)

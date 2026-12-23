@@ -433,8 +433,22 @@ async function pressKey(ctx, name) {
   await ctx.send("Input.dispatchKeyEvent", { type: "keyUp", ...base });
 }
 
-async function fill(ctx, frame, selector, text, pressEnter, label = "Typing") {
+async function previewTarget(ctx, frame, selector, intent) {
   const at = await locate(ctx, frame, selector);
+  if (!ctx.pointer) return at;
+  const labels = new Map([["Date grid", "Open date grid"], ["Price graph", "View prices"],
+    ["Departure", "Departure"], ["Return", "Return"], ["Search", "Search"]]);
+  await ctx.preview(at.x, at.y, intent === "Click" ? labels.get(at.name) || intent : intent);
+  const now = await locate(ctx, frame, selector);
+  if (Math.hypot(now.x - at.x, now.y - at.y) > 1 || now.tag !== at.tag || now.type !== at.type || now.name !== at.name) {
+    await ctx.pointer.command("hide");
+    throw new BridgeError("not_actionable", "The target moved during the preview. No input was sent.");
+  }
+  return now;
+}
+
+async function fill(ctx, frame, selector, text, pressEnter, label = "Typing") {
+  const at = await previewTarget(ctx, frame, selector, "Fill field");
   if (at.tag === "select") {
     if (ctx.cursor) {
       await ctx.cursor.moveTo(at.x, at.y, { label });
@@ -487,6 +501,7 @@ async function clickIn(ctx, frame, at, label = "Clicking") {
   const key = `__gaiaPress${Math.random().toString(36).slice(2)}`;
   await ctx.exec(frame, call(ARM_PRESS_JS, key));
   await clickAt(ctx, at);
+  if (ctx.pointer) void ctx.pointer.command("pulse");
   let seen;
   try {
     seen = await ctx.exec(frame, call(PRESS_SEEN_JS, key));
@@ -669,7 +684,7 @@ async function perform({ ctx, action, frame, selector }) {
   if (action.kind === "press") {
     keyFor(action.key);
     if (frame) {
-      await locate(ctx, frame, selector);
+      await previewTarget(ctx, frame, selector, "Press key");
       await ctx.exec(frame, call(FOCUS_JS, selector));
     }
     checkFocus(ctx, frame);
@@ -678,7 +693,7 @@ async function perform({ ctx, action, frame, selector }) {
   }
   if (action.kind === "scroll") {
     const targetFrame = frame || ctx.mainFrame || null;
-    if (ctx.cursor) {
+    if (ctx.cursor || ctx.pointer) {
       let center = { x: 512, y: 384 };
       if (ctx.mainFrame) {
         try {
@@ -690,7 +705,8 @@ async function perform({ ctx, action, frame, selector }) {
           // Fall back to default center if viewport measurement fails.
         }
       }
-      await ctx.cursor.moveTo(center.x, center.y, { label: action.label || "Scrolling", showRing: false, eyes: "tool", mode: "scroll" });
+      if (ctx.pointer) await ctx.preview(center.x, center.y, "Scrolling");
+      else await ctx.cursor.moveTo(center.x, center.y, { label: action.label || "Scrolling", showRing: false, eyes: "tool", mode: "scroll" });
     }
     if (targetFrame) {
       await ctx.exec(targetFrame, call(SCROLL_JS, action.deltaY), "Scrolling the page");
@@ -700,7 +716,7 @@ async function perform({ ctx, action, frame, selector }) {
     return;
   }
   if (!frame) throw new BridgeError("bad_request", `A ${action.kind} needs a target element.`);
-  if (action.kind === "click") await clickIn(ctx, frame, await locate(ctx, frame, selector), action.label || "Clicking");
+  if (action.kind === "click") await clickIn(ctx, frame, await previewTarget(ctx, frame, selector, "Click"), action.label || "Clicking");
   else if (action.kind === "upload") await upload(ctx, frame, selector, action.files, action.label || "Uploading");
   else await fill(ctx, frame, selector, action.text, action.pressEnter, action.label || "Typing");
 }

@@ -63,6 +63,17 @@ func newInputReader(r io.Reader, enableMouse bool) (cancelreader.CancelReader, e
 	}, nil
 }
 
+// GAIA patch: keep the same input reader while the slash palette opens.
+// CancelIoEx cannot stop a reader already forwarding buffered keystrokes.
+func (r *conInputReader) setMouseMode(on bool) error {
+	modes := []uint32{windows.ENABLE_WINDOW_INPUT, windows.ENABLE_EXTENDED_FLAGS}
+	if on {
+		modes = append(modes, windows.ENABLE_MOUSE_INPUT)
+	}
+	_, err := prepareConsole(r.conin, modes...)
+	return err
+}
+
 // Cancel implements cancelreader.CancelReader.
 func (r *conInputReader) Cancel() bool {
 	r.setCanceled()

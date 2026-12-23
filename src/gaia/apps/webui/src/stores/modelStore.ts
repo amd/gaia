@@ -314,6 +314,8 @@ export function selectInferenceLocation(
 
 /** Where new turns are answered, for the place-of-inference indicators. */
 export interface InferencePlace {
+    /** A compatible provider may serve a GGUF locally or remotely. */
+    endpoint?: boolean;
     remote: boolean;
     /** Chat runs on the AMD LLM Gateway: remote, but never shown as Cloud. */
     gateway?: boolean;
@@ -345,8 +347,15 @@ export function inferencePlace(
     // changed it): its own location goes with that name, or the chip contradicts itself.
     const pickIsStale =
         !!location?.effective_model && !!active?.model && location.effective_model !== active.model;
+    // Match the TUI's renderModelChip. A file name is never proof of local inference.
+    // Keep the remote flag and consent flow even when the endpoint's location is unknown.
+    const endpoint = (provider: string | null | undefined, model: string | null | undefined, name: string | null | undefined): InferencePlace | null =>
+        name && model?.toLowerCase().endsWith('.gguf') && provider !== GATEWAY_PROVIDER
+        && provider !== 'fireworks' && provider !== 'claude' && !/^(fireworks|amd|claude)\./i.test(model)
+            ? { remote: true, endpoint: true, label: name, description: t.bare('modelStatus.endpoint', { name }) }
+            : null;
     if (active?.remote && !(pickIsStale && location?.inference_remote !== undefined)) {
-        return {
+        return endpoint(active.provider, active.model, active.provider_name) ?? {
             remote: true,
             ...(active.provider === GATEWAY_PROVIDER ? { gateway: true } : {}),
             label: active.provider_name || 'a cloud provider',
@@ -354,7 +363,7 @@ export function inferencePlace(
         };
     }
     if (location?.inference_remote === true) {
-        return {
+        return endpoint(location.inference_provider, location.effective_model, location.inference_provider_name) ?? {
             remote: true,
             ...(location.inference_provider === GATEWAY_PROVIDER ? { gateway: true } : {}),
             label: location.inference_provider_name || 'a cloud provider',

@@ -154,6 +154,7 @@ function ScheduleCard({ schedule, onEdit, onDelete }: { schedule: Schedule; onEd
                 <span className="schedule-card-name" dir="auto" title={schedule.name}>{schedule.name}</span>
                 <span className={`schedule-card-status ${schedule.status}`}>{t(STATUS_LABEL[schedule.status])}</span>
             </div>
+            {schedule.allow_desktop && <div className="schedule-desktop-badge">{t('schedules.desktopAllowed')}</div>}
             <div className="schedule-card-prompt" dir="auto" title={schedule.prompt}>{schedule.prompt}</div>
             <div className="schedule-card-meta">
                 <span title={stripIsolates(described ?? schedule.description)}><Clock size={11} /> {described ?? <bdi>{schedule.description}</bdi>}</span>
@@ -283,6 +284,7 @@ export function ScheduleManager() {
     const [showCreate, setShowCreate] = useState(draft !== null);
     const [nlInput, setNlInput] = useState(draft?.when ?? '');
     const [scheduleName, setScheduleName] = useState(draft?.name ?? '');
+    const [allowDesktop, setAllowDesktop] = useState(false);
     const [schedulePrompt, setSchedulePrompt] = useState(draft?.prompt ?? '');
     const [parsed, setParsed] = useState<ParsedSchedule | null>(null);
     const [parsing, setParsing] = useState(false);
@@ -360,12 +362,14 @@ export function ScheduleManager() {
         setNlInput('');
         setScheduleName('');
         setSchedulePrompt('');
+        setAllowDesktop(false);
     }, []);
 
     const startEdit = useCallback((schedule: Schedule) => {
         setEditing(schedule.name);
         setScheduleName(schedule.name);
         setSchedulePrompt(schedule.prompt);
+        setAllowDesktop(schedule.allow_desktop === true);
         setNlInput(scheduleInputText(schedule));
         setFormError(null);
         setShowCreate(true);
@@ -385,10 +389,10 @@ export function ScheduleManager() {
         try {
             // Pass the raw NL input as interval - backend will re-parse it
             if (editing) {
-                await editSchedule(editing, nlInput.trim(), schedulePrompt.trim());
+                await editSchedule(editing, nlInput.trim(), schedulePrompt.trim(), allowDesktop);
                 log.ui.info(`Schedule "${editing}" edited`);
             } else {
-                await createSchedule(scheduleName.trim(), nlInput.trim(), schedulePrompt.trim());
+                await createSchedule(scheduleName.trim(), nlInput.trim(), schedulePrompt.trim(), allowDesktop);
                 useScheduleStore.getState().setDraft(null);
                 log.ui.info(`Schedule "${scheduleName}" created`);
             }
@@ -399,7 +403,7 @@ export function ScheduleManager() {
         } finally {
             setCreating(false);
         }
-    }, [canCreate, editing, scheduleName, nlInput, schedulePrompt, createSchedule, editSchedule, closeForm, t]);
+    }, [canCreate, editing, scheduleName, nlInput, schedulePrompt, allowDesktop, createSchedule, editSchedule, closeForm, t]);
 
     // A deleted task stays on the server until its Undo runs out, as in the document library:
     // the card leaves the list at once, and only the timer (or closing) sends the delete.
@@ -584,6 +588,13 @@ export function ScheduleManager() {
                                     />
                                 </div>
 
+                                <label className="schedule-desktop-grant">
+                                    <input type="checkbox" checked={allowDesktop}
+                                        onChange={e => setAllowDesktop(e.target.checked)} />
+                                    <span>{t('schedules.allowDesktop')}
+                                        <small>{t('schedules.desktopHint')}</small>
+                                    </span>
+                                </label>
                                 {formError && <p className="schedule-form-error"><bdi>{formError}</bdi></p>}
                                 <div className="schedule-create-actions">
                                     <button className="btn-secondary" onClick={closeForm}>

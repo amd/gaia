@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { HelpCircle, Loader2, RotateCw, ScrollText, Settings } from 'lucide-react';
+import { HelpCircle, Loader2, RotateCw, ScrollText, Settings, Server } from 'lucide-react';
 import { Popover } from './Popover';
 import * as api from '../services/api';
 import { useChatStore } from '../stores/chatStore';
@@ -103,7 +103,7 @@ export function ModelStatusPill() {
         : !systemStatus.lemonade_running
             ? 'stopped'
             : sameModelId(systemStatus.model_loaded, active?.model) ? 'loaded' : 'idle';
-    const Icon = place ? MODE_ICONS[place.gateway ? 'gateway' : place.remote ? 'cloud' : 'local'] : HelpCircle;
+    const Icon = place?.endpoint ? Server : place ? MODE_ICONS[place.gateway ? 'gateway' : place.remote ? 'cloud' : 'local'] : HelpCircle;
     const name = active?.model ? displayModelName(active.model) : null;
     const text = [place?.label, name].filter(Boolean).join(' · ') || t('modelStatus.fallbackName');
     const title = !place

@@ -30,6 +30,9 @@ func (m Model) key(msg tea.KeyMsg) (Model, tea.Cmd) {
 	if m.tooSmall() && k != "esc" {
 		return m, nil
 	}
+	if m.scr == scrComputerUse {
+		return m.computerUseKey(msg)
+	}
 	if k == "d" && m.scr != scrGuide {
 		m.details = !m.details
 		return m, nil
@@ -87,9 +90,14 @@ func (m Model) key(msg tea.KeyMsg) (Model, tea.Cmd) {
 				if !m.opts.Cloud {
 					chatModel = m.sel.chat
 				}
-				return m, func() tea.Msg { return FinishedMsg{ChatModel: chatModel} }
+				changed := m.cu.changed
+				return m, func() tea.Msg { return FinishedMsg{ChatModel: chatModel, ComputerUseChanged: changed} }
 			}
 			return m.leave()
+		case "c":
+			if _, open := m.computerUseOffer(); open {
+				return m.openComputerUse(), nil
+			}
 		case "m":
 			m = m.toModels()
 			return m, nil
@@ -105,7 +113,8 @@ func (m Model) key(msg tea.KeyMsg) (Model, tea.Cmd) {
 func (m Model) leave() (Model, tea.Cmd) {
 	if m.opts.Mode == ModeFirstRun {
 		c := m.choices()
-		return m, func() tea.Msg { return BackMsg{Choices: c} }
+		changed := m.cu.changed
+		return m, func() tea.Msg { return BackMsg{Choices: c, ComputerUseChanged: changed} }
 	}
 	busy, _ := m.Downloading()
 	return m, func() tea.Msg { return ClosedMsg{Downloading: busy} }

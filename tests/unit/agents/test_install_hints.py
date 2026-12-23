@@ -431,9 +431,22 @@ class TestGaiaExtraRequirements:
             install_hints.gaia_extra_requirements(["nope"])
 
     def test_a_condition_it_cannot_evaluate_is_loud(self, monkeypatch):
-        self._declare(monkeypatch, ['x; extra == "rag" and sys_platform == "win32"'])
+        self._declare(monkeypatch, ['x; extra == "rag" or sys_platform == "win32"'])
         with pytest.raises(RuntimeError, match="cannot evaluate"):
             install_hints.gaia_extra_requirements(["rag"])
+
+    def test_another_extras_platform_condition_is_skipped(self, monkeypatch):
+        """[computer] is Windows-only; adding [ui] must not trip over its marker."""
+        self._declare(
+            monkeypatch,
+            self.DECLARED
+            + ['comtypes>=1.4; sys_platform == "win32" and extra == "computer"'],
+        )
+        assert install_hints.gaia_extra_requirements(["ui"]) == ["fastapi", "pypdf"]
+        monkeypatch.setattr(install_hints.sys, "platform", "linux")
+        assert install_hints.gaia_extra_requirements(["computer"]) == []
+        monkeypatch.setattr(install_hints.sys, "platform", "win32")
+        assert install_hints.gaia_extra_requirements(["computer"]) == ["comtypes>=1.4"]
 
     def test_gaia_not_installed_is_loud(self, monkeypatch):
         def missing(_name):

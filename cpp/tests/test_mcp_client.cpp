@@ -1176,6 +1176,26 @@ TEST(MCPToolResultTest, StructuredContentIsKept) {
     EXPECT_EQ(r["structuredContent"]["celsius"], 22);
 }
 
+TEST(MCPToolResultTest, StructuredContentRepeatedAsTextIsReadOnce) {
+    const json value = {{"results", json::array({{{"address", "setting:volume"}, {"value", 70}}})}, {"total", 1}};
+    const json block = json::array({{{"type", "text"}, {"text", value.dump(2)}}});
+    for (const json& structured : {value, json{{"result", value}}}) {
+        const json r = mcpToolResultForModel({{"content", block}, {"structuredContent", structured}});
+        EXPECT_FALSE(r.contains("structuredContent")) << r.dump();
+        EXPECT_EQ(r.value("content", ""), value.dump()) << "once, and without the indentation";
+    }
+    const json failed = mcpToolResultForModel({{"content", block}, {"structuredContent", value}, {"isError", true}});
+    EXPECT_EQ(failed.value("error", ""), value.dump());
+    EXPECT_FALSE(failed.contains("structuredContent"));
+    // Text that says something else, or a bare number, is not a repeat.
+    const json other = mcpToolResultForModel(
+        {{"content", json::array({{{"type", "text"}, {"text", "{\"total\": 2}"}}})}, {"structuredContent", value}});
+    EXPECT_EQ(other["structuredContent"], value);
+    const json number = mcpToolResultForModel(
+        {{"content", json::array({{{"type", "text"}, {"text", "22"}}})}, {"structuredContent", {{"result", 22}}}});
+    EXPECT_EQ(number["structuredContent"], (json{{"result", 22}}));
+}
+
 // ---- parameter schemas ----
 
 namespace {
@@ -1365,13 +1385,14 @@ TEST(MCPClientTest, AServerProgramInAFolderWithASpaceStarts) {
     const tfs::path dir = tfs::temp_directory_path() / testsupport::perProcess("gaia mcp 'spaced' folder");
     tfs::create_directories(dir);
     const tfs::path server = dir / "server";
-    { std::ofstream(server) << "#!/bin/sh\nwhile read line; do echo '{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"arg\":\"'\"$1\"'\"}}'; done\n"; }
+    { std::ofstream(server) << "#!/bin/sh\nwhile read line; do echo '{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"parent\":'$PPID',\"arg\":\"'\"$1\"'\"}}'; done\n"; }
     tfs::permissions(server, tfs::perms::owner_all);
     for (const bool withArgument : {false, true}) {
         StdioTransport transport(server.string(), withArgument ? std::vector<std::string>{"a b"} : std::vector<std::string>{},
                                  10, false);
         ASSERT_TRUE(transport.connect());
         const json r = transport.sendRequest("ping", json::object());
+        EXPECT_EQ(r["result"]["parent"], getpid()) << r.dump();
         EXPECT_EQ(r["result"]["arg"], withArgument ? "a b" : "") << r.dump();
     }
     std::error_code ec;

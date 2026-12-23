@@ -881,6 +881,30 @@ std::string credentialWord(const std::string& word, const std::filesystem::path&
 }
 }  // namespace
 
+namespace {
+// tests/unit/test_gaiacpp_python_parity.py pins these three to gaia.computer.store.
+const char kComputerUseCredential[] = "gaia-computer-use";
+const char kComputerUseCommand[] = "computer-use";
+const char kComputerUseEnable[] = "enable";
+}  // namespace
+
+std::string shellComputerUseLevelRefusal(const std::string& command) {
+    static const char kRefusal[] =
+        "Refused: this would change whether GAIA may control this PC, which only the user decides. No approval "
+        "changes that, and nothing ran.";
+    const std::string text = lowerAscii(command);
+    if (text.find(kComputerUseCredential) != std::string::npos) return kRefusal;
+    const std::string head = kComputerUseCommand, tail = kComputerUseEnable;
+    const auto isSpace = [](char c) { return c == ' ' || (c >= '\t' && c <= '\r'); };
+    for (size_t at = text.find(head); at != std::string::npos; at = text.find(head, at + 1)) {
+        size_t next = at + head.size();
+        const size_t gap = next;
+        while (next < text.size() && isSpace(text[next])) ++next;
+        if (next > gap && text.compare(next, tail.size(), tail) == 0) return kRefusal;
+    }
+    return "";
+}
+
 std::string shellCredentialReadRefusal(const std::string& command, const std::string& cwd) {
     namespace fs = std::filesystem;
     // gaiapy's _CREDENTIAL_READERS plus `source` and `.`; test_gaiacpp_credential_readers_parity.py pins it.

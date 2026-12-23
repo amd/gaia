@@ -3655,6 +3655,10 @@ afterwards (or `swebench <run_dir>` does, later).
     # `gaia connectors configure`; a custom server is an entry in
     # mcp_servers.json until `gaia connectors mcp` exists (#977).
 
+    mcp_subparsers.add_parser(
+        "computer", help="Serve GAIA computer use to local MCP clients (stdio)"
+    )
+
     mcp_list_parser = mcp_subparsers.add_parser(
         "list", help="List configured MCP servers"
     )
@@ -3880,6 +3884,11 @@ afterwards (or `swebench <run_dir>` does, later).
     from gaia import cache_cli
 
     cache_cli.add_subparser(subparsers)
+
+    # Computer use: only a person at a terminal turns it on and keeps it on.
+    from gaia import computer_use_cli
+
+    computer_use_cli.add_subparser(subparsers)
 
     # Memory command (agent memory management)
     memory_parser = subparsers.add_parser(
@@ -5359,6 +5368,14 @@ def main(argv=None):
 
     # Before anything asks `platform`: a timed-out WMI query crashes the process.
     avoid_wmi()
+    if argv is None and sys.argv[1:] == ["--desktop-app-worker"]:
+        from gaia.computer.app_worker import serve
+
+        return serve()
+    if argv is None and sys.argv[1:] == ["--dictation-worker"]:
+        from gaia.audio.dictation_worker import serve as dictate
+
+        return dictate()
     from gaia.logger import configure
 
     log_manager = configure()
@@ -6722,6 +6739,11 @@ Let me know your answer!
         cache_cli.handle(args)
         return
 
+    if args.action == "computer-use":
+        from gaia import computer_use_cli
+
+        sys.exit(computer_use_cli.handle(args))
+
     # Handle Knowledge command — see gaia.knowledge_cli
     if args.action == "knowledge":
         from gaia import knowledge_cli
@@ -7357,7 +7379,11 @@ def handle_config_command(args):
         sys.exit(1)
 
     # Before the load: this is how an unreadable saved value gets fixed.
-    if action == "set" and args.key in ("harness_mode", "harness_parts"):
+    if action == "set" and args.key in (
+        "harness_mode",
+        "harness_parts",
+        "harness_switches",
+    ):
         _set_features(args.key, args.value, path, config_file)
         return
 
@@ -7434,14 +7460,14 @@ def handle_config_command(args):
 
 
 def _set_features(key, value, path, config_file) -> None:
-    """``gaia config set harness_mode|harness_parts``, even over an unreadable saved value."""
+    """``gaia config set harness_mode|harness_parts|harness_switches``, even over an unreadable saved value."""
     from gaia import harness_modes
     from gaia.config import GaiaConfig, GaiaConfigError
 
-    other = "harness_parts" if key == "harness_mode" else "harness_mode"
     check = {
         "harness_mode": harness_modes.validate_mode,
         "harness_parts": harness_modes.validate_parts,
+        "harness_switches": harness_modes.validate_switches,
     }
     dropped = []
     try:
@@ -7451,11 +7477,13 @@ def _set_features(key, value, path, config_file) -> None:
 
         def mutate(doc: dict) -> None:
             doc[key] = stored
-            if other in doc:
+            for other in check:
+                if other == key or other not in doc:
+                    continue
                 try:
                     check[other](doc[other])
                 except ValueError:
-                    dropped.append(doc.pop(other))
+                    dropped.append((other, doc.pop(other)))
 
         GaiaConfig.edit_doc(mutate, path)
     except GaiaConfigError as e:
@@ -7464,8 +7492,8 @@ def _set_features(key, value, path, config_file) -> None:
     print(
         f"✅ Set {key} = {stored if stored not in (None, {}) else 'automatic' if key == 'harness_mode' else stored}"
     )
-    if dropped:
-        print(f"   Removed {other}, which could not be read: {dropped[0]!r}")
+    for other, value in dropped:
+        print(f"   Removed {other}, which could not be read: {value!r}")
     print(f"   Saved to {config_file}")
 
 
@@ -10643,6 +10671,12 @@ def handle_mcp_command(args):
             code_index_main([] if args.repo is None else ["--repo", str(args.repo)])
         except ImportError as e:
             _exit_mcp_server_unavailable("the code index MCP server", e)
+    elif args.mcp_action == "computer":
+        try:
+            from gaia.mcp.servers.computer_mcp import main as computer_main
+        except ImportError as e:
+            _exit_mcp_server_unavailable("the computer-use MCP server", e)
+        computer_main([])
     elif args.mcp_action == "list":
         handle_mcp_list(args)
     elif args.mcp_action == "tools":

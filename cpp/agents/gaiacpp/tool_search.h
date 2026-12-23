@@ -9,12 +9,17 @@
 
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 
 #include <gaia/tool_registry.h>
 #include <gaia/types.h>
 
 namespace gaia {
+
+/// Common native tools plus the best matches for this request. Registry policy still applies.
+std::set<std::string> selectTurnTools(const ToolRegistry& registry, const std::string& request,
+                                      bool expanding = false);
 
 /// Most searches one turn may run, and the longest query read.
 inline constexpr int kMaxToolSearches = 3;
@@ -34,7 +39,8 @@ ToolInfo searchToolsTool(const ToolRegistry& registry,
 
 /// The one always-listed route to a held-back tool: runs it through the
 /// registry's own checks, so finding a tool never changes the sent list.
-ToolInfo callToolTool(ToolRegistry& registry);
+/// deferred, when supplied, must outlive the registered callback.
+ToolInfo callToolTool(ToolRegistry& registry, const std::set<std::string>* deferred = nullptr);
 
 /// The tools a run starts with: the critical set, plus held-back tools whose
 /// name shares a long-enough prefix with a word in the first request. Picked

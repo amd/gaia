@@ -956,6 +956,27 @@
         ],
         "title": "Declined"
       },
+      "desktopObservation": {
+        "anyOf": [
+          {
+            "enum": [
+              "prices",
+              "pending",
+              "search",
+              "unconfirmed",
+              "expanded",
+              "collapsed",
+              "transferred",
+              "clicked_tab"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Desktopobservation"
+      },
       "detail": {
         "anyOf": [
           {
@@ -1108,6 +1129,17 @@
         ],
         "title": "Params"
       },
+      "permissionWaitMs": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Permissionwaitms"
+      },
       "planNarrations": {
         "anyOf": [
           {
@@ -1202,6 +1234,17 @@
         ],
         "title": "Result"
       },
+      "reusedWindow": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Reusedwindow"
+      },
       "ruleIds": {
         "anyOf": [
           {
@@ -1287,6 +1330,19 @@
       "type": {
         "title": "Type",
         "type": "string"
+      },
+      "windowRegion": {
+        "anyOf": [
+          {
+            "maximum": 8.0,
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Windowregion"
       }
     },
     "required": [
@@ -3758,6 +3814,11 @@
   "CreateScheduleRequest": {
     "description": "Request to create a new scheduled task.",
     "properties": {
+      "allow_desktop": {
+        "default": false,
+        "title": "Allow Desktop",
+        "type": "boolean"
+      },
       "interval": {
         "description": "Interval string, e.g. 'every 6h', 'every 30m', 'daily'",
         "title": "Interval",
@@ -5334,6 +5395,11 @@
   "EditScheduleRequest": {
     "description": "Request to change when a scheduled task runs and what it asks.",
     "properties": {
+      "allow_desktop": {
+        "default": false,
+        "title": "Allow Desktop",
+        "type": "boolean"
+      },
       "interval": {
         "description": "New schedule, in the words the create form accepts",
         "title": "Interval",
@@ -9309,6 +9375,19 @@
       "sources"
     ],
     "title": "LogSourcesResponse",
+    "type": "object"
+  },
+  "LowerRequest": {
+    "properties": {
+      "level": {
+        "title": "Level",
+        "type": "string"
+      }
+    },
+    "required": [
+      "level"
+    ],
+    "title": "LowerRequest",
     "type": "object"
   },
   "MCPServerStatus": {
@@ -13879,6 +13958,11 @@
   "ScheduleResponse": {
     "description": "A scheduled task.",
     "properties": {
+      "allow_desktop": {
+        "default": false,
+        "title": "Allow Desktop",
+        "type": "boolean"
+      },
       "created_at": {
         "anyOf": [
           {

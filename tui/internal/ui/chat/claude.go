@@ -116,10 +116,22 @@ func (m ChatModel) renderModelChip() string {
 	}
 	// The run mode leads, as the Agent UI's chip says it (runmode.go).
 	if m.modelRemote && m.modelBackend != "claude" {
-		return claudeChipStyle.Render(" │ Cloud · " + lemonade.Label(m.modelBackend) + " · " + strings.TrimPrefix(m.modelDisplay, m.modelBackend+"."))
+		name := strings.TrimPrefix(m.modelDisplay, m.modelBackend+".")
+		// Compatible providers can serve local files. The cloud recipe alone
+		// does not tell us where that endpoint runs. Keep the full wire ID.
+		if !lemonade.IsCloudProvider(m.modelBackend) && strings.HasSuffix(strings.ToLower(name), ".gguf") {
+			name = name[strings.LastIndexAny(name, "/\\")+1:]
+			return claudeChipStyle.Render(" │ Endpoint · " + lemonade.Label(m.modelBackend) + " · " + name)
+		}
+		return claudeChipStyle.Render(" │ Cloud · " + lemonade.Label(m.modelBackend) + " · " + name)
 	}
 	if m.modelRemote {
 		return claudeChipStyle.Render(" │ Cloud · " + claudeChipLabel(m.modelID))
 	}
-	return modelChipStyle.Render(" │ Local · " + m.modelDisplay)
+	// The launch header renders before the backend identifies the endpoint.
+	name := m.modelDisplay
+	if strings.HasSuffix(strings.ToLower(name), ".gguf") {
+		name = name[strings.LastIndexAny(name, "/\\")+1:]
+	}
+	return modelChipStyle.Render(" │ Local · " + name)
 }

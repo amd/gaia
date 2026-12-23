@@ -164,6 +164,18 @@ TEST_F(ToolRegistryTest, AHeldBackToolIsHiddenButStillRuns) {
     EXPECT_EQ(registry.callHeldBackTool("echo", {{"message", "hi"}})["echoed"], "hi");
 }
 
+TEST_F(ToolRegistryTest, NativeSelectionOnlyExposesEnabledToolsForThatRequest) {
+    registerEchoTool();
+    const std::set<std::string> selected{"echo"};
+    ASSERT_TRUE(registry.setListed("echo", false));
+    const auto schemas = registry.buildOpenAiToolSchemas(&selected);
+    ASSERT_EQ(schemas.size(), 1u);
+    EXPECT_EQ(schemas.front().at("function").at("name"), "echo");
+    EXPECT_TRUE(registry.buildOpenAiToolSchemas().empty());
+    ASSERT_TRUE(registry.setEnabled("echo", false));
+    EXPECT_TRUE(registry.buildOpenAiToolSchemas(&selected).empty());
+}
+
 TEST_F(ToolRegistryTest, CallHeldBackToolRefusesAListedTool) {
     registerEchoTool();
     const json result = registry.callHeldBackTool("echo", {{"message", "hi"}});

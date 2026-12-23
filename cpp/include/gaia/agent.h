@@ -23,6 +23,7 @@
 #include <mutex>
 #include <chrono>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -93,6 +94,7 @@ struct ClaimGap {
         NoTestRun,     // no test run on record: a task with no suite, or none run
         Unconfirmed,   // a run whose result can't be read, ran elsewhere, or ran before the last change
         Contradicted,  // a test run after the last change failed, and no later run passed
+        NoAction,      // an action claimed as complete never ran; retract that answer
     };
     std::string text;  // for the user: "I couldn't confirm all of this: ..."
     Kind kind = Kind::Unconfirmed;
@@ -211,6 +213,12 @@ public:
     /// Set the confirmation callback for CONFIRM-policy tools.
     /// Delegates to ToolRegistry::setConfirmCallback().
     void setToolConfirmCallback(ToolConfirmCallback cb);
+
+    /// Who answers when an MCP server asks the user to confirm something mid-call (MCP
+    /// elicitation). `ask` gets kMcpQuestionPrompt and {server, message, confirms}, and must
+    /// return a person's own answer: ALLOW_ONCE is a yes, DENY a no, UNATTENDED nobody.
+    /// Unset (the default), servers are not told they may ask. Set it before connecting one.
+    void setMcpQuestionPrompt(ToolConfirmCallback ask) { mcpQuestionAsk_ = std::move(ask); }
 
     /// Give up the NPU until this agent's next model call. A confirm callback calls it
     /// before it waits on a person, so other agents aren't held up meanwhile.
@@ -567,6 +575,26 @@ protected:
     /// Override to customize agent behavior.
     virtual std::string getSystemPrompt() const { return ""; }
 
+    /// Native schema projection only. Null keeps every enabled tool. Never grants permission.
+    virtual const std::set<std::string>* nativeToolSelection() const { return nullptr; }
+
+    /// Narrow the model-facing schema for a turn without changing registered
+    /// tools, argument validation or approval. Also used for context accounting.
+    virtual json nativeToolSchemas() const {
+        return tools_.buildOpenAiToolSchemas(nativeToolSelection());
+    }
+
+    /// A complete, verified reply after a single successful native call. Return
+    /// empty to continue reasoning. Never pass untrusted tool text through here.
+    virtual std::string completedToolAnswer() const { return {}; }
+
+    /// A terminal pause after a failed native or prompt-JSON tool call. Return only a trusted
+    /// message, or empty for normal error recovery. Never implies tool success.
+    virtual std::string toolPauseAnswer(const std::string&, const json&) const { return {}; }
+
+    /// Override the model's default thinking mode for a tool turn. An explicit
+    /// reasoning effort and per-call overrides (e.g. a retry) take precedence.
+    virtual std::optional<bool> turnThinking(const std::string&) const { return std::nullopt; }
     /// A rule about how to call tools, kept next to the reply format where the model reads it
     /// last; with native tool calls (no format section) it ends the prompt instead.
     virtual std::string toolCallRule() const { return ""; }
@@ -647,6 +675,16 @@ protected:
     /// their clean user message and per-turn prompt state.
     virtual void prepareTurnMessages(std::vector<Message>& /*userMessages*/) {}
 
+    /// The first half of connectMcpServer(): start the server and shake hands. Touches no tool or
+    /// connection of this agent, so it may run on another thread while the agent is otherwise idle.
+    /// `abandoned` returning true gives the handshake up. Null with the reason in `why` on failure.
+    /// @throws std::invalid_argument for an entry that is wrong.
+    std::unique_ptr<MCPClient> openMcpClient(const std::string& name, const json& config, std::string& why,
+                                             std::function<bool()> abandoned = nullptr);
+    /// The second half: register an open client's tools. On the agent's own thread only.
+    bool adoptMcpClient(const std::string& name, const json& config, std::unique_ptr<MCPClient> client,
+                        std::string& why);
+
     /// Called once when processQueryInternal exits (normal return or exception),
     /// to clear any per-turn state installed by prepareTurnMessages().
     virtual void onTurnEnd() {}
@@ -697,6 +735,13 @@ protected:
     /// Called once after each tool execution finishes and is added to turnToolCalls().
     virtual void onToolCallRecorded(const ToolCallRecord& /*call*/) {}
 
+    /// Optional ceiling for one tool-loop reply. Re-evaluated when the available
+    /// tools change. Does not change context size or the next turn's settings.
+    virtual std::optional<int> stepReplyLimit(const AgentConfig&) const { return std::nullopt; }
+    /// Ask for a natural-language answer from a complete observation. Keep the
+    /// tool schemas for providers that require them with tool-call history.
+    virtual bool readyToSummarize() const { return false; }
+
     /// Count `seconds` the running tool spent waiting on a person to answer a prompt.
     void addApprovalWait(double seconds) { toolApprovalWait_ += seconds; }
 
@@ -706,6 +751,9 @@ protected:
     /// The user's request for the query in progress, as textForChecks() gives it
     /// (for answer review): what the user typed, minus input no check should scan.
     const std::string& turnRequest() const { return turnRequest_; }
+
+    /// The turn's resolved protocol, including tool support discovered from the server.
+    bool turnUsesNativeTools() const { return turnUsesNativeTools_; }
 
     /// Keep text for read_tool_output and return its output_id.
     int storeToolOutput(const std::string& text);
@@ -992,6 +1040,7 @@ private:
 
     std::vector<ToolCallRecord> turnToolCalls_;
     std::string turnRequest_;
+    bool turnUsesNativeTools_ = false;
     mutable std::mutex serverModelInfoMutex_;
     std::map<std::string, ServerModelInfo> serverModelInfo_;  // base URL + model id -> catalog metadata
     std::map<std::string, bool> toldNoProbeAnswer_;  // base URL + model id -> fallback already said; same mutex
@@ -1083,6 +1132,9 @@ private:
     std::map<std::string, std::unique_ptr<MCPClient>> mcpClients_;
     std::map<std::string, json> mcpServerConfigs_;
     std::set<std::string> pausedMcpServers_;  // stopped by pauseMcpServers(), not lost
+    ToolConfirmCallback mcpQuestionAsk_;
+    /// Routes a server's question to mcpQuestionAsk_; a no-op while that is unset.
+    void answerMcpQuestions(MCPClient& client);
     // The client for `name`, its server started again if it was paused; null when unknown.
     MCPClient* mcpClient(const std::string& name);
 

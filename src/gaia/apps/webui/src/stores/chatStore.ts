@@ -177,6 +177,7 @@ function readQueues(): Record<string, QueuedMessage[]> {
 }
 
 export interface PendingPrompt {
+    voice?: boolean;
     sessionId: string;
     text: string;
     /** Its chat has scheduled the send; New chat can still take it back until then. */

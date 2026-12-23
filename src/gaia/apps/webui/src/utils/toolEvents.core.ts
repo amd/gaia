@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { PATH_ACCESS_TOOL, PROJECT_TRUST_TOOL, pathAccessQuestion, pathAccessTitle, isPathAccessFollowUp } from './permissionPrompts.core';
+import { CONNECTOR_QUESTION, PATH_ACCESS_TOOL, PROJECT_TRUST_TOOL, pathAccessQuestion, pathAccessTitle, isPathAccessFollowUp } from './permissionPrompts.core';
 import type { GaiaNotification } from '../types/agent';
 import type { StreamEvent, AgentStep } from '../types';
 import type { Translate } from '../i18n/translator';
@@ -21,6 +21,7 @@ export function permissionRequestNotification(
 ): GaiaNotification {
     const toolName = event.tool || '';
     const toolLabel = event.tool_label || toolName;
+    const connectorTitle = toolName === CONNECTOR_QUESTION ? t('prompt.title.connectorQuestion') : undefined;
     const isPathAccess = toolName === PATH_ACCESS_TOOL;
     const followUp = isPathAccess && isPathAccessFollowUp(notifications, sessionId, event.args);
     // A re-run of a declined call: the backend writes what the card asks; blank is no question.
@@ -35,10 +36,10 @@ export function permissionRequestNotification(
         agentId: sessionId,
         sessionId,
         agentName: APP_NAME,
-        title: isPathAccess
+        title: connectorTitle ?? (isPathAccess
             ? pathAccessTitle(event.args, followUp, t)
-            : toolName === PROJECT_TRUST_TOOL ? t('prompt.trust.title') : t('prompt.title.tool', { tool: toolLabel }),
-        message: isPathAccess
+            : toolName === PROJECT_TRUST_TOOL ? t('prompt.trust.title') : t('prompt.title.tool', { tool: toolLabel })),
+        message: connectorTitle ? event.summary || connectorTitle : isPathAccess
             ? pathAccessQuestion(event.args, followUp, t)
             : rerunQuestion
                 ?? (toolName === PROJECT_TRUST_TOOL
@@ -120,6 +121,12 @@ export function denial(event: StreamEvent): 'declined' | 'timedOut' | 'refused' 
     return (event.declined_by ?? data.declined_by) === 'agent' ? 'autoDeclined' : 'declined';
 }
 
+const windowRegions = [
+    'top left', 'top center', 'top right',
+    'middle left', 'center', 'middle right',
+    'bottom left', 'bottom center', 'bottom right',
+];
+
 /** What a `tool_result` adds to the tool step it finishes. */
 export function toolResultUpdates(event: StreamEvent): Partial<AgentStep> {
     const updates: Partial<AgentStep> = {
@@ -128,8 +135,40 @@ export function toolResultUpdates(event: StreamEvent): Partial<AgentStep> {
         success: event.success !== false,
         latencyMs: event.latency_ms,
     };
+    if (event.tool === 'pc_app' && event.permission_wait_ms != null && event.permission_wait_ms > 0)
+        updates.permissionWaitMs = event.permission_wait_ms;
     // A forget result names the memory its call only identified by id.
     if (event.narration) updates.narration = event.narration;
+    if (event.tool === 'pc_app' && (event.data as { unconfirmed_change?: unknown } | undefined)?.unconfirmed_change === true) {
+        updates.desktopObservation = 'unconfirmed';
+        updates.success = false;
+    }
+    if (event.tool === 'pc_app' && updates.success && event.data && typeof event.data === 'object') {
+        const observation = event.data as Record<string, unknown>;
+        if (observation.reused === true && observation.running === true && observation.confirmed === true)
+            updates.reusedWindow = true;
+        if (Array.isArray(observation.results) && observation.results.length === 1 && !observation.more) {
+            const props = observation.results[0]?.properties;
+            if (props?.source === 'window image' && typeof props.window_region === 'string') {
+                const index = windowRegions.indexOf(props.window_region);
+                if (index >= 0) updates.windowRegion = index;
+            }
+        }
+        const menuClick = observation.action === 'click' && observation.menu_click === true;
+        if (observation.confirmed === true && (menuClick || observation.action === 'expand') && observation.now === 'expanded')
+            updates.desktopObservation = 'expanded';
+        else if (observation.confirmed === true && (menuClick || observation.action === 'collapse') && observation.now === 'collapsed')
+            updates.desktopObservation = 'collapsed';
+        else if (observation.confirmed === true && observation.action === 'click' && observation.now === 'selected'
+            && (observation.already_selected === undefined || observation.already_selected === false))
+            updates.desktopObservation = 'clicked_tab';
+        else if (observation.confirmed === true && observation.action === 'reorder' && observation.transferred === true)
+            updates.desktopObservation = 'transferred';
+        else if (observation.calendar) updates.desktopObservation = 'prices';
+        else if (observation.calendar_status === 'loading' || (observation.status === 'loading'
+            && observation.app === 'app:managedchrome')) updates.desktopObservation = 'pending';
+        else if (observation.flight_search) updates.desktopObservation = 'search';
+    }
     const denied = denial(event);
     if (denied) updates[denied] = true;
     if ((event.status ?? (event.data as { status?: unknown } | undefined)?.status) === 'skipped') updates.skipped = true;

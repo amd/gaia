@@ -8,6 +8,7 @@
 #pragma once
 
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -82,6 +83,11 @@ public:
         bool imageTools = true;      // generate_image / list_sd_models (reads GAIA config.json)
         std::string imageModel;      // empty = read image_model from config.json (default SDXL-Turbo)
         bool screenshots = false;    // take_screenshot (off unless asked: privacy)
+        // --computer-use: start GAIA's computer-use server and offer its tools. The server
+        // itself refuses while the user has computer use switched off.
+        bool computerUse = false;
+        bool interactiveApps = false;  // desktop or TUI with a human approval channel
+        bool scheduledDesktop = false;  // explicit grant on a single scheduled run
         // The shell this agent's commands run in; unset = one per process.
         std::shared_ptr<ShellSession> shell;
         // Read on every call, so a chat can flip them mid-turn. Unset = on.
@@ -305,6 +311,15 @@ public:
 
     /// True once either file connectUserMcpServers() read has changed since it read them.
     bool mcpSettingsChanged() const;
+
+    /// With Options::computerUse: waits for the computer-use server started with this agent and
+    /// registers its tools. Runs as the first turn starts, so the tool list never changes
+    /// mid-chat; calling it earlier is safe. Does nothing after the first call.
+    void finishComputerUse();
+    /// Release the chat's desktop worker and its window and control references.
+    void resetDesktopSession() { if (resetDesktopWorker_) resetDesktopWorker_(); }
+    /// Why computer use was asked for and has no tools ("" while it has, or was not asked for).
+    const std::string& computerUseNotice() const;
 
     explicit GaiaAgent(const AgentConfig& config);
     GaiaAgent(const AgentConfig& config, Options options);
@@ -665,6 +680,30 @@ private:
     bool memoryPrivate() const { return options_.memoryPrivate && options_.memoryPrivate->load(); }
 
     Options options_;
+    bool dynamicTools_ = true;
+    std::atomic<bool> desktopLookup_{false};
+    // Recomputed from this chat at each turn. No prior control reference is reused.
+    std::string wheelDirection_, wheelPane_, wheelApp_, wheelTitle_;
+    std::string wheelQuery() const {
+        return wheelPane_.empty() ? "scroll area" : "scroll area " + wheelPane_;
+    }
+    std::atomic<bool> settingsLookup_{false};
+    std::string completedToolAnswer() const override;
+    std::string toolPauseAnswer(const std::string& name, const json& result) const override;
+    bool readyToSummarize() const override;
+    std::optional<bool> turnThinking(const std::string& model) const override;
+    std::optional<int> stepReplyLimit(const AgentConfig& cfg) const override;
+    // Keep general chat discovery separate from narrow desktop schemas and
+    // from temporary verbs unlocked by inspecting a control.
+    std::set<std::string> chatTools_;
+    std::set<std::string> selectedTools_;
+    std::set<std::string> deferredTools_;  // Search hits absent from this turn's native schemas.
+    bool deferLocalSearchHits(json& result);
+    void selectChatTools();
+    json nativeToolSchemas() const override;
+    const std::set<std::string>* nativeToolSelection() const override {
+        return dynamicTools_ && tools().isEnabled("search_tools") ? &selectedTools_ : nullptr;
+    }
     mutable std::mutex turnListingMu_;
     std::string turnFolderNote_;              // what the working folder holds, when the chat doesn't say so yet
     std::time_t turnStartedAt_ = 0;           // the clock time the turn states; 0 until the first turn starts
@@ -735,6 +774,25 @@ private:
     std::string mcpNoticeShown_;
     std::vector<std::string> mcpSettingsPaths_;
     std::string mcpSettingsAtConnect_;
+    // The computer-use server, starting on its own thread until the first turn takes it.
+    struct ComputerUseOpened {
+        std::unique_ptr<MCPClient> client;
+        json config;
+        std::string why;
+    };
+    void startComputerUse();
+    bool computerUseFitsModel() const;
+    /// Starts, collects, offers or takes away the computer-use tools for the model this turn runs on.
+    void applyComputerUseTier();
+    bool computerUseOffered() const;
+    std::function<void()> resetDesktopWorker_;
+    bool computerUseStarted_ = false;
+    std::string computerUseTierNotice_;  // set while the model is too small for computer use
+    std::future<ComputerUseOpened> computerUseOpening_;
+    std::atomic<bool> computerUseAbandoned_{false};
+    std::string computerUseNotice_;
+    std::string computerUseNoticeShown_;
+    bool computerUseOwn_ = false;  // the connected gaia-computer server is the one this agent started
     // analyze_image off for the rest of the run, and why: the model can't take images, or every
     // try so far failed. Later calls answer at once instead of spending another request.
     // All of it is for one vision model: another model (a /model switch, --vision-model) starts over.

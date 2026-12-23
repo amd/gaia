@@ -1,0 +1,112 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+
+"""One long-lived thread for Windows COM work.
+
+Tool calls arrive on short-lived worker threads, but COM objects (audio
+endpoints, UI Automation elements) belong to the thread that created them.
+Every COM-backed provider runs its calls through one :class:`ComThread` so
+those objects are always used where they were made.
+"""
+
+from __future__ import annotations
+
+import queue
+import threading
+from concurrent.futures import Future
+from concurrent.futures import TimeoutError as FutureTimeout
+from typing import Any, Callable, Optional
+
+from gaia.computer.errors import ComputerError
+from gaia.logger import get_logger
+
+logger = get_logger(__name__)
+
+DEFAULT_TIMEOUT = 15.0
+
+
+class ComThread:
+    """Runs callables on a dedicated, COM-initialised thread."""
+
+    def __init__(self, name: str = "gaia-computer-com") -> None:
+        self._name = name
+        self._queue: "queue.Queue[Optional[tuple]]" = queue.Queue()
+        self._thread: Optional[threading.Thread] = None
+        self._lock = threading.Lock()
+
+    def _submit(self, fn: Callable[[], Any], future: Future) -> None:
+        with self._lock:
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(
+                    target=self._loop, args=(self._queue,), name=self._name, daemon=True
+                )
+                self._thread.start()
+            self._queue.put((fn, future))
+
+    def _loop(self, jobs: queue.Queue) -> None:
+        initialized = False
+        try:
+            while True:
+                item = jobs.get()
+                if item is None:
+                    return
+                fn, future = item
+                if not future.set_running_or_notify_cancel():
+                    continue
+                if not initialized:
+                    try:
+                        import comtypes
+
+                        comtypes.CoInitialize()
+                        initialized = True
+                    except Exception as exc:  # pylint: disable=broad-exception-caught
+                        future.set_exception(
+                            ComputerError(f"Windows COM initialization failed: {exc}")
+                        )
+                        continue
+                try:
+                    future.set_result(fn())
+                except (
+                    BaseException
+                ) as e:  # noqa: BLE001 — handed to the caller's thread
+                    future.set_exception(e)
+        finally:
+            if initialized:
+                comtypes.CoUninitialize()
+
+    def call(self, fn: Callable[[], Any], timeout: float = DEFAULT_TIMEOUT) -> Any:
+        """Run *fn* on the COM thread and return its result.
+
+        Raises :class:`ComputerError` when *fn* does not finish in *timeout*
+        seconds: a hung app must not hang the agent.
+        """
+        if threading.current_thread() is self._thread:
+            return fn()
+        future: "Future[Any]" = Future()
+        self._submit(fn, future)
+        try:
+            return future.result(timeout=timeout)
+        except FutureTimeout as e:
+            if future.done():
+                return future.result()
+            if not future.cancel():
+                raise ComputerError(
+                    "Windows timed out during an operation. It may still finish. "
+                    "Check the result before repeating the action."
+                ) from e
+            raise ComputerError(
+                f"Windows did not answer within {timeout:.0f} s. The app being read may "
+                "be busy or not responding; try again, or try a different app."
+            ) from e
+
+    def close(self) -> None:
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                self._queue.put(None)
+                # A new worker must never consume the old worker's sentinel.
+                self._queue = queue.Queue()
+            self._thread = None
+
+
+#: Shared by every COM-backed Windows provider.
+COM = ComThread()

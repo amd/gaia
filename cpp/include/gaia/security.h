@@ -117,6 +117,12 @@ GAIA_API std::string humanOnlyRefusal(const std::string& command, const std::str
 /// are not destinations.
 GAIA_API std::string shellPrivateFetchNote(const std::string& command);
 
+/// Why `command` may not run because it names where the user's saved computer-use level is kept,
+/// or the command that saves it (`gaia computer-use enable`); "" for any other line. Only a
+/// person sets that level, so no approval lifts this refusal. Matches the lines Python's
+/// gaia.computer.store.touches_saved_level does.
+GAIA_API std::string shellComputerUseLevelRefusal(const std::string& command);
+
 struct ToolInfo;
 
 /// Why `tool` must not run while the internet is off for a chat, or "" when

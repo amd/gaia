@@ -241,6 +241,61 @@
     margin-top: 3px;
     color: var(--accent);
 }
+.dictation-control,
+.voice-command {
+    border-radius: var(--radius-full);
+    transition: background var(--duration) var(--ease), color var(--duration) var(--ease);
+}
+
+.composer-icon-btn.dictation-control[aria-pressed="true"] {
+    width: auto;
+    padding-inline: 9px;
+    gap: 6px;
+    border-radius: var(--radius-full);
+    background: color-mix(in srgb, var(--danger) 10%, var(--bg-input));
+    color: var(--text-primary);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+
+.dictation-control[aria-pressed="true"] svg { color: var(--danger); }
+/* Keep instructions readable even in the compact composer. */
+.composer-row:has(.dictation-status, .dictation-alert) { flex-wrap: wrap; }
+.composer-row-right:has(.dictation-status, .dictation-alert) { display: contents; }
+.dictation-status { color: var(--text-secondary); }
+.dictation-alert { color: var(--danger); }
+.dictation-status,
+.dictation-alert {
+    order: -1;
+    flex: 0 0 100%;
+    overflow-wrap: anywhere;
+    font-size: 12px;
+}
+
+.voice-send-now {
+    margin-inline-start: 8px;
+    padding: 5px 10px;
+    background: var(--action-fill);
+    color: var(--action-fill-text);
+    border-radius: var(--radius-full);
+}
+.voice-send-now:disabled { opacity: 0.5; cursor: default; }
+.voice-send-now:hover:not(:disabled) { background: var(--action-fill-hover); }
+
+.voice-review { min-width: 0; line-height: 1.5; }
+.voice-review strong { color: var(--text-primary); }
+.voice-review > div { max-height: 7.5em; overflow: auto; margin: 4px 0; }
+.voice-app-change { white-space: nowrap; }
+.voice-app-change del { text-decoration-thickness: 1px; }
+.voice-review button {
+    margin: 4px 8px 4px 0;
+    padding: 6px 12px;
+    border-radius: var(--radius-full);
+    color: var(--text-primary);
+    border: 1px solid currentColor;
+}
+.voice-review button:not(:last-child) { background: var(--action-fill); color: var(--action-fill-text); border-color: transparent; }
+.voice-review button:hover { opacity: 0.85; }
 
 .composer-send {
     display: inline-flex;

@@ -27,6 +27,35 @@ function renderAnswer(content: string, created_at = '') {
 const columnClasses = (c: HTMLElement, col: number) =>
     Array.from(c.querySelectorAll(`tr > :nth-child(${col})`)).map((cell) => cell.className);
 
+it('keeps the failed desktop marker on the finished row without a second animated line', () => {
+    const message: Message = {
+        id: 1, session_id: 's', role: 'assistant', content: "I couldn't verify Chats in Claude. I stopped there.",
+        created_at: '', rag_sources: null,
+        agentSteps: [{ id: 1, timestamp: 1, type: 'tool', tool: 'pc_app', label: 'Desktop',
+            detail: '{"operation":"navigate","query":"Claude Chats > Slack Files"}', active: false, success: false }],
+    };
+    const { container } = render(<MessageBubble message={message} agentSteps={message.agentSteps} latest />);
+    expect(container.querySelector('.flow-tool-header .flow-tool-icon.is-error')).not.toBeNull();
+    expect(container.querySelector('.thinking-indicator')).toBeNull();
+    expect(container.textContent).toContain("I couldn't verify Chats");
+});
+
+it('packs long desktop label lists without changing reading order or splitting rich items', () => {
+    const labels = Array.from({ length: 12 }, (_, i) => 'Label ' + i);
+    const plain = labels.map(label => '- ' + label).join('\n');
+    const message: Message = {
+        id: 1, session_id: 's', role: 'assistant', content: plain, created_at: '', rag_sources: null,
+        agentSteps: [{ id: 1, timestamp: 1, type: 'tool', tool: 'pc_app', label: 'Paint', active: false }],
+    };
+    const { container, rerender } = render(<MessageBubble message={message} />);
+    const selector = '[data-desktop-answer] .md-labels';
+    expect(Array.from(container.querySelectorAll(selector + ' li'), el => el.textContent)).toEqual(labels);
+    rerender(<MessageBubble message={{ ...message, agentSteps: undefined }} />);
+    expect(container.querySelector(selector)).toBeNull();
+    rerender(<MessageBubble message={{ ...message, content: plain + '\n- **Important**' }} />);
+    expect(container.querySelector(selector)).toBeNull();
+});
+
 describe('table columns', () => {
     it('aligns a column of numbers to the end and leaves prose at the start', () => {
         const { container } = renderAnswer([

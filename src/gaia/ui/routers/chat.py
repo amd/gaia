@@ -135,6 +135,9 @@ async def send_message(
     request.agent_type = flagship_only(
         http_request, request.agent_type, session.get("agent_type") or "chat"
     )
+    from .computer_use import apply_pending_restart
+
+    await apply_pending_restart()
     if not request.stream:
         refuse_unstreamed_sidecar_chat(request.agent_type)
     if request.replace_from is not None:

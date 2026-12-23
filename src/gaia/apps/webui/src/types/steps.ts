@@ -35,6 +35,11 @@ export type StageStatus = 'pending' | 'in_progress' | 'completed';
 
 /** A single step in the agent's execution. */
 export interface AgentStep {
+    /** Live desktop context without page text, prices or control references. */
+    reusedWindow?: boolean;
+    /** Index in a 3×3 grid over the observed window. No screen text or coordinates. */
+    windowRegion?: number;
+    desktopObservation?: 'grid' | 'prices' | 'search' | 'pending' | 'unconfirmed' | 'expanded' | 'collapsed' | 'transferred' | 'clicked_tab';
     id: number;
     type: 'thinking' | 'commentary' | 'tool' | 'plan' | 'status' | 'error' | 'policy_alert';
     /** Short label shown in collapsed view. */
@@ -111,6 +116,7 @@ export interface AgentStep {
     /** The text an MCP tool returned. */
     mcpOutput?: McpOutput;
     /** Tool call latency in milliseconds. */
+    permissionWaitMs?: number;
     latencyMs?: number;
     /** Card key the tool's result drew, persisted for reload (for type='tool'). */
     render?: string;

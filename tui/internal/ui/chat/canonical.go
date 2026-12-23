@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -180,7 +181,7 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 			Content:  toolNarration(e.Tool, e.Args, e.Narration),
 			Call:     describeCall(e.Tool, e.Args, e.Narration),
 			Goal:     m.takeGoal(),
-			At:       m.now(),
+			At:       m.workTime(m.now()),
 			RetryKey: retryKey(e.Tool, e.Args),
 			Sources:  callSources(e.Tool, e.Args),
 		})
@@ -609,6 +610,9 @@ func confirmationOutcomeText(msg components.ConfirmationDecidedMsg) (text string
 		return "not answered in " + components.HumanTimeout(msg.Timeout) +
 			" — skipped, and the agent was told it timed out", false
 	case msg.Always:
+		if msg.AlwaysScope == "desktop app control in this chat" {
+			return "desktop access allowed for this chat", true
+		}
 		return "approved — '" + clean(msg.AlwaysScope) + "' won't ask again this session", true
 	case msg.Approved && (msg.Deliverable || msg.ConfirmURL != ""):
 		return "approved", true
@@ -650,8 +654,14 @@ func (m ChatModel) confirmAction(runID, action string, approved bool) tea.Cmd {
 // to the render card in the transcript — this line only says it came back, how
 // much of it, and how long it took.
 func (m *ChatModel) markToolDone(e event.CanonicalToolResultEvent) {
-	ok := toolResultSucceeded(e.Data)
-	at := m.setOpenToolOutcome(e.Tool, ok, toolResultDetail(e))
+	var ok bool
+	var detail string
+	if verb := computerVerb(e.Tool); verb != "" {
+		ok, detail = computerOutcome(verb, e.Data)
+	} else {
+		ok, detail = toolResultSucceeded(e.Data), toolResultDetail(e)
+	}
+	at := m.setOpenToolOutcome(e.Tool, ok, detail)
 	m.planToolFinished(e.Tool, ok)
 	m.setToolOutputAt(at, e)
 }
@@ -667,8 +677,19 @@ func (m *ChatModel) setToolOutputAt(at int, e event.CanonicalToolResultEvent) {
 		return
 	}
 	item := &m.activity[at]
-	item.End = m.now()
+	item.End = m.workTime(m.now())
 	item.OutLines = outputLines(e.Data)
+	if item.Tool == "pc_app" && item.Success != nil && !*item.Success {
+		data := decodeObject(e.Data)
+		item.DesktopUnconfirmed = data["unconfirmed_change"] == true
+		switch stringOf(data["error"]) {
+		case "Cannot verify the paused Calculator state. No buttons clicked.",
+			"The user is active. Pause until they ask to resume.",
+			"The user resumed control. Recheck the target when idle.",
+			"User input interrupted the action. Check the current app and result before continuing. Do not replay a previous action.":
+			item.DesktopPaused = true
+		}
+	}
 	item.Sources = append(item.Sources, resultSources(item.Tool, e.Data)...)
 	if c := item.Call.Change; c != nil && !c.Created && item.Success != nil && *item.Success {
 		c.StartLine = locateEdit(c)
@@ -687,6 +708,9 @@ func failureDetail(e event.CanonicalToolResultEvent, te event.ToolError) string 
 	// the remedy on its second line as often as not.
 	if msg := shortenPaths(clean(te.Message)); msg != "" {
 		return truncateRunes(head+": "+msg, detailMax)
+	}
+	if computerVerb(e.Tool) != "" {
+		return "Desktop action failed"
 	}
 	if detail := toolResultDetail(e); detail != "" && !isBareStatusWord(detail) {
 		return truncateRunes(head+": "+detail, detailMax)
@@ -707,6 +731,10 @@ func (m *ChatModel) setOpenToolOutcome(tool string, success bool, detail string)
 	for i := len(m.activity) - 1; i >= 0; i-- {
 		item := &m.activity[i]
 		if item.Kind != "tool" || item.Done {
+			continue
+		}
+		// Different tools can complete out of order. Older streams omit the name.
+		if tool != "" && item.Tool != "" && tool != item.Tool {
 			continue
 		}
 		item.Done = true
@@ -775,6 +803,10 @@ func toolResultSucceeded(data json.RawMessage) bool {
 	return true
 }
 
+// The desktop server's startup line otherwise becomes the first lookup's title.
+var desktopReadyStatus = regexp.MustCompile(`^Connected to MCP server 'gaia-computer' with [1-9][0-9]* tools$`)
+var stepCounterStatus = regexp.MustCompile(`^Step [0-9]+(?:/| of )[0-9]+$`)
+
 // userFacingStatus keeps only what a person watching the turn can act on, and
 // rewrites agent-loop vocabulary into it. Returns "" for noise.
 //
@@ -786,11 +818,11 @@ func userFacingStatus(raw string) string {
 	switch {
 	case msg == "":
 		return ""
-	case msg == "Thinking":
+	case msg == "Thinking", msg == "ERROR RECOVERY: Handling previous error":
 		return ""
 	case strings.HasPrefix(msg, "Processing with "):
 		return ""
-	case strings.HasPrefix(msg, "Step ") && strings.Contains(msg, "/"):
+	case stepCounterStatus.MatchString(msg), desktopReadyStatus.MatchString(msg):
 		return ""
 	case strings.HasPrefix(msg, "Completed in "):
 		return ""

@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AttachmentLink } from '../../components/AttachmentLink';
 import { apiFetch, sendMessageStream, uploadDocumentBlob, uploadFile, uploadMedia } from '../api';
 import { createKnowledge, deleteKnowledge, editKnowledge, streamRefusedAsPcOnly } from '../memoryApi';
-import { speak } from '../speechApi';
+import { dictate, speak } from '../speechApi';
 
 const jsonResponse = (body: unknown) =>
     new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -69,6 +69,20 @@ describe('every mutating request carries x-gaia-ui', () => {
     it('uploading a chat attachment', async () => {
         fetchMock.mockResolvedValue(jsonResponse({ filename: 'notes.txt' }));
         await uploadFile(new File(['x'], 'notes.txt'));
+        expect(uiHeaderOf(fetchMock)).toBe('1');
+    });
+
+    it('submitting recorded speech for dictation', async () => {
+        fetchMock.mockResolvedValue(jsonResponse({ text: 'hello' }));
+        await dictate(new Int16Array(3200), new AbortController().signal);
+        expect(fetchMock.mock.calls[0][0]).toMatch(/\/speech\/dictate$/);
+        expect(uiHeaderOf(fetchMock)).toBe('1');
+    });
+
+    it('requests voice preparation for one spoken reply', async () => {
+        fetchMock.mockResolvedValue(jsonResponse({ text: 'hello' }));
+        await dictate(new Int16Array(3200), new AbortController().signal, true);
+        expect(fetchMock.mock.calls[0][0]).toMatch(/\/speech\/dictate\?spoken_reply=true$/);
         expect(uiHeaderOf(fetchMock)).toBe('1');
     });
 
@@ -141,7 +155,7 @@ const RAW_REQUESTS: Record<string, { fetch: number; xhr: number }> = {
     '/src/services/apiFetch.ts': { fetch: 1, xhr: 0 },
     '/src/services/memoryApi.ts': { fetch: 1, xhr: 0 },
     '/src/services/setupApi.ts': { fetch: 1, xhr: 0 },
-    '/src/services/speechApi.ts': { fetch: 1, xhr: 0 },
+    '/src/services/speechApi.ts': { fetch: 2, xhr: 0 },
 };
 
 function withoutComments(source: string): string {

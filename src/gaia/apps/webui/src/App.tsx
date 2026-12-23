@@ -646,7 +646,7 @@ function App() {
     }, [currentSessionId]);
 
     // A new chat's first message: make the chat, then hand ChatView the text.
-    const startChat = useCallback(async (text: string) => {
+    const startChat = useCallback(async (text: string, voice = false) => {
         setCreateError(null);
         setHeldForAgent(false);
         // While GAIA starts the message waits in the chat's queue, which checks the model when it sends.
@@ -716,7 +716,7 @@ function App() {
             return false;
         }
         store.resetDraftPermissionMode();
-        setPendingPrompt({ sessionId: session.id, text });
+        setPendingPrompt({ sessionId: session.id, text, ...(voice && { voice: true }) });
         return true;
     }, [addSession, setCurrentSession, setMessages, setPendingPrompt, loadAgents, loadDefaultPermissionMode]);
 

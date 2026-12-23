@@ -1,0 +1,70 @@
+/* Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+ * SPDX-License-Identifier: MIT */
+.desktop-dock {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    /* The renderer can still report the previous chat viewport after the
+       native dock has shrunk. Keep Stop inside the new window immediately. */
+    max-width: 360px;
+    max-height: 128px;
+    padding: 0;
+    margin: 0;
+    border: none;
+    background: var(--bg-primary);
+    color: var(--text-primary);
+}
+.desktop-dock header, .desktop-dock section {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-inline: 14px;
+}
+.desktop-dock header {
+    height: 48px;
+    -webkit-app-region: drag;
+    font: 600 12px var(--font-sans);
+    letter-spacing: .12em;
+}
+.desktop-dock section { height: calc(100% - 48px); }
+.desktop-dock section > button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    background: var(--bg-tertiary);
+    border-radius: 50%;
+    border: none;
+    color: inherit;
+    width: 34px;
+    height: 34px;
+    flex-shrink: 0;
+}
+.desktop-dock section > button:hover { background: var(--bg-hover); }
+.desktop-dock section > .desktop-progress {
+    flex: 1;
+    min-width: 0;
+    justify-content: flex-start;
+    text-align: start;
+    background: transparent;
+    border-radius: 6px;
+    font-size: 13px;
+    padding: 0 0 5px;
+    height: auto;
+}
+/* Keep the target still when elapsed time appears or gains a digit. */
+.desktop-dock section > .desktop-progress[data-reading] {
+    padding-inline-end: 48px;
+}
+.desktop-dock .desktop-progress[data-reading] [role="status"] {
+    text-wrap: balance;
+}
+.desktop-dock .desktop-read-time {
+    position: absolute;
+    inset-inline-end: 0;
+    white-space: nowrap;
+}
+.desktop-dock .flow-tool-chevron { display: none; }
+.desktop-dock section > .dock-stop { color: var(--action-fill-text); background: var(--action-fill); }
+.desktop-dock section > .dock-stop:hover { background: var(--action-fill-hover); }

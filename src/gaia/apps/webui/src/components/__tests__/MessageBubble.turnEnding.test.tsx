@@ -21,6 +21,15 @@ const base: Message = {
 };
 
 describe('turnEnding', () => {
+    it('counts only the confirmed browser open when stopped during the next approval', () => {
+        const open = { id: 7, type: 'tool' as const, tool: 'browser_open', label: 'Using browser_open',
+            active: false, timestamp: 100, detail: 'url: https://example.org' };
+        const { container } = render(<MessageBubble message={{ ...base, content: '', stopState: 'stopped' }}
+            agentSteps={[{ ...open, success: true }, { ...open, id: 8, timestamp: 200 }]} />);
+        expect(container.textContent).toMatch(/opened (?:1 )?page/i);
+        expect(container.textContent).not.toMatch(/2 times|2 pages/i);
+    });
+
     it('is stopped for a turn the user stopped', () => {
         expect(turnEnding('partial', 'stopped')).toBe('stopped');
     });

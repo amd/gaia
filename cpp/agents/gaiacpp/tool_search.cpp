@@ -79,6 +79,42 @@ std::vector<std::pair<std::string, int>> top(const std::vector<std::pair<std::st
 
 }  // namespace
 
+std::set<std::string> selectTurnTools(const ToolRegistry& registry, const std::string& request,
+                                      bool expanding) {
+    // Native equivalents of the Python flagship's FULL_CORE_TOOLS, plus desktop and planning.
+    std::set<std::string> selected = {
+        "search_tools", "call_tool", "read_tool_output", "request_user_input", "set_loop_state", "update_plan",
+        "file_read", "file_write", "file_edit", "file_search", "bash_execute", "query_documents",
+        "web_search", "web_fetch", "remember", "recall", "list_skills", "load_skill", "app_help",
+        "pc_app", "mcp_gaia-computer_pc_find",
+    };
+    const auto terms = words(request.substr(0, kMaxToolSearchChars));
+    const std::set<std::string> wanted(terms.begin(), terms.end());
+    std::vector<std::pair<std::string, int>> scores;
+    for (const auto& [name, tool] : registry.allTools()) {
+        if (!tool.enabled || selected.count(name)) continue;
+        // User-configured connectors must be discoverable even when the
+        // request doesn't repeat their tool descriptions. They don't use
+        // up a ranked slot. The registry still applies its policy at send.
+        if (tool.listed && name.rfind("mcp_", 0) == 0) {
+            selected.insert(name);
+            continue;
+        }
+        const int relevance = score(wanted, name, tool.description);
+        // Keep the cached tool prefix stable on follow-ups. Require evidence
+        // equivalent to two name words, or a complete short tool name.
+        // Explicit search_tools still finds weak description matches.
+        if (expanding && relevance < 4) {
+            const auto parts = words(name);
+            if (parts.empty() || !std::all_of(parts.begin(), parts.end(),
+                                              [&](const auto& part) { return wanted.count(part); })) continue;
+        }
+        scores.emplace_back(name, relevance);
+    }
+    for (const auto& hit : top(scores, kToolHits)) selected.insert(hit.first);
+    return selected;
+}
+
 json searchTools(const ToolRegistry& registry, const std::map<std::string, std::string>& skills,
                  const std::string& rawQuery) {
     std::string query;
@@ -134,7 +170,7 @@ json searchTools(const ToolRegistry& registry, const std::map<std::string, std::
 
 /// Run one held-back tool by name, through every check the direct call gets.
 /// Always listed, so finding a tool never has to change the sent list mid-run.
-ToolInfo callToolTool(ToolRegistry& registry) {
+ToolInfo callToolTool(ToolRegistry& registry, const std::set<std::string>* deferred) {
     ToolInfo info;
     info.name = "call_tool";
     info.description =
@@ -144,8 +180,13 @@ ToolInfo callToolTool(ToolRegistry& registry) {
                        {"arguments", ToolParamType::OBJECT, true, "The arguments the tool takes, as an object."}};
     info.policy = ToolPolicy::ALLOW;
     info.usesWorkingFolder = false;
-    info.callback = [&registry](const json& args) -> json {
-        return registry.callHeldBackTool(args.value("name", ""), args.value("arguments", json::object()));
+    info.callback = [&registry, deferred](const json& args) -> json {
+        const auto name = args.value("name", "");
+        const auto arguments = args.value("arguments", json::object());
+        // The projection can hide a normally listed tool. Only exact search
+        // hits get this route. executeTool rechecks enabled state and approval.
+        if (deferred && deferred->count(name)) return registry.executeTool(name, arguments);
+        return registry.callHeldBackTool(name, arguments);
     };
     return info;
 }

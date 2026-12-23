@@ -141,6 +141,26 @@ def test_a_desktop_install_relays_the_scheduled_prompt_to_the_sidecar(
     assert body["memory"] == ("on" if memory_on else "off")
 
 
+def test_scheduled_desktop_is_a_one_shot_grant(monkeypatch, sidecar_flagship, db):
+    proxy, _ = _sidecar_answers(monkeypatch, [_final("checked")])
+    proxy.capabilities = lambda: {"scheduled_desktop": True}
+    assert (
+        server._run_scheduled_prompt(db, "Check fares", allow_desktop=True) == "checked"
+    )
+    assert server._run_scheduled_prompt(db, "Other task") == "checked"
+    granted, other = proxy.bodies
+    assert granted["scheduled_desktop"] is True
+    assert granted["can_answer_questions"] is False
+    assert granted["max_steps"] == server._SCHEDULED_DESKTOP_MAX_STEPS
+    assert other["max_steps"] == server._SCHEDULED_MAX_STEPS
+    assert not {"session_id", "skip_permissions", "full_access"}.intersection(granted)
+    assert "scheduled_desktop" not in other
+    proxy.capabilities = lambda: {}
+    with pytest.raises(RuntimeError, match="gaiacpp"):
+        server._run_scheduled_prompt(db, "Check fares", allow_desktop=True)
+    assert len(proxy.bodies) == 2
+
+
 def test_a_relayed_scheduled_run_uses_the_model_the_user_picked(
     monkeypatch, sidecar_flagship, db
 ):
@@ -444,6 +464,36 @@ def test_a_run_before_agent_discovery_fails_loudly(monkeypatch, db):
 
 
 # ── A failed run is visible ────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_desktop_wrap_up_is_saved_as_a_failure(monkeypatch, sidecar_flagship, db):
+    from gaia.ui.scheduler import Scheduler
+
+    why = "GAIA reached the step limit before completing this scheduled task."
+    partial = "Prices are still loading."
+    proxy, _ = _sidecar_answers(
+        monkeypatch, [_final(f"{why}\n\n{partial}", failed=True, failure=why)]
+    )
+    proxy.capabilities = lambda: {"scheduled_desktop": True}
+
+    async def executor(prompt, *, allow_desktop=False):
+        return server._run_scheduled_prompt(db, prompt, allow_desktop=allow_desktop)
+
+    scheduler = Scheduler(db=db, executor=executor)
+    await scheduler.start()
+    try:
+        await scheduler.create_task(
+            "fares", "every 1h", "Check the date grid", allow_desktop=True
+        )
+        await scheduler._execute_task(scheduler._tasks["fares"])
+        [row] = db.list_scheduled_tasks()
+        assert row["error_count"] == 1
+        assert why in row["last_error"]
+        assert partial in row["last_error"]
+        assert row["last_result"] == row["last_error"]
+    finally:
+        await scheduler.shutdown()
 
 
 @pytest.mark.asyncio

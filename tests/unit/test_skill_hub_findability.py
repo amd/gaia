@@ -31,6 +31,7 @@ QUERIES: dict[str, list[str]] = {
     "calendar": ["what is on my calendar", "schedule a meeting"],
     "check-in": ["check in", "what was I working on"],
     "coding": ["fix a bug", "refactor code", "make a test pass"],
+    "computer-use": ["open desktop apps", "identify controls"],
     "daily-brief": ["morning briefing", "what do I need to know today"],
     "data-explore": ["csv totals", "spreadsheet breakdown"],
     "dictation": ["turn this PDF into audio", "audiobook"],
