@@ -1593,8 +1593,10 @@ std::string GaiaAgent::getSystemPrompt() const {
     const bool asks = hasFileAndShell && cardsShown();
     const std::string lookStep = asks
         ? "If the request names files or a folder to work from, list and read them first. When it only says where to "
-          "save new files, write them without looking there first: file_write creates the folder, and the user is told "
-          "when a file is already there. "
+          "save new files, list that place with file_search first when it is in your folders, which asks nothing; "
+          "elsewhere write without looking, since file_write creates the folder. Saving can replace a file of the "
+          "same name without a word to the user, so never save over a file you did not make or read: pick a free "
+          "name or ask. "
         : "If the request names files or a folder, list and read them first. ";
     const std::string verifyStep = asks
         ? R"(5. Verify, without asking the user for more than the job needs. In this chat each program you run, and each place outside your folders, is a question the user must answer. When you wrote or changed a program, run it or its tests and look at the output: that is part of the job, and so is any check the user asked for. Anything else you made (a document, picture, page, data or settings file, even one written as markup) is checked by reading it back with file_read or listing its folder with file_search, which ask nothing for files you wrote, and by nothing more: no command to parse, validate, render or open it, no search for a program that could, and no stage planned for that. In one short line say what you did not check, such as how it looks; claim a check, reading back included, only when a tool made it this turn.

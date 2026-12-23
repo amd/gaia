@@ -3431,6 +3431,11 @@ TEST_F(FewerCards, OnlyAChatThatAsksIsToldToCheckItsWorkWithoutQuestions) {
         EXPECT_EQ(system.find(free) != std::string::npos, !asks) << i;
         EXPECT_EQ(system.find("it opens (load a workbook") != std::string::npos, !asks) << i;
         if (asks) EXPECT_NE(system.find("run it or its tests and look at the output"), std::string::npos) << i;
+        // A write in the chat's folders can go through with no card, so the prompt never promises one.
+        EXPECT_EQ(system.find("list that place with file_search first when it is in your folders") != std::string::npos,
+                  asks) << i;
+        EXPECT_EQ(system.find("never save over a file you did not make or read") != std::string::npos, asks) << i;
+        EXPECT_EQ(system.find("the user is told when a file is already there"), std::string::npos) << i;
     }
 }
 
