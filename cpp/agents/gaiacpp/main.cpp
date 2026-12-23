@@ -45,6 +45,7 @@
 #include <gaia/security.h>
 #include <gaia/session.h>
 #include <gaia/utf8.h>
+#include <gaia/web_tools.h>
 
 #include "acp_server.h"
 #include "auto_approve.h"
@@ -2485,6 +2486,7 @@ int main(int argc, char** argv) {
         } catch (const std::exception& e) {
             std::cerr << "[gaia] warning: " << e.what() << "\n";
         }
+        gaia::WebTools::setSearchStateFile(gaia::gaiaHome() + "/search_wait.json");
         // Before any tool runs: a command's environment must not be able to turn it on.
         cli.preApproveTools = gaia::autoApproveToolsFromEnvironment();
         // The GAIA daemon starts its "gaia" sidecar as `<binary> --host H --port P`.

@@ -140,6 +140,10 @@ public:
     /// Tests: replace kTimeLimitSec; zero restores it.
     static void setTimeLimitForTests(std::chrono::milliseconds limit);
 
+    /// Keep how long a search site is left alone after it turned a search away in this file, so the
+    /// next process waits too instead of asking again. "" (the default) keeps it in memory only.
+    static void setSearchStateFile(const std::string& path);
+
     /// Tests: forget every search provider that turned a search away, and every search remembered.
     static void resetSearchCooldownsForTests();
 

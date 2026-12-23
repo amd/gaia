@@ -485,6 +485,47 @@ TEST(WebSearchRateLimit, AnErrorStatusWithRetryAfterIsHeededToo) {
     WebTools::resetSearchCooldownsForTests();
 }
 
+TEST(WebSearchRateLimit, ARefusalThatNamesNoWaitIsNotAskedAgain) {
+    WebTools::resetSearchCooldownsForTests();
+    RateLimitedSearch s(100, "");
+    AllowPrivateFetch allow;
+    const std::string endpoint = "http" + s.at("/s");
+    const auto started = std::chrono::steady_clock::now();
+    const json r = search(endpoint + "," + endpoint);
+    EXPECT_LT(secondsSince(started), 1.5) << r.dump();
+    EXPECT_EQ(s.served.load(), 2) << "each endpoint once";
+    EXPECT_EQ(r.value("retry_after_seconds", 0), 60) << r.dump();
+    WebTools::resetSearchCooldownsForTests();
+}
+
+TEST(WebSearchRateLimit, TheNextProcessLeavesTheProviderAloneToo) {
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto file = std::filesystem::temp_directory_path() / ("gaia-search-" + std::to_string(stamp)) / "search.json";
+    WebTools::setSearchStateFile(file.u8string());
+    WebTools::resetSearchCooldownsForTests();
+    AllowPrivateFetch allow;
+    RateLimitedSearch s(1, "");
+    const std::string endpoint = "http" + s.at("/s");
+    ASSERT_TRUE(search(endpoint).value("search_unavailable", false));
+    const int sent = s.served.load();
+
+    WebTools::resetSearchCooldownsForTests();  // a new process starts with nothing in memory
+    const json next = search(endpoint);
+    EXPECT_EQ(s.served.load(), sent) << "the next process asked a site that is refusing searches";
+    EXPECT_GT(next.value("retry_after_seconds", 0), 50) << next.dump();
+
+    // A wait no refusal could have set (a clock moved back) and a damaged file are passed over.
+    for (const std::string& bad : {json{{"http" + s.at(""), {{"until", 99999999999LL}}}}.dump(), std::string("{cut")}) {
+        std::ofstream(file, std::ios::trunc) << bad;
+        WebTools::resetSearchCooldownsForTests();
+        EXPECT_EQ(search(endpoint).value("status", ""), "success") << bad;
+    }
+    WebTools::setSearchStateFile("");
+    WebTools::resetSearchCooldownsForTests();
+    std::error_code ec;
+    std::filesystem::remove_all(file.parent_path(), ec);
+}
+
 TEST(WebSearchRateLimit, AfterASearchIsTurnedAwayTheProviderIsLeftAlone) {
     WebTools::resetSearchCooldownsForTests();
     RateLimitedSearch s(100, "0");

@@ -15,6 +15,9 @@
 #include <cstdio>
 #include <ctime>
 #include <deque>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
 #include <functional>
 #include <limits>
 #include <map>
@@ -43,9 +46,11 @@
 
 #include "gaia/file_tools.h"
 #include "gaia/http_client.h"
+#include "gaia/json_utils.h"
 #include "gaia/mcp_registry.h"
 #include "gaia/process.h"
 #include "pdf_text.h"
+#include "replace_file.h"
 #include "retry_after.h"
 #include "shell_quote.h"
 #include "settings.h"
@@ -771,9 +776,66 @@ std::map<std::string, SearchCooldown>& searchCooldowns() {
     return byProvider;
 }
 
+std::string& searchStateFile() {
+    static std::string path;
+    return path;
+}
+
+// Take up what another process learned. The caller holds searchCooldownMutex().
+void readSharedCooldowns() {
+    if (searchStateFile().empty()) return;
+    std::ifstream in(std::filesystem::u8path(searchStateFile()), std::ios::binary);
+    if (!in) return;  // no search was turned away yet
+    const json state = parseBoundedJsonOrDiscarded(in);
+    if (!state.is_object()) return;  // cut off or damaged: the next refusal writes it whole
+    const auto now = static_cast<long long>(std::time(nullptr));
+    for (const auto& [provider, entry] : state.items()) {
+        if (!entry.is_object() || !entry.contains("until") || !entry["until"].is_number_integer()) continue;
+        const long long left = entry["until"].get<long long>() - now;
+        // A clock set back must not block search for hours, nor an old refusal count for ever.
+        if (left <= -kSearchCooldownMaxSeconds || left > kSearchCooldownMaxSeconds) continue;
+        SearchCooldown& c = searchCooldowns()[provider];
+        c.until = (std::max)(c.until, std::chrono::steady_clock::now() + std::chrono::seconds(left));
+        const auto blocked = entry.find("blocked");
+        if (blocked != entry.end() && blocked->is_number_integer()) {
+            c.blockedInARow = (std::max)(c.blockedInARow, static_cast<int>(std::clamp<long long>(*blocked, 0, 100)));
+        }
+    }
+}
+
+// The caller holds searchCooldownMutex().
+void writeSharedCooldowns() {
+    if (searchStateFile().empty()) return;
+    const auto now = static_cast<long long>(std::time(nullptr));
+    json state = json::object();
+    for (const auto& [provider, c] : searchCooldowns()) {
+        const auto left = std::chrono::ceil<std::chrono::seconds>(c.until - std::chrono::steady_clock::now()).count();
+        if (left > -kSearchCooldownMaxSeconds) state[provider] = {{"until", now + left}, {"blocked", c.blockedInARow}};
+    }
+    const std::filesystem::path target = std::filesystem::u8path(searchStateFile());
+    std::filesystem::path tmp = target;
+    tmp += "." + std::to_string(std::hash<std::thread::id>()(std::this_thread::get_id()) ^
+                                static_cast<size_t>(std::chrono::steady_clock::now().time_since_epoch().count())) + ".tmp";
+    std::error_code ec;
+    std::filesystem::create_directories(target.parent_path(), ec);
+    std::string why;
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        out << state.dump();
+        if (!out.flush()) why = "it can't be written";
+    }
+    if (why.empty()) why = detail::replaceFile(tmp, target);
+    else std::filesystem::remove(tmp, ec);
+    if (!why.empty()) {
+        std::cerr << "[web_search] other GAIA runs won't know to leave search alone: " << searchStateFile() << ": " << why
+                  << std::endl;
+    }
+}
+
 /// Seconds left before `provider` may be searched again; 0 when it may be now.
 long long searchCooldownLeft(const std::string& provider) {
     std::lock_guard<std::mutex> lock(searchCooldownMutex());
+    readSharedCooldowns();
     const auto it = searchCooldowns().find(provider);
     if (it == searchCooldowns().end()) return 0;
     const auto left = it->second.until - std::chrono::steady_clock::now();
@@ -790,12 +852,13 @@ long long searchTurnedAway(const std::string& provider, long long retryAfter) {
     const long long wait =
         (std::min)(kSearchCooldownMaxSeconds, (std::max)(retryAfter, kSearchCooldownSeconds << doublings));
     c.until = std::chrono::steady_clock::now() + std::chrono::seconds(wait);
+    writeSharedCooldowns();
     return wait;
 }
 
 void searchServed(const std::string& provider) {
     std::lock_guard<std::mutex> lock(searchCooldownMutex());
-    searchCooldowns().erase(provider);
+    if (searchCooldowns().erase(provider) > 0) writeSharedCooldowns();
 }
 
 void forgetSearchCooldowns() {
@@ -821,8 +884,7 @@ std::vector<std::string> searchEndpoints() {
     return {"https://html.duckduckgo.com/html/", "https://lite.duckduckgo.com/lite/"};
 }
 
-// One retry after every endpoint turned a search away: a short wait, or what Retry-After asks if that is short.
-constexpr std::chrono::milliseconds kSearchRetryWait{2000};
+// One retry after every endpoint turned a search away, when Retry-After asks for a wait this short.
 constexpr long long kSearchRetryMaxSeconds = 5;
 
 // Seconds Retry-After asks a search to wait, or -1 when it names no time.
@@ -1621,6 +1683,11 @@ std::vector<WebSearchResult> WebTools::parseSearchHtml(const std::string& html, 
     return results;
 }
 
+void WebTools::setSearchStateFile(const std::string& path) {
+    std::lock_guard<std::mutex> lock(searchCooldownMutex());
+    searchStateFile() = path;
+}
+
 void WebTools::resetSearchCooldownsForTests() {
     forgetSearchCooldowns();
     forgetSearchCache();
@@ -1691,8 +1758,9 @@ json WebTools::doWebSearch(const json& args) {
     for (size_t attempt = 0; attempt < attempts.size(); ++attempt) {
         const std::string& endpoint = attempts[attempt];
         if (attempt == firstPass) {
-            if (retryAfter > kSearchRetryMaxSeconds) break;
-            const auto wait = retryAfter >= 0 ? std::chrono::milliseconds(retryAfter * 1000) : kSearchRetryWait;
+            // A refusal that names no wait stands for minutes, so asking again only costs time.
+            if (retryAfter < 0 || retryAfter > kSearchRetryMaxSeconds) break;
+            const auto wait = std::chrono::seconds(retryAfter);
             const auto until = std::chrono::steady_clock::now() + wait;
             const auto ended = clock.check();
             while (std::chrono::steady_clock::now() < until && !ended()) {
