@@ -1713,6 +1713,14 @@ def stream_inference(include_browser: bool = Query(False)):
             )
             from gaia.llm import create_client
 
+            # Before the scan, so no personal data is read for a run that can't happen.
+            try:
+                model = local_chat_model()
+            except LocalModelError as e:
+                yield _sse({"type": "error", "message": _no_local_model(e)})
+                yield _sse({"type": "done", "total": 0})
+                return
+
             discovery = SystemDiscovery()
             sections: list = []
 
@@ -1737,12 +1745,6 @@ def stream_inference(include_browser: bool = Query(False)):
 
             prompt = build_prompt(sections)
 
-            try:
-                model = local_chat_model()
-            except LocalModelError as e:
-                yield _sse({"type": "error", "message": _no_local_model(e)})
-                yield _sse({"type": "done", "total": 0})
-                return
             yield _sse(
                 {
                     "type": "log",

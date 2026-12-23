@@ -2640,6 +2640,19 @@ class TestStreamInferenceModel:
         assert "Manage downloads and disk space" in resp.text
         assert "Calling local LLM" not in resp.text
 
+    def test_nothing_is_scanned_without_a_usable_model(self, client, tmp_path):
+        with patch("gaia.agents.base.profile_inference.collect_sections") as scan:
+            resp, create = self._stream(
+                client,
+                tmp_path,
+                default_model="Gemma-4-E4B-it-GGUF",
+                downloaded=False,
+            )
+
+        assert "isn't downloaded on this PC" in resp.text
+        scan.assert_not_called()
+        create.assert_not_called()
+
     def test_a_downloaded_default_model_runs(self, client, tmp_path):
         from gaia.llm import lemonade_client as lc
 
