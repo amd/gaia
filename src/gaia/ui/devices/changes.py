@@ -71,8 +71,7 @@ def record_device_change(request: Request, kind: str, **params: Any) -> None:
     now = access.now()
     db = request.app.state.db
     db.add_device_change(device.device_id, kind, stored, now, DEVICE_CHANGES_KEPT)
-    paired = [d.id for d in access.devices()]
-    db.prune_device_changes(paired, now, now - _RETENTION_SECONDS)
+    db.prune_device_changes(access.paired_ids(), now, now - _RETENTION_SECONDS)
     logger.info("Device %s changed %s on the PC", device.device_id, kind)
 
 

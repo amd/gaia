@@ -167,7 +167,8 @@ def list_devices(request: Request) -> Dict[str, Any]:
     access = _access(request)
     with _folder_checked(request):
         devices = access.devices()
-    prune_device_changes(request, [d.id for d in devices])
+        paired = access.paired_ids()
+    prune_device_changes(request, paired)
     counts = request.app.state.db.device_change_counts()
     return {
         "devices": [
@@ -400,7 +401,7 @@ def device_changes(
         )
     access = _access(request)
     with _folder_checked(request):
-        paired = [d.id for d in access.devices()]
+        paired = access.paired_ids()
     prune_device_changes(request, paired)
     changes, total = request.app.state.db.device_changes(device_id, limit)
     return {
