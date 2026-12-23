@@ -11,7 +11,7 @@ import pytest
 _ROOT = Path(__file__).resolve().parents[2]
 _WEBUI = "src/gaia/apps/webui"
 _GROUPS = _ROOT / _WEBUI / "src/components/settings/settingsGroups.ts"
-_ENGLISH = _ROOT / _WEBUI / "src/i18n/locales/en.ts"
+_LOCALES = _ROOT / _WEBUI / "src/i18n/locales"
 
 _SCAN = ["src", "cpp", "hub", "tui", "docs"]
 _SUFFIXES = {".py", ".ts", ".tsx", ".cpp", ".h", ".go", ".md", ".mdx", ".css"}
@@ -36,10 +36,10 @@ _PLACEHOLDERS = {"Group", "Tab"}
 _OS_PAGES = {"Apps", "Personalization", "System", "Audio", "Privacy & Security"}
 
 
-def _english() -> dict:
+def _messages(locale: str) -> dict:
     pairs = re.findall(
-        r"^\s*'([\w.]+)':\s*(?:'([^']*)'|\"([^\"]*)\")",
-        _ENGLISH.read_text(encoding="utf-8"),
+        r"^\s*'([\w.\-]+)':\s*(?:'((?:[^'\\\n]|\\.)*)'|\"((?:[^\"\\\n]|\\.)*)\")",
+        (_LOCALES / f"{locale}.ts").read_text(encoding="utf-8"),
         re.M,
     )
     return {key: single or double for key, single, double in pairs}
@@ -50,7 +50,7 @@ def _pages() -> dict:
     text = _GROUPS.read_text(encoding="utf-8")
     table = text[text.index("SETTINGS_GROUPS: ") : text.index("const OWN_PAGE")]
     own = text[text.index("const OWN_PAGE") : text.index("export const sectionLabel")]
-    english = _english()
+    english = _messages("en")
     pages = {
         gid: (english[label], set())
         for gid, label in re.findall(r"id: '(\w+)',\s*label: '([\w.]+)'", table)
@@ -111,6 +111,30 @@ def test_every_settings_path_names_a_page_that_exists():
         f"Settings has these pages: {sorted(pages)}. These point elsewhere:\n  "
         + "\n  ".join(stale)
     )
+
+
+@pytest.mark.parametrize("locale", ["de", "es-419", "pt-BR", "ar"])
+def test_a_translation_names_the_page_the_english_names(locale):
+    pages = _pages()
+    english, translated = _messages("en"), _messages(locale)
+    shown = {name for page, subs in pages.items() for name in {page} | subs}
+    labels = {}
+    for key, name in english.items():
+        if re.match(r"settings\.(section|group)\.\w+$", key) and name in shown:
+            labels.setdefault(name, set()).add(translated[key])
+    checked, wrong = 0, []
+    for key, text in english.items():
+        for m in _PATH.finditer(text):
+            page = m["page"] if m["page"] in pages else m["page"].split(" ")[0]
+            if m["before"] in _OS_BEFORE or page not in pages:
+                continue
+            sub = next((s for s in pages[page] if (m["sub"] or "").startswith(s)), None)
+            for name in filter(None, (page, sub)):
+                checked += 1
+                if not any(label in translated[key] for label in labels[name]):
+                    wrong.append(f"{key}: no {sorted(labels[name])} in {translated[key]!r}")
+    assert checked > 20
+    assert not wrong, "\n  ".join(["Settings pages named wrongly:", *wrong])
 
 
 @pytest.mark.parametrize(
