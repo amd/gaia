@@ -20,7 +20,7 @@
 #endif
 #ifdef __APPLE__
 #include <sys/sysctl.h>
-#include <cstdio>
+#include <gaia/process.h>
 #endif
 
 namespace gaia {
@@ -231,10 +231,10 @@ json bluetooth() {
     const DWORD params = sizeof(DWORD);  // BLUETOOTH_FIND_RADIO_PARAMS is its own size
     HANDLE radio = nullptr;
     const HANDLE search = first(&params, &radio);
-    if (!search) return "off, or no adapter";
+    if (!search) return "no adapter found, or turned off";
     if (radio) CloseHandle(radio);
     close(search);
-    return "on";
+    return "adapter found; on or off is not known";
 }
 
 std::set<std::string> programNames() {
@@ -271,14 +271,8 @@ json timeZone() { return zoneFromLink(); }
 
 #ifdef __APPLE__
 
-// Runs one of the fixed commands below. False when it could not run or failed.
-bool readCommand(const char* command, std::string& out) {
-    FILE* pipe = popen(command, "r");
-    if (!pipe) return false;
-    char chunk[512];
-    while (fgets(chunk, sizeof chunk, pipe)) out += chunk;
-    return pclose(pipe) == 0;
-}
+// Runs one of the fixed commands below, for at most 3 seconds.
+ProcessResult readCommand(const char* command) { return ProcessRunner::run(command, 3000); }
 
 json systemVersion() {
     char version[64]{};
@@ -288,22 +282,25 @@ json systemVersion() {
 }
 
 json darkMode() {
-    // The key exists only while dark mode is on.
-    std::string out;
-    return readCommand("/usr/bin/defaults read -g AppleInterfaceStyle 2>/dev/null", out) && out.find("Dark") != std::string::npos;
+    const ProcessResult read = readCommand("/usr/bin/defaults read -g AppleInterfaceStyle");
+    if (read.timedOut || read.cancelled || read.exitCode < 0) return nullptr;
+    // The key exists only while dark mode is on, so a failed read means light.
+    return read.exitCode == 0 && read.stdout_output.find("Dark") != std::string::npos;
 }
 
 json language() {
-    std::string out;
-    if (!readCommand("/usr/bin/defaults read -g AppleLanguages 2>/dev/null", out)) return nullptr;
+    const ProcessResult read = readCommand("/usr/bin/defaults read -g AppleLanguages");
+    if (read.exitCode != 0 || read.timedOut) return nullptr;
+    const std::string& out = read.stdout_output;
     const size_t from = out.find_first_not_of("( \n\t\"");
     const size_t to = from == std::string::npos ? from : out.find_first_of("\",\n)", from);
     return to == std::string::npos ? json(nullptr) : json(out.substr(from, to - from));
 }
 
 json wifi() {
-    std::string out;
-    if (!readCommand("/usr/sbin/networksetup -getairportpower en0 2>/dev/null", out)) return nullptr;
+    const ProcessResult read = readCommand("/usr/sbin/networksetup -getairportpower en0");
+    if (read.exitCode != 0 || read.timedOut) return nullptr;
+    const std::string& out = read.stdout_output;
     if (out.find(": On") != std::string::npos) return "on";
     return out.find(": Off") != std::string::npos ? json("off") : json(nullptr);
 }
@@ -403,18 +400,21 @@ json network() {
         std::error_code ec;
         // Only a real card has a device behind it; bridges and tunnels do not.
         if (!fs::exists(card / "device", ec) || firstLine(card / "operstate") != "up") continue;
-        kinds.insert(fs::exists(card / "wireless", ec) ? "Wi-Fi" : "Ethernet");
+        kinds.insert(fs::exists(card / "wireless", ec)                ? "Wi-Fi"
+                     : iniValue(card / "uevent", "DEVTYPE") == "wwan" ? "mobile"
+                                                                      : "Ethernet");
     }
     std::string out;
     for (const auto& kind : kinds) out += (out.empty() ? "" : ", ") + kind;
     return out.empty() ? "not connected" : out;
 }
 
+// rfkill says whether a radio is blocked, not whether it is powered.
 json radio(const std::string& type) {
     json out = nullptr;
     for (const auto& entry : entries("/sys/class/rfkill")) {
         if (firstLine(entry / "type") != type) continue;
-        if (firstLine(entry / "state") == "1") return "on";
+        if (firstLine(entry / "state") == "1") return "not blocked; on or off is not known";
         out = "off";
     }
     return out;
