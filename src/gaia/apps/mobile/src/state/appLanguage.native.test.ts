@@ -8,7 +8,7 @@ import { deviceLanguageCode, deviceLocaleCode } from '@/i18n/useT';
 
 import { appLanguageSetting, type AppLanguageSetting } from '../../modules/gaia-app-language';
 import { pickLanguage, useLanguageSwitch } from './languageSwitch';
-import { hydrateLocale, useLocaleStore } from './locale';
+import { hydrateLocale, syncLocaleFromPlatform, useLocaleStore } from './locale';
 import { checkSystemLanguage, resetSystemLanguageCheck, useSystemSwitch } from './systemLanguage';
 
 jest.mock('../../modules/gaia-app-language', () => ({ appLanguageSetting: jest.fn(() => null) }));
@@ -69,6 +69,16 @@ describeNative('the language pick lives in the per-app setting', () => {
             expect(useLocaleStore.getState()).toMatchObject({ locale: 'ar', hydrated: true });
         });
 
+        it.each(['pt-BR', 'es-419'])('keeps a %s pick at launch and on a re-read', async (tag) => {
+            perAppSetting(tag);
+            useLocaleStore.setState({ locale: null, hydrated: false });
+            await hydrateLocale();
+            expect(useLocaleStore.getState().locale).toBe(tag);
+            useLocaleStore.setState({ locale: null });
+            syncLocaleFromPlatform();
+            expect(useLocaleStore.getState().locale).toBe(tag);
+        });
+
         it('moves a stored pick into the per-app setting once, then forgets it', async () => {
             const setting = perAppSetting();
             await AsyncStorage.setItem('gaia.locale', 'ar');
@@ -116,6 +126,22 @@ describeNative('the language pick lives in the per-app setting', () => {
         expect(useLocaleStore.getState().locale).toBe('ar');
     });
 
+    it.each([
+        ['pt', [['pt-BR']]],
+        ['en', []],
+    ])('Android: a stored pt-BR pick beside a pt-BR per-app language, phone last seen as %s', async (seen, writes) => {
+        jest.replaceProperty(Platform, 'OS', 'android');
+        const setting = perAppSetting('pt-BR');
+        await AsyncStorage.multiSet([
+            ['gaia.locale', 'pt-BR'],
+            ['gaia.deviceLocale', seen],
+        ]);
+        useLocaleStore.setState({ locale: null, hydrated: false });
+        await hydrateLocale();
+        expect(setting.set.mock.calls).toEqual(writes);
+        expect(useLocaleStore.getState().locale).toBe('pt-BR');
+    });
+
     it('Android below 13 keeps the pick in the app', async () => {
         jest.replaceProperty(Platform, 'OS', 'android');
         pickLanguage('ar');
@@ -153,6 +179,21 @@ describeNative('system Settings on Android', () => {
         await checkSystemLanguage();
         expect(useLocaleStore.getState().locale).toBeNull();
         expect(await AsyncStorage.getItem('gaia.deviceLocale')).toBe('ar');
+    });
+});
+
+describeNative('a phone below Android 13 that changes to a language GAIA ships by region', () => {
+    it.each([
+        ['pt', 'pt-BR'],
+        ['es', 'es-419'],
+    ])('a change to %s clears an older pick', async (language, locale) => {
+        jest.replaceProperty(Platform, 'OS', 'android');
+        useLocaleStore.setState({ locale: 'en' });
+        await AsyncStorage.setItem('gaia.deviceLocale', 'en');
+        jest.mocked(deviceLanguageCode).mockReturnValue(language);
+        jest.mocked(deviceLocaleCode).mockReturnValue(locale);
+        await checkSystemLanguage();
+        expect(useLocaleStore.getState().locale).toBeNull();
     });
 });
 

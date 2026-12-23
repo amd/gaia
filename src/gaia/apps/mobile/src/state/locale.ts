@@ -5,7 +5,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
 import { create } from 'zustand';
 
-import { isLocaleCode } from '@webui/i18n/registry';
+import { isLocaleCode, matchLocale } from '@webui/i18n/registry';
 
 import { saveSetting } from './saveFailed';
 import { appLanguageSetting, type AppLanguageSetting } from '../../modules/gaia-app-language';
@@ -46,8 +46,7 @@ function saveLocale(): void {
 }
 
 function languageOf(tag: string | null): string | null {
-    const code = tag?.split('-')[0]?.toLowerCase() ?? null;
-    return code && isLocaleCode(code) ? code : null;
+    return tag ? (matchLocale(tag) ?? null) : null;
 }
 
 /**
@@ -67,7 +66,8 @@ async function migrateStoredPick(perApp: AppLanguageSetting, saved: string): Pro
     // Android: a per-app language set in system Settings since the phone was last seen would have replaced the pick.
     const seen = Platform.OS === 'android' ? await AsyncStorage.getItem(SEEN_DEVICE_LOCALE_KEY) : null;
     const current = languageOf(perApp.get());
-    const phoneMoved = seen !== null && current !== null && current !== seen;
+    // `seen` is a bare language code ("pt"), `current` a registered one ("pt-BR").
+    const phoneMoved = seen !== null && current !== null && current !== (matchLocale(seen) ?? seen);
     if (isLocaleCode(saved) && !phoneMoved) perApp.set(saved);
     await AsyncStorage.removeItem(KEY);
 }

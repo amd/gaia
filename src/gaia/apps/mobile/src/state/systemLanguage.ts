@@ -5,7 +5,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
 import { create } from 'zustand';
 
-import { getLocale, isLocaleCode } from '@webui/i18n/registry';
+import { getLocale, matchLocale } from '@webui/i18n/registry';
 
 import { deviceLanguageCode, deviceLocaleCode } from '@/i18n/useT';
 import { layoutDirection } from '@/platform/direction';
@@ -76,5 +76,5 @@ async function syncStoredPick(): Promise<void> {
     if (seen === reported) return;
     await AsyncStorage.setItem(SEEN_DEVICE_LOCALE_KEY, reported);
     const pick = useLocaleStore.getState().locale;
-    if (seen !== null && pick !== null && pick !== deviceLocaleCode() && isLocaleCode(reported)) useLocaleStore.getState().setLocale(null);
+    if (seen !== null && pick !== null && pick !== deviceLocaleCode() && matchLocale(reported) !== undefined) useLocaleStore.getState().setLocale(null);
 }
