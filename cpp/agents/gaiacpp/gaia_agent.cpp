@@ -732,7 +732,9 @@ void GaiaAgent::registerTools() {
                 if (steersShellPrograms(name)) return false;
             }
             std::vector<std::vector<std::string>> segments;
-            if (!splitShellCommand(dropQuietRedirects(command, posix), posix, segments)) return false;
+            std::string plain = dropQuietRedirects(command, posix);
+            if (posix) plain = echoedExitStatusAsNumber(plain);
+            if (!splitShellCommand(plain, posix, segments)) return false;
             return view->readsStayInside(segments, session.cwd(), posix);
         };
         // Such a read runs without a card, and its `cd` to an attached file's folder isn't refused.
