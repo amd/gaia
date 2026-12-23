@@ -789,6 +789,11 @@ std::string findPosixShell() {
 }  // namespace
 #endif
 
+std::optional<double> BashTools::freeMemoryGb() {
+    const auto memory = memoryFigures();
+    return memory ? std::optional<double>(memory->available / 1e9) : std::nullopt;
+}
+
 std::string BashTools::detectShell() {
 #ifdef _WIN32
     // Quoted full path of Git Bash / MSYS2, or "" for cmd.exe.

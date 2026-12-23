@@ -275,6 +275,11 @@ public:
                    const std::string& recipe = "", const PullProgressCallback& onProgress = {},
                    int timeoutSec = 3600);
 
+    /// Save a `user.` collection: a named group of models the server already lists. Downloads and
+    /// loads nothing (POST /models/register). An entry of the same name is replaced.
+    /// @throws HttpError on a server refusal
+    json registerCollection(const std::string& name, const std::vector<std::string>& models);
+
     /// Embed `inputs` with `model` via POST /embeddings (OpenAI shape), in
     /// batches. One vector per input, in order. Throws on any failure or a
     /// response that doesn't hold exactly one vector per input.

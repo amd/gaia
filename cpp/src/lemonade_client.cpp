@@ -975,6 +975,13 @@ std::vector<std::vector<float>> LemonadeClient::embeddings(const std::string& mo
     return out;
 }
 
+json LemonadeClient::registerCollection(const std::string& name, const std::vector<std::string>& models) {
+    const json payload = {{"model_name", name}, {"recipe", "collection.omni"}, {"components", models}};
+    const std::string body = httpPost("/models/register", payload.dump(), 30);
+    throwIfErrorBody(body);
+    return parseBoundedJson(body);
+}
+
 json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int timeoutSec) {
     json payload = {{"model_name", modelName}};
 
