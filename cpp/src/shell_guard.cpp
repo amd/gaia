@@ -2059,12 +2059,15 @@ private:
                     // Standard modules that are a network client when run as a program.
                     static const Names clients = {"webbrowser", "urllib.request", "http.client", "ftplib", "telnetlib",
                                                   "smtplib", "poplib", "imaplib", "nntplib", "xmlrpc.client"};
-                    // Standard and common modules that run the script named after them.
-                    static const Names runners = {"runpy", "pdb", "cProfile", "profile", "trace", "coverage", "debugpy"};
+                    // Modules that test, compile or check the files named after them; any other may run one.
+                    static const Names checkers = {"pytest", "unittest", "py_compile", "compileall", "mypy", "pyright",
+                                                   "pylint", "flake8", "pyflakes", "pycodestyle", "ruff", "black",
+                                                   "isort", "autopep8", "yapf", "bandit", "ast", "tokenize",
+                                                   "tabnanny", "dis"};
                     if (!moduleGiven && !fields[i + 1].unknown) {
                         const std::string module = fields[i + 1].text();
                         if (clients.count(module)) network("python -m " + module);
-                        moduleGiven = !runners.count(module);
+                        moduleGiven = checkers.count(module) > 0;
                     }
                     ++i;
                 } else if (t == "-m" || t == "-W" || t == "-X" || t == "-I" || t == "-l" || t == "-s") {

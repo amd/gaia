@@ -641,6 +641,7 @@ TEST(InternetRefusalTest, APythonModulesFilesAreNotScriptsToRun) {
     }
     for (const std::string online : {"python client.py", "python -W ignore client.py", "python -m pdb client.py",
                                      "python -m cProfile client.py", "python -m trace client.py",
+                                     "python -m IPython client.py", "python -m some_runner client.py",
                                      "python client.py -m pytest", "python -m http.client example.com"}) {
         EXPECT_NE(refusal(online), "") << online;
     }
