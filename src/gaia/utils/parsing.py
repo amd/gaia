@@ -27,6 +27,33 @@ class PdfRenderError(RuntimeError):
     """A PDF page could not be rendered to an image."""
 
 
+def password_protected_message(name: str) -> str:
+    """What every PDF reader says when a file needs a password.
+
+    The text reaches the model as tool output, so it says what to do: ask
+    the user, never guess. *name* is the file's name or path.
+    """
+    return (
+        f"{name} is password-protected. Ask the user for the password, or "
+        "for an unlocked copy. Never guess or try passwords."
+    )
+
+
+def pdf_open_error(path: Union[str, Path], error: Exception) -> str:
+    """The message for a PDF that PDFium could not open.
+
+    A "password" in PDFium's reason is the one error that names a locked
+    file; every other open failure keeps the damaged-file advice.
+    """
+    reason = str(error).rstrip(".")
+    if "password" in reason.lower():
+        return password_protected_message(Path(path).name)
+    return (
+        f"could not open {path}: {reason}. The file may be damaged or "
+        "password-protected; re-save it from a PDF viewer and try again."
+    )
+
+
 def _extract_balanced_json(
     text: str, start: int, open_ch: str, close_ch: str
 ) -> Tuple[Optional[Union[Dict[str, Any], List[Any]]], Optional[int]]:
@@ -174,11 +201,7 @@ def pdf_page_to_image(
         try:
             pdf = pdfium.PdfDocument(str(path))
         except pdfium.PdfiumError as e:
-            raise PdfRenderError(
-                f"could not open {path}: {str(e).rstrip('.')}. The file may be "
-                "damaged or password-protected; re-save it from a PDF viewer and "
-                "try again."
-            ) from e
+            raise PdfRenderError(pdf_open_error(path, e)) from e
         try:
             if not 0 <= page < len(pdf):
                 raise PdfRenderError(

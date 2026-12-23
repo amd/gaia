@@ -250,8 +250,11 @@ class TestPageRendering:
 
     def test_a_password_protected_pdf_raises(self, tmp_path):
         locked = _encrypted(tmp_path / "locked.pdf", user_password="secret")
-        with pytest.raises(PdfRenderError, match="password"):
+        with pytest.raises(PdfRenderError, match="password") as excinfo:
             pdf_page_to_image(locked)
+        # The agent reads this: it must ask, not try passwords of its own.
+        assert "Ask the user for the password" in str(excinfo.value)
+        assert "Never guess or try passwords" in str(excinfo.value)
 
 
 # ---------------------------------------------------------------------------
