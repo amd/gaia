@@ -580,12 +580,17 @@ TEST(GaiaAgentTest, AReadThatPrintsItsExitStatusRunsWithoutACard) {
         EXPECT_EQ(asked, 0) << read;
         EXPECT_NE(r.value("stdout", "").find("exit="), std::string::npos) << read << ": " << r.dump();
     }
-    for (const char* other : {"ls missing; echo \"$HOME\"", "ls missing; echo $? > status.txt",
-                              "mkdir made; echo $?", "cat /etc/hosts; echo $?"}) {
+    // Asked about, or refused with no card: which one depends on the system's own folders.
+    for (const char* other : {"ls missing; echo \"$HOME\"", "cat /etc/hosts; echo $?"}) {
         const json r = run(other);
         EXPECT_NE(r.value("status", ""), "success") << other << ": " << r.dump();
     }
-    EXPECT_GE(asked, 3);
+    for (const char* write : {"ls missing; echo $? > status.txt", "mkdir made; echo $?"}) {
+        const int before = asked;
+        const json r = run(write);
+        EXPECT_EQ(asked, before + 1) << write << ": " << r.dump();
+        EXPECT_NE(r.value("status", ""), "success") << write << ": " << r.dump();
+    }
     EXPECT_FALSE(fs::exists(w.path / "status.txt"));
     EXPECT_FALSE(fs::exists(w.path / "made"));
 }
