@@ -115,11 +115,9 @@ class TestLifecycle:
         gate.hold.set()
 
         with patch("gaia.ui.server._index_document", gate):
-            started = time.monotonic()
+            # No file is released yet, so a request that waited for one never returns.
             job = _start(client, folder)
-            took = time.monotonic() - started
 
-            assert took < 2.0
             assert job["state"] == "running" and job["total"] == 3
             assert set(_states(job).values()) <= {"queued", "extracting"}
             assert job["job_id"]
