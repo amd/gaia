@@ -34,8 +34,9 @@ def password_protected_message(name: str) -> str:
     the user, never guess. *name* is the file's name or path.
     """
     return (
-        f"{name} is password-protected. Ask the user for the password, or "
-        "for an unlocked copy. Never guess or try passwords."
+        f"{name} is password-protected. Open it in your PDF viewer and "
+        "save an unlocked copy, then share that. Never guess or try "
+        "passwords."
     )
 
 

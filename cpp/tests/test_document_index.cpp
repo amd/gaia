@@ -398,7 +398,7 @@ TEST(DocumentIndexTest, ALockedPdfTellsTheAgentToAskForThePassword) {
         const std::string why = e.what();
         EXPECT_NE(why.find("locked.pdf"), std::string::npos) << why;
         EXPECT_NE(why.find("password-protected"), std::string::npos) << why;
-        EXPECT_NE(why.find("Ask the user for the password"), std::string::npos) << why;
+        EXPECT_NE(why.find("save an unlocked copy"), std::string::npos) << why;
         EXPECT_NE(why.find("Never guess or try passwords"), std::string::npos) << why;
     }
 }

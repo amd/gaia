@@ -253,7 +253,7 @@ class TestPageRendering:
         with pytest.raises(PdfRenderError, match="password") as excinfo:
             pdf_page_to_image(locked)
         # The agent reads this: it must ask, not try passwords of its own.
-        assert "Ask the user for the password" in str(excinfo.value)
+        assert "save an unlocked copy" in str(excinfo.value)
         assert "Never guess or try passwords" in str(excinfo.value)
 
 

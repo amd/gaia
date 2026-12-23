@@ -116,7 +116,7 @@ class TestPdfText:
         with pytest.raises(ValueError, match="password-protected") as excinfo:
             extract_document_text(str(locked))
         # The agent reads this: it must ask, not try passwords of its own.
-        assert "Ask the user for the password" in str(excinfo.value)
+        assert "save an unlocked copy" in str(excinfo.value)
         assert "Never guess or try passwords" in str(excinfo.value)
 
 

@@ -852,7 +852,7 @@ class TestReadFile:
         result = self.read(file_path=str(f))
 
         assert "password-protected" in result
-        assert "Ask the user for the password" in result
+        assert "save an unlocked copy" in result
         assert "Never guess or try passwords" in result
 
     def test_read_file_refuses_oversized_in_full_mode(self, tmp_path, monkeypatch):

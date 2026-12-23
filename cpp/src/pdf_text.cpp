@@ -20,7 +20,7 @@
 namespace gaia::detail {
 
 const char* pdfPasswordProtectedMessage() {
-    return "it is password-protected. Ask the user for the password, or for an unlocked copy. Never guess or try passwords.";
+    return "it is password-protected. Open it in your PDF viewer and save an unlocked copy, then share that. Never guess or try passwords.";
 }
 
 namespace {

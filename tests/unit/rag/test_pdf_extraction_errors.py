@@ -150,7 +150,7 @@ class TestEncryptedPDF:
         msg = str(excinfo.value)
         # The agent reads this: ask the user, never guess, and no decrypt recipe.
         assert "password-protected" in msg
-        assert "Ask the user for the password" in msg
+        assert "save an unlocked copy" in msg
         assert "Never guess or try passwords" in msg
         assert "qpdf" not in msg and "pdftk" not in msg
         # File name should be in the message (not just the absolute path).

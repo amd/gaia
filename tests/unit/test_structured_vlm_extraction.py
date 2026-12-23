@@ -489,7 +489,7 @@ def test_an_encrypted_pdf_asks_for_the_password(extractor, tmp_path):
         extractor.extract(str(locked))
 
     # The model reads this: it must ask, not try passwords of its own.
-    assert "Ask the user for the password" in str(excinfo.value)
+    assert "save an unlocked copy" in str(excinfo.value)
     assert "Never guess or try passwords" in str(excinfo.value)
 
 
