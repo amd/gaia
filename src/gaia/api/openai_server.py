@@ -697,8 +697,9 @@ async def create_sse_stream(agent, query: str, model: str) -> AsyncGenerator[str
     yield "data: [DONE]\n\n"
 
 
+# Sync, so sizing the window (which asks Lemonade) runs off the event loop.
 @app.get("/v1/models")
-async def list_models() -> ModelListResponse:
+def list_models() -> ModelListResponse:
     """
     List available models (OpenAI-compatible endpoint).
 

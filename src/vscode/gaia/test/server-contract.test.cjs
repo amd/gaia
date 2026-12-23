@@ -107,3 +107,13 @@ test('status lines are decorated by event, and bookkeeping is hidden', async (t)
     assert.equal(text, '🚀 Processing request...\n🔄 PLANNING: Creating or refining plan\n'
         + '🔧 Using tool: read_file\n⚠️ Warning: low memory\n\n✅ Completed in 2 steps\n\n');
 });
+
+test('advertised limits are the server\'s, and modest when it gives none', async (t) => {
+    t.mock.method(globalThis, 'fetch', async () => Response.json({ data: [
+        { id: 'gaia', max_input_tokens: 32768, max_output_tokens: 16384 },
+        { id: 'silent', max_input_tokens: null, max_output_tokens: null },
+    ] }));
+    const infos = await new GaiaChatModelProvider(secrets, 'test')
+        .provideLanguageModelChatInformation({ silent: true }, running);
+    assert.deepEqual(infos.map((i) => [i.maxInputTokens, i.maxOutputTokens]), [[32768, 16384], [8192, 4096]]);
+});

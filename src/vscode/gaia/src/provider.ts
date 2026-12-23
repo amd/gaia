@@ -18,8 +18,9 @@ import { convertTools, convertMessages, tryParseJSONObject, validateRequest } fr
 import type { GaiaModel, GaiaModelsResponse } from "./types";
 
 const DEFAULT_BASE_URL = "http://localhost:8080";
-const DEFAULT_MAX_OUTPUT_TOKENS = 16000;
-const DEFAULT_CONTEXT_LENGTH = 128000;
+// For a server that reports no limits; every model GAIA runs holds this much.
+const DEFAULT_MAX_INPUT_TOKENS = 8192;
+const DEFAULT_MAX_OUTPUT_TOKENS = 4096;
 
 /**
  * VS Code Chat provider backed by GAIA local LLM server.
@@ -143,17 +144,14 @@ export class GaiaChatModelProvider implements LanguageModelChatProvider {
 			return [];
 		}
 
-		const maxOutput = DEFAULT_MAX_OUTPUT_TOKENS;
-		const maxInput = Math.max(1, DEFAULT_CONTEXT_LENGTH - maxOutput);
-
 		const infos: LanguageModelChatInformation[] = models.map(model => ({
 			id: model.id,
 			name: model.id,
 			tooltip: "GAIA Local LLM",
 			family: "gaia",
 			version: "1.0.0",
-			maxInputTokens: maxInput,
-			maxOutputTokens: maxOutput,
+			maxInputTokens: model.max_input_tokens ?? DEFAULT_MAX_INPUT_TOKENS,
+			maxOutputTokens: model.max_output_tokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
 			capabilities: {
 				toolCalling: true,
 				imageInput: false,

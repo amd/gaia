@@ -83,11 +83,16 @@ curl http://localhost:8080/health
       "owned_by": "amd-gaia",
       "description": "string",
       "max_input_tokens": 32768,
-      "max_output_tokens": 8192
+      "max_output_tokens": 16384
     }
   ]
 }
 ```
+
+The limits follow the model that will answer. `max_input_tokens` is half its
+context window, the most GAIA keeps for the conversation; its own prompt, tools
+and reply take the rest. If GAIA can't work out the window, it reports 8192 and
+4096 and logs why.
 
 **Example:**
 ```bash
