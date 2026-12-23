@@ -56,7 +56,7 @@ const schedule: Schedule = {
 
 function reset() {
     useScheduleStore.setState({
-        schedules: [], automations: [], automationsDeliver: null, automationsError: null,
+        schedules: [], automations: [], automationsError: null,
         loading: false, error: null, actionError: null, errorCounts: null, finishedCounts: {},
     });
 }
@@ -75,7 +75,7 @@ beforeEach(() => {
     reset();
     useChatStore.setState({ showSchedules: true });
     vi.mocked(scheduleApi.listSchedules).mockResolvedValue({ schedules: [], total: 0 });
-    vi.mocked(automationsApi.listAutomations).mockResolvedValue({ automations: [news], delivers: true });
+    vi.mocked(automationsApi.listAutomations).mockResolvedValue({ automations: [news] });
 });
 
 describe('Scheduled lists what GAIA set up in chat', () => {
@@ -146,17 +146,6 @@ describe('Scheduled lists what GAIA set up in chat', () => {
         expect(automationsApi.removeAutomation).not.toHaveBeenCalled();
     });
 
-    it('says when nothing would deliver them, with a way to fix it', async () => {
-        vi.mocked(automationsApi.listAutomations).mockResolvedValue({ automations: [news], delivers: false });
-        const openSettings = vi.fn();
-        useChatStore.setState({ openSettings });
-        await open();
-
-        expect(screen.getByText(/automations reach you through Discord/)).toBeInTheDocument();
-        fireEvent.click(screen.getByRole('button', { name: 'Open Messaging' }));
-        expect(openSettings).toHaveBeenCalledWith('messaging');
-    });
-
     it('still shows the schedules when the automations cannot be read', async () => {
         vi.mocked(scheduleApi.listSchedules).mockResolvedValue({ schedules: [schedule], total: 1 });
         vi.mocked(automationsApi.listAutomations).mockRejectedValue(new Error('automations.json is corrupt'));
@@ -182,7 +171,7 @@ describe('Scheduled lists what GAIA set up in chat', () => {
         const poll = useScheduleStore.getState().loadAutomations();
 
         await act(async () => { fireEvent.click(within(card('Weekday tech news')).getByRole('button', { name: /Pause/ })); });
-        await act(async () => { answer({ automations: [news], delivers: true }); await poll; });
+        await act(async () => { answer({ automations: [news] }); await poll; });
 
         expect(within(card('Weekday tech news')).getByRole('button', { name: /Resume/ })).toBeInTheDocument();
     });
@@ -195,7 +184,7 @@ describe('Scheduled lists what GAIA set up in chat', () => {
         const poll = useScheduleStore.getState().loadAutomations();
 
         await act(async () => { await useScheduleStore.getState().removeAutomation('9540878c'); });
-        await act(async () => { answer({ automations: [news], delivers: true }); await poll; });
+        await act(async () => { answer({ automations: [news] }); await poll; });
 
         expect(screen.queryByText('Weekday tech news')).not.toBeInTheDocument();
     });

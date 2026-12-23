@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from datetime import datetime
 from unittest import mock
 
 import pytest
@@ -123,21 +124,146 @@ def test_the_daemon_runs_a_due_reminder_with_the_bridge_stopped():
     _reminder(now - 1)
     daemon_tick.AutomationsTick()(now)
     assert store.load() == [], "the reminder was taken"
-    waiting = outbox.pending()
+    waiting = outbox.pending("discord")
     assert [(d.kind, d.text) for d in waiting] == [(outbox.KIND_POST, "⏰ **Stretch**")]
 
 
-def test_with_nothing_to_deliver_through_nothing_is_taken_and_it_says_so(caplog):
+def test_without_discord_a_due_reminder_goes_to_the_app():
     now = time.time()
     _reminder(now - 1)
     run = daemon_tick.AutomationsTick()
+    run(now)
+    run(now + 30)
+    assert store.load() == [], "the reminder was taken"
+    (waiting,) = outbox.pending()
+    assert (waiting.to, waiting.text) == (outbox.TO_APP, "Stretch")
+    assert waiting.automation_kind == store.KIND_REMINDER
+    assert not waiting.failed
+
+
+def test_with_discord_paired_each_place_gets_its_own_copy():
+    _paired()
+    now = time.time()
+    _reminder(now - 1)
+    daemon_tick.AutomationsTick()(now)
+    assert [(d.to, d.text) for d in outbox.pending()] == [
+        (outbox.TO_APP, "Stretch"),
+        (outbox.TO_DISCORD, "⏰ **Stretch**"),
+    ]
+
+
+def test_an_unreadable_discord_state_does_not_hold_up_the_app(caplog):
+    state.config_path().parent.mkdir(parents=True, exist_ok=True)
+    state.config_path().write_text("{not json", encoding="utf-8")
+    now = time.time()
+    _reminder(now - 1)
     with caplog.at_level(logging.ERROR, logger="gaia.automations.daemon_tick"):
-        run(now)
-        run(now + 30)
-    assert len(store.load()) == 1, "what is due must wait for a messaging app"
+        daemon_tick.AutomationsTick()(now)
+    assert [d.to for d in outbox.pending()] == [outbox.TO_APP]
+    assert any("Discord gets no copy" in r.message for r in caplog.records)
+
+
+def test_a_run_keeps_the_time_it_was_due_not_the_time_it_ran():
+    now = time.time()
+    _reminder(now - 7200)
+    _summary(now - 3 * 600 - 5)
+    daemon_tick.AutomationsTick()(now)
+    reminder, summary = outbox.pending()
+    assert reminder.due_at == pytest.approx(now - 7200)
+    assert summary.due_at == pytest.approx(now - 5), "the latest slot it missed"
+    assert outbox.is_late(reminder, now) and not outbox.is_late(summary, now)
+
+
+def test_a_run_held_by_quiet_hours_is_due_when_they_end():
+    at = lambda h, m, day: datetime(2026, 11, day, h, m).timestamp()  # noqa: E731
+    store.add(
+        store.Automation(
+            "",
+            "Beat",
+            store.KIND_SUMMARY,
+            prompt="p",
+            every_seconds=86400,
+            quiet="22:00-07:00",
+            next_at=at(23, 0, 5),
+        )
+    )
+    (ran,) = store.take_due(at(7, 0, 6) + 10)
+    assert ran.next_at == at(7, 0, 6)
+
+
+def test_a_turn_is_claimed_once_and_freed_when_its_process_dies(monkeypatch):
+    now = time.time()
+    _summary(now - 1)
+    daemon_tick.AutomationsTick()(now)
+    (turn,) = outbox.pending()
+    assert outbox.claim(turn.id)
+    assert not outbox.claim(turn.id), "running already"
+    monkeypatch.setattr(outbox, "_process_mark", lambda pid: "")
+    assert outbox.claim(turn.id), "its process is gone: it runs again"
+
+
+def test_a_newer_run_does_not_replace_the_one_being_answered():
+    now = time.time()
+    item = _summary(now - 1)
+    run = daemon_tick.AutomationsTick()
+    run(now)
+    (turn,) = outbox.pending()
+    assert outbox.claim(turn.id)
+    run(now + 601)
+    assert len(outbox.pending()) == 2
+    assert outbox.finish_turn(turn, outbox.answers_for(turn, "3 new", discord=False))
+    assert [d.text for d in outbox.pending("app") if d.to == "app"] == ["3 new"]
+    store.remove(item.id)
     assert outbox.pending() == []
-    said = [r for r in caplog.records if "nothing can deliver them" in r.message]
-    assert len(said) == 1, "said once, not every pass"
+    assert not outbox.finish_turn(turn, []), "removed while it ran"
+
+
+def test_a_turn_discord_runs_reaches_the_app_too():
+    ad, clock = make()
+    state.save_config(ad.config)
+    ad.on_ready()
+    _summary(clock.now - 1)
+    daemon_tick.AutomationsTick()(clock.now)
+    ad.tick()
+    (turn,) = ad._agent().turns
+    assert outbox.pending() == []
+    ad._on_agent_event({"type": "final", "answer": "3 merged."}, turn)
+    assert _texts(ad)[-1] == "🗓️ **Digest**\n3 merged."
+    (copy,) = outbox.pending()
+    assert (copy.to, copy.text, copy.name) == (outbox.TO_APP, "3 merged.", "Digest")
+
+
+def test_a_turn_discord_runs_that_fails_reaches_the_app_too():
+    ad, clock = make()
+    state.save_config(ad.config)
+    ad.on_ready()
+    _summary(clock.now - 1)
+    daemon_tick.AutomationsTick()(clock.now)
+    ad.tick()
+    (turn,) = ad._agent().turns
+    ad._on_agent_event({"type": "error", "detail": "The model server stopped."}, turn)
+    assert "The model server stopped." in _texts(ad)[-1]
+    (copy,) = outbox.pending()
+    assert (copy.to, copy.text, copy.failed) == (
+        outbox.TO_APP,
+        "The model server stopped.",
+        True,
+    )
+
+
+def test_the_apps_copy_of_a_discord_turn_has_no_discord_small_print():
+    ad, clock = make()
+    state.save_config(ad.config)
+    ad.on_ready()
+    _summary(clock.now - 1)
+    daemon_tick.AutomationsTick()(clock.now)
+    ad.tick()
+    (turn,) = ad._agent().turns
+    answer = "3 merged.\n-# Not sent: `a.txt`. You didn't ask for a file."
+    ad._on_agent_event({"type": "final", "answer": answer}, turn)
+    (copy,) = outbox.pending()
+    assert copy.text == "3 merged."
+    assert outbox.without_discord_notes("-# Sent.") == "-# Sent."
 
 
 def test_a_repeating_run_waits_once_however_many_times_it_came_due():
@@ -147,7 +273,7 @@ def test_a_repeating_run_waits_once_however_many_times_it_came_due():
     run = daemon_tick.AutomationsTick()
     for step in range(4):
         run(now + step * 601)
-    waiting = outbox.pending()
+    waiting = outbox.pending("discord")
     assert len(waiting) == 1, "a bridge off for a while gets one digest"
     assert waiting[0].kind == outbox.KIND_TURN
     assert waiting[0].heading == "🗓️ **Digest**"
@@ -167,7 +293,7 @@ def test_an_alert_queued_for_later_keeps_its_filter():
         )
     )
     daemon_tick.AutomationsTick()(now)
-    (waiting,) = outbox.pending()
+    (waiting,) = outbox.pending("discord")
     assert waiting.alert and waiting.quiet
     keep = outbox.answer_filter(waiting)
     assert isinstance(keep, runner.AlertFilter)
@@ -200,7 +326,7 @@ def test_a_damaged_automations_file_reaches_the_dm():
     store.path().parent.mkdir(parents=True, exist_ok=True)
     store.path().write_text("{not json", encoding="utf-8")
     daemon_tick.AutomationsTick()(time.time())
-    (waiting,) = outbox.pending()
+    (waiting,) = outbox.pending("discord")
     assert "damaged" in waiting.text and "set up your automations again" in waiting.text
 
 
@@ -220,7 +346,7 @@ def test_with_both_up_a_due_reminder_arrives_exactly_once():
         ad.tick()
         clock.now += 60
     assert _texts(ad).count("⏰ **Stretch**") == 1
-    assert outbox.pending() == []
+    assert outbox.pending("discord") == []
 
 
 def test_with_both_up_a_summary_runs_once_per_slot():
@@ -275,8 +401,8 @@ def test_a_reminder_queued_while_the_bridge_was_off_arrives_late_and_says_so():
     ad.tick()
     (sent,) = [t for t in _texts(ad) if t.startswith("⏰")]
     assert sent.startswith("⏰ **Stretch**\n-# Due ")
-    assert "sent late because the Discord bridge wasn't running" in sent
-    assert outbox.pending() == []
+    assert "sent late because this PC or the Discord bridge wasn't running" in sent
+    assert outbox.pending("discord") == []
 
 
 def test_a_queued_summary_runs_as_a_turn_when_the_bridge_reconnects():
@@ -306,7 +432,7 @@ def test_a_post_discord_refuses_stays_queued(monkeypatch):
     assert tick.claim(tick.OWNER_DAEMON, clock.now)
     monkeypatch.setattr(ad.transport, "send", lambda *a, **k: "")
     ad.tick()
-    assert [d.text for d in outbox.pending()] == ["⏰ **Stretch**"]
+    assert [d.text for d in outbox.pending("discord")] == ["⏰ **Stretch**"]
 
 
 def test_a_turn_that_cannot_start_stays_queued_and_is_reported_once(monkeypatch):
@@ -326,7 +452,7 @@ def test_a_turn_that_cannot_start_stays_queued_and_is_reported_once(monkeypatch)
     monkeypatch.setattr(ad, "_watcher", lambda: polls)
     ad.tick()
     ad.tick()
-    assert sorted(d.name for d in outbox.pending()) == ["One", "Two"]
+    assert sorted(d.name for d in outbox.pending("discord")) == ["One", "Two"]
     told = [t for t in _texts(ad) if "can't run right now" in t]
     assert len(told) == 1 and "agent gone" in told[0], _texts(ad)
     assert polls.poll.call_count == 2, "the GitHub watches still run"
@@ -339,7 +465,7 @@ def test_a_turn_that_cannot_start_stays_queued_and_is_reported_once(monkeypatch)
     started = mock.Mock(return_value=0)
     monkeypatch.setattr(ad._agent(), "submit", started)
     ad.tick()
-    assert started.call_count == 2 and outbox.pending() == []
+    assert started.call_count == 2 and outbox.pending("discord") == []
     assert len([m for m in ad.transport.sent if "Running…" in m["text"]]) == 2
 
 
@@ -365,7 +491,7 @@ def test_a_crash_mid_delivery_keeps_what_was_not_sent(monkeypatch):
     monkeypatch.setattr(outbox, "remove", remove_then_die)
     with pytest.raises(SystemExit):
         ad.tick()
-    assert [d.text for d in outbox.pending()] == [
+    assert [d.text for d in outbox.pending("discord")] == [
         "⏰ **B**",
         "⏰ **C**",
     ], "B was sent but not yet removed: sent again rather than lost"
@@ -417,7 +543,7 @@ def _queued_summary(name="Digest"):
     now = time.time()
     item = _summary(now - 1, name=name)
     daemon_tick.AutomationsTick()(now)
-    assert [d.name for d in outbox.pending()] == [name]
+    assert [d.name for d in outbox.pending("discord")] == [name]
     return item
 
 
@@ -430,7 +556,7 @@ def _run(action, ref):
 def test_removing_an_automation_drops_what_waited_for_it():
     _queued_summary()
     assert _run("remove", "Digest") == (0, "Removed 'Digest'.")
-    assert outbox.pending() == []
+    assert outbox.pending("discord") == []
     ad, clock = make()
     ad.on_ready()
     ad.tick()
@@ -440,9 +566,9 @@ def test_removing_an_automation_drops_what_waited_for_it():
 def test_pausing_an_automation_drops_what_waited_for_it():
     _queued_summary()
     assert _run("pause", "Digest")[0] == 0
-    assert outbox.pending() == []
+    assert outbox.pending("discord") == []
     assert _run("resume", "Digest")[0] == 0
-    assert outbox.pending() == [], "resuming waits for the next slot"
+    assert outbox.pending("discord") == [], "resuming waits for the next slot"
 
 
 def test_removing_everything_drops_what_waited_but_keeps_gaias_own_notice():
@@ -451,7 +577,7 @@ def test_removing_everything_drops_what_waited_but_keeps_gaias_own_notice():
         outbox.Delivery("n1", "", "automations", outbox.KIND_POST, "file damaged")
     )
     assert cli.run_remove_all(emit=lambda _: None) == 0
-    assert [d.id for d in outbox.pending()] == ["n1"]
+    assert [d.id for d in outbox.pending("discord")] == ["n1"]
 
 
 def test_a_reminder_that_already_ran_can_still_be_stopped_by_name_or_list_id():
@@ -473,7 +599,7 @@ def test_a_reminder_that_already_ran_can_still_be_stopped_by_name_or_list_id():
         0,
         "Dropped the waiting message from 'Stretch'.",
     )
-    assert outbox.pending() == []
+    assert outbox.pending("discord") == []
 
 
 def test_removing_a_waiting_id_that_is_gone_says_so():

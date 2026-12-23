@@ -3179,12 +3179,25 @@ private detail. Mutating routes also require the `X-Gaia-UI: 1` header.
 
 <AccordionGroup>
   <Accordion title="GET /api/automations">
-    `{automations, delivers}`. Each automation has `id`, `name`, `kind`
+    `{automations}`. Each automation has `id`, `name`, `kind`
     (`reminder`, `summary`, `alert` or `trigger`), `heartbeat`, `paused`,
     `every_seconds`, `next_at`, `last_run_at`, `runs`, `prompt`, `say`, `check`,
-    `quiet`, `days` and `failures`. `delivers` is whether a paired Discord DM
-    receives what they send, or `null` when that could not be checked. 500 when
-    the store can't be read.
+    `quiet`, `days` and `failures`. 500 when the store can't be read.
+  </Accordion>
+
+  <Accordion title="GET /api/automations/deliveries">
+    What automations delivered in the app that still needs showing: `{deliveries}`,
+    oldest first. Each has `id`, `name`, `kind`, `text`, `due_at`, `delivered_at`
+    (epoch seconds), `late`, `failed`, `announced`, `read` and `session_id`: the
+    chat it is a message in, or `null` for a notification. A notification is listed
+    until it is dismissed; a chat message until it is announced and its chat opened.
+    The message itself comes with the chat's messages, with `automation` set to its
+    `name`, `kind`, `due_at` and `late`.
+  </Accordion>
+
+  <Accordion title="POST /api/automations/deliveries/{delivery_id}/{mark}">
+    `mark` is `announce`, `read` or `dismiss`. Returns `{first}`: `false` when it was
+    marked before, so only one window alerts the user.
   </Accordion>
 
   <Accordion title="POST /api/automations/{ref}/{action}">

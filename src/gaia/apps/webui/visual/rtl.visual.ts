@@ -7251,6 +7251,43 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
+/** Local times, so the picture reads the same in every time zone. */
+const dueAt = (day: number, hour: number) => new Date(2026, 10, day, hour, 5).getTime() / 1000;
+const automationRow = (id: number, content: string, automation: object, extra: object = {}) => ({
+    id, session_id: ANSWER_SESSION, role: 'system', content, created_at: '2026-11-13T09:05:00Z', rag_sources: null, automation, ...extra,
+});
+const DELIVERED_IN_CHAT = [
+    automationRow(901, 'Call Sam about the venue deposit.', { name: 'Call Sam', kind: 'reminder', due_at: dueAt(13, 9), late: false }),
+    automationRow(902, '**3 pull requests** merged overnight:\n\n- `#481` fixes the login loop\n- `#482` updates the docs\n\nNothing needs a reply today.', { name: 'Repo digest', kind: 'summary', due_at: dueAt(12, 18), late: true }),
+    automationRow(903, 'Qwen4-35B-A3B-GGUF is not downloaded. Download it in Settings › Agent & model.', { name: 'Heartbeat', kind: 'alert', due_at: dueAt(13, 9), late: false }, { failed: true }),
+];
+const delivery = (id: string, text: string, extra: object) => ({
+    id, name: 'Call Sam', kind: 'reminder', text, due_at: dueAt(13, 9), delivered_at: dueAt(13, 9), late: false, failed: false,
+    session_id: null, announced: true, read: false, ...extra,
+});
+const DELIVERED_AS_NOTICES = [
+    delivery('n1', 'Call Sam about the venue deposit.', { read: true }),
+    delivery('n2', '**3 pull requests** merged overnight:\n\n- `#481` fixes the login loop\n- `#482` updates the docs', { name: 'Repo digest', kind: 'summary', due_at: dueAt(12, 18), late: true }),
+];
+
+for (const [locale, theme] of [['ar', 'light'], ['en', 'light'], ['en', 'dark'], ['de', 'light']] as const) {
+    test(`what automations say, in their chat and in the notifications (${locale} ${theme})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await answersLike(p, ANSWER_SESSION, { messages: [...MESSAGES.messages, ...DELIVERED_IN_CHAT], total: MESSAGES.messages.length + 3 });
+            await p.route('**/api/automations/deliveries', (route) => route.fulfill({ json: { deliveries: DELIVERED_AS_NOTICES } }));
+        }, theme);
+        await expect(page.locator('.automation-note')).toHaveCount(3);
+        await page.locator('.automation-note').last().scrollIntoViewIfNeeded();
+        await shot(page, `automation-notes-${locale}-${theme}`);
+        expect(await audit(page)).toEqual([]);
+        await page.locator('.sb-bottom-actions .sb-icon-btn').first().click();
+        await expect(page.locator('.notif-type-automation')).toHaveCount(2);
+        await shot(page, `automation-notices-${locale}-${theme}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.notification-center', '.notification-agent, .notification-automation-text, bdi')).toEqual([]);
+    });
+}
+
 const openAutomations = async (page: Page) => {
     await page.getByRole('button', { name: /Settings/ }).first().click();
     await openSection(page.getByRole('dialog'), 'automations');
@@ -7264,24 +7301,6 @@ for (const locale of ['ar', 'en']) {
         await shot(page, `automations-${locale}-list`);
         await scrollPane(page, 'bottom');
         await shot(page, `automations-${locale}-list-end`);
-        expect(await audit(page)).toEqual([]);
-        if (locale === 'ar') expect(await untranslated(page)).toEqual([]);
-    });
-
-    test(`settings automations: nothing delivers them (${locale})`, async ({ page }) => {
-        await open(page, '', locale, (p) => withAutomations(p, AUTOMATIONS.slice(0, 2), false));
-        await openAutomations(page);
-        await expect(page.locator('.settings-warning')).toBeVisible();
-        await shot(page, `automations-${locale}-no-delivery`);
-        expect(await audit(page)).toEqual([]);
-        if (locale === 'ar') expect(await untranslated(page)).toEqual([]);
-    });
-
-    test(`settings automations: delivery not checked (${locale})`, async ({ page }) => {
-        await open(page, '', locale, (p) => withAutomations(p, AUTOMATIONS.slice(0, 1), null));
-        await openAutomations(page);
-        await expect(page.locator('.automation-unchecked')).toBeVisible();
-        await shot(page, `automations-${locale}-unchecked`);
         expect(await audit(page)).toEqual([]);
         if (locale === 'ar') expect(await untranslated(page)).toEqual([]);
     });
@@ -7742,14 +7761,13 @@ for (const locale of ['ar', 'en']) {
             }
         };
 
-        test('with what GAIA set up in chat, and nothing to deliver it', async ({ page }) => {
+        test('with what GAIA set up in chat', async ({ page }) => {
             await open(page, '', locale, async (p) => {
                 await withSchedules(p, undefined);
-                await withAutomations(p, AUTOMATIONS.slice(0, 2), false);
+                await withAutomations(p, AUTOMATIONS.slice(0, 2));
             });
             await page.locator('.sb').getByRole('button', { name: locale === 'ar' ? /المجدولة/ : /^Scheduled$/ }).click();
             await expect(page.locator('.schedule-card.automation')).toHaveCount(2);
-            await expect(page.locator('.schedule-delivery-note')).toBeVisible();
             await page.locator('.schedule-card.automation').first().scrollIntoViewIfNeeded();
             await check(page, 'automations');
         });
@@ -9788,8 +9806,6 @@ for (const locale of ['ar', 'en']) {
     }
 }
 
-const UNDELIVERED_NOTE = "Nothing will deliver this yet: automations reach you only through Discord, which isn't connected.";
-
 for (const locale of ['ar', 'en'] as const) {
     test(`a file-write prompt words its heading and always button in the UI language (${locale})`, async ({ page }) => {
         await page.addInitScript(streamThenWait, [{
@@ -9839,28 +9855,24 @@ for (const locale of ['ar', 'en'] as const) {
     test(`an automation prompt asks in plain words (${locale})`, async ({ page }) => {
         await page.addInitScript(streamThenWait, [{
             type: 'permission_request', tool: 'create_automation', tool_label: 'Creating automation', confirm_id: 'c-automation',
-            // Fast and light's note while Discord isn't paired (#9784).
-            args: { name: 'Water the plants', at: 'tomorrow 9am', prompt: 'Remind me to water the plants.', _risk_note: UNDELIVERED_NOTE },
+            args: { name: 'Water the plants', at: 'tomorrow 9am', prompt: 'Remind me to water the plants.' },
         }]);
         await open(page, `#${ANSWER_SESSION}`, locale);
         await page.locator('textarea').first().fill('remind me tomorrow at 9am to water the plants');
         await page.keyboard.press('Enter');
         const card = page.locator('.perm-card');
         await expect(card).toBeVisible();
-        const risk = card.locator('.perm-card-risk');
         if (locale === 'ar') {
             await expect(card.locator('.perm-card-title')).toContainText('إنشاء مهمة تلقائية');
-            await expect(risk).toContainText('لن يصلك هذا بعد');
-            // The translation's own bidi isolates are layout, not hidden characters to show.
-            await expect(risk).not.toContainText('[U+');
             expect(await untranslated(page, '.perm-card', 'bdi, pre, code')).toEqual([]);
         } else {
             await expect(card.locator('.perm-card-title')).toHaveText('Allow creating an automation?');
-            await expect(risk).toHaveText(UNDELIVERED_NOTE);
         }
         await shot(page, `permission-automation-${locale}`);
         expect(await audit(page)).toEqual([]);
     });
+
+    // Read "Allow Creating an automation?" from the backend's step label (#9585).
 }
 
 // Fast and light, a document it can't read, then a command it can't check: its English risk note and

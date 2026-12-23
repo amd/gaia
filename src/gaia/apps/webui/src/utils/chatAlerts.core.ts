@@ -5,7 +5,7 @@
 
 import type { Translate } from '../i18n/translator';
 import { DEFAULT_LOCALE, type MessageKey } from '../i18n/registry';
-import type { AlertEvent, AlertSettings } from '../stores/notificationStore';
+import type { AlertSettings, ChatAlertEvent } from './alertSettings.core';
 import type { AwaitingUser, Session } from '../types';
 
 /** A chat's turn state as the alert logic sees it. */
@@ -28,7 +28,7 @@ export function chatPhases(
 
 export interface ChatAlert {
     sessionId: string;
-    event: AlertEvent;
+    event: ChatAlertEvent;
 }
 
 /** Events between two snapshots: a new pause on the user, or a turn that ended. */
@@ -45,14 +45,14 @@ export function chatAlertEvents(prev: ChatPhases, next: ChatPhases): ChatAlert[]
     return out;
 }
 
-const EVENT_TITLE: Record<AlertEvent, MessageKey> = {
+const EVENT_TITLE: Record<ChatAlertEvent, MessageKey> = {
     needs_approval: 'alerts.needsApproval',
     question: 'alerts.question',
     finished: 'alerts.finished',
 };
 
 /** For `finished`, `session` must be fresh: its `last_run_status` is that turn's outcome. */
-export function alertText(event: AlertEvent, session: Session | undefined, t: Translate): { title: string; body: string } {
+export function alertText(event: ChatAlertEvent, session: Session | undefined, t: Translate): { title: string; body: string } {
     const chat = session?.title || t('alerts.untitledChat');
     if (event !== 'finished') return { title: t(EVENT_TITLE[event]), body: chat };
     switch (session?.last_run_status) {
@@ -68,20 +68,28 @@ export function chatIsInView(sessionId: string, currentSessionId: string | null,
     return focused && sessionId === currentSessionId;
 }
 
-/** The tray/dock badge: chats paused on you plus unread finished chats, per the settings. */
+/** What automations delivered that the user hasn't seen: chats with an unread message, and unread notifications. */
+export interface AutomationNews {
+    chats: readonly string[];
+    notifications: number;
+}
+
+/** The tray/dock badge: chats paused on you, unread finished chats and what automations delivered, per the settings. */
 export function attentionCount(
     sessions: readonly Session[],
     phases: ChatPhases,
     modes: AlertSettings['modes'],
     currentSessionId: string | null,
+    news: AutomationNews = { chats: [], notifications: 0 },
 ): number {
-    let n = 0;
+    let n = modes.automation !== 'off' ? news.notifications : 0;
     for (const s of sessions) {
         if (s.kind === 'eval' || s.kind === 'scheduled') continue;
         const phase = phases[s.id];
         if (phase === 'permission' && modes.needs_approval !== 'off') n++;
         else if (phase === 'question' && modes.question !== 'off') n++;
-        else if (!phase && s.unread && s.id !== currentSessionId && modes.finished !== 'off') n++;
+        else if (!phase && s.unread && s.id !== currentSessionId
+            && modes[news.chats.includes(s.id) ? 'automation' : 'finished'] !== 'off') n++;
     }
     return n;
 }

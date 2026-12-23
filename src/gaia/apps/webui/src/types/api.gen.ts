@@ -37,7 +37,10 @@ export interface ApiSchemas {
   ArtifactSaved: ArtifactSaved;
   AttachDocumentRequest: AttachDocumentRequest;
   AuthorizeRequest: AuthorizeRequest;
+  AutomationDeliveryList: AutomationDeliveryList;
+  AutomationDeliveryRow: AutomationDeliveryRow;
   AutomationList: AutomationList;
+  AutomationOrigin: AutomationOrigin;
   AutomationRow: AutomationRow;
   BackendOption: BackendOption;
   Body_upload_document_blob_api_documents_upload_post: BodyUploadDocumentBlobApiDocumentsUploadPost;
@@ -92,6 +95,7 @@ export interface ApiSchemas {
   CustomModelRequest: CustomModelRequest;
   CustomModelVariant: CustomModelVariant;
   DefaultPermissionModeResponse: DefaultPermissionModeResponse;
+  DeliveryMarked: DeliveryMarked;
   DeviceAccessStatus: DeviceAccessStatus;
   DevicePairRequest: DevicePairRequest;
   DevicePairResponse: DevicePairResponse;
@@ -810,12 +814,29 @@ export interface AuthorizeRequest {
   grant_agents?: string[];
   scopes?: string[];
 }
+export interface AutomationDeliveryList {
+  deliveries: AutomationDeliveryRow[];
+  [k: string]: unknown | undefined;
+}
 /**
- * Every automation; ``delivers`` is null when Discord's state can't be read.
+ * One message an automation delivered in the app.
  */
+export interface AutomationDeliveryRow {
+  announced: boolean;
+  delivered_at: number;
+  due_at: number;
+  failed: boolean;
+  id: string;
+  kind: string;
+  late: boolean;
+  name: string;
+  read: boolean;
+  session_id: string | null;
+  text: string;
+  [k: string]: unknown | undefined;
+}
 export interface AutomationList {
   automations: AutomationRow[];
-  delivers: boolean | null;
   [k: string]: unknown | undefined;
 }
 /**
@@ -838,6 +859,15 @@ export interface AutomationRow {
   runs: number;
   say: string;
   [k: string]: unknown | undefined;
+}
+/**
+ * The automation a message came from, and when it was due (epoch seconds).
+ */
+export interface AutomationOrigin {
+  due_at: number;
+  kind: string;
+  late: boolean;
+  name: string;
 }
 /**
  * A llama.cpp backend this machine can run, with Lemonade's state for it.
@@ -1491,6 +1521,13 @@ export interface CustomModelRequest {
  */
 export interface DefaultPermissionModeResponse {
   default_mode: "ask" | "auto" | "workspace" | "full_access";
+  [k: string]: unknown | undefined;
+}
+/**
+ * ``first`` is false when it was marked before, e.g. by another window.
+ */
+export interface DeliveryMarked {
+  first: boolean;
   [k: string]: unknown | undefined;
 }
 /**
@@ -2964,6 +3001,7 @@ export interface MessageListResponse {
 export interface MessageResponse {
   agent_program?: string | null;
   agent_steps?: AgentStepResponse[] | null;
+  automation?: AutomationOrigin | null;
   content: string;
   created_at: string;
   failed?: boolean;

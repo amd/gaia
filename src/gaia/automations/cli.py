@@ -31,18 +31,15 @@ _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 
 
 def _delivery_note() -> str:
-    """Say so when nothing would deliver what was just set up."""
-    try:
-        from gaia.messaging.discord import state
+    """Where the user will see what was just set up."""
+    from gaia.automations.daemon_tick import discord_paired
 
-        config = state.load_config()
-    except (ImportError, files.StateFileError):
-        return ""
-    if config.paired:
-        return " It arrives in your Discord DM."
+    where = "the GAIA desktop app" + (
+        " and in your Discord DM" if discord_paired() else ""
+    )
     return (
-        " Nothing delivers it yet: automations reach you through Discord, so "
-        "connect it under Settings → Connectors → Messaging in the GAIA app."
+        f" It arrives in {where}. If the app is closed when it is due, it shows "
+        "the next time you open it."
     )
 
 
@@ -81,20 +78,35 @@ def _watches() -> list:
     ]
 
 
+_WAITING_FOR = {
+    "app": "shows when the GAIA desktop app is open",
+    "discord": "reaches your Discord DM when the Discord bridge runs",
+    "either": "runs when the GAIA desktop app or the Discord bridge does",
+}
+
+
 def _waiting() -> list:
-    """What already ran and waits for the Discord bridge to deliver it."""
+    """What came due and is not delivered yet, one row per message."""
     from gaia.automations import outbox
 
+    groups: list = []
+    for d in outbox.pending():
+        group = next((g for g in groups if outbox.same_message(g[0], d)), None)
+        if group is None:
+            groups.append([d])
+        else:
+            group.append(d)
     return [
         {
-            "id": f"waiting:{d.id}",
-            "name": d.name,
+            "id": f"waiting:{group[0].id}",
+            "name": group[0].name,
             "kind": "waiting",
-            "status": "ran "
-            + time.strftime("%a %H:%M", time.localtime(d.due_at))
-            + "; reaches your Discord DM when the Discord bridge runs",
+            "status": "due "
+            + time.strftime("%a %H:%M", time.localtime(group[0].due_at))
+            + "; "
+            + "; ".join(_WAITING_FOR[d.to] for d in group),
         }
-        for d in outbox.pending()
+        for group in groups
     ]
 
 
@@ -319,7 +331,7 @@ def _remove(ref: str) -> str:
     from gaia.automations import outbox
 
     if ref.startswith("waiting:"):
-        dropped = outbox.remove(ref.split(":", 1)[1])
+        dropped = outbox.drop_copies(ref.split(":", 1)[1])
         if dropped is None:
             raise store.AutomationError(
                 f"Nothing is waiting as {ref!r}; it was delivered or removed. "

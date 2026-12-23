@@ -166,6 +166,20 @@ def in_quiet_hours(quiet: str, local: datetime) -> bool:
     return minute >= start or minute < end
 
 
+def quiet_end(quiet: str, local: datetime) -> datetime:
+    """When the *quiet* hours that hold *local* end; *local* itself outside them."""
+    if not in_quiet_hours(quiet, local):
+        return local
+    _, end = parse_quiet(quiet)
+    if end == 23 * 60 + 59:
+        end = 24 * 60
+    midnight = local.replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0)
+    ends = midnight + timedelta(minutes=end)
+    if ends <= local.replace(tzinfo=None):
+        ends += timedelta(days=1)
+    return _local(ends)
+
+
 def next_slot(slot: float, every: int) -> float:
     """*slot* plus *every* seconds; whole days are counted on the local clock."""
     if every % 86400:

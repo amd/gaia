@@ -111,6 +111,7 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     }
     if (options_.automations) {
         automations_ = std::make_unique<AutomationStore>(options_.automationsPath);
+        automations_->setChatSession(options_.sessionId);
     }
     if (options_.documents) {
         EmbedFunction embed;
@@ -1680,8 +1681,7 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "\"remind me at 5pm to call Sam\") or to schedule recurring summaries, alerts, or triggers, "
                       "use create_automation, list_automations, edit_automation, pause_automation, resume_automation, "
                       "and remove_automation rather than memory. For one-time reminders with fixed text, pass name, "
-                      "at, and say. If create_automation notes that Discord is not connected yet, mention that "
-                      "automations deliver through Discord under Settings > Connectors > Messaging.")
+                      "at, and say. They arrive in the GAIA desktop app; say so in the words create_automation returns.")
                 : std::string()) +
            (tools().hasTool("browser_open") && tools().isEnabled("browser_open")
                 ? std::string(
@@ -1758,8 +1758,8 @@ std::string GaiaAgent::automationConfirmSummary(const std::string& tool, const j
 
 std::string GaiaAgent::automationDeliveryWarning(const std::string& tool) const {
     if (tool != "create_automation" || !automations_) return "";
-    if (automations_->delivers()) return "";
-    return kUndeliveredNote;
+    if (automations_->reachesDiscord()) return "";
+    return kDesktopAppOnlyNote;
 }
 
 namespace {

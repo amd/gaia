@@ -2,13 +2,12 @@
 # SPDX-License-Identifier: MIT
 """Who runs what is due: one owner of the automations tick per PC.
 
-The daemon owns it whenever it runs. The Discord bridge runs it only when no
-daemon holds it, so a PC with the bridge but no daemon still gets its
+The daemon owns it whenever it runs. The GAIA app and the Discord bridge run it
+only when no daemon holds it, so a PC with either but no daemon still gets its
 reminders. The lease is a small file each owner refreshes on its tick; one
 that stops refreshing, or whose process is gone, is free to take.
 
-The daemon outranks the bridge: it takes the tick even from a bridge that
-still holds it. Taking what is due is itself locked (``store.take_due``), so a
+The daemon outranks both: it takes the tick even from one that still holds it. Taking what is due is itself locked (``store.take_due``), so a
 handover can never run one item twice; the lease keeps the agent turns in one
 place, and makes which one that is plain.
 """
@@ -28,8 +27,9 @@ log = get_logger(__name__)
 
 OWNER_DAEMON = "daemon"
 OWNER_DISCORD = "discord"
+OWNER_APP = "app"
 
-#: A lease not refreshed for this long is free. Both owners tick every minute
+#: A lease not refreshed for this long is free. Every owner ticks each minute
 #: or faster, so this is three missed ticks.
 STALE_SECONDS = 180.0
 
@@ -99,7 +99,7 @@ def claim(owner: str, now: Optional[float] = None, pid: Optional[int] = None) ->
 
     Returns whether *owner* may run what is due on this tick.
     """
-    if owner not in (OWNER_DAEMON, OWNER_DISCORD):
+    if owner not in (OWNER_DAEMON, OWNER_DISCORD, OWNER_APP):
         raise ValueError(f"unknown automations tick owner {owner!r}")
     now = time.time() if now is None else now
     pid = os.getpid() if pid is None else pid
