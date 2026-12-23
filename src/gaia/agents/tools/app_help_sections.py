@@ -1483,7 +1483,7 @@ SECTIONS = (
     (
         "agent_ui",
         "The desktop app › Text size and zoom › How far it zooms, and what it leaves alone",
-        "- Zoom changes the whole window, not only the text.\n- On Windows and Linux, `Ctrl` and `=` also zooms in, so you don't need `Shift`. Each press is a step of about 10%, from about 60% to 250% of normal size.\n- On a Mac, the same three are in the **View** menu: **Zoom In**, **Zoom Out** and **Actual Size**.\n- GAIA goes back to normal size when you quit and reopen it.\n- Pages in the browser pane keep their own size. If the keys do nothing, click in GAIA's own part of the window first.\n- These keys belong to the desktop app. If you use GAIA in a web browser, use the browser's own zoom.",
+        "- Zoom changes the whole window, not only the text.\n- On Windows and Linux, `Ctrl` and `=` also zooms in, so you don't need `Shift`. Each press is a step of about 10%, from about 60% to 250% of normal size.\n- On a Mac, the same three are in the **View** menu: **Zoom In**, **Zoom Out** and **Actual Size**.\n- GAIA remembers the size you chose, so it looks the same when you quit and reopen it.\n- Pages in the browser pane keep their own size. If the keys do nothing, click in GAIA's own part of the window first.\n- These keys belong to the desktop app. If you use GAIA in a web browser, use the browser's own zoom.",
     ),
     (
         "agent_ui",

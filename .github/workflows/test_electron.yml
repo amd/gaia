@@ -316,6 +316,14 @@ jobs:
             node --test tests/electron/sigterm-electron.test.mjs
           fi
 
+      - name: The zoom outlives a restart on another port
+        run: |
+          if [ "${RUNNER_OS}" = Linux ]; then
+            xvfb-run -a node --test tests/electron/zoom-electron.test.mjs
+          else
+            node --test tests/electron/zoom-electron.test.mjs
+          fi
+
   # Open or update a bot PR when an area rose past the baseline.
   coverage-raise-jest:
     name: Raise the Electron coverage baseline

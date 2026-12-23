@@ -1303,7 +1303,7 @@
             "app": "GAIA desktop app",
             "title": "The desktop app › Text size and zoom › How far it zooms, and what it leaves alone",
             "where": [],
-            "text_bytes": 588
+            "text_bytes": 614
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. The user is in the desktop app and may have no terminal: give the way inside the app, never a command to type."
@@ -1359,7 +1359,7 @@
             "app": "GAIA desktop app",
             "title": "The desktop app › Text size and zoom › How far it zooms, and what it leaves alone",
             "where": [],
-            "text_bytes": 588
+            "text_bytes": 614
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."
