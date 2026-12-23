@@ -478,7 +478,7 @@ SECTIONS = (
     (
         "agent_ui",
         "What you can do › The app itself › Make it yours",
-        "Light or dark, eight color palettes or your own, and the app in English, Arabic, German, Latin American Spanish or Brazilian Portuguese. **Search settings** finds any option by name. `Ctrl+/` (`⌘/` on macOS) lists every keyboard shortcut.\n\nSettings",
+        "Light or dark, eight color palettes or your own, and the app in English, Arabic, German, Latin American Spanish or Brazilian Portuguese. **Search settings** finds any option by name. In the desktop app, `Ctrl` and `+` (`⌘` and `+` on macOS) makes everything bigger. `Ctrl+/` (`⌘/` on macOS) lists every keyboard shortcut.\n\nSettings",
     ),
     (
         "agent_ui",
@@ -938,7 +938,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Shortcuts",
-        "| Shortcut | Action |\n|----------|--------|\n| `Enter` | Send message |\n| `Shift+Enter` | New line |\n| `Escape` | Stop agent response |\n| `↑` (empty message box) | Edit your last message, or the last one queued |\n| `Escape` (editing a message) | Put the message back as it was |\n| `Ctrl+K` | Search chats |\n| `Ctrl+N` (desktop app) or `Ctrl+Shift+O` | New chat |\n| `Ctrl+B` | Show or hide the sidebar |\n| `Ctrl+,` | Settings |\n| `Ctrl+/` | List these shortcuts |\n| `Ctrl+Shift+B` | Show or hide the browser pane (desktop app) |\n| `Ctrl+Shift+S` | Select an element in the browser pane |\n| `` Ctrl+` `` | Show or hide the terminal (desktop app) |\n\nOn macOS, press `⌘` where this table says `Ctrl`; the app labels its shortcuts that way there. `Ctrl+/` lists every shortcut.",
+        "| Shortcut | Action |\n|----------|--------|\n| `Enter` | Send message |\n| `Shift+Enter` | New line |\n| `Escape` | Stop agent response |\n| `↑` (empty message box) | Edit your last message, or the last one queued |\n| `Escape` (editing a message) | Put the message back as it was |\n| `Ctrl+K` | Search chats |\n| `Ctrl+N` (desktop app) or `Ctrl+Shift+O` | New chat |\n| `Ctrl+B` | Show or hide the sidebar |\n| `Ctrl+,` | Settings |\n| `Ctrl+/` | List these shortcuts |\n| `Ctrl+Shift+B` | Show or hide the browser pane (desktop app) |\n| `Ctrl+Shift+S` | Select an element in the browser pane |\n| `` Ctrl+` `` | Show or hide the terminal (desktop app) |\n| `Ctrl` and `+`, `-` or `0` | Zoom in, out or back to normal size (desktop app) |\n\nOn macOS, press `⌘` where this table says `Ctrl`; the app labels its shortcuts that way there. `Ctrl+/` lists every shortcut.",
     ),
     (
         "agent_ui",
@@ -1474,6 +1474,16 @@ SECTIONS = (
         "agent_ui",
         "The desktop app › Terminal › How the terminal works, and what GAIA can see",
         "Each new tab starts in your home folder and finds programs installed since GAIA\nstarted. Quitting while a command runs asks first. PowerShell, bash and zsh report\nwhen a command ends; with another shell the terminal shows no Finished or Failed\nline and offers **Send what's on screen to GAIA** instead.",
+    ),
+    (
+        "agent_ui",
+        "The desktop app › Text size and zoom",
+        "If GAIA's text is too small to read, zoom in: press `Ctrl` and `+` to make everything bigger. `Ctrl` and `-` makes everything smaller, and `Ctrl` and `0` puts it back to normal size. On a Mac, use `⌘` in place of `Ctrl`. Zoom is also how you change the font size; there is no separate setting for it.",
+    ),
+    (
+        "agent_ui",
+        "The desktop app › Text size and zoom › How far it zooms, and what it leaves alone",
+        "- Zoom changes the whole window, not only the text.\n- On Windows and Linux, `Ctrl` and `=` also zooms in, so you don't need `Shift`. Each press is a step of about 10%, from about 60% to 250% of normal size.\n- On a Mac, the same three are in the **View** menu: **Zoom In**, **Zoom Out** and **Actual Size**.\n- GAIA goes back to normal size when you quit and reopen it.\n- Pages in the browser pane keep their own size. If the keys do nothing, click in GAIA's own part of the window first.\n- These keys belong to the desktop app. If you use GAIA in a web browser, use the browser's own zoom.",
     ),
     (
         "agent_ui",
