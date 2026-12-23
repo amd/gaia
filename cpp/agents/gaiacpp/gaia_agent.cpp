@@ -1839,7 +1839,7 @@ std::string GaiaAgent::automationConfirmSummary(const std::string& tool, const j
 std::string GaiaAgent::automationDeliveryWarning(const std::string& tool) const {
     if (tool != "create_automation" || !automations_) return "";
     if (automations_->reachesDiscord()) return "";
-    return kDesktopAppOnlyNote;
+    return automations_->reachesDesktopApp() ? kDesktopAppOnlyNote : kNothingDeliversNote;
 }
 
 namespace {
