@@ -23,6 +23,7 @@ import asyncio
 import functools
 import ssl
 import sys
+from typing import Union
 
 _injected = False
 # Captured before use_os_trust_store() can swap ssl.SSLContext.
@@ -70,6 +71,17 @@ async def client_ssl_context() -> ssl.SSLContext:
     request for half a second, or seconds on a slow PC.
     """
     return await asyncio.to_thread(_client_ssl_context)
+
+
+def blocking_verify(url: str) -> Union[ssl.SSLContext, bool]:
+    """``verify=`` for a blocking httpx call to *url*, sparing it the CA load.
+
+    Plain ``http://`` never uses the context, so it takes the shared one.
+    ``https://`` still gets its own: truststore holds a context's lock through
+    a whole blocking handshake, so one stalled server would hold up every
+    other user of a shared one, the event loop included.
+    """
+    return _client_ssl_context() if url.lower().startswith("http://") else True
 
 
 def use_os_trust_store() -> bool:

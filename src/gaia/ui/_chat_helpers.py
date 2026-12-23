@@ -63,7 +63,7 @@ from gaia.stream_timeout import (
     STREAM_TIMEOUT_ENV,
     stream_timeout_from_env,
 )
-from gaia.tls import client_ssl_context
+from gaia.tls import blocking_verify, client_ssl_context
 from gaia.ui.error_wording import connection_dropped, plain_error
 from gaia.ui.memory_settings import memory_enabled
 from gaia.ui.security import FLAGSHIP_AGENT_ID
@@ -5061,6 +5061,7 @@ def _preflight_health(model_id: str, sse_handler):
             f"{base_url}/health",
             timeout=5.0,
             headers=lemonade_auth_headers(api_key),
+            verify=blocking_verify(base_url),
         )
         return base_url, api_key, resp
 
@@ -5298,7 +5299,12 @@ def _preflight_load(
                 # Re-check after acquiring the lock: another thread may have
                 # already loaded the expected model with sufficient context.
                 resident_chat_models = []
-                resp2 = httpx.get(f"{base_url}/health", timeout=5.0, headers=_auth)
+                resp2 = httpx.get(
+                    f"{base_url}/health",
+                    timeout=5.0,
+                    headers=_auth,
+                    verify=blocking_verify(base_url),
+                )
                 if resp2.status_code == 200:
                     resident_chat_models = [
                         m
