@@ -777,6 +777,10 @@ html[dir='rtl'] .sb-row-menu-id {
     color: var(--text-muted);
 }
 
+.sb-location-place.is-warning {
+    color: var(--accent-yellow);
+}
+
 .sb-location-name {
     overflow: hidden;
     white-space: nowrap;

@@ -1007,7 +1007,9 @@ def cloud_model_provider(
 
     Lemonade uses ``<provider>.<upstream-id>`` (cloud.md in lemonade-sdk/lemonade).
     Known GAIA providers work before discovery; other providers require catalog
-    metadata, since ``user.*`` and local model version numbers also contain dots.
+    metadata or a record that the provider served a model here
+    (:mod:`gaia.llm.model_origin`), since ``user.*`` and local model version
+    numbers also contain dots.
     """
     if not model_id:
         return None
@@ -1020,9 +1022,15 @@ def cloud_model_provider(
         return provider
     from gaia.config import GaiaConfigError
     from gaia.llm.cloud_providers import is_added
+    from gaia.llm.model_origin import recorded_cloud_provider
 
     try:
-        return provider if is_added(provider) else None
+        if is_added(provider):
+            return provider
+        # Listed under a local recipe, it runs here whatever the name suggests.
+        if metadata is not None and metadata.get("recipe"):
+            return None
+        return recorded_cloud_provider(model_id)
     except GaiaConfigError as e:
         # Reported where config.json is read; an error path must keep its own message.
         log.warning("Classifying %s without added providers: %s", model_id, e)
@@ -4360,6 +4368,9 @@ _CLOUD_MODELS: Dict[str, Dict[str, Any]] = {}
 # unknown id be attributed to a registered gateway instead of guessing from
 # punctuation alone.
 _CLOUD_PROVIDERS: frozenset = frozenset()
+# Lowercased ids any catalog listed under a local recipe. Only grows: a model
+# deleted since is still one that ran on this PC.
+_LISTED_LOCAL: frozenset = frozenset()
 _CLOUD_LOCK = threading.Lock()
 
 # Gateway models observed to answer a streaming request with no tokens at all.
@@ -4949,11 +4960,16 @@ def record_cloud_models(models_payload: Optional[Dict[str, Any]]) -> None:
     if not isinstance(entries, list):
         return
     discovered: Dict[str, Dict[str, Any]] = {}
+    local = set()
     for entry in entries:
-        if not isinstance(entry, dict) or entry.get("recipe") != CLOUD_RECIPE:
+        if not isinstance(entry, dict):
             continue
         model_id = entry.get("id")
         if not model_id:
+            continue
+        if entry.get("recipe") != CLOUD_RECIPE:
+            if entry.get("recipe"):
+                local.add(str(model_id).lower())
             continue
         labels = entry.get("labels") or []
         discovered[model_id] = {
@@ -4965,9 +4981,10 @@ def record_cloud_models(models_payload: Optional[Dict[str, Any]]) -> None:
     # from several threads, and a reader landing between the two saw an empty
     # map and routed a gateway model down the local download path. Rebinding is
     # atomic, so a reader sees either the old map or the new one.
-    global _CLOUD_MODELS, _CLOUD_PROVIDERS
+    global _CLOUD_MODELS, _CLOUD_PROVIDERS, _LISTED_LOCAL
     with _CLOUD_LOCK:
         _CLOUD_MODELS = discovered
+        _LISTED_LOCAL = _LISTED_LOCAL | local
         _CLOUD_PROVIDERS = frozenset(
             mid.split(".", 1)[0] for mid in discovered if "." in mid
         )
@@ -4980,6 +4997,11 @@ def is_cloud_model(model_id: Optional[str]) -> bool:
     that must be correct on a cold cache should list models first.
     """
     return bool(model_id) and model_id in _CLOUD_MODELS
+
+
+def is_listed_local_model(model_id: Optional[str]) -> bool:
+    """True when a catalog this process read listed *model_id* as a local model."""
+    return bool(model_id) and model_id.lower() in _LISTED_LOCAL
 
 
 class UnknownUserModelError(ValueError):
