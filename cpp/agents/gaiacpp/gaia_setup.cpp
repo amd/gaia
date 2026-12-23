@@ -153,7 +153,7 @@ int savedWindow(const std::string& modelId) {
             if (const int n = positiveInt(*sizes, name.c_str())) return n;
             throw std::invalid_argument("GAIA's settings at " + path.u8string() + ": the size for " + name +
                                         " in \"context_sizes\" must be a positive whole number of tokens, got " +
-                                        size.dump() + ". Choose a size for it under Settings > Agent.");
+                                        size.dump() + ". Choose a size for it under Settings > Models.");
         }
         return 0;
     }
@@ -589,7 +589,7 @@ int localWindowFor(LemonadeClient& client, const std::string& modelId, int autom
     if (!pinned && chosen < floor) {
         throw std::invalid_argument("The context size chosen for " + modelId + " (" + std::to_string(chosen) +
                                     " tokens) is below its " + std::to_string(floor) +
-                                    "-token minimum. Choose another size, or Automatic, in Settings > Agent.");
+                                    "-token minimum. Choose another size, or Automatic, in Settings > Models.");
     }
     const int trained = listed ? positiveInt(*entry, "max_context_window") : 0;
     if (trained > 0 && chosen > trained) {
