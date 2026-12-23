@@ -369,9 +369,15 @@ PRs.
    Then launch it from a **fresh** home:
    `launch_isolated.py start --app <wt>/src/gaia/apps/webui/node_modules/electron/dist/electron.exe --electron-app <wt>/src/gaia/apps/webui --wheel <wt>/dist/amd_gaia-*.whl --home ...`
 
-   This covers frontend and backend fixes. The flagship agent ships as a downloaded
-   binary, so agent-side fixes aren't in this build: mark those "retest on the next
-   RC", not passed.
+   This covers frontend and backend fixes. The flagship agent is a separate program: build
+   `gaiacpp` from the same branch and start the app with `GAIA_GAIACPP_PATH` set to it, or
+   the downloaded one answers and agent fixes look broken. Check the running `gaiacpp`'s
+   path before you judge one. Retest every finding here, **and count the questions again**:
+   rc13's merged build showed eight permission cards where each fix alone looked fine.
+
+   **When the same test is red on several PRs, look at `main` first.** Two changes that each
+   passed can break it together, such as one renaming a Settings page while the other names
+   the old one. Fix that in a PR of its own and say it merges first.
 2. **Authoritative retest.** Once the PRs are merged, retest the packaged build users
    will get. That means the next RC (ask the person to cut one; this skill never tags),
    or a `build-installers.yml` run on `main`

@@ -50,7 +50,9 @@ whenever a person finds a bug the pass missed.
   "GAIA stopped" dialog. Every control its text names (such as Try again) exists, and
   so does the note shown after Restart GAIA, in both languages (#6588).
 - The tray and taskbar icons are correct.
-- After a relaunch, the app reopens on the last model and the last chat.
+- After a relaunch, the app reopens on the last model and the last chat, at the same zoom.
+  The backend's port changes on each start, so anything the page stores by address is lost.
+  Then put a word and a huge number in the saved value: the window still opens usable.
 - Start GAIA in the tray (sign-in start), never open the window, and ask it from another
   surface to click something in GAIA Browser. The click must arrive; a page that was never
   shown takes none.
@@ -107,7 +109,9 @@ whenever a person finds a bug the pass missed.
 - **Ask for the same thing many times over, and count.** One file works; eight in one
   folder once raised 17 permission questions and a ragged wall of eight cards. Try 8
   and 30 files (create, read, rename, delete), two folders, and some that already
-  exist. One job asks once. Record `permission_cards` and `cards_on_screen`.
+  exist. One job asks once. Record `permission_cards` and `cards_on_screen`. **Do it in the
+  chat's default folder too** (`~/.gaia/documents`): rc13 asked once anywhere else and
+  eight times there, and every test had used another folder.
 - **A locked file is a question, not a puzzle.** Ask about a password-protected PDF or
   workbook: GAIA asks for the password and never tries guesses.
 - **Permission cards read true.** Run a job whose script has odd characters (`)/n)`, `2>nul`,
@@ -119,6 +123,12 @@ whenever a person finds a bug the pass missed.
   another. Every fact right, the missing one named, the order refused, Stop lands at once.
 - **An online reply that times out or drops** before any text is tried again, and if it
   still fails the message is a plain sentence, never "CURL error".
+- **Half a reply is not an answer.** From a fake provider, send some words and end the
+  stream with no `finish_reason` and no `[DONE]`. GAIA says it was cut off and `-p` exits
+  non-zero. rc13 printed "The heron walked" with exit code 0.
+- **GAIA knows its own app.** Ask how to do three things the app can do (make text bigger,
+  find a setting, stop a reminder), then follow each answer literally. Do the same with the
+  fix an error names: a page that was renamed is a dead end.
 - Save a file, then ask about it within two seconds. GAIA must read the new text.
 - Change one line of an installed skill, then damage its lock record. Both are refused with
   the command that repairs them. Use a skill that is not built in: the built-in copy wins.
