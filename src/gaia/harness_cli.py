@@ -48,6 +48,7 @@ GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
     "--no-memory": False,
     "--no-resend-reasoning": False,
     "--no-vision": False,
+    "--prompt-size": True,
     "--provider": True,
     "--reasoning-budget": True,
     "--reasoning-effort": True,
