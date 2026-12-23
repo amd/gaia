@@ -523,6 +523,8 @@ All tools exposed by the MCP server are automatically registered under the namin
 
 Each discovered tool is registered with `ToolPolicy::CONFIRM` — the user is asked before it runs — **unless the server proves it read-only** (`annotations.readOnlyHint == true` *and* no state-changing verb in the tool name). MCP tool names are chosen by the server, so a static allowlist can never gate them; this classifier is what stops injected content from driving an `mcp_*_delete_file` call. A headless agent (`silentMode = true`) has no confirmation callback and is therefore denied every gated MCP tool; see the [Security Guide](../docs/cpp/security.mdx) for how to opt in deliberately, including a server entry's `"alwaysAllow"` globs, which pre-approve that server's own tools by name (C++ only; the Python agent ignores the key and keeps asking).
 
+A stdio server may also ask the user a yes-or-no question during a call (MCP elicitation, form mode). The client offers that capability only once `Agent::setMcpQuestionPrompt()` (or `MCPClient::setElicitationHost()`) names who answers; the `gaiacpp` agent shows it as an approval card that only a person can answer and declines when nobody can be asked. A form that needs more than a yes or a no is declined, and HTTP servers are not offered the capability. See the [Security Guide](../docs/cpp/security.mdx).
+
 ---
 
 ## Text Extraction and Chunking

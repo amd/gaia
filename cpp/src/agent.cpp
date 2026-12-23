@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/agent.h"
+#include "gaia/approval_text.h"
 #include "gaia/context_eviction.h"
 #include "gaia/context_load.h"
 #include "gaia/history_summary.h"
@@ -379,6 +380,14 @@ Agent::Agent(const AgentConfig& config)
     if (!config_.silentMode) {
         tools_.setConfirmCallback([this](const std::string& tool, const json& args) {
             releaseNpu();
+            if (tool == kMcpQuestionPrompt) {
+                // Not a tool: the server's question is the card, and there is no "always".
+                std::cerr << "\n" << approvalSummary(tool, args) << "\n  [1] Allow once\n  [2] Deny\n  Choice: "
+                          << std::flush;
+                std::string input;
+                if (!std::getline(std::cin, input)) return ToolConfirmResult::UNATTENDED;
+                return input == "1" ? ToolConfirmResult::ALLOW_ONCE : ToolConfirmResult::DENY;
+            }
             const ToolInfo* info = tools_.findTool(tool);
             return promptStdinConfirm(tool, info && offersAlways(*info, args));
         });
@@ -3370,6 +3379,7 @@ bool Agent::connectMcpServer(const std::string& name, const json& config, std::s
         console_->printError("Error connecting to MCP server '" + name + "': " + why);
         return false;
     }
+    answerMcpQuestions(*client);
     try {
         if (!client->connect()) {
             why = client->lastError();
@@ -3451,6 +3461,37 @@ bool Agent::connectMcpServer(const std::string& name, const json& config, std::s
         console_->printError("Error connecting to MCP server '" + name + "': " + why);
         return false;
     }
+}
+
+void Agent::answerMcpQuestions(MCPClient& client) {
+    if (!mcpQuestionAsk_) return;
+    MCPElicitationHost host;
+    host.ask = [this](const MCPElicitation& question) -> MCPElicitationAnswer {
+        const std::string asked = "MCP server '" + visible(question.server, Shown::Name) +
+                                  "' asked the user to confirm something during this call, ";
+        if (cancelRequested()) return {MCPElicitationAction::Cancel, ""};
+        const ToolConfirmResult said =
+            mcpQuestionAsk_ ? mcpQuestionAsk_(kMcpQuestionPrompt, {{"server", question.server},
+                                                                    {"message", question.message},
+                                                                    {"confirms", question.confirms}})
+                            : ToolConfirmResult::UNATTENDED;
+        // A stop that lands while the card is open wins over its answer.
+        if (cancelRequested()) return {MCPElicitationAction::Cancel, ""};
+        if (said == ToolConfirmResult::ALLOW_ONCE || said == ToolConfirmResult::ALWAYS_ALLOW) {
+            return {MCPElicitationAction::Accept, ""};
+        }
+        if (said == ToolConfirmResult::DENY) {
+            return {MCPElicitationAction::Decline,
+                    asked + "and the user said no. Do not retry it or reach the same result another way; tell "
+                            "the user it was not done."};
+        }
+        const std::string nobody = asked + "but nobody could be asked or nobody answered, so the server was told no.";
+        console_->printWarning(nobody);
+        return {MCPElicitationAction::Decline,
+                nobody + " Tell the user it needs their own yes, in a chat where they can answer."};
+    };
+    host.refused = [this](const std::string& line) { console_->printWarning(line); };
+    client.setElicitationHost(std::move(host));
 }
 
 bool Agent::connectMcpServerById(const std::string& id) {
@@ -3542,6 +3583,7 @@ bool Agent::reconnectMcpServer(const std::string& name) {
         auto client = std::make_unique<MCPClient>(
             MCPClient::fromConfig(name, cfgIt->second, 30, debugMode));
         client->setCancelCheck([this] { return cancelRequested(); });
+        answerMcpQuestions(*client);
         if (!client->connect()) {
             if (cancelRequested()) return false;  // stopped, not failed
             console_->printError("MCP reconnect failed for '" + name + "': " + client->lastError());

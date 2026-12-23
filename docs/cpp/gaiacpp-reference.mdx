@@ -360,6 +360,8 @@ A flag beats the variable. The library's `Agent` constructor applies `GAIA_BASE_
 
 An `env` or `headers` value can also be `{"$keyring": "gaia.connections:<connector>:<KEY>"}`: the secret is read from the OS keyring and kept in memory only.
 
+A stdio server may ask you a yes-or-no question in the middle of a call (MCP elicitation). It arrives as an approval card that only you can answer, whatever `alwaysAllow` or full access cover; a `-p` run answers no. See [When an MCP server asks you to confirm](/cpp/security#when-an-mcp-server-asks-you-to-confirm).
+
 An entry that is itself wrong (a key of the wrong type, a `timeout` out of range) stops start-up with the server, the key and the file named, even when the entry says `"optional": true`: `optional` covers a server that can't be reached, not a mistake in the file.
 
 ## Built-in tools

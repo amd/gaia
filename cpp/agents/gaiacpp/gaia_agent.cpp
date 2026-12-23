@@ -86,6 +86,11 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     setPinsConversationSlot(true);
     // An "always" answer lasts for this run: a saved one would outlive the chat that gave it.
     setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
+    // An MCP server's question goes to the approval card, and only where a person reads cards.
+    setMcpQuestionPrompt([this](const std::string& prompt, const json& args) {
+        if (options_.unattended || (unattendedCheck_ && unattendedCheck_())) return ToolConfirmResult::UNATTENDED;
+        return toolRegistry().askPerson(prompt, args);
+    });
     if (options_.skills) {
         skills_ = std::make_unique<SkillLibrary>(gaiacppSkillRoots());
         setSkillLoader(skills_.get());

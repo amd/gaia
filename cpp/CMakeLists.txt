@@ -717,6 +717,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_windows_file_names.cpp
         tests/test_mcp_http.cpp
         tests/test_mcp_liveness.cpp
+        tests/test_mcp_elicitation.cpp
         tests/test_agent_resilience.cpp
         tests/test_context_eviction.cpp
         tests/test_context_eviction_adversarial.cpp

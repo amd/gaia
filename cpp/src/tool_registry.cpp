@@ -1162,6 +1162,10 @@ void ToolRegistry::setConfirmCallback(ToolConfirmCallback cb) {
     confirmCallback_ = std::move(cb);
 }
 
+ToolConfirmResult ToolRegistry::askPerson(const std::string& prompt, const json& args) const {
+    return confirmCallback_ ? confirmCallback_(prompt, args) : ToolConfirmResult::UNATTENDED;
+}
+
 void ToolRegistry::setDefaultPolicy(ToolPolicy policy) {
     defaultPolicy_ = policy;
 }
