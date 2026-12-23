@@ -4,16 +4,19 @@
 #include <gtest/gtest.h>
 
 #include "support/env.h"
+#include <gaia/database.h>
 #include <gaia/memory_store.h>
 #include <gaia/secrets.h>
 #include <gaia/tool_registry.h>
 
+#include <atomic>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <random>
 #include <sstream>
 #include <stdexcept>
+#include <thread>
 
 using namespace gaia;
 namespace fs = std::filesystem;
@@ -2374,6 +2377,150 @@ TEST(MemoryStoreTest, AStoreTooOldToShareSaysHowToUpdateIt) {
         FAIL() << "a v1 store was opened";
     } catch (const std::runtime_error& e) {
         EXPECT_NE(std::string(e.what()).find("gaia memory status"), std::string::npos) << e.what();
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+namespace {
+
+// A memory file as GAIA wrote it at schema `version` (2 to 8), with one fact, one turn and one tool call.
+void writeOldStore(const fs::path& db, int version) {
+    Database raw(db.string());
+    raw.execute(
+        "CREATE TABLE schema_version (version INTEGER NOT NULL, migrated_at TEXT NOT NULL);"
+        "CREATE TABLE conversations (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, "
+        "role TEXT NOT NULL, content TEXT NOT NULL, context TEXT DEFAULT 'global', timestamp TEXT NOT NULL, "
+        "consolidated_at TEXT);"
+        "CREATE VIRTUAL TABLE conversations_fts USING fts5(content, content=conversations, content_rowid=id, "
+        "tokenize='porter unicode61');"
+        "CREATE TRIGGER conv_fts_ai AFTER INSERT ON conversations BEGIN "
+        "INSERT INTO conversations_fts(rowid, content) VALUES (new.id, new.content); END;"
+        "CREATE TABLE knowledge (id TEXT PRIMARY KEY, category TEXT NOT NULL, content TEXT NOT NULL, domain TEXT, "
+        "source TEXT NOT NULL DEFAULT 'tool', confidence REAL DEFAULT 0.5, metadata TEXT, "
+        "use_count INTEGER DEFAULT 0, context TEXT DEFAULT 'global', sensitive INTEGER DEFAULT 0, entity TEXT, "
+        "created_at TEXT NOT NULL, updated_at TEXT NOT NULL, last_used TEXT, due_at TEXT, reminded_at TEXT, "
+        "embedding BLOB, superseded_by TEXT);"
+        "CREATE VIRTUAL TABLE knowledge_fts USING fts5(content, domain, category, tokenize='porter unicode61');"
+        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);"
+        "CREATE TABLE tool_history (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, "
+        "tool_name TEXT NOT NULL, args TEXT, result_summary TEXT, success INTEGER NOT NULL, error TEXT, "
+        "duration_ms INTEGER, timestamp TEXT NOT NULL);");
+    if (version >= 4) {
+        raw.execute(
+            "CREATE TABLE skill_deltas (id TEXT PRIMARY KEY, base_name TEXT NOT NULL, base_root TEXT, "
+            "base_version TEXT, scope TEXT NOT NULL, kind TEXT NOT NULL, learn_tier INTEGER NOT NULL DEFAULT 3, "
+            "anchor_section TEXT NOT NULL, anchor_digest TEXT NOT NULL, payload TEXT NOT NULL, "
+            "provenance TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'staged', "
+            "success_count INTEGER NOT NULL DEFAULT 0, attempt_count INTEGER NOT NULL DEFAULT 0, embedding BLOB, "
+            "superseded_by TEXT, created_at TEXT NOT NULL, approved_at TEXT, last_used_at TEXT)");
+    }
+    if (version >= 6) {
+        raw.execute(
+            "CREATE TABLE forgotten (id INTEGER PRIMARY KEY AUTOINCREMENT, content TEXT NOT NULL, category TEXT, "
+            "sensitive INTEGER NOT NULL DEFAULT 0, forgotten_at TEXT NOT NULL);"
+            "CREATE TABLE deleted_sessions (session_id TEXT PRIMARY KEY, deleted_at TEXT NOT NULL);");
+    }
+    if (version >= 7) raw.execute("ALTER TABLE knowledge ADD COLUMN decayed_at TEXT");
+    if (version >= 8) raw.execute("ALTER TABLE tool_history ADD COLUMN executed INTEGER NOT NULL DEFAULT 1");
+    raw.prepare("INSERT INTO schema_version VALUES (?, '2026-01-01T00:00:00-08:00')").bindAll(version).execute();
+    raw.execute(
+        "INSERT INTO knowledge (rowid, id, category, content, created_at, updated_at) VALUES "
+        "(1, 'old-1', 'fact', 'The kayak is stored in Astoria', '2026-01-01T00:00:00-08:00', "
+        "'2026-01-01T00:00:00-08:00');"
+        "INSERT INTO knowledge_fts (rowid, content, domain, category) VALUES "
+        "(1, 'The kayak is stored in Astoria', '', 'fact');"
+        "INSERT INTO conversations (session_id, role, content, timestamp) VALUES "
+        "('old-chat', 'user', 'Plan the Astoria trip', '2026-01-01T00:00:00-08:00');"
+        "INSERT INTO tool_history (session_id, tool_name, success, timestamp) VALUES "
+        "('old-chat', 'file_read', 1, '2026-01-01T00:00:00-08:00');");
+}
+
+int stampOf(Database& raw) {
+    auto s = raw.prepare("SELECT MAX(version) FROM schema_version");
+    EXPECT_TRUE(s.step());
+    return s.columnInt(0);
+}
+
+}  // namespace
+
+TEST(MemoryStoreTest, AnOlderMemoryFileRecordsToolCallsAndKeepsItsRows) {
+    for (const int version : {2, 5, 7, 8}) {
+        SCOPED_TRACE("schema v" + std::to_string(version));
+        const fs::path dir = freshDir();
+        const fs::path db = dir / "memory.db";
+        writeOldStore(db, version);
+        {
+            MemoryStore m(db.string());
+            EXPECT_NO_THROW(m.logToolCall("new-chat", "bash_execute", {{"command", "ls"}}, "denied", false, false));
+            EXPECT_EQ(m.recall("kayak").size(), 1u);
+            EXPECT_EQ(m.searchConversations("Astoria", 0, 5).size(), 1u);
+            EXPECT_FALSE(m.remember("The paddle is stored in Newport").empty());
+        }
+        { MemoryStore again(db.string()); }
+        {
+            Database raw(db.string());
+            EXPECT_TRUE(raw.columnExists("knowledge", "decayed_at"));
+            EXPECT_TRUE(raw.columnExists("knowledge", "fact_id"));
+            // The rest of each upgrade rewrites rows and is the Python store's, so its stamp stays.
+            EXPECT_EQ(stampOf(raw), version);
+            ASSERT_TRUE(raw.columnExists("tool_history", "executed"));
+            auto s = raw.prepare("SELECT session_id, executed FROM tool_history ORDER BY id");
+            ASSERT_TRUE(s.step());
+            EXPECT_EQ(s.columnText(0), "old-chat");
+            EXPECT_EQ(s.columnInt(1), 1);
+            ASSERT_TRUE(s.step());
+            EXPECT_EQ(s.columnText(0), "new-chat");
+            EXPECT_EQ(s.columnInt(1), 0);
+        }
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+    }
+}
+
+TEST(MemoryStoreTest, ACurrentMemoryFileOpensWhileAnotherProcessIsWriting) {
+    const fs::path dir = freshDir();
+    const fs::path db = dir / "memory.db";
+    { MemoryStore m(db.string()); }
+    {
+        Database raw(db.string());
+        Transaction writing(raw, Transaction::Behavior::Immediate);
+        EXPECT_NO_THROW(MemoryStore(db.string()));
+    }
+    Database raw(db.string());
+    EXPECT_EQ(stampOf(raw), 9);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+TEST(MemoryStoreTest, AnOlderMemoryFileOpenedByManyAtOnceIsUpgradedOnce) {
+    const fs::path dir = freshDir();
+    const fs::path db = dir / "memory.db";
+    writeOldStore(db, 7);
+    constexpr int kOpeners = 8;
+    std::vector<std::string> failures(kOpeners);
+    std::atomic<int> ready{0};
+    std::vector<std::thread> openers;
+    for (int i = 0; i < kOpeners; ++i) {
+        openers.emplace_back([&, i] {
+            ++ready;
+            while (ready.load() < kOpeners) std::this_thread::yield();
+            try {
+                MemoryStore m(db.string());
+                m.logToolCall("chat-" + std::to_string(i), "file_read", json::object(), "ok", true);
+            } catch (const std::exception& e) {
+                failures[static_cast<size_t>(i)] = e.what();
+            }
+        });
+    }
+    for (auto& t : openers) t.join();
+    for (const auto& failure : failures) EXPECT_EQ(failure, "");
+    {
+        Database raw(db.string());
+        auto s = raw.prepare("SELECT COUNT(*) FROM tool_history");
+        ASSERT_TRUE(s.step());
+        EXPECT_EQ(s.columnInt(0), kOpeners + 1);
+        EXPECT_EQ(stampOf(raw), 7);
     }
     std::error_code ec;
     fs::remove_all(dir, ec);
