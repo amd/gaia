@@ -1432,9 +1432,11 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             // Only thinking had arrived: no answer text would repeat, so it can be sent again.
             if (!dropped.empty() && stripReasoning(accumulated).empty()) throw;
             throw PartialStreamError(
-                std::string("The model's reply was cut off after part of it was already shown (") + e.what() +
-                "). The request was not sent again, because the text already shown would repeat. "
-                "Check the connection to the model server, then send your message again.",
+                // Unattended, nobody saw the text, and the request is sent again.
+                cfg.headless ? std::string("The model's reply was cut off before it was finished (") + e.what() + ")"
+                             : std::string("The model's reply was cut off after part of it was already shown (") + e.what() +
+                                   "). The request was not sent again, because the text already shown would repeat. "
+                                   "Check the connection to the model server, then send your message again.",
                 accumulated, dropped.empty() ? replyCutCause(e, cfg.baseUrl) : dropped, !dropped.empty());
         }
 
@@ -4211,7 +4213,10 @@ std::string Agent::providerDropCause(const std::exception& e, const AgentConfig&
     if (!who.empty()) {
         // The provider's own address: the connection that broke was the one to it.
         const auto* http = dynamic_cast<const HttpError*>(&e);
-        if (!http || http->transport() != TransportFailure::Dropped) return "";
+        if (!http || (http->transport() != TransportFailure::Dropped &&
+                      http->transport() != TransportFailure::EndedEarly)) {
+            return "";
+        }
         if (who == "Fireworks") who = cloudProviderPhrase("fireworks");
     } else {
         const RelayedFault* fault = relayedFault(e);

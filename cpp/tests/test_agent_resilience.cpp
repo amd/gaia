@@ -2403,6 +2403,88 @@ TEST(AgentStreaming, AHeadlessRunWhoseReplyKeepsBreakingOffFailsWithTheCause) {
     EXPECT_FALSE(r.contains("reply_cut"));
 }
 
+// A proxy whose upstream died ends the reply cleanly, with neither a finish_reason nor [DONE].
+TEST(AgentStreaming, AReplyThatEndsUnfinishedKeepsItsTextAndSaysItStoppedEarly) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream("data: " + delta({{"content", "The heron walked"}}).dump() + "\n\n");
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.llmRetries = 2;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const json r = agent.processQuery("Write a long story.");
+    EXPECT_EQ(mock.requestCount(), 1) << "a second send would show the first words twice";
+    EXPECT_EQ(r["status"], "error");
+    EXPECT_EQ(r["result"], "This answer was cut off before it was finished. What was already written is kept above. "
+                           "Send your message again.");
+    ASSERT_TRUE(r.contains("reply_cut")) << r.dump();
+    EXPECT_EQ(r["reply_cut"]["text"], "The heron walked");
+    EXPECT_NE(r["reply_cut"]["detail"].get<std::string>().find("no finish_reason and no [DONE]"), std::string::npos)
+        << r.dump();
+}
+
+TEST(AgentStreaming, AReplyThatEndsUnfinishedWithNothingShownIsAskedForAgain) {
+    const struct { json piece; bool headless; } cases[] = {
+        {{{"reasoning_content", "Let me think"}}, false},
+        {{{"reasoning_content", "Let me think"}}, true},
+        {{{"content", "The heron walked"}}, true}};
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.piece.dump());
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        mock.pushSseStream("data: " + delta(c.piece).dump() + "\n\n");
+        mock.pushSseStream(sse({delta({{"content", "The heron walked away."}}, "stop")}));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.streaming = true;
+        cfg.headless = c.headless;
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        cfg.llmRetries = 1;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("Write a story.");
+        EXPECT_EQ(r["status"], "success") << r.dump();
+        EXPECT_EQ(r["result"], "The heron walked away.");
+        EXPECT_EQ(r["llm_retries"], 1);
+        EXPECT_EQ(mock.requestCount(), 2);
+    }
+}
+
+TEST(AgentStreaming, AHeadlessRunWhoseReplyKeepsEndingUnfinishedFails) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream("data: " + delta({{"content", "The heron walked"}}).dump() + "\n\n");
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.headless = true;
+    cfg.llmRetries = 0;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const json r = agent.processQuery("Write a long story.");
+    EXPECT_EQ(r["status"], "error") << "gaiacpp -p exits non-zero on it";
+    const std::string why = r["result"];
+    EXPECT_NE(why.find("cut off before it was finished"), std::string::npos) << why;
+    EXPECT_EQ(why.find("not sent again"), std::string::npos) << "an unattended run does send it again: " << why;
+}
+
+TEST(AgentStreaming, AFinishReasonOrDoneAloneEndsAnAnswerNormally) {
+    const std::string text = "data: " + delta({{"content", "The heron walked."}}).dump() + "\n\n";
+    for (const std::string& end : {"data: " + delta(json::object(), "stop").dump() + "\n\n", std::string("data: [DONE]\n\n")}) {
+        SCOPED_TRACE(end);
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        mock.pushSseStream(text + end);
+        AgentConfig cfg = cfgFor(mock);
+        cfg.streaming = true;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("Write a story.");
+        EXPECT_EQ(r["status"], "success") << r.dump();
+        EXPECT_EQ(r["result"], "The heron walked.");
+        EXPECT_EQ(mock.requestCount(), 1);
+    }
+}
+
 namespace {
 // Lemonade's error events when its connection to a cloud provider drops, before and during a reply.
 const std::string kProviderClosedBeforeReply =
