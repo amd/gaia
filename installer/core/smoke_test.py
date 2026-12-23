@@ -62,6 +62,9 @@ if sys.platform == "win32":
 #: The hub agents run as their own binaries; the core must not carry them.
 NOT_BUNDLED = ["gaiapy", "torch", "PyInstaller"]
 HEALTH_TIMEOUT_S = 90
+#: Waits of 0.5, 1, 2, 4 and 8 s between tries, 15.5 s in all.
+UNLINK_ATTEMPTS = 6
+ERROR_SHARING_VIOLATION = 32
 
 #: One MCP ``initialize`` request; a stdio server answers it, then exits at EOF.
 MCP_INITIALIZE = json.dumps(
@@ -255,6 +258,27 @@ def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
+
+
+def unlink_when_released(path: Path) -> None:
+    """Delete *path*; a virus scan can hold an exe open just after it has run."""
+    for attempt in range(1, UNLINK_ATTEMPTS + 1):
+        try:
+            path.unlink()
+            return
+        except PermissionError as e:
+            if (
+                getattr(e, "winerror", None) != ERROR_SHARING_VIOLATION
+                or attempt == UNLINK_ATTEMPTS
+            ):
+                raise
+            wait = 0.5 * 2 ** (attempt - 1)
+            print(
+                f"      {path} is in use (try {attempt} of {UNLINK_ATTEMPTS}); "
+                f"trying again in {wait:g}s",
+                flush=True,
+            )
+            time.sleep(wait)
 
 
 def throwaway_env(home: Path) -> dict:
@@ -455,7 +479,7 @@ class Smoke:
                 check=False,
             )
         finally:
-            mcp.unlink()
+            unlink_when_released(mcp)
         self.check(
             "runs as gaia-mcp under that name",
             result.returncode == 0 and "MCP Bridge" in result.stdout,
