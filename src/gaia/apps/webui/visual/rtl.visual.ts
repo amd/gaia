@@ -1329,6 +1329,58 @@ for (const locale of ['ar', 'en']) {
     }
 }
 
+// Twins show a time beside the title; hovering one once wrapped the time under it and moved every row below.
+const TWIN_TITLES = ['Trip plan', 'Kestrel trail notes', 'Weekly grocery plan', 'Volunteer email to the crew', 'Rainier weather for the weekend trip'];
+
+for (const locale of ['en', 'ar']) {
+    for (const width of [260, 200]) {
+        test(`hovering or focusing a chat row never changes its height or moves the rows below at ${width}px (${locale})`, async ({ page }) => {
+            const sessions = TWIN_TITLES.flatMap((title, i) => [0, 1].map((n) => ({
+                ...SESSIONS[1],
+                id: `a1b2c3d4-0000-4000-8000-0000000001${i}${n}`,
+                title,
+                updated_at: new Date(NOW.getTime() - (i * 2 + n + 1) * 7 * 60_000).toISOString(),
+            })));
+            await page.addInitScript((w) => localStorage.setItem('gaia-chat-sidebar-width', String(w)), width);
+            await open(page, '', locale, async (p) => {
+                await p.route((url) => url.pathname === '/api/sessions', (route) => (route.request().method() === 'GET'
+                    ? route.fulfill({ json: { sessions, total: sessions.length } })
+                    : route.fallback()));
+            });
+            const rows = page.locator('.sb-row');
+            await expect(rows).toHaveCount(sessions.length);
+            await expect(page.locator('.sb-row-time')).toHaveCount(sessions.length);
+            // Measured from the first row, since hovering a low row may scroll the list.
+            const boxes = () => rows.evaluateAll((els) => els.map((e) => {
+                const r = e.getBoundingClientRect();
+                return { top: Math.round(r.top - els[0].getBoundingClientRect().top), height: Math.round(r.height) };
+            }));
+            const rest = await boxes();
+            const moved: string[] = [];
+            for (let i = 0; i < sessions.length; i++) {
+                const row = rows.nth(i);
+                for (const how of ['hover', 'focus'] as const) {
+                    if (how === 'hover') await row.hover();
+                    else await row.locator('.sb-row-main').focus();
+                    await expect(row.locator('.sb-row-delete')).toBeVisible();
+                    if (i === 6 && how === 'hover') await shot(page, `sidebar-twin-row-hover-${width}-${locale}`);
+                    const now = await boxes();
+                    if (JSON.stringify(now) !== JSON.stringify(rest)) moved.push(`${how} "${sessions[i].title}": ${JSON.stringify(rest)} -> ${JSON.stringify(now)}`);
+                    const overlap = await row.evaluate((li) => {
+                        const title = li.querySelector('.sb-row-title')!.getBoundingClientRect();
+                        const actions = li.querySelector('.sb-row-actions')!.getBoundingClientRect();
+                        return Math.min(title.right, actions.right) - Math.max(title.left, actions.left);
+                    });
+                    expect(overlap, `rename, pin and delete cover "${sessions[i].title}"`).toBeLessThanOrEqual(0);
+                    await page.mouse.move(width + 400, 450);
+                    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+                }
+            }
+            expect(moved, 'a hovered or focused row changed height or moved another row').toEqual([]);
+        });
+    }
+}
+
 const NEXT_CHAT = SESSIONS[1];
 const NEXT_CHAT_MESSAGES = {
     ...MESSAGES,

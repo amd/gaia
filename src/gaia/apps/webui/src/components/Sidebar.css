@@ -243,12 +243,13 @@
 }
 .sb-row.is-active .sb-row-title { font-weight: var(--fw-title); }
 
-/* Hidden, they leave the title the whole row; shown, they take room from it rather
-   than cover it, since a Latin title in an Arabic row starts on their side. */
+/* They lie over the title's line, never in the flow, so showing them can't move a row.
+   The title gives way to them rather than run under them (see .sb-row-title below). */
 .sb-row-actions {
     position: absolute;
-    inset-block: 0;
+    inset-block-start: 0;
     inset-inline-end: 0;
+    block-size: calc(var(--fs-body) * 1.4 + 18px);
     display: flex;
     flex: none;
     align-items: center;
@@ -258,13 +259,13 @@
 
 .sb-row:hover .sb-row-actions,
 .sb-row:focus-within .sb-row-actions {
-    position: static;
     opacity: 1;
     pointer-events: auto;
 }
 
 .sb-row-actions.is-editing {
     position: static;
+    block-size: auto;
 }
 
 .sb-row-main {
@@ -314,6 +315,17 @@
     text-overflow: clip;
     animation: fade-cut-inline both;
     animation-timeline: scroll(self inline);
+}
+/* Room for rename, pin and delete, since a Latin title in an Arabic row starts on their
+   side. A percentage of the name doesn't count toward its own width, so the time beside
+   the title wraps exactly as it did before the pointer came. */
+.sb-row:hover .sb-row-title,
+.sb-row:focus-within .sb-row-title {
+    max-width: calc(100% - 81px);
+}
+.sb-row:hover .sb-row-icon + .sb-row-title,
+.sb-row:focus-within .sb-row-icon + .sb-row-title {
+    max-width: calc(100% - 99px);
 }
 /* dir="auto" gives each title and snippet its own text order, so the fade lands at the
  * end of its own text. The row, not the text, decides the side it sits on. */
