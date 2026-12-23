@@ -21,6 +21,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any, Dict, List, Optional
 
+from gaia.llm.pricing import PRICES_AS_OF
 from gaia.logger import get_logger
 
 log = get_logger(__name__)
@@ -31,7 +32,7 @@ ALLOWED_MONTH_SETTING = "cloud_spend_allowed_month"
 #: Share of the limit at which the UI warns.
 WARN_FRACTION = 0.8
 #: Where the prices come from, shown next to them.
-PRICE_SOURCE = "Fireworks AI list price, checked 2026-12-14"
+PRICE_SOURCE = f"Fireworks AI list price, checked {PRICES_AS_OF}"
 
 
 def current_month(now: Optional[dt.datetime] = None) -> str:

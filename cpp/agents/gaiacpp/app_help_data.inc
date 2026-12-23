@@ -5309,7 +5309,7 @@ constexpr SectionEntry kSections[] = {
          "output tokens 93.0k\n"
          "\n"
          "  cost          $1.4083 USD  (input $0.3921 + cached $0.2521 + output $0.4092)\n"
-         "                published rates as of 2026-09-13\n"
+         "                published rates as of 2026-12-22\n"
          "```\n"
          "\n"
          "Two things that line is careful about, because a cost readout that gets them wrong\n"
@@ -5331,7 +5331,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"tui",
      "Terminal UI \342\200\272 What a session costs \342\200\272 Rates, and setting your own",
-     "Rates for the models GAIA ships are built in, and every dollar figure is printed with\n"
+     "Rates for the Fireworks models GAIA prices are built in, and every dollar figure is printed with\n"
          "the date they were read, so a stale card is visible rather than silent. A model with\n"
          "no published rate shows tokens and no dollars \342\200\224 an absent figure sends you to look it\n"
          "up, where a guessed one quietly prices your month wrong.\n"
