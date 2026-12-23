@@ -7,7 +7,7 @@
  */
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Check, Info, Keyboard, List, Mic, MicOff, Pause, Square, Volume2, Wrench, X } from 'lucide-react';
+import { Check, Info, Keyboard, List, Mic, MicOff, Pause, ShieldQuestion, Square, Volume2, Wrench, X } from 'lucide-react';
 import { useEscapeToClose } from '../../hooks/useEscapeToClose';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { useT } from '../../i18n/useT';
@@ -61,6 +61,9 @@ function Captions() {
 }
 
 function LogRow({ row }: { row: VoiceLogRow }) {
+    const t = useT();
+    const waiting = useVoiceStore((s) => s.waiting) && row.kind === 'tool' && !row.done;
+    const label = waiting ? t('activity.waiting') : row.label;
     if (row.kind === 'answer') {
         return <div className="vs-result"><RenderedContent content={row.text} /></div>;
     }
@@ -73,11 +76,11 @@ function LogRow({ row }: { row: VoiceLogRow }) {
                     <span className="vs-call">
                         <span className="vs-call-fn">
                             <span className="vs-call-st" aria-hidden="true">
-                                {row.done ? (row.ok === false ? <X size={13} className="is-failed" /> : <Check size={13} className="is-ok" />) : <i className="vs-spin" />}
+                                {row.done ? (row.ok === false ? <X size={13} className="is-failed" /> : <Check size={13} className="is-ok" />) : waiting ? <ShieldQuestion size={13} /> : <i className="vs-spin" />}
                             </span>
                             <bdi dir="ltr">{row.tool}</bdi>
                         </span>
-                        {row.label && <span className="vs-call-args"><bdi>{row.label}</bdi></span>}
+                        {label && <span className="vs-call-args"><bdi>{label}</bdi></span>}
                         {row.result && <span className={`vs-call-res${row.ok === false ? ' is-failed' : ''}`}><bdi>{row.result}</bdi></span>}
                     </span>
                     {row.image && <img className="vs-shot" src={`/api/files/image?path=${encodeURIComponent(row.image)}`} alt="" />}
@@ -92,7 +95,6 @@ function LogRow({ row }: { row: VoiceLogRow }) {
 function WorkLog({ sheet, onClose }: { sheet: boolean; onClose?: () => void }) {
     const t = useT();
     const log = useVoiceStore((s) => s.log);
-    const tools = useVoiceStore((s) => s.tools);
     const listRef = useRef<HTMLDivElement>(null);
     useEffect(() => {
         const el = listRef.current;
@@ -104,7 +106,6 @@ function WorkLog({ sheet, onClose }: { sheet: boolean; onClose?: () => void }) {
                 {sheet && <div className="vs-grab" aria-hidden="true" />}
                 <div className="vs-log-title">
                     <span>{t('voice.did')}</span>
-                    <bdi dir="ltr" className="vs-count">{tools}</bdi>
                     {sheet && (
                         <button type="button" className="vs-icon-btn vs-sheet-close" onClick={onClose} aria-label={t('settings.close')}>
                             <X size={16} />
@@ -127,7 +128,7 @@ export function VoiceScreen({ phone, prompt }: { phone: boolean; prompt?: ReactN
     const status = useVoiceStore((s) => s.status);
     const captions = useVoiceStore((s) => s.captions);
     const hasLog = useVoiceStore((s) => s.log.length > 0);
-    const tools = useVoiceStore((s) => s.tools);
+    const waiting = useVoiceStore((s) => s.waiting);
     const pushToTalk = useVoiceStore((s) => s.pushToTalk);
     const [sheet, setSheet] = useState(false);
     const bigRef = useRef<HTMLButtonElement>(null);
@@ -162,7 +163,10 @@ export function VoiceScreen({ phone, prompt }: { phone: boolean; prompt?: ReactN
     const shownPhase: VoicePhase = failed ? 'paused' : phase;
     const standby = useVoiceStore((s) => s.standby);
     const muted = useVoiceStore((s) => s.muted);
-    const stateKey = `voice.state.${standby && shownPhase === 'listening' ? 'standby' : shownPhase}` as const;
+    const onHold = waiting && shownPhase === 'thinking';
+    const stateKey = onHold
+        ? 'activity.waiting'
+        : `voice.state.${standby && shownPhase === 'listening' ? 'standby' : shownPhase}` as const;
     const level = shownPhase === 'speaking' ? voiceLevels.speech : voiceLevels.mic;
     const englishOnly = !!status && !status.speaks;
     const holdable = pushToTalk && !failed && (phase === 'ptt_idle' || phase === 'listening');
@@ -234,9 +238,9 @@ export function VoiceScreen({ phone, prompt }: { phone: boolean; prompt?: ReactN
                     </span>
                 </div>
                 <div className="vs-center">
-                    <VoiceViz className="vs-viz" state={vizState(phase, failed)} level={level} />
+                    <VoiceViz className="vs-viz" state={onHold ? 'paused' : vizState(phase, failed)} level={level} />
                     <div
-                        className={`vs-state is-${shownPhase}${SHIMMERS.has(shownPhase) ? ' is-live' : ''}`}
+                        className={`vs-state is-${shownPhase}${SHIMMERS.has(shownPhase) && !onHold ? ' is-live' : ''}`}
                         data-word={t.bare(stateKey)}
                         aria-live="polite"
                     >
@@ -252,7 +256,6 @@ export function VoiceScreen({ phone, prompt }: { phone: boolean; prompt?: ReactN
                     <button type="button" className="vs-logbar" onClick={() => setSheet(true)} aria-expanded={sheet}>
                         <List size={14} aria-hidden="true" />
                         <span>{t('voice.did')}</span>
-                        <bdi dir="ltr" className="vs-count">{tools}</bdi>
                     </button>
                 )}
                 <div className="vs-ctl">

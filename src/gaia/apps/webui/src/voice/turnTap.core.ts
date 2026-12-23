@@ -37,9 +37,11 @@ export interface TurnTapOutput {
     /** The line the model wrote before a tool call. */
     statusLine: (text: string) => void;
     toolStarted: (step: AgentStep) => void;
-    toolFinished: (result: string, ok: boolean) => void;
+    toolFinished: (result: string, ok: boolean, event: StreamEvent) => void;
     /** The turn is waiting on a permission prompt or a question card. */
     needsYou: (kind: 'permission' | 'question') => void;
+    /** The turn moved on from that wait. */
+    resumed: () => void;
     /** The answer's detail so far, without the spoken block. */
     detail: (text: string) => void;
     finished: (outcome: TurnOutcome) => void;
@@ -53,6 +55,7 @@ export class VoiceTurnTap {
     private spokenSent = false;
     private completed = false;
     private ended = false;
+    private waiting = false;
     private fatalError = '';
     private refusal = '';
     private stepIds = { current: 0 };
@@ -87,8 +90,16 @@ export class VoiceTurnTap {
         if (detailGrew) this.out.detail(this.detailText);
     }
 
+    /** The agent sends nothing while it waits on the user, so the next event ends the wait. */
+    private resume(): void {
+        if (!this.waiting) return;
+        this.waiting = false;
+        this.out.resumed();
+    }
+
     chunk(event: StreamEvent): void {
         if (this.ended) return;
+        this.resume();
         const content = event.content || '';
         if (!content) return;
         if (event.type !== 'answer') {
@@ -117,6 +128,8 @@ export class VoiceTurnTap {
             if (event.fatal) this.fatalError = event.content || '';
             else this.refusal = event.content || '';
         }
+        const asks = event.type === 'permission_request' || event.type === 'needs_input';
+        if (!asks) this.resume();
         if (event.type === 'commentary') {
             this.restart();
             const line = (event.content || '').trim();
@@ -130,14 +143,15 @@ export class VoiceTurnTap {
             return;
         }
         if (event.type === 'tool_result') {
-            this.out.toolFinished(event.summary || event.title || '', event.success !== false);
+            this.out.toolFinished(event.summary || event.title || '', event.success !== false, event);
             return;
         }
         if (event.type === 'tool_end') {
-            this.out.toolFinished('', event.success !== false);
+            this.out.toolFinished('', event.success !== false, event);
             return;
         }
-        if (event.type === 'permission_request' || event.type === 'needs_input') {
+        if (asks) {
+            this.waiting = true;
             this.out.needsYou(event.type === 'permission_request' ? 'permission' : 'question');
             return;
         }

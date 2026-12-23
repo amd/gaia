@@ -19,6 +19,7 @@ import { useChatStore } from '../stores/chatStore';
 import { useVoiceStore, VOICE_IDLE, type VoiceLogRow, type VoicePhase } from '../stores/voiceStore';
 import { describeFailedTurn, failedTurnDetails, serverMessageText } from '../utils/failedTurn';
 import { log } from '../utils/logger';
+import { toolResultUpdates } from '../utils/toolEvents';
 import { checkVoiceStatus, VoiceReplyInvalidError } from '../utils/voiceReply.core';
 import { createVoiceContext, MicCapture, micErrorCode, micSupported, SpeechPlayer } from './audio';
 import { isVoiceErrorCode, type ServerEvent, type SpeakKind, type VoiceFailure } from './protocol';
@@ -236,7 +237,7 @@ function startTurn(text: string): void {
     live.spokeThisTurn = false;
     live.answerRow = null;
     live.pieces = [];
-    set({ turnRunning: true, phase: 'thinking', caption: null });
+    set({ turnRunning: true, waiting: false, phase: 'thinking', caption: null });
     // A turn outlives the screen when voice mode closes mid-answer; it then writes nothing here.
     const mine = live;
     const own = <A extends unknown[]>(fn: (...args: A) => void) => (...args: A) => { if (live === mine) fn(...args); };
@@ -264,23 +265,34 @@ function startTurn(text: string): void {
             else if (!speaks()) set({ caption: { kind: 'status', text: line, lit: Infinity } });
         }),
         toolStarted: own((step) => {
-            addRow({ kind: 'tool', text: '', tool: step.tool, label: toolRowText(step, getT()), done: false });
-            set((s) => ({ tools: s.tools + 1 }));
+            addRow({ kind: 'tool', text: '', tool: step.tool, step, label: toolRowText(step, getT()), done: false });
         }),
         needsYou: own((kind) => {
             // A permission can be answered out loud; a question card is answered on screen.
             const key = kind === 'permission' ? 'voice.askYesNo' : 'voice.needsYou';
             if (kind === 'permission') setAsking(true);
+            set({ waiting: true });
             note(key);
             say(key);
         }),
-        toolFinished: own((result, ok) => {
+        resumed: own(() => set({ waiting: false })),
+        toolFinished: own((result, ok, event) => {
             setAsking(false);
             // A setting GAIA just changed is heard in this very reply.
             if (ok) refreshSettings();
             const row = [...get().log].reverse().find((r) => r.kind === 'tool' && !r.done);
             const image = ok ? imageIn(result) : undefined;
-            if (row) patchRow(row.id, { done: true, ok, ...(result ? { result } : {}), ...(image ? { image } : {}) });
+            if (!row) return;
+            // Worded from the finished step, so it reads as the chat's row does.
+            const step = row.step && {
+                ...row.step,
+                ...(event.type === 'tool_result' ? toolResultUpdates(event) : { active: false, success: ok }),
+            };
+            patchRow(row.id, {
+                done: true, ok,
+                ...(step ? { step, label: toolRowText(step, getT()) } : {}),
+                ...(result ? { result } : {}), ...(image ? { image } : {}),
+            });
         }),
         detail: own((detail) => {
             if (!live) return;
@@ -308,7 +320,7 @@ function endTurn(outcome: TurnOutcome): void {
     setAsking(false);
     // GAIA may have changed her own settings during the turn.
     refreshSettings();
-    set({ turnRunning: false });
+    set({ turnRunning: false, waiting: false });
     if (outcome.failed) {
         bargeIn();
         const text = outcome.reason ? failureLine(outcome.reason) : getT()('voice.turnFailed');

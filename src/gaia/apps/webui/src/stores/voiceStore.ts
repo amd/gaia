@@ -4,6 +4,7 @@
 /** What the voice screen shows. The controller in `voice/controller.ts` writes it. */
 
 import { create } from 'zustand';
+import type { AgentStep } from '../types';
 import type { VoiceStatus } from '../services/voiceApi';
 import type { SpeakKind, VoiceFailure } from '../voice/protocol';
 
@@ -17,8 +18,9 @@ export interface VoiceLogRow {
     kind: VoiceLogKind;
     /** What you said, the status line, the note, or the answer's markdown. */
     text: string;
-    /** For a tool row: the tool's id, and the plain line for it. */
+    /** For a tool row: the tool's id, its step, and the plain line for it. */
     tool?: string;
+    step?: AgentStep;
     label?: string;
     result?: string;
     /** A picture the tool made, shown under its row. */
@@ -53,8 +55,8 @@ export interface VoiceState {
     heardPartial: boolean;
     caption: VoiceCaption | null;
     log: VoiceLogRow[];
-    /** Tool calls this voice session ran. */
-    tools: number;
+    /** The turn is waiting on the user's OK or answer. */
+    waiting: boolean;
     pushToTalk: boolean;
     holding: boolean;
     turnRunning: boolean;
@@ -75,7 +77,7 @@ export const VOICE_IDLE: VoiceState = {
     heardPartial: false,
     caption: null,
     log: [],
-    tools: 0,
+    waiting: false,
     pushToTalk: false,
     holding: false,
     turnRunning: false,

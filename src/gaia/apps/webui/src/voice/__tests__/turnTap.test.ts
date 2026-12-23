@@ -9,7 +9,7 @@ import { VoiceTurnTap, withVoiceTap, type TurnTapOutput } from '../turnTap';
 function tap() {
     const out = {
         spokenPiece: vi.fn(), spokenComplete: vi.fn(), statusLine: vi.fn(),
-        toolStarted: vi.fn(), toolFinished: vi.fn(), needsYou: vi.fn(), detail: vi.fn(), finished: vi.fn(),
+        toolStarted: vi.fn(), toolFinished: vi.fn(), needsYou: vi.fn(), resumed: vi.fn(), detail: vi.fn(), finished: vi.fn(),
     } satisfies TurnTapOutput;
     return { t: new VoiceTurnTap(out), out };
 }
@@ -38,7 +38,7 @@ describe('VoiceTurnTap', () => {
         t.done({ type: 'done' } as StreamEvent);
         expect(out.statusLine).toHaveBeenCalledWith('Let me look in Downloads.');
         expect(out.toolStarted).toHaveBeenCalledWith(expect.objectContaining({ tool: 'search_files' }));
-        expect(out.toolFinished).toHaveBeenCalledWith('4 PDFs found', true);
+        expect(out.toolFinished).toHaveBeenCalledWith('4 PDFs found', true, expect.objectContaining({ type: 'tool_result' }));
         expect(spoken(out)).toBe('Found four.');
         expect(out.finished).toHaveBeenCalledWith(expect.objectContaining({ missing: false }));
     });
@@ -74,6 +74,17 @@ describe('VoiceTurnTap', () => {
         t.agentEvent({ type: 'permission_request', tool: 'run_shell_command' } as StreamEvent);
         t.agentEvent({ type: 'needs_input' } as StreamEvent);
         expect(out.needsYou).toHaveBeenCalledTimes(2);
+    });
+
+    it('says when the turn moves on after waiting for the user', () => {
+        const { t, out } = tap();
+        t.agentEvent({ type: 'tool_start', tool: 'run_shell_command' } as StreamEvent);
+        expect(out.resumed).not.toHaveBeenCalled();
+        t.agentEvent({ type: 'permission_request', tool: 'run_shell_command' } as StreamEvent);
+        expect(out.resumed).not.toHaveBeenCalled();
+        t.agentEvent({ type: 'permission_resolved' } as StreamEvent);
+        t.agentEvent({ type: 'tool_end', success: true } as StreamEvent);
+        expect(out.resumed).toHaveBeenCalledOnce();
     });
 
     it('reports a stopped turn and a failed one', () => {

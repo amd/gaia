@@ -234,6 +234,36 @@ describe('voice mode turn loop', () => {
         expect(socket().speak).not.toHaveBeenCalled();
     });
 
+    async function commandAsks() {
+        await open();
+        serve({ type: 'ready', speech: true });
+        serve({ type: 'final', text: 'delete the list' });
+        tap!.agentEvent({ type: 'tool_start', tool: 'run_shell_command' } as StreamEvent);
+        tap!.agentEvent({ type: 'permission_request', tool: 'run_shell_command' } as StreamEvent);
+    }
+    const toolRow = () => state().log.find((r) => r.kind === 'tool')!;
+
+    it('a command waiting for an OK is waiting, and running again once allowed', async () => {
+        await commandAsks();
+        expect(state().waiting).toBe(true);
+        tap!.agentEvent({ type: 'permission_resolved' } as StreamEvent);
+        expect(state().waiting).toBe(false);
+        expect(toolRow()).toMatchObject({ done: false, label: getT()('tool.run_shell_command.active') });
+    });
+
+    it('words a finished command in the past tense, as the chat does', async () => {
+        await commandAsks();
+        tap!.agentEvent({ type: 'tool_end', success: true } as StreamEvent);
+        expect(state().waiting).toBe(false);
+        expect(toolRow()).toMatchObject({ done: true, ok: true, label: getT()('tool.run_shell_command.done') });
+    });
+
+    it('never words a denied command as one that ran', async () => {
+        await commandAsks();
+        tap!.agentEvent({ type: 'tool_result', status: 'denied', success: false, summary: 'Denied' } as StreamEvent);
+        expect(toolRow()).toMatchObject({ done: true, ok: false, label: getT()('tool.declined', { label: getT()('tool.run_shell_command.active') }) });
+    });
+
     it('speaks status lines only when that setting is on', async () => {
         await open(host(), { ...READY, status_updates: false });
         serve({ type: 'ready', speech: true });
