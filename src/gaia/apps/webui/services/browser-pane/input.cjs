@@ -491,7 +491,7 @@ async function clickIn(ctx, frame, at, label = "Clicking") {
   if (seen === false) {
     throw new BridgeError(
       "not_actionable",
-      "The click was sent but never reached the page, so nothing on it changed. This happens when GAIA started in the tray and its window has not been opened yet: ask the user to open the GAIA window once, then try again. Don't conclude the button is broken."
+      "The click was sent but the page never registered it, so nothing on it changed. The usual cause is a GAIA window that is hidden or still in the tray: ask the user to open the GAIA window, then try again. Something drawn over the element, like a banner or dialog, can also take the click, or the page can ignore it: observe the page again, close anything covering the element, or try another way to reach the same thing. Don't conclude the button is broken."
     );
   }
 }

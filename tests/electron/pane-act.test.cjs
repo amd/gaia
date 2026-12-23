@@ -95,14 +95,14 @@ describe("trusted input", () => {
     expect(calls.invocationCallOrder[askAt]).toBeGreaterThan(sends.invocationCallOrder[releaseAt]);
   });
 
-  test("a click the page never sees fails and says to open the GAIA window", async () => {
+  test("a click the page never sees fails, naming a hidden window and a covered element", async () => {
     const { host, wc } = makeHost();
     wc.mainFrame.executeJavaScript.mockImplementation((code) =>
       Promise.resolve(code.includes("scrollIntoView") ? POINT : code.includes("typeof window[key]") ? false : true)
     );
     await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).rejects.toMatchObject({
       code: "not_actionable",
-      message: expect.stringContaining("open the GAIA window once"),
+      message: expect.stringMatching(/hidden or still in the tray[\s\S]*open the GAIA window[\s\S]*close anything covering the element/),
     });
   });
 
