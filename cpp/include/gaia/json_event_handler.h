@@ -168,6 +168,7 @@ public:
     // === Status Messages ===
     void printError(const std::string& message) override;
     void printWarning(const std::string& message) override;
+    void printKeyedWarning(const std::string& message, const std::string& key, const json& params) override;
     void printInfo(const std::string& message) override;
 
     // === Progress Indicators ===
