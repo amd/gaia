@@ -56,7 +56,7 @@ def lost(
 def read_ref(ref: str) -> Tuple[Dict[str, str], str]:
     """The English labels and the component source at a git ref."""
     done = subprocess.run(
-        ["git", "archive", ref, WEBUI], capture_output=True, check=False
+        ["git", "archive", ref, WEBUI], capture_output=True, check=False, timeout=120
     )
     if done.returncode:
         raise SystemExit(
