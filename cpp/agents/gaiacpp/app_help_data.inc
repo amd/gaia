@@ -4113,8 +4113,8 @@ constexpr SectionEntry kSections[] = {
          "amd-gaia.ai (the page picks your platform). Each puts\n"
          "`gaia-cli` (this app) and `gaia-agent` (the Python GAIA agent) on disk and on your PATH,\n"
          "so there is nothing to unzip and nothing to `chmod`. On Windows x64, Linux x64 and Apple\n"
-         "silicon it also puts `gaiacpp` there, the native GAIA agent, which the terminal runs once\n"
-         "you choose it. See Which agent program answers.\n"
+         "silicon it also puts `gaiacpp` there, the native GAIA agent and the one the terminal runs\n"
+         "unless you choose the other. See Which agent program answers.\n"
          "\n"
          "| Platform | File | How to install | Installs to |\n"
          "| --- | --- | --- | --- |\n"
@@ -4127,16 +4127,18 @@ constexpr SectionEntry kSections[] = {
          "On macOS and Linux the package carries only those binaries. The first time you\n"
          "open GAIA, setup installs the rest of GAIA (its Python part, the `gaia` command) into\n"
          "`~/.gaia`. That takes about two minutes and needs internet. The one-line installer\n"
-         "(`curl -fsSL https://amd-gaia.ai/install.sh | sh`) installs it up front instead.\n"
-         "\n"
-         "On Windows this is the one GAIA installer: on **Choose Components**, tick\n"
-         "**Terminal** \342\200\224 and the desktop app too, if you want both. Install GAIA\n"
-         "covers the choice and silent installs (`/S /COMPONENTS=tui`).",
+         "(`curl -fsSL https://amd-gaia.ai/install.sh | sh`) installs it up front instead. If its\n"
+         "`gaiacpp` download fails, it says so and how to retry or\n"
+         "use the Python agent instead.",
      "",
      ""},
     {"tui",
      "Terminal UI \342\200\272 Installing",
-     "The Windows setup is per-user: it needs no administrator rights and shows no UAC\n"
+     "On Windows this is the one GAIA installer: on **Choose Components**, tick\n"
+         "**Terminal** \342\200\224 and the desktop app too, if you want both. Install GAIA\n"
+         "covers the choice and silent installs (`/S /COMPONENTS=tui`).\n"
+         "\n"
+         "The Windows setup is per-user: it needs no administrator rights and shows no UAC\n"
          "prompt. The install itself needs no network; GAIA sets up its own Lemonade Server\n"
          "and models the first time you open it. Start Menu\n"
          "and desktop shortcuts are created; open a **new** terminal afterwards, because an\n"
