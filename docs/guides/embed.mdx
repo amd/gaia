@@ -91,7 +91,9 @@ curl -L https://github.com/amd/gaia/releases/latest/download/gaiacpp-darwin-arm6
 
 In a product, pin a release instead of `latest`
 (`releases/download/v0.27.1/...`) and check the file against
-`gaiacpp-SHA256SUMS.txt` from that release.
+`gaiacpp-SHA256SUMS.txt` from that release. The Windows `gaiacpp.exe` is not signed
+yet ([#10586](https://github.com/amd/gaia/issues/10586)): Smart App Control can block
+it, so sign the copy you ship with your own certificate.
 
 Every route needs a model server. After `gaia init` (see [Install](/guides/install)),
 `gaiacpp` finds GAIA's [Lemonade](https://lemonade-server.ai/) server and model
@@ -188,6 +190,11 @@ agent.wait()
   event with `retracts_answer: true` withdraws the text streamed so far. An app that
   speaks the reply should wait for `final`, or use `serve`, which streams only text
   that stands.
+- **Show progress** with the `plan` some `status` events carry: a multi-step ask's
+  steps, and which one it is on.
+- **An approval waits 15 minutes,** then counts as refused and the turn goes on.
+- **Keep reading stdout,** on a thread of its own if need be. When the pipe fills,
+  the agent stops until you read again.
 - The process stays up between questions, so the next one starts at once.
 
 Every event and control is in the
@@ -238,6 +245,48 @@ Any MCP client takes the same command:
   MCP servers' tools. See [MCP servers](/cpp/gaia-agent#mcp-servers).
 - The Python agent has its own HTTP bridge, `gaia mcp start`, which exposes whole
   agents rather than tools. See [MCP](/integrations/mcp).
+
+## Before you ship
+
+These apply to every `gaiacpp` route.
+
+**Offer few tools.** A small set is quicker to read for a local model and leaves less
+to go wrong. `--allowed-tools "file_read,file_search"` keeps those two and withholds
+the rest, including any an MCP server adds later.
+
+**It is not a sandbox.** `gaiacpp` runs as your user, with folder limits and approvals
+around its tools; `-p` and `serve` run them without asking. If your app needs no
+commands, leave the shell out: an
+`--allowed-tools` list without it does that. With `--disallowed-tools`, name all four
+shell tools: `bash_execute,wait_for_condition,get_shell_state,reset_shell_session`. For
+real isolation, run it in a container or under a limited account. See
+[Security](/cpp/security).
+
+**Set the window.** `--ctx-size N` is the context window in tokens. On GAIA's own
+Lemonade, a model already loaded with at least that window is used as it is; one loaded
+smaller is loaded again. On a Lemonade server the user connected themselves, a loaded
+model is never reloaded. See
+[A model already loaded](/cpp/gaia-agent#what-the-agent-loop-handles).
+
+**Bring a search key.** `web_search` works without one, through DuckDuckGo, which
+limits how often it answers: a search can wait, or come back as unavailable. Set
+`TAVILY_API_KEY`, `BRAVE_API_KEY` or `SEARXNG_URL` and that service answers when
+DuckDuckGo refuses.
+
+**Use a data folder of your own.** Set `GAIA_HOME` to a folder your app owns, and
+memory, grants, saved sessions and installed skills stay apart from the user's own GAIA.
+Pass `--config` with a settings file of yours too, or `gaiacpp` reads the user's. Skills in
+the user's `~/.claude/skills` can still be loaded by name; `--no-skills` leaves all
+skills out.
+
+**Plan for long jobs.** On the HTTP routes, a client that disconnects cancels its run.
+No route replays a finished answer, so save what you receive as it arrives. Runs that
+outlive a connection are planned in
+[#4600](https://github.com/amd/gaia/issues/4600).
+
+**Pin a version.** GAIA is on 0.x, so a minor release can change a flag, an event or a
+default, and its notes say so. Test an upgrade before you ship it. See
+[what is and is not promised](/reference/stability#what-is-not-promised).
 
 ## The C++ library
 

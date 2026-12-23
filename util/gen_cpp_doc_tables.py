@@ -7,7 +7,8 @@ The tables in cpp/README.md and docs/cpp/ are written between marker comments
 from what the code actually holds:
 
 * every ``"GAIA_*"``, ``"GAIACPP_*"``, ``"LEMONADE_*"`` or ``"FIREWORKS_*"``
-  string literal, and ``"NO_COLOR"``, in the shipped C++ (not its tests),
+  string literal, ``"NO_COLOR"``, and the web search services' variables, in the
+  shipped C++ (not its tests),
   described by ``ENV_VARS``;
 * every header under cpp/include/gaia/, summarised by its opening comment.
 
@@ -40,7 +41,10 @@ SOURCE_SUFFIXES = {".cpp", ".cc", ".h", ".hpp"}
 
 # Found by name, not by call shape, so a read moved into a settings loader or a
 # table of names is still found.
-ENV_LITERAL = re.compile(r'"((?:GAIA|GAIACPP|LEMONADE|FIREWORKS)_[A-Z0-9_]+|NO_COLOR)"')
+ENV_LITERAL = re.compile(
+    r'"((?:GAIA|GAIACPP|LEMONADE|FIREWORKS)_[A-Z0-9_]+|NO_COLOR'
+    r'|TAVILY_API_KEY|BRAVE_API_KEY|SEARXNG_URL)"'
+)
 
 # The settings table names each variable once; a read is a use of its
 # `Setting::X` id, credited to the part of the code that uses it.
@@ -77,6 +81,7 @@ _DAEMON_SECRET = (
     "from the environment the shells it starts inherit"
 )
 
+
 class TableError(RuntimeError):
     """The code and the catalog in this script disagree."""
 
@@ -98,6 +103,10 @@ def headless_reasoning_budget(root: Path = REPO_ROOT) -> int:
 # One entry per variable the code names. Defaults are the ones the code states;
 # "-" means unset, and what happens then is in the description.
 ENV_VARS: dict[str, EnvVar] = {
+    "BRAVE_API_KEY": EnvVar(
+        "-",
+        "Brave Search key: `web_search` asks it once DuckDuckGo turns a search away",
+    ),
     "FIREWORKS_API_KEY": EnvVar("-", "Key for `--provider fireworks`"),
     "GAIACPP_CONFIG": EnvVar(
         "`%APPDATA%\\gaiacpp\\config.json`, else `~/.config/gaiacpp/config.json`",
@@ -351,6 +360,13 @@ ENV_VARS: dict[str, EnvVar] = {
         "coloured only on a terminal, never into a pipe or a file, and never in a "
         "`-p` run whose stdout is not a terminal or that has `--output-format json`. "
         "The full-screen terminal UI keeps its own colours",
+    ),
+    "SEARXNG_URL": EnvVar(
+        "-",
+        "Your SearXNG server: `web_search` asks it once DuckDuckGo turns a search away",
+    ),
+    "TAVILY_API_KEY": EnvVar(
+        "-", "Tavily key: `web_search` asks it once DuckDuckGo turns a search away"
     ),
 }
 

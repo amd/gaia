@@ -87,10 +87,10 @@ The manifest lists the skills and named sets; its path is read relative to the s
 ## Take tools away
 
 ```bash
-gaiacpp -p "Summarize README.md" --disallowed-tools "web_*,bash_execute"
+gaiacpp -p "Summarize README.md" --allowed-tools "file_read,file_search"
 ```
 
-The model is neither offered nor able to call them, and helpers lose them too. A name that matches nothing stops the run with the list of tools there are. To take them away for every run, put the same names in the settings file's `disallowedTools`. `--no-web`, `--no-memory`, `--no-documents`, `--no-vision`, `--no-skills` and `--bare` remove whole groups; see [Built-in tools](/cpp/gaiacpp-reference#built-in-tools). From C++, call `toolRegistry().withholdTools({"web_*"})` and then `rebuildSystemPrompt()`.
+Every other tool is withheld: the model is neither offered nor able to call it, and helpers lose it too. To name what goes instead, use `--disallowed-tools "web_*"`. The shell is four tools, so to switch it off that way name them all: `bash_execute,wait_for_condition,get_shell_state,reset_shell_session`. A name that matches nothing stops the run with the list of tools there are. To do it for every run, put the same names in the settings file's `allowedTools` or `disallowedTools`. `--no-web`, `--no-memory`, `--no-documents`, `--no-vision`, `--no-skills` and `--bare` remove whole groups; see [Built-in tools](/cpp/gaiacpp-reference#built-in-tools). From C++, call `toolRegistry().withholdTools({"web_*"})` and then `rebuildSystemPrompt()`.
 
 ## Limit a turn's tokens or time
 
