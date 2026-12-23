@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from gaia.llm.lemonade_client import (
     DEFAULT_MODEL_NAME,
     LARGE_DEFAULT_MODEL_NAME,
+    MODELS,
     NPU_DEFAULT_MODEL_NAME,
     SMALL_DEFAULT_MODEL_NAME,
     SMALL_TEXT_MODEL_NAME,
@@ -84,6 +85,18 @@ def test_the_set_stays_small():
         ("Lisbon trip plan\n\n  **Travel**.", "Lisbon trip plan", "travel"),
         ("Lisbon trip plan\nIcon: travel", "Lisbon trip plan", "travel"),
         ("Lisbon trip plan | travel", "Lisbon trip plan", "travel"),
+        # Real replies to the labelled request.
+        ("Title: كبسة بالدجاج\nIcon: food", "كبسة بالدجاج", "food"),
+        ("Title: 東京旅行プラン\nIcon: travel", "東京旅行プラン", "travel"),
+        ("Email to landlord\nIcon: mail", "Email to landlord", "mail"),
+        ("Clean wine stain\nrepair", "Clean wine stain", "repair"),
+        ("Title: Wonderwall chords", "Wonderwall chords", None),
+        ("Travel: Lisbon plan", "Travel: Lisbon plan", None),
+        ("Title: Travel: Lisbon plan\nIcon: travel", "Travel: Lisbon plan", "travel"),
+        ("Title:\nLisbon trip plan\nIcon: travel", "Lisbon trip plan", "travel"),
+        ("Icon: travel\nTitle: Lisbon trip plan", "Lisbon trip plan", "travel"),
+        ("Icon: travel", "", "travel"),
+        ("Icon: a new logo", "Icon: a new logo", None),
         # Wrong or missing: the title stands on its own.
         ("Lisbon trip plan", "Lisbon trip plan", None),
         ("Lisbon trip plan\nluggage", "Lisbon trip plan", None),
@@ -145,17 +158,40 @@ def _prompt(calls):
 def test_a_model_that_can_is_asked_for_a_title_and_an_icon(model):
     _title, calls = _titled("Lisbon trip plan\ntravel", model=model)
     assert f"{ch._TITLE_INSTRUCTION}\n{chat_icons.PROMPT}\n\n" in _prompt(calls)
+    assert _prompt(calls).endswith("</conversation>\nTitle:")
 
 
-@pytest.mark.parametrize(
-    "model",
-    [
-        SMALL_DEFAULT_MODEL_NAME,
-        SMALL_TEXT_MODEL_NAME,
-        TINY_DEFAULT_MODEL_NAME,
-        TINY_TEXT_MODEL_NAME,
-    ],
-)
+@pytest.mark.parametrize("model", [SMALL_DEFAULT_MODEL_NAME, SMALL_TEXT_MODEL_NAME])
+def test_a_model_that_needs_labels_is_asked_for_two_labelled_lines(model):
+    title, calls = _titled(
+        "Title: كبسة بالدجاج\nIcon: food", "كيف أحضّر الكبسة؟", model
+    )
+    prompt = _prompt(calls)
+    assert prompt.startswith(f"{ch._TITLE_INSTRUCTION}\n\n")
+    assert prompt.endswith(
+        "Reply with exactly two lines:\nTitle: the title\n"
+        f"Icon: one word from this list: {', '.join(chat_icons.ICONS)}"
+    )
+    assert (title, title.icon) == ("كبسة بالدجاج", "food")
+
+
+def test_every_listed_model_names_a_real_title_style():
+    assert {m.title_style for m in MODELS.values()} <= set(chat_icons.TITLE_STYLES)
+
+
+@pytest.mark.parametrize("reply", ["Title: repair\nIcon: repair", "Repair | repair"])
+def test_a_title_that_only_repeats_its_icon_gives_way_to_the_question(reply):
+    question = "The kitchen tap drips even after I changed the washer"
+    title, _calls = _titled(reply, question)
+    assert (title, title.icon) == (question, "repair")
+
+
+def test_a_labelled_greeting_has_no_topic():
+    with pytest.raises(ch._NoTopicYet):
+        _titled("Title: none\nIcon: chat", "hi", SMALL_DEFAULT_MODEL_NAME)
+
+
+@pytest.mark.parametrize("model", [TINY_DEFAULT_MODEL_NAME, TINY_TEXT_MODEL_NAME])
 def test_a_model_that_cannot_is_asked_for_the_title_alone(model):
     title, calls = _titled("4-day Lisbon trip with partner", model=model)
     prompt = _prompt(calls)

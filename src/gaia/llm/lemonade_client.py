@@ -2865,9 +2865,9 @@ class ModelRequirement:
     # With thinking off, still think on a turn's first reply, where the model
     # decides which call the request needs.
     think_first_reply: bool = False
-    # Asked for a chat's title and its icon in one reply, does both well. Off, it
-    # is asked for the title alone and the icon comes from the title's words.
-    names_chat_icon: bool = True
+    # How the model is asked for a chat's title and icon: a key of
+    # ``gaia.ui.chat_icons.TITLE_STYLES``.
+    title_style: str = "title_then_icon"
     # Sent as ``chat_template_kwargs.reasoning_effort`` (``low``/``medium``/
     # ``high``) for templates that grade reasoning instead of switching it.
     reasoning_effort: Optional[str] = None
@@ -2994,8 +2994,7 @@ MODELS = {
         min_ctx_size=GPU_CTX_SIZE,
         tool_calling=True,
         thinking=False,
-        # Asked for both, it titles chats "Repair", "Math" and "Food recipe".
-        names_chat_icon=False,
+        title_style="labelled_lines",
         # Weights 2.91 + vision projector 0.67 GB: the size Lemonade lists.
         size_gb=3.58,
         # 8 of 32 layers: 4 KV heads x 256 dims x K+V x f16 = 32 KiB/token,
@@ -3013,8 +3012,8 @@ MODELS = {
         thinking=False,
         # Saves memories on 74% of asks thinking, 10% not (small_models_2026-11.md).
         think_first_reply=True,
-        # Named 0 icons in 50 replies, and its titles shrank to one word.
-        names_chat_icon=False,
+        # Asked for an icon too, it named none in 50 and cut titles to a word.
+        title_style="title_only",
         # Weights 1.34 + vision projector 0.67 GB: the size Lemonade lists.
         size_gb=2.01,
         # 6 of 24 layers: 2 KV heads x 256 dims x K+V x f16 = 12 KiB/token,
@@ -3031,8 +3030,7 @@ MODELS = {
         min_ctx_size=GPU_CTX_SIZE,
         tool_calling=True,
         thinking=False,
-        # Asked for both, it titles chats "Repair", "Math" and "Food recipe".
-        names_chat_icon=False,
+        title_style="labelled_lines",
         checkpoint="unsloth/Qwen3.5-4B-GGUF:Qwen3.5-4B-UD-Q4_K_XL.gguf",
         recipe="llamacpp",
         size_gb=2.91,
@@ -3049,8 +3047,8 @@ MODELS = {
         thinking=False,
         # Saves memories on 74% of asks thinking, 10% not (small_models_2026-11.md).
         think_first_reply=True,
-        # Named 0 icons in 50 replies, and its titles shrank to one word.
-        names_chat_icon=False,
+        # Asked for an icon too, it named none in 50 and cut titles to a word.
+        title_style="title_only",
         checkpoint="unsloth/Qwen3.5-2B-GGUF:Qwen3.5-2B-UD-Q4_K_XL.gguf",
         recipe="llamacpp",
         size_gb=1.34,
