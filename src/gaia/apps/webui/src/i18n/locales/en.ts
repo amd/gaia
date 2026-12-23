@@ -2235,6 +2235,7 @@ export const enMessages = {
     'prompt.files.more': 'More choices',
     'prompt.always.newFiles': 'new files in {folder}',
     'prompt.always.reading': 'reading files in {folder}',
+    'prompt.always.browser': 'using GAIA Browser on {site}',
     'prompt.path.title.files': 'Let GAIA use these files?',
     'prompt.path.askFiles': "GAIA wants to use these {n} files. This chat can't reach them yet. Allow them for this chat?",
     'prompt.files.added': 'Added to the end',
