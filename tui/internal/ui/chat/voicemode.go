@@ -67,12 +67,13 @@ type voiceMode struct {
 	// captionsChosen: the user toggled captions, so the setting no longer applies.
 	captionsChosen bool
 	// talking is push-to-talk held down (Space toggles it).
-	talking bool
-	level   float64
-	frame   int
-	heard   string // the user's words, partial or final
-	said    []string
-	notice  string
+	talking  bool
+	level    float64
+	frame    int
+	heard    string // the user's words, partial or final
+	said     []string
+	saidKind string
+	notice   string
 	// errText/errCode describe voiceFailed; missing lists the models a
 	// model_missing failure can download with one key.
 	errText     string
@@ -251,6 +252,11 @@ func (m ChatModel) voiceEvent(ev voice.Event) (ChatModel, tea.Cmd) {
 	case "speaking":
 		v.speaking = true
 	case "spoken_piece":
+		// A status line is a caption of its own; only the answer's pieces add up.
+		if ev.Kind == voice.KindStatus || v.saidKind == voice.KindStatus {
+			v.said = nil
+		}
+		v.saidKind = ev.Kind
 		v.said = append(v.said, ev.Text)
 	case "speaking_done", "speech_stopped_by_user":
 		v.speaking = false

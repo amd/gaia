@@ -473,3 +473,30 @@ func TestShimmerMovesOnlyWhileActive(t *testing.T) {
 		t.Fatal("a still state shimmered")
 	}
 }
+
+func TestVoiceCaptionKeepsAStatusLineApartFromTheAnswer(t *testing.T) {
+	srv := useVoiceServer(t)
+	useStatus(t, readyStatus())
+	r := voiceModel(t, &voiceClient{})
+	r.until("listening", listening)
+	caption := func() string { return ansi.Strip(r.m.View()) }
+	say := func(kind, text string) {
+		srv.Push(voice.Event{Type: "spoken_piece", Kind: kind, Text: text})
+		r.until(text, func(m ChatModel) bool { return strings.Contains(ansi.Strip(m.View()), text) })
+	}
+
+	say(voice.KindStatus, "Checking your calendar for today")
+	say(voice.KindSpoken, "You have two meetings.")
+	if strings.Contains(caption(), "Checking your calendar") {
+		t.Fatalf("the status line runs into the answer:\n%s", caption())
+	}
+	say(voice.KindSpoken, "The first is at nine.")
+	if !strings.Contains(caption(), "You have two meetings. The first is at nine.") {
+		t.Fatalf("spoken pieces must stay together:\n%s", caption())
+	}
+	say(voice.KindStatus, "Looking in Downloads")
+	say(voice.KindStatus, "Reading the file")
+	if strings.Contains(caption(), "Downloads Reading") || strings.Contains(caption(), "two meetings") {
+		t.Fatalf("a status line is a caption of its own:\n%s", caption())
+	}
+}
