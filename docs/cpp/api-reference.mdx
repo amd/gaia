@@ -527,17 +527,19 @@ struct ServerOptions {
     std::string agentVersion;        // reported by GET /health
     bool rejectSystemMessages = false;  // 400 on role=system; by default they are dropped
     size_t maxRequestBytes = 32u * 1024u * 1024u;  // largest request body; 413 past it. run() refuses 0
+    size_t maxQueuedRequests = 0;  // 0 = 409 agent_busy immediately; > 0 = FIFO queue up to M (429 server_busy when full; max 256)
 };
 
 class ApiServer {
 public:
     ApiServer(Agent& agent, ServerOptions options);
+    ApiServer(std::vector<Agent*> workers, ServerOptions options);  // 1-64 non-null, distinct workers
     explicit ApiServer(Agent& agent, int port = 8200);  // default options on `port`
 
     void setSessionStore(std::shared_ptr<SessionStore> store);
 
     void run();   // bind and serve, blocking; throws std::runtime_error if it can't bind or the options are unsafe
-    void stop();  // stop serving and cancel the completion in flight
+    void stop();  // stop serving and cancel completions in flight (async-signal-safe)
     bool isRunning() const;
     int port() const;
     static const char* version();  // gaia_core version, reported by /health
@@ -550,10 +552,10 @@ public:
 | `GET /v1/models` | The served model id |
 | `GET /v1/tools` | The agent's registered tools |
 | `POST /v1/tools/:name` | Run a tool directly. Only with `exposeToolRoutes`. Output and error text are masked for credentials, as in chat |
-| `GET /health` | Liveness and version. Never needs the key |
+| `GET /health` | Liveness, version, `busy`, `workers`, `busy_workers`, `queued`, and per-worker `worker_stats`. Never needs the key |
 | `GET /sessions`, `DELETE /sessions/:id` | List and delete sessions, when a store is set |
 
-Each completion replaces the agent's history with the request's earlier turns, so the server keeps nothing between requests. One completion runs at a time; a second gets 409 `agent_busy`. A client that disconnects cancels its completion, streaming or not. The server installs its own `OutputHandler` on the agent, so don't replace it while the server exists. The answer streams token by token only when `AgentConfig::streaming` is on; otherwise it arrives as one chunk after the tool activity.
+Each completion replaces the checked-out worker's history with the request's earlier turns, so the server keeps nothing between requests. By default one completion runs at a time and a second gets 409 `agent_busy`; with a worker pool, up to `N` completions run in parallel, and when `maxQueuedRequests > 0` extra requests wait in FIFO order before returning 429 `server_busy` once full. Responses include `gaia.worker` and `gaia.duration_ms` (on the `finish_reason: "stop"` chunk when streaming). A client that disconnects cancels its completion (or leaves the queue), streaming or not. The server installs its own `OutputHandler` on each agent, so don't replace it while the server exists. The answer streams token by token only when `AgentConfig::streaming` is on; otherwise it arrives as one chunk after the tool activity.
 
 ### Skill sets (`gaia::SkillSets`)
 

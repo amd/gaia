@@ -8876,6 +8876,33 @@ TEST(GaiaAgentScratchDir, ScratchFolderGoesWhenTheLastChatOnTheProjectEnds) {
     EXPECT_FALSE(fs::exists(scratch));
 }
 
+TEST(GaiaAgentScratchDir, DistinctScratchScopesGiveEachWorkerItsOwnFolder) {
+    Workdir w;
+    bench::MockLlmServer mock;
+
+    auto confinedOpts0 = optionsFor(w);
+    confinedOpts0.scratchScope = "worker-0";
+    auto confinedOpts1 = optionsFor(w);
+    confinedOpts1.scratchScope = "worker-1";
+    GaiaAgent c0(cfgFor(mock), confinedOpts0);
+    GaiaAgent c1(cfgFor(mock), confinedOpts1);
+    ASSERT_FALSE(c0.scratchDir().empty());
+    ASSERT_FALSE(c1.scratchDir().empty());
+    EXPECT_NE(c0.scratchDir(), c1.scratchDir());
+
+    auto fullOpts0 = optionsFor(w);
+    fullOpts0.fullAccess = true;
+    fullOpts0.scratchScope = "worker-0";
+    auto fullOpts1 = optionsFor(w);
+    fullOpts1.fullAccess = true;
+    fullOpts1.scratchScope = "worker-1";
+    GaiaAgent f0(cfgFor(mock), fullOpts0);
+    GaiaAgent f1(cfgFor(mock), fullOpts1);
+    ASSERT_FALSE(f0.scratchDir().empty());
+    ASSERT_FALSE(f1.scratchDir().empty());
+    EXPECT_NE(f0.scratchDir(), f1.scratchDir());
+}
+
 // A `-p` run has full access: with no folder to save in, every large result was read again for a summary.
 TEST(GaiaAgentScratchDir, AFullAccessRunSavesALargeResultAndRemovesItAtTheEnd) {
     testsupport::EnvGuard guard("GAIA_TOOL_RESULT_SUMMARIES");

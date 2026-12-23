@@ -533,7 +533,7 @@ SERVE_KEY=$(openssl rand -hex 32) gaiacpp serve --port 0 --server-key-env SERVE_
 Once bound, the server prints one JSON line on stdout, so a supervisor learns the port:
 
 ```json
-{"event": "ready", "url": "http://127.0.0.1:41733", "model": "…", "version": "0.27.2"}
+{"event": "ready", "url": "http://127.0.0.1:41733", "model": "…", "version": "0.27.2", "workers": 1, "max_queue": 0}
 ```
 
 | Route | Purpose |
@@ -541,10 +541,10 @@ Once bound, the server prints one JSON line on stdout, so a supervisor learns th
 | `POST /v1/chat/completions` | Run the agent on the conversation. With `stream: true`, steps and tool activity arrive live as empty-delta `chat.completion.chunk`s carrying a `gaia` field, and the answer follows when the run ends |
 | `GET /v1/models` | The agent's model |
 | `GET /v1/tools` | The agent's tools and their parameters |
-| `GET /health` | Status, version, `busy`. Open without a key, for readiness probes |
+| `GET /health` | Status, version, `busy`, `workers`, `busy_workers`, `queued`, `worker_stats`. Open without a key, for readiness probes |
 | `POST /v1/tools/:name` | Run a tool directly. Off unless `--expose-tool-routes`. The result is masked like a chat tool result, an error like command output, and either is withheld if it can't be masked |
 
-Each request carries its whole conversation, so the server keeps no state between requests. It runs one completion at a time and answers a second with 409. A client that disconnects cancels the run, streaming or not. A run that fails, runs out of steps or is cancelled comes back as an error (HTTP 500, or an error event on a stream) whose `code` is the run's status, with the agent's own summary as the message; it never ends with `finish_reason: "stop"`.
+Each request carries its whole conversation, so the server keeps no state between requests. By default it runs one completion at a time and answers a second with 409 `agent_busy`. Pass `--workers N` (`1`–`64`) to run up to `N` independent conversations in parallel in one process (each with its own shell session, scratch folder, unpinned model slot, and MCP connections; pass `--no-memory --no-documents` when requests should not share `memory.db` or hit separate in-memory document indexes). Pass `--max-queue M` (`0`–`256`, default `0`) to let extra requests wait in FIFO order and answer with 429 `server_busy` once the queue is full. A client that disconnects cancels its run (or leaves the queue), streaming or not. A run that fails, runs out of steps or is cancelled comes back as an error (HTTP 500, or an error event on a stream) whose `code` is the run's status, with the agent's own summary as the message; it never ends with `finish_reason: "stop"`.
 
 `--server-key-env` is required: tools run without confirmation in this mode, so a server without a key would run commands for any program on the PC. The server binds `127.0.0.1`. It sends no CORS headers and rejects requests that carry an `Origin` header unless you allow that origin with `--allow-origin`, and it rejects a `Host` header that isn't `localhost` or a loopback address. A web page in the user's browser therefore can't drive the agent. Whoever starts the server and holds its key owns the decision to run tools. A shell command GAIA can't check is still refused unless the server was started with `--full-access` (see [Where the agent may work](#where-the-agent-may-work)).
 

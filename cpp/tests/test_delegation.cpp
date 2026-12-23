@@ -388,6 +388,22 @@ TEST(ConversationSlot, TheChatIsPinnedToSlotZeroAndHelpersAreNot) {
     EXPECT_EQ(bodies.back().value("id_slot", -1), 0);
 }
 
+TEST(ConversationSlot, UnpinnedWorkerSendsNoSlot) {
+    Workdir w;
+    RoutedServer server([](const json&) { return RoutedServer::Reply{answer("done")}; });
+    server.setHealth(R"({"status":"ok","all_models_loaded":[{"model_name":"mock-model","recipe":"llamacpp",)"
+                     R"("recipe_options":{"ctx_size":65536,"llamacpp_args":"--parallel 3 --kv-unified"}}]})");
+    auto opts = optionsFor(w);
+    opts.pinConversationSlot = false;
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), opts);
+    agent.processQuery("hi", 2);
+    const std::vector<json> bodies = server.bodies();
+    ASSERT_FALSE(bodies.empty());
+    for (const auto& b : bodies) {
+        EXPECT_FALSE(b.contains("id_slot")) << "an unpinned worker must not collide on slot 0";
+    }
+}
+
 TEST(ConversationSlot, ASideQuestionToTheModelLeavesTheChatsSlotAlone) {
     Workdir w;
     RoutedServer server([](const json& body) {

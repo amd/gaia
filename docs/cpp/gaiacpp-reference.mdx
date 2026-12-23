@@ -141,6 +141,8 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--port N` | 0 to 65535 (8200; 0 = any free port) | Port. The daemon mode reads it too |
 | `--allow-origin ORIGIN` | A browser origin, repeatable | Allows requests carrying that `Origin` |
 | `--expose-tool-routes` | | Turns on `POST /v1/tools/:name` |
+| `--workers N` | 1 to 64 (1) | Parallel agent workers, each with its own shell, scratch folder, and MCP connections (when > 1, disables `id_slot=0` pinning) |
+| `--max-queue M` | 0 to 256 (0) | Requests that may wait when every worker is busy; 429 `server_busy` once full, 409 `agent_busy` at 0 |
 
 ### Other
 
