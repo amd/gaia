@@ -1796,6 +1796,7 @@ gaia mcp test --query "Hello from GAIA MCP!"
 | `serve` | Start the Agent UI MCP server (wraps the Agent UI backend) |
 | `tui` | Start the TUI control MCP server (drives a running `gaia-cli --control`) |
 | `code-index` | Serve semantic search over a repository's code to Claude Code, Cursor, or any MCP client (stdio) |
+| `computer` | Serve GAIA computer use (settings, windows, apps, devices, media) to a local MCP client (stdio, Windows) |
 
 #### `gaia mcp start` options
 
@@ -1955,6 +1956,23 @@ and `rebuild_index(max_files, model)`. Searching before an index exists returns
 an error telling the client to call `rebuild_index` first.
 
 [→ Code Index MCP Server](/sdk/infrastructure/mcp)
+
+#### `gaia mcp computer`
+
+Serves GAIA's computer-use tools to a local MCP client over stdio. It takes no
+options. It starts only when computer use is on (`gaia computer-use enable`)
+**and** `GAIA_COMPUTER_MCP=1` is set in the server's environment; otherwise it
+exits with a message saying which is off. It never raises the saved level, and
+a change a person must approve is confirmed through the client (MCP
+elicitation) or refused. Windows only.
+
+```json
+{ "mcpServers": { "gaia-computer": {
+    "command": "gaia", "args": ["mcp", "computer"],
+    "env": { "GAIA_COMPUTER_MCP": "1" } } } }
+```
+
+[→ Computer Use guide](/guides/computer-use)
 
 [→ Full MCP Integration Guide](/integrations/mcp)
 
@@ -4617,6 +4635,50 @@ remove them all with `gaia uninstall --purge`.
 
 ---
 
+### Computer Use Command
+
+Show, turn on or turn off GAIA's control of this PC. It is off until you turn it
+on, and only a person at an interactive terminal can: `enable` asks you to type
+`enable`, and refuses when no terminal is attached.
+
+```bash
+gaia computer-use {status,enable,disable} [OPTIONS]
+```
+
+| Action | Description |
+|--------|-------------|
+| `status` | The saved level (`off`, `system` or `apps`), whether `GAIA_COMPUTER_USE=off` locks it off, and where the action log is. The default action |
+| `enable` | Keep computer use on at `--level` until you disable it. Exits 2 without a terminal |
+| `disable` | Turn computer use off |
+
+| Flag for `enable` | Default | Description |
+|-------------------|---------|-------------|
+| `--level {system,apps}` | `system` | `system`: settings, windows, apps, devices and media. `apps`: also the controls inside app windows you allow |
+
+**Examples:**
+
+<CodeGroup>
+```bash Check whether it is on
+gaia computer-use status
+```
+
+```bash Turn it on, including the apps you allow
+gaia computer-use enable --level apps
+```
+
+```bash Turn it off
+gaia computer-use disable
+```
+</CodeGroup>
+
+The level is kept in the operating system's credential store, not in a GAIA
+file, and `gaia config` cannot change it. Setting `GAIA_COMPUTER_USE=off` keeps
+it off whatever is saved. Windows only for now.
+
+[→ Computer Use guide](/guides/computer-use)
+
+---
+
 ### Cache Command
 
 Inspect or clear GAIA's on-disk caches. They live under `~/.gaia/cache/` on every
@@ -4788,7 +4850,7 @@ API keys and tokens in GAIA's state files (`lemonade/state.json`, `host/instance
 
 Most commands support these options. They come from a shared parent parser, so
 despite the name they are **not** accepted by `gaia agent`, `gaia cache`,
-`gaia config`, `gaia connectors`, `gaia daemon`, `gaia diagnostics`, `gaia engineering`,
+`gaia computer-use`, `gaia config`, `gaia connectors`, `gaia daemon`, `gaia diagnostics`, `gaia engineering`,
 `gaia gateway`, `gaia hub`, `gaia init`, `gaia knowledge`, `gaia lemonade`, `gaia memory`, `gaia model`,
 `gaia project`, `gaia repair`, `gaia skill` or `gaia trust` — passing one there fails with `unrecognized arguments`.
 

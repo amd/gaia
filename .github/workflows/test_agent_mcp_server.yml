@@ -19,6 +19,10 @@ on:
       - 'tests/unit/test_agent_ui_mcp*.py'
       - 'tests/unit/test_mcp2_server.py'
       - 'tests/unit/mcp/client/test_mcp_http_sdk_server.py'
+      - 'src/gaia/computer/**'
+      - 'src/gaia/connectors/__init__.py'
+      - 'src/gaia/connectors/app_routes.py'
+      - 'tests/unit/computer/test_mcp_computer_server.py'
       - 'setup.py'
       - '.github/workflows/test_agent_mcp_server.yml'
       - '.github/actions/setup-venv/**'
@@ -46,6 +50,10 @@ on:
       - 'tests/unit/test_agent_ui_mcp*.py'
       - 'tests/unit/test_mcp2_server.py'
       - 'tests/unit/mcp/client/test_mcp_http_sdk_server.py'
+      - 'src/gaia/computer/**'
+      - 'src/gaia/connectors/__init__.py'
+      - 'src/gaia/connectors/app_routes.py'
+      - 'tests/unit/computer/test_mcp_computer_server.py'
       - 'setup.py'
       - '.github/workflows/test_agent_mcp_server.yml'
       - '.github/actions/setup-venv/**'
@@ -114,6 +122,11 @@ jobs:
       # without the [mcp] extra, which test_unit.yml does not install.
       - name: Run MCP HTTP transport tests
         run: python -m pytest tests/unit/mcp/client/test_mcp_http_sdk_server.py -v
+
+      # GAIA computer use over MCP, on the simulated PC; skips wholesale
+      # without the [mcp] extra, which test_unit.yml does not install.
+      - name: Run computer-use MCP server tests
+        run: python -m pytest tests/unit/computer/test_mcp_computer_server.py -v
 
       - name: Run MCPAgent tests (fast tests only)
         run: |
