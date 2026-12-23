@@ -1048,6 +1048,13 @@ void GaiaAgent::registerTools() {
             // A gh call a loaded skill's grant lists names issues and repositories, not files here.
             const GhAccess ghTier = hasCommand ? grantedGh(asRun).access : GhAccess::Other;
             const bool ghListed = ghTier == GhAccess::Read || ghTier == GhAccess::Write;
+            if (why.empty() && hasCommand && tool.name == "bash_execute") {
+                why = ownFilesReadNote(asRun, [&] {
+                    return shellScope(asRun, false)->judgeCommand(asRun, !BashTools::detectShell().empty(),
+                                                                  shellFolder ? shellFolder() : "").askPath;
+                });
+                redirected = !why.empty();
+            }
             if (why.empty() && hasCommand && !ghListed && !(readStaysInside && readStaysInside(asRun))) {
                 // Judged afresh each time: a folder the user just allowed is in the next view.
                 why = openOutside([&] {
@@ -1593,6 +1600,25 @@ std::string GaiaAgent::getSystemPrompt() const {
                    ? " Read, list, search and count files with file_read and file_search — not bash_execute (`cat`, `sed`, `head`, `ls`, `find`, `grep`); keep bash_execute for running programs."
                    : " Read, list, search and count files with file_read, file_search and the document tools — not bash_execute (`cat`, `sed`, `head`, `ls`, `find`, `grep`); keep bash_execute for running programs.")
             : std::string();
+    // Where every program is a question for the user, checking uses what asks nothing.
+    const bool asks = hasFileAndShell && cardsShown();
+    const std::string lookStep = asks
+        ? "If the request names files or a folder to work from, list and read them first. When it only says where to "
+          "save new files, list that place with file_search first when it is in your folders, which asks nothing; "
+          "elsewhere write without looking, since file_write creates the folder. Saving can replace a file of the "
+          "same name without a word to the user, so never save over a file you did not make or read: pick a free "
+          "name or ask. "
+        : "If the request names files or a folder, list and read them first. ";
+    const std::string verifyStep = asks
+        ? R"(5. Verify, without asking the user for more than the job needs. In this chat each program you run, and each place outside your folders, is a question the user must answer. When you wrote or changed a program, run it or its tests and look at the output: that is part of the job, and so is any check the user asked for. Anything else you made (a document, picture, page, data or settings file, even one written as markup) is checked by reading it back with file_read or listing its folder with file_search, which ask nothing for files you wrote, and by nothing more: no command to parse, validate, render or open it, no search for a program that could, and no stage planned for that. In one short line say what you did not check, such as how it looks; claim a check, reading back included, only when a tool made it this turn.
+)"
+        : R"(5. Verify. After a change, re-read the file, run the test or the program, and look at the output.
+)";
+    const std::string checkFiles = asks
+        ? "check each one before you answer: it is where the user asked and it holds what was asked. A program that "
+          "makes a workbook, deck, document or data file loads it again and prints what it holds in that same command. "
+        : "check each one before you answer: it is where the user asked, it opens (load a workbook, deck or document "
+          "with its library; parse a CSV or JSON), and it holds what was asked. ";
     const AgentConfig cfg = config();
     const std::string cloudProvider = cachedCloudProvider(cfg);
     const bool hosted = isHostedModel(cfg.modelId, cfg.baseUrl) || !cloudProvider.empty();
@@ -1607,7 +1633,7 @@ std::string GaiaAgent::getSystemPrompt() const {
 Answer any question about your provider, model, or whether you are local or cloud from this section. Never read config files or run commands to find out.
 
 ## How to work
-1. Look before you answer. If the request names files or a folder, list and read them first. Never say a file or fact does not exist without checking.)" + fileToolsOverShell +
+1. Look before you answer. )" + lookStep + R"(Never say a file or fact does not exist without checking.)" + fileToolsOverShell +
            (tools().hasTool("web_fetch") && tools().isEnabled("web_fetch")
                 ? std::string(" If the request gives a web link, open it with web_fetch first: don't search for it on "
                               "disk or fetch it with curl or another shell command.")
@@ -1615,8 +1641,7 @@ Answer any question about your provider, model, or whether you are local or clou
            R"(
 2. Use tools to do the work, not to describe it. A request to create, fix, convert or save a file is done only when the file exists on disk; write it with file_write or a program, then confirm it is there. Writing for the user to read (a story, poem, essay, letter or explanation) goes in your reply, not in a file, unless they ask for a file or name a place to save it.
 )" + documentStep + R"(4. For data work, compute with a program (python, awk, sqlite) instead of doing arithmetic in your head, and check totals against the source. A sum or puzzle the user states outright, with no file or data behind it (17 times 23, how many ways four people can sit in a row), is not data work: work it out and answer it yourself, with no tool, not even to check your answer. Neither is the length of your own writing: write to the length asked, and never run a program or save a draft to count its words.
-5. Verify. After a change, re-read the file, run the test or the program, and look at the output.
-6. Keep going until the task is finished or you are truly blocked, then answer. When the request asks for files, check each one before you answer: it is where the user asked, it opens (load a workbook, deck or document with its library; parse a CSV or JSON), and it holds what was asked. Make or fix a missing one first; when a step was declined, make the file another way the user has not turned down.
+)" + verifyStep + R"(6. Keep going until the task is finished or you are truly blocked, then answer. When the request asks for files, )" + checkFiles + R"(Make or fix a missing one first; when a step was declined, make the file another way the user has not turned down.
 )" + (cfg.headless ? std::string(R"(7. Work in small steps. As soon as you know a file's shape, write a first version with a tool, run it, then improve it. Never compose a whole file or program in your reasoning.
 8. When the code you are asked to fix or build is already here, work on that copy: don't replace it with, or copy the fix from, an upstream version (its repository, a release, raw files).
 )") + (cfg.finalCheck ? std::string() : std::string(R"(9. Before your final answer, check the result against every requirement and limit the task states, with a tool: run the program, any checker or test the task names, and the project's whole test suite (every package of a workspace, not only the ones you changed); confirm the output files it names exist, and time the commands it says will be run. A failing check is real: change the work, don't explain it away.
@@ -2477,6 +2502,7 @@ void GaiaAgent::onTurnStart() {
     turnFileClockAt_ = fs::file_time_type::clock::now();
     turnHostileNames_ = std::move(hostile);
     turnTablesPointedAt_.clear();
+    turnOwnPlacesPointedAt_.clear();
     turnIndexedDocsPointedAt_.clear();
     turnRefusedPaths_.clear();
 }
