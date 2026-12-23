@@ -2304,6 +2304,41 @@ TEST(GaiaAgentTest, AReminderClaimNeedsAnAutomationThisTurn) {
     // A reminder the user didn't ask for this turn isn't checked.
     EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("What is on my list?", "Your reminder is set for 5pm.", {}));
 
+    // One made with the `gaia automation` command counts, once it worked.
+    const auto shell = [](const std::string& command, int exitCode, const std::string& printed) {
+        const json out = {{"exit_code", exitCode}, {"stdout", printed}, {"stderr", ""}, {"timed_out", false}};
+        return GaiaAgent::CallSeen{"bash_execute", {{"command", command}}, out.dump(), exitCode == 0};
+    };
+    const std::string claim = "I've set a reminder for you to call Sam tomorrow at 5pm.";
+    const std::string add = R"(gaia automation add --name "Call Sam" --at "tomorrow 5pm" --say "Call Sam!")";
+    const std::string done = "Reminder 'Call Sam' (id 3f2a91bc) set for Wed 24 Dec 17:00. It arrives in the GAIA desktop app.\n";
+    for (const GaiaAgent::CallSeen& worked :
+         {shell(add, 0, done), shell("cd /work && " + add + " 2>&1", 0, "\r\n" + done),
+          shell(R"("C:\Program Files\GAIA\gaia.exe" automation add --name "Call Sam" --at 5pm --say "Call Sam")", 0, done),
+          shell(add + " && gaia automation list", 0, done + "[]\n"),
+          shell(R"(gaia automation add --name "Sam's call" --at 5pm --say x)", 0,
+                "Reminder \"Sam's call\" (id 3f2a91bc) set for 17:00.\n"),
+          shell(R"(gaia automation add --name "Call Sam" --every 1d --at 5pm --prompt "Reply with only: Call Sam")", 0,
+                "Summary 'Call Sam' (id 3f2a91bc): every 1d, first at 17:00.\n"),
+          shell(R"(gaia automation edit "Call Sam" --at "tomorrow 5pm")", 0, "Updated 'Call Sam': {\"id\": \"3f2a91bc\"}\n")}) {
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, claim, {worked})) << worked.args.dump();
+    }
+    GaiaAgent::CallSeen timedOut = shell(add, 0, done);
+    timedOut.output = json{{"exit_code", 0}, {"stdout", done}, {"timed_out", true}}.dump();
+    GaiaAgent::CallSeen refused = shell(add, 0, "");
+    refused.output = R"({"error":"The user denied it.","executed":false})";
+    for (const GaiaAgent::CallSeen& notMade :
+         {shell(add, 2, "--say is for a one-time reminder (--at).\n"), shell(add + " || true", 0, "The name is taken.\n"),
+          shell(add, 1, done), timedOut, refused, shell("gaia automation add --help", 0, "usage: gaia automation add\n"),
+          shell("gaia automation list", 0, R"([{"id": "3f2a91bc", "name": "Call Sam"}])"),
+          shell("gaia automation remove \"Call Sam\"", 0, "Removed 'Call Sam'.\n"),
+          shell("echo '" + add + "'; echo \"" + "Reminder 'Call Sam' (id 1) set\"", 0, done),
+          shell("echo " + add, 0, done), shell("echo \"x; gaia automation add y\"", 0, done),
+          shell("grep -r 'gaia automation add' notes.md", 0, done), shell("cat log.txt # gaia automation add", 0, done),
+          shell("cat <<'EOF'\n" + add + "\n" + done + "EOF", 0, done), shell("cat log.txt", 0, done)}) {
+        EXPECT_EQ(GaiaAgent::unbackedReminderClaim(ask, claim, {notMade}).value_or(""), gap) << notMade.args.dump();
+    }
+
     // In a turn: the claim goes back once, and a second false claim is flagged in the answer.
     Workdir w;
     bench::MockLlmServer mock;

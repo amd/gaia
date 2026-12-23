@@ -424,6 +424,45 @@ class TestActivityLines:
         )
         assert "Declined by user" not in handler.events[-1]["summary"]
 
+    def test_a_gaiacpp_call_whose_prompt_nobody_answered_is_a_timeout(self):
+        """The result as gaiacpp's tool registry sends it: an error, not a denial."""
+        from gaia.ui._chat_helpers import _denial
+
+        handler = _relay(
+            {
+                "type": "tool_call",
+                "tool": "file_write",
+                "args": {"path": "tip.py", "content": "x"},
+            },
+            {
+                "type": "tool_result",
+                "tool": "file_write",
+                "data": {
+                    "status": "error",
+                    "not_executed": True,
+                    "error": "Tool 'file_write' was not run: it needs approval "
+                    "and nobody could give it.",
+                },
+            },
+        )
+        result = handler.events[-1]
+        assert result["success"] is False
+        assert _denial(result) == "timedOut"
+        assert result["summary"] == "Timed out with no answer. Nothing ran."
+
+    def test_a_gaiacpp_call_that_ran_and_failed_stays_a_failure(self):
+        from gaia.ui._chat_helpers import _denial
+
+        handler = _relay(
+            {"type": "tool_call", "tool": "file_write", "args": {"path": "tip.py"}},
+            {
+                "type": "tool_result",
+                "tool": "file_write",
+                "data": {"status": "error", "error": "Disk full"},
+            },
+        )
+        assert _denial(handler.events[-1]) is None
+
     def test_a_keyed_warning_keeps_its_level_key_and_params(self):
         wire = _FIXTURE.parent / "stdio" / "gaia_stdio_wire.json"
         sent = json.loads(wire.read_text(encoding="utf-8"))["samples"]["keyed_warning"]

@@ -171,8 +171,22 @@ def is_native_denied(data: Any) -> bool:
     return isinstance(err, str) and bool(_DENIED_BY_USER_RE.match(err.strip()))
 
 
+def _is_unanswered(data: Any) -> bool:
+    """Whether gaiacpp says a call never ran because nobody answered its prompt."""
+    return (
+        isinstance(data, dict)
+        and data.get("status") == "error"
+        and data.get("not_executed") is True
+    )
+
+
 def normalize_native_result(data: Any) -> Any:
-    """Ensure a gaiacpp user-declined tool result carries ``status: "denied"``."""
+    """Ensure a gaiacpp call that was turned down carries ``status: "denied"``.
+
+    One nobody answered also carries ``timed_out``, as the Python agent sends it.
+    """
+    if _is_unanswered(data):
+        return {**data, "status": "denied", "timed_out": True}
     if not is_native_denied(data) or data.get("status") == "denied":
         return data
     return {**data, "status": "denied"}
@@ -215,6 +229,8 @@ def native_result_summary(tool: str, data: Any) -> Optional[str]:
             return "Not run: GAIA took another route"
         if data.get("already_declined") is True:
             return "Not run (declined earlier)"
+        if data.get("timed_out") and data.get("not_executed") is True:
+            return "Timed out with no answer. Nothing ran."
         # Nobody answered, or a policy refused it: the generic path gives that reason.
         if data.get("timed_out") or data.get("denied_by") == "policy":
             return None

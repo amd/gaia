@@ -1140,7 +1140,8 @@ void Agent::reportContext(const UsageStats& call, const std::vector<Message>& me
     if (!contextCallback_) return;
     if (call.serverPromptTokens > 0) {
         contextCallback_(
-            measuredContextUsage(call, messages, systemPrompt, cfg.contextSize, cfg.maxTokens, cfg.modelId));
+            measuredContextUsage(call, messages, systemPrompt, cfg.contextSize, cfg.maxTokens, cfg.modelId,
+                                 ContextCount::Lemonade, lastToolSchemaBytes_));
         return;
     }
     if (call.promptTokens <= 0 || call.estimated) return;
@@ -1148,7 +1149,7 @@ void Agent::reportContext(const UsageStats& call, const std::vector<Message>& me
     const bool hosted = runsOnHostedProvider(cfg) || !resolveCloudProvider(cfg).empty();
     if (!hosted && cloudServerName(cfg.baseUrl).empty()) return;
     contextCallback_(measuredContextUsage(call, messages, systemPrompt, turnWindow(cfg, hosted), cfg.maxTokens,
-                                          cfg.modelId, ContextCount::Provider));
+                                          cfg.modelId, ContextCount::Provider, lastToolSchemaBytes_));
 }
 
 Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std::string& sysPrompt,
@@ -1156,6 +1157,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                                 std::optional<bool> thinkingOverride) {
     lastReasoning_.clear();
     lastReasoningField_.clear();
+    lastToolSchemaBytes_ = 0;
     // Two agents on the NPU at once each run several times slower than in turn, and taking
     // turns per request still makes each re-read its whole prompt. So the NPU is kept for
     // the turn. Taken before the load, so one agent can't swap the model under another's reply.
@@ -1265,6 +1267,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     if (cfg.useNativeToolCalls()) {
         json toolSchemas = tools_.buildOpenAiToolSchemas();
         if (!toolSchemas.empty()) {
+            lastToolSchemaBytes_ = toolSchemas.dump(-1, ' ', false, json::error_handler_t::replace).size();
             requestBody["tools"] = std::move(toolSchemas);
             // A tool-free call still declares the tools: strict servers reject a
             // history holding tool_calls when the request has no `tools` field.
@@ -1432,9 +1435,11 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             // Only thinking had arrived: no answer text would repeat, so it can be sent again.
             if (!dropped.empty() && stripReasoning(accumulated).empty()) throw;
             throw PartialStreamError(
-                std::string("The model's reply was cut off after part of it was already shown (") + e.what() +
-                "). The request was not sent again, because the text already shown would repeat. "
-                "Check the connection to the model server, then send your message again.",
+                // Unattended, nobody saw the text, and the request is sent again.
+                cfg.headless ? std::string("The model's reply was cut off before it was finished (") + e.what() + ")"
+                             : std::string("The model's reply was cut off after part of it was already shown (") + e.what() +
+                                   "). The request was not sent again, because the text already shown would repeat. "
+                                   "Check the connection to the model server, then send your message again.",
                 accumulated, dropped.empty() ? replyCutCause(e, cfg.baseUrl) : dropped, !dropped.empty());
         }
 
@@ -4211,7 +4216,10 @@ std::string Agent::providerDropCause(const std::exception& e, const AgentConfig&
     if (!who.empty()) {
         // The provider's own address: the connection that broke was the one to it.
         const auto* http = dynamic_cast<const HttpError*>(&e);
-        if (!http || http->transport() != TransportFailure::Dropped) return "";
+        if (!http || (http->transport() != TransportFailure::Dropped &&
+                      http->transport() != TransportFailure::EndedEarly)) {
+            return "";
+        }
         if (who == "Fireworks") who = cloudProviderPhrase("fireworks");
     } else {
         const RelayedFault* fault = relayedFault(e);

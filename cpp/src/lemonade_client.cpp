@@ -1347,6 +1347,13 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
             "arguments are incomplete and must not be executed. Check the "
             "server connection and retry.");
     }
+    // A proxy whose upstream died can still end the response cleanly.
+    if ((parser.hasTokens() || parser.hasReasoning()) && !parser.finished()) {
+        throw HttpError("POST " + url + " streaming failed: the reply ended with no finish_reason and no [DONE], "
+                            "so the rest of it never arrived. Check the log of the model server, or of any "
+                            "proxy in front of it, then send the message again.",
+                        url, 0, "", false, "", TransportFailure::EndedEarly);
+    }
     outToolCalls = parser.toolCalls();
     return rawBytes;
 }
