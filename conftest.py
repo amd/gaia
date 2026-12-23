@@ -987,6 +987,52 @@ def _guard_default_lemonade_port():
         yield
 
 
+def _changes_installed_software(args) -> bool:
+    """Whether *args* installs or removes a program on this machine."""
+    if isinstance(args, (str, bytes, os.PathLike)):
+        words = os.fsdecode(args).split()
+    else:
+        words = [os.fsdecode(a) for a in args]
+    names = [Path(w.strip('"')).name.lower().removesuffix(".exe") for w in words]
+    if names and names[0] in ("sudo", "pkexec"):
+        names = [n for n in names[1:] if not n.startswith("-")]
+    if not names:
+        return False
+    if names[0] == "msiexec":
+        return True
+    changes = {"install", "remove", "purge", "-i", "-r", "-p"}
+    return (
+        names[0] in ("apt", "apt-get", "dpkg", "dnf")
+        and any("lemonade" in n for n in names)
+        and not changes.isdisjoint(names)
+    )
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _no_real_software_changes():
+    """Fail a test that would install or remove a program on this machine."""
+    import subprocess
+
+    real_init = subprocess.Popen.__init__
+
+    @functools.wraps(real_init)
+    def guarded(self, args, *rest, **kwargs):
+        if _changes_installed_software(args):
+            self.returncode = 1  # __del__ reads it on the never-started object
+            self._child_created = False
+            pytest.fail(
+                f"This test would run {args!r} for real, which can install or "
+                "remove software on this machine. Mock the subprocess call where "
+                "the code under test looks it up.",
+                pytrace=False,
+            )
+        return real_init(self, args, *rest, **kwargs)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(subprocess.Popen, "__init__", guarded)
+        yield
+
+
 def _sqlite_target(database, uri: bool) -> Path | None:
     """The file a ``sqlite3.connect`` call opens, or None for an in-memory DB."""
     if isinstance(database, int):
