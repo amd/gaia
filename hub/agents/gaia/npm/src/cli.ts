@@ -4,9 +4,9 @@
 /**
  * `gaia` — the one command that gets you running.
  *
- *   npx @amd-gaia/gaia                 fetch + verify both binaries, then launch the TUI
+ *   npx @amd-gaia/gaia                 fetch + verify the agent and the TUI, then launch the TUI
  *   npx @amd-gaia/gaia fetch           fetch + verify only
- *   npx @amd-gaia/gaia serve           run the agent sidecar alone (REST, no TUI)
+ *   npx @amd-gaia/gaia serve           run the Python agent sidecar alone (REST, no TUI)
  *   npx @amd-gaia/gaia version         print the lock manifest
  *
  * Every download is SHA-256 verified against `binaries.lock.json` before it is
@@ -20,11 +20,15 @@ import { fileURLToPath } from "node:url";
 
 import { GaiaError } from "./errors.js";
 import {
+  type FetchForRunResult,
+  type FetchResult,
   daemonSidecarCacheDir,
   defaultCacheDir,
-  fetchAll,
   fetchBinary,
+  fetchForRun,
+  fetchGaiacpp,
 } from "./fetch.js";
+import { agentProgramFor, savedAgentProgram } from "./gaiacpp.js";
 import {
   DEFAULT_PORT,
   RESERVED_PORT,
@@ -108,9 +112,9 @@ export function parseArgs(argv: string[]): ParsedArgs {
 const HELP = `@amd-gaia/gaia — run GAIA locally on AMD Ryzen AI
 
 Usage:
-  gaia [run] [options] [-- <tui args>]   Fetch + verify both binaries, then launch the TUI
+  gaia [run] [options] [-- <tui args>]   Fetch + verify the agent and the TUI, then launch it
   gaia fetch [options]                   Download + SHA-256 verify the binaries only
-  gaia serve [options]                   Run the agent sidecar alone (REST API, no TUI)
+  gaia serve [options]                   Run the Python agent sidecar alone (REST API)
   gaia version                           Print the lock manifest and this host's platform
   gaia help                              Show this help
 
@@ -121,14 +125,17 @@ run options:
   --allow-insecure-base-url
                        Permit a non-https --base-url (a trusted local mirror)
   --cache-dir <dir>    Where to cache the TUI binary
-  --sidecar-dir <dir>  Where to install the agent sidecar
+  --sidecar-dir <dir>  Where to install the Python agent sidecar
                        (default ~/.gaia/agents/gaia, or $GAIA_HOME/agents/gaia
-                       — the daemon's own cache)
+                       — the daemon's own cache). Refused when the agent here
+                       is gaiacpp, which always goes to <GAIA home>/bin
   --force              Re-download even when a verified binary is already cached
+                       (never replaces a newer gaiacpp)
   -- <tui args>        Forward everything after \`--\` to gaia-cli verbatim
 
 fetch options:
-  --component <name>   Fetch only one of: ${COMPONENTS.join(", ")} (default: both)
+  --component <name>   Fetch only one of: ${COMPONENTS.join(", ")}
+                       (default: the agent this PC runs, and the TUI)
   --platform <key>     Override the platform key (e.g. linux-x64). Default: this host
   plus every run option above.
 
@@ -142,7 +149,10 @@ Notes:
     against binaries.lock.json and FAILS LOUDLY on any mismatch.
   * A placeholder hash in the lock blocks the fetch outright, so an unverifiable
     binary can never be trusted.
-  * The agent sidecar has no arm64 Linux or arm64 Windows build; the TUI does.
+  * The agent is gaiacpp, GAIA's native program, on Windows x64, Linux x64 and
+    Apple-silicon macOS, and the Python agent on Intel macOS. A saved
+    \`gaia config set flagship_agent\` choice wins.
+  * Neither agent has an arm64 Linux or arm64 Windows build; the TUI does.
     \`gaia version\` prints the exact per-component platform matrix.
   * The TUI is the published \`terminal-hub\` component — byte-identical to the
     \`gaia tui\` a core install runs, so its behaviour cannot drift from it.
@@ -180,7 +190,7 @@ const VALUE_FLAG_SCOPE: Record<string, { commands: readonly string[]; why: strin
   },
   component: {
     commands: ["fetch"],
-    why: "`run` needs both binaries and `serve` needs the sidecar, so neither can fetch a subset",
+    why: "`run` needs the agent and the TUI and `serve` needs the sidecar, so neither can fetch a subset",
   },
   "cache-dir": {
     commands: ["run", "fetch"],
@@ -355,19 +365,42 @@ export function resolvePort(raw: string | boolean | undefined): { port: number }
   return { port };
 }
 
+const describe = (r: FetchResult): string =>
+  `${r.kept ? `kept (${r.kept})` : r.cached ? "cached" : "installed"} -> ${r.binaryPath}`;
+
+/** `fetchForRun`, refusing a `--sidecar-dir` it would have to ignore. */
+async function fetchLaunchSet(opts: DownloadOptions): Promise<FetchForRunResult> {
+  if (opts.sidecarDir !== undefined) {
+    const platformKey = opts.platformKey ?? currentPlatformKey();
+    const saved = platformKey === currentPlatformKey() ? savedAgentProgram() : undefined;
+    const program = agentProgramFor(loadLock(), platformKey, saved);
+    if (program !== "gaiapy") {
+      throw new UsageError(
+        `--sidecar-dir is for the Python agent, but the agent here is ${program}. ` +
+          "Drop the flag, or run `gaia config set flagship_agent gaiapy`.",
+      );
+    }
+  }
+  const got = await fetchForRun(opts);
+  if (!got.agent) {
+    process.stderr.write(
+      `[gaia] GAIA is set to run ${got.program}, which this package does not install; ` +
+        "no agent was downloaded. Change it with `gaia config set flagship_agent gaiacpp`.\n",
+    );
+  }
+  return got;
+}
+
 async function cmdRun(args: ParsedArgs): Promise<number> {
   const opts = downloadOptions(args);
-  process.stderr.write("[gaia] fetching and verifying the agent sidecar and the terminal UI ...\n");
-  const { sidecar, tui } = await fetchAll(opts);
-  process.stderr.write(
-    `[gaia] sidecar ${sidecar.cached ? "cached" : "installed"} -> ${sidecar.binaryPath}\n` +
-      `[gaia] tui     ${tui.cached ? "cached" : "installed"} -> ${tui.binaryPath}\n` +
-      "[gaia] starting the terminal UI ...\n",
-  );
-  // The TUI owns the daemon handshake and the daemon owns the sidecar process —
+  process.stderr.write("[gaia] fetching and verifying the agent and the terminal UI ...\n");
+  const { program, agent, tui } = await fetchLaunchSet(opts);
+  if (agent) process.stderr.write(`[gaia] ${program} ${describe(agent)}\n`);
+  process.stderr.write(`[gaia] tui     ${describe(tui)}\n[gaia] starting the terminal UI ...\n`);
+  // The TUI owns the daemon handshake and the daemon owns the agent process —
   // the TUI never holds a sidecar bearer token, so starting one here would only
   // fight it for the port. Our job is to put a *verified* binary where the daemon
-  // looks, which fetchAll just did.
+  // looks, which fetchLaunchSet just did.
   const childPath = pathWithoutOwnShim();
   return runTui({
     binaryPath: tui.binaryPath,
@@ -379,7 +412,7 @@ async function cmdRun(args: ParsedArgs): Promise<number> {
 async function cmdFetch(args: ParsedArgs): Promise<number> {
   const opts = downloadOptions(args, true);
   const only = args.flags["component"];
-  const results = [];
+  const results: FetchResult[] = [];
   if (typeof only === "string") {
     if (!(COMPONENTS as readonly string[]).includes(only)) {
       throw new UsageError(
@@ -388,22 +421,25 @@ async function cmdFetch(args: ParsedArgs): Promise<number> {
     }
     const component = only as ComponentName;
     const lock = loadLock();
+    const common = { lock, baseUrl: opts.baseUrl, force: opts.force };
+    const forThisHost = (opts.platformKey ?? currentPlatformKey()) === currentPlatformKey();
     results.push(
-      await fetchBinary({
-        component,
-        lock,
-        outDir:
-          component === "sidecar"
-            ? (opts.sidecarDir ?? daemonSidecarCacheDir())
-            : (opts.tuiDir ?? defaultCacheDir(lock.agentVersion)),
-        baseUrl: opts.baseUrl,
-        platformKey: opts.platformKey,
-        force: opts.force,
-      }),
+      component === "gaiacpp" && forThisHost
+        ? await fetchGaiacpp(common)
+        : await fetchBinary({
+            ...common,
+            component,
+            outDir:
+              component === "sidecar"
+                ? (opts.sidecarDir ?? daemonSidecarCacheDir())
+                : (opts.tuiDir ?? defaultCacheDir(lock.agentVersion)),
+            platformKey: opts.platformKey,
+          }),
     );
   } else {
-    const all = await fetchAll(opts);
-    results.push(all.sidecar, all.tui);
+    const got = await fetchLaunchSet(opts);
+    if (got.agent) results.push(got.agent);
+    results.push(got.tui);
   }
   process.stdout.write(
     JSON.stringify(
@@ -415,7 +451,7 @@ async function cmdFetch(args: ParsedArgs): Promise<number> {
           platform: r.platformKey,
           sha256: r.sha256,
           cached: r.cached,
-          url: r.url,
+          ...(r.kept ? { kept: r.kept } : { url: r.url }),
         })),
       },
       null,
