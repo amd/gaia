@@ -2425,7 +2425,13 @@ void GaiaAgent::onTurnStart() {
     // the prompt cache behind it) cannot change under a long task.
     if (!startingSetPicked_) {
         startingSetPicked_ = true;
-        const auto picked = startingToolSet(toolRegistry(), turnRequest());
+        auto picked = startingToolSet(toolRegistry(), turnRequest());
+        // An allow-list may leave out search_tools, so every tool it keeps is listed outright.
+        if (!toolRegistry().allowedPatternSets().empty()) {
+            for (const auto& name : heldBackTools_) {
+                if (toolRegistry().setListed(name, true)) picked.push_back(name);
+            }
+        }
         for (const auto& name : picked) {
             heldBackTools_.erase(std::remove(heldBackTools_.begin(), heldBackTools_.end(), name),
                                  heldBackTools_.end());

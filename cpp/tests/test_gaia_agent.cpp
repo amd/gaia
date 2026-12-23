@@ -3246,6 +3246,43 @@ TEST(GaiaAgentTest, ACompactModelGetsFewerToolsAndNoProseToolList) {
     EXPECT_GT(fullBody.dump().size(), compactBody.dump().size());
 }
 
+// An allow-list without search_tools leaves the model no way to find a held-back tool,
+// so every tool it keeps is sent to the model directly (#11428).
+TEST(GaiaAgentTest, EveryToolAnAllowListKeepsIsOfferedDirectly) {
+    Workdir w;
+    const std::vector<std::string> allowed = {"get_system_info", "web_fetch", "web_search"};
+    const auto sentTools = [&](const std::function<void(AgentConfig&)>& configure,
+                               const std::function<void(GaiaAgent&)>& restrict) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("Done."));
+        GaiaAgent::Options o = optionsFor(w);
+        o.webTools = true;
+        AgentConfig c = cfgFor(mock);
+        c.modelId = "Qwen4-35B-A3B-GGUF";
+        c.nativeToolCalls = NativeToolCalls::Always;
+        configure(c);
+        GaiaAgent agent(c, o);
+        restrict(agent);
+        agent.processQuery("How much memory does this PC have?");
+        return toolNamesIn(json::parse(mock.receivedBodies().back()));
+    };
+    const auto none = [](AgentConfig&) {};
+
+    const auto unrestricted = sentTools(none, [](GaiaAgent&) {});
+    ASSERT_FALSE(has(unrestricted, "get_system_info")) << "get_system_info must be held back without an allow-list";
+    EXPECT_TRUE(has(unrestricted, "search_tools"));
+
+    const auto fromFlag = sentTools(none, [&](GaiaAgent& a) { a.applyLaunchConfig({}, "", nullptr, allowed); });
+    const auto fromConfig = sentTools([&](AgentConfig& c) { c.allowedTools = allowed; },
+                                      [](GaiaAgent& a) { a.applyLaunchConfig(); });
+    const auto fromRequest = sentTools(none, [&](GaiaAgent& a) { a.toolRegistry().allowOnlyTools(allowed); });
+    for (const auto* tools : {&fromFlag, &fromConfig, &fromRequest}) {
+        std::vector<std::string> sorted = *tools;
+        std::sort(sorted.begin(), sorted.end());
+        EXPECT_EQ(sorted, allowed);
+    }
+}
+
 TEST(GaiaAgentTest, APrivateReadThroughCallToolStillTripsTheEgressGate) {
     Workdir w;
     bench::MockLlmServer mock;
