@@ -562,6 +562,40 @@ TEST(GaiaAgentTest, SystemInfoAnswersDiskAndMemoryWithoutACard) {
     EXPECT_NE(r.value("note", "").find("GPU/NPU devices"), std::string::npos) << r.dump();
 }
 
+TEST(GaiaAgentTest, AReadThatPrintsItsExitStatusRunsWithoutACard) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "no POSIX shell";
+    Workdir w;
+    bench::MockLlmServer mock;
+    int asked = 0;
+    // A new agent each time: after a no, one agent refuses related commands without asking again.
+    const auto run = [&](const char* command) {
+        asked = 0;
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+            ++asked;
+            return ToolConfirmResult::DENY;
+        });
+        return agent.toolRegistry().executeTool("bash_execute", json{{"command", command}});
+    };
+    for (const char* read : {"ls missing; echo \"exit=$?\"", "ls missing 2>/dev/null; echo \"exit=$?\""}) {
+        const json r = run(read);
+        EXPECT_EQ(asked, 0) << read;
+        EXPECT_NE(r.value("stdout", "").find("exit="), std::string::npos) << read << ": " << r.dump();
+    }
+    for (const char* write : {"ls missing; echo $? > status.txt", "mkdir made; echo $?"}) {
+        const json r = run(write);
+        EXPECT_EQ(asked, 1) << write << ": " << r.dump();
+        EXPECT_NE(r.value("status", ""), "success") << write << ": " << r.dump();
+    }
+    // Asked about, or refused with no card: which one depends on the system's own folders.
+    for (const char* other : {"ls missing; echo \"$HOME\"", "cat /etc/hosts; echo $?"}) {
+        const json r = run(other);
+        EXPECT_NE(r.value("status", ""), "success") << other << ": " << r.dump();
+    }
+    EXPECT_FALSE(fs::exists(w.path / "status.txt"));
+    EXPECT_FALSE(fs::exists(w.path / "made"));
+}
+
 TEST(GaiaAgentTest, SystemInfoListsNamedDevicesFromLemonade) {
     const auto tool = BashTools::systemInfo([] {
         return json{{"devices", {{"amd_gpu", json::array({{{"available", true}, {"name", "Radeon 860M"}}})},
@@ -4079,6 +4113,22 @@ TEST(GaiaAgentTest, AScriptOnASmallCsvNotYetReadIsNamed) {
               "sales.csv")
         << "a script still works on it";
     fs::remove_all(dir);
+}
+
+TEST(GaiaAgentTest, ATableTheUserSavedJustBeforeAskingIsStillSentToFileRead) {
+    Workdir w;
+    const fs::path table = w.path / "sales.csv";
+    std::ofstream(table) << "region,revenue\nNorth,5\n";
+    const auto second = std::chrono::floor<std::chrono::seconds>(fs::file_time_type::clock::now());
+    const fs::file_time_type saved = second + std::chrono::milliseconds(500);
+    fs::last_write_time(table, saved);
+    if (fs::last_write_time(table) != saved) GTEST_SKIP() << "this build or drive keeps no fractions of a second";
+    const std::string sum = "awk -F, '{s+=$2} END {print s}' sales.csv";
+    EXPECT_EQ(GaiaAgent::unreadTable(sum, {}, {w.path.u8string()}, saved + std::chrono::milliseconds(20)), "sales.csv");
+    EXPECT_EQ(GaiaAgent::unreadTable(sum, {}, {w.path.u8string()}, saved), "") << "written this turn";
+    // A whole second may be a coarse drive's rounding of a later write.
+    fs::last_write_time(table, second);
+    EXPECT_EQ(GaiaAgent::unreadTable(sum, {}, {w.path.u8string()}, saved), "");
 }
 
 TEST(GaiaAgentTest, ATableWrittenThisTurnIsNotSentToFileRead) {
