@@ -64,6 +64,9 @@ whenever a person finds a bug the pass missed.
   a hidden window either, so set the message box's value and press Send from the page.
 - Read each permission card as someone who sees nothing else. It names the button, file or site,
   never an internal id: rc13 asked to allow "Click g1e1".
+- GAIA behind another window, not only in front: run `cover_window.py --home <home>`, then
+  have GAIA open a page and press a button on it. Clicks were lost in that state while
+  every check on a freshly started, visible window passed.
 
 ## Model picker
 
@@ -74,6 +77,9 @@ whenever a person finds a bug the pass missed.
   NPU.
 - A cloud provider that times out isn't reported as a bad key, and the list can be
   retried without restarting the app (#11174).
+- A saved model whose cloud provider is no longer connected (`last_model` set to a
+  provider's id, provider removed). It must never be called local or "not downloaded",
+  and the message must say what to do next.
 
 ## Chat
 
@@ -206,6 +212,8 @@ whenever a person finds a bug the pass missed.
 - When a Settings page is renamed or moved, search the code for its old name. Buttons, error
   messages and the guide must all name a page that exists.
 - Dollars never appear for work done on this PC.
+- Hover and focus every kind of list row, with and without a time, and compare its height
+  before and after. Chat rows showing a time once doubled in height under the pointer.
 
 ## Performance
 
@@ -255,3 +263,5 @@ whenever a person finds a bug the pass missed.
   another site. Then `stop`, and check that the port is free.
 - Point every GAIA folder variable at the same test home. A daemon started with one set
   and queried with another reports "already running" and "not running" at once.
+- Time `gaia -p ""` against `gaiacpp -p ""` on a quiet PC. The difference is time a person
+  waits before their question is even sent.

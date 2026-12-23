@@ -969,3 +969,25 @@ def test_an_unpack_that_failed_halfway_is_not_taken_for_a_finished_app(
     monkeypatch.setattr(launch, "unpack", whole)
     launch.cmd_fetch(args)
     assert (tmp_path / "app-v1" / "rest").exists()
+
+
+def test_cover_hides_every_edge_of_the_window():
+    cover = _load("cover_window")
+    x, y, width, height = cover.cover_rect((100, 50, 1100, 850), margin=10)
+    assert (x, y) == (90, 40)
+    assert (x + width, y + height) == (1110, 860)
+
+
+def test_cover_picks_the_app_window_not_the_tray_helper():
+    cover = _load("cover_window")
+    helper, app = (1, (0, 0, 200, 40)), (2, (0, 0, 1400, 900))
+    assert cover.pick_window([helper, app]) == app
+    assert cover.pick_window([helper]) is None
+
+
+def test_cover_needs_a_started_home(tmp_path):
+    cover = _load("cover_window")
+    with pytest.raises(SystemExit, match="launch_isolated.py"):
+        cover.app_pid(tmp_path)
+    (tmp_path / "isolated-run.json").write_text('{"pid": 4242}', encoding="utf-8")
+    assert cover.app_pid(tmp_path) == 4242

@@ -291,6 +291,7 @@ def cmd_start(a) -> None:
         *app_dir,
         f"--user-data-dir={home / 'userdata'}",
         f"--remote-debugging-port={a.cdp}",
+        *(f"--{s}" for s in a.switch),
     ]
     proc = subprocess.Popen(
         args,
@@ -558,6 +559,13 @@ def main() -> None:
         "--skip-init",
         action="store_true",
         help="GAIA_SKIP_GAIA_INIT=1: skip model setup",
+    )
+    sp.add_argument(
+        "--switch",
+        action="append",
+        default=[],
+        help="extra Chromium switch without the dashes, e.g. "
+        "disable-features=CalculateNativeWinOcclusion; repeatable",
     )
     sp.add_argument(
         "--own-models",
