@@ -214,3 +214,12 @@ def test_the_gate_checks_the_consumed_pins(monkeypatch):
     )
     problems = gate.run("HEAD", "https://hub.test", fetch=lambda url: _hub())
     assert len(problems) == 1 and "terminal UI 0.25.0" in problems[0]
+
+
+def test_the_flagship_release_pins_the_newest_programs():
+    workflow = REPO_ROOT / ".github/workflows/release_agent_gaia.yml"
+    text = workflow.read_text(encoding="utf-8")
+    assert 'release_pins.py" newest' in text
+    for name in ("tui_version", "tui_base_url", "gaiacpp_version", "gaiacpp_base_url"):
+        flag = "--" + name.replace("_", "-")
+        assert f'{flag} "${{{{ needs.version.outputs.{name} }}}}"' in text

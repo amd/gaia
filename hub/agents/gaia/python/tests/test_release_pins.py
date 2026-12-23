@@ -93,12 +93,3 @@ def test_bytes_that_differ_from_the_release_list_are_not_pinned():
     files = _release(tampered="gaiacpp-linux-x64")
     with pytest.raises(SystemExit, match="Refusing to pin"):
         pins.gaiacpp_metas("0.28.1", get=_server(files=files))
-
-
-def test_the_flagship_release_uses_these_pins():
-    root = PACKAGING.parents[4]
-    text = (root / ".github/workflows/release_agent_gaia.yml").read_text("utf-8")
-    assert 'release_pins.py" newest' in text
-    for name in ("tui_version", "tui_base_url", "gaiacpp_version", "gaiacpp_base_url"):
-        flag = "--" + name.replace("_", "-")
-        assert f'{flag} "${{{{ needs.version.outputs.{name} }}}}"' in text
