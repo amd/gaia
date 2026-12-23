@@ -304,9 +304,6 @@ public:
     /// follow-ups. Safe to call from any thread.
     bool queueFollowup(const std::string& text);
 
-    /// Discard any queued mid-turn follow-ups. Safe to call from any thread.
-    void clearPendingFollowups();
-
     /// Drain and return any queued mid-turn follow-ups that were never read.
     /// Safe to call from any thread.
     std::vector<std::string> takePendingFollowups();
@@ -381,6 +378,10 @@ public:
     /// Called after every model call and tool call of a turn, as it happens,
     /// so a turn that is killed or hangs still leaves a record.
     void setStepLogger(std::function<void(const json&)> logger) { stepLogger_ = std::move(logger); }
+
+    /// Give the step logger the line for a tool a host ran itself, outside any turn (step 0).
+    /// `result` is what the tool returned, already masked. Does nothing without a logger.
+    void logHostToolCall(const std::string& name, const json& args, const json& result, double wallSeconds);
 
     /// Seconds one model request may take, asked before each request; unset = the client's own limit.
     void setRequestTimeout(std::function<int()> seconds) { requestTimeout_ = std::move(seconds); }
@@ -978,9 +979,6 @@ private:
     StepCalls step_;
 
     AgentState executionState_ = AgentState::PLANNING;
-    json currentPlan_;
-    int currentStep_ = 0;
-    int totalPlanSteps_ = 0;
     int planIterations_ = 0;
 
     struct ServerModelInfo {
@@ -992,7 +990,6 @@ private:
     };
     std::optional<ServerModelInfo> lookupServerModel(const AgentConfig& cfg);
 
-    std::vector<std::string> errorHistory_;
     std::vector<ToolCallRecord> turnToolCalls_;
     std::string turnRequest_;
     mutable std::mutex serverModelInfoMutex_;
@@ -1003,8 +1000,11 @@ private:
     /// The reasoning of the reply callLlm() last read (streamed or not), for resendReasoning.
     std::string lastReasoning_;
     std::string lastReasoningField_;  // the field it came in
+    size_t lastToolSchemaBytes_ = 0;  // the latest request's `tools` field as sent; 0 when it had none
     /// A server turned a request away for a reasoning field: nothing is sent back for the rest of the run.
     bool reasoningRefused_ = false;
+    /// The model that refused an optional reasoning effort; it is sent none for the rest of the run.
+    std::string effortRefusedBy_;
     /// When the turn's time limit (cfg.timeLimitSec) runs out; a tool's own timeout is cut to it.
     std::optional<std::chrono::steady_clock::time_point> turnDeadline_;
     /// The clock the time limit is measured on: the steady clock, moved on by `clockSkew_`, which

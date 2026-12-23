@@ -14,7 +14,7 @@ import io
 from typing import List, Tuple
 
 from gaia.logger import get_logger
-from gaia.utils.parsing import PDFIUM_LOCK
+from gaia.utils.parsing import PDFIUM_LOCK, password_protected_message
 
 logger = get_logger(__name__)
 
@@ -128,6 +128,10 @@ def _open_pdf_page(pdf_path, page_index: int):
     try:
         pdf = pdfium.PdfDocument(pdf_path)
     except pdfium.PdfiumError as e:
+        if "password" in str(e).lower():
+            raise PdfImageExtractionError(
+                password_protected_message(pdf_path), page_index + 1
+            ) from e
         raise PdfImageExtractionError(
             f"could not open {pdf_path} to read page {page_index + 1}: "
             f"{str(e).rstrip('.')}. "

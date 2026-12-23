@@ -272,7 +272,8 @@ json wireFixture() {
 std::set<std::string> allowedKeys(const json& spec) {
     std::set<std::string> keys = {"type"};
     for (const char* list : {"fields", "stdio_extension", "phase_extension", "history_cut_extension",
-                             "retracts_answer_extension", "event_inbox_extension", "command_output_extension"}) {
+                             "retracts_answer_extension", "event_inbox_extension", "command_output_extension", "warning_extension",
+                             "keyed_warning_extension"}) {
         if (!spec.contains(list)) continue;
         for (const auto& k : spec[list]) keys.insert(k.get<std::string>());
     }
@@ -798,6 +799,25 @@ TEST_F(GaiacppStdio, AnOnlineReplyWithNoCountReportsNoContext) {
         ASSERT_TRUE(waitTerminal(turn).is_object()) << turn;
     }
     EXPECT_TRUE(contextReports(events()).empty());
+}
+
+TEST_F(GaiacppStdio, AReplyThatEndsUnfinishedEndsTheTurnWithAnErrorAndKeepsItsText) {
+    mock_.enableSseStreaming(true);
+    mock_.pushSseStream("data: " + json{{"choices", json::array({{{"delta", {{"content", "The heron walked"}}}}})}}.dump() + "\n\n");
+    Start s;
+    s.streaming = true;
+    start(s);
+    ask("Write a story.");
+    const json terminal = waitTerminal(1);
+    ASSERT_TRUE(terminal.is_object());
+    EXPECT_EQ(terminal.value("type", ""), "error") << terminal.dump();
+    EXPECT_EQ(terminal.value("detail", ""), "This answer was cut off before it was finished. What was already written is "
+                                            "kept above. Send your message again.");
+    std::string shown;
+    for (const auto& e : events()) {
+        if (e.value("type", "") == "token") shown += e.value("delta", "");
+    }
+    EXPECT_EQ(shown, "The heron walked");
 }
 
 TEST_F(GaiacppStdio, ALocalServersUsageIsNotTakenForItsContext) {
@@ -1815,6 +1835,42 @@ TEST_F(GaiacppStdio, FullAccessTurnsPromptsOffAndBackOn) {
     EXPECT_FALSE(fs::exists(two));
 }
 
+TEST_F(GaiacppStdio, OnlyASessionThatAsksIsToldToCheckItsWorkWithoutQuestions) {
+    for (int i = 0; i < 3; ++i) mock_.pushResponse(answer("Hi."));
+    start();
+    ask("one");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    control({{"gaia_control", "full_access"}, {"enabled", true}});
+    ask("two");
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    control({{"gaia_control", "full_access"}, {"enabled", false}});
+    ask("three");
+    ASSERT_TRUE(waitTerminal(3).is_object());
+    const auto bodies = mock_.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    for (size_t i = 0; i < 3; ++i) {
+        EXPECT_EQ(bodies[i].find("Verify, without asking the user") != std::string::npos, i != 1) << i;
+        EXPECT_EQ(bodies[i].find("5. Verify. After a change") != std::string::npos, i == 1) << i;
+    }
+}
+
+// With accept-edits on, a write over the user's file in the folder shows no card, so the prompt promises none.
+TEST_F(GaiacppStdio, AcceptEditsKeepsTheLookBeforeSavingStep) {
+    const fs::path theirs = work_ / "notes.txt";
+    std::ofstream(theirs) << "the user's";
+    mock_.pushResponse(toolCall("file_write", {{"path", theirs.string()}, {"content", "GAIA's"}}));
+    mock_.pushResponse(answer("Saved."));
+    start();
+    control({{"gaia_control", "accept_edits"}, {"enabled", true}});
+    ask("save notes.txt");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_EQ(count("needs_confirmation"), 0u) << "the write a promise of a card would cover went through silently";
+    const std::string body = mock_.receivedBodies().at(0);
+    EXPECT_NE(body.find("list that place with file_search first when it is in your folders"), std::string::npos);
+    EXPECT_NE(body.find("never save over a file you did not make or read"), std::string::npos);
+    EXPECT_EQ(body.find("the user is told when a file is already there"), std::string::npos);
+}
+
 TEST_F(GaiacppStdio, FullAccessAtLaunchSkipsPrompts) {
     const fs::path out = work_ / "out.txt";
     mock_.pushResponse(toolCall("file_write", {{"path", out.string()}, {"content", "hi"}}));
@@ -2728,6 +2784,11 @@ TEST_F(GaiacppStdio, ModelCommandSwitchesListsAndRefuses) {
         {"id":"fireworks.fast","recipe":"cloud","downloaded":false},
         {"id":"not-downloaded","downloaded":false},
         {"id":"Whisper-Base","downloaded":true,"labels":["transcription"]},
+        {"id":"one-shot-FLM","downloaded":true,"labels":["chat","single-turn"]},
+        {"id":"sound-model","downloaded":true,"labels":["audio"]},
+        {"id":"speech-model","downloaded":true,"labels":["stt"]},
+        {"id":"vector-model","downloaded":true,"labels":["embedding"]},
+        {"id":"omni-model","downloaded":true,"labels":["chat","audio"]},
         {"id":"Wan2.1-T2V","downloaded":true,"labels":["image-to-video","video"]}]})");
     mock_.pushResponse(answer("From the other model."));
     start();
@@ -2744,8 +2805,12 @@ TEST_F(GaiacppStdio, ModelCommandSwitchesListsAndRefuses) {
     EXPECT_EQ(text.find("not-downloaded"), std::string::npos);
     EXPECT_EQ(text.find("Wan2.1-T2V"), std::string::npos);
     EXPECT_EQ(text.find("Whisper-Base"), std::string::npos);
+    EXPECT_NE(text.find("`omni-model`"), std::string::npos) << "a chat model that also hears is still a chat model";
+    for (const char* other : {"one-shot-FLM", "sound-model", "speech-model", "vector-model"}) {
+        EXPECT_EQ(text.find(other), std::string::npos) << other << " can't hold a conversation";
+    }
 
-    for (const std::string bad : {"nope", "not-downloaded", "Whisper-Base"}) {
+    for (const std::string bad : {"nope", "not-downloaded", "Whisper-Base", "one-shot-FLM"}) {
         ask("/model " + bad);
         const json refused = waitTerminal(queries_);
         ASSERT_TRUE(refused.is_object());
@@ -2922,6 +2987,48 @@ TEST_F(GaiacppStdio, ModelCommandResolvesHybrid) {
     ASSERT_TRUE(final.is_object());
     ASSERT_EQ(final["type"], "final") << final.dump();
     EXPECT_EQ(json::parse(mock_.receivedBodies().at(0))["model"], "amd.CustomCheap");
+    finish();
+}
+
+TEST_F(GaiacppStdio, ModelSwitchTakesTheContextSizeAndCloudEffortTheUserChoseInGaia) {
+    const fs::path cfg = work_ / "gaia-config.json";
+    std::ofstream(cfg) << json{{"context_sizes", {{"other-model", 49152}, {"tiny-model", 1024}}},
+                               {"cloud_reasoning_effort", "low"}}.dump();
+    configGuard_.set(cfg.string());
+    testsupport::EnvGuard pin("GAIA_CTX_SIZE");
+    pin.clear();
+    mock_.setModelsList(R"({"data":[
+        {"id":"mock-model","downloaded":true},{"id":"other-model","downloaded":true},
+        {"id":"tiny-model","downloaded":true},{"id":"fireworks.fast","recipe":"cloud","downloaded":false}]})");
+    for (int i = 0; i < 2; ++i) mock_.pushResponse(answer("ok"));
+    Start s;
+    s.unsetWindow = 32768;
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+
+    ask("/model other-model");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(agent_->config().contextSize, 49152);
+
+    ask("/model tiny-model");
+    const json refused = waitTerminal(queries_);
+    EXPECT_EQ(refused["type"], "error");
+    EXPECT_NE(refused.value("detail", "").find("below its 32768-token minimum"), std::string::npos) << refused.dump();
+    EXPECT_EQ(agent_->config().modelId, "other-model") << "a refused switch changes nothing";
+
+    ask("/model fireworks.fast");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(agent_->config().contextSize, 131072);
+    ask("hello");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(json::parse(mock_.receivedBodies().back()).value("reasoning_effort", ""), "low");
+
+    ask("/model mock-model");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(agent_->config().contextSize, 32768) << "no size is saved for this model";
+    ask("hello");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_FALSE(json::parse(mock_.receivedBodies().back()).contains("reasoning_effort"));
     finish();
 }
 
@@ -3309,6 +3416,11 @@ public:
     }
     int exitCode() const { return exitCode_; }
 
+#ifndef _WIN32
+    // One stop signal, as a supervisor sends.
+    void terminate() { kill(pid_, SIGTERM); }
+#endif
+
     // True once every writer of the child's stdout has closed it, within `limit`.
     bool waitStdoutEof(std::chrono::milliseconds limit) {
         return static_cast<bool>(testsupport::waitUntil([&] { return stdoutEof_.load(); },
@@ -3444,6 +3556,120 @@ protected:
 const char* const kQuietFlags = "--model mock-model --native-tools always --no-memory --no-skills --no-web";
 
 }  // namespace
+
+#ifndef _WIN32
+namespace {
+
+class GaiacppStopSignal : public GaiacppStdioBinary {
+protected:
+    std::unique_ptr<PipedChild> launch(const std::string& mode, const std::string& baseUrl) {
+        const std::vector<std::string> argv = {GAIACPP_BIN, mode, "--model", "mock-model", "--native-tools", "always",
+                                               "--no-memory", "--no-skills", "--no-web", "--yolo"};
+        const std::map<std::string, std::string> env = {{"LEMONADE_BASE_URL", baseUrl + "/api/v1"},
+                                                        {"GAIACPP_CONFIG", (dir_ / "no-config.json").string()},
+                                                        {"GAIA_HOME", (dir_ / "gaia-home").string()}};
+        return std::make_unique<PipedChild>(argv, env, dir_ / "work", dir_ / "stderr.txt");
+    }
+
+    static void rpc(PipedChild& child, int id, const std::string& method, const json& params) {
+        child.send(json{{"jsonrpc", "2.0"}, {"id", id}, {"method", method}, {"params", params}}.dump());
+    }
+
+    // The reply to request `id`, or null when none came.
+    static json replyTo(PipedChild& child, int id) {
+        json found;
+        testsupport::waitUntil(
+            [&] {
+                for (const auto& line : child.out.lines()) {
+                    const json message = json::parse(line, nullptr, false);
+                    if (message.is_object() && message.contains("id") && message["id"] == id &&
+                        !message.contains("method")) {
+                        found = message;
+                    }
+                }
+                return !found.is_null();
+            },
+            "the reply to request " + std::to_string(id), std::chrono::seconds(30));
+        return found;
+    }
+
+    // The process id the running command wrote, 0 when it never started.
+    long commandPid() {
+        long pid = 0;
+        testsupport::waitUntil(
+            [&] {
+                std::ifstream in(dir_ / "work" / "pid.txt");
+                return static_cast<bool>(in >> pid) && pid > 0;
+            },
+            "the command to start", std::chrono::seconds(30));
+        return pid;
+    }
+
+    void expectOneSignalEnds(PipedChild& child) {
+        child.terminate();
+        ASSERT_TRUE(child.waitExit(std::chrono::seconds(8))) << "one stop signal did nothing. " << seen(child);
+        EXPECT_EQ(child.exitCode(), 0) << seen(child);
+    }
+    static void expectGone(long pid) {
+        EXPECT_TRUE(static_cast<bool>(testsupport::waitUntil([&] { return kill(static_cast<pid_t>(pid), 0) != 0; },
+                                                             "the command to end", std::chrono::seconds(5))))
+            << "the command outlived gaiacpp";
+        kill(static_cast<pid_t>(pid), SIGKILL);
+    }
+
+    const std::string kLongCommand = "echo $$ > pid.txt; sleep 45; echo done > finished.txt";
+};
+
+}  // namespace
+
+TEST_F(GaiacppStopSignal, EndsAnMcpServerWaitingForInput) {
+    auto child = launch("--mcp", "http://127.0.0.1:9");
+    rpc(*child, 1, "initialize", json::object());
+    ASSERT_FALSE(replyTo(*child, 1).is_null()) << seen(*child);
+    expectOneSignalEnds(*child);
+}
+
+TEST_F(GaiacppStopSignal, EndsAnMcpServerAndTheCommandItRuns) {
+    auto child = launch("--mcp", "http://127.0.0.1:9");
+    rpc(*child, 1, "tools/call", {{"name", "bash_execute"}, {"arguments", {{"command", kLongCommand}}}});
+    const long pid = commandPid();
+    ASSERT_GT(pid, 0) << seen(*child);
+    // Already sent, so it is waiting behind the command: a stop must not run it.
+    rpc(*child, 2, "tools/call",
+        {{"name", "file_write"}, {"arguments", {{"path", "late.txt"}, {"content", "ran after the stop"}}}});
+    expectOneSignalEnds(*child);
+    expectGone(pid);
+    EXPECT_FALSE(fs::exists(dir_ / "work" / "late.txt")) << "a call waiting behind the stop still ran";
+}
+
+TEST_F(GaiacppStopSignal, EndsAnAcpAgentWaitingForInput) {
+    bench::MockLlmServer mock;
+    auto child = launch("acp", mock.baseUrl());
+    rpc(*child, 1, "initialize", {{"protocolVersion", 1}});
+    ASSERT_FALSE(replyTo(*child, 1).is_null()) << seen(*child);
+    rpc(*child, 2, "session/new", {{"cwd", (dir_ / "work").string()}, {"mcpServers", json::array()}});
+    ASSERT_TRUE(replyTo(*child, 2).contains("result")) << seen(*child);
+    expectOneSignalEnds(*child);
+}
+
+TEST_F(GaiacppStopSignal, EndsAnAcpAgentAndTheCommandItsTurnRuns) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCall("bash_execute", {{"command", "echo $$ > pid.txt; sleep 45"}}));
+    mock.pushResponse(answer("never asked for"));
+    auto child = launch("acp", mock.baseUrl());
+    rpc(*child, 1, "initialize", {{"protocolVersion", 1}});
+    rpc(*child, 2, "session/new", {{"cwd", (dir_ / "work").string()}, {"mcpServers", json::array()}});
+    const json session = replyTo(*child, 2);
+    ASSERT_TRUE(session.contains("result")) << seen(*child);
+    rpc(*child, 3, "session/prompt",
+        {{"sessionId", session["result"]["sessionId"]},
+         {"prompt", json::array({{{"type", "text"}, {"text", "run it"}}})}});
+    const long pid = commandPid();
+    ASSERT_GT(pid, 0) << seen(*child);
+    expectOneSignalEnds(*child);
+    expectGone(pid);
+}
+#endif
 
 TEST_F(GaiacppStdioBinary, NoDocumentsAndNoVisionLeaveOutTheirToolsAndRefuseACall) {
     bench::MockLlmServer mock;
@@ -3764,14 +3990,18 @@ TEST_F(GaiacppStdioBinary, AShellReadOfACredentialFileByAPatternIsRefused) {
 
 TEST_F(GaiacppStdioBinary, AClosedStdoutPipeEndsTheProcessCleanly) {
     bench::MockLlmServer mock;
-    auto child = spawn(mock.baseUrl());
+    const std::string temp = (dir_ / "temp").string();
+    fs::create_directories(temp);
+    auto child = spawn(mock.baseUrl(), {}, {}, {{"TEMP", temp}, {"TMP", temp}, {"TMPDIR", temp}});
     ASSERT_TRUE(waitEvent(child->out, [](const json& e) { return e.is_object() && e.contains("model_id"); })
                     .is_object());
+    ASSERT_FALSE(fs::is_empty(temp)) << "no scratch folder to clean up: " << stderrText();
     child->closeStdout();
     child->send(json{{"gaia_query", "is anyone reading?"}}.dump());
     ASSERT_TRUE(child->waitExit(kWait)) << "stdin is still open: " << stderrText();
     EXPECT_EQ(child->exitCode(), 0) << "an exit, not a signal";
     EXPECT_NE(stderrText().find("the host left"), std::string::npos) << stderrText();
+    EXPECT_TRUE(fs::is_empty(temp)) << "the scratch folder was left behind";
     EXPECT_EQ(mock.requestCount(), 0);
 }
 
