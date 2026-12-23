@@ -49,6 +49,8 @@ export interface StreamEvent {
     message_id?: number;
     /** On `done`: the user's Stop ended this run (absent when it completed normally). */
     cancelled?: boolean;
+    /** On `done`: `content` is the reason the question was refused, not an answer. */
+    no_answer?: boolean;
     /** On `done`: a model failure ended this run. */
     failed?: boolean;
     /** On a failed `done`: a cause the UI offers a fix for. */

@@ -570,6 +570,10 @@ export interface Message {
     agentProgram?: string;
     /** Server-saved or on `done`: whether asking again could succeed. Absent is unknown, and Try again stays. */
     retryable?: boolean;
+    /** On a question asked again without getting an answer: the id of the earlier question, still above with its answer. */
+    retryOf?: number;
+    /** This reply holds only the reason its question got no answer. */
+    noAnswer?: boolean;
     /** Set when this turn pushed older turns out of the model's view. */
     historyNotice?: string;
     /** Sources, files and data flow of the turn, for the side rail (#5222). */

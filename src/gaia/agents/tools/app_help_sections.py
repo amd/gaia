@@ -558,17 +558,17 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › Type while GAIA works › Stopped answers: Continue and Try again",
-        "A stopped answer keeps what it wrote so far. **Continue** asks GAIA to carry on\nfrom there, and **Try again** asks the question afresh.\n\nIf the model server stops while GAIA is answering, the reply also keeps what it\nwrote, with a line under it saying the model server stopped. Send your message\nagain, or press **Try again**. If the server is still down, press **Start the\nmodel server** first.\n\nIf a cloud provider drops the connection before any of the answer has arrived,\nGAIA asks it again a few times. If that doesn't help, or part of the answer\nwas already there, the reply says which provider it was, such as \"Fireworks AI\nclosed the connection before it finished.\" Your key is fine: press **Try again**.\nIt also says when the provider took too long to answer, when your PC looks\noffline, or when a secure connection couldn't be made. Any other network\nfault is shown in the connection's own words.",
+        "A stopped answer keeps what it wrote so far. **Continue** asks GAIA to carry on\nfrom there, and **Try again** asks the question afresh. The stopped answer goes away only\nonce the new one is finished.\n\nIf the model server stops while GAIA is answering, the reply also keeps what it\nwrote, with a line under it saying the model server stopped. Send your message\nagain, or press **Try again**. If the server is still down, press **Start the\nmodel server** first.\n\nIf a cloud provider drops the connection before any of the answer has arrived,\nGAIA asks it again a few times. If that doesn't help, or part of the answer\nwas already there, the reply says which provider it was, such as \"Fireworks AI\nclosed the connection before it finished.\" Your key is fine: press **Try again**.\nIt also says when the provider took too long to answer, when your PC looks\noffline, or when a secure connection couldn't be made. Any other network\nfault is shown in the connection's own words.",
     ),
     (
         "agent_ui",
         "Chatting with GAIA › Edit a message or try again",
-        "Hover a sent message and choose **Edit message**, change it and press Enter: GAIA answers the edited message. **Try again** on the latest answer asks the same question again.",
+        "Hover a sent message and choose **Edit message**, change it and press Enter: GAIA answers the edited message. **Try again** on the latest answer asks the same question again. The answer you had stays until the new one is finished.",
     ),
     (
         "agent_ui",
         "Chatting with GAIA › Edit a message or try again › Edit shortcuts and what gets replaced",
-        "To fix a sent message, hover it and choose **Edit message**, or press the up\narrow in an empty message box to open your last one. Change the text and press\nEnter: GAIA answers the edited message, and the turns after it are replaced.\nEscape leaves the message as it was. **Try again** on the latest answer asks\nthe same question again with the same model.",
+        'To fix a sent message, hover it and choose **Edit message**, or press the up\narrow in an empty message box to open your last one. Change the text and press\nEnter: once GAIA has answered the edited message, that answer replaces the old\none and the turns after it. Escape leaves the message as it was. **Try again** on\nthe latest answer asks the same question again with the same model.\n\nIf the new answer never finishes, nothing is lost: your spending limit was\nreached, the provider or your connection failed, you pressed Stop, or GAIA\nclosed. The earlier answer and the turns after it come back, with their file\nchanges still undoable, and the failed try is shown under them with the reason\nand "Your earlier answer is still above." Press **Try again** there to ask once\nmore. An answer you stop partway is kept too, below the earlier one.',
     ),
     (
         "agent_ui",
@@ -1383,7 +1383,7 @@ SECTIONS = (
     (
         "agent_ui",
         "The desktop app › Close, quit and restart › What happens to work in progress, by case",
-        "A command the reply ran may have started work that keeps going without GAIA, such as a job running in the background. Such a reply says so and offers **Continue** beside Try again. Continue keeps the reply and asks GAIA to pick up from what it already did: GAIA reads the commands it ran and the end of what each printed, so it can check on that job instead of starting a second one. Try again deletes the reply and asks the question from the start.",
+        "A command the reply ran may have started work that keeps going without GAIA, such as a job running in the background. Such a reply says so and offers **Continue** beside Try again. Continue keeps the reply and asks GAIA to pick up from what it already did: GAIA reads the commands it ran and the end of what each printed, so it can check on that job instead of starting a second one. Try again asks the question from the start, and the new answer replaces the reply once it is finished.",
     ),
     (
         "agent_ui",
