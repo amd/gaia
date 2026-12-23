@@ -23,6 +23,17 @@ CHAT_DATA_SUBDIR = Path("chat")
 DOCUMENT_COPIES_SUBDIR = CHAT_DATA_SUBDIR / "documents"
 
 
+def env_path(raw: Optional[str]) -> Optional[Path]:
+    """A path written in an environment variable; None when *raw* is unset or blank.
+
+    A leading ``~``, then variables, are expanded. gaiacpp, the TUI, the desktop
+    app and the npm package expand the same way, held to
+    ``tests/fixtures/gaia_home_expand_cases.json``.
+    """
+    raw = (raw or "").strip()
+    return Path(os.path.expandvars(os.path.expanduser(raw))) if raw else None
+
+
 def gaia_home() -> Path:
     """Return the directory that holds GAIA's on-disk state.
 
@@ -33,13 +44,9 @@ def gaia_home() -> Path:
     3. ``~/.gaia``.
     """
     for env_var in ("GAIA_HOME", "GAIA_CONFIG_DIR"):
-        raw = os.environ.get(env_var)
-        if raw is None:
-            continue
-        raw = raw.strip()
-        if not raw:
-            continue
-        return Path(os.path.expandvars(os.path.expanduser(raw)))
+        home = env_path(os.environ.get(env_var))
+        if home is not None:
+            return home
     return default_gaia_home()
 
 

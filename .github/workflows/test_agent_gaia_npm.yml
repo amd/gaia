@@ -19,6 +19,7 @@ on:
     branches: [ main ]
     paths:
       - 'hub/agents/gaia/npm/**'
+      - 'tests/fixtures/gaia_home_expand_cases.json'
       - 'hub/agents/gaia/python/gaiapy/__main__.py'
       - 'hub/agents/gaia/python/gaiapy/caller_auth.py'
       - 'hub/agents/gaia/python/gaiapy/entry.py'
@@ -31,6 +32,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - 'hub/agents/gaia/npm/**'
+      - 'tests/fixtures/gaia_home_expand_cases.json'
       - 'hub/agents/gaia/python/gaiapy/__main__.py'
       - 'hub/agents/gaia/python/gaiapy/caller_auth.py'
       - 'hub/agents/gaia/python/gaiapy/entry.py'

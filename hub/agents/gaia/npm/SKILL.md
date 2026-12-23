@@ -50,8 +50,10 @@ built-in `fetch`. Use `import`, not `require`; from CommonJS use
 3. Downloads **both** binaries, each from its own lane, and **SHA-256 verifies
    each against the lock**.
 4. Installs the sidecar into `~/.gaia/agents/gaia/` and the TUI into
-   `~/.gaia/npm-cache/gaia-<version>/`.
-5. Writes `~/.gaia/agents/gaia/.installed` — the record the daemon and the TUI
+   `~/.gaia/npm-cache/gaia-<version>/`. With `GAIA_HOME` set (else
+   `GAIA_CONFIG_DIR`), the sidecar goes into `$GAIA_HOME/agents/gaia/`, where
+   the daemon looks; the TUI cache stays put.
+5. Writes `.installed` beside the sidecar — the record the daemon and the TUI
    both read to decide the sidecar is installed. Written on a cache hit too, so
    an install staged by an earlier release repairs itself.
 6. Execs the TUI, whose exit code becomes ours.
