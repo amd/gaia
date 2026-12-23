@@ -233,6 +233,7 @@ OS_MODULE_PREFIXES = PLATFORM_MODULE_PREFIXES + (
     "gaia.mcp.client.mcp_client",
     "gaia.eval.bench.config",
     "gaia.eval.bench.sandbox",
+    "gaia.automations.checks",
 )
 OS_PATH_PREFIXES = ("installer/",)
 # A changed test that spawns processes, sends signals or reads the platform.
