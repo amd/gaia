@@ -60,10 +60,14 @@ GAIA_API bool splitShellCommand(const std::string& line, bool posixShell,
 /// can go to splitShellCommand(). Any other redirection stays.
 GAIA_API std::string dropQuietRedirects(const std::string& command, bool posixShell);
 
+/// `command` with each `$?` in the words of a bash `echo` written as a number, which is all
+/// it can expand to, so the line can go to splitShellCommand(). Every other `$` stays.
+GAIA_API std::string echoedExitStatusAsNumber(const std::string& command);
+
 /// True for a command that only reads: programs from a short list that have
 /// no flag that writes or runs code (ls, cat, grep, find without
 /// -exec/-delete...), or used in a form that has none (sort with ordering flags,
-/// uniq with flags only, sed -n '1,5p'), piped or chained, no expansion, no network share, and no
+/// uniq with flags only, sed -n '1,5p'), piped or chained, no expansion but `$?` in an echo, no network share, and no
 /// redirection except discarding output to that shell's own null device.
 /// A word that names a dot-file or dot-folder (.env.staging, .config/x) is false:
 /// no list of credential names keeps up with them. `.` and `./x` are plain.
