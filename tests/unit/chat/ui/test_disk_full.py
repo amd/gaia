@@ -306,6 +306,29 @@ def test_an_answer_that_cannot_be_saved_is_kept_and_marked(runtime):
     assert not done[0].get("failed")
 
 
+@pytest.mark.parametrize("ask_again", [False, True], ids=["next", "again"])
+def test_a_retry_that_cannot_be_saved_does_not_cost_the_old_answer(tmp_path, ask_again):
+    db = ChatDatabase(str(tmp_path / "chat.db"))
+    try:
+        sid = db.create_session(model="M-GGUF")["id"]
+        asked = db.add_message(sid, "user", "Plan Lisbon")
+        db.add_message(sid, "assistant", "Fly on Friday.")
+        retry = db.begin_turn(sid, "Plan Lisbon", replace_from=asked)
+        with full_disk(db), pytest.raises(sqlite3.Error):
+            db.add_message(sid, "assistant", "x" * 200_000, ends_turn=True)
+
+        db.begin_turn(sid, "And Porto?", replace_from=retry if ask_again else None)
+        db.add_message(sid, "assistant", "By train.", ends_turn=True)
+
+        shown = [m["content"] for m in db.get_messages(sid)]
+        assert shown[:2] == ["Plan Lisbon", "Fly on Friday."]
+        assert shown[-2:] == ["And Porto?", "By train."]
+        gone = [m["content"] for m in db.replaced_for_good()]
+        assert "Fly on Friday." not in gone
+    finally:
+        db.close()
+
+
 def test_a_stored_cloud_answer_is_not_called_unsaved(runtime):
     """The cost is written after the reply; losing it loses no answer."""
     with (
