@@ -9,7 +9,7 @@ import { MessageBubble } from '../MessageBubble';
 import type { Message } from '../../types';
 
 // Words that would read as a raw error, or name a Settings tab, were they taken for the failure.
-const STORY = 'The keeper wrote "run: the light" beside Settings > Privacy.';
+const STORY = 'The keeper wrote "run: the light" beside Settings > Safety and privacy.';
 const NOTE = 'The model server stopped before it finished this answer. What was already written is kept above. Send your message again.';
 const REPORT = 'A problem report for this was saved on this PC as GF-20261221-101112-abcd; nothing was sent anywhere.';
 

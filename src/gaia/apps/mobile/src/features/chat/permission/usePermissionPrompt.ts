@@ -12,7 +12,7 @@ import { describeError, useT } from '@/i18n/useT';
 import { deadlineFor, recordAnsweredPrompt, useAnsweredPrompts } from '@/state/permissionPrompts';
 import { markPromptResolved, permissionAnswered, updateTurn, useChatStreamStore } from '@/state/chatStreams';
 
-export type PermissionChoice = 'once' | 'always' | 'deny';
+export type PermissionChoice = 'once' | 'always' | 'always_changes' | 'deny';
 
 export interface PermissionPromptState {
     prompt: GaiaNotification;
@@ -44,7 +44,7 @@ export function usePermissionPrompt(sessionId: string): PermissionPromptState | 
 
     const onAnswer = (choice: PermissionChoice) => {
         confirm.mutate(
-            { session_id: sessionId, approved: choice !== 'deny', always: choice === 'always', confirm_id: prompt.confirmId },
+            { session_id: sessionId, approved: choice !== 'deny', always: choice.startsWith('always'), ...(choice === 'always_changes' ? { changes: true } : {}), confirm_id: prompt.confirmId },
             { onSuccess: () => recordAnsweredPrompt(sessionId, prompt, choice === 'deny' ? 'deny' : 'allow') },
         );
     };

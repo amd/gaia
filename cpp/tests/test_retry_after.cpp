@@ -43,6 +43,13 @@ TEST(RetryAfter, DelaySecondsAreCapped) {
               gaia::retry::kMaxWaitSec);
 }
 
+TEST(RetryAfter, ACallerMayAllowALongerWait) {
+    EXPECT_EQ(retryAfterSeconds("300", fixedNow(), 900), 300);
+    EXPECT_EQ(retryAfterSeconds("999999999999999999999", fixedNow(), 900), 900);
+    EXPECT_EQ(retryAfterSeconds("Thu, 01 Jan 2026 00:05:00 GMT", fixedNow(), 900), 300);
+    EXPECT_EQ(retryAfterSeconds("Thu, 01 Jan 2026 01:00:00 GMT", fixedNow(), 900), 900);
+}
+
 TEST(RetryAfter, HttpDateInTheFuture) {
     // IMF-fixdate, what servers actually send.
     EXPECT_EQ(retryAfterSeconds("Thu, 01 Jan 2026 00:00:30 GMT", fixedNow()), 30);

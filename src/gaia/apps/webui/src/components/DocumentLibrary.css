@@ -74,7 +74,7 @@
 .drop-zone.is-off { cursor: not-allowed; opacity: 0.55; }
 .drop-zone.is-off:hover { border-color: var(--border); background: none; color: var(--text-secondary); }
 
-/* Document search is off under Settings › Features. */
+/* Document search is off under Settings › Abilities. */
 .doc-features-off {
     display: flex;
     flex-direction: column;
@@ -90,7 +90,7 @@
     border-radius: var(--radius-md);
 }
 .doc-features-off p { margin: 0; }
-.drop-zone p { margin: 0; font-size: var(--fs-body); font-weight: 600; color: var(--text-primary); font-family: var(--font-sans); }
+.drop-zone p { margin: 0; font-size: var(--fs-body); font-weight: var(--fw-title); color: var(--text-primary); font-family: var(--font-sans); }
 .drop-zone:hover p, .drop-zone.drag-over p { color: inherit; }
 .drop-zone.is-off p { color: inherit; }
 
@@ -105,16 +105,6 @@
 }
 .drop-zone-compact .drop-zone-target { flex-direction: row; gap: 10px; min-width: 0; }
 .drop-zone-compact .drop-zone-target svg { width: 18px; height: 18px; flex-shrink: 0; }
-.drop-zone-compact .upload-spinner { width: 16px; height: 16px; border-width: 2px; }
-
-.upload-spinner {
-    width: 28px; height: 28px;
-    border: 3px solid var(--border);
-    border-top-color: var(--accent);
-    border-radius: 50%;
-    animation: spin var(--duration-spin) var(--ease-linear) infinite;
-}
-/* @keyframes spin defined in global index.css */
 
 /* Path input: the secondary way in */
 .path-input-form {
@@ -125,7 +115,7 @@
 }
 .path-label {
     font-size: var(--fs-label);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     color: var(--text-secondary);
 }
 .path-input-row {
@@ -183,12 +173,12 @@
 
 /* Document list: grouped rows told apart by a line */
 .doc-list { display: flex; flex-direction: column; gap: 20px; }
-.doc-group { display: flex; flex-direction: column; }
-.doc-group[hidden] { display: none; }
-.doc-group-title {
+.library-group { display: flex; flex-direction: column; }
+.library-group[hidden] { display: none; }
+.library-group-title {
     margin: 0 0 6px;
     font-size: var(--fs-label);
-    font-weight: 600;
+    font-weight: var(--fw-title);
     color: var(--text-secondary);
 }
 
@@ -217,7 +207,7 @@
 .doc-info { flex: 1; min-width: 0; }
 .doc-name {
     display: block;
-    font-weight: 600;
+    font-weight: var(--fw-text);
     font-size: var(--fs-body);
     color: var(--text-primary);
     overflow: hidden;
@@ -419,7 +409,7 @@
     padding: 2px 6px;
     border-radius: var(--radius-sm);
     color: var(--accent);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     white-space: nowrap;
 }
 .doc-undo:hover { background: var(--bg-hover); }

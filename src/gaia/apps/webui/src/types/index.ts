@@ -3,7 +3,7 @@
 
 /** Types shared across the GAIA Agent UI frontend. */
 
-import type { AutomationOrigin, TurnSummaryResponse } from './api.gen';
+import type { ActiveRunActivity, ActiveRunAsk, ActiveRunStep, AutomationOrigin, TurnSummaryResponse } from './api.gen';
 import type { PageElementWire } from '../../services/browser-pane/contract';
 import type { SetupNpuProblem } from './setup';
 import type { AgentStep } from './steps';
@@ -62,12 +62,27 @@ export type SessionKind = 'chat' | 'eval' | 'scheduled';
 /** What a chat's running turn is paused on. */
 export type AwaitingUser = 'permission' | 'question';
 
+/** The step a running turn is on, as the backend saw it last. */
+export type RunStep = ActiveRunStep;
+/** What a paused turn wants from the user. */
+export type RunAsk = ActiveRunAsk;
+
+/** What a running chat is doing, for its row in the list. */
+export interface RunActivity {
+    /** When the turn started, by this device's clock. */
+    startedAt: number;
+    step?: RunStep;
+    ask?: RunAsk;
+}
+
 /** GET /api/chat/active: chats with a turn in flight. */
 export interface ActiveRuns {
     session_ids: string[];
     /** Chats waiting for the model, first to run next first. */
     queued: string[];
     awaiting_user: Record<string, AwaitingUser>;
+    /** Chat id → how long its turn has run and what it is on. */
+    activity?: Record<string, ActiveRunActivity>;
 }
 
 /** Per-device configuration for an agent (CPU / GPU / NPU). */
@@ -347,9 +362,12 @@ export interface TurnRoute {
     notice?: string;
 }
 
-/** The model server's own count of the chat's latest request (Lemonade's `x_lemonade_context`). */
+/**
+ * The exact count of the chat's latest request: Lemonade's (`x_lemonade_context`), or for an
+ * online model the usage its provider sent back.
+ */
 export interface ContextMeasured {
-    source: 'lemonade';
+    source: 'lemonade' | 'provider';
     model?: string | null;
     prompt_tokens: number;
     /** What the request wrote back, thinking included. */

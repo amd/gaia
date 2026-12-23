@@ -3,7 +3,7 @@
 
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useCallback, useState, useMemo, type CSSProperties } from 'react';
 import { flushSync } from 'react-dom';
-import { Activity, Edit3, Download, Upload, ArrowDown, FolderSearch, Clock } from 'lucide-react';
+import { Activity, Edit3, Download, EyeOff, Folder, Upload, ArrowDown, FolderSearch, Clock } from 'lucide-react';
 import { TurnAnnouncer } from './TurnAnnouncer';
 import { MessageBubble, cleanToolCallContent } from './MessageBubble';
 import { toolRowText } from './AgentActivity';
@@ -12,7 +12,7 @@ import { answerLatencies } from '../utils/answerLatency';
 import { applyStatusEvent, selectToolStatus } from '../utils/statusEvents';
 import { carryMessageKeys, fromApiMessages, isEchoOfFailedTool, keepFailedReply, lastTurnMessage, onlyFailureAfter, persistedQuestion, policyReceiptAnchor, stripStreamingEnvelope } from '../utils/chatStream';
 import { useChatStore } from '../stores/chatStore';
-import { replyMood } from '../utils/gaiaEyes';
+import { endingMood } from '../utils/gaiaEyes';
 import { useBackendStore } from '../stores/backendStore';
 import { useModelStore } from '../stores/modelStore';
 import { useReadAloudStore } from '../stores/readAloudStore';
@@ -43,7 +43,7 @@ import { Composer } from './Composer';
 import { RunModeChip } from './RunModeChip';
 import { SessionFolderChip } from './FolderChip';
 import { PermissionModeChip } from './PermissionModeChip';
-import { readSkillsForResearch, researchNeedsSkills, ResearchChip, useResearchMode, withResearch } from './ResearchChip';
+import { readSkillsForResearch, researchNeedsSkills, ResearchChip, useResearchItem, useResearchMode, withResearch } from './ResearchChip';
 import { hasGaiaBrowserCommand } from '../utils/builtinCommands';
 import { browserPaneApi, useBrowserPaneStore } from '../stores/browserPaneStore';
 import { HistoryNotice } from './ChatNotices';
@@ -55,7 +55,13 @@ import { TranscriptRow } from './TranscriptRow';
 import * as messageQueue from '../utils/messageQueue';
 import type { QueuedMessage } from '../utils/messageQueue';
 import { SessionPanel, SessionPanelToggle } from './session-panel/SessionPanel';
+import { MoreMenu } from './MoreMenu';
+import { useHeaderFit } from '../hooks/useHeaderFit';
 import { PrivateChatButton } from './PrivateChatButton';
+import { PrivateChip } from './PrivateChip';
+import { useChatInternetItem } from './InternetChip';
+import type { AddItem } from './AddMenu';
+import { flyIntoChat } from '../utils/sendFlight';
 import { SessionDocsBar } from './SessionDocsBar';
 import { ResourceMonitor, lastAnswerPlace } from './ResourceMonitor';
 import { OfflineNotice } from './session-panel/OfflineNotice';
@@ -177,6 +183,14 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const answeringId = useChatStore((s) => waitingQuestionId(s.liveQuestions, sessionId));
     // An unanswered prompt means GAIA is waiting on the user, whatever event arrived last.
     const hasOpenPrompt = useNotificationStore((s) => selectSessionPermissionPrompt(sessionId)(s) !== null);
+    const waitingOnUser = isStreaming && (awaitingUser || hasLiveQuestion || hasOpenPrompt);
+    /** How long this turn has waited for the user, which is no part of how long the job took. */
+    const waitedMsRef = useRef(0);
+    useEffect(() => {
+        if (!waitingOnUser) return;
+        const from = Date.now();
+        return () => { waitedMsRef.current += Date.now() - from; };
+    }, [waitingOnUser]);
 
     const session = sessions.find((s) => s.id === sessionId);
     const sessionKnown = session !== undefined;
@@ -249,6 +263,10 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const toolOccurredRef = useRef(false);
     const sendMessageRef = useRef<(text?: string, options?: SendOptions) => Promise<boolean>>(async () => false);
     const checkingModelRef = useRef(false);
+    /** A send is waiting on a check; the message is still in the box. */
+    const [preparing, setPreparing] = useState(false);
+    /** Where the text just sent was, until its message is drawn and flies from there. */
+    const sentFromRef = useRef<DOMRect | null>(null);
     const readingSkillsRef = useRef(false);
     // Messages typed while a reply runs, kept per chat in the store, and whether the user stopped that reply.
     const queue = useChatStore((s) => s.messageQueues[sessionId] ?? NO_QUEUE);
@@ -430,6 +448,24 @@ export function ChatView({ sessionId }: ChatViewProps) {
         scrollTimerRef.current = setTimeout(doScroll, THROTTLE_MS);
     }, [messages, streamingContent, agentSteps, isStreaming, allRows]);
 
+    // A new chat's first message left the box on the start screen, which sits where this one does.
+    useLayoutEffect(() => {
+        if (openingShown) sentFromRef.current = inputRef.current?.getBoundingClientRect() ?? null;
+        // Only as the chat opens.
+    }, []);
+    // A message just sent travels from the box to its place in the chat. After the scroll above, so its place is final.
+    const endFlightRef = useRef<() => void>(() => {});
+    useLayoutEffect(() => {
+        const from = sentFromRef.current;
+        const row = from && [...(messagesScrollRef.current?.querySelectorAll('[data-role="user"]') ?? [])].pop();
+        if (!from || !row) return;
+        sentFromRef.current = null;
+        messagesEndRef.current?.scrollIntoView?.({ behavior: 'instant' });
+        endFlightRef.current();
+        endFlightRef.current = flyIntoChat(from, row);
+    }, [rows]);
+    useEffect(() => () => endFlightRef.current(), []);
+
     // Focus input
     useEffect(() => { inputRef.current?.focus(); }, [sessionId]);
 
@@ -489,6 +525,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const revealPanelSection = useSessionPanelStore((s) => s.reveal);
     const showResources = useResourceMonitorStore((s) => s.visible);
     const setShowResources = useResourceMonitorStore((s) => s.setVisible);
+    const headerTitle = isPlaceholderTitle(session?.title) ? t('sidebar.newChat') : shownTitle(t, session);
+    const { header, fit } = useHeaderFit(`${headerTitle}|${session?.private}|${t('chat.more')}`);
     const resourcesToggleRef = useRef<HTMLButtonElement>(null);
     // Closing with the ✕ hides the strip in every chat; offer it back for a moment.
     const [resourcesClosedNote, setResourcesClosedNote] = useState(false);
@@ -607,6 +645,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         let leftDuringRead = false;
         if (fromComposer && researchNeedsSkills(text, sessionId)) {
             readingSkillsRef.current = true;
+            setPreparing(true);
             setActionError(null);
             try {
                 await readSkillsForResearch(text, sessionId);
@@ -615,6 +654,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 return false;
             } finally {
                 readingSkillsRef.current = false;
+                setPreparing(false);
             }
             // Edited during the wait: the box now holds the message the user means, so it stays unsent.
             if (inputNowRef.current !== input) return false;
@@ -676,10 +716,12 @@ export function ChatView({ sessionId }: ChatViewProps) {
         if (!reattach && !fromQueue && !(modelKnownReady('chat') && (!hasImage || modelKnownReady('vision')))) {
             if (checkingModelRef.current) return false;
             checkingModelRef.current = true;
+            setPreparing(fromComposer);
             try {
                 if (!(await ensureModel('chat')) || (hasImage && !(await ensureModel('vision')))) return false;
             } finally {
                 checkingModelRef.current = false;
+                setPreparing(false);
             }
             // The user opened another chat during the check: this chat's queue sends it, out of that chat's view.
             if (isStale()) return queueForLeftChat();
@@ -690,6 +732,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         let optimisticUser: Message | null = null;
         const page_elements = reattach || fromQueue ? undefined : attach.takeElements();
         if (!reattach) {
+            if (fromComposer) sentFromRef.current = inputRef.current?.getBoundingClientRect() ?? null;
             messageText = takeDraft();
 
             log.chat.info(`Sending message to session=${sessionId}`, { length: messageText.length, preview: messageText.slice(0, 80) });
@@ -710,6 +753,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             optimisticUser = userMsg;
             sentRef.current += 1;
             useChatStore.getState().setTurnStart(sessionId, Date.now());
+            waitedMsRef.current = 0;
         } else {
             log.chat.info(`Re-attaching to background run for session=${sessionId}${reconnect ? ` (reconnect ${reconnect})` : ''}`);
         }
@@ -1151,8 +1195,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 // `done` is the run's last event, so it is no longer running.
                 streamEndedAtRef.current = Date.now();
                 observedEndRef.current = true;
-                const store = useChatStore.getState();
-                store.setRunningSessions(store.runningSessionIds.filter((id) => id !== sessionId));
+                useChatStore.getState().endRun(sessionId);
 
                 const content = event.content || fullContent;
                 log.chat.timed(`Agent response complete: ${content.length} chars${stopState ? ` (${stopState})` : ''}`, streamStart);
@@ -1185,7 +1228,12 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     };
                     if (historyNotice) historyNotices.set(assistantMsg.id, historyNotice);
                     settledIdsRef.current.add(assistantMsg.id);
-                    if (!event.failed) useChatStore.getState().setGaiaMood(replyMood(cleanToolCallContent(content)));
+                    if (!event.failed) {
+                        const began = useChatStore.getState().turnStarts[sessionId];
+                        // A stopped job was not finished, so it earns no thank-you.
+                        const tookMs = began && !stopState ? Date.now() - began - waitedMsRef.current : 0;
+                        useChatStore.getState().setGaiaMood(endingMood(cleanToolCallContent(content), tookMs));
+                    }
                     addMessage(assistantMsg);
                     const readAloud = useReadAloudStore.getState();
                     if (readAloud.settings?.auto && readAloud.settings.available !== false && readsAloudWhenDone(assistantMsg)) {
@@ -1632,6 +1680,17 @@ export function ChatView({ sessionId }: ChatViewProps) {
             });
     }, [queue, isStreaming, sessionId, setQueue]);
 
+    // A waiting message goes back in the box, ahead of anything typed there since.
+    const handleEditQueued = useCallback((id: number) => {
+        const item = (useChatStore.getState().messageQueues[sessionId] ?? NO_QUEUE)
+            .find((m) => m.id === id && (m.state === 'queued' || m.state === 'failed'));
+        if (!item) return;
+        setQueue((q) => messageQueue.remove(q, id));
+        setInput((current) => (current.trim() ? `${item.text}\n\n${current}` : item.text));
+        inputRef.current?.focus();
+    }, [sessionId, setQueue, setInput]);
+    const lastQueued = queue.filter((m) => m.state === 'queued').pop();
+
     // Attachments can't ride on an answer, so a message with files still queues.
     const answerFromComposer = useCallback(async () => {
         const question = answeringId ? useChatStore.getState().liveQuestions[answeringId] : undefined;
@@ -1758,6 +1817,43 @@ export function ChatView({ sessionId }: ChatViewProps) {
         }
     }, [sessionId, updateSessionInList, t]);
 
+    const openFolders = useCallback(() => revealPanelSection('environment'), [revealPanelSection]);
+    const researchItem = useResearchItem(sessionId);
+    const internetItem = useChatInternetItem(sessionId, (err) => setActionError(t('composer.internetFailed', { error: requestErrorParam(err) })));
+    const privateItem: AddItem = {
+        key: 'private', Icon: EyeOff, label: t('composer.privateChat'), note: t('composer.privateChatOpenNote'),
+        pressed: !!session?.private, onPick: () => void handleTogglePrivate(),
+    };
+    const foldersItem: AddItem = {
+        key: 'folder', Icon: Folder, label: t('composer.folders'), note: t('composer.foldersNote'), leaves: true, onPick: openFolders,
+    };
+    // Kept between keystrokes: none of these depend on the text, and typing re-renders this component.
+    const isPrivate = !!session?.private;
+    const chips = useMemo(() => (
+        <>
+            <SessionFolderChip sessionId={sessionId} onOpen={openFolders} />
+            <ResearchChip sessionId={sessionId} disabled={!!retiredAgent} />
+            <PrivateChip on={isPrivate} onOff={() => void handleTogglePrivate()} />
+        </>
+    ), [sessionId, openFolders, retiredAgent, isPrivate, handleTogglePrivate]);
+    const status = useMemo(() => (
+        <>
+            <PermissionModeChip sessionId={sessionId} disabled={!!retiredAgent} />
+            <RunModeChip />
+            <AgentChip />
+            <div className="composer-meters">
+                <ContextMeter
+                    usage={contextUsage}
+                    sessionId={sessionId}
+                    busy={busy}
+                    onUsage={showContextUsage}
+                    onDetails={() => revealPanelSection('context')}
+                />
+                <SpendMeter sessionId={sessionId} busy={busy} />
+            </div>
+        </>
+    ), [sessionId, retiredAgent, contextUsage, busy, showContextUsage, revealPanelSection]);
+
     // Drag & drop: see addDroppedFiles.
     const handleDrop = useCallback(async (e: React.DragEvent) => {
         e.preventDefault();
@@ -1826,7 +1922,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             aria-label={shownTitle(t, session) || t('chat.label')}
         >
             <TurnAnnouncer busy={busy} />
-            <header className="task-header">
+            <header ref={header} className="task-header">
                 <div className="task-header-left">
                     {editingTitle ? (
                         <input
@@ -1846,7 +1942,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         />
                     ) : (
                         <button type="button" className="task-title" onClick={startEditTitle} title={t('row.rename')}>
-                            <span>{isPlaceholderTitle(session?.title) ? t('sidebar.newChat') : shownTitle(t, session)}</span>
+                            <span dir="auto">{headerTitle}</span>
                             <Edit3 size={12} aria-hidden="true" className="task-title-edit" />
                         </button>
                     )}
@@ -1862,16 +1958,34 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     >
                         <Activity size={15} aria-hidden="true" />
                     </button>
-                    <PrivateChatButton isPrivate={!!session?.private} onToggle={handleTogglePrivate} />
-                    <button className="btn-icon-sm" onClick={() => setShowFileBrowser(true)} title={t('chat.browseFiles')} aria-label={t('chat.browseFiles')}>
-                        <FolderSearch size={15} />
-                    </button>
-                    <button className="btn-icon-sm" onClick={exportChat} title={t('chat.exportTitle')} aria-label={t('chat.exportLabel')}>
-                        <Download size={15} />
-                    </button>
+                    <PrivateChatButton isPrivate={!!session?.private} labelled={fit === 'full'} onToggle={handleTogglePrivate} />
+                    {fit !== 'menu' && (
+                        <>
+                            <button className="btn-icon-sm" onClick={() => setShowFileBrowser(true)} title={t('chat.browseFiles')} aria-label={t('chat.browseFiles')}>
+                                <FolderSearch size={15} />
+                            </button>
+                            <button className="btn-icon-sm" onClick={exportChat} title={t('chat.exportTitle')} aria-label={t('chat.exportLabel')}>
+                                <Download size={15} />
+                            </button>
+                        </>
+                    )}
                     <DocumentPaneToggle messages={messages} />
                     <TerminalToggle />
                     <SessionPanelToggle messages={messages} busy={isStreaming} />
+                    <MoreMenu label={t('chat.more')} shown={fit === 'menu'}>
+                        {(close) => (
+                            <>
+                                <button type="button" className="popover-item" onClick={() => { close(); setShowFileBrowser(true); }}>
+                                    <FolderSearch aria-hidden="true" />
+                                    <span>{t('chat.browseFiles')}</span>
+                                </button>
+                                <button type="button" className="popover-item" onClick={() => { close(); void exportChat(); }}>
+                                    <Download aria-hidden="true" />
+                                    <span>{t('chat.exportTitle')}</span>
+                                </button>
+                            </>
+                        )}
+                    </MoreMenu>
                 </div>
             </header>
 
@@ -1967,7 +2081,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                                 cards={isStreaming ? cards : NO_CARDS}
                                 liveStatus={isStreaming ? liveStatus : null}
                                 toolStatus={isStreaming ? toolStatus : null}
-                                awaitingUser={isStreaming && (awaitingUser || hasLiveQuestion || hasOpenPrompt)}
+                                awaitingUser={waitingOnUser}
                                 turnStartedAt={turnStartedAt}
                             />
                         </div>
@@ -2048,6 +2162,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     <QueuedMessages
                         items={queue}
                         onRemove={(id) => setQueue((q) => messageQueue.remove(q, id))}
+                        onEdit={retiredAgent || queueReturningToDraft ? undefined : handleEditQueued}
                         onRetry={(id) => setQueue((q) => messageQueue.promote(q, id, 'failed', 'queued'))}
                         onSteer={isStreaming && !queueReturningToDraft && !stopping && !followupsUnavailable ? handleSteer : undefined}
                         replying={isStreaming}
@@ -2065,7 +2180,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         disabledReason={composerBlocked}
                         attachments={attach}
                         inputRef={inputRef}
-                        onEditLast={!busy && !retiredAgent ? handleEditLast : undefined}
+                        preparing={preparing}
+                        onEditLast={retiredAgent || queueReturningToDraft ? undefined : lastQueued ? () => handleEditQueued(lastQueued.id) : !busy ? handleEditLast : undefined}
                         placeholder={answeringId
                             ? t('composer.answerQuestion')
                             : isStreaming
@@ -2073,22 +2189,10 @@ export function ChatView({ sessionId }: ChatViewProps) {
                             : researchMode
                             ? t('composer.researchPlaceholder')
                             : messages.length === 0 ? t('composer.placeholder') : t('composer.reply')}
-                        leftControls={<><PermissionModeChip sessionId={sessionId} disabled={!!retiredAgent} /><ResearchChip sessionId={sessionId} disabled={!!retiredAgent} compact /></>}
-                        rightControls={(
-                            <>
-                                <ContextMeter
-                                    usage={contextUsage}
-                                    sessionId={sessionId}
-                                    busy={busy}
-                                    onUsage={showContextUsage}
-                                    onDetails={() => revealPanelSection('context')}
-                                />
-                                <SpendMeter sessionId={sessionId} busy={busy} />
-                                <SessionFolderChip sessionId={sessionId} onOpen={() => revealPanelSection('environment')} />
-                                <AgentChip />
-                                <RunModeChip />
-                            </>
-                        )}
+                        addItems={[foldersItem]}
+                        addSwitches={retiredAgent ? undefined : [researchItem, internetItem, privateItem].filter((item) => item !== null)}
+                        chips={chips}
+                        status={status}
                     />
                 </div>
             </div>

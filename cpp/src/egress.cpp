@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/egress.h"
+#include "browser_batch.h"
 #include "text_util.h"
 
 #include <algorithm>
@@ -609,6 +610,22 @@ std::optional<Outbound> outbound(const std::string& toolName, const json& args) 
         } else {
             out.fragments.push_back(value);
         }
+    }
+    return out;
+}
+
+std::vector<Outbound> outbounds(const std::string& toolName, const json& args) {
+    std::vector<Outbound> out;
+    if (toolName != "browser_batch") {
+        if (auto sent = outbound(toolName, args)) out.push_back(std::move(*sent));
+        return out;
+    }
+    if (!args.is_object() || !args.contains("steps") || !args["steps"].is_array()) return out;
+    const json& steps = args["steps"];
+    for (size_t i = 0; i < steps.size() && i < browser_batch::kMaxSteps; ++i) {
+        const auto step = browser_batch::parseStep(steps[i]);
+        if (!step) break;  // the batch stops there too
+        if (auto sent = outbound("browser_" + step->tool, step->args)) out.push_back(std::move(*sent));
     }
     return out;
 }

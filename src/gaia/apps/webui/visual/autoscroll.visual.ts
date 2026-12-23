@@ -12,6 +12,7 @@
 
 import { expect, test, type Page } from '@playwright/test';
 
+import { GROUP_DOCUMENTS, groupPath, streamAfterDocuments, withDocumentGroup } from './document-scenes';
 import { ANSWER_SESSION, mockApi, useLocale, useTheme } from './fixtures';
 
 test.use({
@@ -88,7 +89,7 @@ async function streamingChat(page: Page, locale = 'en'): Promise<void> {
     await box.press('Enter');
     await expect.poll(() => list(page).evaluate((el) => el.scrollHeight - el.clientHeight), { timeout: 15_000 })
         .toBeGreaterThan(900);
-    await expect.poll(() => distFromBottom(page), { timeout: 5_000 }).toBeLessThan(40);
+    await expect.poll(() => distFromBottom(page), { timeout: 5_000, intervals: [20] }).toBeLessThan(40);
 }
 
 async function wheelOverList(page: Page, deltaY: number): Promise<void> {
@@ -120,6 +121,8 @@ test('a card above toggling mid-stream does not stop following', async ({ page }
         await expect.poll(() => distFromBottom(page), {
             message: 'the reply stopped following after a card above changed size',
             timeout: 3_000,
+            // The list catches up every 100ms; the default waits can land between catch-ups each time.
+            intervals: [20],
         }).toBeLessThan(40);
     }
 });
@@ -207,4 +210,54 @@ test('a bar appearing above the list keeps a reader at the end there', async ({ 
         message: 'the end of the chat slid under the composer',
         timeout: 2_000,
     }).toBeLessThan(2);
+});
+
+test('a file group opened mid-stream stays where it is while the reply grows above it', async ({ page }) => {
+    await page.addInitScript(streamAfterDocuments, GROUP_DOCUMENTS.map(([name, text]) => [groupPath(name), text] as const));
+    unhandled = await mockApi(page);
+    await withDocumentGroup(page);
+    await useTheme(page, 'light');
+    await useLocale(page, 'en');
+    await page.goto(`/#${ANSWER_SESSION}`);
+    await expect(page.locator('.flow-steps-summary').first()).toBeVisible();
+    const box = page.getByRole('textbox').first();
+    await box.fill('Write the eight documents');
+    await box.press('Enter');
+    const live = page.locator('.streaming-bubble .doc-group-head');
+    await expect(live).toContainText('8 documents');
+    const pause = (on: boolean) => page.evaluate((v) => { (window as unknown as { __pauseStream: boolean }).__pauseStream = v; }, on);
+    await pause(false);
+    await expect.poll(() => list(page).evaluate((el) => el.scrollHeight - el.clientHeight), { timeout: 15_000 }).toBeGreaterThan(900);
+    const top = () => live.evaluate((el) => el.getBoundingClientRect().top);
+    // One evaluate: where it was at the press, then where it was painted on every frame since.
+    const drift = await live.evaluate((el: HTMLElement) => new Promise<number>((done) => {
+        const start = el.getBoundingClientRect().top;
+        let worst = 0;
+        el.click();
+        const until = performance.now() + 1_500;
+        const painted = new MessageChannel();
+        painted.port1.onmessage = () => {
+            worst = Math.max(worst, Math.abs(el.getBoundingClientRect().top - start));
+            if (performance.now() < until) next();
+            else done(worst);
+        };
+        // A frame callback runs before layout observers; the message lands after them.
+        const next = () => requestAnimationFrame(() => painted.port2.postMessage(null));
+        next();
+    }));
+    expect(drift, 'the header moved under the pointer').toBeLessThan(3);
+    // The reader still scrolls freely.
+    const before = await top();
+    await wheelOverList(page, 200);
+    await expect.poll(async () => before - await top()).toBeGreaterThan(100);
+    // Folded again, the reply is followed again.
+    await live.evaluate((el: HTMLElement) => el.click());
+    await wheelOverList(page, 5_000);
+    // The list catches up every 100ms; the default waits can land between catch-ups each time.
+    await expect.poll(() => distFromBottom(page), { timeout: 5_000, intervals: [20] }).toBeLessThan(40);
+    const height = () => list(page).evaluate((el) => el.scrollHeight);
+    const grownFrom = await height();
+    await expect.poll(height, { timeout: 15_000 }).toBeGreaterThan(grownFrom + 400);
+    // A followed reply is briefly a few paragraphs behind; one left behind never catches up while it streams.
+    await expect.poll(() => distFromBottom(page), { timeout: 5_000, intervals: [20] }).toBeLessThan(40);
 });

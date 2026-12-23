@@ -562,9 +562,9 @@ def gaia_home() -> Path:
     Returns:
         ``$GAIA_HOME`` when set, otherwise the shared ``~/.gaia`` default.
     """
-    override = os.environ.get("GAIA_HOME")
+    override = home_mod.env_path(os.environ.get("GAIA_HOME"))
     if override:
-        return Path(os.path.expandvars(os.path.expanduser(override))).resolve()
+        return override.resolve()
     return home_mod.default_gaia_home()
 
 

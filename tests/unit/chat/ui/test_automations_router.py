@@ -1,6 +1,6 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Settings → Automations: the list, pause, resume and remove routes."""
+"""Settings → Abilities → Automations: the list, pause, resume and remove routes."""
 
 from __future__ import annotations
 

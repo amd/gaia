@@ -4,7 +4,7 @@
 // AutomationStore: scheduled reminders, summaries, alerts and triggers stored in
 // $GAIA_HOME/automations/automations.json. Shares the exact JSON store, locking
 // protocol and schema used by Python's gaia.automations.store, the daemon
-// scheduler and Settings > Automations.
+// scheduler and Settings > Abilities > Automations.
 
 #pragma once
 
@@ -110,6 +110,9 @@ public:
 
     /// Parses "weekdays", "weekends", "mon-fri", "mon,wed,fri" into canonical "mon,tue,...".
     static std::string parseDays(const std::string& text);
+
+    /// The first slot from `slot` on that falls on one of `days` (canonical; empty means every day).
+    static double onAllowedDay(double slot, std::int64_t every, const std::string& days);
 
     /// Validates a trigger's read-only check command; throws std::invalid_argument on refusal.
     static void validateCheckCommand(const std::string& command);

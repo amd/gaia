@@ -196,14 +196,19 @@ check.
 | `tui`     | `~/.gaia/npm-cache/gaia-<agentVersion>/` | `gaia-cli[.exe]` |
 
 The sidecar directory is a **cross-repo contract** with
-`gaia.daemon.sidecars.fetch.default_cache_dir("gaia")`. The daemon spawns and
+`gaia.daemon.sidecars.fetch.default_cache_dir("gaia")`, so it follows the GAIA
+home as the daemon does: `$GAIA_HOME/agents/gaia/` when `GAIA_HOME` is set, else
+`$GAIA_CONFIG_DIR/agents/gaia/` when that is set, else the default above. A blank
+value counts as unset, and a leading `~` and variables are expanded. The `tui`
+directory does not move. The daemon spawns and
 supervises the sidecar and does its own SHA-256 check on the binary it finds
 there; installing an already-verified binary at that path turns the daemon's fetch
 into a cache hit instead of a second multi-hundred-megabyte download.
 
 ### 4.1 The `.installed` sentinel
 
-Installing the sidecar also writes `~/.gaia/agents/gaia/.installed`, the record
+Installing the sidecar also writes `.installed` beside it
+(`~/.gaia/agents/gaia/.installed` by default), the record
 the daemon and the TUI both read to answer "is this agent installed?". It is
 written on a **cache hit as well as a fresh download**, so an install staged by
 an earlier release repairs itself on the next run, and only when the fetch
@@ -524,6 +529,9 @@ that request (its `x_lemonade_context`), `measured` carries the count and
 included, against `window`, the window one request gets on the server (with
 parallel requests, its share). The parts stay estimates, fitted to that total,
 with `thinking` and `other` (what the estimate cannot itemize) beside them.
+`measured.source` says who counted: `"lemonade"`, or `"provider"` when
+`gaiacpp` runs an online model, where `used` is the provider's own `usage` and
+`window` the one GAIA runs that model at.
 Until the next request goes out, every later `context_usage` and
 `final.context` shows that count. Without one, every number is the estimate.
 
@@ -608,7 +616,10 @@ file is not opened. A file that changes after the
 prompt was built is not run; the call returns an error and the agent asks
 again. A prompt
 the agent raises on its own, such as `allow_path_access`, has the path it asks
-about in `args`.
+about in `args`, or `args.paths` when `gaiacpp` asks about several files at once.
+`gaiacpp` asks about new files written in one step outside the folders as one
+`write_files` prompt, with every file in `args.files`. Its prompt may also carry
+`changes_scope`, a second standing answer given with the decision `always_changes`.
 
 `/health` is liveness only. It says nothing about whether Lemonade is up or a
 model is loaded — `/v1/gaia/init` answers that.
@@ -1133,7 +1144,7 @@ That is not an omission. The TUI reaches agents through the GAIA daemon's relay
 (`/v1/<agent>/*`) and holds only the daemon client token, never a sidecar bearer —
 `tui/internal/daemon` states this as an invariant. The TUI start-or-attaches the
 daemon under an advisory lock, and the daemon spawns and supervises the sidecar
-from `~/.gaia/agents/gaia/`. A sidecar spawned here would be a second process the
+from its own cache directory (§4). A sidecar spawned here would be a second process the
 TUI never talks to, competing for port `8141`.
 
 So `run`'s contribution to the sidecar is putting a **verified** binary where the

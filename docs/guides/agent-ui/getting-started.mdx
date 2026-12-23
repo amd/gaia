@@ -122,7 +122,7 @@ That's it. You're set up.
 </Frame>
 
 - **Left:** the sidebar, with **Memory**, **Usage**, **Scheduled**, **Connectors**, **Documents**, **Skills** and [your chats](/guides/agent-ui/documents#your-chats).
-- **Middle:** the chat. In the message box, **+** attaches files, the shield sets [what GAIA may do](/guides/agent-ui/control#permissions) (**Ask before acting**, **Auto**, **Workspace** or **Full access**), and the run-mode chip says whether chat runs **Local** or in the **Cloud** ([switch](/guides/agent-ui/control#choose-where-gaia-runs)).
+- **Middle:** the chat. In the message box, **+** adds files, a folder or a skill. Under it, the shield sets [what GAIA may do](/guides/agent-ui/control#permissions) (**Ask before acting**, **Auto**, **Workspace** or **Full access**), and the run-mode chip says whether chat runs **Local** or in the **Cloud**, and on which model ([switch](/guides/agent-ui/control#choose-where-gaia-runs)).
 - **Right:** [the session panel](/guides/agent-ui/documents#the-session-panel), with what the answer used and what the chat changed. It opens by itself the first time GAIA makes a file in a chat.
 - **Bottom left:** where answers run, notifications, phone access and **Settings**.
 - In the desktop app, the terminal button in the chat header opens a [terminal](/guides/agent-ui/desktop#terminal).
@@ -130,13 +130,14 @@ That's it. You're set up.
 
 <Accordion title="The first chat screen, in detail">
 
-The app opens straight to an empty chat: a greeting and a message box over a
+The app opens straight to an empty chat: GAIA's eyes, a greeting and a message box over a
 quiet field of dots laid out like the NPU's tile array. The dots say what GAIA
 is doing: they sweep while a model loads, fill from the bottom up while one
-downloads, and stir under the pointer and with each keystroke. The message box
+downloads, and stir under the pointer and with each keystroke. The eyes greet you
+once, then rest, and read along while you type. The message box
 stays put while you type; send, and it drops to the bottom of the window and the
 dots clear away so the chat starts on a clean page. With reduced motion turned on in your
-system settings, the dots hold still. They also come to rest after a minute without you, to save power, and
+system settings, the dots and the eyes hold still. The dots also come to rest after a minute without you, to save power, and
 move again as soon as you do.
 
 - **"Loading Qwen4-35B-A3B on your GPU… 12s"** under the message box means
@@ -147,9 +148,10 @@ move again as soon as you do.
 
 Around the message box:
 
-- **+** attaches files, or drag them in.
-- The shield picks the [permission mode](/guides/agent-ui/control#permissions): **Ask**, **Auto**, **Workspace** or **Full access**.
-- The run-mode chip says where chat runs, **Local** or **Cloud**; hover it for the model. Click it to [switch](/guides/agent-ui/control#choose-where-gaia-runs).
+- **+** attaches files (or drag them in), adds a folder, runs a skill, and turns on Research, a private chat or no internet.
+- The shield under the box picks the [permission mode](/guides/agent-ui/control#permissions): **Ask**, **Auto**, **Workspace** or **Full access**.
+- The run-mode chip says where chat runs, **Local** or **Cloud**, and names the model. Click it to [switch](/guides/agent-ui/control#choose-where-gaia-runs).
+- The chip after it says which size of GAIA answers: **Fast and light** or **Full-featured**.
 - The sidebar on the left holds **Memory**, **Scheduled**, **Connectors**, **Documents**, **Skills** and [your chats](/guides/agent-ui/documents#your-chats).
 
 </Accordion>
@@ -240,7 +242,7 @@ checkout's `cpp/`, which GAIA then uses and tags **Built from this checkout**.
 file changes can't be undone from the
 chat, document search matches words and not meaning, it can't
 transcribe audio, turn a document into speech, make music, read your mail or
-use pages in the browser pane, and the context meter shows
+use pages in the browser pane, and with a local model the context meter shows
 how full the conversation is only on a Lemonade Server that counts each request. Your pick is saved when you press **Continue**, before
 setup's test chat, so that chat talks to the agent you chose. If gaiacpp isn't
 on the PC, the **Download** step gets it first, with its own progress bar,

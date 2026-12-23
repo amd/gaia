@@ -330,6 +330,39 @@ def test_days(text, canonical):
     assert parse_days(text) == canonical
 
 
+def _local(*when):
+    return datetime(*when).timestamp()
+
+
+@pytest.mark.parametrize(
+    "slot,every,days,expected",
+    [
+        ((2026, 11, 7, 8, 0), 86400, "mon,tue,wed,thu,fri", (2026, 11, 9, 8, 0)),
+        ((2026, 11, 7, 0, 30), 3600, "mon,tue,wed,thu,fri", (2026, 11, 9, 0, 30)),
+        # Weekly from a Saturday never reaches a weekday by its own step.
+        ((2026, 11, 7, 8, 0), 7 * 86400, "mon,tue,wed,thu,fri", (2026, 11, 9, 8, 0)),
+        ((2026, 11, 7, 8, 0), 86400, "", (2026, 11, 7, 8, 0)),
+        ((2026, 11, 7, 8, 0), 86400, "hand-edited", (2026, 11, 7, 8, 0)),
+    ],
+)
+def test_the_next_run_falls_on_one_of_its_days(slot, every, days, expected):
+    from gaia.automations.timing import on_allowed_day
+
+    assert on_allowed_day(_local(*slot), every, days) == _local(*expected)
+
+
+def test_a_shown_next_run_is_never_on_a_skipped_day():
+    _add(name="Brief", every="1d", at="8am", days="mon-fri", prompt="News")
+    for _ in range(7):
+        item = store.load()[0]
+        assert datetime.fromtimestamp(item.next_at).weekday() < 5
+        store.take_due(item.next_at + 1)
+    only = (datetime.fromtimestamp(store.load()[0].next_at).weekday() + 2) % 7
+    name = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")[only]
+    assert cli.run_edit(ref="Brief", days=name, emit=lambda _: None) == 0
+    assert datetime.fromtimestamp(store.load()[0].next_at).weekday() == only
+
+
 def test_a_weekday_summary_skips_the_weekend():
     _add(name="HN top 3", every="1d", at="8am", days="mon-fri", prompt="Top stories")
     item = store.load()[0]

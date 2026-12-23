@@ -16,7 +16,7 @@
 .cs-label {
     color: var(--text-primary);
     font-size: 13px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     white-space: nowrap;
 }
 

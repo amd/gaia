@@ -5,6 +5,8 @@
 
 from pathlib import Path
 
+import pytest
+
 
 def test_gaia_home_prefers_gaia_home_over_config_dir(tmp_path, monkeypatch):
     from gaia.config import gaia_home
@@ -44,8 +46,6 @@ def test_listed_write_sites_stay_out_of_real_home(tmp_path, monkeypatch):
     monkeypatch.setenv("GAIA_HOME", str(relocated))
     monkeypatch.delenv("GAIA_CONFIG_DIR", raising=False)
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
-
-    import pytest
 
     from gaia.filesystem.index import FileSystemIndexService
     from gaia.mcp.context7_cache import Context7Cache, Context7RateLimiter
@@ -96,13 +96,51 @@ def test_gaia_home_carries_config_json(tmp_path, monkeypatch, reload_module):
     assert config_mod.GAIA_CONFIG_FILE == tmp_path / "cfg" / "config.json"
 
 
+@pytest.mark.parametrize(
+    "env, expected",
+    [
+        ({"GAIA_CONFIG_FILE": "~/mine.json"}, "user/mine.json"),
+        ({"GAIA_CONFIG_FILE": "  ~/$SUB/mine.json  "}, "user/work/mine.json"),
+        ({"GAIA_CONFIG_FILE": ""}, "run-home/config.json"),
+        ({"GAIA_CONFIG_FILE": "   "}, "run-home/config.json"),
+        (
+            {"GAIA_CONFIG_FILE": "", "GAIA_CONFIG_DIR": "~/$SUB"},
+            "user/work/config.json",
+        ),
+    ],
+    ids=["tilde", "tilde-and-variable", "empty", "blank", "config-dir"],
+)
+def test_gaia_config_file_expands_and_blank_is_unset(
+    tmp_path, monkeypatch, reload_module, env, expected
+):
+    """An unexpanded ~ quietly read defaults, and a blank value crashed on "."."""
+    from gaia import config as config_mod
+
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path / "user"))
+    monkeypatch.setenv("SUB", "work")
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "run-home"))
+    monkeypatch.delenv("GAIA_CONFIG_DIR", raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    path = tmp_path / expected
+    path.parent.mkdir(parents=True)
+    path.write_text('{"default_model": "Saved-GGUF"}', encoding="utf-8")
+
+    config_mod = reload_module(config_mod)
+    assert config_mod.GAIA_CONFIG_FILE == path
+    assert config_mod.GaiaConfig.load().default_model == "Saved-GGUF"
+
+
 def test_gaia_home_expansion_matches_shared_table(monkeypatch):
-    """Python and TUI (tui/internal/gaiahome) share tests/fixtures/gaia_home_expand_cases.json."""
+    """Every reader of these paths is held to tests/fixtures/gaia_home_expand_cases.json."""
     import json
     import ntpath
+    import os
     import posixpath
     import sys
 
+    from gaia.daemon import strays
     from gaia.daemon.paths import host_dir
     from gaia.home import gaia_home
 
@@ -139,6 +177,10 @@ def test_gaia_home_expansion_matches_shared_table(monkeypatch):
         expected = Path(case[os_key])
         assert gaia_home() == expected, case["name"]
         assert host_dir() == expected / "host", case["name"]
+        monkeypatch.setenv("GAIA_DAEMON_HOME", raw)
+        assert host_dir() == expected, case["name"]
+        assert strays.home_from_environ(dict(os.environ)) == expected, case["name"]
+        monkeypatch.delenv("GAIA_DAEMON_HOME")
 
     # Confirm HOME/USERPROFILE weren't confused: bare ~ reaches native_home.
     monkeypatch.setenv("GAIA_HOME", "~")

@@ -423,16 +423,7 @@ fs::path gaiaLemonadeDir() {
     return user.empty() ? fs::path() : user / ".gaia" / "lemonade";
 }
 
-fs::path gaiaConfigFile() {
-    const std::string file = paths::normalize(paths::envValue("GAIA_CONFIG_FILE"));
-    if (!file.empty()) return fs::u8path(file);
-    for (const char* var : {"GAIA_CONFIG_DIR", "GAIA_HOME"}) {
-        const std::string dir = paths::normalize(paths::envValue(var));
-        if (!dir.empty()) return fs::u8path(dir) / "config.json";
-    }
-    const fs::path user = userHome();
-    return user.empty() ? fs::path() : user / ".gaia" / "config.json";
-}
+fs::path gaiaConfigFile() { return paths::configFile(); }
 
 bool historyCompactionEnabled() {
     if (const std::optional<bool> forced = history_summary::envOverride()) return *forced;
@@ -459,7 +450,7 @@ std::string savedThinkingLevel(const std::string& modelId) {
     const json cfg = readJsonObject(path);
     const auto levels = cfg.find("thinking_levels");
     if (levels == cfg.end() || levels->is_null() || modelId.empty()) return "";
-    const std::string fix = " Choose a thinking level under Settings > Agent, or remove \"thinking_levels\" "
+    const std::string fix = " Choose a thinking level under Settings > Models, or remove \"thinking_levels\" "
                             "from the file.";
     if (!levels->is_object()) {
         throw std::runtime_error("GAIA's settings at " + path.u8string() +
@@ -479,7 +470,7 @@ std::string savedThinkingLevel(const std::string& modelId) {
             for (const auto& l : taken) list += (list.empty() ? "" : ", ") + l;
             throw std::runtime_error("The thinking level saved for " + name + " (\"" + chosen +
                                      "\") is not one it takes (" + (list.empty() ? "it offers no choice" : list) +
-                                     "). Reset it, or choose another level, in Settings > Agent.");
+                                     "). Reset it, or choose another level, in Settings > Models.");
         }
         return chosen;
     }
