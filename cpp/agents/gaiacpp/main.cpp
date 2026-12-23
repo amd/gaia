@@ -59,6 +59,7 @@
 #include "result_schema.h"
 #include "sidecar.h"
 #include "stdio_server.h"
+#include "stoppable_stdin.h"
 #include "text_util.h"
 #include "settings.h"
 
@@ -343,8 +344,9 @@ void printUsage() {
         "  --dangerously-skip-permissions\n"
         "                            Run gated tools (shell, writes, web) without asking.\n"
         "                            -p does this on its own, and also runs shell commands\n"
-        "                            GAIA can't check. --mcp and serve deny gated tools\n"
-        "                            without it, and need --full-access for those commands.\n"
+        "                            GAIA can't check. --mcp denies gated tools without it;\n"
+        "                            serve runs them either way. Both need --full-access\n"
+        "                            for those commands.\n"
         "  --accept-edits            With --stdio: file edits inside the working directory\n"
         "                            run without asking and every other gated tool still\n"
         "                            asks. With -p: only those edits run and every other\n"
@@ -1460,8 +1462,10 @@ struct PartialTurn {
 PartialTurn g_partialTurn;
 std::atomic<gaia::ApiServer*> g_server{nullptr};
 
-// How long `serve` has to stop cleanly after SIGTERM or Ctrl+C before it exits anyway.
-constexpr unsigned kServeStopGraceSeconds = 10;
+// How long `serve`, `acp` and --mcp have to stop cleanly after SIGTERM or Ctrl+C before they exit anyway.
+constexpr unsigned kStopGraceSeconds = 10;
+
+bool stopAsked() { return g_signals.load() > 0; }
 
 // First signal: stop gracefully. A second one exits at once, since a blocking
 // model call or tool can't see the cancel flag until it returns.
@@ -1469,7 +1473,7 @@ extern "C" void onSignal(int) {
     if (g_signals.fetch_add(1) > 0) std::_Exit(130);
 #ifndef _WIN32
     // A server must go down when told to, even if a request never reaches a cancel point.
-    if (g_server.load()) alarm(kServeStopGraceSeconds);
+    if (g_server.load()) alarm(kStopGraceSeconds);
 #endif
     if (auto* s = g_server.load()) s->stop();
     if (auto* a = g_agent.load()) a->requestCancel();
@@ -1478,6 +1482,8 @@ extern "C" void onSignal(int) {
 #ifndef _WIN32
 extern "C" void onStopGraceOver(int) { std::_Exit(143); }
 #endif
+
+void writeStepLog(gaia::GaiaAgent& agent, std::ofstream& log);
 
 // Tools only: the calling program brings its own model, so none is contacted.
 int runMcp(const Cli& cli) {
@@ -1489,6 +1495,7 @@ int runMcp(const Cli& cli) {
     cfg.silentMode = true;
     gaia::GaiaAgent::Options options = unattended(agentOptions(cli, settings));
     options.uncheckedNeedsFullAccess = true;
+    std::ofstream stepLog;  // before the agent, which writes to it
     gaia::GaiaAgent agent(cfg, options);
     pinConfig(agent, cfg);
     agent.setToolConfirmCallback([skip = cli.skipPermissions](const std::string& tool, const gaia::json&) {
@@ -1504,8 +1511,14 @@ int runMcp(const Cli& cli) {
     if (cli.preApproveTools && !cli.skipPermissions) agent.setPreApproval([] { return true; });
     if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
     applyLaunchConfig(agent, cli, settings);
-    gaia::McpStdioServer server(agent, "gaiacpp", GAIACPP_VERSION, std::cin, transport);
+    writeStepLog(agent, stepLog);
+    gaia::StoppableStdin input(stopAsked, std::chrono::seconds(kStopGraceSeconds));
+    std::istream in(&input);
+    gaia::McpStdioServer server(agent, "gaiacpp", GAIACPP_VERSION, in, transport);
+    const gaia::CommandCancelScope stopCommands(stopAsked);
+    g_agent = &agent;
     server.run();
+    g_agent = nullptr;
     return 0;
 }
 
@@ -1674,9 +1687,15 @@ int runAcp(const Cli& cli) {
     };
     gaia::AcpOptions ao;
     ao.agentVersion = GAIACPP_VERSION;
-    gaia::AcpServer server(std::cin, wire, factory, ao);
+    gaia::StoppableStdin input(stopAsked, std::chrono::seconds(kStopGraceSeconds));
+    std::istream in(&input);
+    gaia::AcpServer server(in, wire, factory, ao);
     usageErrorsThrow = true;
     const int code = server.run();
+    // A stop lets the commands its turns run end first.
+    for (int i = 0; i < 50 && stopAsked() && server.busy(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
     // A model call in flight can't be interrupted, and the client is no longer there to read its answer.
     if (server.busy()) {
         std::cerr.flush();
@@ -1998,7 +2017,6 @@ int runPrint(const Cli& cli) {
     std::streambuf* stdoutBuf = std::cout.rdbuf(cli.quiet ? &quietSink : std::cerr.rdbuf());
     gaia::json result;
     try {
-        const gaia::TurnMarker busy;  // another gaiacpp holds off its idle review while this run has the model
         result = agent.processQuery(prompt);
     } catch (...) {
         std::cout.rdbuf(stdoutBuf);
@@ -2157,8 +2175,10 @@ int runServe(const Cli& cli) {
     const Settings settings = buildSettings(cli);
     gaia::AgentConfig cfg = settings.cfg;
     cfg.silentMode = true;
+    std::ofstream stepLog;  // before the agent, which writes to it
     gaia::GaiaAgent agent(cfg, unattended(agentOptions(cli, settings)));
     pinConfig(agent, cfg);
+    writeStepLog(agent, stepLog);
     agent.setOutputHandler(std::make_unique<gaia::CleanConsole>());
     // No person at the keyboard: the client that started the server owns safety.
     agent.setToolConfirmCallback([](const std::string&, const gaia::json&) {
@@ -2217,8 +2237,10 @@ int runInteractive(const Cli& cli) {
     checkModelOnDisk(cli, settings);
     gaia::GaiaAgent::Options options = cli.skipPermissions ? unattended(agentOptions(cli, settings)) : agentOptions(cli, settings);
     options.operatorApproved = cli.skipPermissions;
+    std::ofstream stepLog;  // before the agent, which writes to it
     gaia::GaiaAgent agent(settings.cfg, options);
     pinConfig(agent, settings.cfg);
+    writeStepLog(agent, stepLog);
     if (cli.skipPermissions) {
         agent.setToolConfirmCallback([](const std::string&, const gaia::json&) {
             return gaia::ToolConfirmResult::ALLOW_ONCE;

@@ -562,6 +562,39 @@ TEST(GaiaAgentTest, SystemInfoAnswersDiskAndMemoryWithoutACard) {
     EXPECT_NE(r.value("note", "").find("GPU/NPU devices"), std::string::npos) << r.dump();
 }
 
+TEST(GaiaAgentTest, AReadThatPrintsItsExitStatusRunsWithoutACard) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "no POSIX shell";
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+    const auto run = [&agent](const char* command) {
+        return agent.toolRegistry().executeTool("bash_execute", json{{"command", command}});
+    };
+    for (const char* read : {"ls missing; echo \"exit=$?\"", "ls missing 2>/dev/null; echo \"exit=$?\""}) {
+        const json r = run(read);
+        EXPECT_EQ(asked, 0) << read;
+        EXPECT_NE(r.value("stdout", "").find("exit="), std::string::npos) << read << ": " << r.dump();
+    }
+    // Asked about, or refused with no card: which one depends on the system's own folders.
+    for (const char* other : {"ls missing; echo \"$HOME\"", "cat /etc/hosts; echo $?"}) {
+        const json r = run(other);
+        EXPECT_NE(r.value("status", ""), "success") << other << ": " << r.dump();
+    }
+    for (const char* write : {"ls missing; echo $? > status.txt", "mkdir made; echo $?"}) {
+        const int before = asked;
+        const json r = run(write);
+        EXPECT_EQ(asked, before + 1) << write << ": " << r.dump();
+        EXPECT_NE(r.value("status", ""), "success") << write << ": " << r.dump();
+    }
+    EXPECT_FALSE(fs::exists(w.path / "status.txt"));
+    EXPECT_FALSE(fs::exists(w.path / "made"));
+}
+
 TEST(GaiaAgentTest, SystemInfoListsNamedDevicesFromLemonade) {
     const auto tool = BashTools::systemInfo([] {
         return json{{"devices", {{"amd_gpu", json::array({{{"available", true}, {"name", "Radeon 860M"}}})},
