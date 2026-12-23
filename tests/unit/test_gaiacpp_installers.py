@@ -431,5 +431,5 @@ def test_the_one_line_installers_fetch_gaiacpp_from_the_tuis_release():
         "\n    install_gaiacpp\n"
     )
     assert ps1.index("Install-FlagshipAgent -Pin $pin") < ps1.index(
-        "\n    Install-Gaiacpp\n"
+        "= Install-Gaiacpp -FlagshipInstalled"
     )

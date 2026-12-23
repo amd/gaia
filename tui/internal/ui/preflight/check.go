@@ -1014,7 +1014,7 @@ func firstSentence(s string) string {
 }
 
 // clip truncates to at most limit RUNES. Byte-slicing splits the multibyte
-// characters these messages are full of — `Settings → Connections`, em dashes —
+// characters these messages are full of — `Settings → Connectors`, em dashes —
 // into mojibake that no amount of trimming repairs.
 func clip(s string, limit int) string {
 	r := []rune(s)

@@ -8,8 +8,26 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
 
+### Changed
+
+- **One question for several files outside the chat's folders.** `gaiacpp` asks
+  once for the new files of one step (`write_files`, listed in `args.files`), and
+  "always" covers new files in that folder for the chat. Reading several files is
+  one `allow_path_access` with `args.paths`. The optional `changes_scope` is a
+  second standing answer, given with the decision `always_changes`. A host that
+  matched on `file_write` for these prompts should match `write_files` too.
+- **Fewer questions while `gaiacpp` checks its own work.** In a chat that asks, it
+  reads its files back instead of starting programs to inspect them, and says what
+  it did not check. It still asks to run code it wrote, or a check you ask for.
+  Full access and headless runs check as before.
+
 ### Fixed
 
+- **With `GAIA_HOME` set, the agent is installed where GAIA looks for it.** The
+  sidecar and its `.installed` record always went to `~/.gaia/agents/gaia`, so
+  the daemon, which follows `GAIA_HOME` (else `GAIA_CONFIG_DIR`), found no
+  agent. They now go to `$GAIA_HOME/agents/gaia`, with a leading `~` and
+  variables expanded. Without either variable nothing changes.
 - **A reply cut off part-way keeps its text.** When the model server stops while
   `gaiacpp` is answering, `final.answer` is what was already written plus a plain
   sentence, with `failure: "reply_cut"` (or `"model_server_down"` when the server
@@ -18,6 +36,14 @@ Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
   turn with `failure: "reply_cut"` and a sentence such as "Fireworks AI closed
   the connection before it finished. Try again." in place of a raw CURL error or
   advice about the local model server.
+- **The context meter works with online models on `gaiacpp`.** It now sends
+  `context_usage` and `final.context` after each call to one, from the provider's
+  own token count, with the new `measured.source: "provider"`.
+- **A cloud provider that times out or can't be reached is named too, and asked
+  again where that helps.** The same `failure: "reply_cut"` sentence says the
+  provider took too long, couldn't be reached, that the PC looks offline, or that
+  a secure connection failed; a network fault with no plain sentence quotes the
+  connection error instead of claiming the answer was cut off.
 
 ## [0.3.14]
 

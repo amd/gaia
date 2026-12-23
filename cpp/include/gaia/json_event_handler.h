@@ -28,6 +28,7 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 
 #include "gaia/approval_text.h"
@@ -57,6 +58,9 @@ struct JsonEventOptions {
     /// One more line a tool's card carries under its summary, "" for none: something the
     /// person should know before approving that the call's arguments don't show.
     std::function<std::string(const std::string& tool)> toolNote;
+    /// The grant key "always" covers on this card in place of the tool's own ("" offers none), or
+    /// nullopt to leave it to the tool. "Always" is then returned as ALWAYS_ALLOW; saving it is the embedder's.
+    std::function<std::optional<std::string>(const std::string& tool)> grantOffer;
     /// The embedder's policy around every approval: return a result to settle the call with
     /// no card, or `ask()` to raise the card and wait. Runs on the asking thread, no lock held.
     /// The approval is open from before it runs, so a deny or timeout with no id sent once

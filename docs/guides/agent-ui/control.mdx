@@ -9,7 +9,7 @@ You choose which model answers, the app tells you where each chat goes, and GAIA
 
 ## Choose where GAIA runs
 
-The chip beside Send in the message box shows where chat runs; click it to switch. The menu has up to three choices:
+The chip under the message box shows where chat runs and on which model; click it to switch. The menu has up to three choices:
 
 - **Local**: on this PC.
 - **AMD LLM Gateway**: AMD's network. Listed only when this PC reaches the gateway, or while chat runs on it.
@@ -43,7 +43,7 @@ The gateway and Cloud move chat, and reading images when the selected hosted mod
 
 <Accordion title="Run mode settings and the terminal UI">
 
-The top of **Settings → Models → Model provider** (the sliders button beside the chip, or **Customize…** in the menu) shows the modes side by side: the chat model each uses, what serves every other capability, and **Reset to defaults**. Reset puts Local back on the model setup chose for this PC, the gateway back on its first recommended model, and Cloud back on GAIA's first recommended Fireworks model.
+The top of **Settings → Models → Model provider** (**Customize** beside the chip, or **Customize…** in its menu) shows the modes side by side: the chat model each uses, what serves every other capability, and **Reset to defaults**. Reset puts Local back on the model setup chose for this PC, the gateway back on its first recommended model, and Cloud back on GAIA's first recommended Fireworks model.
 
 The mode follows the model. If you pick a gateway or cloud model under **Settings → Models → Model provider** or in the terminal UI, the chip names it the next time you look. The terminal UI has two modes, `/mode local` and `/mode cloud`, and counts the gateway as cloud; see [the TUI guide](/guides/tui). [Local only](#privacy) blocks the gateway and Cloud entirely.
 
@@ -348,7 +348,7 @@ has gone to sleep to save power shows as idle and isn't woken to be read.
 
 ### When the strip appears
 
-The strip is off on a new install and opens once, the first time a model on this PC answers. Turn it on or off with the pulse button in the chat's header.
+The strip is off on a new install and opens once, the first time a model on this PC answers. Turn it on or off with the pulse button in the chat's header. The stats sit on one row when there is room and wrap when there isn't; a narrow window drops the small graphs but never a reading.
 
 <AccordionGroup>
 
@@ -385,7 +385,7 @@ it.
 
 ## See your usage over time
 
-**Usage** in the sidebar shows how many answers, how many tokens and how much cloud spend you've had over the last 7, 30 or 90 days, and how much running on this PC saved. It stays on this PC.
+**Usage** in the sidebar shows how many answers and tokens you've had over the last 7, 30 or 90 days, and what any paid cloud work cost. It stays on this PC.
 
 <AccordionGroup>
 
@@ -394,9 +394,10 @@ it.
 **Usage** in the sidebar shows what the models on this PC and in the cloud
 have answered over the last 7, 30 or 90 days. It stays on this PC.
 
-- **Answers**, **Tokens**, **Cloud spend** and **Saved by running local** at
-  the top. Cloud spend is priced the same way as
-  [the monthly total](#cloud-cost-and-limits).
+- **Answers**, **Tokens** and the tokens **Run on this PC** at the top.
+- **Cloud spend**, once the period has paid cloud work, priced the same way as
+  [the monthly total](#cloud-cost-and-limits). Until then the page shows no
+  dollar figures, unless you choose to price local work.
 - **Tokens per day**, split between this PC and the cloud.
 - **Where answer time went**: the average answer's seconds spent loading the
   model, in the model, running tools, and in GAIA itself. Time spent waiting
@@ -406,14 +407,19 @@ have answered over the last 7, 30 or 90 days. It stays on this PC.
   chat grows, and answers too short to time are left out. A day more than 15% slower than the two weeks before it is
   marked **Slower**, which can point to a busy or hot PC.
 - A table of each model: where it runs, its answers, tokens, speed, wait for
-  the first word, and its cost or saving.
+  the first word, and, when the page shows prices, its cost or saving.
 
 </Accordion>
 
 <Accordion title="How Saved by running local is worked out">
 
-**Saved by running local** prices what this PC answered at a cloud model's
-list price, which you pick at the top (the cheapest listed model by default).
+Work on this PC costs nothing per answer, so Usage puts no price on it. To see
+what it would have cost in the cloud, pick a cloud model under
+**Price local work as** at the top. GAIA keeps your choice until you go back to
+**Don't price local work**.
+
+**Saved by running local** then prices what this PC answered at that model's
+list price.
 It's billed the way a cloud provider bills: new prompt text at the input
 price, context re-sent from earlier turns at the cached price, and the answer
 at the output price. The panel of the same name shows each line of the sum.
@@ -441,7 +447,7 @@ answers already in your chats.
 
 ## Permissions
 
-GAIA asks before it changes files, runs commands or uses tools that act for you. Answer with **Allow once**, **Always allow** or **Deny**. To be asked less, pick a mode from the shield beside the message box: **Ask before acting** (the default), **Auto**, **Workspace** or **Full access**. In **Ask before acting**, GAIA refuses a delete and tells you what to run yourself.
+GAIA asks before it changes files, runs commands or uses tools that act for you. Answer with **Allow once**, **Always allow** or **Deny**. To be asked less, pick a mode from the shield under the message box: **Ask before acting** (the default), **Auto**, **Workspace** or **Full access**. In **Ask before acting**, GAIA refuses a delete and tells you what to run yourself.
 
 <AccordionGroup>
 
@@ -455,9 +461,13 @@ The question appears above the message box with three answers:
   editing, and a plain rename that keeps the file in the folder. Unresolved or
   safety-sensitive paths stay exact and continue to prompt (e.g. *writing
   notes.md*), and so do a subfolder, a file whose real location is outside the
-  folder, and a move out of it. For a folder this chat can't use yet, a new file
-  there then doesn't ask about the location again; opening one already there does
+  folder, and a move out of it. For a folder this chat can't use yet, it covers
+  new files there and the files you gave this answer on; opening or changing any
+  other file already there still asks
 - **Deny**
+
+For files outside the chat's folders, the buttons say what they do instead (see
+**Several files in one question** below).
 
 Tick **Keep for every chat, even after GAIA restarts** above the buttons, and
 **Always allow** reads "…in every chat": that answer then covers the same
@@ -467,6 +477,8 @@ what the button names (`gh issue list`, changes to files in one folder), never
 a whole tool, and is never offered where **Always allow** isn't. GAIA still
 asks when it warns about a call, or when it asks again about one you declined.
 Answers for every chat are made on the PC running GAIA, not over mobile access.
+For a folder outside the chat's own, the answer covers this chat right away. A later
+chat still asks before it uses that folder.
 
 When the same question comes back after you allowed it once, the prompt says
 so and highlights **Always allow**. It never answers for you, and a different
@@ -476,7 +488,7 @@ Some questions have no **Always allow**, on purpose, because a standing yes
 would defeat the reason for asking. Each of these asks every time:
 
 - letting the chat use a folder it can't reach yet (a yes covers this chat
-  only);
+  only). For a file, you can also allow reading the files beside it in this chat;
 - a call GAIA warns about (one that could delete, overwrite or reach outside
   what you asked);
 - a shell line GAIA can't split into the programs it runs, or one that chains
@@ -484,9 +496,50 @@ would defeat the reason for asking. Each of these asks every time:
 - sharing context with a coding app in developer mode.
 
 A line of several commands (`mkdir out && cp a out`) does get **Always allow**,
-for the programs it names (*Always allow running mkdir, cp commands*).
+for the programs it names (*Always allow running mkdir, cp commands*). For code
+of several lines the button reads *Always allow running this exact command in
+this chat*: it covers the command shown on the card, word for word, and nothing else.
 Trusting a project folder asks once per folder: GAIA saves the answer, and
 `gaia trust list` and `gaia trust forget` show and undo it.
+
+</Accordion>
+
+<Accordion title="Several files in one question">
+
+When GAIA saves files in a folder this chat can't use yet, one question covers
+them. If it writes them in one step, the card lists every file: open a name to
+read what will be saved, and **Show all 8 files** to see the whole list.
+
+| Button | What it covers |
+|---|---|
+| **Save 8 files** | Exactly the files listed, once |
+| **Allow new files in reports for this chat** | Every new file directly in that folder, and changing or reading the ones GAIA made there |
+| **More choices → Always allow changing files in reports in this chat** | The wider **Always allow** answer above, with **Keep for every chat** |
+| **Deny** | None of them is saved |
+
+GAIA can read back the files it just wrote, and list their folder while it holds
+nothing else, without asking again. Once a file is changed by someone else, or the
+folder holds anything GAIA didn't put there, it asks.
+
+While a chat asks before acting, GAIA checks its own files that way and says what it
+didn't check, such as how a picture looks. It asks to run a program when the job needs
+one, for example to test code it wrote, or when you ask for the check. With
+**Full access** it checks as much as it can.
+
+If GAIA writes them one at a time, choose **Allow new files in reports for this
+chat** on the first card and the rest are saved without asking. GAIA still asks about:
+
+- a file that was already there (**Replace budget.md?**), one card for each;
+- any other folder, subfolders included, judged by where a link really leads;
+- private files, programs and scripts, and files that run on their own;
+- shell commands.
+
+Reading works the same way: several files GAIA wants to open in one step are
+one card that lists them, and **Allow reading files in reports for this chat**
+covers the others directly in that folder, never private ones. It doesn't allow
+changing them. For a drive root, your home folder, Documents, Desktop or
+Downloads themselves, and system folders, the card offers only this once and
+**Deny**: pick a folder inside them.
 
 </Accordion>
 
@@ -662,13 +715,15 @@ Press `Escape` to deny, or `Tab` to **Allow once** or **Always allow** and press
 
 <Accordion title="Keyboard details">
 
-When GAIA asks permission, the prompt takes focus and `Enter` does nothing, so a message you were typing can't approve it. `Escape` denies (it takes priority over stopping the reply); `Tab` to **Allow once** or **Always allow** and press `Enter` or `Space` to approve. The prompt counts down the time the agent will wait in its top corner (for example "9:40 left"), and GAIA denies when it runs out.
+When GAIA asks permission, the prompt takes focus and `Enter` does nothing, so a message you were typing can't approve it. `Escape` denies (it takes priority over stopping the reply); `Tab` to **Allow once** or **Always allow** and press `Enter` or `Space` to approve. On a card that lists files, `Tab` also reaches each file name, **Show all** and **More choices**, and `Enter` or `Space` opens them. The prompt counts down the time the agent will wait in its top corner (for example "9:40 left"), and GAIA denies when it runs out.
 
 </Accordion>
 
 ## Notifications
 
-**Settings → Notifications** picks, for each event (needs your approval, has a question, finished), a **Banner**, a **Badge** only, or **Off**.
+**Settings → Notifications** picks, for each event (needs your approval, has a question, finished, a reminder or other automation), a **Banner**, a **Badge** only, or **Off**.
+
+Banners only appear for a chat you aren't looking at, so use **Send a test banner** to see that they work. If nothing appears, allow GAIA in your system's notification settings; on a Mac, that's **System Settings → Notifications → GAIA**. In a browser, the button shows once you've allowed banners for the site.
 
 <Accordion title="Sounds, sleep and scheduled tasks">
 
@@ -676,6 +731,9 @@ Each event can also play a sound and flash the taskbar when GAIA isn't focused. 
 notification panel is open, and never for the chat you're looking at. In the
 desktop app it also keeps the PC from idle-sleeping while a chat is working; on
 battery it lets the PC sleep below the level you choose (20% by default).
+
+When several automations came due while the app was closed, you get one banner for all of them. Turning
+them off only stops the alert: the message is still in its chat or in **Notifications**.
 
 Scheduled tasks raise notifications too; see [Scheduled tasks](/guides/agent-ui/extend#scheduled-tasks).
 

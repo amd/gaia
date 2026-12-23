@@ -31,7 +31,7 @@
 }
 
 .upload-error-title {
-    font-weight: 500;
+    font-weight: var(--fw-text);
     margin-bottom: 2px;
 }
 
@@ -43,7 +43,7 @@
 .upload-error-detail a {
     color: var(--danger);
     text-decoration: none;
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .upload-error-detail a:hover {

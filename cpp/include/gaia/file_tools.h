@@ -271,11 +271,24 @@ public:
     /// The grant family file_write and file_edit share: "always" on one covers the other.
     static constexpr const char* kFileChangeFamily = "file_change";
 
+    /// The grants over an offerableFolder(): new files put in it, and reading the files in it.
+    static constexpr const char* kNewFilesFamily = "new_files";
+    static constexpr const char* kFileReadsFamily = "file_reads";
+
     /// What "always" covers for a write or edit of `path`: "<folder>/*" for the
     /// folder the file sits directly in, or "" when no folder grant is safe (a
     /// home or root folder, a hidden or .git part, a folder on PATH, a link out
     /// of the folder, a file with another name). The Python agent's folder grant.
     static std::string changeScope(const std::string& path);
+
+    /// Whether a write to `path` may share a card with others: false for one that needs its own
+    /// question (a hidden or .git part, a folder on PATH, a program, a credential file, a link).
+    static bool sharesCard(const std::string& path);
+
+    /// The folder one answer about files may cover for `path`, as changeScope() writes it, or ""
+    /// where that would be too broad or too private: changeScope()'s places, a drive root, home,
+    /// Documents, Desktop or Downloads themselves, system, program, app-data and credential folders.
+    static std::string offerableFolder(const std::string& path);
 
     /// The line break a new_line append puts before `content` on a file holding
     /// `existing`: "\n" or "\r\n" (the file's own style) when the file has text

@@ -15,6 +15,37 @@ from typing import Any, Dict, Optional, Tuple
 
 _DENIED_BY_USER_RE = re.compile(r"^Tool '[^']+' execution denied by user$")
 
+#: gaiacpp's one card for several new files in one folder: ``{folder, files: [{path, content}]}``.
+WRITE_FILES_PROMPT = "write_files"
+
+#: What an "always" answer covers when it also opens a place outside the chat's
+#: folders. It ends with the chat, so it is never kept for every chat.
+_CHAT_ONLY_SCOPES = ("new files in ", "reading files in ")
+
+
+_CHANGES_SCOPE = "changes to files in "
+
+
+def is_changes_scope(scope: Optional[str]) -> bool:
+    """Whether *scope* is gaiacpp's "changes to files in" a folder."""
+    return bool(scope) and scope.startswith(_CHANGES_SCOPE)
+
+
+def is_chat_only_scope(scope: str) -> bool:
+    """Whether *scope* may be allowed for this chat but never for every chat."""
+    return scope.startswith(_CHAT_ONLY_SCOPES)
+
+
+def changes_label(scope: str) -> str:
+    """The saved grant's wording for a card's wider "changes to files in" scope."""
+    return scope.replace(_CHANGES_SCOPE, "changing files in ", 1)
+
+
+def grant_tool(tool: str) -> str:
+    """The tool a saved grant is matched on: a list of writes shares one write's."""
+    return "file_write" if tool == WRITE_FILES_PROMPT else tool
+
+
 #: gaiacpp tool -> (flagship tool, {gaiacpp argument: flagship argument}).
 _TWINS: Dict[str, Tuple[str, Dict[str, str]]] = {
     "bash_execute": ("run_shell_command", {}),
@@ -59,6 +90,7 @@ NATIVE_TOOL_LABELS: Dict[str, str] = {
     "browser_batch": "Running browser actions",
     "browser_browse": "Browsing pages",
     "browser_wait_for_login": "Waiting for sign-in in browser",
+    WRITE_FILES_PROMPT: "Writing files",
     # gaiacpp's wrapper for a held-back tool: the inner call is what the profile
     # words when it can, so this only names the wrapper itself.
     "call_tool": "Running a found tool",

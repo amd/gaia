@@ -104,8 +104,14 @@ def _loaded_chat_model(base_url: str, headers: Dict[str, str]) -> Optional[str]:
     import httpx
 
     from gaia.llm.model_server_info import is_chat_model_entry
+    from gaia.tls import blocking_verify
 
-    resp = httpx.get(f"{base_url}/health", timeout=5.0, headers=headers)
+    resp = httpx.get(
+        f"{base_url}/health",
+        timeout=5.0,
+        headers=headers,
+        verify=blocking_verify(base_url),
+    )
     resp.raise_for_status()
     for entry in resp.json().get("all_models_loaded") or []:
         if is_chat_model_entry(entry) and entry.get("recipe") != "cloud":
@@ -182,7 +188,11 @@ class ModelTokenCounter:
     ) -> None:
         import httpx
 
-        self._client = httpx.Client(timeout=10.0, headers=headers)
+        from gaia.tls import blocking_verify
+
+        self._client = httpx.Client(
+            timeout=10.0, headers=headers, verify=blocking_verify(base_url)
+        )
         self._url = f"{base_url}/tokenize"
         #: ``time.monotonic()`` past which no further request is sent.
         self._deadline = deadline

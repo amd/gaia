@@ -95,19 +95,20 @@ light brass cannot simply follow it into the terminal.
 ## The Agent UI's palette
 
 The Agent UI is a full-window app with a canvas it owns, so it carries its own
-grounds and accent: neutral slate grays and muted brass. The roles and floors
+grounds and accent: soft grays with a touch of warmth, and muted brass. No
+neutral may lean blue; `contrast.test.ts` fails if one does. The roles and floors
 are the shared ones. Its status hues keep the shared meanings at its own values;
 inside a code panel they are the shared literals.
 
 | Role | Dark | Light | Used for |
 |---|---|---|---|
-| App canvas | `#1D2024` | `#F0F1F2` | The page behind everything |
-| App sidebar | `#121316` | `#E2E3E5` | The chat list and the side panel, one step deeper than the canvas |
-| App raised surface | `#2E3135` | `#FFFFFF` | Cards, the composer, menus, dialogs |
-| App selected | `#3D4043` | `#FFFFFF` | The open chat or place |
-| App control edge | `#7A7C7F` | `#7F8082` | The outline of what you type in or press, and an off switch |
-| App primary text | `#F0F1F3` | `#1B1D21` | Answers, labels, values |
-| App secondary text | `#ABB1B9` | `#565B63` | Hints, descriptions, previews |
+| App canvas | `#20201E` | `#F2F1EE` | The page behind everything |
+| App sidebar | `#141312` | `#E4E3E0` | The chat list and the side panel, one step deeper than the canvas |
+| App raised surface | `#32312F` | `#FFFFFF` | Cards, the composer, menus, dialogs |
+| App selected | `#403F3E` | `#FFFFFF` | The open chat or place |
+| App control edge | `#7D7C79` | `#82807C` | The outline of what you type in or press, and an off switch |
+| App primary text | `#F3F1EE` | `#1E1D1A` | Answers, labels, values |
+| App secondary text | `#B2B0AE` | `#5C5A57` | Hints, descriptions, previews |
 | App brass | `#D9B77C` | `#7A5A22` | Actions, links, focus, an on switch, a chosen option |
 
 **Three layers, the same steps in every palette.** Ground, raised, selected.
@@ -118,12 +119,21 @@ custom colours use the same rule, and `palettes.test.ts` fails when a layer runs
 into the next. Raised things separate by fill. An outline means "type here",
 "press this" or "focused", and holds 3:1.
 
+**Text is slim; weight is for what stands out.** Labels, rows, buttons and table
+heads are `--fw-text` (400). `--fw-title` (500) is for headings, live numbers and the
+chosen or running row, and `--fw-strong` (600) for an unread chat and bold words.
+Text of 13px and under gets 0.01em of letter spacing. Component CSS names these
+tokens, never a number, which `type.test.ts` checks. In the Arabic interface the
+two heavier steps move up one, since its system faces draw 500 as Regular.
+
 **Colour is rare and says something.** Places in the sidebar are duotone icons
 in six hues of one lightness (`--hue-*`). A status is a ring, a word and a colour
 together (`--status-*`, `StatusRing.tsx`), each with its own shape, so it reads
 in gray too. Give nothing else a hue: not headings, body text or card grounds.
 Strong colour covers under 5% of a conversation, which `rtl.visual.ts` checks.
-In a chat, GAIA's eyes are the only moving mark; a turning ring is for lists.
+At work, GAIA's eyes are the moving mark: one pair in a chat, and a small pair
+for each working chat or job in a list (`StatusEyes.tsx`), acting out its real
+step beside the word for it. Only setup's own steps use a turning ring.
 
 **Brass marks only what can be acted on.** Status keeps its own hues and nothing
 decorative is brass, so the eye learns that brass means "you can do this". The

@@ -169,7 +169,7 @@ def test_cli_refuses_an_unknown_mode_and_hand_edited_profiles(capsys):
     assert "local, cloud" in capsys.readouterr().err
     with pytest.raises(SystemExit):
         _set("run_profiles", "{}")
-    assert "Settings › Model provider" in capsys.readouterr().err
+    assert "Settings › Models › Model provider" in capsys.readouterr().err
 
 
 def test_the_tui_mirrors_the_run_mode_rules():

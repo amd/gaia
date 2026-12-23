@@ -159,6 +159,8 @@ export interface StreamEvent {
     always_scope?: string;
     /** `always_scope` in plain words, e.g. "editing notes.txt" (for permission_request events). */
     always_label?: string;
+    /** The wider "changes to files in <folder>" the same prompt also offers. */
+    changes_scope?: string;
     /** The tool in plain words, e.g. "writing file" (for permission_request events). */
     tool_label?: string;
     /** A re-run of a call the user declined: what the card asks (#9855). */

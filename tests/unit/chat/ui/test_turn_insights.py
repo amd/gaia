@@ -552,7 +552,7 @@ class _FakeClient:
 
     sent = []
 
-    def __init__(self, timeout, headers):
+    def __init__(self, timeout, headers, verify):
         pass
 
     def post(self, url, json):

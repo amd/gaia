@@ -100,7 +100,7 @@ def test_the_unknown_agent_message_does_not_contradict_itself():
     listed = detail.split("Registered agent ids: ")[1].split(".")[0]
     assert "gaia" not in listed, f"named as unknown and registered at once: {listed}"
     # The flagship installs by re-running setup in the app, never a command.
-    assert "Settings > Setup" in detail
+    assert "Settings > Models > Setup" in detail
     assert "gaia init" not in detail and "gaia hub" not in detail
 
 
@@ -118,7 +118,7 @@ def test_an_unknown_custom_agent_says_where_custom_agents_load_from():
     assert "Unknown agent_type 'toy'" in detail
     assert "custom agent loads from" in detail
     assert "gaia hub" not in detail
-    assert "Settings > Setup" not in detail
+    assert "Settings > Models > Setup" not in detail
 
 
 def test_uninstalled_flagship_says_so_rather_than_failing_at_the_daemon():

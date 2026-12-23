@@ -208,19 +208,8 @@ std::string usersLlamacppArgs(const json* catalogEntry) {
     return detail::trim(raw->get<std::string>());
 }
 
-std::filesystem::path gaiaConfigPath() {
-    const std::string file = paths::normalize(paths::envValue("GAIA_CONFIG_FILE"));
-    if (!file.empty()) return std::filesystem::u8path(file);
-    for (const char* var : {"GAIA_CONFIG_DIR", "GAIA_HOME"}) {
-        const std::string dir = paths::normalize(paths::envValue(var));
-        if (!dir.empty()) return std::filesystem::u8path(dir) / "config.json";
-    }
-    const std::string def = paths::defaultGaiaHome();
-    return def.empty() ? std::filesystem::path() : std::filesystem::u8path(def) / "config.json";
-}
-
 json readGaiaConfig() {
-    const std::filesystem::path path = gaiaConfigPath();
+    const std::filesystem::path path = paths::configFile();
     std::error_code ec;
     if (path.empty() || !std::filesystem::is_regular_file(path, ec)) return json::object();
     std::ifstream in(path, std::ios::binary);
@@ -515,7 +504,7 @@ int savedContextCap() {
     const long long v = it->is_number_integer() ? it->get<long long>() : -1;
     if (v == 0) return 0;
     if (v < kMin || v > kMax) {
-        throw std::runtime_error("max_context_tokens in " + gaiaConfigPath().u8string() +
+        throw std::runtime_error("max_context_tokens in " + paths::configFile().u8string() +
                                  " must be 0 (no cap) or a whole number of tokens from 8,192 to 16,777,216, "
                                  "but it is " + it->dump() +
                                  ". Run `gaia config set max_context_tokens 0` to use each model's full window.");

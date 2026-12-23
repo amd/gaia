@@ -197,6 +197,10 @@ const CASES: Case[] = [
     ['--text-primary', '--bg-recessed', 'text'],
     ['--text-secondary', '--bg-recessed', 'text'],
 
+    // The first lines of a document on its small page.
+    ['--paper-ink', '--paper-bg', 'text'],
+    ['--paper-ink-soft', '--paper-bg', 'text'],
+
     // Filled pairs. Each covers its own background, so it is judged against
     // itself. --text-inverse flips with the theme so it can ride a semantic
     // token, which flips too.
@@ -262,6 +266,9 @@ const SHARED_WITH_LIGHT = new Set([
     '--code-success',
     '--code-warning',
     '--code-danger',
+    '--paper-ink',
+    '--paper-ink-soft',
+    '--paper-edge',
     '--slide-paper',
     '--slide-ink',
     '--slide-ink-dim',
@@ -391,8 +398,8 @@ describe('keyboard focus stays visible', () => {
      * so is named here with where it went.
      */
     const RING_ELSEWHERE: Record<string, { ring: string; why: string }> = {
-        '.composer-input': { ring: '.composer:focus-within', why: 'rings the whole composer' },
-        '.composer-input:focus-visible': { ring: '.composer:focus-within', why: 'rings the whole composer' },
+        '.composer-input': { ring: '.composer:focus-within::before', why: 'rings the whole composer' },
+        '.composer-input:focus-visible': { ring: '.composer:focus-within::before', why: 'rings the whole composer' },
         '.sb-search input': { ring: '.sb-search:focus-within', why: 'rings the search box' },
         '.sb-search input:focus-visible': { ring: '.sb-search:focus-within', why: 'rings the search box' },
         '.msg-edit-input:focus-visible': { ring: '.msg-user .msg-inner:has(.msg-edit-input:focus-visible)', why: 'rings the message being edited' },
@@ -611,8 +618,8 @@ describe('the Electron windows mirror the dark theme rather than inventing one',
      * through.
      */
     const MIRRORED: Array<{ path: string; literal: string; token: string; why: string }> = [
-        { path: '/services/window-frame.cjs', literal: '#1D2024', token: '--bg-primary', why: 'titleBarOverlay colors are main-process options drawn by the OS, not CSS -- the window controls use these until the renderer sends the live tokens' },
-        { path: '/services/window-frame.cjs', literal: '#F0F1F3', token: '--text-primary', why: 'titleBarOverlay colors are main-process options drawn by the OS, not CSS -- the window controls use these until the renderer sends the live tokens' },
+        { path: '/services/window-frame.cjs', literal: '#20201E', token: '--bg-primary', why: 'titleBarOverlay colors are main-process options drawn by the OS, not CSS -- the window controls use these until the renderer sends the live tokens' },
+        { path: '/services/window-frame.cjs', literal: '#F3F1EE', token: '--text-primary', why: 'titleBarOverlay colors are main-process options drawn by the OS, not CSS -- the window controls use these until the renderer sends the live tokens' },
     ];
 
     it('reads the Electron sources, not an empty set', () => {
@@ -682,6 +689,27 @@ describe('the Electron windows mirror the dark theme rather than inventing one',
             );
             expect(why.length, path).toBeGreaterThan(20);
         }
+    });
+});
+
+describe('the neutrals stay a touch warm', () => {
+    const NEUTRAL = /^--(?:bg-(?!modal)|text-|border|switch-knob|tint-)/;
+    const channels = (v: string) =>
+        v.startsWith('#')
+            ? [1, 3, 5].map((i) => parseInt(v.slice(i, i + 2), 16))
+            : (v.match(/\d+/g) ?? []).slice(0, 3).map(Number);
+
+    it.each([
+        ['light', LIGHT],
+        ['dark', DARK],
+    ] as const)('%s: no background, text, border or tint leans blue', (_theme, table) => {
+        const names = Object.keys(table).filter((n) => NEUTRAL.test(n));
+        expect(names.length).toBeGreaterThan(15);
+        const cool = names.filter((n) => {
+            const [r, g, b] = channels(table[n]);
+            return table[n].toUpperCase() !== '#FFFFFF' && !(r >= g && g >= b && r > b);
+        });
+        expect(cool.map((n) => `${n}: ${table[n]}`)).toEqual([]);
     });
 });
 

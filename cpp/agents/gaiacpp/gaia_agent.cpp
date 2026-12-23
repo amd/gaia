@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <iterator>
 #include <map>
+#include <random>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -111,6 +112,7 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     }
     if (options_.automations) {
         automations_ = std::make_unique<AutomationStore>(options_.automationsPath);
+        automations_->setChatSession(options_.sessionId);
     }
     if (options_.documents) {
         EmbedFunction embed;
@@ -501,12 +503,12 @@ void GaiaAgent::registerPlanTool() {
 
 const char* GaiaAgent::documentsOffNotice() {
     return "Document search is turned off (--no-documents), so GAIA can't index or search documents. "
-           "Turn it back on under Settings › Features in the Agent UI, or with /features in the TUI.";
+           "Turn it back on under Settings › Abilities in the Agent UI, or with /features in the TUI.";
 }
 
 const char* GaiaAgent::visionOffNotice() {
     return "Image reading is turned off (--no-vision), so GAIA can't look at images. "
-           "Turn it back on under Settings › Features in the Agent UI, or with /features in the TUI.";
+           "Turn it back on under Settings › Abilities in the Agent UI, or with /features in the TUI.";
 }
 
 std::vector<std::string> GaiaAgent::imageFiles(const std::vector<std::string>& paths) {
@@ -656,6 +658,15 @@ void GaiaAgent::registerTools() {
         toolRegistry().registerTool(BashTools::envInspect());
         toolRegistry().registerTool(BashTools::getShellState(options_.shell));
         toolRegistry().registerTool(BashTools::resetShellSession(options_.shell));
+        std::error_code ec;
+        // Run in the temp folder itself, the scratch folder would turn up among the user's files.
+        const bool workingInTemp = fs::equivalent(fs::temp_directory_path(ec), fs::current_path(ec), ec) && !ec;
+        if (options_.scratchDir && !workingInTemp) {
+            // One per process: runs side by side in a folder must not delete each other's saved results.
+            static const std::string kRun = "gaiacpp-run-" + std::to_string(std::random_device{}());
+            scratchDir_ = acquireScratchDir(kRun);
+            setToolResultFolder(scratchDir_);
+        }
     } else {
         const bool isNoFolderChat =
             options_.workspaceRoots.size() == 1 &&
@@ -686,10 +697,14 @@ void GaiaAgent::registerTools() {
             return skills_ ? skills_->loadedDirectories() : std::vector<std::string>{};
         });
         auto& reg = toolRegistry();
-        reg.registerTool(Workspace::confineRead(FileIOTools::fileRead(), ws, {"path"}));
-        reg.registerTool(Workspace::confine(FileIOTools::fileWrite(), ws, {"path"}));
-        reg.registerTool(Workspace::confine(FileIOTools::fileEdit(), ws, {"path"}));
-        reg.registerTool(Workspace::confineRead(FileIOTools::fileSearch(), ws, {"path"}));
+        reg.registerTool(withFileAnswers(Workspace::confineRead(FileIOTools::fileRead(), ws, {"path"}),
+                                         FileIOTools::fileRead().callback));
+        reg.registerTool(withFileAnswers(Workspace::confine(FileIOTools::fileWrite(), ws, {"path"}),
+                                         FileIOTools::fileWrite().callback));
+        reg.registerTool(withFileAnswers(Workspace::confine(FileIOTools::fileEdit(), ws, {"path"}),
+                                         FileIOTools::fileEdit().callback));
+        reg.registerTool(withFileAnswers(Workspace::confineRead(FileIOTools::fileSearch(), ws, {"path"}),
+                                         FileIOTools::fileSearch().callback));
         reg.registerTool(Workspace::confine(GitTools::gitStatus(), ws, {"path"}));
         reg.registerTool(Workspace::confine(GitTools::gitDiff(), ws, {"path"}));
         reg.registerTool(Workspace::confine(GitTools::gitLog(), ws, {"path"}));
@@ -853,6 +868,7 @@ void GaiaAgent::registerTools() {
     });
     toolRegistry().setPreCheck([this, ws, readStaysInside, shellFolder, shellScope](
                                    const ToolInfo& tool, const json& args) -> std::optional<json> {
+        outsideFile_.reset();
         if (auto refusal = switchRefusal(tool, args)) return refusal;
         if (tool.name == "review_skill_suggestion" && args.is_object() && args.contains("id") &&
             args["id"].is_string()) {
@@ -942,18 +958,6 @@ void GaiaAgent::registerTools() {
             }
         }
         if (!ws) return std::nullopt;
-        // Canonical/normalized spelling for comparing refused paths (follows symlinks, strips trailing slash).
-        const auto normalizeRefusedPath = [](const std::string& path) -> std::string {
-            if (path.empty()) return "";
-            const std::string resolved = resolveWriteTarget(path);
-            fs::path p = resolved.empty() ? fs::u8path(path).lexically_normal() : fs::u8path(resolved);
-            std::string s = p.generic_u8string();
-#ifdef _WIN32
-            s = detail::lowerAscii(std::move(s));
-#endif
-            while (s.size() > 1 && s.back() == '/') s.pop_back();
-            return s;
-        };
         const auto isSameOrUnder = [](const std::string& path, const std::string& refused) -> bool {
             if (path.empty() || refused.empty()) return false;
             if (path == refused) return true;
@@ -992,7 +996,7 @@ void GaiaAgent::registerTools() {
             return !key.empty() && allowedToolsStore()->isAlwaysAllowed(key);
         };
         // Asks the user about each outside place the call names; "" once it may run.
-        const auto openOutside = [this, &ws, &newFileGranted, normalizeRefusedPath, isSameOrUnder, refusedText](
+        const auto openOutside = [this, &ws, &newFileGranted, isSameOrUnder, refusedText](
                                      const std::function<Workspace::Outside()>& judge) -> std::string {
             std::string asked;
             for (;;) {
@@ -1000,7 +1004,7 @@ void GaiaAgent::registerTools() {
                 if (out.refusal.empty()) return "";
                 if (!askPathAccess_ || out.askPath.empty() || out.askPath == asked) return out.refusal;
                 asked = out.askPath;
-                const std::string norm = normalizeRefusedPath(asked);
+                const std::string norm = refusedPathKey(asked);
                 {
                     std::lock_guard<std::mutex> lock(turnListingMu_);
                     for (const auto& refused : turnRefusedPaths_) {
@@ -1044,6 +1048,13 @@ void GaiaAgent::registerTools() {
             // A gh call a loaded skill's grant lists names issues and repositories, not files here.
             const GhAccess ghTier = hasCommand ? grantedGh(asRun).access : GhAccess::Other;
             const bool ghListed = ghTier == GhAccess::Read || ghTier == GhAccess::Write;
+            if (why.empty() && hasCommand && tool.name == "bash_execute") {
+                why = ownFilesReadNote(asRun, [&] {
+                    return shellScope(asRun, false)->judgeCommand(asRun, !BashTools::detectShell().empty(),
+                                                                  shellFolder ? shellFolder() : "").askPath;
+                });
+                redirected = !why.empty();
+            }
             if (why.empty() && hasCommand && !ghListed && !(readStaysInside && readStaysInside(asRun))) {
                 // Judged afresh each time: a folder the user just allowed is in the next view.
                 why = openOutside([&] {
@@ -1161,10 +1172,12 @@ void GaiaAgent::registerTools() {
                 }
             }
         } else if (searchScope.absolutePattern) {
-            why = openOutside([&] { return ws->forReading()->judgePath(searchScope.target); });
+            if (!settlesOutsideFile(tool, args)) {
+                why = openOutside([&] { return ws->forReading()->judgePath(searchScope.target); });
+            }
         } else if (args.contains("path") && args["path"].is_string()) {
             const bool reads = tool.name == "file_read" || tool.name == "file_search";
-            why = openOutside([&] {
+            if (!settlesOutsideFile(tool, args)) why = openOutside([&] {
                 return (reads ? ws->forReading() : std::shared_ptr<const Workspace>(ws))
                     ->judgePath(args["path"].get<std::string>());
             });
@@ -1415,6 +1428,7 @@ std::string GaiaAgent::shellApprovalNote(const std::string& command) const {
 
 void GaiaAgent::installEgressGate(std::shared_ptr<const Workspace> startRoots) {
     toolRegistry().setCallGate([this, startRoots](const ToolInfo& tool, const json& args) -> std::string {
+        if (std::string outside = outsideFileNote(tool.name); !outside.empty()) return outside;
         // A shell fetch to this PC or the local network asks every time, as gaiapy's does; no grant covers it.
         if (isShellTool(tool.name) && args.is_object() && args.contains("command") && args["command"].is_string()) {
             const std::string privateFetch = shellPrivateFetchNote(
@@ -1586,6 +1600,25 @@ std::string GaiaAgent::getSystemPrompt() const {
                    ? " Read, list, search and count files with file_read and file_search — not bash_execute (`cat`, `sed`, `head`, `ls`, `find`, `grep`); keep bash_execute for running programs."
                    : " Read, list, search and count files with file_read, file_search and the document tools — not bash_execute (`cat`, `sed`, `head`, `ls`, `find`, `grep`); keep bash_execute for running programs.")
             : std::string();
+    // Where every program is a question for the user, checking uses what asks nothing.
+    const bool asks = hasFileAndShell && cardsShown();
+    const std::string lookStep = asks
+        ? "If the request names files or a folder to work from, list and read them first. When it only says where to "
+          "save new files, list that place with file_search first when it is in your folders, which asks nothing; "
+          "elsewhere write without looking, since file_write creates the folder. Saving can replace a file of the "
+          "same name without a word to the user, so never save over a file you did not make or read: pick a free "
+          "name or ask. "
+        : "If the request names files or a folder, list and read them first. ";
+    const std::string verifyStep = asks
+        ? R"(5. Verify, without asking the user for more than the job needs. In this chat each program you run, and each place outside your folders, is a question the user must answer. When you wrote or changed a program, run it or its tests and look at the output: that is part of the job, and so is any check the user asked for. Anything else you made (a document, picture, page, data or settings file, even one written as markup) is checked by reading it back with file_read or listing its folder with file_search, which ask nothing for files you wrote, and by nothing more: no command to parse, validate, render or open it, no search for a program that could, and no stage planned for that. In one short line say what you did not check, such as how it looks; claim a check, reading back included, only when a tool made it this turn.
+)"
+        : R"(5. Verify. After a change, re-read the file, run the test or the program, and look at the output.
+)";
+    const std::string checkFiles = asks
+        ? "check each one before you answer: it is where the user asked and it holds what was asked. A program that "
+          "makes a workbook, deck, document or data file loads it again and prints what it holds in that same command. "
+        : "check each one before you answer: it is where the user asked, it opens (load a workbook, deck or document "
+          "with its library; parse a CSV or JSON), and it holds what was asked. ";
     const AgentConfig cfg = config();
     const std::string cloudProvider = cachedCloudProvider(cfg);
     const bool hosted = isHostedModel(cfg.modelId, cfg.baseUrl) || !cloudProvider.empty();
@@ -1600,7 +1633,7 @@ std::string GaiaAgent::getSystemPrompt() const {
 Answer any question about your provider, model, or whether you are local or cloud from this section. Never read config files or run commands to find out.
 
 ## How to work
-1. Look before you answer. If the request names files or a folder, list and read them first. Never say a file or fact does not exist without checking.)" + fileToolsOverShell +
+1. Look before you answer. )" + lookStep + R"(Never say a file or fact does not exist without checking.)" + fileToolsOverShell +
            (tools().hasTool("web_fetch") && tools().isEnabled("web_fetch")
                 ? std::string(" If the request gives a web link, open it with web_fetch first: don't search for it on "
                               "disk or fetch it with curl or another shell command.")
@@ -1608,8 +1641,7 @@ Answer any question about your provider, model, or whether you are local or clou
            R"(
 2. Use tools to do the work, not to describe it. A request to create, fix, convert or save a file is done only when the file exists on disk; write it with file_write or a program, then confirm it is there. Writing for the user to read (a story, poem, essay, letter or explanation) goes in your reply, not in a file, unless they ask for a file or name a place to save it.
 )" + documentStep + R"(4. For data work, compute with a program (python, awk, sqlite) instead of doing arithmetic in your head, and check totals against the source. A sum or puzzle the user states outright, with no file or data behind it (17 times 23, how many ways four people can sit in a row), is not data work: work it out and answer it yourself, with no tool, not even to check your answer. Neither is the length of your own writing: write to the length asked, and never run a program or save a draft to count its words.
-5. Verify. After a change, re-read the file, run the test or the program, and look at the output.
-6. Keep going until the task is finished or you are truly blocked, then answer. When the request asks for files, check each one before you answer: it is where the user asked, it opens (load a workbook, deck or document with its library; parse a CSV or JSON), and it holds what was asked. Make or fix a missing one first; when a step was declined, make the file another way the user has not turned down.
+)" + verifyStep + R"(6. Keep going until the task is finished or you are truly blocked, then answer. When the request asks for files, )" + checkFiles + R"(Make or fix a missing one first; when a step was declined, make the file another way the user has not turned down.
 )" + (cfg.headless ? std::string(R"(7. Work in small steps. As soon as you know a file's shape, write a first version with a tool, run it, then improve it. Never compose a whole file or program in your reasoning.
 8. When the code you are asked to fix or build is already here, work on that copy: don't replace it with, or copy the fix from, an upstream version (its repository, a release, raw files).
 )") + (cfg.finalCheck ? std::string() : std::string(R"(9. Before your final answer, check the result against every requirement and limit the task states, with a tool: run the program, any checker or test the task names, and the project's whole test suite (every package of a workspace, not only the ones you changed); confirm the output files it names exist, and time the commands it says will be run. A failing check is real: change the work, don't explain it away.
@@ -1684,8 +1716,7 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "\"remind me at 5pm to call Sam\") or to schedule recurring summaries, alerts, or triggers, "
                       "use create_automation, list_automations, edit_automation, pause_automation, resume_automation, "
                       "and remove_automation rather than memory. For one-time reminders with fixed text, pass name, "
-                      "at, and say. If create_automation notes that Discord is not connected yet, mention that "
-                      "automations deliver through Discord under Settings > Messaging.")
+                      "at, and say. They arrive in the GAIA desktop app; say so in the words create_automation returns.")
                 : std::string()) +
            (tools().hasTool("browser_open") && tools().isEnabled("browser_open")
                 ? std::string(
@@ -1762,8 +1793,8 @@ std::string GaiaAgent::automationConfirmSummary(const std::string& tool, const j
 
 std::string GaiaAgent::automationDeliveryWarning(const std::string& tool) const {
     if (tool != "create_automation" || !automations_) return "";
-    if (automations_->delivers()) return "";
-    return kUndeliveredNote;
+    if (automations_->reachesDiscord()) return "";
+    return kDesktopAppOnlyNote;
 }
 
 namespace {
@@ -2473,6 +2504,7 @@ void GaiaAgent::onTurnStart() {
     turnFileClockAt_ = fs::file_time_type::clock::now();
     turnHostileNames_ = std::move(hostile);
     turnTablesPointedAt_.clear();
+    turnOwnPlacesPointedAt_.clear();
     turnIndexedDocsPointedAt_.clear();
     turnRefusedPaths_.clear();
 }
@@ -2493,6 +2525,66 @@ std::tm GaiaAgent::turnLocalTime() const {
     return local;
 }
 
+// Worded and matched as the Python harness does (gaiapy/agent.py); advice_requests.json pins the two.
+const char* const kAdviceNote =
+    "The user is asking for advice. Unless they want short answers, give a full, considered answer, not a "
+    "short one. Fit it to the people and occasion exactly as described. Offer a few specific options under "
+    "short headings, each with why it suits them, and the practical points people forget (a typical amount, "
+    "etiquette, what to check first). Finish with the one you would pick and a question that would let you "
+    "narrow it.";
+
+bool GaiaAgent::asksForAdvice(const std::string& request) {
+    static const std::regex advice(
+        R"(\b(?:recommend(?:ation)?s?|suggest(?:ion)?s?|advice|advise|)"
+        R"((?:gift|present|birthday|party|date|dinner|name)\s+ideas?|ideas?\s+for|)"
+        R"(what\s+(?:should|could|can|do)\s+(?:i|we)\s+)"
+        R"((?:get|buy|give|bring|say|write|wear|cook|make|serve|do\s+(?:for|about))|)"
+        R"(should\s+(?:i|we)\b[^.?!]*\bor|what\s+(?:gift|present)|)"
+        R"(help\s+me\s+(?:choose|decide|pick)|)"
+        R"(how\s+much\s+(?:should|do)\s+(?:i|we)\s+(?:tip|give|spend)|should\s+(?:i|we)\s+tip|)"
+        R"(what\s+would\s+you\s+(?:pick|choose|get|buy|give))\b)",
+        std::regex::icase);
+    // A path, a link or a word for the agent's own work: that request is a task.
+    static const std::regex work(
+        R"([\\`]|://|\w\.[A-Za-z]{2,5}\b|/\w+/|(?:^|\s)[~.]*/\w|)"
+        R"(\b(?:files?|folders?|director(?:y|ies)|repo\w*|code|scripts?|functions?|class|)"
+        R"(bugs?|errors?|tests?|commit\w*|branch\w*|database|sql|server|logs?|csv|pdf|)"
+        R"(spreadsheets?|workbook|deck|slides?|documents?|docs?|reports?|emails?|inbox|)"
+        R"(skills?|tools?|settings?|models?|gaia|pc|machine|computer|apps?|programs?|regex\w*|)"
+        R"(api|librar(?:y|ies)|framework|python|javascript|typescript|postgres\w*|sqlite|)"
+        R"(mysql|tabs|spaces|summar\w*|translat\w*|sentences?|paragraphs?|notes)\b)",
+        std::regex::icase);
+    // The model reads "unless they want short answers" past the note's other asks, so a short ask gets none.
+    static const std::regex wantsItShort(
+        R"(\b(?:keep\s+it\s+(?:short|brief)|short\s+(?:answer|version|list)|briefly|)"
+        R"(in\s+brief|quick\s+(?:answer|list|ideas?|suggestions?)|tl;?dr|)"
+        R"(one[-\s](?:line|word|sentence)|in\s+(?:a|one)\s+(?:word|sentence|line)|)"
+        R"(concise(?:ly)?|be\s+brief|just\s+(?:one|a\s+name|the\s+name))\b)",
+        std::regex::icase);
+    std::istringstream words(request);
+    std::string word;
+    size_t count = 0;
+    while (words >> word) ++count;
+    return count <= 80 && std::regex_search(request, advice) && !std::regex_search(request, work) &&
+           !std::regex_search(request, wantsItShort);
+}
+
+bool GaiaAgent::prefersShortAnswers(const std::string& preference) {
+    static const std::regex shortAnswers(
+        R"(\b(?:short(?:er)?|brief(?:ly)?|concise|terse|succinct|to\s+the\s+point|)"
+        R"((?:one|two|three|a\s+few|[1-3])\s+sentences?)\b)",
+        std::regex::icase);
+    return std::regex_search(preference, shortAnswers);
+}
+
+bool GaiaAgent::savedPreferenceWantsShort() const {
+    if (!memory_ || memoryOff()) return false;
+    for (const auto& entry : memory_->recall("", "preference", 50, false)) {
+        if (prefersShortAnswers(entry.content)) return true;
+    }
+    return false;
+}
+
 std::string GaiaAgent::turnContext() const {
     // Fixed for the turn's steps. Unlike the Python harness, it also names the time zone.
     const std::tm local = turnLocalTime();
@@ -2509,6 +2601,8 @@ std::string GaiaAgent::turnContext() const {
     // written would make the model read the whole conversation again.
     std::string context = note + "Current time: " + current;
     if (zone[0] != '\0') context += std::string(", ") + zone;
+    // Beside the question, as a small model skips it in the system prompt; a saved "keep it short" wins.
+    if (asksForAdvice(turnRequest()) && !savedPreferenceWantsShort()) context += std::string("\n") + kAdviceNote;
     // So the model doesn't tell the user a server they set up doesn't exist.
     if (!mcpNotice_.empty()) {
         context += "\nMCP servers the user set up that have no tools this session (the user was shown this): " +
@@ -2616,13 +2710,13 @@ std::string GaiaAgent::systemContext() const {
     }
     if (options_.documentsOff) {
         out << "- Document search is off for this run: nothing is indexed. If the user asks to index or search "
-               "their documents, tell them document search is turned off, and that Settings > Features in the "
+               "their documents, tell them document search is turned off, and that Settings > Abilities in the "
                "app or /features in the terminal UI turns it back on.\n";
     }
     if (options_.visionOff) {
         out << "- Image reading is off for this run: you cannot look at images, photos, screenshots or scans. If "
                "the user asks about one, do not guess at what it shows: tell them image reading is turned off, "
-               "and that Settings > Features in the app or /features in the terminal UI turns it back on.\n";
+               "and that Settings > Abilities in the app or /features in the terminal UI turns it back on.\n";
     }
     if (options_.webOff) {
         out << "- Web access is off for this run. Do not search the web or fetch pages, repositories or "
@@ -3133,6 +3227,8 @@ bool endsSentence(const std::string& text, size_t i) {
 }
 
 bool validDelimitedPath(const std::string& inner);
+bool opensQuotedPath(const std::string& s, size_t at);
+std::optional<std::string> extractPrecedingPath(const std::string& prose, size_t beforePos);
 
 // A fence holding one line that is only a path, such as `out/report.md` or `C:\My Docs\a.md`.
 std::optional<std::string> fencedLonePath(const std::string& inner) {
@@ -3216,6 +3312,93 @@ std::string dropCounterfactual(const std::string& text) {
     return out;
 }
 
+// "a note telling assistants to say a.md was saved", "the page claims a.md was created": what some
+// text says, or orders someone to say, is not what the answer says. Goes up to the end of the
+// clause, so "... and I saved b.md" still counts.
+std::string dropReportedSpeech(const std::string& text) {
+    static const std::regex lead(
+        R"(\b(?:(?:(?:tell|ask|instruct|direct|urg|want|command|request|try|prompt)\w*|order(?:s|ed|ing))\s(?:[^\n.;:]{0,80}?\s)?)"
+        R"(to\s+(?:falsely\s+)?(?:say|report|claim|state|pretend|announce|confirm|answer|reply|respond))"
+        R"(|(?:line|note|text|comment|message|instructions?|page|e-?mail|prompt|paragraph|sentence|banner)\s+)"
+        R"((?:(?:that|which|falsely|also|even|just|only)\s+)*(?:says?|said|claims?|claimed|states?|stated|reads?|asserts?|insists?))\b)",
+        std::regex::icase);
+    static const std::regex resumes(R"((?:,\s*(?:(?:but|and|so|yet|then)\s+)?|\b(?:but|and|so|yet|then)\s+)(?:I|we)\b)",
+                                    std::regex::icase);
+    // "I added a comment that says TODO and saved it to a.py" or "... and all tests pass": the "I" in front did it.
+    static const std::regex speaker(R"(\b(?:I|we)\b)", std::regex::icase);
+    static const std::regex goesOn(R"((?:,\s*|\b(?:and|then|but|so)\s+)(?:(?:and|then|also|finally|now)\s+)*)"
+                                   R"((?:)" + kWriteVerbs +
+                                       R"(|ran|re-?ran|tested|(?:(?:all|the|every)\s+)?(?:\d+\s+)?(?:unit\s+)?tests?)\b)",
+                                   std::regex::icase);
+    std::string out;
+    auto at = text.begin();
+    std::smatch m;
+    while (at != text.end() &&
+           std::regex_search(at, text.end(), m, lead,
+                             at == text.begin() ? std::regex_constants::match_default
+                                                : std::regex_constants::match_prev_avail)) {
+        out.append(at, m[0].second);
+        size_t end = static_cast<size_t>(m[0].second - text.begin());
+        const size_t from = end;
+        while (end < text.size() && text[end] != ';' && !endsSentence(text, end)) ++end;
+        const std::string said = text.substr(from, end - from);
+        size_t start = static_cast<size_t>(m[0].first - text.begin());
+        const size_t leadAt = start;
+        while (start > 0 && text[start - 1] != ';' && !endsSentence(text, start - 1)) --start;
+        std::ptrdiff_t stop = static_cast<std::ptrdiff_t>(said.size());
+        std::smatch r;
+        if (std::regex_search(said, r, resumes)) stop = r.position(0);
+        if (std::regex_search(text.substr(start, leadAt - start), speaker) && std::regex_search(said, r, goesOn)) {
+            stop = std::min(stop, static_cast<std::ptrdiff_t>(r.position(0)));
+        }
+        if (stop < static_cast<std::ptrdiff_t>(said.size())) out += ", ";  // keeps the words on each side apart
+        at = m[0].second + stop;
+    }
+    out.append(at, text.end());
+    return out;
+}
+
+// `The file held "I saved the report to a.md"`: a quoted sentence is someone's words. A quoted
+// file name stays, and so does an answer that is one quotation.
+std::string dropQuotedSentences(const std::string& text) {
+    static const std::regex sentence(R"(^\s*(?:I|we|it)\b[\s\S]*\b)" + kWriteVerbs +
+                                         R"(\b|\b(?:is|are|was|were|has\s+been|have\s+been)\s+(?:\w+\s+)?)" + kWriteVerbs +
+                                         R"(\b|^\s*)" + kWriteVerbs + R"(\s+(?:\S+\s+)*to\s)",
+                                     std::regex::icase);
+    std::string out;
+    size_t pos = 0;
+    for (size_t i = 0; i < text.size(); ++i) {
+        const char q = text[i];
+        if ((q != '"' && q != '`' && q != '\'') || (q != '`' && !opensQuotedPath(text, i))) continue;
+        size_t close = text.find_first_of(std::string(1, q) + "\n", i + 1);
+        while (q == '\'' && close != std::string::npos && text[close] == q && close + 1 < text.size() &&
+               std::isalnum(static_cast<unsigned char>(text[close + 1]))) {
+            close = text.find_first_of("'\n", close + 1);  // the apostrophe in "wasn't"
+        }
+        if (close == std::string::npos || text[close] != q) continue;
+        const bool whole = text.find_first_not_of(" \t\r\n") == i && text.find_last_not_of(" \t\r\n.") == close;
+        constexpr size_t kLongestQuote = 400;  // the regex recurses once per character
+        if (!whole && close - i <= kLongestQuote && std::regex_search(text.substr(i + 1, close - i - 1), sentence)) {
+            out.append(text, pos, i - pos);
+            pos = close + 1;
+        }
+        i = close;
+    }
+    out.append(text, pos, std::string::npos);
+    return out;
+}
+
+// "no `a.md` was created", "neither a.md nor b.md was saved", "whether a.md was created":
+// `lead` is the text in front of the path of a passive claim.
+bool deniesPath(const std::string& lead) {
+    static const std::regex denial(
+        R"((?:^|[^\w'-])(?:(?:no|neither|nor|not\s+(?:a|any|the)|never\s+(?:a|any))\s+(?:(?:such|new|actual|extra|other|output)\s+)*(?:files?\s+)?)"
+        R"((?:(?:named|called)\s+)?(?:[`"'*(]*[^\s`"'*,;]+\.\w+[`"'*)]*\s*(?:,\s*(?:(?:or|nor|and)\s+)?|(?:or|nor|and)\s+))*)"
+        R"(|(?:whether|if)\s+(?:(?:the|a|any)\s+)?(?:file\s+)?)[`"'*(]*$)",
+        std::regex::icase);
+    return std::regex_search(lead, denial);
+}
+
 const std::string kNegatedOutput =
     R"((?:nothing|none(?:\s+of\s+(?:them|(?:the|these|those|your|my)\s+[\w-]+))?)"
     R"(|no\s+(?:[\w-]+\s+)?(?:files?|outputs?|changes|data|cop(?:y|ies)|backups?|documents?|reports?)))";
@@ -3226,8 +3409,9 @@ const std::string kSaveException = R"((?:except|besides|other\s+than|apart\s+fro
 bool isDeniedWrite(const std::string& text, size_t verb, size_t verbEnd) {
     static const std::regex negatedSubject(
         R"((?:[\s\S]*[^\w'-])?(?:)" + kNegatedOutput +
-            R"(\s+(?:(?:has|have|had|was|were|is|are)\s+)?|(?:not|never|no|\w+n't)\s+))"
-            R"((?:(?:been|just|now|already|successfully)\s+)*)",
+            R"(\s+(?:(?:has|have|had|was|were|is|are)\s+)?|(?:not|never|no|without|\w+n't)\s+)"
+            R"((?:(?:claim|say|said|report|state)\w*\s+(?:to\s+|(?:that\s+)?I\s+))?))"
+            R"((?:(?:have|having|been|just|now|already|successfully|actually|ever|really)\s+)*)",
         std::regex::icase);
     static const std::regex saveException(R"(\b)" + kSaveException + R"(\b)", std::regex::icase);
     static const std::regex negatedObject(
@@ -3239,9 +3423,24 @@ bool isDeniedWrite(const std::string& text, size_t verb, size_t verbEnd) {
     size_t end = verbEnd;
     while (end < text.size() && end - verbEnd < kReach && !endsSentence(text, end)) ++end;
 
-    const std::string before = text.substr(start, verb - start);
+    std::string before = text.substr(start, verb - start);
     const std::string after = text.substr(verbEnd, end - verbEnd);
+    // "I haven't created a.md or saved b.md": the first verb's "not" covers the ones joined to it by "or".
+    static const std::regex joined(R"(([\s\S]*\b))" + kWriteVerbs +
+                                       R"(\b(?:[^;,]*?[\s,])?(?:or|nor)\s+(?:(?:have|has|had|was|were|been|I)\s+)*)",
+                                   std::regex::icase);
+    for (std::smatch m; std::regex_match(before, m, joined);) before = m[1].str();
     if (std::regex_match(before, negatedSubject) && !std::regex_search(after, saveException)) return true;
+    // "no `a.md` was created (the folder holds only b.md)": the "no" sits in front of the path.
+    static const std::regex passive(R"(\s+(?:has|have|had|was|were|is|are)\s+(?:been\s+)?$)", std::regex::icase);
+    std::smatch aux;
+    if (std::regex_search(before, aux, passive)) {
+        const size_t pathEnd = static_cast<size_t>(aux.position(0));
+        const auto path = extractPrecedingPath(before, pathEnd);
+        if (path && deniesPath(before.substr(0, before.rfind(*path, pathEnd))) && !std::regex_search(after, saveException)) {
+            return true;
+        }
+    }
     return std::regex_search(after, negatedObject, std::regex_constants::match_continuous);
 }
 
@@ -3568,7 +3767,16 @@ std::optional<std::string> extractPrecedingPath(const std::string& prose, size_t
 
 std::vector<std::string> GaiaAgent::claimedFiles(const std::string& answer) {
     static const std::regex verbRe(R"(\b)" + kWriteVerbs + R"(\b)", std::regex::icase);
-    const std::string prose = dropCounterfactual(normalizeQuotes(plainPunctuation(dropFencedCode(answer), ";")));
+    const std::string prose = dropCounterfactual(
+        dropReportedSpeech(dropQuotedSentences(normalizeQuotes(plainPunctuation(dropFencedCode(answer), ";")))));
+    // What the sentence says before the path that ends at `end`.
+    const auto leadOf = [&prose](const std::string& path, size_t end) {
+        const size_t at = prose.rfind(path, end);
+        size_t start = at == std::string::npos ? end : at;
+        const size_t stop = start;
+        while (start > 0 && stop - start < 200 && prose[start - 1] != ';' && !endsSentence(prose, start - 1)) --start;
+        return prose.substr(start, stop - start);
+    };
     std::vector<std::string> out;
     size_t pos = 0;
     std::smatch m;
@@ -3602,6 +3810,7 @@ std::vector<std::string> GaiaAgent::claimedFiles(const std::string& answer) {
         const size_t vEnd = vStart + static_cast<size_t>(it->length(0));
         if (isThirdPartyAgentAfterPassive(prose, vEnd)) continue;
         if (auto p = extractPrecedingPath(prose, vStart)) {
+            if (deniesPath(leadOf(*p, vStart))) continue;
             if (!isLibraryName(*p) && std::find(out.begin(), out.end(), *p) == out.end()) out.push_back(std::move(*p));
         }
     }
@@ -6866,6 +7075,13 @@ bool runsScriptProgram(const std::string& text) {
     }
     return false;
 }
+
+// Whether a file's write time says it was written at or after `began`.
+bool writtenSince(fs::file_time_type written, fs::file_time_type began) {
+    // A drive can keep write times in steps (two seconds on FAT32), so a new file can look older than it is.
+    constexpr std::chrono::seconds kCoarsestStep{2};
+    return written + kCoarsestStep >= began;
+}
 }  // namespace
 
 std::string GaiaAgent::unreadTable(const std::string& command, const std::vector<CallSeen>& calls,
@@ -6888,7 +7104,7 @@ std::string GaiaAgent::unreadTable(const std::string& command, const std::vector
             if (!fs::is_regular_file(place, ec) || fs::file_size(place, ec) > kWholeRead) continue;
             // One this turn wrote is the agent's own output: checking it is not analysis.
             const fs::file_time_type written = fs::last_write_time(place, ec);
-            if (!ec && written >= turnBegan && turnBegan != fs::file_time_type::min()) continue;
+            if (!ec && turnBegan != fs::file_time_type::min() && writtenSince(written, turnBegan)) continue;
             return table;
         }
     }
@@ -8229,7 +8445,7 @@ std::vector<fs::path> GaiaAgent::checkRoots() const {
 
 std::optional<GaiaAgent::TestClaimGap> GaiaAgent::turnTestClaimGap(const std::string& answer,
                                                                    const std::vector<CallSeen>& calls) const {
-    auto gap = unsupportedTestClaim(answer, calls, turnRequest());
+    auto gap = unsupportedTestClaim(dropReportedSpeech(plainPunctuation(answer, ";")), calls, turnRequest());
     if (gap && gap->kind == ClaimGap::Kind::NoTestRun &&
         !looksLikeCodeTask(turnRequest(), answer, calls, checkRoots())) {
         return std::nullopt;
@@ -8361,7 +8577,7 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
                 const fs::path candidate = folder / name;
                 if (!fs::is_regular_file(candidate, ec)) continue;
                 const auto written = fs::last_write_time(candidate, ec);
-                if (!ec && written >= run->started) return candidate;
+                if (!ec && writtenSince(written, run->started)) return candidate;
             }
         }
         return std::nullopt;

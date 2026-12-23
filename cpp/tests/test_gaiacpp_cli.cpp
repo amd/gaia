@@ -1470,6 +1470,20 @@ SentPrompt sentPrompt(const std::string& body) {
 }
 }  // namespace
 
+TEST_F(GaiacppCli, HeadlessRunsKeepTheirFullChecking) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(finalAnswer("plain"), 50, 0, 5));
+    ASSERT_EQ(run(mock, "").exitCode, 0);
+    const std::string system = sentPrompt(mock.receivedBodies().at(0)).system;
+    EXPECT_NE(system.find("5. Verify. After a change, re-read the file, run the test or the program, and look at the "
+                          "output.\n6. Keep going"), std::string::npos);
+    EXPECT_NE(system.find("it is where the user asked, it opens (load a workbook, deck or document with its library; "
+                          "parse a CSV or JSON), and it holds what was asked. Make or fix"), std::string::npos);
+    EXPECT_NE(system.find("1. Look before you answer. If the request names files or a folder, list and read them first. "
+                          "Never say a file or fact does not exist without checking."), std::string::npos);
+    EXPECT_EQ(system.find("without asking the user for more"), std::string::npos);
+}
+
 TEST_F(GaiacppCli, AppendSystemPromptGoesLastAndLeavesTheAgentsOwnPromptAndToolsAsTheyWere) {
     bench::MockLlmServer mock;
     mock.pushResponse(withUsage(finalAnswer("plain"), 50, 0, 5));

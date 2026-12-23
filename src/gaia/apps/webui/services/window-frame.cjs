@@ -14,7 +14,7 @@
 // Keep in sync with --titlebar-h in src/styles/index.css.
 const TITLE_BAR_HEIGHT = 48;
 // Until the renderer sends its theme colors, the controls use the dark canvas.
-const TITLE_BAR_INITIAL = { color: "#1D2024", symbolColor: "#F0F1F3" };
+const TITLE_BAR_INITIAL = { color: "#20201E", symbolColor: "#F3F1EE" };
 
 /** @returns {"mac" | "overlay" | "native"} */
 function titleBarKind(platform) {
