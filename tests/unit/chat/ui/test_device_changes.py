@@ -5,13 +5,16 @@
 
 from __future__ import annotations
 
+import tempfile
 import uuid
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 from starlette.requests import Request
 
 from gaia.config import GaiaConfig
+from gaia.ui import session_environment
 from gaia.ui.devices import DEVICE_CHANGES_KEPT
 from gaia.ui.devices.access import DeviceAccess
 from gaia.ui.devices.changes import record_device_change
@@ -79,6 +82,16 @@ def paired(tmp_path):
         ),
     }
     return app, clock, clients, tokens["Phone"][0], tokens["Tablet"][0]
+
+
+@pytest.fixture
+def home_folder(monkeypatch):
+    """A folder in the test's home, where a paired device may pick."""
+    # No daemon in unit tests: the new chat's folders are checked in-process.
+    monkeypatch.setattr(session_environment, "relayed", lambda _session: False)
+    path = Path(tempfile.mkdtemp(dir=Path.home())) / "project"
+    path.mkdir()
+    return path
 
 
 def _as(app, caller, device_id=None):
@@ -239,3 +252,29 @@ def test_an_unpaired_device_still_gets_its_retention_clock(paired):
     assert app.state.devices._store.revoke(tablet)
     clients["pc"].get("/api/devices")
     assert _removed(app) == {phone: None, tablet: clock.now}
+
+
+def test_a_folder_a_phone_gives_a_new_chat_is_listed_by_name(paired, home_folder):
+    app, _, clients, phone, _ = paired
+    ui = {"X-Gaia-UI": "1"}
+    body = {"folders": [str(home_folder)]}
+    assert clients["pc"].post("/api/sessions", json=body, headers=ui).status_code == 200
+    assert app.state.db.device_changes(phone, 20)[1] == 0
+
+    created = clients["phone"].post("/api/sessions", json=body, headers=ui)
+    assert created.status_code == 200, created.text
+
+    changes, _ = app.state.db.device_changes(phone, 20)
+    assert [(c["kind"], c["params"]) for c in changes] == [
+        ("folderAdded", {"folder": "project"})
+    ]
+
+
+def test_a_folder_refused_at_create_leaves_no_change(paired, home_folder):
+    app, _, clients, phone, _ = paired
+    body = {"folders": [str(home_folder), str(home_folder.parent / "nope")]}
+    refused = clients["phone"].post(
+        "/api/sessions", json=body, headers={"X-Gaia-UI": "1"}
+    )
+    assert refused.status_code == 400
+    assert app.state.db.device_changes(phone, 20)[1] == 0

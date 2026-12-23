@@ -2741,6 +2741,7 @@ const messages: Messages = {
     'settings.devices.change.deviceRemoved': 'Das gekoppelte Gerät {device} entfernt',
     'settings.devices.change.deviceRemovedUnnamed': 'Ein gekoppeltes Gerät entfernt',
     'settings.devices.change.pairingClosed': 'Die Kopplung für neue Geräte geschlossen',
+    'settings.devices.change.folderAdded': 'Einem Chat den Ordner {folder} gegeben',
     'settings.devices.change.unknown': 'Eine Einstellung geändert',
     'settings.devices.changeRow': '{what} · {when}',
     'settings.devices.changesLoadFailed': 'Die Änderungen konnten nicht geladen werden: {error}',

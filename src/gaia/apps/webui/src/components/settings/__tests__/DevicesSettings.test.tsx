@@ -154,6 +154,7 @@ describe('DevicesSettings', () => {
     it.each([
         ['deviceRemoved', { device_id: 'x' }, /^Removed a paired device · 5m ago$/],
         ['pairingClosed', {}, /^Closed pairing to new devices · 5m ago$/],
+        ['folderAdded', { folder: 'project' }, /^Gave a chat the folder .*project.* · 5m ago$/],
     ])('names the %s change from its params (%j)', async (kind, params, expected) => {
         const at = new Date(Date.now() - 5 * 60_000).toISOString();
         replies['GET /devices'] = { body: { devices: [PAIRED] } };

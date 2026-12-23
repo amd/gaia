@@ -45,6 +45,7 @@ from ..database import (
     resolved_default_model,
 )
 from ..dependencies import get_db
+from ..devices.changes import record_folder_added
 from ..models import (
     AttachDocumentRequest,
     CreateSessionRequest,
@@ -363,9 +364,12 @@ async def create_session(
         session_permissions.seed_new_session(session["id"], start_mode)
         for folder in request.folders:
             session_environment.grant_folder(db, session["id"], folder)
+        # Only once every folder is granted: a refused one rolls the chat back.
+        for folder in request.folders:
             audit_approval(
                 http_request, f"folder {folder} given to chat {session['id']}"
             )
+            record_folder_added(http_request, folder)
         if device is not None and (request.folders or request.document_ids):
             await _note_device_grants(http_request, device.device_id, session, request)
         return await _session_response(db, session)

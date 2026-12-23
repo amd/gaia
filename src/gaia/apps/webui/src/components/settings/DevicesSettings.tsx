@@ -52,6 +52,7 @@ const PLATFORM_KEYS = {
 
 /** Each change kind the server sends: its message, and the params that message fills in. */
 const CHANGE_KINDS = {
+    folderAdded: ['settings.devices.change.folderAdded', ['folder']],
     pairingClosed: ['settings.devices.change.pairingClosed', []],
 } as const satisfies Record<string, readonly [MessageKey, readonly string[]]>;
 

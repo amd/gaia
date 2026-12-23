@@ -3041,6 +3041,7 @@ const messages: Messages = {
     'settings.devices.change.deviceRemoved': 'أزال الجهاز المقترن {device}',
     'settings.devices.change.deviceRemovedUnnamed': 'أزال جهازًا مقترنًا',
     'settings.devices.change.pairingClosed': 'أغلق الإقران أمام الأجهزة الجديدة',
+    'settings.devices.change.folderAdded': 'منح محادثةً المجلد {folder}',
     'settings.devices.change.unknown': 'غيّر إعدادًا',
     'settings.devices.changeRow': '{what} · {when}',
     'settings.devices.changesLoadFailed': 'تعذّر تحميل التغييرات: {error}',
