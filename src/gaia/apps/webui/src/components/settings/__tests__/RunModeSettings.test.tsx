@@ -52,7 +52,11 @@ beforeEach(() => {
     mockedApi.listSessions.mockResolvedValue({ sessions: [], total: 0 });
 });
 
-const card = async (name: 'Local' | 'AMD LLM Gateway' | 'Cloud') => screen.findByRole('region', { name: new RegExp(`^${name}`) });
+const card = async (name: 'Local' | 'AMD LLM Gateway' | 'Cloud') => {
+    const region = await screen.findByRole('region', { name: new RegExp(`^${name}`) });
+    await waitFor(() => expect(region).not.toHaveAttribute('aria-busy'));
+    return region;
+};
 
 describe('RunModeSettings', () => {
     it('shows Local and Cloud, marks the one in use, and says what serves each capability', async () => {

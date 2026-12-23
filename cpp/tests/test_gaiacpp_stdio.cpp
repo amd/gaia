@@ -801,6 +801,25 @@ TEST_F(GaiacppStdio, AnOnlineReplyWithNoCountReportsNoContext) {
     EXPECT_TRUE(contextReports(events()).empty());
 }
 
+TEST_F(GaiacppStdio, AReplyThatEndsUnfinishedEndsTheTurnWithAnErrorAndKeepsItsText) {
+    mock_.enableSseStreaming(true);
+    mock_.pushSseStream("data: " + json{{"choices", json::array({{{"delta", {{"content", "The heron walked"}}}}})}}.dump() + "\n\n");
+    Start s;
+    s.streaming = true;
+    start(s);
+    ask("Write a story.");
+    const json terminal = waitTerminal(1);
+    ASSERT_TRUE(terminal.is_object());
+    EXPECT_EQ(terminal.value("type", ""), "error") << terminal.dump();
+    EXPECT_EQ(terminal.value("detail", ""), "This answer was cut off before it was finished. What was already written is "
+                                            "kept above. Send your message again.");
+    std::string shown;
+    for (const auto& e : events()) {
+        if (e.value("type", "") == "token") shown += e.value("delta", "");
+    }
+    EXPECT_EQ(shown, "The heron walked");
+}
+
 TEST_F(GaiacppStdio, ALocalServersUsageIsNotTakenForItsContext) {
     // It can leave out what it served from cache, and doesn't say what window it runs.
     mock_.setModelsList(kOnlineModels);
@@ -2971,6 +2990,48 @@ TEST_F(GaiacppStdio, ModelCommandResolvesHybrid) {
     finish();
 }
 
+TEST_F(GaiacppStdio, ModelSwitchTakesTheContextSizeAndCloudEffortTheUserChoseInGaia) {
+    const fs::path cfg = work_ / "gaia-config.json";
+    std::ofstream(cfg) << json{{"context_sizes", {{"other-model", 49152}, {"tiny-model", 1024}}},
+                               {"cloud_reasoning_effort", "low"}}.dump();
+    configGuard_.set(cfg.string());
+    testsupport::EnvGuard pin("GAIA_CTX_SIZE");
+    pin.clear();
+    mock_.setModelsList(R"({"data":[
+        {"id":"mock-model","downloaded":true},{"id":"other-model","downloaded":true},
+        {"id":"tiny-model","downloaded":true},{"id":"fireworks.fast","recipe":"cloud","downloaded":false}]})");
+    for (int i = 0; i < 2; ++i) mock_.pushResponse(answer("ok"));
+    Start s;
+    s.unsetWindow = 32768;
+    start(s);
+    ASSERT_TRUE(waitFor("status").is_object());
+
+    ask("/model other-model");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(agent_->config().contextSize, 49152);
+
+    ask("/model tiny-model");
+    const json refused = waitTerminal(queries_);
+    EXPECT_EQ(refused["type"], "error");
+    EXPECT_NE(refused.value("detail", "").find("below its 32768-token minimum"), std::string::npos) << refused.dump();
+    EXPECT_EQ(agent_->config().modelId, "other-model") << "a refused switch changes nothing";
+
+    ask("/model fireworks.fast");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(agent_->config().contextSize, 131072);
+    ask("hello");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(json::parse(mock_.receivedBodies().back()).value("reasoning_effort", ""), "low");
+
+    ask("/model mock-model");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_EQ(agent_->config().contextSize, 32768) << "no size is saved for this model";
+    ask("hello");
+    ASSERT_EQ(waitTerminal(queries_)["type"], "final");
+    EXPECT_FALSE(json::parse(mock_.receivedBodies().back()).contains("reasoning_effort"));
+    finish();
+}
+
 TEST_F(GaiacppStdio, HonorsSavedThinkingLevelsAcrossModelSwitches) {
     const fs::path cfg = work_ / "gaia-config.json";
     std::ofstream(cfg) << json{{"thinking_levels", {{"Qwen4-35B-A3B-GGUF", "low"}}}}.dump();
@@ -3929,14 +3990,18 @@ TEST_F(GaiacppStdioBinary, AShellReadOfACredentialFileByAPatternIsRefused) {
 
 TEST_F(GaiacppStdioBinary, AClosedStdoutPipeEndsTheProcessCleanly) {
     bench::MockLlmServer mock;
-    auto child = spawn(mock.baseUrl());
+    const std::string temp = (dir_ / "temp").string();
+    fs::create_directories(temp);
+    auto child = spawn(mock.baseUrl(), {}, {}, {{"TEMP", temp}, {"TMP", temp}, {"TMPDIR", temp}});
     ASSERT_TRUE(waitEvent(child->out, [](const json& e) { return e.is_object() && e.contains("model_id"); })
                     .is_object());
+    ASSERT_FALSE(fs::is_empty(temp)) << "no scratch folder to clean up: " << stderrText();
     child->closeStdout();
     child->send(json{{"gaia_query", "is anyone reading?"}}.dump());
     ASSERT_TRUE(child->waitExit(kWait)) << "stdin is still open: " << stderrText();
     EXPECT_EQ(child->exitCode(), 0) << "an exit, not a signal";
     EXPECT_NE(stderrText().find("the host left"), std::string::npos) << stderrText();
+    EXPECT_TRUE(fs::is_empty(temp)) << "the scratch folder was left behind";
     EXPECT_EQ(mock.requestCount(), 0);
 }
 

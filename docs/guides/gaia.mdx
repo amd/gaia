@@ -55,9 +55,9 @@ Inference runs locally by default. The sidecar's `/query` endpoint accepts `prov
     npx @amd-gaia/gaia
     ```
 
-    This is the shipping entry point: it resolves your platform, fetches and SHA-256-verifies the agent binary and the terminal UI, starts the GAIA daemon plus the agent, and drops you at a chat prompt. A hash mismatch is a hard failure — there is no "continue anyway" path.
+    This is the shipping entry point: it resolves your platform, fetches and SHA-256-verifies the agent and the terminal UI, starts the agent, and drops you at a chat prompt. The agent is `gaiacpp` on Windows x64, Linux x64 and Apple-silicon macOS, installed in `~/.gaia/bin` where `gaia init` puts it, and the Python agent on an Intel Mac or when `flagship_agent` is `gaiapy`. A newer `gaiacpp` you already have is kept. A hash mismatch is a hard failure — there is no "continue anyway" path.
 
-    The daemon comes from the `gaia` Python CLI (0.26.0 or newer), which `npx` does not install. Install it first with `curl -fsSL https://amd-gaia.ai/install.sh | sh` (Windows: `irm https://amd-gaia.ai/install.ps1 | iex`).
+    The daemon comes from the `gaia` Python CLI (0.28.2 or newer), which `npx` does not install. Install it first with `curl -fsSL https://amd-gaia.ai/install.sh | sh` (Windows: `irm https://amd-gaia.ai/install.ps1 | iex`).
 
     The [terminal UI](/guides/tui) (`gaia-cli`) now boots straight into this agent — there is nothing to browse or pick.
   </Tab>

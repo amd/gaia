@@ -591,7 +591,9 @@ Windows setup install the flagship agent's `gaia-agent` binary from the download
 `agent-pkg-gaia-vX.Y.Z`) fills either, so a core release does not rebuild it.
 A final core release therefore fails unless that flagship release was cut from
 the same code: same frozen sources at its tag, its hashes committed to the
-lock, and it is the hub's latest. The flagship release opens a PR that commits
+lock, and it is the hub's latest. The lock must also pin this release's terminal UI,
+and a `gaiacpp` no older than the previous final, so publish this version's
+`terminal-hub` (dispatch `release_components.yml`) before cutting the flagship. The flagship release opens a PR that commits
 those hashes to the lock once it publishes; merge it, then check before tagging:
 
 ```bash

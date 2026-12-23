@@ -323,7 +323,7 @@ SECTIONS = (
     (
         "agent_ui",
         "What you can do › Ask and get answers › Keep typing while it works",
-        "Thought of something else? Send it. Messages queue up and go out in order, or join the reply already running. Changed your mind? **Edit** takes one back.\n\n**Good for:** long tasks, where waiting for each answer breaks your flow. · Type while GAIA works",
+        "Thought of something else? Send it. Messages queue up and go out in order, or join the reply already running. Changed your mind? **Edit** takes one back. It works while GAIA is starting, too.\n\n**Good for:** long tasks, where waiting for each answer breaks your flow. · Type while GAIA works",
     ),
     (
         "agent_ui",
@@ -483,7 +483,7 @@ SECTIONS = (
     (
         "agent_ui",
         "What you can do › The app itself › Make it yours",
-        "Light or dark, eight color palettes or your own, and the app in English, Arabic, German, Latin American Spanish or Brazilian Portuguese. **Search settings** finds any option by name. `Ctrl+/` (`⌘/` on macOS) lists every keyboard shortcut.\n\nSettings",
+        "Light or dark, eight color palettes or your own, and the app in English, Arabic, German, Latin American Spanish or Brazilian Portuguese. **Search settings** finds any option by name. In the desktop app, `Ctrl` and `+` (`⌘` and `+` on macOS) makes everything bigger. `Ctrl+/` (`⌘/` on macOS) lists every keyboard shortcut.\n\nSettings",
     ),
     (
         "agent_ui",
@@ -553,7 +553,12 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › Type while GAIA works",
-        "You can keep typing while a reply runs. Press Enter and your message waits in a queue above the message box, then goes out when the reply ends. Press **Edit** on a queued message to change it before it goes, or **Add to this reply** to add a detail to the work already running.",
+        "You can keep typing while a reply runs. Press Enter and your message waits in a queue above the message box, then goes out when the reply ends. Press **Edit** on a queued message to change it before it goes, or **Add to this reply** to add a detail to the work already running. You can also type as soon as the window opens: a message sent while GAIA is still starting waits the same way.",
+    ),
+    (
+        "agent_ui",
+        "Chatting with GAIA › Type while GAIA works › Typing while GAIA starts",
+        "The message box works from the moment it appears, in a new chat or an open one.\nPress Enter while GAIA is still starting and the message waits above the box,\nmarked **Sends when GAIA is ready.** It goes out once, by itself. **Edit** takes\nit back into the box and **Remove** drops it. It is still there if the window\nreloads or GAIA restarts while it waits. If GAIA can't start, the message stays\nand the bar at the top says why. The **+** menu and the voice mode button turn\non once GAIA is ready.",
     ),
     (
         "agent_ui",
@@ -563,17 +568,17 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › Type while GAIA works › Stopped answers: Continue and Try again",
-        "A stopped answer keeps what it wrote so far. **Continue** asks GAIA to carry on\nfrom there, and **Try again** asks the question afresh.\n\nIf the model server stops while GAIA is answering, the reply also keeps what it\nwrote, with a line under it saying the model server stopped. Send your message\nagain, or press **Try again**. If the server is still down, press **Start the\nmodel server** first.\n\nIf a cloud provider drops the connection before any of the answer has arrived,\nGAIA asks it again a few times. If that doesn't help, or part of the answer\nwas already there, the reply says which provider it was, such as \"Fireworks AI\nclosed the connection before it finished.\" Your key is fine: press **Try again**.\nIt also says when the provider took too long to answer, when your PC looks\noffline, or when a secure connection couldn't be made. Any other network\nfault is shown in the connection's own words.",
+        "A stopped answer keeps what it wrote so far. **Continue** asks GAIA to carry on\nfrom there, and **Try again** asks the question afresh. The stopped answer goes away only\nonce the new one is finished.\n\nIf the model server stops while GAIA is answering, the reply also keeps what it\nwrote, with a line under it saying the model server stopped. Send your message\nagain, or press **Try again**. If the server is still down, press **Start the\nmodel server** first.\n\nIf a cloud provider drops the connection before any of the answer has arrived,\nGAIA asks it again a few times. If that doesn't help, or part of the answer\nwas already there, the reply says which provider it was, such as \"Fireworks AI\nclosed the connection before it finished.\" Your key is fine: press **Try again**.\nIt also says when the provider took too long to answer, when your PC looks\noffline, or when a secure connection couldn't be made. Any other network\nfault is shown in the connection's own words.",
     ),
     (
         "agent_ui",
         "Chatting with GAIA › Edit a message or try again",
-        "Hover a sent message and choose **Edit message**, change it and press Enter: GAIA answers the edited message. **Try again** on the latest answer asks the same question again.",
+        "Hover a sent message and choose **Edit message**, change it and press Enter: GAIA answers the edited message. **Try again** on the latest answer asks the same question again. The answer you had stays until the new one is finished.",
     ),
     (
         "agent_ui",
         "Chatting with GAIA › Edit a message or try again › Edit shortcuts and what gets replaced",
-        "To fix a sent message, hover it and choose **Edit message**, or press the up\narrow in an empty message box to open your last one. Change the text and press\nEnter: GAIA answers the edited message, and the turns after it are replaced.\nEscape leaves the message as it was. **Try again** on the latest answer asks\nthe same question again with the same model.",
+        'To fix a sent message, hover it and choose **Edit message**, or press the up\narrow in an empty message box to open your last one. Change the text and press\nEnter: once GAIA has answered the edited message, that answer replaces the old\none and the turns after it. Escape leaves the message as it was. **Try again** on\nthe latest answer asks the same question again with the same model.\n\nIf the new answer never finishes, nothing is lost: your spending limit was\nreached, the provider or your connection failed, you pressed Stop, or GAIA\nclosed. The earlier answer and the turns after it come back, with their file\nchanges still undoable, and the failed try is shown under them with the reason\nand "Your earlier answer is still above." Press **Try again** there to ask once\nmore. An answer you stop partway is kept too, below the earlier one.',
     ),
     (
         "agent_ui",
@@ -903,7 +908,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Undo a turn › Steps that never ran",
-        'A step that never ran says why. "You declined" means you said no at a prompt,\n"Timed out" means nobody answered it, "Not run, not needed for this request"\nmeans GAIA judged the step unnecessary, and "Blocked by GAIA" means one of\nGAIA\'s own rules stopped it without asking. A finished turn\'s line says how many\nsteps failed, for example "Ran 3 commands, 1 failed".',
+        'A step that never ran says why. "You declined" means you said no at a prompt,\n"Timed out" means nobody answered it, "Not run, not needed for this request"\nmeans GAIA judged the step unnecessary, and "Blocked by GAIA" means one of\nGAIA\'s own rules stopped it without asking. A finished turn\'s line says how many\nsteps failed, for example "Ran 3 commands, 1 failed". It counts only the files\nGAIA really wrote. A save cut off when GAIA closed says it "didn\'t finish".',
     ),
     (
         "agent_ui",
@@ -918,7 +923,12 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Your chats › The sidebar",
-        "- **Sidebar:** search, New chat, **Memory**, **Usage**, **Scheduled**, **Connectors**,\n  **Documents** and **Skills**, then your chats. Memory opens as a page;\n  Scheduled and Documents open as dialogs over your chat; Connectors and\n  Skills open their tabs in Settings.\n  **Needs you** at the top holds chats waiting on a permission or a question;\n  **Pinned** comes next, then Today, Yesterday, Previous 7 days\n  and older. A mark and a word on each chat say how it stands: **Working**,\n  **Needs your OK**, **Has a question**, **Ready**, **Stopped** or **Failed**. A finished chat keeps\n  its ring and word until you open it, then goes back to a plain line; a failed\n  one keeps its ring until your next message. A working chat shows GAIA's eyes and\n  says its step and how long it has run\n  (every state). Chats with the same title show when each was last used,\n  so you can tell them apart. Eval and\n  scheduled runs are hidden behind **Show background runs** at the end of\n  the list. To rename a chat, double-click it or click the pencil on its row;\n  Enter saves, Escape cancels. Right-click any chat in the sidebar to open its\n  menu with **Rename**, **Change icon**, **Pin**, **Copy session ID**, **Copy title** and\n  **Delete**. Deleting a chat hides it at once and shows a toast with **Undo**\n  for 10 seconds; Undo brings it back where it was. On a phone, each chat has one\n  **⋯** button instead of the pencil, pin and delete icons; it opens the same\n  menu, and Delete acts at once the same way.",
+        "- **Sidebar:** search, New chat, **Memory**, **Usage**, **Scheduled**, **Connectors**,\n  **Documents** and **Skills**, then your chats. Memory opens as a page;\n  Scheduled and Documents open as dialogs over your chat; Connectors and\n  Skills open their tabs in Settings.\n  **Needs you** at the top holds chats waiting on a permission or a question, and a chat\n  leaves it once there is nothing left to answer: you answered, the time ran out, or the turn ended;\n  **Pinned** comes next, then Today, Yesterday, Previous 7 days\n  and older. A mark and a word on each chat say how it stands: **Working**,\n  **Needs your OK**, **Has a question**, **Ready**, **Stopped** or **Failed**. A finished chat keeps\n  its ring and word until you open it, then goes back to a plain line; a failed\n  one keeps its ring until your next message. A working chat shows GAIA's eyes and\n  says its step and how long it has run\n  (every state). Chats with the same title show when each was last used,\n  so you can tell them apart. Eval and\n  scheduled runs are hidden behind **Show background runs** at the end of\n  the list. To rename a chat, double-click it or click the pencil on its row;\n  Enter saves, Escape cancels. Right-click any chat in the sidebar to open its\n  menu with **Rename**, **Change icon**, **Pin**, **Copy session ID**, **Copy title** and\n  **Delete**. Deleting a chat hides it at once and shows a toast with **Undo**\n  for 10 seconds; Undo brings it back where it was. On a phone, each chat has one\n  **⋯** button instead of the pencil, pin and delete icons; it opens the same",
+    ),
+    (
+        "agent_ui",
+        "Documents, files and history › Your chats › The sidebar",
+        "  menu, and Delete acts at once the same way.",
     ),
     (
         "agent_ui",
@@ -963,7 +973,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Shortcuts",
-        "| Shortcut | Action |\n|----------|--------|\n| `Enter` | Send message |\n| `Shift+Enter` | New line |\n| `Escape` | Stop agent response |\n| `↑` (empty message box) | Edit your last message, or the last one queued |\n| `Escape` (editing a message) | Put the message back as it was |\n| `Ctrl+K` | Search chats |\n| `Ctrl+N` (desktop app) or `Ctrl+Shift+O` | New chat |\n| `Ctrl+B` | Show or hide the sidebar |\n| `Ctrl+,` | Settings |\n| `Ctrl+/` | List these shortcuts |\n| `Ctrl+Shift+B` | Show or hide the browser pane (desktop app) |\n| `Ctrl+Shift+S` | Select an element in the browser pane |\n| `` Ctrl+` `` | Show or hide the terminal (desktop app) |\n\nOn macOS, press `⌘` where this table says `Ctrl`; the app labels its shortcuts that way there. `Ctrl+/` lists every shortcut.",
+        "| Shortcut | Action |\n|----------|--------|\n| `Enter` | Send message |\n| `Shift+Enter` | New line |\n| `Escape` | Stop agent response |\n| `↑` (empty message box) | Edit your last message, or the last one queued |\n| `Escape` (editing a message) | Put the message back as it was |\n| `Ctrl+K` | Search chats |\n| `Ctrl+N` (desktop app) or `Ctrl+Shift+O` | New chat |\n| `Ctrl+B` | Show or hide the sidebar |\n| `Ctrl+,` | Settings |\n| `Ctrl+/` | List these shortcuts |\n| `Ctrl+Shift+B` | Show or hide the browser pane (desktop app) |\n| `Ctrl+Shift+S` | Select an element in the browser pane |\n| `` Ctrl+` `` | Show or hide the terminal (desktop app) |\n| `Ctrl` and `+`, `-` or `0` | Zoom in, out or back to normal size (desktop app) |\n\nOn macOS, press `⌘` where this table says `Ctrl`; the app labels its shortcuts that way there. `Ctrl+/` lists every shortcut.",
     ),
     (
         "agent_ui",
@@ -1403,7 +1413,7 @@ SECTIONS = (
     (
         "agent_ui",
         "The desktop app › Close, quit and restart › What happens to work in progress, by case",
-        "A command the reply ran may have started work that keeps going without GAIA, such as a job running in the background. Such a reply says so and offers **Continue** beside Try again. Continue keeps the reply and asks GAIA to pick up from what it already did: GAIA reads the commands it ran and the end of what each printed, so it can check on that job instead of starting a second one. Try again deletes the reply and asks the question from the start.",
+        "A command the reply ran may have started work that keeps going without GAIA, such as a job running in the background. Such a reply says so and offers **Continue** beside Try again. Continue keeps the reply and asks GAIA to pick up from what it already did: GAIA reads the commands it ran and the end of what each printed, so it can check on that job instead of starting a second one. Try again asks the question from the start, and the new answer replaces the reply once it is finished.",
     ),
     (
         "agent_ui",
@@ -1453,7 +1463,12 @@ SECTIONS = (
     (
         "agent_ui",
         "The desktop app › Browser pane › GAIA uses the pane › When GAIA asks first",
-        "- **Buttons that can't be undone ask first.** Before GAIA clicks something like\n  **Delete**, **Place order** or **Create account**, you get an **Allow once**\n  prompt, even on a page on this PC. Pressing Enter or Space, or typing and\n  pressing Enter, asks the same way on a page that shows such a button.\n- **Dev servers GAIA started need no approval.** A server GAIA started for\n  this chat is read straight away, so previewing what it built just works.\n- **Any other site asks first, `localhost` included,** with **Allow once**,\n  **Always allow** (pages on that site, for this chat) or **Deny**. Other\n  programs on this PC listen on `localhost` too, so a local page is not\n  assumed to be yours. GAIA never reads a site you haven't approved: if a\n  page moves to another site while GAIA is reading it,\n  the move is stopped, and if it moves on its own later, you still see it but\n  GAIA is told only where it went.\n- **Frames from another site ask for that site.** GAIA can read, click and\n  type inside frames, including ones from another site, but a frame doesn't\n  inherit the page's approval: before reading or acting in a frame from a\n  site other than the page's own or the chat's dev servers, GAIA asks for that\n  site, with the same **Allow once**, **Always allow** and **Deny**. Until\n  you approve it, the frame is left out of what GAIA reads, and GAIA takes no\n  picture of a page that shows it. A sandboxed or `data:` frame has no site\n  to approve, so GAIA never reads or acts in one.",
+        "- **Buttons that can't be undone ask first.** Before GAIA clicks something like\n  **Delete**, **Place order** or **Create account**, you get an **Allow once**\n  prompt, even on a page on this PC. Pressing Enter or Space, or typing and\n  pressing Enter, asks the same way on a page that shows such a button.\n- **The prompt names what GAIA will press.** It reads like *Click the button\n  \"Open the gate\" on http://localhost:5173*. The words in quotes are the page's\n  own name for the button, so check the site after them. If GAIA can't tell\n  what it would press, or the page has changed since it looked, the prompt says so.\n- **The GAIA window has to be open for clicks.** If GAIA started in the tray and\n  you never opened its window, pages don't get its clicks or typing. GAIA stops\n  after the first one and asks you to open the window.\n- **Dev servers GAIA started need no approval.** A server GAIA started for\n  this chat is read straight away, so previewing what it built just works.\n- **Any other site asks first, `localhost` included,** with **Allow once**,\n  **Always allow** (pages on that site, for this chat) or **Deny**. Other\n  programs on this PC listen on `localhost` too, so a local page is not\n  assumed to be yours. GAIA never reads a site you haven't approved: if a\n  page moves to another site while GAIA is reading it,\n  the move is stopped, and if it moves on its own later, you still see it but\n  GAIA is told only where it went.\n- **Frames from another site ask for that site.** GAIA can read, click and",
+    ),
+    (
+        "agent_ui",
+        "The desktop app › Browser pane › GAIA uses the pane › When GAIA asks first",
+        "  type inside frames, including ones from another site, but a frame doesn't\n  inherit the page's approval: before reading or acting in a frame from a\n  site other than the page's own or the chat's dev servers, GAIA asks for that\n  site, with the same **Allow once**, **Always allow** and **Deny**. Until\n  you approve it, the frame is left out of what GAIA reads, and GAIA takes no\n  picture of a page that shows it. A sandboxed or `data:` frame has no site\n  to approve, so GAIA never reads or acts in one.",
     ),
     (
         "agent_ui",
@@ -1499,6 +1514,16 @@ SECTIONS = (
         "agent_ui",
         "The desktop app › Terminal › How the terminal works, and what GAIA can see",
         "Each new tab starts in your home folder and finds programs installed since GAIA\nstarted. Quitting while a command runs asks first. PowerShell, bash and zsh report\nwhen a command ends; with another shell the terminal shows no Finished or Failed\nline and offers **Send what's on screen to GAIA** instead.",
+    ),
+    (
+        "agent_ui",
+        "The desktop app › Text size and zoom",
+        "If GAIA's text is too small to read, zoom in: press `Ctrl` and `+` to make everything bigger. `Ctrl` and `-` makes everything smaller, and `Ctrl` and `0` puts it back to normal size. On a Mac, use `⌘` in place of `Ctrl`. Zoom is also how you change the font size; there is no separate setting for it.",
+    ),
+    (
+        "agent_ui",
+        "The desktop app › Text size and zoom › How far it zooms, and what it leaves alone",
+        "- Zoom changes the whole window, not only the text.\n- On Windows and Linux, `Ctrl` and `=` also zooms in, so you don't need `Shift`. Each press is a step of about 10%, from about 60% to 250% of normal size.\n- On a Mac, the same three are in the **View** menu: **Zoom In**, **Zoom Out** and **Actual Size**.\n- GAIA remembers the size you chose, so it looks the same when you quit and reopen it.\n- Pages in the browser pane keep their own size. If the keys do nothing, click in GAIA's own part of the window first.\n- These keys belong to the desktop app. If you use GAIA in a web browser, use the browser's own zoom.",
     ),
     (
         "agent_ui",
@@ -2223,7 +2248,7 @@ SECTIONS = (
     (
         "tui",
         "Terminal UI › Which agent program answers › When the saved gaiacpp can't start",
-        "A `gaiacpp` the Agent UI downloaded has a record of its checksum next to it\n(`gaiacpp.install.json`), and the terminal UI checks the file against it before\nevery run. If the file no longer matches, or the record is damaged, GAIA does\nnot run it: a saved choice opens the same screen, offering the download again or\nFull-featured, and a flag or variable stops the launch and names the file. It\ndoes not run another copy or the other program instead. A `flagship_agent`\nvalue other than `gaiapy` or `gaiacpp` also stops the launch, naming the file\nand the key.\n\nThe Fast and light agent (`gaiacpp`) has no Claude provider. `--use-claude` is refused at launch\nwith it, and `/model` with a Claude model is refused in the chat, leaving the\nsession on its current model. Use `/provider` to pick a model on this PC or a\ncloud provider that Lemonade offers, or run Full-featured for Claude. The\ndeveloper manual has the full comparison.",
+        "A `gaiacpp` that the Agent UI, the one-line installer or the npm package put in\nplace has a record of its checksum next to it (`gaiacpp.install.json`), and the\nterminal UI checks the file against it before every run. If the file no longer matches, or the record is damaged, GAIA does\nnot run it: a saved choice opens the same screen, offering the download again or\nFull-featured, and a flag or variable stops the launch and names the file. It\ndoes not run another copy or the other program instead. A `flagship_agent`\nvalue other than `gaiapy` or `gaiacpp` also stops the launch, naming the file\nand the key.\n\nThe Fast and light agent (`gaiacpp`) has no Claude provider. `--use-claude` is refused at launch\nwith it, and `/model` with a Claude model is refused in the chat, leaving the\nsession on its current model. Use `/provider` to pick a model on this PC or a\ncloud provider that Lemonade offers, or run Full-featured for Claude. The\ndeveloper manual has the full comparison.",
     ),
     (
         "tui",

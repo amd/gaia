@@ -175,6 +175,11 @@ ENV_VARS: dict[str, EnvVar] = {
         "-", "", replaced_by="GAIA_BASE_URL", note="Prints a warning"
     ),
     "GAIA_CPP_CTX_SIZE": EnvVar("-", "", replaced_by="GAIA_CONTEXT_SIZE"),
+    "GAIA_CTX_SIZE": EnvVar(
+        "-",
+        "Context window for local models when no `GAIA_CONTEXT_SIZE` or `--ctx-size` "
+        "sets one, as the Python agent reads it. Wins over the size saved in Settings",
+    ),
     "GAIA_DAEMON_HOME": EnvVar(
         "`$GAIA_HOME/host`",
         "The GAIA daemon's folder, read to ask a running daemon to start a stopped "
@@ -205,6 +210,10 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_GAIA_SIDECAR_TOKEN_FILE": EnvVar(
         "-", "Set by the GAIA daemon: a file holding the sidecar token"
+    ),
+    "GAIA_GATEWAY_FILE": EnvVar(
+        "`$GAIA_HOME/gateway.json`",
+        "Where GAIA records which hosted models reason",
     ),
     "GAIA_HOME": EnvVar(
         "`~/.gaia`", "GAIA's data folder: memory, sessions, skills, automations"
@@ -255,6 +264,7 @@ ENV_VARS: dict[str, EnvVar] = {
         "Reply limit in tokens, as `--max-tokens`",
     ),
     "GAIA_MEMORY_DB": EnvVar("`$GAIA_HOME/memory.db`", "Memory database path"),
+    "GAIA_MEMORY_DISABLED": EnvVar("-", "`1` turns memory off, as `--no-memory`"),
     "GAIA_MODEL_BROKER_TOKEN": EnvVar("-", _DAEMON_SECRET),
     "GAIA_MODEL_BROKER_TOKEN_FILE": EnvVar("-", _DAEMON_SECRET),
     "GAIA_MODEL_ID": EnvVar(

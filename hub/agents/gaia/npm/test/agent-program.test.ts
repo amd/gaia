@@ -1,0 +1,289 @@
+// Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+/**
+ * `gaia` must install the agent program GAIA then starts. When gaiacpp became
+ * the default, this package still fetched only the Python agent, and every new
+ * user stopped at "gaiacpp, which is not installed on this PC".
+ */
+
+import crypto from "node:crypto";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { UsageError, main } from "../src/cli.js";
+import { ConfigError, IntegrityError, PlatformError } from "../src/errors.js";
+import { daemonSidecarCacheDir, fetchForRun, fetchGaiacpp } from "../src/fetch.js";
+import {
+  GAIACPP_PATH_ENV,
+  GAIACPP_RECORD_NAME,
+  agentProgramFor,
+  atLeast,
+  gaiacppDir,
+  gaiacppExecutableName,
+  savedAgentProgram,
+} from "../src/gaiacpp.js";
+import { type BinaryLock, currentPlatformKey, loadLock } from "../src/platform.js";
+import { GAIACPP_VERSION, makeLock } from "./helpers.js";
+
+const repo = (p: string): string =>
+  fs.readFileSync(new URL(`../../../../../${p}`, import.meta.url), "utf8");
+const pyStr = (source: string, name: string): string =>
+  new RegExp(`^${name}(?::[^=]+)? = "([^"]+)"`, "m").exec(source)![1]!;
+const pyStrings = (block: string): string[] => [...block.matchAll(/"([^"]+)"/g)].map((m) => m[1]!);
+
+describe("the shipped lock against the daemon's own tables", () => {
+  const harnesses = repo("src/gaia/harnesses.py");
+  const native = pyStrings(/^NATIVE_DEFAULT_PLATFORMS = \(([^)]*)\)/m.exec(harnesses)![1]!);
+  const lock = loadLock();
+
+  for (const key of ["win32-x64", "linux-x64", "darwin-arm64", "darwin-x64"]) {
+    it(`installs on ${key} the program the daemon starts by default`, () => {
+      const daemon = pyStr(
+        harnesses,
+        native.includes(key) ? "DEFAULT_HARNESS" : "PYTHON_HARNESS",
+      );
+      expect(agentProgramFor(lock, key, undefined)).toBe(daemon);
+      const component = daemon === "gaiacpp" ? "gaiacpp" : "sidecar";
+      expect(lock.components[component]!.platforms[key]).toBeDefined();
+    });
+  }
+
+  it("pins gaiacpp for exactly the platforms and files the daemon downloads", () => {
+    const source = repo("src/gaia/daemon/sidecars/gaiacpp_fetch.py");
+    const flat = pyStrings(/^ASSETS = \{([^}]*)\}/m.exec(source)![1]!);
+    const assets = Object.fromEntries(
+      flat.flatMap((v, i) => (i % 2 === 0 ? [[v, flat[i + 1]]] : [])),
+    );
+    const pinned = Object.fromEntries(
+      Object.entries(lock.components["gaiacpp"]!.platforms).map(([k, e]) => [k, e.filename]),
+    );
+    expect(pinned).toEqual(assets);
+    expect(lock.components["gaiacpp"]!.baseUrl).toContain(pyStr(source, "RELEASES_DOWNLOAD_URL"));
+  });
+
+  it("uses the record name and override variable the daemon reads", () => {
+    const source = repo("src/gaia/daemon/sidecars/fetch.py");
+    expect(GAIACPP_RECORD_NAME).toBe(pyStr(source, "NATIVE_INSTALL_RECORD_NAME"));
+    expect(GAIACPP_PATH_ENV).toBe(pyStr(source, "NATIVE_FLAGSHIP_PATH_ENV"));
+  });
+});
+
+const PINNED = Buffer.from("pinned gaiacpp");
+const SIDECAR = Buffer.from("python agent");
+const TUI = Buffer.from("terminal ui");
+const sha = (b: Buffer): string => crypto.createHash("sha256").update(b).digest("hex");
+const HOST = currentPlatformKey();
+
+let home: string;
+let lock: BinaryLock;
+let urls: string[];
+let served: Record<string, Buffer>;
+
+const fetchImpl = (async (url: string) => {
+  urls.push(url);
+  const component = Object.keys(served).find((c) => url.startsWith(lock.components[c]!.baseUrl));
+  return new Response(new Uint8Array(served[component!]!), { status: 200 });
+}) as unknown as typeof fetch;
+
+const binary = (): string => path.join(gaiacppDir(), gaiacppExecutableName());
+const record = (): Record<string, unknown> =>
+  JSON.parse(fs.readFileSync(path.join(gaiacppDir(), GAIACPP_RECORD_NAME), "utf8"));
+const run = (opts = {}) =>
+  fetchForRun({ lock, fetchImpl, tuiDir: path.join(home, "tui"), ...opts });
+const saveConfig = (text: string): void => fs.writeFileSync(path.join(home, "config.json"), text);
+
+function placeInstalled(bytes: Buffer, version?: string, recordedSha = sha(bytes)): void {
+  fs.mkdirSync(gaiacppDir(), { recursive: true });
+  fs.writeFileSync(binary(), bytes, { mode: 0o755 });
+  if (version === undefined) return;
+  fs.writeFileSync(
+    path.join(gaiacppDir(), GAIACPP_RECORD_NAME),
+    JSON.stringify({ version, sha256: recordedSha, tag: `v${version}` }),
+  );
+}
+
+beforeEach(async () => {
+  home = await fsp.mkdtemp(path.join(os.tmpdir(), "gaia-program-"));
+  vi.stubEnv("GAIA_HOME", home);
+  for (const name of ["GAIA_CONFIG_DIR", "GAIA_CONFIG_FILE", GAIACPP_PATH_ENV]) vi.stubEnv(name, "");
+  urls = [];
+  served = { gaiacpp: PINNED, sidecar: SIDECAR, tui: TUI };
+  lock = makeLock();
+  for (const [component, bytes] of Object.entries(served)) {
+    const { platforms } = lock.components[component]!;
+    // Every platform CI runs on gets an entry, so no test depends on the host.
+    platforms[HOST] ??= { filename: component, executable: component, sha256: "", size: 0 };
+    for (const entry of Object.values(platforms)) entry.sha256 = sha(bytes);
+  }
+});
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await fsp.rm(home, { recursive: true, force: true });
+});
+
+describe("fetchForRun", () => {
+  it("puts gaiacpp and its record in <GAIA home>/bin and downloads no Python agent", async () => {
+    const got = await run();
+    expect(got.program).toBe("gaiacpp");
+    expect(got.agent!.binaryPath).toBe(path.join(home, "bin", gaiacppExecutableName()));
+    expect(fs.readFileSync(binary())).toEqual(PINNED);
+    expect(record()).toEqual({
+      version: GAIACPP_VERSION,
+      sha256: sha(PINNED),
+      tag: `v${GAIACPP_VERSION}`,
+    });
+    expect(urls).toHaveLength(2);
+    expect(fs.existsSync(daemonSidecarCacheDir())).toBe(false);
+  });
+
+  it("is a cache hit the second time, and restores a lost record", async () => {
+    await run();
+    fs.rmSync(path.join(gaiacppDir(), GAIACPP_RECORD_NAME));
+    urls = [];
+    expect((await run()).agent!.cached).toBe(true);
+    expect(urls).toEqual([]);
+    expect(record()["sha256"]).toBe(sha(PINNED));
+  });
+
+  it("installs the Python agent for a user who chose gaiapy", async () => {
+    saveConfig('{"flagship_agent": "gaiapy"}');
+    const got = await run();
+    expect(got.program).toBe("gaiapy");
+    expect(path.dirname(got.agent!.binaryPath)).toBe(daemonSidecarCacheDir());
+    expect(fs.existsSync(gaiacppDir())).toBe(false);
+  });
+
+  it("keeps the Python agent where no gaiacpp is built", async () => {
+    delete lock.components["gaiacpp"]!.platforms[HOST];
+    expect((await run()).agent!.component).toBe("sidecar");
+  });
+
+  it("downloads no agent for a program it does not ship, and says which", async () => {
+    saveConfig('{"flagship_agent": "gaiacode"}');
+    const got = await run();
+    expect([got.program, got.agent]).toEqual(["gaiacode", null]);
+  });
+
+  it("stages another platform's agent away from this PC's own", async () => {
+    const other = HOST === "linux-x64" ? "win32-x64" : "linux-x64";
+    saveConfig('{"flagship_agent": "gaiapy"}'); // this PC's choice, not the target's
+    const got = await run({ platformKey: other });
+    expect(got.agent!.component).toBe("gaiacpp");
+    expect(path.dirname(got.agent!.binaryPath)).toBe(path.join(home, "tui"));
+    expect(fs.existsSync(gaiacppDir())).toBe(false);
+  });
+});
+
+describe("an installed gaiacpp", () => {
+  const OTHER = Buffer.from("another gaiacpp");
+  const get = (force = false) => fetchGaiacpp({ lock, fetchImpl, force });
+
+  it.each([false, true])("is never downgraded (force=%s)", async (force) => {
+    placeInstalled(OTHER, "0.24.0-rc.1");
+    const got = await get(force);
+    expect(got.kept).toContain("0.24.0-rc.1 is newer");
+    expect(fs.readFileSync(binary())).toEqual(OTHER);
+    expect(urls).toEqual([]);
+  });
+
+  it("is updated when older", async () => {
+    placeInstalled(OTHER, "0.22.9");
+    expect((await get()).kept).toBeUndefined();
+    expect(fs.readFileSync(binary())).toEqual(PINNED);
+    expect(record()["version"]).toBe(GAIACPP_VERSION);
+  });
+
+  it("is replaced when the daemon would refuse it, even if its record says newer", async () => {
+    placeInstalled(OTHER, "0.24.0", sha(PINNED));
+    await get();
+    expect(fs.readFileSync(binary())).toEqual(PINNED);
+  });
+
+  it("is replaced when its record is damaged", async () => {
+    placeInstalled(OTHER);
+    fs.writeFileSync(path.join(gaiacppDir(), GAIACPP_RECORD_NAME), "{");
+    await get();
+    expect(record()["sha256"]).toBe(sha(PINNED));
+  });
+
+  it("is left alone when it has no record and can't say its version", async () => {
+    placeInstalled(OTHER);
+    expect((await get()).kept).toContain("could not be read");
+    expect(fs.readFileSync(binary())).toEqual(OTHER);
+  });
+
+  it("is left alone when GAIA_GAIACPP_PATH names a build", async () => {
+    const own = path.join(home, "my-gaiacpp");
+    fs.writeFileSync(own, "mine");
+    vi.stubEnv(GAIACPP_PATH_ENV, own);
+    expect(await get()).toMatchObject({ binaryPath: own, kept: expect.stringContaining("names it") });
+    expect(fs.existsSync(gaiacppDir())).toBe(false);
+  });
+
+  it("survives a tampered download with its record intact", async () => {
+    placeInstalled(OTHER, "0.22.9");
+    served["gaiacpp"] = Buffer.from("tampered");
+    await expect(get()).rejects.toBeInstanceOf(IntegrityError);
+    expect(fs.readFileSync(binary())).toEqual(OTHER);
+    expect(record()["version"]).toBe("0.22.9");
+  });
+
+  it("names the way out where the user chose gaiacpp but none is built", async () => {
+    delete lock.components["gaiacpp"]!.platforms[HOST];
+    await expect(get()).rejects.toBeInstanceOf(PlatformError);
+    await expect(get()).rejects.toThrow(/flagship_agent gaiapy/);
+  });
+});
+
+describe("savedAgentProgram", () => {
+  it("is undefined with no config, and normalises a saved name", () => {
+    expect(savedAgentProgram()).toBeUndefined();
+    saveConfig('{"other": 1}');
+    expect(savedAgentProgram()).toBeUndefined();
+    saveConfig('{"flagship_agent": " GaiaPy "}');
+    expect(savedAgentProgram()).toBe("gaiapy");
+  });
+
+  it("reads GAIA_CONFIG_FILE, then GAIA_CONFIG_DIR, before the home", () => {
+    saveConfig('{"flagship_agent": "gaiapy"}');
+    const dir = path.join(home, "dir");
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, "config.json"), '{"flagship_agent": "gaiacpp"}');
+    vi.stubEnv("GAIA_CONFIG_DIR", dir);
+    expect(savedAgentProgram()).toBe("gaiacpp");
+    vi.stubEnv("GAIA_CONFIG_FILE", path.join(home, "config.json"));
+    expect(savedAgentProgram()).toBe("gaiapy");
+  });
+
+  it.each(["{", "[]", '{"flagship_agent": 3}'])("refuses a damaged config: %s", (text) => {
+    saveConfig(text);
+    expect(() => savedAgentProgram()).toThrow(ConfigError);
+    expect(() => savedAgentProgram()).toThrow(/config\.json/);
+  });
+});
+
+describe("atLeast", () => {
+  it.each([
+    ["0.28.2", "0.28.1", true],
+    ["0.28.10", "0.28.9", true],
+    ["0.28.1", "0.28.1", true],
+    ["0.28.1", "0.28.1-rc.4", true],
+    ["0.28.1-rc.4", "0.28.1", false],
+    ["0.28.2-rc.10", "0.28.2-rc.9", true],
+    ["0.27.9", "0.28.0", false],
+    ["dev", "0.28.0", undefined],
+  ])("%s against %s is %s", (a, b, want) => expect(atLeast(a, b)).toBe(want));
+});
+
+describe("--sidecar-dir", () => {
+  it("is refused, not ignored, when the agent is gaiacpp", async () => {
+    saveConfig('{"flagship_agent": "gaiacpp"}');
+    const p = main(["fetch", "--sidecar-dir", path.join(home, "x")]);
+    await expect(p).rejects.toBeInstanceOf(UsageError);
+    await expect(p).rejects.toThrow(/gaiacpp/);
+  });
+});

@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatView } from '../ChatView';
 import { useChatStore } from '../../stores/chatStore';
 import type { Session } from '../../types';
+import { resetQueueDispatch } from '../../services/queueDispatch';
 import * as api from '../../services/api';
 
 vi.mock('../../services/api');
@@ -26,6 +27,7 @@ const SESSION: Session = {
 
 beforeEach(() => {
     vi.clearAllMocks();
+    resetQueueDispatch();
     mockedApi.getMessages.mockResolvedValue({ messages: [], total: 0 });
     mockedApi.getActiveRuns.mockResolvedValue({ session_ids: [], queued: [], awaiting_user: {} });
     mockedApi.getContextUsage.mockResolvedValue({ available: false, reason: 'No answer yet.' });
@@ -48,6 +50,7 @@ beforeEach(() => {
         systemStatus: null,
         messageQueues: {},
         queueHolds: {},
+        activeRunsAt: Date.now(),
     });
 });
 
@@ -119,7 +122,9 @@ describe('ChatView dispatch', () => {
         });
 
         expect(mockedApi.sendMessageStream).not.toHaveBeenCalled();
-        expect(useChatStore.getState().pendingPrompt?.text).toBe('first');
+        // In the saved queue, so a reload while GAIA starts doesn't lose it.
+        expect(useChatStore.getState().pendingPrompt).toBeNull();
+        expect(useChatStore.getState().messageQueues[SESSION.id]?.map((m) => [m.text, m.state])).toEqual([['first', 'queued']]);
 
         await act(async () => {
             useChatStore.setState({ systemStatus: { init_state: 'ready' } as never });
@@ -142,15 +147,15 @@ describe('ChatView dispatch', () => {
             await new Promise((r) => setTimeout(r, 0));
         });
 
-        expect(screen.getByLabelText('Message waiting to send')).toHaveTextContent('held for startup');
-        expect(screen.getByText('Sends once GAIA has started.')).toBeInTheDocument();
+        expect(screen.getByLabelText('Messages waiting to send')).toHaveTextContent('held for startup');
+        expect(screen.getByText('Sends when GAIA is ready.')).toBeInTheDocument();
 
         await act(async () => {
             useChatStore.setState({ systemStatus: { init_state: 'ready' } as never });
             await new Promise((r) => setTimeout(r, 0));
         });
 
-        expect(screen.queryByLabelText('Message waiting to send')).toBeNull();
+        expect(screen.queryByLabelText('Messages waiting to send')).toBeNull();
     });
 
     it('sends the held opening message once, ahead of a queued one, across status flips (#6644)', async () => {
@@ -175,7 +180,7 @@ describe('ChatView dispatch', () => {
 
         expect(mockedApi.sendMessageStream).toHaveBeenCalledTimes(1);
         expect(mockedApi.sendMessageStream.mock.calls[0][1]).toBe('first');
-        expect(useChatStore.getState().messageQueues[SESSION.id]?.map((m) => m.text)).toEqual(['second']);
+        expect(useChatStore.getState().messageQueues[SESSION.id]?.map((m) => [m.text, m.state])).toEqual([['first', 'starting'], ['second', 'queued']]);
     });
 
     it('sends the held opening message when startup ends degraded, so its failure shows (#6644)', async () => {

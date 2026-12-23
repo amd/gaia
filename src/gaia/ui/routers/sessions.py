@@ -12,7 +12,7 @@ import json
 import logging
 import os
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Dict, List, Literal, Union
 
@@ -57,6 +57,7 @@ from ..models import (
     UpdateSessionRequest,
     WireModel,
 )
+from ..replaced_turns import memory_turns
 from ..run_manager import run_manager
 from ..security import (
     allowed_device,
@@ -796,12 +797,6 @@ async def get_messages(
     )
 
 
-def _stored_time(stamp: str) -> datetime:
-    """A message's stored time; the database's own default is naive UTC."""
-    dt = datetime.fromisoformat(stamp)
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
-
-
 async def _forget_deleted_turns(
     db: ChatDatabase, session_id: str, message_id: int, and_below: bool
 ) -> None:
@@ -810,18 +805,9 @@ async def _forget_deleted_turns(
     First, like a chat delete, so a failure leaves the messages in place to
     delete again rather than gone from the chat but still searchable.
     """
-    from gaia.agents.base.memory import MemoryMixin
-
-    # A question with no saved answer has no turn end to match against.
-    turns = [
-        (
-            m["role"],
-            [MemoryMixin._mask_credentials(m["content"] or ""), m["content"] or ""],
-            _stored_time(m["turn_ended_at"]),
-        )
-        for m in db.get_conversation_messages(session_id, message_id, and_below)
-        if m["turn_ended_at"]
-    ]
+    turns = memory_turns(
+        db.get_conversation_messages(session_id, message_id, and_below)
+    )
     if not turns:
         return
     try:
@@ -866,8 +852,8 @@ async def delete_messages_from(
 ):
     """Delete a message and all subsequent messages in the session.
 
-    Used by the "resend" feature: removes the target user message and
-    everything below it so the conversation can be replayed.
+    To ask a question again, send it with ``replace_from`` instead: that keeps
+    these messages until the new answer has arrived.
     """
     session = db.get_session(session_id)
     if not session:

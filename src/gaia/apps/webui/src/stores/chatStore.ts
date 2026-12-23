@@ -191,6 +191,8 @@ export interface QuestionOption {
 
 export interface LiveQuestion {
     sessionId: string;
+    /** When this window was told of it (ms). */
+    openedAt: number;
     expiresAt: number | null;
     /** Lets the message box answer it: the choices, and whether any text will do. */
     options?: QuestionOption[];
@@ -360,6 +362,8 @@ interface ChatState {
     setBackendConnected: (connected: boolean) => void;
     /** A message got no start from GAIA in time; cleared once a status check answers. */
     backendStalled: boolean;
+    /** No status yet: the window just opened, or GAIA answered without one, so it may still be starting. */
+    awaitingStatus: boolean;
     setBackendStalled: (stalled: boolean) => void;
 
     // UI state
@@ -792,6 +796,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
                 ...state.liveQuestions,
                 [requestId]: {
                     sessionId,
+                    openedAt: Date.now(),
                     expiresAt: timeoutSeconds != null && timeoutSeconds > 0 ? Date.now() + timeoutSeconds * 1000 : null,
                     ...shape,
                 },
@@ -839,6 +844,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     },
     setBackendConnected: (connected) => set({ backendConnected: connected }),
     backendStalled: false,
+    awaitingStatus: false,
     setBackendStalled: (stalled) => set({ backendStalled: stalled }),
 
     // UI

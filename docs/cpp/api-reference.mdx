@@ -957,6 +957,8 @@ uses it with its `timeoutSec` and `maxReplyBytes()` (64 MB unless
 limit, and takes its `timeoutSec` as the longest wait for new output: answer or
 reasoning text, a piece of a tool call, or a token count higher than any before it. Keep-alive
 comments, empty events and token counts that repeat or go back don't count, and a stream that keeps producing is never cut off.
+A reply that stops with neither a `finish_reason` nor `[DONE]` throws `HttpError`
+with `TransportFailure::EndedEarly`: it was cut off, not finished.
 
 ### VectorIndex
 

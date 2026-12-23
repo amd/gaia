@@ -112,6 +112,67 @@ std::string withApiPath(std::string url) {
 
 std::string portUrl(int port) { return "http://localhost:" + std::to_string(port) + "/api/v1"; }
 
+// The smallest window GAIA offers for a model it has no entry for (context_choice.UNREGISTERED_MIN_CTX).
+constexpr int kUnlistedMinWindow = 32768;
+
+// `value` as a positive int, or 0.
+int positiveInt(const json& j, const char* key) {
+    const auto it = j.find(key);
+    if (it == j.end() || !it->is_number_integer()) return 0;
+    const long long n = it->get<long long>();
+    return n > 0 && n <= (std::numeric_limits<int>::max)() ? static_cast<int>(n) : 0;
+}
+
+// GAIA_CTX_SIZE, or 0 when unset.
+int pinnedWindow() {
+    const std::string text = gaia::detail::trim(gaia::setting(Setting::GaiaCtxSize));
+    if (text.empty()) return 0;
+    size_t used = 0;
+    int n = 0;
+    try {
+        n = std::stoi(text, &used);
+    } catch (const std::exception&) {
+        used = 0;  // not a number, or one too large
+    }
+    if (used != text.size() || n <= 0) {
+        throw std::invalid_argument("GAIA_CTX_SIZE must be a positive whole number of tokens, got '" + text +
+                                    "'. Fix or unset it.");
+    }
+    return n;
+}
+
+// The size saved for `modelId` in config.json's context_sizes, or 0.
+int savedWindow(const std::string& modelId) {
+    const fs::path path = gaiaConfigFile();
+    const json cfg = readJsonObject(path);
+    const auto sizes = cfg.find("context_sizes");
+    if (sizes == cfg.end()) return 0;
+    if (sizes->is_object()) {
+        for (const auto& [name, size] : sizes->items()) {
+            if (!modelIdsMatch(name, modelId)) continue;
+            if (const int n = positiveInt(*sizes, name.c_str())) return n;
+            throw std::invalid_argument("GAIA's settings at " + path.u8string() + ": the size for " + name +
+                                        " in \"context_sizes\" must be a positive whole number of tokens, got " +
+                                        size.dump() + ". Choose a size for it under Settings > Models.");
+        }
+        return 0;
+    }
+    throw std::invalid_argument("GAIA's settings at " + path.u8string() + ": \"context_sizes\" must map model ids to "
+                                "a number of tokens. Fix it by hand, or delete the key to go back to automatic sizes.");
+}
+
+// What GAIA's probes learned about hosted models, where gaia.llm.gateway keeps it.
+fs::path gatewayFile() {
+    const std::string file = paths::normalize(paths::envValue("GAIA_GATEWAY_FILE"));
+    if (!file.empty()) return fs::u8path(file);
+    for (const char* var : {"GAIA_CONFIG_DIR", "GAIA_HOME"}) {
+        const std::string dir = paths::normalize(paths::envValue(var));
+        if (!dir.empty()) return fs::u8path(dir) / "gateway.json";
+    }
+    const fs::path user = userHome();
+    return user.empty() ? fs::path() : user / ".gaia" / "gateway.json";
+}
+
 int portSetting(const json& j) {
     if (!j.is_object() || !j.contains("port") || !j["port"].is_number_integer()) return 0;
     const long long port = j["port"].get<long long>();
@@ -475,6 +536,69 @@ std::string savedThinkingLevel(const std::string& modelId) {
         return chosen;
     }
     return "";
+}
+
+std::string savedCloudEffort(const std::string& modelId) {
+    const fs::path path = gaiaConfigFile();
+    const json cfg = readJsonObject(path);
+    const auto value = cfg.find("cloud_reasoning_effort");
+    if (value == cfg.end()) return "";
+    const std::string effort =
+        value->is_string() ? gaia::detail::lowerAscii(gaia::detail::trim(value->get<std::string>())) : "";
+    if (effort == "off") return "";
+    if (effort != "low" && effort != "medium" && effort != "high") {
+        throw std::invalid_argument("GAIA's settings at " + path.u8string() +
+                                    ": \"cloud_reasoning_effort\" must be one of off, low, medium, high, got " +
+                                    value->dump() + ". Run `gaia config set cloud_reasoning_effort off` to restore "
+                                    "the default.");
+    }
+    const json gateway = readJsonObject(gatewayFile());
+    const auto plain = gateway.find("no_reasoning_models");
+    if (plain != gateway.end() && plain->is_array() &&
+        std::find(plain->begin(), plain->end(), json(modelId)) != plain->end()) {
+        return "";
+    }
+    return effort;
+}
+
+void applySavedEffort(AgentConfig& cfg, const std::function<bool()>& hosted) {
+    cfg.reasoningEffort = savedThinkingLevel(cfg.modelId);
+    cfg.reasoningEffortOptional = false;
+    if (!cfg.reasoningEffort.empty()) return;
+    const std::string effort = savedCloudEffort(cfg.modelId);
+    if (effort.empty() || !hosted()) return;
+    cfg.reasoningEffort = effort;
+    cfg.reasoningEffortOptional = true;
+}
+
+int localWindowFor(LemonadeClient& client, const std::string& modelId, int automatic) {
+    const int listedFloor = knownMinContext(modelId);
+    const int floor = listedFloor > 0 ? listedFloor : kUnlistedMinWindow;
+    int chosen = pinnedWindow();
+    const bool pinned = chosen > 0;
+    if (!pinned) {
+        chosen = savedWindow(modelId);
+        if (chosen == 0) {
+            const int cap = savedContextCap();
+            return cap > 0 ? (std::min)(automatic, (std::max)(cap, floor)) : automatic;
+        }
+    }
+    const std::optional<json> entry = catalogEntry(client, modelId);
+    const bool listed = entry && entry->is_object();
+    if (listed && entry->value("recipe", "") == "cloud") return automatic;
+    if (!pinned && chosen < floor) {
+        throw std::invalid_argument("The context size chosen for " + modelId + " (" + std::to_string(chosen) +
+                                    " tokens) is below its " + std::to_string(floor) +
+                                    "-token minimum. Choose another size, or Automatic, in Settings > Models.");
+    }
+    const int trained = listed ? positiveInt(*entry, "max_context_window") : 0;
+    if (trained > 0 && chosen > trained) {
+        std::cerr << "gaiacpp: " << modelId << " was trained for a window of " << trained << " tokens, so it runs at "
+                  << "that instead of the " << chosen << (pinned ? " GAIA_CTX_SIZE asks for" : " chosen in Settings")
+                  << ".\n";
+        return trained;
+    }
+    return chosen;
 }
 
 GaiaServer runningGaiaServer() {

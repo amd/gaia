@@ -6,7 +6,7 @@ One command gets you a working GAIA:
 npx @amd-gaia/gaia
 ```
 
-That fetches the two binaries GAIA needs — the agent sidecar and the terminal UI —
+That fetches the two programs GAIA needs — the agent and the terminal UI —
 verifies both against a checksum manifest that ships inside this package, and drops
 you into the terminal UI. No repo to clone and no build step. The terminal UI does
 start the GAIA daemon from the `gaia` Python CLI, so install that first (see
@@ -27,21 +27,26 @@ however you arrive at the terminal UI, it behaves identically.
 
 1. **Resolves your platform** — `win32-x64`, `darwin-arm64`, `darwin-x64`,
    `linux-x64` (plus `linux-arm64` / `win32-arm64` for the terminal UI).
+   Then it picks the agent GAIA starts there: `gaiacpp`, the native agent, on
+   Windows x64, Linux x64 and Apple-silicon macOS; the Python agent on an Intel
+   Mac. A `flagship_agent` you saved in `~/.gaia/config.json` wins.
 2. **Reads `binaries.lock.json`**, the checksum manifest published with this exact
-   package version. It records, per binary, which hub lane it comes from and what
-   it must hash to.
-3. **Downloads and SHA-256 verifies both binaries.** A hash that does not match is
+   package version. It records, per binary, where it comes from and what it must
+   hash to.
+3. **Downloads and SHA-256 verifies that agent and the terminal UI.** An agent
+   that would not run is not downloaded, and a newer `gaiacpp` you already have
+   is kept. A hash that does not match is
    a hard failure — the download is deleted and the run stops. There is no
    "continue anyway" path and no unverified fallback.
-4. **Launches the terminal UI**, which brings up the GAIA daemon and the agent
-   sidecar and hands you the chat. Its exit code becomes ours.
+4. **Launches the terminal UI**, which starts the agent and hands you the chat. Its exit code becomes ours.
 
 ## Requirements
 
 - **Node.js 18+** (for the built-in `fetch`).
 - **[Lemonade Server](https://amd-gaia.ai/docs/reference/dev)** running locally —
   it hosts the model the agent thinks with. GAIA tells you if it isn't up.
-- **On Linux x64, glibc 2.34 or newer** for the agent sidecar (Ubuntu 22.04,
+- **On Linux x64, glibc 2.34 or newer** for the Python agent (`gaia serve`, or
+  `flagship_agent` set to `gaiapy`) (Ubuntu 22.04,
   Debian 12 and RHEL 9 or later). An older distro cannot start the agent. Check
   with `ldd --version`. Speaker labelling in transcripts also needs the system
   ALSA library (`libasound2`, `libasound2t64` on Ubuntu 24.04+, or `alsa-lib`);
@@ -54,20 +59,19 @@ however you arrive at the terminal UI, it behaves identically.
 
 ## Supported platforms
 
-The terminal UI is Go and cross-compiles everywhere. The agent sidecar is a frozen
-Python build, produced on the machine it targets, and **has no arm64 Linux or arm64
-Windows build**. On those two platforms `npx @amd-gaia/gaia` stops with an error
+The terminal UI is Go and cross-compiles everywhere. **Neither agent has an arm64
+Linux or arm64 Windows build.** On those two platforms `npx @amd-gaia/gaia` stops with an error
 naming your platform and the ones that do work — it will not start a UI with no
 agent behind it.
 
-| Platform key   | Agent sidecar | Terminal UI |
-| -------------- | :-----------: | :---------: |
-| `win32-x64`    |       ✅      |     ✅      |
-| `darwin-arm64` |       ✅      |     ✅      |
-| `darwin-x64`   |       ✅      |     ✅      |
-| `linux-x64`    |       ✅      |     ✅      |
-| `linux-arm64`  |       —       |     ✅      |
-| `win32-arm64`  |       —       |     ✅      |
+| Platform key   | `gaiacpp` (default) | Python agent | Terminal UI |
+| -------------- | :-----------------: | :----------: | :---------: |
+| `win32-x64`    |          ✅         |      ✅      |     ✅      |
+| `darwin-arm64` |          ✅         |      ✅      |     ✅      |
+| `darwin-x64`   |          —          | ✅ (default) |     ✅      |
+| `linux-x64`    |          ✅         |      ✅      |     ✅      |
+| `linux-arm64`  |          —          |      —       |     ✅      |
+| `win32-arm64`  |          —          |      —       |     ✅      |
 
 `npx @amd-gaia/gaia version` prints this matrix, plus the version and source URL of
 each binary, for the release you have installed.
@@ -91,9 +95,9 @@ was removed, and mail is this agent's job.
 ## Commands
 
 ```
-gaia [run] [options] [-- <tui args>]   Fetch + verify both binaries, then launch the TUI
+gaia [run] [options] [-- <tui args>]   Fetch + verify the agent and the TUI, then launch the TUI
 gaia fetch [options]                   Download + verify only; print JSON and exit
-gaia serve [options]                   Run the agent sidecar alone (REST API, no TUI)
+gaia serve [options]                   Run the Python agent sidecar alone (REST API, no TUI)
 gaia version                           Print the lock manifest and this host's platform
 gaia help                              Show help
 ```
@@ -110,11 +114,11 @@ Common options:
 | --------------------- | ------------------------------------------------------------- | ----------- |
 | `--base-url <url>`    | Override the download base URL from `binaries.lock.json`. Must be `https:` | `run`, `fetch`, `serve` |
 | `--allow-insecure-base-url` | Permit a non-`https` `--base-url` (a trusted local mirror) | `run`, `fetch`, `serve` |
-| `--sidecar-dir <dir>` | Where to install the agent sidecar (default `~/.gaia/agents/gaia`, or `$GAIA_HOME/agents/gaia`) | `run`, `fetch`, `serve` |
+| `--sidecar-dir <dir>` | Where to install the Python agent (default `~/.gaia/agents/gaia`, or `$GAIA_HOME/agents/gaia`). Refused by `run` and `fetch` when the agent is `gaiacpp` | `run`, `fetch`, `serve` |
 | `--cache-dir <dir>`   | Where to cache the terminal UI binary                          | `run`, `fetch` |
 | `--force`             | Re-download even when a verified binary is already cached      | `run`, `fetch`, `serve` |
 | `--platform <key>`    | Fetch for another platform                                     | `fetch` |
-| `--component <name>`  | Fetch only `sidecar` or `tui`                                  | `fetch` |
+| `--component <name>`  | Fetch only `gaiacpp`, `sidecar` (the Python agent) or `tui`    | `fetch` |
 | `--port <n>`          | Sidecar bind port (default `8141`)                             | `serve` |
 
 A flag a command does not read, or an option the launcher does not know, is
@@ -129,17 +133,25 @@ never touch stdout, which the terminal UI owns.
 
 | What            | Path                                     |
 | --------------- | ---------------------------------------- |
-| Agent sidecar   | `~/.gaia/agents/gaia/gaia-agent[.exe]`   |
-| Install record  | `~/.gaia/agents/gaia/.installed`         |
+| `gaiacpp`       | `~/.gaia/bin/gaiacpp[.exe]`              |
+| Its record      | `~/.gaia/bin/gaiacpp.install.json`       |
+| Python agent    | `~/.gaia/agents/gaia/gaia-agent[.exe]`   |
+| Its record      | `~/.gaia/agents/gaia/.installed`         |
 | Terminal UI     | `~/.gaia/npm-cache/gaia-<version>/gaia-cli[.exe]` |
 
-With `GAIA_HOME` set (or `GAIA_CONFIG_DIR`, when `GAIA_HOME` isn't), the sidecar
+With `GAIA_HOME` set (or `GAIA_CONFIG_DIR`, when `GAIA_HOME` isn't), the agent
 and its install record go under that folder instead of `~/.gaia`, where the GAIA
 CLI and daemon look for them. A leading `~` and variables in the value are
 expanded. The terminal UI's cache stays under `~/.gaia`; move it with
 `--cache-dir`.
 
-The sidecar goes into the GAIA daemon's own cache directory on purpose: the daemon
+`gaiacpp` goes where `gaia init` and Settings put it, from the same GitHub release,
+with the same record, so they all see one install. It is replaced only by a newer
+version. A copy named by `GAIA_GAIACPP_PATH`, or one that can't say its version, is
+left alone. If `flagship_agent` names an agent this package doesn't ship, only the
+terminal UI is fetched, and the command says so.
+
+The Python agent goes into the GAIA daemon's own cache directory on purpose: the daemon
 is what spawns and supervises it, and it does its own SHA-256 check on the way. By
 putting an already-verified binary there we save a second download rather than
 racing one.
@@ -190,7 +202,7 @@ file's path, and `startSidecar` returns the token as `authToken`. See
 import { randomUUID } from "node:crypto";
 import { fetchAll, startSidecar, shutdown } from "@amd-gaia/gaia";
 
-const { sidecar } = await fetchAll();               // both binaries, SHA-256 verified
+const { sidecar } = await fetchAll();               // Python agent + TUI, SHA-256 verified
 const proc = await startSidecar({ binaryPath: sidecar.binaryPath });
 
 const sessionId = randomUUID(); // reuse across the whole conversation, see below
@@ -374,29 +386,33 @@ claims no success. It is part of `final.answer`, so show it to the user rather t
 trimming it. Details in [`SPEC.md` §5.1](./SPEC.md#51-endpoints).
 
 Every failure throws a typed error (`IntegrityError`, `PlatformError`,
-`HealthTimeoutError`, `VersionMismatchError`, `BinaryNotFoundError`) with a message
+`HealthTimeoutError`, `VersionMismatchError`, `BinaryNotFoundError`, `ConfigError`) with a message
 that names what failed and what to do about it.
 
 ## Where the binaries come from
 
-The two binaries ship from two different places, and `binaries.lock.json` records a
+The binaries ship from different places, and `binaries.lock.json` records a
 version and a source URL for each:
 
 | Binary        | Published as                              | Built by                         |
 | ------------- | ----------------------------------------- | -------------------------------- |
-| Agent sidecar | the `gaia` agent, at this package's version | this package's release           |
+| `gaiacpp`     | the core GAIA release on GitHub, at its version | the core GAIA release        |
+| Python agent  | the `gaia` agent, at this package's version | this package's release           |
 | Terminal UI   | the `terminal-hub` component, at its own version | the core GAIA release       |
 
 The terminal UI is **consumed, not rebuilt**. It is byte-for-byte the `gaia-cli`
 binary a core install ships, so there is no second copy that could lag behind or
-behave differently — which is the entire reason it is sourced this way.
+behave differently — which is the entire reason it is sourced this way. `gaiacpp` is
+consumed the same way. Each release of this package pins the newest published
+version of both.
 
 ## Integrity
 
 `binaries.lock.json` is the single source of truth for what gets downloaded and
 what it must hash to. The release pipeline regenerates it from the artifacts
 actually being served — the sidecars it just published, and the terminal-hub
-artifacts it downloaded and cross-checked against the hub's own recorded hashes.
+and `gaiacpp` artifacts it downloaded and cross-checked against the hashes published
+beside them.
 
 A committed release's lock, like this one, always carries real hashes — the
 regenerate step in the release pipeline never publishes placeholders, and the
