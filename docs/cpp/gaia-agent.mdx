@@ -312,7 +312,21 @@ Started as the daemon's sidecar with `--learning` or `GAIA_LEARNING=1`, `gaiacpp
 
 On a local model a review can replace the model server's cached prompt for your chat, so the first reply after one may be slower. A Python-agent chat or another app using the same model server is not detected as activity. [gaiacpp Skill Learning](/plans/gaiacpp-learning) has the design and what is not built yet.
 
-`gaiacpp skills install <name>[@version]` downloads a skill from the hub (`GAIA_HUB_URL`, default `https://hub.amd-gaia.ai`), checks the bundle against the SHA-256 the hub lists, and verifies its `SIGNATURE.json` the same way the Python runtime does: Ed25519 over every file's digest, checked against the built-in AMD key and `~/.gaia/skills/trusted-keys.json`. A signature that doesn't verify, or files that changed after signing, stop the install. The signature sets the skill's tier: AMD-signed skills are `verified`, ones signed by a key you trust are `community`, and unsigned ones or ones signed by an unknown key are `experimental`, which install only with `--allow-experimental`. `gaiacpp skills install <folder>` applies the same checks to a local folder. `gaiacpp skills list` and `gaiacpp skills remove <name>` do the rest. Installing is the user's command, not a tool the agent can call.
+`gaiacpp skills install <name>[@version]` downloads a skill from the hub (`GAIA_HUB_URL`, default `https://hub.amd-gaia.ai`), checks the bundle against the SHA-256 the hub lists, and verifies its `SIGNATURE.json` the same way the Python runtime does: Ed25519 over every file's digest, checked against the built-in AMD key and `~/.gaia/skills/trusted-keys.json`. A signature that doesn't verify, or files that changed after signing, stop the install. The signature sets the highest tier the skill can have: AMD-signed skills are `verified`, ones signed by a key you trust are `community`, and unsigned ones or ones signed by an unknown key are `experimental`, which install only with `--allow-experimental`. The skill lands at the lower of that and the tier its own `SKILL.md` claims. `gaiacpp skills list` and `gaiacpp skills remove <name>` do the rest. Installing is the user's command, not a tool the agent can call.
+
+**The install record.** A hub install is written to `~/.gaia/skills/skill-lock.json`, the same file and the same entry `gaia skill install` writes, so a skill either agent installs loads in both. Every time a skill in `~/.gaia/skills` loads, `gaiacpp` checks it against that record the way the Python agent does:
+
+| What it finds | What happens |
+|---|---|
+| A `community` or `verified` install whose files, version or tier no longer match the record | Refused: those are not the files the signature covered |
+| Any hub install whose `SKILL.md` now claims a higher tier | Refused |
+| An `experimental` install whose files changed | Loads, with a warning on stderr |
+| A skill with no record (copied in by hand, or installed from a folder) | Loads as written, at the tier its `SKILL.md` claims. The Python agent is stricter: it holds the skill to `experimental` |
+| A `skill-lock.json` that can't be read | No skill in `~/.gaia/skills` loads until the file is fixed or deleted |
+
+The refusal names the skill, what changed and the command that puts it right. `load_skill` reports the tier a skill is held to, not the one its `SKILL.md` claims. Skills beside the binary, the built-in starter skills and `.claude/skills` are not installs, so none of this applies to them.
+
+`gaiacpp skills install <folder>` runs the same signature check on a local folder but writes no record, and drops one left by a hub install of the same name. `gaiacpp skills remove` deletes the skill's record with it. A skill installed from the hub by an older `gaiacpp` has no record either: install it again to have later edits noticed.
 
 Installing from the hub, or from a folder that has a `SIGNATURE.json`, needs a build with OpenSSL: it does the HTTPS download, the SHA-256 check and the signature check. A build without it stops the install and says so. The release binaries include it.
 

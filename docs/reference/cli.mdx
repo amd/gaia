@@ -3658,6 +3658,10 @@ signature covered, so the tier badge no longer means anything. An `experimental`
 or locally-authored skill warns and keeps working; nothing attested it, and
 editing a skill you wrote is the normal workflow.
 
+`gaiacpp` shares the file: `gaiacpp skills install <name>` writes the same entry,
+and it runs the same checks when a skill loads
+([gaiacpp skills](/cpp/gaia-agent#skills)).
+
 <Note>
 `skill-lock.json` has no integrity protection of its own — anyone who can write
 to it can rewrite a digest. It defends against tampering with the *skill
