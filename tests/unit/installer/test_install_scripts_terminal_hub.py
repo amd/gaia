@@ -1868,6 +1868,12 @@ def test_ps1_gaiacpp_installs_beside_gaia_tui_from_its_release(tmp_path, fake_hu
     assert f'echo "gaiacpp {want}"' in (bin_dir / "gaiacpp.exe").read_text(
         encoding="utf-8"
     )
+    # Off Windows too: a path only cmdlets understand would strand the record.
+    names = {p.name for p in bin_dir.iterdir()}
+    assert names == {"gaiacpp.exe", "gaiacpp.install.json"}
+    record = json.loads((bin_dir / "gaiacpp.install.json").read_text(encoding="utf-8"))
+    program = (bin_dir / "gaiacpp.exe").read_bytes()
+    assert record["sha256"] == hashlib.sha256(program).hexdigest()
 
 
 @needs_powershell

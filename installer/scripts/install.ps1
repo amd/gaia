@@ -666,7 +666,8 @@ function Publish-Gaiacpp {
     $record = "$GAIA_BIN\$GAIACPP_RECORD_FILE"
     # GAIA's own download clears gaiacpp-part-* files left behind.
     $newProgram = "$GAIA_BIN\gaiacpp-part-install.exe"
-    $newRecord = "$GAIA_BIN\gaiacpp-part-install.json"
+    # Join-Path: .NET, unlike the cmdlets, reads "\" as part of the name off Windows.
+    $newRecord = Join-Path $GAIA_BIN "gaiacpp-part-install.json"
     $oldRecord = "$GAIA_BIN\gaiacpp-part-previous.json"
     $json = [ordered]@{ version = $Version; sha256 = $Sha256; tag = $Tag } | ConvertTo-Json
     try {
