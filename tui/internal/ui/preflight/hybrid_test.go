@@ -47,7 +47,7 @@ func TestAHybridGateChecksEachConcreteModel(t *testing.T) {
 	})
 	r := localRunner{opts: LocalOptions{Model: "hybrid"}}
 
-	row, chat, _ := r.verifyModels(context.Background(), localCfg())
+	row, chat, _, _ := r.verifyModelsStatus(context.Background(), localCfg())
 	if row.State != StateOK || chat == "" {
 		t.Fatalf("hybrid with every model served was refused: %+v chat=%q", row, chat)
 	}
@@ -56,7 +56,7 @@ func TestAHybridGateChecksEachConcreteModel(t *testing.T) {
 	}
 
 	served["fireworks"] = nil
-	row, chat, _ = r.verifyModels(context.Background(), localCfg())
+	row, chat, _, _ = r.verifyModelsStatus(context.Background(), localCfg())
 	if row.State != StateFailed || row.Disposition != status.DispositionHalt || chat != "" {
 		t.Fatalf("hybrid passed with its strong model missing: %+v chat=%q", row, chat)
 	}

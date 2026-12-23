@@ -19,7 +19,7 @@ import (
 // another way to overflow the screen.
 func TestHelpOverlayFitsEightyByTwentyFour(t *testing.T) {
 	for _, ctx := range []components.HelpContext{components.HelpContextChat} {
-		rendered := components.RenderHelpOverlay(ctx, "", 80, 24, 0)
+		rendered := components.RenderHelpOverlayForCommands(ctx, "", 80, 24, 0, nil)
 		lines := strings.Split(stripAnsi(rendered), "\n")
 		if len(lines) > 24 {
 			t.Errorf("help context %d renders %d lines into 24 rows:\n%s", ctx, len(lines), rendered)

@@ -17,10 +17,10 @@ import (
 // The panel used to be bounded to 20 body lines so the box plus its border
 // and padding would fit 24 rows, the shortest terminal the TUI targets. That
 // budget didn't survive contact with a growing feature set — see
-// fitHelpLines and RenderHelpOverlay's scroll parameter, which let the panel
+// fitHelpLines and the panel's scroll parameter, which let the panel
 // hold as much as it needs and reach the rest with the keyboard. What still
 // has to hold is per-line width: a line lipgloss soft-wraps adds a row nobody
-// asked for and throws off the exact row count RenderHelpOverlay promises.
+// asked for and throws off the exact row count the panel promises.
 func TestHelpTextFitsItsBudget(t *testing.T) {
 	const maxWidth = helpBoxMaxWidth - 4
 
@@ -273,7 +273,7 @@ func TestHelpOverlayNeverOutgrowsTheWindow(t *testing.T) {
 
 	assertExact := func(t *testing.T, ctx HelpContext, w, h, scroll int) {
 		t.Helper()
-		out := RenderHelpOverlay(ctx, background, w, h, scroll)
+		out := RenderHelpOverlayForCommands(ctx, background, w, h, scroll, nil)
 		rows := strings.Split(out, "\n")
 		if len(rows) != h {
 			t.Errorf("ctx %d at %dx%d scroll=%d rendered %d rows, want %d", ctx, w, h, scroll, len(rows), h)
@@ -294,13 +294,13 @@ func TestHelpOverlayNeverOutgrowsTheWindow(t *testing.T) {
 	}
 
 	// Scrolling is a new axis of variation on top of size — walk it across an
-	// overflowing size (including out-of-range offsets RenderHelpOverlay has
-	// to clamp itself, same as HelpMaxScroll clamps for the caller) to prove
+	// overflowing size (including out-of-range offsets the panel has
+	// to clamp itself, same as HelpMaxScrollForCommands clamps for the caller) to prove
 	// the exact-row-and-column invariant holds at every position, not just
 	// the top.
 	for _, ctx := range []HelpContext{HelpContextChat} {
 		const w, h = 80, 10
-		maxScroll := HelpMaxScroll(ctx, w, h)
+		maxScroll := HelpMaxScrollForCommands(ctx, w, h, nil)
 		for scroll := -2; scroll <= maxScroll+2; scroll++ {
 			assertExact(t, ctx, w, h, scroll)
 		}
@@ -313,7 +313,7 @@ func TestHelpOverlayNeverOutgrowsTheWindow(t *testing.T) {
 // simply fits.
 func TestHelpScrollReachesTheLastLineAndTheIndicatorAgrees(t *testing.T) {
 	const w, h = 80, 10 // short enough that chatHelpText overflows it
-	maxScroll := HelpMaxScroll(HelpContextChat, w, h)
+	maxScroll := HelpMaxScrollForCommands(HelpContextChat, w, h, nil)
 	if maxScroll == 0 {
 		t.Fatal("test setup: chatHelpText needs to overflow an 80x10 panel for this test to mean anything")
 	}
@@ -321,7 +321,7 @@ func TestHelpScrollReachesTheLastLineAndTheIndicatorAgrees(t *testing.T) {
 	lastLine := strings.Split(chatHelpText, "\n")[len(strings.Split(chatHelpText, "\n"))-1]
 	trimmed := strings.TrimSpace(lastLine)
 
-	top := ansi.Strip(RenderHelpOverlay(HelpContextChat, "", w, h, 0))
+	top := ansi.Strip(RenderHelpOverlayForCommands(HelpContextChat, "", w, h, 0, nil))
 	if !strings.Contains(top, "more below") {
 		t.Errorf("scrolled to the top, the panel doesn't say there's more below:\n%s", top)
 	}
@@ -332,7 +332,7 @@ func TestHelpScrollReachesTheLastLineAndTheIndicatorAgrees(t *testing.T) {
 		t.Errorf("the last line is visible without scrolling at all — test no longer exercises overflow:\n%s", top)
 	}
 
-	bottom := ansi.Strip(RenderHelpOverlay(HelpContextChat, "", w, h, maxScroll))
+	bottom := ansi.Strip(RenderHelpOverlayForCommands(HelpContextChat, "", w, h, maxScroll, nil))
 	if !strings.Contains(bottom, "more above") {
 		t.Errorf("scrolled to the bottom, the panel doesn't say there's more above:\n%s", bottom)
 	}
@@ -340,36 +340,35 @@ func TestHelpScrollReachesTheLastLineAndTheIndicatorAgrees(t *testing.T) {
 		t.Errorf("scrolled to the bottom, the panel wrongly claims there's more below:\n%s", bottom)
 	}
 	if trimmed != "" && !strings.Contains(bottom, trimmed) {
-		t.Errorf("scrolling to HelpMaxScroll never reached the last line %q:\n%s", trimmed, bottom)
+		t.Errorf("scrolling to HelpMaxScrollForCommands never reached the last line %q:\n%s", trimmed, bottom)
 	}
 
 	if maxScroll >= 2 {
-		mid := ansi.Strip(RenderHelpOverlay(HelpContextChat, "", w, h, maxScroll/2))
+		mid := ansi.Strip(RenderHelpOverlayForCommands(HelpContextChat, "", w, h, maxScroll/2, nil))
 		if !strings.Contains(mid, "more above") || !strings.Contains(mid, "more below") {
 			t.Errorf("mid-scroll, the panel should point both ways:\n%s", mid)
 		}
 	}
 
 	// Content that fits needs no indicator and no scrolling at all.
-	full := ansi.Strip(RenderHelpOverlay(HelpContextChat, "", 100, 40, 0))
+	full := ansi.Strip(RenderHelpOverlayForCommands(HelpContextChat, "", 100, 40, 0, nil))
 	if strings.Contains(full, "more above") || strings.Contains(full, "more below") {
 		t.Errorf("a panel with room for everything still shows a scroll indicator:\n%s", full)
 	}
-	if HelpMaxScroll(HelpContextChat, 100, 40) != 0 {
-		t.Error("HelpMaxScroll reports scroll room in a panel with none")
+	if HelpMaxScrollForCommands(HelpContextChat, 100, 40, nil) != 0 {
+		t.Error("HelpMaxScrollForCommands reports scroll room in a panel with none")
 	}
 }
 
 // --- per-agent command gating (#3978) ---------------------------------------
 
-// A nil/empty commands set is "nothing to filter" -- the unfiltered master
-// list (every command chatHelpText documents) passes through, same as
-// RenderHelpOverlay's own behavior.
+// A nil commands set is "nothing to filter": every command stays listed.
 func TestRenderHelpOverlayForCommandsNilShowsEverything(t *testing.T) {
 	got := ansi.Strip(RenderHelpOverlayForCommands(HelpContextChat, "", 100, 40, 0, nil))
-	want := ansi.Strip(RenderHelpOverlay(HelpContextChat, "", 100, 40, 0))
-	if got != want {
-		t.Errorf("a nil commands set rendered differently from RenderHelpOverlay:\n%s\n---\n%s", got, want)
+	for _, command := range []string{"/help", "/clear", "/memory", "/full-access", "/setup", "/model", "/provider"} {
+		if !strings.Contains(got, command) {
+			t.Errorf("an unfiltered panel is missing %q:\n%s", command, got)
+		}
 	}
 }
 
@@ -407,10 +406,10 @@ func TestHelpNamesContextOnlyWhereItRuns(t *testing.T) {
 // with one column of border in it.
 func TestATinyWindowKeepsTheViewItHas(t *testing.T) {
 	const background = "the chat view"
-	if got := RenderHelpOverlay(HelpContextChat, background, 8, 20, 0); got != background {
+	if got := RenderHelpOverlayForCommands(HelpContextChat, background, 8, 20, 0, nil); got != background {
 		t.Errorf("a 8-column window rendered a panel anyway: %q", got)
 	}
-	if got := RenderHelpOverlay(HelpContextChat, background, 80, 2, 0); got != background {
+	if got := RenderHelpOverlayForCommands(HelpContextChat, background, 80, 2, 0, nil); got != background {
 		t.Errorf("a 2-row window rendered a panel anyway: %q", got)
 	}
 }

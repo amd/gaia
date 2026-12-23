@@ -87,7 +87,7 @@ func (h HelpState) Render(base string, width, height int) string {
 }
 
 // helpScrollToEnd is an intentionally-oversized jump target for the End key —
-// callers always clamp it against HelpMaxScroll, so its only job is to be
+// callers always clamp it against HelpMaxScrollForCommands, so its only job is to be
 // bigger than any real scroll range.
 const helpScrollToEnd = 1 << 30
 

@@ -634,7 +634,7 @@ func TestExitZeroMeansReadyAndNamesTheChatModel(t *testing.T) {
 	stubGaiaInit(t, func() (string, error) { return jsonStub(t, 0, localLoadsJSON), nil })
 
 	rep := localRunner{}
-	row, chat, chatID := rep.verifyModels(context.Background(), localCfg())
+	row, chat, chatID, _ := rep.verifyModelsStatus(context.Background(), localCfg())
 	if chatID != "Gemma-4-E4B-it-GGUF" {
 		t.Errorf("chat model id = %q — the chat header names it before the agent's first ping", chatID)
 	}
@@ -1039,7 +1039,7 @@ var autoStartForTest = tryAutoStartLemonade
 
 // modelRow is the model row as Check produces it.
 func modelRow(r localRunner) Row {
-	row, _, _ := r.verifyModels(context.Background(), localCfg())
+	row, _, _, _ := r.verifyModelsStatus(context.Background(), localCfg())
 	return row
 }
 
@@ -1155,7 +1155,7 @@ func TestAGateDoesNotPassACloudModelItsServerCannotServe(t *testing.T) {
 		}
 		return nil, nil
 	})
-	row, chat, _ := r.verifyModels(context.Background(), localCfg())
+	row, chat, _, _ := r.verifyModelsStatus(context.Background(), localCfg())
 	if row.State != StateFailed || row.Disposition != status.DispositionHalt || chat != "" {
 		t.Fatalf("an unservable cloud model passed the gate: %+v chat=%q", row, chat)
 	}
@@ -1166,7 +1166,7 @@ func TestAGateDoesNotPassACloudModelItsServerCannotServe(t *testing.T) {
 	stubListedCloudModels(t, func(context.Context, string) ([]lemonade.Model, error) {
 		return []lemonade.Model{{ID: "amd.deepseek-v4.1-flash", Recipe: "cloud"}}, nil
 	})
-	if row, chat, _ := r.verifyModels(context.Background(), localCfg()); row.State != StateOK || chat == "" {
+	if row, chat, _, _ := r.verifyModelsStatus(context.Background(), localCfg()); row.State != StateOK || chat == "" {
 		t.Fatalf("a served cloud model was refused: %+v chat=%q", row, chat)
 	}
 
@@ -1205,7 +1205,7 @@ func TestAGateReplaysTheKeptKeyAfterLemonadeRestarts(t *testing.T) {
 		authenticated = true
 		return true, nil
 	})
-	if row, chat, _ := r.verifyModels(context.Background(), localCfg()); row.State != StateOK || chat == "" {
+	if row, chat, _, _ := r.verifyModelsStatus(context.Background(), localCfg()); row.State != StateOK || chat == "" {
 		t.Fatalf("the kept key was not replayed: %+v chat=%q", row, chat)
 	}
 	if len(replayedFor) != 1 || replayedFor[0] != "amd" {
@@ -1215,7 +1215,7 @@ func TestAGateReplaysTheKeptKeyAfterLemonadeRestarts(t *testing.T) {
 	// Nothing kept: still the reconnect remedy, with no second listing pass.
 	authenticated = false
 	stubReplayKeptKey(t, func(context.Context, string) (bool, error) { return false, nil })
-	if row, _, _ := r.verifyModels(context.Background(), localCfg()); row.State != StateFailed ||
+	if row, _, _, _ := r.verifyModelsStatus(context.Background(), localCfg()); row.State != StateFailed ||
 		!strings.Contains(row.Remedy.Action, "Press p") {
 		t.Fatalf("with no kept key the gate must ask to reconnect: %+v", row)
 	}
@@ -1224,7 +1224,7 @@ func TestAGateReplaysTheKeptKeyAfterLemonadeRestarts(t *testing.T) {
 	stubReplayKeptKey(t, func(context.Context, string) (bool, error) {
 		return false, errors.New("the GAIA daemon needs fastapi, uvicorn")
 	})
-	row, _, _ := r.verifyModels(context.Background(), localCfg())
+	row, _, _, _ := r.verifyModelsStatus(context.Background(), localCfg())
 	if row.State != StateFailed || !strings.Contains(row.Raw, "fastapi, uvicorn") {
 		t.Fatalf("a failed replay was swallowed: %+v", row)
 	}
@@ -1235,7 +1235,7 @@ func TestAGateReplaysTheKeptKeyAfterLemonadeRestarts(t *testing.T) {
 		return []lemonade.Model{{ID: "amd.Gemma-4-31B", Recipe: "cloud"}}, nil
 	})
 	stubReplayKeptKey(t, func(context.Context, string) (bool, error) { return true, nil })
-	row, _, _ = r.verifyModels(context.Background(), localCfg())
+	row, _, _, _ = r.verifyModelsStatus(context.Background(), localCfg())
 	if row.State != StateFailed || !strings.Contains(row.Detail, "does not offer") ||
 		strings.Contains(row.Remedy.Action, "connect it") {
 		t.Fatalf("an unoffered model was blamed on the connection: %+v", row)
@@ -1253,7 +1253,7 @@ func TestAGateDoesNotReplayAKeyForAListedModel(t *testing.T) {
 		t.Error("replayed a key for a model Lemonade already lists")
 		return false, nil
 	})
-	if row, _, _ := r.verifyModels(context.Background(), localCfg()); row.State != StateOK {
+	if row, _, _, _ := r.verifyModelsStatus(context.Background(), localCfg()); row.State != StateOK {
 		t.Fatalf("a listed cloud model was refused: %+v", row)
 	}
 }

@@ -213,7 +213,7 @@ func (g *gateTransport) sidecarWedged() *gateTransport {
 // window under the profile's target — the reported bug: an agent that works
 // for ordinary turns and fails a document-sized request. 25037 mirrors the
 // value check_test.go's initCtxShortfall fixture already relies on being
-// below profileCtxTarget() in the test environment.
+// below the profile's window in the test environment.
 func (g *gateTransport) ctxShortfall() *gateTransport {
 	g.initBody = map[string]any{
 		"ready": true,
