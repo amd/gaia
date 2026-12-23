@@ -86,9 +86,9 @@ inline std::string fromShellPath(std::string p) {
 /// single-quoted text is left alone. Held to tests/fixtures/gaia_home_expand_cases.json.
 inline std::string expandEnv(const std::string& value) {
 #ifdef _WIN32
-    constexpr bool windows = true;
+    static constexpr bool windows = true;
 #else
-    constexpr bool windows = false;
+    static constexpr bool windows = false;
 #endif
     const auto inName = [](char ch) {
         return std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' || (windows && ch == '-');
