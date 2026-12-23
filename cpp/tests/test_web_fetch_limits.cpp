@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -35,6 +36,7 @@
 #include <gaia/tool_registry.h>
 #include <gaia/web_tools.h>
 
+#include "../src/retry_after.h"
 #include "support/wait_until.h"
 
 using namespace gaia;
@@ -444,6 +446,32 @@ TEST(WebSearchRateLimit, ALongRetryAfterIsNotWaitedForOrRetried) {
     EXPECT_EQ(r.value("retry_after_seconds", 0), 120) << r.dump();
     EXPECT_TRUE(has(r.value("error", ""), "asked to wait 120 seconds")) << r.dump();
     EXPECT_FALSE(has(r.value("error", ""), "short wait")) << r.dump();
+}
+
+TEST(WebSearchRateLimit, ARetryAfterDateIsHeededLikeSeconds) {
+    AllowPrivateFetch allow;
+    const auto dateIn = [](int seconds) {
+        const std::time_t at = std::time(nullptr) + seconds;
+        std::tm utc{};
+        gaia::retry::gmtimeUtc(at, &utc);
+        char text[64];
+        std::strftime(text, sizeof text, "%a, %d %b %Y %H:%M:%S GMT", &utc);
+        return std::string(text);
+    };
+    for (const int status : {202, 429}) {
+        SCOPED_TRACE(status);
+        WebTools::resetSearchCooldownsForTests();
+        RateLimitedSearch s(100, dateIn(300), status);
+        const json r = search("http" + s.at("/s"));
+        EXPECT_EQ(s.served.load(), 1) << "a long wait is not retried: " << r.dump();
+        EXPECT_GE(r.value("retry_after_seconds", 0), 280) << r.dump();
+        EXPECT_LE(r.value("retry_after_seconds", 0), 300) << r.dump();
+    }
+    WebTools::resetSearchCooldownsForTests();
+    RateLimitedSearch hours(100, dateIn(4 * 3600));
+    const json r = search("http" + hours.at("/s"));
+    EXPECT_EQ(r.value("retry_after_seconds", 0), 15 * 60) << "search is never left alone for longer: " << r.dump();
+    WebTools::resetSearchCooldownsForTests();
 }
 
 TEST(WebSearchRateLimit, AnErrorStatusWithRetryAfterIsHeededToo) {

@@ -253,7 +253,11 @@ test('a file group opened mid-stream stays where it is while the reply grows abo
     // Folded again, the reply is followed again.
     await live.evaluate((el: HTMLElement) => el.click());
     await wheelOverList(page, 5_000);
-    await expect.poll(() => distFromBottom(page), { timeout: 5_000 }).toBeLessThan(40);
-    await page.waitForTimeout(600);
-    expect(await distFromBottom(page)).toBeLessThan(60);
+    // The list catches up every 100ms; the default waits can land between catch-ups each time.
+    await expect.poll(() => distFromBottom(page), { timeout: 5_000, intervals: [20] }).toBeLessThan(40);
+    const height = () => list(page).evaluate((el) => el.scrollHeight);
+    const grownFrom = await height();
+    await expect.poll(height, { timeout: 15_000 }).toBeGreaterThan(grownFrom + 400);
+    // A followed reply is briefly a few paragraphs behind; one left behind never catches up while it streams.
+    await expect.poll(() => distFromBottom(page), { timeout: 5_000, intervals: [20] }).toBeLessThan(40);
 });

@@ -179,11 +179,6 @@ bool Agent::queueFollowup(const std::string& text) {
     return true;
 }
 
-void Agent::clearPendingFollowups() {
-    std::lock_guard<std::mutex> lock(followupMutex_);
-    pendingFollowups_.clear();
-}
-
 std::vector<std::string> Agent::takePendingFollowups() {
     std::lock_guard<std::mutex> lock(followupMutex_);
     std::vector<std::string> left(pendingFollowups_.begin(), pendingFollowups_.end());
@@ -3115,7 +3110,31 @@ std::string clippedArgs(const json& args) {
     if (text.size() <= kMax) return text;
     return utf8Clip(text, kMax) + "...";
 }
+
+// The step log's line for one tool call; `output` is its masked result.
+json toolStepLine(int step, const std::string& name, const json& args, const std::string& output, double wall,
+                  bool ok) {
+    const bool memory = MemoryStore::isMemoryCall(name, args);
+    json line = {{"kind", "tool"},
+                 {"step", step},
+                 {"name", name},
+                 {"args", memory ? kMemoryNotLogged : clippedArgs(args)},
+                 {"wall_s", std::round(wall * 1000) / 1000},
+                 {"ok", ok},
+                 {"result_chars", output.size()}};
+    if (!ok) line["error"] = memory ? kMemoryNotLogged : output.substr(0, utf8Boundary(output, 600));
+    return line;
+}
 } // namespace
+
+void Agent::logHostToolCall(const std::string& name, const json& args, const json& result, double wallSeconds) {
+    if (!stepLogger_) return;
+    const bool ok = !toolFailure(result) && !shellCommandFailure(name, result);
+    stepLogger_(toolStepLine(0, name, args,
+                             result.is_string() ? result.get<std::string>()
+                                                : result.dump(-1, ' ', false, json::error_handler_t::replace),
+                             wallSeconds, ok));
+}
 
 namespace {
 // A tool's own deadline cut to the time left, less the room kept for the closing answer. Only the
@@ -3288,18 +3307,7 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
     onToolCallRecorded(turnToolCalls_.back());
     if (stepLogger_) {
         const ToolCallRecord& call = turnToolCalls_.back();
-        const bool memory = MemoryStore::isMemoryCall(call.name, call.args);
-        json line = {{"kind", "tool"},
-                     {"step", call.step},
-                     {"name", call.name},
-                     {"args", memory ? kMemoryNotLogged : clippedArgs(call.args)},
-                     {"wall_s", std::round(wall * 1000) / 1000},
-                     {"ok", call.ok()},
-                     {"result_chars", call.output.size()}};
-        if (!call.ok()) {
-            line["error"] = memory ? kMemoryNotLogged : call.output.substr(0, utf8Boundary(call.output, 600));
-        }
-        stepLogger_(line);
+        stepLogger_(toolStepLine(call.step, call.name, call.args, call.output, wall, call.ok()));
     }
     return result;
 }
@@ -4484,9 +4492,6 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
     // Reset state
     executionState_ = AgentState::PLANNING;
-    currentPlan_ = json();
-    currentStep_ = 0;
-    totalPlanSteps_ = 0;
     planIterations_ = 0;
 
     // Build conversation

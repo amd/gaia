@@ -77,6 +77,24 @@ _DAEMON_SECRET = (
     "from the environment the shells it starts inherit"
 )
 
+class TableError(RuntimeError):
+    """The code and the catalog in this script disagree."""
+
+
+def headless_reasoning_budget(root: Path = REPO_ROOT) -> int:
+    """The reasoning budget gaiacpp gives a ``-p`` run, read from its code."""
+    main = root / "cpp" / "agents" / "gaiacpp" / "main.cpp"
+    set_to = re.findall(
+        r'merged\["reasoningBudget"\] = (\d+);', main.read_text(encoding="utf-8")
+    )
+    if len(set_to) != 1:
+        raise TableError(
+            f"Cannot tell the -p reasoning budget from {main}: update "
+            "headless_reasoning_budget in util/gen_cpp_doc_tables.py to match it."
+        )
+    return int(set_to[0])
+
+
 # One entry per variable the code names. Defaults are the ones the code states;
 # "-" means unset, and what happens then is in the description.
 ENV_VARS: dict[str, EnvVar] = {
@@ -259,7 +277,7 @@ ENV_VARS: dict[str, EnvVar] = {
         "`$GAIA_HOME/policy.json`", "The network policy file that holds Local only"
     ),
     "GAIA_REASONING_BUDGET": EnvVar(
-        "gaiacpp `-p` `16384`, otherwise `0` (none)",
+        f"gaiacpp `-p` `{headless_reasoning_budget()}`, otherwise `0` (none)",
         "Stop a reply that reasons past about this many tokens before acting, as `--reasoning-budget`",
     ),
     "GAIA_REASONING_EFFORT": EnvVar(
@@ -346,10 +364,6 @@ BLOCKS = {
         "docs/cpp/integration.mdx",
     ),
 }
-
-
-class TableError(RuntimeError):
-    """The code and the catalog in this script disagree."""
 
 
 def scan_env_vars(root: Path = REPO_ROOT) -> dict[str, list[str]]:

@@ -304,9 +304,6 @@ public:
     /// follow-ups. Safe to call from any thread.
     bool queueFollowup(const std::string& text);
 
-    /// Discard any queued mid-turn follow-ups. Safe to call from any thread.
-    void clearPendingFollowups();
-
     /// Drain and return any queued mid-turn follow-ups that were never read.
     /// Safe to call from any thread.
     std::vector<std::string> takePendingFollowups();
@@ -381,6 +378,10 @@ public:
     /// Called after every model call and tool call of a turn, as it happens,
     /// so a turn that is killed or hangs still leaves a record.
     void setStepLogger(std::function<void(const json&)> logger) { stepLogger_ = std::move(logger); }
+
+    /// Give the step logger the line for a tool a host ran itself, outside any turn (step 0).
+    /// `result` is what the tool returned, already masked. Does nothing without a logger.
+    void logHostToolCall(const std::string& name, const json& args, const json& result, double wallSeconds);
 
     /// Seconds one model request may take, asked before each request; unset = the client's own limit.
     void setRequestTimeout(std::function<int()> seconds) { requestTimeout_ = std::move(seconds); }
@@ -978,9 +979,6 @@ private:
     StepCalls step_;
 
     AgentState executionState_ = AgentState::PLANNING;
-    json currentPlan_;
-    int currentStep_ = 0;
-    int totalPlanSteps_ = 0;
     int planIterations_ = 0;
 
     struct ServerModelInfo {
@@ -992,7 +990,6 @@ private:
     };
     std::optional<ServerModelInfo> lookupServerModel(const AgentConfig& cfg);
 
-    std::vector<std::string> errorHistory_;
     std::vector<ToolCallRecord> turnToolCalls_;
     std::string turnRequest_;
     mutable std::mutex serverModelInfoMutex_;

@@ -37,6 +37,8 @@
 
 namespace gaia {
 
+class TurnMarker;
+
 class GaiaAgent : public Agent {
 public:
     struct Options {
@@ -800,6 +802,9 @@ private:
     HelperTotals helperTotals_;
 
     void registerVisionTool(std::shared_ptr<const Workspace> ws);
+
+    // Held while a turn runs: another gaiacpp holds off its idle review meanwhile.
+    std::shared_ptr<TurnMarker> turnMarker_;
 };
 
 } // namespace gaia
