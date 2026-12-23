@@ -620,10 +620,11 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
 json StdioServer::switchableModels() { return switchableChatModels(agent_); }
 
 json switchableChatModels(GaiaAgent& agent) {
-    static const std::set<std::string> notChat = {"embeddings", "image", "reranker", "reranking", "transcription",
-                                                  "realtime-transcription", "tts", "audio-generation",
-                                                  "voice-design", "classification", "upscaling", "3d",
-                                                  "video", "image-to-video"};
+    // The same labels as NON_CHAT_LABELS in src/gaia/installer/model_choice.py, pinned by a test.
+    static const std::set<std::string> notChat = {"embeddings", "embedding", "image", "reranker", "reranking",
+                                                  "audio", "transcription", "realtime-transcription", "tts", "stt",
+                                                  "audio-generation", "voice-design", "classification", "upscaling",
+                                                  "3d", "video", "image-to-video"};
     const json catalog = agent.lemonade().listModels(true);
     if (!catalog.is_object() || !catalog.contains("data") || !catalog["data"].is_array()) {
         throw std::runtime_error("its model list had no 'data' array");
@@ -636,13 +637,14 @@ json switchableChatModels(GaiaAgent& agent) {
         if (!cloud && m.contains("downloaded") && m["downloaded"].is_boolean() && !m["downloaded"].get<bool>()) continue;
         bool chat = true;
         if (m.contains("labels") && m["labels"].is_array()) {
-            bool saysChat = false, saysOther = false;
+            bool saysChat = false, saysOther = false, oneMessageOnly = false;
             for (const auto& l : m["labels"]) {
                 if (!l.is_string()) continue;
                 saysChat = saysChat || l.get<std::string>() == "chat";
                 saysOther = saysOther || notChat.count(l.get<std::string>()) > 0;
+                oneMessageOnly = oneMessageOnly || l.get<std::string>() == "single-turn";
             }
-            chat = saysChat || !saysOther;
+            chat = !oneMessageOnly && (saysChat || !saysOther);
         }
         if (chat) ids.push_back(id);
     }
