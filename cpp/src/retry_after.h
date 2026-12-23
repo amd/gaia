@@ -45,10 +45,11 @@ inline void gmtimeUtc(std::time_t at, std::tm* out) {
 #endif
 }
 
-//: Seconds a Retry-After value asks for, capped at kMaxWaitSec, or nullopt when
+//: Seconds a Retry-After value asks for, capped at `maxSec`, or nullopt when
 //: it is neither delay-seconds nor a whole, real HTTP-date (RFC 7231 section
 //: 7.1.1.1). A date already past means retry now: 0.
-inline std::optional<int> retryAfterSeconds(const std::string& raw, std::time_t now) {
+inline std::optional<int> retryAfterSeconds(const std::string& raw, std::time_t now,
+                                            int maxSec = kMaxWaitSec) {
     const std::string value = detail::trim(raw);
     if (value.empty()) return std::nullopt;
     const bool digits = std::all_of(value.begin(), value.end(), [](unsigned char c) {
@@ -56,7 +57,7 @@ inline std::optional<int> retryAfterSeconds(const std::string& raw, std::time_t 
     });
     if (digits) {
         const long long secs = std::strtoll(value.c_str(), nullptr, 10);
-        return static_cast<int>(std::min<long long>(secs, kMaxWaitSec));
+        return static_cast<int>(std::min<long long>(secs, maxSec));
     }
     for (const char* format : {"%a, %d %b %Y %H:%M:%S GMT",   // IMF-fixdate
                                "%A, %d-%b-%y %H:%M:%S GMT",   // RFC 850
@@ -86,7 +87,7 @@ inline std::optional<int> retryAfterSeconds(const std::string& raw, std::time_t 
             continue;
         }
         const long long diff = static_cast<long long>(at) - static_cast<long long>(now);
-        return diff <= 0 ? 0 : static_cast<int>(std::min<long long>(diff, kMaxWaitSec));
+        return diff <= 0 ? 0 : static_cast<int>(std::min<long long>(diff, maxSec));
     }
     return std::nullopt;
 }
