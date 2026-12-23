@@ -2005,6 +2005,7 @@ const messages: Messages = {
     'prompt.files.more': 'Weitere Optionen',
     'prompt.always.newFiles': 'neue Dateien in {folder}',
     'prompt.always.reading': 'Dateien in {folder} lesen',
+    'prompt.always.browser': 'GAIA Browser auf {site} verwenden',
     'prompt.path.title.files': 'GAIA diese Dateien nutzen lassen?',
     'prompt.path.askFiles': 'GAIA möchte diese {n} Dateien nutzen. Dieser Chat kann noch nicht darauf zugreifen. Für diesen Chat erlauben?',
     'prompt.files.added': 'Am Ende hinzugefügt',

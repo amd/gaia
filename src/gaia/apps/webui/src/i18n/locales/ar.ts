@@ -2234,6 +2234,7 @@ const messages: Messages = {
     'prompt.files.more': 'خيارات أخرى',
     'prompt.always.newFiles': 'الملفات الجديدة في {folder}',
     'prompt.always.reading': 'قراءة الملفات في {folder}',
+    'prompt.always.browser': 'استخدام ⁦GAIA Browser⁩ على {site}',
     'prompt.path.title.files': 'هل تسمح لـ GAIA باستخدام هذه الملفات؟',
     'prompt.path.askFiles': 'يريد GAIA استخدام هذه الملفات ({n}). لا تستطيع هذه المحادثة الوصول إليها بعد. هل تسمح بها في هذه المحادثة؟',
     'prompt.files.added': 'يُضاف إلى النهاية',
