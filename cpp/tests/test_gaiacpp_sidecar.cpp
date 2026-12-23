@@ -1491,7 +1491,7 @@ TEST_F(GaiacppSidecar, VersionReportsWhatTheLaunchFlagsSet) {
 
 // Where the refusals send the user to turn a part back on.
 void expectNamesFeatures(const std::string& said) {
-    EXPECT_NE(said.find("Features"), std::string::npos) << said;
+    EXPECT_NE(said.find("Abilities"), std::string::npos) << said;
     EXPECT_NE(said.find("/features"), std::string::npos) << said;
 }
 

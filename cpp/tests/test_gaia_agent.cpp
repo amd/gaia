@@ -5784,7 +5784,7 @@ TEST(GaiaAgentTest, DocumentSearchOffLeavesOutItsToolsAndRefusesACallWithWhereTo
         EXPECT_EQ(refused.value("status", ""), "error") << refused.dump();
         const std::string why = refused.value("error", "");
         EXPECT_NE(why.find("Document search is turned off"), std::string::npos) << name << ": " << why;
-        EXPECT_NE(why.find("Settings \xE2\x80\xBA Features"), std::string::npos) << why;
+        EXPECT_NE(why.find("Settings \xE2\x80\xBA Abilities"), std::string::npos) << why;
         EXPECT_NE(why.find("/features"), std::string::npos) << why;
     }
     EXPECT_NE(system.find("Document search is off for this run"), std::string::npos) << system;
@@ -5819,7 +5819,7 @@ TEST(GaiaAgentTest, ImageReadingOffLeavesOutAnalyzeImageAndRefusesACallWithWhere
     EXPECT_EQ(refused.value("status", ""), "error") << refused.dump();
     const std::string why = refused.value("error", "");
     EXPECT_NE(why.find("Image reading is turned off"), std::string::npos) << why;
-    EXPECT_NE(why.find("Settings \xE2\x80\xBA Features"), std::string::npos) << why;
+    EXPECT_NE(why.find("Settings \xE2\x80\xBA Abilities"), std::string::npos) << why;
     EXPECT_NE(why.find("/features"), std::string::npos) << why;
     EXPECT_EQ(mock.receivedBodies().size(), 1u) << "a refused call never reaches a model";
 }
