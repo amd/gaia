@@ -68,6 +68,7 @@ from fastapi.responses import Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from gaia.config import gaia_agents_dir
+from gaia.daemon.relay_headers import REQUEST_DROP, RESPONSE_DROP
 from gaia.daemon.sidecars.errors import (
     SidecarError,
     SidecarNotRunningError,
@@ -91,33 +92,6 @@ TERMINAL_TYPES = frozenset({"final", "error"})
 
 #: Methods the relay accepts — everything a sidecar route can serve.
 RELAY_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
-
-# Hop-by-hop headers never forwarded in either direction (RFC 9110 §7.6.1).
-_HOP_BY_HOP = frozenset(
-    {
-        "connection",
-        "keep-alive",
-        "proxy-authenticate",
-        "proxy-authorization",
-        "te",
-        "trailers",
-        "transfer-encoding",
-        "upgrade",
-    }
-)
-# Request headers the relay owns: host (rewritten by httpx), authorization
-# (client token swapped for the sidecar bearer), content-length (recomputed),
-# accept-encoding (forced to identity so relayed bytes stay uncompressed and
-# the SSE watcher can read them).
-_REQUEST_DROP = _HOP_BY_HOP | {
-    "host",
-    "authorization",
-    "content-length",
-    "accept-encoding",
-}
-# Response headers the relay owns: length/encoding are recomputed for the
-# (decoded) body; date/server would duplicate uvicorn's own.
-_RESPONSE_DROP = _HOP_BY_HOP | {"content-length", "content-encoding", "date", "server"}
 
 # Cap on the watcher's partial-frame buffer: a stream that never frames (not
 # SSE-shaped after all) must not grow memory without bound. Far above any
@@ -521,7 +495,7 @@ def build_relay_router(token: str, registry, turns: Optional[RelayTurns] = None)
             upstream_headers = {
                 k: v
                 for k, v in request.headers.items()
-                if k.lower() not in _REQUEST_DROP
+                if k.lower() not in REQUEST_DROP
             }
             upstream_headers["Authorization"] = f"Bearer {bearer}"
             upstream_headers["Accept-Encoding"] = "identity"
@@ -558,7 +532,7 @@ def build_relay_router(token: str, registry, turns: Optional[RelayTurns] = None)
 
         content_type = upstream.headers.get("content-type", "")
         response_headers = {
-            k: v for k, v in upstream.headers.items() if k.lower() not in _RESPONSE_DROP
+            k: v for k, v in upstream.headers.items() if k.lower() not in RESPONSE_DROP
         }
 
         if not content_type.lower().startswith("text/event-stream"):
