@@ -34,7 +34,8 @@ _PATH = re.compile(
 _OS_BEFORE = {"System ", "Windows ", "Sound "}
 # "Settings › Group › Tab" describes the shape of a path.
 _PLACEHOLDERS = {"Group", "Tab"}
-_OS_PAGES = {"Apps", "Personalization", "System", "Audio", "Privacy & Security"}
+# Also the phone's own Settings app (iOS "Settings › GAIA").
+_OS_PAGES = {"Apps", "Personalization", "System", "Audio", "Privacy & Security", "GAIA"}
 
 
 def _messages(locale: str) -> dict:
