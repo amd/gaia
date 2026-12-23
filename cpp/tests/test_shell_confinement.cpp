@@ -511,7 +511,11 @@ TEST(ShellConfinement, JudgementSeparatesCheckedOpaqueAndOutside) {
         EXPECT_TRUE(judge(divides).outsideWord.empty()) << divides << ": " << judge(divides).outsideWord;
     }
     for (const char* names : {"python3 -c \"print(open('/n/file').read())\"", "python3 -c \"f(1); open('/n')\"",
-                              "python3 -c \"x=1 ;print(open( '/n/file'))\""}) {
+                              "python3 -c \"x=1 ;print(open( '/n/file'))\"",
+                              "python3 -c \"d='x'; print(open(f'{d}/n').read())\"",
+                              "python3 -c \"d='x'; print(open(f'{d}/n/file').read())\"",
+                              "node -e 'const d=\"x\"; require(\"fs\").readFileSync(`${d}/n`)'",
+                              "python3 -c \"print(open(str(p)/n/file))\""}) {
         EXPECT_FALSE(judge(names).outsideWord.empty()) << names;
     }
     EXPECT_FALSE(judge("$(echo curl) http://example.com").hidden.empty());
