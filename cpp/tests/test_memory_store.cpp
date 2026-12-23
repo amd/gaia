@@ -166,15 +166,16 @@ TEST(MemoryStoreTest, ASensitiveMemoryIsListedOnlyWhenTheUsersMessageAsksForIt) 
     reg.executeTool("remember", json{{"fact", "My bike lock code is 4471"}, {"sensitive", true}});
     reg.executeTool("remember", json{{"fact", "My bike is a blue Trek"}});
 
+    const std::string secret = "code is 4471";  // the digits alone also turn up in timestamps
     said = "What do you remember about my bike?";
     const json searched = reg.executeTool("recall", json{{"query", "bike lock code"}});
-    EXPECT_EQ(searched.dump().find("4471"), std::string::npos) << searched.dump();
+    EXPECT_EQ(searched.dump().find(secret), std::string::npos) << searched.dump();
     EXPECT_EQ(searched.value("sensitive_withheld", 0), 1) << searched.dump();
     for (const json& args : {json::object(), json{{"include_sensitive", true}}, json{{"category", "fact"}},
                              json{{"query", " ?! "}}}) {
         const json listed = reg.executeTool("recall", args);
         EXPECT_EQ(listed["count"], 1) << args.dump() << " -> " << listed.dump();
-        EXPECT_EQ(listed.dump().find("4471"), std::string::npos) << listed.dump();
+        EXPECT_EQ(listed.dump().find(secret), std::string::npos) << listed.dump();
         EXPECT_EQ(listed.value("sensitive_withheld", 0), 1) << listed.dump();
         EXPECT_EQ(listed.value("note", ""),
                   "1 sensitive entry not listed. They are listed only when the user's own message asks for "
@@ -187,7 +188,7 @@ TEST(MemoryStoreTest, ASensitiveMemoryIsListedOnlyWhenTheUsersMessageAsksForIt) 
         EXPECT_EQ(listed["count"], 2) << asks;
         EXPECT_FALSE(listed.contains("sensitive_withheld")) << listed.dump();
         const json found = reg.executeTool("recall", json{{"query", "bike lock code"}});
-        EXPECT_NE(found.dump().find("4471"), std::string::npos) << asks << ": " << found.dump();
+        EXPECT_NE(found.dump().find(secret), std::string::npos) << asks << ": " << found.dump();
     }
 
     for (const auto& p : reg.findTool("recall")->parameters) EXPECT_NE(p.name, "include_sensitive");
@@ -195,7 +196,7 @@ TEST(MemoryStoreTest, ASensitiveMemoryIsListedOnlyWhenTheUsersMessageAsksForIt) 
     // With no way to read the user's message, nothing sensitive is listed.
     ToolRegistry bare;
     m.registerTools(bare);
-    EXPECT_EQ(bare.executeTool("recall", json{{"query", "bike lock code"}}).dump().find("4471"), std::string::npos);
+    EXPECT_EQ(bare.executeTool("recall", json{{"query", "bike lock code"}}).dump().find(secret), std::string::npos);
     EXPECT_EQ(bare.executeTool("recall", json{{"include_sensitive", true}})["sensitive_withheld"], 1);
 }
 

@@ -1726,8 +1726,7 @@ std::string unsupportedEffortRemedy(const HttpError& e, const std::string& effor
 
 // A refusal that names the effort or reasoning parameter; `reasoning_content` and the like are the history's.
 bool namesReasoningEffort(const HttpError& e) {
-    std::string said = e.body().empty() ? std::string(e.what()) : e.body();
-    std::transform(said.begin(), said.end(), said.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const std::string said = detail::lowerAscii(e.body().empty() ? std::string(e.what()) : e.body());
     if (said.find("effort") != std::string::npos) return true;
     for (size_t at = said.find("reasoning"); at != std::string::npos; at = said.find("reasoning", at + 1)) {
         const size_t after = at + std::string("reasoning").size();
