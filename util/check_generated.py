@@ -172,6 +172,12 @@ GENERATORS: List[Generator] = [
         "copy the rows of gaia.harnesses into tui/internal/catalog/harnesses.json",
         _harness_catalog,
     ),
+    Generator(
+        "tui-prices",
+        "util/gen_tui_prices.py",
+        "python util/gen_tui_prices.py",
+        [PY, "util/gen_tui_prices.py", "--check"],
+    ),
 ]
 
 #: Scripts with a ``--check`` flag that are not committed-output generators, or are

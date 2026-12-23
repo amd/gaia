@@ -1402,7 +1402,7 @@ func TestAValidationErrorNeverPutsRawJSONOnTheScreen(t *testing.T) {
 // cuts through one and renders mojibake that no trimming repairs.
 func TestTruncationNeverSplitsAMultibyteCharacter(t *testing.T) {
 	// A message whose only content is multibyte, longer than either cap.
-	long := strings.Repeat("Settings → Connections — reconnect. ", 40)
+	long := strings.Repeat("Settings → Connectors — reconnect. ", 40)
 	for name, got := range map[string]string{
 		"firstSentence": firstSentence(strings.ReplaceAll(long, ". ", " ")),
 		"detailSuffix":  detailSuffix(strings.ReplaceAll(long, ". ", " ")),

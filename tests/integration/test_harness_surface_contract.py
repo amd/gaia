@@ -113,22 +113,6 @@ EXPECTED_DIFFERENCES = (
         "docs/cpp/gaia-agent.mdx",
         "`gaiacpp` finds GAIA's own model server once, at start",
     ),
-    Difference(
-        "folder_request",
-        "ui",
-        "gaiacpp",
-        "asks twice: the folder card, then the write (the Python agent asks once)",
-        "docs/cpp/gaia-agent.mdx",
-        "raises the flagship's `allow_path_access` prompt",
-    ),
-    Difference(
-        "folder_request",
-        "stdio",
-        "gaiacpp",
-        "asks twice: the folder prompt, then the write (the Python agent asks once)",
-        "docs/cpp/gaia-agent.mdx",
-        "asks first, with the same `allow_path_access` prompt the Python agent raises",
-    ),
 )
 
 
@@ -386,10 +370,7 @@ def test_write_outside_folder_asks_for_the_folder(world, ask, surface, answer):
     turn = ask(surface, f"{said} please", lambda prompt: answer == "allow")
     folder = [p for p in turn.prompts if is_folder_request(p, target)]
     assert folder, f"no request to use {target}; the agent asked: {turn.prompts}"
-    asks_twice = difference("folder_request", surface, world.harness)
-    assert len(turn.prompts) == (
-        2 if asks_twice and answer == "allow" else 1
-    ), turn.prompts
+    assert len(turn.prompts) == 1, turn.prompts
     if answer == "allow":
         assert target.read_text(encoding="utf-8") == "from the agent"
     else:

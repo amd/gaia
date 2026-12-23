@@ -101,7 +101,6 @@ export function ModelsStep({
 
     return (
         <div className="setup-models" ref={listRef}>
-            <p className="setup-hint">{t('setup.job.lede')}</p>
             <JobModels plan={plan} selection={selection} onSelection={onSelection} disabled={busy} />
             {!cloud && (
                 <button type="button" className="link-btn setup-reset" onClick={() => onSelection(recommendedSelection(plan))} disabled={busy}>

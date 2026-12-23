@@ -1276,6 +1276,13 @@ std::vector<std::pair<int, std::string>> extractPptxPages(const std::string& pat
     return pages;
 }
 
+// A reader's error text for a locked PDF: pdftotext says "Incorrect password",
+// PDFKit "password-protected", others "Encrypted". All mean the same thing.
+bool looksPasswordProtected(const std::string& readerError) {
+    const std::string text = detail::lowerAscii(readerError);
+    return text.find("password") != std::string::npos || text.find("encrypted") != std::string::npos;
+}
+
 // A PDF's pages, read by GAIA itself, in pdftotext's form: a form feed after each page.
 std::string builtinPdfText(const std::string& path) {
     std::ifstream in(fs::u8path(path), std::ios::binary);
@@ -1288,7 +1295,9 @@ std::string builtinPdfText(const std::string& path) {
         throw std::runtime_error("PDF " + path + " has more than " + std::to_string(kMaxExtractBytes >> 20) +
                                  " MB of text; split it before indexing.");
     } catch (const std::runtime_error& e) {
-        throw std::runtime_error("Can't read PDF " + path + ": " + e.what() + ".");
+        std::string why = e.what();
+        if (!why.empty() && why.back() == '.') why.pop_back();
+        throw std::runtime_error("Can't read PDF " + path + ": " + why + ".");
     }
 }
 
@@ -1466,7 +1475,7 @@ std::string MissingDocumentReader::remedy(const std::string& file, const std::st
 #else
            "; on Debian or Ubuntu: sudo apt install poppler-utils) and attach the file again, or switch to "
 #endif
-           "Full-featured (gaiapy), which reads PDFs itself (Settings > Agent in the GAIA app, "
+           "Full-featured (gaiapy), which reads PDFs itself (Settings > Models in the GAIA app, "
            "--agent-program gaiapy in the terminal).";
 }
 
@@ -1534,8 +1543,13 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
                                      " MB of text; split it before indexing.");
         }
         if (r.exitCode != 0) {
+            const std::string readerError = r.stderr_output.substr(0, 300);
+            if (looksPasswordProtected(readerError)) {
+                throw std::runtime_error("Can't read PDF " + path + ": " +
+                                         detail::pdfPasswordProtectedMessage());
+            }
             throw std::runtime_error("Can't read PDF " + path + ": " + reader +
-                                     " failed: " + r.stderr_output.substr(0, 300));
+                                     " failed: " + readerError);
         }
         size_t start = 0;
         int page = 1;

@@ -328,7 +328,7 @@ on the same machine, so no stored timings go stale. The job summary has the tabl
 Prompt size is also gated on every pull request: `GaiaAgentTest.TheFixedPromptStaysWithinItsBudget`
 in gaiacpp's unit tests fails when the system prompt and tool list grow past their budget.
 `test_the_bundled_catalogue_stays_within_its_budget` does the same for the bundled skills'
-catalogue, which both harnesses send.
+catalogue sent by the native agent.
 Raise the budget only with a reason in the PR.
 
 ### What Claude spent
@@ -382,28 +382,26 @@ measurements remain visible as warnings and the comparison judges measured resul
 
 A scorecard records the local model the agent ran (`config.agent_model`), the Claude
 model that drove and judged it (`config.model`), and the harness that answered as GAIA
-(`config.harness`: `gaiapy`, or `gaiacpp` when the backend's `flagship_agent` chose it).
+(`config.harness`). Current flagship runs use `gaiacpp`. Historical Python runs use `gaiapy`.
 `--compare` refuses to diff two scorecards that differ in any of the three, because
 every delta would partly be the swap. It reads the baseline's from the `meta.json` in its
 directory when there is one; a baseline or scorecard that records no harness ran
 `gaiapy`, and one whose harness the backend couldn't report (`unknown`) compares with
 nothing.
 
-To score gaiacpp, run a lane on it; each category's GAIA home then runs it:
+To score the native binary in an isolated GAIA home per category, run a lane with its path.
 
 ```bash
 python util/run_eval_lane.py --lane <lane> --harness gaiacpp --harness-binary path/to/gaiacpp
 ```
 
-`eval_flagship.yml` scores gaiacpp, the flagship, by default: on release-candidate tags, on the weekly backlog, and on a dispatch that leaves `harness` unset. To A/B a PR in CI on the Strix Halo pool, dispatch it on the PR branch (and optionally pass `categories` or `tier=smoke`); pass `harness=gaiapy` to score the Python harness instead:
+`eval_flagship.yml` evaluates `gaiacpp` on release-candidate tags, on the weekly backlog and on manual dispatch. To test a PR on the Strix Halo pool, dispatch it on the branch. Use `categories` or `tier=smoke` to narrow the run.
 
 ```bash
 gh workflow run eval_flagship.yml --ref <branch> -f tier=smoke
 ```
 
-The outcome tasks (`gaia eval tasks`) in the same workflow still run on gaiapy, because their expectations were measured there.
-
-For a gaiacpp run, the workflow builds `gaiacpp` from the checked-out ref, sets `GAIA_GAIACPP_PATH`, pins `flagship_agent` to `gaiacpp` in each category's isolated GAIA home, and compares against the `gaiacpp` baseline directory in `eval/ci_tiers.json` (`harness_baselines`).
+The workflow builds `gaiacpp` from the checked-out ref, sets `GAIA_GAIACPP_PATH` and compares against the `gaiacpp` baseline directory in `eval/ci_tiers.json` (`harness_baselines`). The legacy `gaiapy` launcher also calls the native binary. A historical Python scorecard stays separate even if the same model ran it.
 
 | `--compare` exit | Meaning |
 |---|---|
@@ -753,7 +751,7 @@ gaia eval tasks report runs/cc-opus runs/gaia-glm runs/cc-glm --out runs/report
 
 | Flag | What it does |
 |---|---|
-| `--harness gaia\|claude-code\|gaiacpp` | The agent under test: the flagship GaiaAgent, or Claude Code driven as `claude -p --output-format stream-json --dangerously-skip-permissions --no-session-persistence`. `gaiacpp` runs the native agent through `gaiacpp --stdio`, the one mode that reports each tool call: the binary on PATH, or the one `GAIA_BENCH_GAIACPP` names. Its file tools stay inside the task folder whatever `--full-access` says. A shell command it asks about (it asks before one it can't check, such as `python -m pytest` or `gh`) is approved, as the other two harnesses run theirs unasked; a request to leave the task folder is not. It goes through the same gateway, time limit and grader |
+| `--harness gaia\|claude-code\|gaiacpp` | Both `gaia` and `gaiacpp` select the native agent over `gaiacpp --stdio`. Set `GAIA_BENCH_GAIACPP` to test a particular build. Otherwise GAIA locates its verified native binary. The driver approves shell checks within the task and refuses requests to expand folder access. The `claude-code` option drives Claude Code through `claude -p` with the same gateway, time limit and grader. |
 | `--repeats N` | Runs the suite N times into `<out>/r1`, `<out>/r2`… One run is noise: two Claude Code runs on one model have differed by 2× in wall time. |
 | `--tasks a,b` | Only these tasks of the suite. |
 | `--run-timeout S` | The wall-clock cap per task, the same for every harness (default 1800 s). A cap that binds measures the cap, not the model. |

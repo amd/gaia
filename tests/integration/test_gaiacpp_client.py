@@ -732,7 +732,10 @@ def test_verbose_history_is_only_in_stdout(pc):
     assert "conversation" not in json.loads(log.read_text(encoding="utf-8"))
 
 
-def test_independent_drafts_and_merge_run_native(pc, monkeypatch, capsys, model_server):
+@pytest.mark.parametrize("fmt", ["json", "stream-json"])
+def test_independent_drafts_and_merge_run_native(
+    pc, monkeypatch, capsys, model_server, fmt
+):
     from gaia import print_mode
 
     work, common = pc
@@ -746,14 +749,20 @@ def test_independent_drafts_and_merge_run_native(pc, monkeypatch, capsys, model_
         "please say hello",
         model=MODEL,
         attempts=2,
-        output_format="json",
+        output_format=fmt,
+        quiet=fmt == "stream-json",
         verbose=True,
         no_web=True,
         no_skills=True,
     )
     captured = capsys.readouterr()
     assert code == 0, captured
-    result = json.loads(captured.out)
+    *steps, result = [json.loads(line) for line in captured.out.splitlines()]
+    if fmt == "stream-json":
+        assert steps and all(step["schema"] == "gaiacpp.step/1" for step in steps)
+        assert "independent attempts" not in captured.err
+    else:
+        assert not steps
     assert result["result"] == "Hello from the scripted model."
     assert [a["status"] for a in result["attempts"]] == ["success", "success"]
     assert result["conversation"][-1]["content"] == result["result"]

@@ -80,6 +80,82 @@ describe("trusted input", () => {
     expect(reply).toMatchObject({ tabId: host.activeTabId, url: "http://127.0.0.1:5000/form.html" });
   });
 
+  test("the page is watched for the press before it is sent, and asked after the release", async () => {
+    const { host, wc, cdp } = makeHost();
+    pageSays(wc, POINT);
+    await host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
+    const calls = wc.mainFrame.executeJavaScript.mock;
+    const armAt = calls.calls.findIndex(([code]) => code.includes('addEventListener("pointerdown"'));
+    const askAt = calls.calls.findIndex(([code]) => code.includes("typeof window[key]"));
+    const sends = cdp.send.mock;
+    const pressAt = sends.calls.findIndex(([m, p]) => m === "Input.dispatchMouseEvent" && p.type === "mousePressed");
+    const releaseAt = sends.calls.findIndex(([m, p]) => m === "Input.dispatchMouseEvent" && p.type === "mouseReleased");
+    expect(armAt).toBeGreaterThanOrEqual(0);
+    expect(calls.invocationCallOrder[armAt]).toBeLessThan(sends.invocationCallOrder[pressAt]);
+    expect(calls.invocationCallOrder[askAt]).toBeGreaterThan(sends.invocationCallOrder[releaseAt]);
+  });
+
+  const pageNeverSeesThePress = (wc) =>
+    wc.mainFrame.executeJavaScript.mockImplementation((code) =>
+      Promise.resolve(code.includes("scrollIntoView") ? POINT : code.includes("typeof window[key]") ? false : true)
+    );
+
+  test("a click the page never sees in an open window fails, naming a covered element, and may be retried", async () => {
+    const { host, wc, cdp } = makeHost();
+    pageNeverSeesThePress(wc);
+    await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).rejects.toMatchObject({
+      code: "not_actionable",
+      message: expect.stringMatching(/observe the page again, close anything covering the element/),
+    });
+    expect(host.listTabs("chat-1")).not.toHaveProperty("windowNeeded");
+    cdp.send.mockClear();
+    pageSays(wc, POINT);
+    await host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
+    expect(inputSent(cdp)).toHaveLength(3);
+  });
+
+  test.each([
+    ["in the tray", (win) => win.hide(), (win) => win.show()],
+    ["minimized", (win) => win.minimize(), (win) => win.restore()],
+  ])("a click the page never sees while the window is %s stops clicks and typing until it is opened", async (_where, hide, open) => {
+    const { host, wc, cdp } = makeHost();
+    hide(host.window);
+    pageNeverSeesThePress(wc);
+    const stopped = { code: "window_hidden", message: expect.stringMatching(/open the GAIA window[\s\S]*Don't try again until/) };
+    await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).rejects.toMatchObject(stopped);
+    expect(host.listTabs("chat-1")).toMatchObject({ windowNeeded: true });
+
+    cdp.send.mockClear();
+    await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).rejects.toMatchObject(stopped);
+    await expect(host.agentAct("chat-1", null, { kind: "fill", text: "a", pressEnter: false }, TARGET, APP)).rejects.toMatchObject(stopped);
+    expect(inputSent(cdp)).toEqual([]);
+
+    // Opened once is enough, even if it is hidden again before the next click.
+    open(host.window);
+    hide(host.window);
+    expect(host.listTabs("chat-1")).not.toHaveProperty("windowNeeded");
+    pageSays(wc, POINT);
+    await host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
+    expect(inputSent(cdp)).toHaveLength(3);
+  });
+
+  test("a hidden window alone doesn't stop a click the page does get", async () => {
+    const { host, wc } = makeHost();
+    host.window.hide();
+    pageSays(wc, POINT);
+    await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).resolves.toMatchObject({ tabId: host.activeTabId });
+  });
+
+  test("a click that navigates the page away still counts as landed", async () => {
+    const { host, wc } = makeHost();
+    wc.mainFrame.executeJavaScript.mockImplementation((code) =>
+      code.includes("typeof window[key]")
+        ? Promise.reject(new Error("Render frame was disposed before WebFrameMain could be accessed"))
+        : Promise.resolve(code.includes("scrollIntoView") ? POINT : true)
+    );
+    await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).resolves.toMatchObject({ tabId: host.activeTabId });
+  });
+
   test("typing clicks into the field, selects what it held, and inserts the text", async () => {
     const { host, wc, cdp } = makeHost();
     pageSays(wc, { ...POINT, tag: "input", type: "email" });

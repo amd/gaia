@@ -14,6 +14,7 @@ on:
     branches: [ main ]
     paths:
       - '.github/workflows/test_gaia_agent.yml'
+      - '.github/actions/setup-venv/**'
       - '.github/workflows/build_gaiapy.yml'
       # test_check_wheel_starter_skills.py reads this build action.
       - '.github/actions/build-agent-wheel/**'
@@ -27,6 +28,9 @@ on:
       # test_flagship_ci.py checks this filter with the CI path guard's matcher.
       - 'util/check_ci_path_coverage.py'
       - 'hub/agents/gaia/python/**'
+      # test_skill_suggestions.py reads the advice cases shared with gaiacpp.
+      - 'cpp/tests/fixtures/advice_requests.json'
+      - 'cpp/agents/gaiacpp/main.cpp'
       - 'hub/agents/gaia/CAPABILITY_MATRIX.md'
       # ChatAgent's tests, moved here in #6099, reuse its characterization harness.
       - 'tests/unit/test_profilespec_characterization.py'
@@ -94,6 +98,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - '.github/workflows/test_gaia_agent.yml'
+      - '.github/actions/setup-venv/**'
       - '.github/workflows/build_gaiapy.yml'
       # test_check_wheel_starter_skills.py reads this build action.
       - '.github/actions/build-agent-wheel/**'
@@ -107,6 +112,9 @@ on:
       # test_flagship_ci.py checks this filter with the CI path guard's matcher.
       - 'util/check_ci_path_coverage.py'
       - 'hub/agents/gaia/python/**'
+      # test_skill_suggestions.py reads the advice cases shared with gaiacpp.
+      - 'cpp/tests/fixtures/advice_requests.json'
+      - 'cpp/agents/gaiacpp/main.cpp'
       - 'hub/agents/gaia/CAPABILITY_MATRIX.md'
       # ChatAgent's tests, moved here in #6099, reuse its characterization harness.
       - 'tests/unit/test_profilespec_characterization.py'
@@ -195,7 +203,9 @@ jobs:
           python-version: '3.12'
 
       - name: Install uv
-        run: curl -LsSf https://astral.sh/uv/install.sh | sh
+        uses: ./.github/actions/setup-venv
+        with:
+          uv-only: 'true'
 
       - name: Install dependencies
         run: |

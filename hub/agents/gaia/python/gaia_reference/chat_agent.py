@@ -2262,7 +2262,7 @@ class ChatAgent(
                 message += (
                     " Asked for a new skill: say this model can't find or install "
                     "skills; a larger model can (the user picks one in the model "
-                    "list), or the user adds one in Settings > Skills > Add skills."
+                    "list), or the user adds one in Settings > Abilities > Skills > Add skills."
                 )
             return {
                 "status": "success",

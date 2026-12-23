@@ -284,7 +284,9 @@ func (c *Client) request(ctx context.Context, method, path string, data any, res
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return ErrUnreachable
+		// Keep the transport's own words: a refused connection, a bad
+		// address and a timeout are different problems to chase.
+		return fmt.Errorf("%w: %v", ErrUnreachable, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

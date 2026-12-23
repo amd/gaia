@@ -12,6 +12,7 @@ stops the job while what it added stays (#10930).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import sqlite3
 import threading
@@ -114,11 +115,9 @@ class TestLifecycle:
         gate.hold.set()
 
         with patch("gaia.ui.server._index_document", gate):
-            started = time.monotonic()
+            # No file is released yet, so a request that waited for one never returns.
             job = _start(client, folder)
-            took = time.monotonic() - started
 
-            assert took < 2.0
             assert job["state"] == "running" and job["total"] == 3
             assert set(_states(job).values()) <= {"queued", "extracting"}
             assert job["job_id"]
@@ -302,6 +301,39 @@ class TestCancel:
         resp = client.post(f"/api/documents/index-jobs/{job_id}/cancel")
         assert resp.status_code == 409
         assert client.post("/api/documents/index-jobs/nope/cancel").status_code == 404
+
+
+class TestAJobThatBreaks:
+    def test_an_error_outside_any_file_ends_the_job_failed_and_frees_the_next(
+        self, home, client, monkeypatch
+    ):
+        _files(home / "one", ["a.txt", "b.txt"])
+        _files(home / "two", ["c.txt"])
+
+        @contextlib.contextmanager
+        def embedder_fails():
+            raise RuntimeError("embedder could not load")
+            yield  # pylint: disable=unreachable
+
+        with monkeypatch.context() as m:
+            m.setattr(helpers, "one_embedder_load", embedder_fails)
+            job = _wait(client, _start(client, home / "one")["job_id"])
+
+        assert job["state"] == "failed"
+        assert job["error"] == "embedder could not load"
+        assert _states(job) == {"a.txt": "failed", "b.txt": "failed"}
+        assert {f["error"] for f in job["files"]} == {"embedder could not load"}
+        # The dialog's "failed after {done} of {total}" counts only files it tried.
+        assert (job["indexed"], job["failed"], job["errors"]) == (0, 0, [])
+        # The files it never reached can be retried, with the reason.
+        library = _library(client)
+        for name in ("a.txt", "b.txt"):
+            assert library[name]["indexing_status"] == "failed"
+            assert library[name]["last_error"] == "embedder could not load"
+
+        with patch("gaia.ui.server._index_document", _Gate()):
+            second = _start(client, home / "two")
+            assert _wait(client, second["job_id"])["state"] == "done"
 
 
 class _EmbedsNothing(rag_sdk.RAGSDK):

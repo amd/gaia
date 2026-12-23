@@ -3,9 +3,11 @@
 """``gaia -p``: run the flagship agent once, headless, and print the answer.
 
 The scriptable counterpart of ``claude -p``. stdout carries only the answer
-(``--output-format text``) or one JSON object (``--output-format json``);
+(``--output-format text``), one JSON object (``--output-format json``), or one
+JSON line per step then the final record (``--output-format stream-json``);
 progress, logs and failure reasons go to stderr. The exit code is 0 when the
-turn succeeded and 1 otherwise.
+turn succeeded and 1 otherwise. ``--quiet`` drops the stderr trace; a failure
+still prints its one line there.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ from gaia.utils.download_tally import DownloadTally
 
 log = get_logger(__name__)
 
-OUTPUT_FORMATS = ("text", "json")
+OUTPUT_FORMATS = ("text", "json", "stream-json")
 
 # How long a turn told to stop at its time limit gets to wind down before it is
 # abandoned: a model call already sent does not hear the stop.
@@ -274,9 +276,13 @@ def _describe(exc: BaseException) -> str:
 def _emit_failure(
     output_format: str, message: str, code: int = 1, kind: str = "setup"
 ) -> int:
-    """Report a run that never produced a turn, in the shape stdout promises."""
+    """Report a run that never produced a turn, in the shape stdout promises.
+
+    The stderr line prints even under ``--quiet``: quiet drops the trace, never
+    the reason a run failed.
+    """
     message = _cli(message)
-    if output_format == "json":
+    if output_format in ("json", "stream-json"):
         print(
             json.dumps(
                 {
@@ -312,6 +318,7 @@ def run(
     no_skills: bool = False,
     yes: bool = False,
     binary=None,
+    quiet: bool = False,
 ) -> int:
     """Run one headless turn and print its result. Returns the exit code.
 
@@ -332,7 +339,7 @@ def run(
     route = settings = None
     try:
         text = read_prompt(prompt)
-        model, route, settings = _route(text, model, base_url, yes)
+        model, route, settings = _route(text, model, base_url, yes, quiet=quiet)
         if route is not None:
             _model_on_disk(
                 model, base_url, setting=_routed_setting(settings, model), yes=yes
@@ -349,6 +356,8 @@ def run(
             no_web=no_web,
             no_skills=no_skills,
             yes=yes,
+            quiet=quiet,
+            stream_steps=output_format == "stream-json",
         )
         record = (
             _run_with_attempts(text, attempts, **turn)
@@ -377,7 +386,7 @@ def run(
             kind=failure_kind(exc),
         )
 
-    if output_format == "json":
+    if output_format in ("json", "stream-json"):
         print(json.dumps(record, ensure_ascii=False))
     elif not record["is_error"] or (
         record["result"] and record["result"] != record.get("error")
@@ -433,7 +442,8 @@ def _run_with_attempts(text: str, attempts: int, **turn: Any) -> Dict[str, Any]:
         flags.append("--no-web")
     if turn["no_skills"]:
         flags.append("--no-skills")
-    print(f"gaia -p: running {attempts} independent attempts…", file=sys.stderr)
+    if not turn.get("quiet"):
+        print(f"gaia -p: running {attempts} independent attempts…", file=sys.stderr)
     final_prompt, records, scratch = run_attempts(text, attempts, flags)
     try:
         record = _run_turn(final_prompt, extra_paths=[str(scratch)], **turn)
@@ -448,7 +458,14 @@ def _run_with_attempts(text: str, attempts: int, **turn: Any) -> Dict[str, Any]:
     return record
 
 
-def _route(text: str, model: Optional[str], base_url: Optional[str], yes: bool = False):
+def _route(
+    text: str,
+    model: Optional[str],
+    base_url: Optional[str],
+    yes: bool = False,
+    *,
+    quiet: bool = False,
+):
     """``(model to run, route, settings)``: the hybrid router's pick, else
     *model* and two Nones.
 
@@ -473,7 +490,11 @@ def _route(text: str, model: Optional[str], base_url: Optional[str], yes: bool =
         if route.classified
         else route.reason
     )
-    print(f"gaia -p: hybrid runs this turn on {route.model} ({label})", file=sys.stderr)
+    if not quiet:
+        print(
+            f"gaia -p: hybrid runs this turn on {route.model} ({label})",
+            file=sys.stderr,
+        )
     if route.notice:
         print(f"⚠️  gaia -p: {_cli(route.notice)}", file=sys.stderr)
     elif route.fix:
@@ -800,6 +821,8 @@ def _run_turn(
     no_web: bool = False,
     no_skills: bool = False,
     yes: bool = False,
+    quiet: bool = False,
+    stream_steps: bool = False,
 ) -> Dict[str, Any]:
     from gaia.gaiacpp_client import find_gaiacpp
     from gaia.gaiacpp_client.oneshot import run_record
@@ -807,7 +830,8 @@ def _run_turn(
     binary = find_gaiacpp(binary)
     model = _model_on_disk(model, base_url, yes=yes)
     reached = _start_server(model, base_url)
-    argv = [str(binary), "-p", "--output-format", "json", "--model", model]
+    fmt = "stream-json" if stream_steps else "json"
+    argv = [str(binary), "-p", "--output-format", fmt, "--model", model]
     if base_url or reached:
         argv += ["--base-url", base_url or reached]
     if max_steps:
@@ -822,6 +846,8 @@ def _run_turn(
         argv.append("--no-skills")
     if verbose:
         argv.append("--verbose")
+    if quiet:
+        argv.append("--quiet")
     if full_access:
         _warn_full_access()
         argv += ["--full-access", "--dangerously-skip-permissions"]
@@ -833,8 +859,13 @@ def _run_turn(
         argv.append("--deny-gated")
     for path in extra_paths or ():
         argv += ["--allow-dir", path]
+
+    def write_step(event):
+        print(json.dumps(event, ensure_ascii=False), flush=True)
+
     result = run_record(
         argv,
+        on_step=write_step if stream_steps else None,
         prompt=text,
         timeout=time_limit + HARD_STOP_GRACE_S if time_limit else None,
     )

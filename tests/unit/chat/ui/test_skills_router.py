@@ -395,7 +395,7 @@ def test_a_link_with_nothing_behind_it_names_no_terminal_command(
     message = detail["message"]
     assert "gaia skill" not in message
     assert "skills folder inside .gaia" in message
-    # The user is already in Settings > Skills, and the list reloads on focus.
+    # The user is already in Settings > Abilities > Skills, and the list reloads on focus.
     assert "reopen" not in message
 
 

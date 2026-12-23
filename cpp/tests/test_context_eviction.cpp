@@ -138,7 +138,12 @@ TEST(ContextEviction, AReusedCallIdDoesNotAgeTheNewerResult) {
 
 TEST(ContextEviction, AutoIsOnLocallyAndByPriceWhenHosted) {
     EXPECT_TRUE(resolveContextEviction("auto", "Gemma-4-E4B-it-GGUF", false));
-    EXPECT_TRUE(resolveContextEviction("auto", "fireworks.kimi-k2p7-code", true));
+    EXPECT_TRUE(resolveContextEviction("auto", "fireworks.kimi-k3", true));
+    EXPECT_TRUE(resolveContextEviction("auto", "fireworks.accounts/fireworks/routers/kimi-k3-fast", true));
+    EXPECT_TRUE(resolveContextEviction("auto", "fireworks.minimax-m3", true));
+    EXPECT_TRUE(resolveContextEviction("auto", "fireworks.nemotron-3-ultra-nvfp4", true));
+    EXPECT_TRUE(resolveContextEviction("auto", "fireworks.qwen3p8-max", true));
+    EXPECT_FALSE(resolveContextEviction("auto", "fireworks.hy4-flash", true));
     EXPECT_FALSE(resolveContextEviction("auto", "fireworks.deepseek-v4p1-flash", true));
     EXPECT_FALSE(resolveContextEviction("auto", "amd.DeepSeek-V4.1-Flash", true));
     EXPECT_TRUE(resolveContextEviction("on", "amd.DeepSeek-V4.1-Flash", true));

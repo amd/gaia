@@ -91,6 +91,20 @@ describe('adding a folder from the library', () => {
         expect(useChatStore.getState().draftDocumentIds).toEqual(['doc-a', 'doc-b']);
     });
 
+    it('says which file of a folder could not be attached to the chat', async () => {
+        useChatStore.setState({ currentSessionId: 's1', sessions: [{ id: 's1', title: 'Budget', document_ids: [] } as never] });
+        mockedApi.indexFolder.mockResolvedValue(DONE);
+        mockedApi.attachDocument.mockImplementation(async (_session, id) => {
+            if (id === 'doc-b') throw new Error('API 500');
+        });
+        render(<DocumentLibrary />);
+
+        submitPath('C:\\reports');
+        const alert = await screen.findByRole('alert');
+        expect(stripIsolates(alert.textContent ?? '')).toContain("Couldn't attach b.txt to “Budget”: API 500");
+        expect(useChatStore.getState().sessions[0].document_ids).toEqual(['doc-a']);
+    });
+
     it('stops the job from its button and says what was kept', async () => {
         let report: (j: IndexJob) => void = () => {};
         let finish: (j: IndexJob) => void = () => {};
@@ -113,6 +127,32 @@ describe('adding a folder from the library', () => {
         const notice = await screen.findByRole('status');
         expect(stripIsolates(notice.textContent ?? '')).toContain('Stopped after 1 of 2 files; the ones added stay.');
         expect(notice.textContent).toContain('Added 1 file from "reports".');
+    });
+
+    it('ends a job that failed as a whole with its reason, not a spinner', async () => {
+        let finish: (j: IndexJob) => void = () => {};
+        mockedApi.indexFolder.mockImplementation((_folder, _recursive, onProgress) => {
+            onProgress?.(RUNNING);
+            return new Promise<IndexJob>((resolve) => { finish = resolve; });
+        });
+        render(<DocumentLibrary />);
+
+        submitPath('C:\\reports');
+        await screen.findByRole('button', { name: 'Stop adding' });
+        await act(async () => {
+            finish(job({
+                state: 'failed', error: 'embedder could not load.',
+                files: [{ file: 'a.txt', state: 'failed', error: 'embedder could not load.' }, { file: 'b.txt', state: 'failed', error: 'embedder could not load.' }],
+            }));
+        });
+
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop adding' })).toBeNull());
+        const alert = await screen.findByRole('alert');
+        expect(alert.textContent).toContain('Failed to index "reports"');
+        expect(stripIsolates(alert.textContent ?? '')).toContain(
+            "Adding the folder failed after 0 of 2 files: embedder could not load. The files it didn't reach are in the library with Retry.",
+        );
+        expect(screen.queryByText(/has no documents GAIA can index/)).toBeNull();
     });
 
     it('says why the job could not be stopped', async () => {

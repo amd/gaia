@@ -734,7 +734,7 @@ def test_a_turn_on_a_blocked_npu_model_says_why_instead_of_try_again(monkeypatch
         },
     }
     monkeypatch.setattr(
-        providers, "_lemonade", lambda method, path: (200, answers[path])
+        providers, "_lemonade", lambda _method, path, **_kw: (200, answers[path])
     )
 
     with (
@@ -777,7 +777,7 @@ def test_a_turn_on_an_npu_model_that_may_not_fit_still_loads(monkeypatch):
         },
     }
     monkeypatch.setattr(
-        providers, "_lemonade", lambda method, path: (200, answers[path])
+        providers, "_lemonade", lambda _method, path, **_kw: (200, answers[path])
     )
 
     with (

@@ -19,6 +19,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "gaia/export.h"
@@ -53,7 +54,9 @@ GAIA_API std::string stableScratchDir(const std::string& anchor);
 /// stableScratchDir() for @p anchor, counted as held by one more agent in this
 /// process: chats sharing a project share the folder, so it is removed only
 /// when the last native process lets go (releaseScratchDir). The first call in a
-/// process also removes this user's scratch folders untouched for a day.
+/// process also starts a thread that removes this user's scratch folders
+/// untouched for a day, then keeps the ones held here marked as in use. The
+/// caller never waits for it.
 GAIA_API std::string acquireScratchDir(const std::string& anchor);
 
 /// Gives back one hold on @p dir; when no native process holds it any
@@ -61,14 +64,34 @@ GAIA_API std::string acquireScratchDir(const std::string& anchor);
 /// `gaia-scratch-*`.
 GAIA_API bool releaseScratchDir(const std::string& dir);
 
+/// Gives back every hold in this process and deletes unheld folders: for a
+/// process about to end without destroying its agents (std::_Exit).
+GAIA_API void releaseAllScratchDirs();
+
 /// Re-creates @p dir as a private folder if something deleted it (another
 /// GAIA process on the same project, a temp cleaner); true when it had to.
 /// Throws std::runtime_error when it can't be re-created.
 GAIA_API bool ensureScratchDir(const std::string& dir);
 
+/// What one clean-up of stale scratch folders did.
+struct ScratchSweep {
+    int opened = 0;          ///< folders whose contents were read
+    int removed = 0;         ///< folders deleted
+    std::thread::id thread;  ///< the thread that did it
+};
+
 /// Removes this user's `gaia-scratch-*` folders in temp that nothing changed
-/// for @p staleAfter and no native process holds. Returns the number removed.
-GAIA_API int sweepStaleScratchDirs(std::chrono::seconds staleAfter);
+/// for @p staleAfter and no native process holds. A folder whose own time is
+/// recent is never opened. Links are neither followed nor removed.
+GAIA_API ScratchSweep sweepStaleScratchDirs(std::chrono::seconds staleAfter);
+
+/// Marks every scratch folder this process holds as in use, so another
+/// process's clean-up keeps it. Done hourly once acquireScratchDir() was called.
+GAIA_API void touchHeldScratchDirs();
+
+/// Waits for the clean-up acquireScratchDir() started and says what it did; the
+/// next acquireScratchDir() starts another. For tests.
+GAIA_API ScratchSweep waitForScratchSweep();
 
 class GAIA_API Workspace {
 public:

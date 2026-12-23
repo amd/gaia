@@ -153,10 +153,10 @@ function collect(child: ChildProcess, timeoutMs: number): Promise<RunResult> {
 }
 
 /** Start the sidecar the way the published launcher does. */
-async function startSidecar(): Promise<Sidecar> {
+async function startSidecar(binaryPath = launcherBinary): Promise<Sidecar> {
   const port = await freePort();
   return spawnSidecar({
-    binaryPath: launcherBinary,
+    binaryPath,
     port,
     // Keep the agent's memory, sessions and logs out of the developer's home.
     env: { GAIA_HOME: path.join(tmp, "home") },
@@ -170,8 +170,10 @@ async function stop(sidecar: Sidecar): Promise<void> {
 }
 
 describe("the npm launcher against the real sidecar", () => {
-  it("starts, serves the health and version contract, and shuts down cleanly", async () => {
-    const sidecar = await startSidecar();
+  it.each(["native", "wrapper"])("starts %s, serves health and version, and shuts down", async (entry) => {
+    const engine = process.env.GAIA_GAIACPP_PATH;
+    if (!engine) throw new Error("Set GAIA_GAIACPP_PATH to the native engine being tested.");
+    const sidecar = await startSidecar(entry === "native" ? engine : launcherBinary);
     try {
       await waitForHealth(sidecar.baseUrl, {
         timeoutMs: STARTUP_TIMEOUT_MS,

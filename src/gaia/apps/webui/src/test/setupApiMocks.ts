@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Answers for the model-setup and GPU-memory calls Settings > Model makes, for
+ * Answers for the model-setup and GPU-memory calls Settings > Models > Model provider makes, for
  * suites that mock `services/api` but aren't about those sections: a model
  * server that isn't answering, no GPU split, nothing downloading.
  */
@@ -41,7 +41,7 @@ export const NO_GPU_SPLIT: GpuMemoryStatus = {
 /** A model server that names no backends, so Customize's backend choice has nothing to offer. */
 export const NO_BACKENDS = { reachable: true, available_backends: [], preferred_backend: null, default_backend: null } as unknown as ModelServerInfo;
 
-/** Settings as a fresh install reads them: the Python agent, the native one installed too. */
+/** Settings as a fresh install reads them, with the native agent installed. */
 export const SETTINGS: Settings = {
     custom_model: null, model_status: null, dynamic_tools: false, dynamic_tools_locked: false,
     history_compaction: true, history_compaction_locked: false,

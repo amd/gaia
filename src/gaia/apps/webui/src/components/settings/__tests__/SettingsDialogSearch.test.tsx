@@ -34,7 +34,7 @@ describe('Settings search', () => {
         expect(state.settingsJump?.from).toBeUndefined();
         expect(screen.getByText('privacy pane')).toBeInTheDocument();
         expect(box()).toHaveValue('');
-        expect(screen.getByRole('button', { name: 'Privacy' })).toHaveAttribute('aria-current', 'page');
+        expect(screen.getByRole('button', { name: 'Safety and privacy' })).toHaveAttribute('aria-current', 'page');
     });
 
     it('matches a section by name, in any letter case, with extra spaces', () => {
@@ -42,9 +42,9 @@ describe('Settings search', () => {
         type('  PERMISS  ');
 
         const names = screen.getAllByRole('button').map((b) => b.textContent);
-        expect(names).toContain('Permissions');
-        expect(names).toContain('Start new chats in full accessPermissions');
-        fireEvent.click(screen.getByRole('button', { name: 'Permissions' }));
+        expect(names).toContain('PermissionsSafety and privacy');
+        expect(names).toContain('Start new chats in full accessSafety and privacy · Permissions');
+        fireEvent.click(screen.getByRole('button', { name: /^Permissions/ }));
         expect(screen.getByText('permissions pane')).toBeInTheDocument();
     });
 

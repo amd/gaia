@@ -1,6 +1,7 @@
-/* Settings › Run mode: one card per mode, a row per capability. */
+/* Settings › Models › Model provider: one card per mode, a row per capability. */
+.run-mode-settings { display: flex; flex-direction: column; gap: 12px; }
 .run-mode-card { display: flex; flex-direction: column; gap: 10px; }
-.run-mode-card.is-active { border-color: var(--accent-solid); box-shadow: 0 0 0 1px var(--accent-solid); }
+.run-mode-card.is-active { border-color: var(--accent-solid); }
 
 .run-mode-card-head {
     display: flex;
@@ -15,7 +16,7 @@
     gap: 8px;
     margin: 0;
     font-size: 15px;
-    font-weight: 600;
+    font-weight: var(--fw-title);
 }
 .run-mode-card-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .run-mode-card-actions button { display: inline-flex; align-items: center; gap: 6px; }
@@ -26,7 +27,7 @@
     background: var(--accent-fill);
     color: var(--accent-fill-text);
     font-size: 11px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .run-mode-rows { margin: 0; }

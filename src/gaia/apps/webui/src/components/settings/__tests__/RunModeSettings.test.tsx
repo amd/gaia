@@ -1,12 +1,11 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** Settings › Model provider's run-mode cards: Local, AMD LLM Gateway and Cloud, what serves each capability, customize and reset. */
+/** Settings › Models › Model provider's run-mode cards: Local, AMD LLM Gateway and Cloud, what serves each capability, customize and reset. */
 
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RunModeSettings } from '../RunModeSettings';
-import { useActiveAgentStore } from '../../../stores/activeAgentStore';
 import { useModelStore } from '../../../stores/modelStore';
 import { useChatStore } from '../../../stores/chatStore';
 import * as api from '../../../services/api';
@@ -43,7 +42,6 @@ function serve(fireworks: ProviderInfo = FIREWORKS, local: ProviderModel[] = [mo
 
 beforeEach(() => {
     vi.clearAllMocks();
-    useActiveAgentStore.setState({ current: null });
     useModelStore.setState({ active: ACTIVE, error: null, restoreNotice: null, queued: null, names: {} });
     useChatStore.setState({ settingsSection: 'model', settingsProvider: null, settingsJump: null, isStreaming: false });
     serve();
@@ -52,7 +50,11 @@ beforeEach(() => {
     mockedApi.listSessions.mockResolvedValue({ sessions: [], total: 0 });
 });
 
-const card = async (name: 'Local' | 'AMD LLM Gateway' | 'Cloud') => screen.findByRole('region', { name: new RegExp(`^${name}`) });
+const card = async (name: 'Local' | 'AMD LLM Gateway' | 'Cloud') => {
+    const region = await screen.findByRole('region', { name: new RegExp(`^${name}`) });
+    await waitFor(() => expect(region).not.toHaveAttribute('aria-busy'));
+    return region;
+};
 
 describe('RunModeSettings', () => {
     it('shows Local and Cloud, marks the one in use, and says what serves each capability', async () => {
@@ -286,7 +288,6 @@ describe('RunModeSettings', () => {
     });
 
     it('shows local Whisper for native chats in either mode and names the local search model', async () => {
-        useActiveAgentStore.setState({ current: 'gaiacpp' });
         const view = runModesView('cloud', { local: GEMMA, cloud: DEEPSEEK });
         mockedApi.getRunModes.mockResolvedValue(view);
 
@@ -300,7 +301,6 @@ describe('RunModeSettings', () => {
         }
     });
     it('offers image creation on Fast and light, which makes pictures too', async () => {
-        useActiveAgentStore.setState({ current: 'gaiacpp' });
         const view = runModesView('cloud', { local: GEMMA, cloud: DEEPSEEK });
         mockedApi.getRunModes.mockResolvedValue(view);
 
@@ -313,21 +313,17 @@ describe('RunModeSettings', () => {
         fireEvent.click(within(row).getByRole('button', { name: 'Change' }));
         expect(useChatStore.getState().settingsSection).toBe('images');
     });
-    // #10120: the agent in use changes what this pane offers, so both run.
-    it.each(['gaiapy', 'gaiacpp'] as const)(
-        'marks what Fast and light cannot run, with %s in use',
-        async (agent) => {
-            useActiveAgentStore.setState({ current: agent });
-            const view = runModesView('local', { local: GEMMA, cloud: DEEPSEEK });
-            mockedApi.getRunModes.mockResolvedValue(view);
-            render(<RunModeSettings />);
-            const local = await card('Local');
-            for (const capability of view.modes[0].capabilities) {
-                const row = within(local)
-                    .getByText(translate('en', `runMode.cap.${capability.id}`))
-                    .closest('.run-mode-row') as HTMLElement;
-                expect(row).toHaveTextContent(capability.display_name as string);
-            }
-        },
-    );
+
+    it('shows the model for every local capability on the native agent', async () => {
+        const view = runModesView('local', { local: GEMMA, cloud: DEEPSEEK });
+        mockedApi.getRunModes.mockResolvedValue(view);
+        render(<RunModeSettings />);
+        const local = await card('Local');
+        for (const capability of view.modes[0].capabilities) {
+            const row = within(local)
+                .getByText(translate('en', `runMode.cap.${capability.id}`))
+                .closest('.run-mode-row') as HTMLElement;
+            expect(row).toHaveTextContent(capability.display_name as string);
+        }
+    });
 });

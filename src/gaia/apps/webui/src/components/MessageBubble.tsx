@@ -3,7 +3,7 @@
 
 import React, { createContext, useCallback, useContext, useId, useLayoutEffect, useRef, useState, useEffect, useMemo } from 'react';
 import type { Components, Options as MarkdownOptions } from 'react-markdown';
-import { Copy, Check, AlertCircle, AlertTriangle, Trash2, RefreshCw, RotateCw, Play, Pencil, FolderOpen, Square, FileText, ScrollText, Settings, SquareTerminal, Image as ImageIcon } from 'lucide-react';
+import { Copy, Check, AlertCircle, AlertTriangle, Trash2, RefreshCw, RotateCw, Play, Pencil, FolderOpen, Square, FileText, ScrollText, Settings, SquareTerminal, Brain, Image as ImageIcon } from 'lucide-react';
 import { useTerminalStore } from '../stores/terminalStore';
 import { offerCommand } from '../terminal/terminalActions';
 import { runnableCommand } from '../utils/shellCommand';
@@ -34,7 +34,9 @@ import { RenderCard } from './render/RenderCard';
 import * as api from '../services/api';
 import { log } from '../utils/logger';
 import { plainAnswerText } from '../utils/plainText';
+import { calendarDaysAgo } from '../utils/format';
 import { AnswerStats } from './AnswerStats';
+import { PathLink } from './PathLink';
 import { dropErrorsEchoedInAnswer, isErrorContent, isModelFailure, namesAgentLog } from '../utils/answerErrors.core';
 import { SERVER_CANCELLED_TEXT, splitCutOff, turnEnding } from '../utils/turnEnding.core';
 export { SERVER_CANCELLED_TEXT };
@@ -58,9 +60,12 @@ import { useChatStore } from '../stores/chatStore';
 import { useLogsStore } from '../stores/logsStore';
 import { CLAIMS_ESCAPE } from '../hooks/useEscapeToClose';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
+import { AutomationNote } from './AutomationNote';
 import { dropAnswerDrafts } from '../utils/answerDrafts';
+import { DISK_FULL, diskFullRef } from '../utils/diskFull.core';
 import { describeFailedTurn, failedTurnDetails, serverMessageText } from '../utils/failedTurn';
 import { localizeServerDownReply } from '../utils/serverDownReply';
+import { localizeReplyCut, splitReplyCut } from '../utils/replyCut.core';
 import { splitUploadedImages } from '../utils/messageImages';
 import { ImageThumbs } from './ImageThumbs';
 import {
@@ -72,6 +77,7 @@ import { cleanToolCallContent } from '../utils/toolCallContent';
 export { cleanToolCallContent, escapeBareNumberLines } from '../utils/toolCallContent';
 import './MessageBubble.css';
 import { visibleName, markStrayDirection } from './CalendarApproval';
+import { pageLabel } from './settings/settingsGroups';
 
 interface MessageBubbleProps {
     message: Message;
@@ -220,8 +226,7 @@ export function formatShortTimestamp(iso: string, t: Translate, now: Date = new 
     const when = new Date(iso);
     const locale = dateLocale(t);
     const time = dateFormat(locale, SHORT_TIME).format(when);
-    const dayStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-    const daysAgo = Math.round((dayStart(now) - dayStart(when)) / 86_400_000);
+    const daysAgo = calendarDaysAgo(when, now);
     if (daysAgo === 0) return time;
     if (daysAgo === 1) return t('msg.yesterdayAt', { time });
     return dateFormat(locale, when.getFullYear() === now.getFullYear() ? SHORT_DATE : SHORT_DATE_YEAR).format(when);
@@ -335,9 +340,14 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     const showServerLog = useLogsStore((s) => s.show);
     const openSettings = useChatStore((s) => s.openSettings);
     const jumpToSetting = useChatStore((s) => s.jumpToSetting);
+    const replyCut = useMemo(
+        () => (message.role === 'assistant' && !isStreaming ? splitReplyCut(message.content, message.failure) : null),
+        [message.content, message.failure, message.role, isStreaming],
+    );
+    // A partial answer's own words say nothing about the failure; its note does.
     const failedTurn = useMemo(
-        () => (isError && !isStreaming ? describeFailedTurn(message.content) : null),
-        [isError, isStreaming, message.content],
+        () => (isError && !isStreaming ? describeFailedTurn(replyCut?.note ?? message.content) : null),
+        [isError, isStreaming, message.content, replyCut],
     );
     const stopState = message.role === 'assistant'
         ? message.stopState ?? (message.content.trim() === SERVER_CANCELLED_TEXT ? 'stopped' : undefined)
@@ -347,7 +357,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
         [message.content, message.role, isStreaming],
     );
     // The error that ended a partly written answer, shown apart from the answer.
-    const endedBy = cutOff ? null : echo.endedBy;
+    const endedBy = cutOff ? null : replyCut?.note ?? echo.endedBy;
     // What the user typed is never agent output — render it verbatim.
     // Memoized because the assistant path runs a brace-depth parser.
     const userParts = useMemo(
@@ -357,12 +367,12 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     const cleanedContent = useMemo(
         () => {
             if (userParts) return markStrayDirection(userParts.text);
-            const body = cutOff
-                ? cutOff.body
+            const body = cutOff ?? replyCut
+                ? (cutOff ?? replyCut)!.body
                 : endedBy ? message.content.trimEnd().slice(0, -endedBy.length) : message.content;
             return cleanToolCallContent(body, Boolean(isStreaming));
         },
-        [message.content, userParts, isStreaming, cutOff, endedBy],
+        [message.content, userParts, isStreaming, cutOff, replyCut, endedBy],
     );
     // A reply the model server's outage ended reads in the interface language;
     // unmatched wording stays as the backend sent it.
@@ -470,6 +480,44 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     const runMarker = message.role === 'system' ? SCHEDULE_RUN_MARKER.exec(message.content) : null;
     if (runMarker) {
         return <div className="msg-run-divider" role="separator">{t('msg.scheduledRun', { n: runMarker[1], time: runMarker[2] })}</div>;
+    }
+
+    if (message.automation) {
+        return (
+            <div className="msg msg-automation" title={hoverTimestamp}>
+                <AutomationNote
+                    origin={message.automation}
+                    failed={message.failed}
+                    text={message.content}
+                    actions={(
+                        <div className="msg-actions">
+                            <button
+                                type="button"
+                                className={`msg-copy ${copyState === 'idle' ? '' : copyState}`}
+                                onClick={handleCopy}
+                                title={copyState === 'copied' ? t('msg.copied') : copyState === 'failed' ? t('msg.copyFailed') : t('msg.copy')}
+                                aria-label={copyState === 'copied' ? t('msg.copiedAria') : copyState === 'failed' ? t('msg.copyFailed') : t('msg.copy')}
+                            >
+                                {copyState === 'copied' ? <Check size={12} /> : copyState === 'failed' ? <AlertCircle size={12} /> : <Copy size={12} />}
+                            </button>
+                            {onDelete && (
+                                <button
+                                    type="button"
+                                    className={`msg-action-btn msg-delete ${confirmDelete ? 'confirm' : ''}`}
+                                    onClick={handleDelete}
+                                    title={confirmDelete ? t('msg.confirmDelete') : t('msg.delete')}
+                                    aria-label={confirmDelete ? t('msg.confirmDeleteAria') : t('msg.delete')}
+                                >
+                                    <Trash2 size={12} />
+                                </button>
+                            )}
+                        </div>
+                    )}
+                >
+                    <RenderedContent content={message.content} sessionId={message.session_id} />
+                </AutomationNote>
+            </div>
+        );
     }
 
     return (
@@ -632,7 +680,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                     ) : !(stopState && cleanedContent.trim() === SERVER_CANCELLED_TEXT) && (
                         <RenderedContent content={serverDownContent !== cleanedContent ? serverDownContent : failedTurn ? serverMessageText(t, cleanedContent) : cleanedContent} sessionId={message.session_id} showCursor={isStreaming && !!cleanedContent && !agentStepsActive} isStreaming={isStreaming} writtenFiles={writtenFiles} skills={userSkills} keepIndent={message.role === 'user'} />
                     )}
-                    {message.role === 'assistant' && <DocumentCards files={writtenFiles} live={!!isStreaming} />}
+                    {message.role === 'assistant' && <DocumentCards files={writtenFiles} live={!!isStreaming} message={message.id} latest={latest} />}
                     {!editing && userParts && <ImageThumbs images={userParts.images} />}
                     {pendingDrop && !isStreaming && (
                         <div className="msg-drop-confirm" role="alertdialog" aria-labelledby={`${userBodyId}-drop`}>
@@ -670,7 +718,10 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                         </p>
                     )}
                     {endedBy && (
-                        <p className="msg-cut-off" role="note" dir="auto">{serverMessageText(t, endedBy)}</p>
+                        <p className="msg-cut-off" role="note" dir="auto">{replyCut ? localizeReplyCut(t, endedBy) : serverMessageText(t, endedBy)}</p>
+                    )}
+                    {message.notSaved && !isError && (
+                        <p className="msg-cut-off" role="alert" dir="auto">{serverMessageText(t, message.notSaved)}</p>
                     )}
                     {onContinue && !isStreaming && (stopState
                         ? cleanedContent.trim() && cleanedContent.trim() !== SERVER_CANCELLED_TEXT
@@ -687,6 +738,12 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             {t('msg.tryAgain')}
                         </button>
                     )}
+                    {failedTurn?.kind === 'memoryDamaged' && (
+                        <button type="button" className="msg-try-again" onClick={() => useChatStore.getState().setShowMemoryDashboard(true)}>
+                            <Brain size={12} aria-hidden="true" />
+                            {t('appHelp.open.memory')}
+                        </button>
+                    )}
                     {failedTurn?.sections.map((section) => (
                         <button
                             key={section}
@@ -699,7 +756,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             }}
                         >
                             <Settings size={12} aria-hidden="true" />
-                            {t.compose((say) => say('failedTurn.openSettings', { tab: say(`settings.section.${section}`) }))}
+                            {t.compose((say) => say('failedTurn.openSettings', { tab: say(pageLabel(section)) }))}
                         </button>
                     ))}
                     {/* The agent itself stopped: its own log says why, not the model server's. */}
@@ -708,7 +765,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             <ScrollText size={12} aria-hidden="true" />
                             {t('logs.agentLog')}
                         </button>
-                    ) : (isError || (message.role === 'assistant' && isModelFailure(message.content))) && !isStreaming && (message.turnSummary?.model?.remote ?? place?.remote) === false && (
+                    ) : (isError || (message.role === 'assistant' && isModelFailure(message.content))) && message.failure !== DISK_FULL && !diskFullRef(message.content) && !isStreaming && failedTurn?.kind !== 'memoryDamaged' && (message.turnSummary?.model?.remote ?? place?.remote) === false && (
                         /* A local model failed: what Lemonade and its backend wrote says why. Older turns fall back to the picked model. */
                         <button type="button" className="msg-try-again" onClick={() => showServerLog('model_server')}>
                             <ScrollText size={12} aria-hidden="true" />
@@ -845,27 +902,18 @@ function inlineCodePath(children: React.ReactNode): string | null {
     return WIN_PATH_ONLY_RE.test(text) ? text : null;
 }
 
+/** The path with a line break allowed after each folder, so a long one wraps between names. */
+function breakableAtFolders(text: string): React.ReactNode {
+    return text.split(/(?<=[\\/])/).map((part, i) => <React.Fragment key={i}>{i > 0 && <wbr />}{part}</React.Fragment>);
+}
+
 function FilePathLink({ path, label }: { path: string; label?: string }) {
     const t = useT();
-    const handleClick = (e: React.MouseEvent) => {
-        e.preventDefault();
-        api.openFileOrFolder(path).catch((err) => {
-            log.ui.error('Failed to open path', err);
-        });
-    };
     return (
-        <span
-            className="file-path-link"
-            dir="ltr"
-            onClick={handleClick}
-            title={t('msg.openInExplorer', { path: visibleName(path) })}
-            role="button"
-            tabIndex={0}
-            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleClick(e as unknown as React.MouseEvent); } }}
-        >
+        <PathLink path={path} className="file-path-link" dir="ltr" title={t('msg.openInExplorer', { path: visibleName(path) })} t={t}>
             <FolderOpen size={12} className="file-path-icon" />
-            {visibleName(label ?? path)}
-        </span>
+            {breakableAtFolders(visibleName(label ?? path))}
+        </PathLink>
     );
 }
 
@@ -1167,7 +1215,13 @@ const MARKDOWN_COMPONENTS: Components = {
         return <h4 className="md-h4" dir="auto"><Linkified>{children}</Linkified></h4>;
     },
     h4({ children }) {
-        return <h5 className="md-h4" dir="auto"><Linkified>{children}</Linkified></h5>;
+        return <h5 className="md-h5" dir="auto"><Linkified>{children}</Linkified></h5>;
+    },
+    h5({ children }) {
+        return <h6 className="md-h5" dir="auto"><Linkified>{children}</Linkified></h6>;
+    },
+    h6({ children }) {
+        return <h6 className="md-h5" dir="auto"><Linkified>{children}</Linkified></h6>;
     },
     // Lists
     ul({ children }) {
@@ -1189,8 +1243,8 @@ const MARKDOWN_COMPONENTS: Components = {
     },
     // Table cells set no dir: the table's dir="auto" skips any cell that has its own.
     // The markdown's own alignment arrives as `style`, a numbers column as `className`.
-    td({ children, className, style }) {
-        return <td className={className} style={style}><Linkified>{children}</Linkified></td>;
+    td({ children, className, style, node }) {
+        return <td className={className} style={style} data-short={node?.properties?.dataShort as string | undefined}><Linkified>{children}</Linkified></td>;
     },
     th({ children, className, style }) {
         return <th className={className} style={style}><Linkified>{children}</Linkified></th>;

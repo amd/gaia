@@ -5,8 +5,11 @@
 # (@amd-gaia/gaia on npm, gaia-agent-gaia on the Agent Hub). One namespaced tag
 # does the whole release.
 #
-# TWO shipped components, from TWO DIFFERENT HUB LANES:
+# THREE components in binaries.lock.json, from THREE places:
 #
+#   gaiacpp — the native GAIA agent, CONSUMED (not built) from the newest final
+#             core release on GitHub: the file `gaia init` and the daemon
+#             download. The default agent `npx @amd-gaia/gaia` installs.
 #   sidecar — the agent's REST sidecar, frozen with PyInstaller into a one-file
 #             native binary per platform. PyInstaller cannot cross-compile, so
 #             each platform needs its own runner. THIS workflow builds and
@@ -26,12 +29,13 @@
 # Consuming terminal-hub means a `gaia` from npm and a `gaia tui` from a core
 # install are the same binary, so their behaviour is identical by construction.
 #
-# COST OF THAT: this release is gated on terminal-hub being published at the
-# version binaries.lock.json pins. It is not fetched-if-available — a missing
-# version fails the release loudly, naming the version required. There is no
-# fallback to building our own.
+# Both consumed programs are pinned at the NEWEST published version when this
+# runs (packaging/release_pins.py), not at the one the committed lock holds: the
+# committed terminal-hub pin once stayed four releases behind. So publish a new
+# core's terminal-hub before cutting the flagship that ships with it;
+# util/check_flagship_release.py fails the final core release otherwise.
 #
-# binaries.lock.json is therefore TWO-LANE (schemaVersion "3.0") — each component
+# binaries.lock.json (schemaVersion "3.0") has one lane per component — each
 # carries its own version and base URL, which one shared top-level baseUrl could
 # not express:
 #   { schemaVersion, agentVersion,
@@ -43,20 +47,21 @@
 #   1. version   — resolve the release version from the tag / dispatch input and
 #                  fail fast if it disagrees with package.json or
 #                  gaia-agent.yaml, or if stamp_version.py --check finds drift.
-#                  Also reads the terminal-hub pin out of the committed lock.
+#                  Also resolves the newest terminal-hub and gaiacpp.
 #                  Runs BEFORE ~40 runner-minutes of freezing.
 #   2. freeze    — per-platform PyInstaller freeze of the sidecar, smoke-tested
 #                  on the frozen binary itself, staged under its hub name with a
 #                  SHA-256 + size meta.
-#   3. tui       — prove the pinned terminal-hub version is published, download
-#                  all 6 artifacts from that lane, and cross-check each against
-#                  the hub's own recorded SHA-256 before emitting its meta.
+#   3. tui       — download all 6 artifacts of that terminal-hub version and
+#                  cross-check each against the hub's own recorded SHA-256 before
+#                  emitting its meta.
+#      gaiacpp   — the same for that release's gaiacpp, against its SHA-256 list.
 #   4. tests     — the gaia agent's Python test suite + the npm package's vitest
 #                  suite. A failure blocks the release.
 #   5. publish   — behind the `agent-publish` environment's manual approval:
 #                  POST the SIDECAR binaries + gaia-agent.yaml to the Agent Hub
 #                  Worker's /publish endpoint, regenerate binaries.lock.json with
-#                  the REAL hashes for both lanes, verify every entry is
+#                  the REAL hashes for every lane, verify every entry is
 #                  fetchable AND hash-matches at the public origin, then
 #                  `npm publish` via npm trusted publishing (OIDC, provenance —
 #                  NO npm token).
@@ -202,6 +207,8 @@ jobs:
       base_url: ${{ steps.ver.outputs.base_url }}
       tui_version: ${{ steps.tui.outputs.tui_version }}
       tui_base_url: ${{ steps.tui.outputs.tui_base_url }}
+      gaiacpp_version: ${{ steps.tui.outputs.gaiacpp_version }}
+      gaiacpp_base_url: ${{ steps.tui.outputs.gaiacpp_base_url }}
     steps:
       - uses: actions/checkout@v7
 
@@ -287,48 +294,19 @@ jobs:
             exit 1
           fi
 
-      # The TUI is not built here — it is the published `terminal-hub` component,
-      # and binaries.lock.json is where the consumed version is pinned. Read the
-      # pin from the lock (not from a workflow variable) so the release verifies
-      # exactly the URL the SHIPPED lock will send users to.
-      - name: Resolve the pinned terminal-hub component
+      # Neither the TUI nor gaiacpp is built here. Resolve the newest published
+      # version of each now; the lock this release ships is generated from them.
+      - name: Resolve the newest terminal-hub and gaiacpp
         id: tui
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # Writes key=value pairs to tui.env rather than straight to
-          # $GITHUB_OUTPUT, so a failure's ::error:: still lands on the step's
-          # stdout where Actions can render it as an annotation.
-          python - "${PKG_DIR}/binaries.lock.json" tui.env <<'PY'
-          import json, sys
-          lock_path, out_path = sys.argv[1:3]
-          lock = json.load(open(lock_path, encoding="utf-8"))
-          lane = (lock.get("components") or {}).get("tui")
-          if not lane:
-              print(
-                  "::error::binaries.lock.json has no 'tui' component. This package "
-                  "consumes the published terminal-hub component for the terminal "
-                  "UI; without that lane there is nothing to ship.",
-                  flush=True,
-              )
-              raise SystemExit(1)
-          version = lane.get("componentVersion")
-          base = (lane.get("baseUrl") or "").rstrip("/")
-          expected = f"agents/terminal-hub/{version}"
-          if not version or not base.endswith(expected):
-              print(
-                  f"::error::binaries.lock.json tui lane is inconsistent: "
-                  f"componentVersion={version!r}, baseUrl={base!r}. The base URL must "
-                  f"end with '{expected}' -- hub paths are agents/<id>/<version>/, so "
-                  "a mismatch would point every installer at the wrong release.",
-                  flush=True,
-              )
-              raise SystemExit(1)
-          with open(out_path, "w", encoding="utf-8") as fh:
-              fh.write(f"tui_version={version}\ntui_base_url={base}\n")
-          print(f"terminal-hub pin: {version} @ {base}")
-          PY
-          cat tui.env >> "$GITHUB_OUTPUT"
+          python "${PACKAGING}/release_pins.py" newest \
+            --lock "${PKG_DIR}/binaries.lock.json" > pins.env
+          cat pins.env
+          cat pins.env >> "$GITHUB_OUTPUT"
 
       # `npm ci` (used by both the test gate and the publish job) requires a
       # committed lockfile — a release must install exactly the resolved
@@ -590,8 +568,8 @@ jobs:
     needs: [version]
     uses: ./.github/workflows/build_gaiapy.yml
 
-  # ── Stage 3: verify the pinned terminal-hub component ───────────────
-  # The TUI is not built here. This job proves the pinned terminal-hub version is
+  # ── Stage 3: verify the terminal-hub component ─────────────────────
+  # The TUI is not built here. This job proves the resolved terminal-hub version is
   # actually published, downloads all 6 artifacts from that lane, and records
   # their hashes for the lock.
   #
@@ -691,10 +669,9 @@ jobs:
           if entry is None:
               die(
                   f"terminal-hub {version} is NOT published (available: "
-                  f"{', '.join(sorted(versions)) or 'none'}). binaries.lock.json pins "
-                  f"{version} for the tui component. Either release terminal-hub "
-                  f"{version}, or re-pin the lock's components.tui to a published "
-                  "version and re-run. Refusing to ship a lock that 404s at install."
+                  f"{', '.join(sorted(versions)) or 'none'}). The version job "
+                  "resolved it from the same manifest, so the hub changed since; "
+                  "re-run the whole workflow. Refusing to ship a lock that 404s at install."
               )
 
           by_name = {a["filename"]: a for a in entry.get("artifacts") or []}
@@ -751,6 +728,31 @@ jobs:
         with:
           name: terminal-hub-metas
           path: staging/tui-*.meta.json
+          if-no-files-found: error
+
+  gaiacpp:
+    name: Verify gaiacpp ${{ needs.version.outputs.gaiacpp_version }}
+    runs-on: ubuntu-latest
+    needs: [version]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Fetch + verify the release's gaiacpp binaries
+        shell: bash
+        env:
+          GAIACPP_VERSION: ${{ needs.version.outputs.gaiacpp_version }}
+        run: python "${PACKAGING}/release_pins.py" gaiacpp-metas --version "${GAIACPP_VERSION}" --out staging
+
+      - name: Upload gaiacpp metas
+        uses: actions/upload-artifact@v7
+        with:
+          name: gaiacpp-metas
+          path: staging/gaiacpp-*.meta.json
           if-no-files-found: error
 
   # ── Stage 4: unit tests (release gate) ──────────────────────────────
@@ -870,8 +872,8 @@ jobs:
     name: Publish to Hub + npm
     runs-on: ubuntu-latest
     # Not gaia-eval: the judged eval reports (eval-report) and never gates a release.
-    needs: [version, freeze, tui, tests, scorecard-gate, frozen-launcher]
-    if: ${{ !cancelled() && needs.version.result == 'success' && needs.freeze.result == 'success' && needs.tui.result == 'success' && needs.tests.result == 'success' && needs.scorecard-gate.result == 'success' && needs.frozen-launcher.result == 'success' }}
+    needs: [version, freeze, tui, gaiacpp, tests, scorecard-gate, frozen-launcher]
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.freeze.result == 'success' && needs.tui.result == 'success' && needs.gaiacpp.result == 'success' && needs.tests.result == 'success' && needs.scorecard-gate.result == 'success' && needs.frozen-launcher.result == 'success' }}
     # Manual approval gate: the `agent-publish` environment is configured (repo
     # Settings → Environments) with required reviewers, so this job pauses until
     # a maintainer approves — the human backstop for an accidental/tampered
@@ -1014,6 +1016,12 @@ jobs:
           name: terminal-hub-metas
           path: artifacts/tui
 
+      - name: Download gaiacpp metas
+        uses: actions/download-artifact@v8
+        with:
+          name: gaiacpp-metas
+          path: artifacts/gaiacpp
+
       - name: Collect binaries + assert required platforms present
         shell: bash
         run: |
@@ -1053,13 +1061,14 @@ jobs:
           fi
 
           # Every lock entry is built from a meta, so a missing meta silently
-          # drops that platform. The 6 tui metas come from the terminal-hub
-          # verify job, not from a build here.
+          # drops that platform. The tui and gaiacpp metas come from their verify
+          # jobs, not from a build here.
           for m in sidecar-win32-x64 sidecar-darwin-arm64 sidecar-linux-x64 \
                    tui-win32-x64 tui-win32-arm64 tui-darwin-arm64 \
-                   tui-darwin-x64 tui-linux-x64 tui-linux-arm64; do
+                   tui-darwin-x64 tui-linux-x64 tui-linux-arm64 \
+                   gaiacpp-win32-x64 gaiacpp-darwin-arm64 gaiacpp-linux-x64; do
             if [ ! -f "metas/${m}.meta.json" ]; then
-              echo "::error::missing artifact meta metas/${m}.meta.json — binaries.lock.json would ship without an entry for it. Re-run the job that produces it (freeze for sidecar-*, the terminal-hub verify for tui-*)."
+              echo "::error::missing artifact meta metas/${m}.meta.json — binaries.lock.json would ship without an entry for it. Re-run the job that produces it (freeze for sidecar-*, the verify jobs for tui-* and gaiacpp-*)."
               exit 1
             fi
           done
@@ -1160,12 +1169,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # Every meta from every leg, both lanes. gen_binaries_lock writes each
+          # Every meta from every leg and lane. gen_binaries_lock writes each
           # lane's componentVersion + baseUrl + platforms, refuses a
           # placeholder/non-sha256 hash, and rejects a tui filename that is not
           # what terminal-hub publishes — so a bad record fails here rather than
           # shipping an unverifiable lock. The fetch-verify below proves these
-          # hashes match the bytes served publicly, from BOTH lanes.
+          # hashes match the bytes served publicly, from every lane.
           meta_args=()
           for m in metas/*.meta.json; do
             [ -f "$m" ] || continue
@@ -1180,6 +1189,8 @@ jobs:
             --sidecar-base-url "${{ steps.ver.outputs.base_url }}" \
             --tui-version "${{ needs.version.outputs.tui_version }}" \
             --tui-base-url "${{ needs.version.outputs.tui_base_url }}" \
+            --gaiacpp-version "${{ needs.version.outputs.gaiacpp_version }}" \
+            --gaiacpp-base-url "${{ needs.version.outputs.gaiacpp_base_url }}" \
             --lock "${PKG_DIR}/binaries.lock.json" \
             "${meta_args[@]}"
 
@@ -1243,7 +1254,7 @@ jobs:
           # public object at its OWN component's base URL and re-hash the bytes.
           # This is the release's real integrity check — it proves the object the
           # installer will download is byte-identical to what the lock promises,
-          # across both lanes.
+          # across every lane.
           #
           # For the tui lane this is not a check of our own upload (we publish
           # nothing there) — it is proof that the exact terminal-hub URLs the
@@ -1271,11 +1282,11 @@ jobs:
 
           lock = json.load(open(sys.argv[1]))
           components = lock.get("components") or {}
-          if sorted(components) != ["sidecar", "tui"]:
+          if sorted(components) != ["gaiacpp", "sidecar", "tui"]:
               print(
                   "::error::regenerated binaries.lock.json does not carry exactly the "
-                  f"sidecar + tui components (got: {', '.join(sorted(components)) or 'none'}). "
-                  "Expected the two-lane schemaVersion 3.0 shape. gen_binaries_lock.py "
+                  f"gaiacpp + sidecar + tui components (got: {', '.join(sorted(components)) or 'none'}). "
+                  "Expected the schemaVersion 3.0 shape. gen_binaries_lock.py "
                   "did not write what this release expects; refusing to publish an "
                   "unverifiable lock.",
                   flush=True,

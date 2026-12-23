@@ -79,11 +79,24 @@ async def test_real_client_roundtrip_and_revocation(tmp_path, backend):
                 {"job_id": job["id"], "operation_id": "op1", "expected_revision": 1},
             )
             assert result.is_error
+            # The refusal's own reason reaches the app, not a generic tool error.
+            assert (
+                "Diagnosis and explicit code scope approval" in result.content[0].text
+            )
             result = await session.call_tool(
                 "report_diagnosis",
                 {"job_id": job["id"], "report": "Configuration issue; no patch needed"},
             )
             assert not result.is_error
+            # A stale revision says so, so the app knows to re-read it.
+            result = await session.call_tool(
+                "prepare_worktree",
+                {"job_id": job["id"], "operation_id": "op1", "expected_revision": 1},
+            )
+            assert result.is_error
+            assert "Job changed; read its current revision and retry" in (
+                result.content[0].text
+            )
             service.append(job["id"], "second iteration feedback")
             result = await session.call_tool(
                 "get_context", {"job_id": job["id"], "after_seq": 1}
@@ -94,6 +107,18 @@ async def test_real_client_roundtrip_and_revocation(tmp_path, backend):
             result = await session.call_tool("get_context", {"job_id": job["id"]})
             assert result.is_error
             assert "violet-otter-92" not in result.content[0].text
+            # The reason reaches the app, not just a generic tool error.
+            assert "No active sharing grant" in result.content[0].text
+
+            # The pairing file changing under a live session is refused with
+            # its own reason too, on the status tool as on any other.
+            auth = service.root / "clients" / f"{backend}.auth.json"
+            changed = json.loads(auth.read_text(encoding="utf-8"))
+            changed["token_sha256"] = "0" * 64
+            auth.write_text(json.dumps(changed), encoding="utf-8")
+            result = await session.call_tool("connection_status", {})
+            assert result.is_error
+            assert "Invalid engineering client credential" in result.content[0].text
 
 
 def test_gaia_mcp_engineering_refuses_without_developer_mode_and_no_traceback(tmp_path):

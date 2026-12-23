@@ -1,6 +1,6 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Settings › Features end to end on the Python side: API, daemon, model server, agent."""
+"""Settings › Abilities end to end on the Python side: API, daemon, model server, agent."""
 
 import json
 
@@ -345,7 +345,7 @@ def test_documents_are_refused_while_the_library_is_off(client, tmp_path):
     r = client.post("/api/documents/upload-path", json={"filepath": str(doc)})
     assert r.status_code == 409
     assert r.json()["detail"]["status"] == "features_documents_off"
-    assert "Settings › Features" in r.json()["detail"]["message"]
+    assert "Settings › Abilities" in r.json()["detail"]["message"]
 
 
 def test_every_route_that_indexes_is_guarded():

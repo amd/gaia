@@ -8,9 +8,11 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <random>
 #include <sstream>
 #include <string>
@@ -116,6 +118,46 @@ GaiaAgent::Options optionsFor(const fs::path& work, bool fullAccess) {
 }
 
 }  // namespace
+
+// ---- 0. A path variable names the same folder in every GAIA program -----------------------
+
+TEST(PathVariablesTest, ExpandAsTheTableSharedWithPythonAndTheTui) {
+    std::ifstream in(fs::u8path(GAIA_REPO_FIXTURES_DIR) / "gaia_home_expand_cases.json");
+    ASSERT_TRUE(in) << "tests/fixtures/gaia_home_expand_cases.json is missing";
+    const json fixture = json::parse(in);
+#ifdef _WIN32
+    const std::string column = "windows";
+#else
+    const std::string column = "posix";
+#endif
+    testsupport::EnvGuard home("HOME");
+    testsupport::EnvGuard profile("USERPROFILE");
+    home.set(fixture["posix_home"].get<std::string>());
+    profile.set(fixture["windows_home"].get<std::string>());
+    std::vector<std::unique_ptr<testsupport::EnvGuard>> vars;
+    for (const auto& [name, value] : fixture["env"].items()) {
+        vars.push_back(std::make_unique<testsupport::EnvGuard>(name));
+        vars.back()->set(value.get<std::string>());
+#ifdef _WIN32
+        // The C runtime removes a variable set to ""; Windows itself keeps it, empty.
+        if (value.get<std::string>().empty()) SetEnvironmentVariableA(name.c_str(), "");
+#endif
+    }
+    // Python's Path treats either Windows slash alike.
+    const auto slashes = [](std::string p) {
+#ifdef _WIN32
+        std::replace(p.begin(), p.end(), '\\', '/');
+#endif
+        return p;
+    };
+    int checked = 0;
+    for (const auto& c : fixture["cases"]) {
+        EXPECT_EQ(slashes(paths::normalize(c["raw"].get<std::string>())), slashes(c[column].get<std::string>()))
+            << c["name"].get<std::string>();
+        ++checked;
+    }
+    EXPECT_GT(checked, 15);
+}
 
 // ---- 1. Local only stops cloud models ---------------------------------------------------
 
@@ -700,6 +742,34 @@ TEST(CredentialReadTest, SecretFoldersAndTheAgentUiTokenAreRefused) {
     }
     EXPECT_EQ(credentialFileReason((home.dir / "projects" / "config").u8string()), "");
     EXPECT_EQ(credentialFolderOf((home.dir / ".sshx" / "config").u8string()), "");
+}
+
+TEST(CredentialReadTest, AContentSearchSkipsWhatFileReadRefuses) {
+    TempHome home;
+    const auto write = [](const fs::path& p) {
+        fs::create_directories(p.parent_path());
+        std::ofstream(p) << "region = needle-value\n";
+    };
+    write(home.dir / ".aws" / "config");
+    write(home.dir / ".aws" / "sso" / "cache" / "config");
+    write(home.dir / "projects" / "config");
+    const auto search = FileIOTools::fileSearch().callback;
+    const json args = {{"pattern", "config"}, {"path", home.dir.u8string()}, {"content_pattern", "needle"}};
+    const json found = search(args);
+    ASSERT_FALSE(found.contains("error")) << found.dump();
+    EXPECT_EQ(found["total"], 1) << found.dump();
+    EXPECT_EQ(found.value("credential_files_skipped", 0), 2) << found.dump();
+
+    const json inside = search({{"pattern", "config"}, {"path", (home.dir / ".aws").u8string()},
+                                {"content_pattern", "needle"}});
+    EXPECT_EQ(inside.dump().find("needle-value"), std::string::npos) << inside.dump();
+
+#ifndef _WIN32
+    fs::create_symlink(home.dir / ".aws" / "config", home.dir / "projects" / "config-link");
+    const json linked = search({{"pattern", "config-link"}, {"path", home.dir.u8string()},
+                                {"content_pattern", "needle"}});
+    EXPECT_EQ(linked.dump().find("needle-value"), std::string::npos) << linked.dump();
+#endif
 }
 
 // ---- 6. A shell command may not read a credential file --------------------------------

@@ -31,6 +31,7 @@
         "lemonade_reachable",
         "lemonade_version",
         "lemonade_base_url",
+        "lemonade_status",
         "agent_version",
         "gaia_version",
         "skills",
@@ -40,6 +41,7 @@
       "phase_extension": ["phase", "words", "chars"],
       "command_output_extension": ["lines"],
       "warning_extension": ["level"],
+      "keyed_warning_extension": ["key", "params"],
       "history_cut_extension": ["history_cut"],
       "plan_extension": ["plan"],
       "retracts_answer_extension": ["retracts_answer"],
@@ -109,5 +111,15 @@
     "statuses": ["running", "waiting", "done", "failed"],
     "meta_fields": ["version", "id", "title", "kind", "status", "created_at", "updated_at", "pid", "turns"],
     "transcript_fields": ["user", "answer", "error"]
-  }
+  },
+  "samples": {
+    "keyed_warning": {
+      "type": "status",
+      "message": "MCP servers that could not start: notes (it did not answer). Check notes in Settings > Connectors.",
+      "level": "warning",
+      "key": "chat.mcpFailedConnectors",
+      "params": { "reasons": "notes (it did not answer)", "connectors": "notes" }
+    }
+  },
+  "lemonade_status_values": ["ok", "bad-address", "unauthorized", "server-error", "not-running", "unresponsive", "unreachable"]
 }

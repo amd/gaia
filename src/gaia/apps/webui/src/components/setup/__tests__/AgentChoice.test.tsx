@@ -29,12 +29,56 @@ describe('Agent installation', () => {
     it('shows gaiacpp even with an older listing that includes Python', async () => {
         mockedApi.getAgentPrograms.mockResolvedValue({
             ...AGENT_PROGRAMS,
+            current: 'gaiapy',
             programs: [...AGENT_PROGRAMS.programs, { ...AGENT_PROGRAMS.programs[0], id: 'gaiapy' }],
         });
         render(<AgentChoice />);
         expect(await screen.findByText('gaiacpp')).toBeVisible();
         expect(screen.queryByText('gaiapy')).toBeNull();
         expect(screen.queryByRole('radio')).toBeNull();
+    });
+
+    it('identifies a checkout build without guessing its size or offering a download', async () => {
+        mockedApi.getAgentPrograms.mockResolvedValueOnce({
+            ...AGENT_PROGRAMS,
+            programs: [{ ...AGENT_PROGRAMS.programs[0], size_bytes: null, from_checkout: true }],
+        });
+        render(<AgentChoice />);
+        expect(await screen.findByText('Built from this checkout')).toBeVisible();
+        expect(document.querySelector('.agent-choice-size')).toBeNull();
+        expect(screen.queryByRole('button')).toBeNull();
+    });
+
+    it('reports a failed lookup without offering an unverified download', async () => {
+        mockedApi.getAgentPrograms.mockRejectedValueOnce(new Error('Service unavailable.'));
+        render(<AgentChoice />);
+        expect(await screen.findByRole('alert')).toHaveTextContent('Service unavailable.');
+        expect(screen.queryByRole('button')).toBeNull();
+    });
+
+    it('explains a missing release in the chosen language without offering Python', async () => {
+        const listing = withoutGaiacpp('a raw error from the server');
+        listing.programs[0].unavailable_code = 'no_release';
+        mockedApi.getAgentPrograms.mockResolvedValueOnce(listing);
+        useChatStore.setState({ locale: 'ar' });
+        render(<AgentChoice />);
+        expect(await screen.findByText('gaiacpp')).toBeVisible();
+        const section = screen.getByRole('region');
+        // The two languages can be in separate spans. Each explanation should occur once.
+        expect(section.textContent?.match(/هذا الإصدار/g)).toHaveLength(1);
+        expect(section.textContent?.match(/Update GAIA/g)).toHaveLength(1);
+        expect(section).not.toHaveTextContent(/a raw error|gaiapy/i);
+        expect(screen.queryByRole('button')).toBeNull();
+    });
+
+    it('offers an update even if the installed version could not be read', async () => {
+        mockedApi.getAgentPrograms.mockResolvedValueOnce({
+            ...AGENT_PROGRAMS,
+            programs: [{ ...AGENT_PROGRAMS.programs[0], update_available: true, can_download: true }],
+        });
+        render(<AgentChoice />);
+        expect(await screen.findByRole('button', { name: 'Update gaiacpp' })).toBeVisible();
+        expect(screen.getByText(/from another GAIA release/)).toBeVisible();
     });
 
     it.each(['Download', 'Update'])('%s refreshes the listing without switching agents', async (action) => {
@@ -55,6 +99,31 @@ describe('Agent installation', () => {
         fireEvent.click(await screen.findByRole('button', { name: 'Download gaiacpp' }));
         fireEvent.click(await screen.findByRole('button', { name: /retry/i }));
         await waitFor(() => expect(mockedApi.startAgentDownload).toHaveBeenCalledTimes(2));
+        expect(mockedApi.updateSettings).not.toHaveBeenCalled();
+    });
+
+    it('follows an existing download through completion without changing settings', async () => {
+        mockedApi.getAgentPrograms.mockResolvedValueOnce({ ...withoutGaiacpp(), download: job({ bytes_done: 2_720_000 }) });
+        mockedApi.getAgentDownload.mockResolvedValueOnce(job({ state: 'done', bytes_done: 6_800_000 }));
+        render(<AgentChoice />);
+        expect(await screen.findByRole('progressbar', { name: /gaiacpp/ })).toHaveAttribute('aria-valuenow', '40');
+        await waitFor(() => expect(mockedApi.getAgentPrograms).toHaveBeenCalledTimes(2), { timeout: 4000 });
+        expect(screen.queryByRole('progressbar')).toBeNull();
+        expect(screen.queryByRole('button')).toBeNull();
+        expect(mockedApi.startAgentDownload).not.toHaveBeenCalled();
+        expect(mockedApi.updateSettings).not.toHaveBeenCalled();
+    });
+
+    it('offers retry if GAIA restarts in the middle of a download', async () => {
+        mockedApi.getAgentPrograms.mockResolvedValueOnce(withoutGaiacpp());
+        mockedApi.startAgentDownload.mockResolvedValueOnce(job({ bytes_done: 2_720_000 }));
+        mockedApi.getAgentDownload.mockResolvedValueOnce(AGENT_PROGRAMS.download);
+        render(<AgentChoice />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Download gaiacpp' }));
+        const alert = await screen.findByRole('alert', {}, { timeout: 4000 });
+        expect(alert).toHaveTextContent("Fast and light didn't download.");
+        expect(alert).toHaveTextContent('The download stopped because GAIA restarted.');
+        expect(screen.getByRole('button', { name: /Retry/ })).toBeVisible();
         expect(mockedApi.updateSettings).not.toHaveBeenCalled();
     });
 });

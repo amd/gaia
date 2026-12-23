@@ -5,7 +5,6 @@ import { useCallback, useEffect, useState } from 'react';
 import * as api from '../../services/api';
 import * as memoryApi from '../../services/memoryApi';
 import { useChatStore } from '../../stores/chatStore';
-import { useActiveAgentStore } from '../../stores/activeAgentStore';
 import { useT } from '../../i18n/useT';
 import { log } from '../../utils/logger';
 import { ChatSummarySetting } from './ChatSummarySetting';
@@ -17,7 +16,6 @@ export function MemorySettings() {
     const setShowMemoryDashboard = useChatStore((s) => s.setShowMemoryDashboard);
     const openSettings = useChatStore((s) => s.openSettings);
     const closeSettings = useChatStore((s) => s.closeSettings);
-    const isFastAgent = useActiveAgentStore((s) => s.current) === 'gaiacpp';
     const [settings, setSettings] = useState<memoryApi.MemorySettings | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [saving, setSaving] = useState(false);
@@ -53,11 +51,9 @@ export function MemorySettings() {
         <div className="settings-pane">
             <h2 className="settings-pane-title">{t('settings.section.memory')}</h2>
             <p className="settings-pane-lede">{t('settings.memory.lede')}</p>
-            {isFastAgent && (
-                <div className="settings-notice" role="status">
-                    <p>{t('settings.memory.searchNotice')}</p>
-                </div>
-            )}
+            <div className="settings-notice" role="status">
+                <p>{t('settings.memory.searchNotice')}</p>
+            </div>
             {offInFeatures && (
                 <div className="settings-notice" role="status">
                     <p>{t('settings.memory.offInFeatures')}</p>
@@ -92,12 +88,10 @@ export function MemorySettings() {
                     </button>
                 </div>
             </section>
-            {!isFastAgent && <ChatSummarySetting />}
-            {!isFastAgent && (
-                <section className="settings-card" aria-label={t('settings.memory.embedder.label')}>
-                    <EmbedderSetting />
-                </section>
-            )}
+            <ChatSummarySetting />
+            <section className="settings-card" aria-label={t('settings.memory.embedder.label')}>
+                <EmbedderSetting />
+            </section>
         </div>
     );
 }

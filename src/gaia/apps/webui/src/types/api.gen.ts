@@ -11,6 +11,9 @@ export interface ApiSchemas {
   ActivationRequest: ActivationRequest;
   ActivationSaved: ActivationSaved;
   ActiveModelResponse: ActiveModelResponse;
+  ActiveRunActivity: ActiveRunActivity;
+  ActiveRunAsk: ActiveRunAsk;
+  ActiveRunStep: ActiveRunStep;
   ActiveRunsResponse: ActiveRunsResponse;
   ActiveSkill: ActiveSkill;
   AddProviderRequest: AddProviderRequest;
@@ -28,11 +31,16 @@ export interface ApiSchemas {
   ArtifactContent: ArtifactContent;
   ArtifactItem: ArtifactItem;
   ArtifactList: ArtifactList;
+  ArtifactPreview: ArtifactPreview;
+  ArtifactPreviews: ArtifactPreviews;
   ArtifactSave: ArtifactSave;
   ArtifactSaved: ArtifactSaved;
   AttachDocumentRequest: AttachDocumentRequest;
   AuthorizeRequest: AuthorizeRequest;
+  AutomationDeliveryList: AutomationDeliveryList;
+  AutomationDeliveryRow: AutomationDeliveryRow;
   AutomationList: AutomationList;
+  AutomationOrigin: AutomationOrigin;
   AutomationRow: AutomationRow;
   BackendOption: BackendOption;
   Body_upload_document_blob_api_documents_upload_post: BodyUploadDocumentBlobApiDocumentsUploadPost;
@@ -87,6 +95,7 @@ export interface ApiSchemas {
   CustomModelRequest: CustomModelRequest;
   CustomModelVariant: CustomModelVariant;
   DefaultPermissionModeResponse: DefaultPermissionModeResponse;
+  DeliveryMarked: DeliveryMarked;
   DeviceAccessStatus: DeviceAccessStatus;
   DevicePairRequest: DevicePairRequest;
   DevicePairResponse: DevicePairResponse;
@@ -99,6 +108,7 @@ export interface ApiSchemas {
   DiscordStatus: DiscordStatus;
   DiscoveryCommit: DiscoveryCommit;
   DiscoveryCommitItem: DiscoveryCommitItem;
+  DiskShort: DiskShort;
   DismissDownloadRequest: DismissDownloadRequest;
   DocumentCancelResponse: DocumentCancelResponse;
   DocumentDeleteResponse: DocumentDeleteResponse;
@@ -208,6 +218,7 @@ export interface ApiSchemas {
   MemoryConversationTurn: MemoryConversationTurn;
   MemoryEmbeddingCoverage: MemoryEmbeddingCoverage;
   MemoryEntity: MemoryEntity;
+  MemoryHealthResponse: MemoryHealthResponse;
   MemoryKnowledgeItem: MemoryKnowledgeItem;
   MemoryKnowledgePage: MemoryKnowledgePage;
   MemoryKnowledgeStats: MemoryKnowledgeStats;
@@ -218,6 +229,7 @@ export interface ApiSchemas {
   MemoryRebuildFtsResponse: MemoryRebuildFtsResponse;
   MemoryReconcileResponse: MemoryReconcileResponse;
   MemoryReinitializeResponse: MemoryReinitializeResponse;
+  MemoryRepairResponse: MemoryRepairResponse;
   MemorySession: MemorySession;
   MemorySettingsBody: MemorySettingsBody;
   MemorySettingsResponse: MemorySettingsResponse;
@@ -478,9 +490,47 @@ export interface ProviderRestoreNotice {
   [k: string]: unknown | undefined;
 }
 /**
+ * How long a turn has run, and its step when known.
+ */
+export interface ActiveRunActivity {
+  ask?: ActiveRunAsk | null;
+  elapsed_ms: number;
+  step?: ActiveRunStep | null;
+  [k: string]: unknown | undefined;
+}
+/**
+ * What a paused turn wants from the user.
+ */
+export interface ActiveRunAsk {
+  model_title?: boolean | null;
+  narration?: string | null;
+  path_kind?: string | null;
+  question?: string | null;
+  tool?: string | null;
+  [k: string]: unknown | undefined;
+}
+/**
+ * The step a turn is on, with what the chat's own live line needs to word it.
+ */
+export interface ActiveRunStep {
+  detail?: string | null;
+  kind: "thinking" | "writing" | "tool" | "status";
+  mcp_server?: string | null;
+  mcp_server_label?: string | null;
+  mcp_tool?: string | null;
+  model_title?: boolean | null;
+  narration?: string | null;
+  status?: string | null;
+  tool?: string | null;
+  [k: string]: unknown | undefined;
+}
+/**
  * Chats with a turn in flight, those waiting in line, and those paused on the user.
  */
 export interface ActiveRunsResponse {
+  activity: {
+    [k: string]: ActiveRunActivity | undefined;
+  };
   awaiting_user: {
     [k: string]: "permission" | "question" | undefined;
   };
@@ -724,6 +774,20 @@ export interface ArtifactList {
   items: ArtifactItem[];
   session_id: string;
 }
+export interface ArtifactPreview {
+  path: string;
+  /**
+   * 'ok', or why there is no text.
+   */
+  status: string;
+  /**
+   * The file's first lines.
+   */
+  text?: string;
+}
+export interface ArtifactPreviews {
+  items: ArtifactPreview[];
+}
 export interface ArtifactSave {
   /**
    * The version the edit started from; a mismatch is a 409.
@@ -750,12 +814,29 @@ export interface AuthorizeRequest {
   grant_agents?: string[];
   scopes?: string[];
 }
+export interface AutomationDeliveryList {
+  deliveries: AutomationDeliveryRow[];
+  [k: string]: unknown | undefined;
+}
 /**
- * Every automation; ``delivers`` is null when Discord's state can't be read.
+ * One message an automation delivered in the app.
  */
+export interface AutomationDeliveryRow {
+  announced: boolean;
+  delivered_at: number;
+  due_at: number;
+  failed: boolean;
+  id: string;
+  kind: string;
+  late: boolean;
+  name: string;
+  read: boolean;
+  session_id: string | null;
+  text: string;
+  [k: string]: unknown | undefined;
+}
 export interface AutomationList {
   automations: AutomationRow[];
-  delivers: boolean | null;
   [k: string]: unknown | undefined;
 }
 /**
@@ -778,6 +859,15 @@ export interface AutomationRow {
   runs: number;
   say: string;
   [k: string]: unknown | undefined;
+}
+/**
+ * The automation a message came from, and when it was due (epoch seconds).
+ */
+export interface AutomationOrigin {
+  due_at: number;
+  kind: string;
+  late: boolean;
+  name: string;
 }
 /**
  * A llama.cpp backend this machine can run, with Lemonade's state for it.
@@ -898,6 +988,7 @@ export interface ChatRequest {
     | [PageElement, PageElement, PageElement, PageElement, PageElement, PageElement, PageElement]
     | [PageElement, PageElement, PageElement, PageElement, PageElement, PageElement, PageElement, PageElement]
     | null;
+  replace_from?: number | null;
   session_id: string;
   stream?: boolean;
 }
@@ -1434,6 +1525,13 @@ export interface DefaultPermissionModeResponse {
   [k: string]: unknown | undefined;
 }
 /**
+ * ``first`` is false when it was marked before, e.g. by another window.
+ */
+export interface DeliveryMarked {
+  first: boolean;
+  [k: string]: unknown | undefined;
+}
+/**
  * What the PC shows about access from the home network. Carries no secret.
  */
 export interface DeviceAccessStatus {
@@ -1603,6 +1701,16 @@ export interface DiscoveryCommitItem {
   due_at?: string | null;
   entity?: string | null;
   sensitive?: boolean;
+}
+/**
+ * A drive setup needs more free space on, in decimal GB.
+ */
+export interface DiskShort {
+  free_gb: number;
+  free_up_gb: number;
+  model?: string | null;
+  need_gb: number;
+  path: string;
 }
 export interface DismissDownloadRequest {
   model_name: string;
@@ -2144,6 +2252,7 @@ export interface ImageSettingsUpdate {
  */
 export interface IndexFolderJobResponse {
   documents?: DocumentResponse[];
+  error?: string | null;
   errors?: string[];
   failed?: number;
   failures?: FolderFailure[];
@@ -2156,7 +2265,7 @@ export interface IndexFolderJobResponse {
   skipped_files?: SkippedFile[];
   skipped_files_truncated?: boolean;
   skipped_images?: number;
-  state: "running" | "done" | "cancelled";
+  state: "running" | "done" | "cancelled" | "failed";
   total?: number;
 }
 /**
@@ -2635,6 +2744,15 @@ export interface MemoryEntity {
   [k: string]: unknown | undefined;
 }
 /**
+ * The damaged memory file, or nulls when it is sound.
+ */
+export interface MemoryHealthResponse {
+  damaged: boolean;
+  path?: string | null;
+  reason?: string | null;
+  [k: string]: unknown | undefined;
+}
+/**
  * One knowledge row (the embedding BLOB is never sent).
  */
 export interface MemoryKnowledgeItem {
@@ -2761,6 +2879,14 @@ export interface MemorySystemContextRefresh {
   [k: string]: unknown | undefined;
 }
 /**
+ * Where the damaged file is kept, and how many memories came back.
+ */
+export interface MemoryRepairResponse {
+  kept_at: string;
+  memories: number;
+  [k: string]: unknown | undefined;
+}
+/**
  * A conversation session summary.
  */
 export interface MemorySession {
@@ -2876,14 +3002,17 @@ export interface MessageListResponse {
 export interface MessageResponse {
   agent_program?: string | null;
   agent_steps?: AgentStepResponse[] | null;
+  automation?: AutomationOrigin | null;
   content: string;
   created_at: string;
   failed?: boolean;
   failure?: string | null;
   id: number;
   library_notices?: string[] | null;
+  no_answer?: boolean;
   page_elements?: PageElement[] | null;
   rag_sources?: SourceInfo[] | null;
+  retry_of?: number | null;
   retryable?: boolean | null;
   role: string;
   session_id: string;
@@ -3221,6 +3350,7 @@ export interface PreflightReport {
   compatible?: boolean;
   detected_platform?: string | null;
   disk_free_gb?: number | null;
+  disk_short?: DiskShort | null;
   gpu_name?: string | null;
   gpu_names?: string[];
   gpu_vram_gb?: number | null;
@@ -3743,6 +3873,9 @@ export interface SessionResponse {
   device?: string;
   document_ids?: string[];
   effective_model?: string | null;
+  icon?: string;
+  icon_hue?: string;
+  icon_is_custom?: boolean;
   id: string;
   inference_description?: string | null;
   inference_provider?: string | null;
@@ -3842,7 +3975,7 @@ export interface SettingsUpdateRequest {
    */
   developer_coder_model?: string | null;
   /**
-   * Developer mode: GAIA can work on its own source through its engineering skill and tools. Runs only when the chat model is a DeepSeek model served by Fireworks and the agent is gaiapy. Applies from the next message. GAIA_DEVELOPER_MODE overrides the saved value. Omit the field to leave it unchanged.
+   * Developer mode lets GAIA work on its own source through its engineering skill and tools. It requires the native GAIA agent, its Python engineering service and a DeepSeek chat model served by Fireworks. Applies from the next message. GAIA_DEVELOPER_MODE overrides the saved value. Omit the field to leave it unchanged.
    */
   developer_mode?: boolean | null;
   /**
@@ -4617,12 +4750,14 @@ export interface ThinkingRequest {
  * ``always`` answers "allow" and grants this exact invocation for the rest of
  * the chat (see ``gaia.agents.base.tool_grants``); with ``everywhere`` the
  * grant is kept for every chat, across restarts, instead
- * (``gaia.ui.saved_grants``). ``confirm_id`` echoes the prompt being
- * answered, so a late click cannot approve a newer prompt.
+ * (``gaia.ui.saved_grants``). ``changes`` picks the wider "changes to files
+ * in the folder" where a prompt also offers it. ``confirm_id`` echoes the
+ * prompt being answered, so a late click cannot approve a newer prompt.
  */
 export interface ToolConfirmRequest {
   always?: boolean;
   approved: boolean;
+  changes?: boolean;
   confirm_id?: string | null;
   everywhere?: boolean;
   session_id: string;
@@ -4759,6 +4894,8 @@ export interface UpdateSessionRequest {
   agent_type?: string | null;
   device?: string | null;
   document_ids?: string[] | null;
+  icon?: string | null;
+  icon_hue?: string | null;
   mail_provider?: string | null;
   private?: boolean | null;
   system_prompt?: string | null;

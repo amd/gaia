@@ -134,6 +134,16 @@ def _restore_environ():
 
 
 @pytest.fixture(autouse=True)
+def _no_tool_result_summaries(monkeypatch):
+    """Keep large tool results on the condensing path unless a test asks for summaries.
+
+    A summary is a model call; unit-test agents have no model to make it.
+    Tests of the summaries set ``GAIA_TOOL_RESULT_SUMMARIES=on`` themselves.
+    """
+    monkeypatch.setenv("GAIA_TOOL_RESULT_SUMMARIES", "off")
+
+
+@pytest.fixture(autouse=True)
 def _isolate_gaia_config(tmp_path_factory, monkeypatch):
     """Keep unit tests off the developer's real ``~/.gaia/config.json``.
 

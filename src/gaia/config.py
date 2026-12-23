@@ -24,6 +24,7 @@ from gaia.harnesses import HARNESSES, canonical_harness
 from gaia.home import (  # noqa: F401  pylint: disable=unused-import
     default_gaia_home,
     devices_dir,
+    env_path,
     gaia_home,
 )
 from gaia.utils.file_lock import (
@@ -49,13 +50,9 @@ def gaia_agents_dir() -> Path:
 # Location is overridable for tests / non-standard installs. GAIA_CONFIG_FILE
 # wins outright, then GAIA_CONFIG_DIR; otherwise config.json lives in
 # ``gaia_home()``, so a run with its own GAIA_HOME never touches ~/.gaia/config.json.
-GAIA_CONFIG_DIR = (
-    Path(os.path.expanduser(os.environ["GAIA_CONFIG_DIR"].strip()))
-    if os.environ.get("GAIA_CONFIG_DIR", "").strip()
-    else gaia_home()
-)
-GAIA_CONFIG_FILE = Path(
-    os.getenv("GAIA_CONFIG_FILE", str(GAIA_CONFIG_DIR / "config.json"))
+GAIA_CONFIG_DIR = env_path(os.environ.get("GAIA_CONFIG_DIR")) or gaia_home()
+GAIA_CONFIG_FILE = (
+    env_path(os.environ.get("GAIA_CONFIG_FILE")) or GAIA_CONFIG_DIR / "config.json"
 )
 
 #: Where the image tool saves what it generates, below ``GAIA_CONFIG_DIR``.
@@ -105,6 +102,18 @@ class GaiaConfigError(Exception):
     but corrupt/unreadable* file is, so it surfaces loudly instead of being
     silently swallowed into defaults.
     """
+
+
+class DamagedConfigError(GaiaConfigError):
+    """The config file is not a readable JSON object, so no setting in it can be used."""
+
+    def __init__(self, config_file: Path, reason: str):
+        self.reason = reason
+        super().__init__(
+            f"GAIA config at {config_file} is damaged: {reason}. Fix the file by "
+            "hand, or run `gaia repair settings` to set it aside and start with "
+            "default settings (then re-apply with `gaia config set ...`)."
+        )
 
 
 #: The most image-generation steps a saved setting may ask for.
@@ -946,7 +955,9 @@ class GaiaConfig:
             return config_file.read_text(encoding="utf-8")
         except FileNotFoundError:
             return None
-        except (OSError, UnicodeDecodeError) as e:
+        except UnicodeDecodeError as e:
+            raise DamagedConfigError(config_file, f"it is not text: {e}") from e
+        except OSError as e:
             raise GaiaConfigError(
                 f"Cannot read GAIA config at {config_file}: {e}. "
                 f"Check file permissions, or delete it to reset to defaults."
@@ -957,16 +968,11 @@ class GaiaConfig:
         try:
             data = json.loads(text)
         except json.JSONDecodeError as e:
-            raise GaiaConfigError(
-                f"GAIA config at {config_file} is not valid JSON: {e}. "
-                f"Fix the file by hand, or delete it to reset to defaults "
-                f"(then re-apply with `gaia config set ...`)."
-            ) from e
+            raise DamagedConfigError(config_file, f"it is not valid JSON: {e}") from e
 
         if not isinstance(data, dict):
-            raise GaiaConfigError(
-                f"GAIA config at {config_file} must be a JSON object, "
-                f"got {type(data).__name__}. Delete it to reset to defaults."
+            raise DamagedConfigError(
+                config_file, f"it must be a JSON object, got {type(data).__name__}"
             )
         return data
 
@@ -1312,7 +1318,7 @@ class GaiaConfig:
                     raise GaiaConfigError(
                         "gaia config: harness_parts takes JSON, for example "
                         "'{\"web\": false}'. Or choose parts in the Agent UI "
-                        "under Settings › Features, or with /features in the TUI."
+                        "under Settings › Abilities, or with /features in the TUI."
                     ) from e
             setattr(self, key, self._check_harness(None, raw, "gaia config")[key])
             return
@@ -1328,12 +1334,12 @@ class GaiaConfig:
         if key == "context_sizes":
             raise GaiaConfigError(
                 "context_sizes is set per model: choose a context size in the "
-                "Agent UI under Settings › Agent, or edit config.json by hand."
+                "Agent UI under Settings › Models, or edit config.json by hand."
             )
         if key == "thinking_levels":
             raise GaiaConfigError(
                 "thinking_levels is set per model: choose a thinking level in the "
-                "Agent UI under Settings › Agent, or edit config.json by hand."
+                "Agent UI under Settings › Models, or edit config.json by hand."
             )
         setattr(self, key, self._coerce(key, value))
 

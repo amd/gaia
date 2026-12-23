@@ -331,8 +331,8 @@ jobs:
        contains(format(' {0} ', inputs.platforms), ' darwin-arm64 ') ||
        contains(format(' {0} ', inputs.platforms), ' linux-x64 '))
     runs-on: ubuntu-latest
-    # Two 5-minute download attempts plus packing.
-    timeout-minutes: 15
+    # Two 35-minute download attempts plus packing.
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@v7
         with:
@@ -347,7 +347,7 @@ jobs:
       - uses: actions/download-artifact@v8
         id: download_try_1
         continue-on-error: true
-        timeout-minutes: 5
+        timeout-minutes: 35
         with:
           pattern: gaia-agent-*
           path: flagship
@@ -355,7 +355,7 @@ jobs:
       - name: Download (second try)
         uses: actions/download-artifact@v8
         if: steps.download_try_1.outcome == 'failure'
-        timeout-minutes: 5
+        timeout-minutes: 35
         with:
           pattern: gaia-agent-*
           path: flagship
@@ -376,7 +376,11 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.artifact_prefix }}rc-flagship-release
-          path: release-assets
+          # Not the binaries: real-engine takes its own platform's from the
+          # gaia-agent-<platform> artifact the release attaches.
+          path: |
+            release-assets/gaia-agent-release.json
+            release-assets/gaia-agent.yaml
           if-no-files-found: error
           retention-days: 7
 
@@ -396,7 +400,7 @@ jobs:
       (needs.rc-flagship.result == 'success' || needs.rc-flagship.result == 'skipped')
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -461,7 +465,7 @@ jobs:
         if: steps.want.outputs.run == 'true'
         id: download_try_2
         continue-on-error: true
-        timeout-minutes: 5
+        timeout-minutes: 10
         with:
           name: ${{ inputs.artifact_prefix }}gaia-core-${{ matrix.key }}
           path: ${{ runner.temp }}/core-tgz
@@ -469,7 +473,7 @@ jobs:
       - name: Download (second try)
         uses: actions/download-artifact@v8
         if: (steps.want.outputs.run == 'true') && steps.download_try_2.outcome == 'failure'
-        timeout-minutes: 5
+        timeout-minutes: 10
         with:
           name: ${{ inputs.artifact_prefix }}gaia-core-${{ matrix.key }}
           path: ${{ runner.temp }}/core-tgz
@@ -506,6 +510,25 @@ jobs:
         timeout-minutes: 5
         with:
           name: ${{ inputs.artifact_prefix }}rc-flagship-release
+          path: ${{ runner.temp }}/rc-flagship
+
+      # The binary the pre-release ships, beside the release file that holds its digest.
+      # One bounded retry: a stalled download once cancelled a whole release.
+      - uses: actions/download-artifact@v8
+        if: steps.want.outputs.run == 'true' && needs.rc-flagship.result == 'success'
+        id: download_try_4
+        continue-on-error: true
+        timeout-minutes: 10
+        with:
+          name: gaia-agent-${{ matrix.key }}
+          path: ${{ runner.temp }}/rc-flagship
+
+      - name: Download (second try)
+        uses: actions/download-artifact@v8
+        if: (steps.want.outputs.run == 'true' && needs.rc-flagship.result == 'success') && steps.download_try_4.outcome == 'failure'
+        timeout-minutes: 10
+        with:
+          name: gaia-agent-${{ matrix.key }}
           path: ${{ runner.temp }}/rc-flagship
 
       - name: Set up and chat through a real Lemonade

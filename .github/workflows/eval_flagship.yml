@@ -233,10 +233,10 @@ on:
         options: [Qwen4-35B-A3B-GGUF, Qwen4-35B-A3B-Loom, Gemma-4-E4B-it-GGUF]
         default: Qwen4-35B-A3B-GGUF
       harness:
-        description: 'Agent harness to score (gaiacpp, the flagship, or gaiapy). Compares only against baselines for the same harness.'
+        description: 'Score the native GAIA harness against its own model-specific baseline.'
         required: false
         type: choice
-        options: [gaiacpp, gaiapy]
+        options: [gaiacpp]
         default: gaiacpp
       # Targeted runs. Blank both to run the `tier`. Validated by
       # util/eval_lane_matrix.py before any lane takes a lab machine.
@@ -2045,7 +2045,7 @@ jobs:
                 Write-Host "::error::Could not pin $env:AGENT_MODEL in $catHome for $category (NOT PINNED lines above). Refusing to score whatever model the home would fall back to."
                 exit 1
               }
-              # Pinned even for gaiapy: an unset flagship_agent runs gaiacpp on this pool.
+              # Pin the measured harness explicitly so local settings cannot change this lane.
               if ($env:EVAL_HARNESS) {
                 & $env:VENV_PY util/eval_gaia_home.py pin-harness --home $catHome --harness $env:EVAL_HARNESS
                 if ($LASTEXITCODE -ne 0) {

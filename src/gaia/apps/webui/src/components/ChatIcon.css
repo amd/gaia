@@ -1,0 +1,104 @@
+/* Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved. */
+/* SPDX-License-Identifier: MIT */
+
+/* The glyph and its hues are the shared duotone ones (styles/status.css). */
+.chat-icon {
+    position: relative;
+    display: inline-flex;
+    flex: none;
+    transition: opacity var(--duration) var(--ease);
+}
+
+.chat-icon .duo[data-hue="neutral"] {
+    --duo: var(--text-muted);
+}
+
+/* The neutral icon fades while the chat's own one draws itself in, once. */
+.chat-icon.is-arriving > svg:first-child {
+    animation: chatIconFill var(--duration-slow) var(--ease-in-out) both;
+}
+
+.chat-icon.is-arriving > svg:first-child > * {
+    /* Longer than any outline here, so each one starts undrawn. */
+    stroke-dasharray: 90;
+    animation: chatIconDraw var(--duration-slow) var(--ease-in-out) both;
+}
+
+.chat-icon-leaving {
+    position: absolute;
+    inset: 0;
+    animation: chatIconLeave var(--duration-fast) var(--ease) both;
+}
+
+@keyframes chatIconDraw { from { stroke-dashoffset: 90; } to { stroke-dashoffset: 0; } }
+@keyframes chatIconFill { from { fill-opacity: 0; } to { fill-opacity: 1; } }
+@keyframes chatIconLeave { from { opacity: 1; } to { opacity: 0; } }
+
+/* ── The picker ── */
+.popover.icon-picker {
+    position: fixed;
+    z-index: 100;
+    min-width: 0;
+    max-width: calc(100vw - 16px);
+    max-height: calc(100vh - 16px);
+    padding: 12px;
+}
+
+.icon-picker-title {
+    margin: 0 0 6px;
+    color: var(--text-muted);
+    font-size: var(--fs-caption);
+    font-weight: var(--fw-title);
+}
+
+.icon-picker-grid {
+    display: grid;
+    grid-template-columns: repeat(9, 30px);
+    gap: 2px;
+    margin-block-end: 12px;
+}
+
+.icon-picker-colors {
+    display: flex;
+    gap: 2px;
+}
+
+.icon-picker button[role="radio"] {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    border-radius: var(--radius-md);
+}
+
+.icon-picker button[role="radio"]:hover {
+    background: var(--tint-hover);
+}
+
+.icon-picker button[role="radio"][aria-checked="true"] {
+    background: var(--bg-selected);
+    box-shadow: inset 0 0 0 1.5px var(--border-control);
+}
+
+.icon-picker .duo[data-hue="neutral"] {
+    --duo: var(--text-muted);
+}
+
+.icon-picker-auto {
+    margin-block-start: 8px;
+    margin-inline-start: -8px;
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
+    color: var(--text-primary);
+    font-size: var(--fs-ui);
+}
+
+.icon-picker-auto:hover {
+    background: var(--tint-hover);
+}
+
+@media (max-width: 768px) {
+    .icon-picker-grid { grid-template-columns: repeat(7, 44px); }
+    .icon-picker button[role="radio"] { width: 44px; height: 44px; }
+}

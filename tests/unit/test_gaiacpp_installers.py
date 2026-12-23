@@ -426,10 +426,11 @@ def test_the_one_line_installers_fetch_gaiacpp_from_the_tuis_release():
     for platform in ("linux-x64", "darwin-arm64"):
         assert f"'{fg.PLATFORM_BINARIES[platform]}\\n'" in sh
     assert f'$filename = "{fg.PLATFORM_BINARIES["win-x64"]}"' in ps1
-    # In main, after the agent, from the release gaia-cli was installed from.
+    # In main, the optional launcher cannot decide whether native chat is ready.
     assert sh.index("\n    install_flagship_agent\n") < sh.index(
         "\n    install_gaiacpp\n"
     )
     assert ps1.index("Install-FlagshipAgent -Pin $pin") < ps1.index(
-        "\n    Install-Gaiacpp\n"
+        "$gaiacppInstalled = Install-Gaiacpp\n"
     )
+    assert "Show-NextSteps -GaiacppInstalled:$gaiacppInstalled" in ps1

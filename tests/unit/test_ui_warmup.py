@@ -400,7 +400,7 @@ class _Lemonade:
             raise self.error
         return {"data": [{"id": "Qwen4-35B-A3B-GGUF", "recipe": self.recipe}]}
 
-    def get_system_info(self, timeout=None):
+    def get_hardware_info(self, first_wait=None):
         return {"recipes": {"llamacpp": {"default_backend": self.default_backend}}}
 
 

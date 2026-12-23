@@ -154,6 +154,10 @@ public:
     ///         "url" or "headers" of the wrong type or out of range. Nothing is started.
     bool connectMcpServer(const std::string& name, const json& config);
 
+    /// connectMcpServer(), with the reason for a failure in `why`, for a caller whose
+    /// user never sees the agent's console.
+    bool connectMcpServer(const std::string& name, const json& config, std::string& why);
+
     /// Connect every server in `registry` that `active` accepts, skipping the
     /// ones marked `"disabled": true`. A server that can't be configured or
     /// reached doesn't stop the others.
@@ -252,6 +256,21 @@ public:
     /// history's length before the turn finds the turn's own messages from it.
     size_t messagesRemovedLastTurn() const { return removedLastTurn_; }
 
+    /// The agent-loop step the query in progress is on (0 before its first step).
+    int turnStep() const { return turnStep_; }
+
+    /// Tool calls the query in progress has made, and how many of them failed.
+    struct TurnToolCallCounts {
+        int calls = 0;
+        int errors = 0;
+    };
+    TurnToolCallCounts turnToolCallCounts() const {
+        TurnToolCallCounts counts;
+        counts.calls = static_cast<int>(turnToolCalls_.size());
+        for (const auto& call : turnToolCalls_) counts.errors += call.ok() ? 0 : 1;
+        return counts;
+    }
+
     /// Get a snapshot of the current conversation history (for session persistence).
     /// Returns a copy to avoid races with processQuery() on another thread.
     std::vector<Message> history() const {
@@ -285,9 +304,6 @@ public:
     /// follow-ups. Safe to call from any thread.
     bool queueFollowup(const std::string& text);
 
-    /// Discard any queued mid-turn follow-ups. Safe to call from any thread.
-    void clearPendingFollowups();
-
     /// Drain and return any queued mid-turn follow-ups that were never read.
     /// Safe to call from any thread.
     std::vector<std::string> takePendingFollowups();
@@ -303,8 +319,9 @@ public:
         followupReturnedCallback_ = std::move(cb);
     }
 
-    /// Called after each model call the server counted (Lemonade's x_lemonade_context) with
-    /// what it held, in the Agent UI's ``context_usage`` shape (see gaia/context_load.h).
+    /// Called after each model call Lemonade counted (x_lemonade_context), or for an online
+    /// model its provider did (usage), with what it held, in the Agent UI's ``context_usage``
+    /// shape (see gaia/context_load.h).
     void setContextCallback(std::function<void(const json&)> cb) { contextCallback_ = std::move(cb); }
 
     /// Number of queued mid-turn follow-ups waiting to be drained.
@@ -362,6 +379,10 @@ public:
     /// so a turn that is killed or hangs still leaves a record.
     void setStepLogger(std::function<void(const json&)> logger) { stepLogger_ = std::move(logger); }
 
+    /// Give the step logger the line for a tool a host ran itself, outside any turn (step 0).
+    /// `result` is what the tool returned, already masked. Does nothing without a logger.
+    void logHostToolCall(const std::string& name, const json& args, const json& result, double wallSeconds);
+
     /// Seconds one model request may take, asked before each request; unset = the client's own limit.
     void setRequestTimeout(std::function<int()> seconds) { requestTimeout_ = std::move(seconds); }
 
@@ -393,6 +414,12 @@ public:
     /// Cloud provider reported by the server catalog for cfg's model ("" when local or unknown).
     /// Checks built-in cloud prefixes first, then asks the server once for custom `<provider>.<model>` ids.
     std::string resolveCloudProvider(const AgentConfig& cfg);
+
+    /// "Fireworks AI closed the connection before it finished." when `e` is cfg's cloud provider
+    /// dropping the connection, seen directly or through Lemonade, or the like for another network
+    /// fault Lemonade relays (timeout, offline, TLS; libcurl's own words for one it has no sentence for).
+    /// "" for any other failure.
+    std::string providerDropCause(const std::exception& e, const AgentConfig& cfg);
 
     /// Cached cloud provider name from an earlier catalog lookup for cfg's model, or "".
     std::string cachedCloudProvider(const AgentConfig& cfg) const;
@@ -514,6 +541,15 @@ protected:
     /// Tests only: move the clock the time limit is measured on forward, as a long command would.
     void advanceClockForTest(std::chrono::steady_clock::duration d) { clockSkew_ += d; }
 
+    /// This agent holds a chat: its turns go to the model's conversation slot
+    /// (LemonadeClient::conversationSlot); side questions and summaries go to its side slot.
+    /// A helper running beside it leaves this off.
+    void setPinsConversationSlot(bool pins) { pinsConversationSlot_ = pins; }
+
+    /// The private folder a very large tool result is saved to (AgentConfig::toolResultSummaries);
+    /// "" (the default) sends such a result clipped, with a notice saying why.
+    void setToolResultFolder(std::string dir) { toolResultFolder_ = std::move(dir); }
+
     /// Initialize the agent after construction.
     /// Call this at the end of subclass constructors to register tools.
     /// This exists because virtual dispatch doesn't work from base constructors in C++.
@@ -618,6 +654,12 @@ protected:
     /// Called with each tool result once secrets are masked and before anything reads it, so a
     /// subclass can note or flag what the tool brought in. `name` is the resolved tool name.
     virtual void onToolResult(const std::string& /*name*/, const json& /*args*/, json& /*result*/) {}
+
+    /// The calls the model made in this step that come after the one running now, with their arguments.
+    std::vector<std::pair<std::string, json>> stepCallsLeft() const;
+
+    /// Changes with every model step that made calls, so an answer about one step is not used in another.
+    unsigned long long stepSerial() const { return step_.serial; }
 
     /// Model usage this turn outside the agent's own calls (its helpers'), added to the turn's usage.
     virtual UsageStats sideUsage() const { return {}; }
@@ -763,6 +805,11 @@ private:
     /// Say, once per conversation, that the oldest turns no longer reach the model.
     void tellHistoryDropped(int turns, long tokens);
 
+    /// One summary side call: no tools, thinking off, the side slot, bounded in time, its tokens
+    /// charged to the budget. `replyTokens` is the reply's own budget, before reasoning headroom.
+    LlmResult callSummarizer(const std::string& system, const std::string& prompt, const AgentConfig& cfg,
+                             int replyTokens);
+
     /// One summarizer call: the notes it wrote, cut to `notesCap` tokens.
     std::string writeSummaryNotes(const std::string& prompt, const AgentConfig& cfg, int notesCap);
 
@@ -774,6 +821,19 @@ private:
     /// Serialize a tool result for the conversation, keeping the full text in
     /// the output store when it has to be clipped.
     std::string recordToolOutput(const json& toolResult, int maxChars);
+
+    /// `full`, stored as output `id`, cut to its head and tail with a marker naming the id.
+    static std::string clippedOutput(const std::string& full, int maxChars, int id);
+
+    /// `toolResult` as the model sees it: recordToolOutput(), or, for a result too large for the
+    /// window, a summary or a saved-file notice (tool_result_summary.h). A tier that fails is
+    /// logged, shown as a warning, and sent clipped with a notice naming why.
+    std::string toolResultForModel(const std::string& tool, const json& toolArgs, const json& toolResult,
+                                   const AgentConfig& cfg);
+
+    /// One side call, thinking off and off the conversation's slot: a short summary of `text`.
+    std::string summarizeToolText(const std::string& tool, const json& toolArgs, const std::string& text,
+                                  const AgentConfig& cfg);
 
     /// The most characters of `tool`'s result that go into the conversation.
     int resultCharLimit(const std::string& tool, const AgentConfig& cfg) const;
@@ -824,9 +884,6 @@ private:
     /// Attempt to reconnect to a previously registered MCP server using its stored config.
     bool reconnectMcpServer(const std::string& name);
     void dropMcpServerTools(const std::string& name);
-
-    /// connectMcpServer(), with the reason for a failure in `why`.
-    bool connectMcpServer(const std::string& name, const json& config, std::string& why);
 
     /// The explicit skill-set choice: `requested`, else `AgentConfig::skillSet`.
     /// One place, so a caller cannot read the config field twice and disagree.
@@ -906,17 +963,22 @@ private:
     std::function<void(const std::string&)> followupTakenCallback_;
     std::function<void(const std::vector<std::string>&)> followupReturnedCallback_;
     std::function<void(const json&)> contextCallback_;
-    /// Hand the call's server count to contextCallback_, when both are there.
+    /// Hand the call's own count to contextCallback_: Lemonade's, else an online provider's.
     void reportContext(const UsageStats& call, const std::vector<Message>& messages,
                        const std::string& systemPrompt, const AgentConfig& cfg);
     std::shared_ptr<EventInbox> events_ = std::make_shared<EventInbox>();
     /// Append waiting events to `messages`, and to `taken`: what the running turn must answer.
     void drainEvents(std::vector<Message>& messages, std::vector<AgentEvent>& taken);
 
+    struct StepCalls {
+        const std::vector<ToolCall>* calls = nullptr;  // null outside a step
+        const std::vector<json>* args = nullptr;
+        size_t at = 0;
+        unsigned long long serial = 0;
+    };
+    StepCalls step_;
+
     AgentState executionState_ = AgentState::PLANNING;
-    json currentPlan_;
-    int currentStep_ = 0;
-    int totalPlanSteps_ = 0;
     int planIterations_ = 0;
 
     struct ServerModelInfo {
@@ -928,7 +990,6 @@ private:
     };
     std::optional<ServerModelInfo> lookupServerModel(const AgentConfig& cfg);
 
-    std::vector<std::string> errorHistory_;
     std::vector<ToolCallRecord> turnToolCalls_;
     std::string turnRequest_;
     mutable std::mutex serverModelInfoMutex_;
@@ -939,8 +1000,11 @@ private:
     /// The reasoning of the reply callLlm() last read (streamed or not), for resendReasoning.
     std::string lastReasoning_;
     std::string lastReasoningField_;  // the field it came in
+    size_t lastToolSchemaBytes_ = 0;  // the latest request's `tools` field as sent; 0 when it had none
     /// A server turned a request away for a reasoning field: nothing is sent back for the rest of the run.
     bool reasoningRefused_ = false;
+    /// The model that refused an optional reasoning effort; it is sent none for the rest of the run.
+    std::string effortRefusedBy_;
     /// When the turn's time limit (cfg.timeLimitSec) runs out; a tool's own timeout is cut to it.
     std::optional<std::chrono::steady_clock::time_point> turnDeadline_;
     /// The clock the time limit is measured on: the steady clock, moved on by `clockSkew_`, which
@@ -1007,6 +1071,10 @@ private:
     size_t removedLastTurn_ = 0;
     // A summary call is running: thinking off, and at most this many seconds.
     int sideCallTimeoutSec_ = 0;
+    bool pinsConversationSlot_ = false;
+    std::string toolResultFolder_;  // where a very large tool result is saved; "" for none
+    // callLlmResilient is sending the chat's own history: the one call that may take its slot.
+    bool chatCall_ = false;
 
     // Security: persistent allowed-tools store (shared with tools_)
     std::shared_ptr<AllowedToolsStore> allowedToolsStore_;

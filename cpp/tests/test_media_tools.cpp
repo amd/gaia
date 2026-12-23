@@ -1010,6 +1010,18 @@ TEST_F(AudioGenerationTest, RejectsBrokenResponsesAndCleansTheCache) {
 
 }  // namespace
 
+TEST(MediaToolsTest, ImageSettingsComeFromAnExpandedConfigFile) {
+    Dir home;
+    ScopedEnvVar envBase("GAIA_TEST_MEDIA_BASE", home.path.u8string());
+    ScopedEnvVar envHome("GAIA_HOME", "");
+    ScopedEnvVar envCfgDir("GAIA_CONFIG_DIR", "$GAIA_TEST_MEDIA_BASE/cfg");
+    ScopedEnvVar envCfgFile("GAIA_CONFIG_FILE", "${GAIA_TEST_MEDIA_BASE}/mine.json");
+    std::ofstream(home.path / "mine.json") << json{{"image_model", "Z-Image-Turbo"}}.dump();
+
+    EXPECT_EQ(MediaTools::loadImageSettingsFromConfig().model, "Z-Image-Turbo");
+    EXPECT_EQ(fs::u8path(MediaTools::defaultImageOutputDir()), home.path / "cfg" / "cache" / "sd" / "images");
+}
+
 TEST(MediaToolsTest, GenerateImageReadsConfigDefaultsSavesPngAndSupportsOverrides) {
     ImageMockServer s;
     Dir home;

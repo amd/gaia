@@ -3,11 +3,12 @@
 
 /** Types shared across the GAIA Agent UI frontend. */
 
-import type { TurnSummaryResponse } from './api.gen';
+import type { ActiveRunActivity, ActiveRunAsk, ActiveRunStep, AutomationOrigin, TurnSummaryResponse } from './api.gen';
 import type { PageElementWire } from '../../services/browser-pane/contract';
 import type { SetupNpuProblem } from './setup';
 import type { AgentStep } from './steps';
 
+export type { AutomationOrigin } from './api.gen';
 export * from './files';
 export * from './setup';
 export * from './steps';
@@ -19,6 +20,11 @@ export interface Session {
     /** True when the title was explicitly set (rename/API) and is pinned
      *  against auto-retitling (#2165). */
     title_is_custom?: boolean;
+    /** What the list draws beside the title: a name and hue from utils/chatIcons.ts. */
+    icon?: string;
+    icon_hue?: string;
+    /** The user picked it, so GAIA leaves it alone. */
+    icon_is_custom?: boolean;
     created_at: string;
     updated_at: string;
     model: string;
@@ -56,12 +62,27 @@ export type SessionKind = 'chat' | 'eval' | 'scheduled';
 /** What a chat's running turn is paused on. */
 export type AwaitingUser = 'permission' | 'question';
 
+/** The step a running turn is on, as the backend saw it last. */
+export type RunStep = ActiveRunStep;
+/** What a paused turn wants from the user. */
+export type RunAsk = ActiveRunAsk;
+
+/** What a running chat is doing, for its row in the list. */
+export interface RunActivity {
+    /** When the turn started, by this device's clock. */
+    startedAt: number;
+    step?: RunStep;
+    ask?: RunAsk;
+}
+
 /** GET /api/chat/active: chats with a turn in flight. */
 export interface ActiveRuns {
     session_ids: string[];
     /** Chats waiting for the model, first to run next first. */
     queued: string[];
     awaiting_user: Record<string, AwaitingUser>;
+    /** Chat id → how long its turn has run and what it is on. */
+    activity?: Record<string, ActiveRunActivity>;
 }
 
 /** Per-device configuration for an agent (CPU / GPU / NPU). */
@@ -309,7 +330,8 @@ export interface AgentMcpServer {
 }
 
 export interface InferenceStats {
-    tokens_per_second: number;
+    /** Absent when the answer was too short to time. */
+    tokens_per_second?: number;
     time_to_first_token: number;
     input_tokens: number;
     output_tokens: number;
@@ -340,9 +362,12 @@ export interface TurnRoute {
     notice?: string;
 }
 
-/** The model server's own count of the chat's latest request (Lemonade's `x_lemonade_context`). */
+/**
+ * The exact count of the chat's latest request: Lemonade's (`x_lemonade_context`), or for an
+ * online model the usage its provider sent back.
+ */
 export interface ContextMeasured {
-    source: 'lemonade';
+    source: 'lemonade' | 'provider';
     model?: string | null;
     prompt_tokens: number;
     /** What the request wrote back, thinking included. */
@@ -545,6 +570,10 @@ export interface Message {
     agentProgram?: string;
     /** Server-saved or on `done`: whether asking again could succeed. Absent is unknown, and Try again stays. */
     retryable?: boolean;
+    /** On a question asked again without getting an answer: the id of the earlier question, still above with its answer. */
+    retryOf?: number;
+    /** This reply holds only the reason its question got no answer. */
+    noAnswer?: boolean;
     /** Set when this turn pushed older turns out of the model's view. */
     historyNotice?: string;
     /** Sources, files and data flow of the turn, for the side rail (#5222). */
@@ -553,6 +582,10 @@ export interface Message {
     page_elements?: PageElementWire[] | null;
     /** Notices from adding indexed files to the document library. */
     libraryNotices?: string[];
+    /** Client-side: why the server couldn't save this reply (`done.not_saved`), so it is only on this screen. */
+    notSaved?: string;
+    /** Set when an automation posted this message, rather than a turn. */
+    automation?: AutomationOrigin | null;
 }
 
 /** What one turn used, wrote, and sent off this PC (`done.turn_summary`). */
@@ -612,7 +645,7 @@ export interface ModelStatus {
     checked: boolean;
 }
 
-/** The Python agent (every tool, the default) or the native C++ one (fast, fewer tools). */
+/** The native agent and its legacy API alias. */
 export type FlagshipAgent = 'gaiapy' | 'gaiacpp';
 
 /** A download of gaiacpp, polled while `state` is downloading. */
@@ -644,7 +677,7 @@ export interface AgentProgram {
     from_checkout?: boolean;
 }
 
-/** `GET /api/agent-programs`: both agent programs and any running download. */
+/** `GET /api/agent-programs`: native agent installation status and any running download. */
 export interface AgentPrograms {
     /** The saved choice as written; may name a harness this version can't run (none of `programs`). */
     current: string;
@@ -692,10 +725,9 @@ export interface Settings {
     agent_mode: 'manual' | 'goal_driven';
     /** Shared network policy controlling cloud AI use. */
     network_policy: 'cloud_allowed' | 'local_ai_only';
-    /** The program that runs the GAIA agent; "gaiacpp" by default. May name a
-     *  harness a newer GAIA saved that this one can't run, until the user picks another. */
+    /** The native agent name, or a legacy value on older backends. */
     flagship_agent: string;
-    /** False when the gaiacpp program isn't installed on this PC, so it can't be chosen. */
+    /** False when gaiacpp isn't installed on this PC. */
     gaiacpp_available: boolean;
     policy_warnings?: string[];
     policy_notices?: Array<{ code: string; severity: 'info' | 'warning'; url?: string; reason?: string; cause?: string | null; models?: string[] | null }>;
@@ -835,6 +867,8 @@ export interface PreflightReport {
     compatible: boolean;
     blockers: string[];
     warnings: string[];
+    /** The drive setup is short of space on, and by how much; null when none is. */
+    disk_short?: { need_gb: number; free_gb: number; free_up_gb: number; path: string; /** The chat model it's for; null for GAIA itself. */ model?: string | null } | null;
 }
 
 // ── MCP Server Types ──────────────────────────────────────────────────────

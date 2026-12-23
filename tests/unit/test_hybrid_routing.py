@@ -821,6 +821,19 @@ def test_p_hybrid_records_the_route_and_runs_on_its_model(print_mode_doubles, ca
     assert "hybrid runs this turn on amd.Claude-Strong" in err
 
 
+def test_p_quiet_hybrid_keeps_the_route_in_its_result(print_mode_doubles, capsys):
+    print_mode, turns, _ = print_mode_doubles
+    assert (
+        print_mode.run("Audit", model="hybrid", output_format="stream-json", quiet=True)
+        == 0
+    )
+    out, err = capsys.readouterr()
+    assert json.loads(out)["route"]["model"] == STRONG
+    assert turns[0][1]["stream_steps"] is True
+    assert turns[0][1]["quiet"] is True
+    assert err == ""
+
+
 def test_p_hybrid_from_default_model(print_mode_doubles, monkeypatch, capsys):
     print_mode, turns, _ = print_mode_doubles
     monkeypatch.setattr(print_mode, "_resolve_model", lambda m: m or "hybrid")

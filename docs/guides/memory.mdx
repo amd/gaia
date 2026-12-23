@@ -4,7 +4,7 @@ description: "Give your agent a persistent second brain that remembers everythin
 icon: "brain"
 ---
 
-GAIA Agent Memory is a persistent knowledge system that gives your agent a **second brain**. It remembers facts, preferences, errors, and workflows across sessions -- so every conversation picks up where the last one left off. All data stays local on your machine in a single SQLite file.
+GAIA saves memories across sessions in a local SQLite file. In chat, `gaiacpp` recalls facts by keyword. The Memory page can also search by meaning when the embedding model is available.
 
 <Info>
   **First time here?** Complete the [Quickstart (For Developers)](/quickstart#for-developers)
@@ -43,7 +43,7 @@ Before using Agent Memory, make sure you have the following in place:
 
 ## Turn Memory On or Off
 
-Memory is on by default, in the terminal UI and the Agent UI alike. Turning it off stops all memory writes on this machine until you turn it back on; a private chat pauses it for that chat only. To keep even a chat's first message out of memory, open the **Remember across chats: on** chip next to the message box and choose **Private chat** before you send it (while memory is turned off the chip reads **Remember across chats: off** and can't be opened); an open chat can be made private with the eye button in its header, which stays filled while the chat is private. Either switch takes effect on the next message, in open chats as well as new ones; the Agent UI's background goal runs and scheduled tasks follow it too.
+Memory is on by default, in the terminal UI and the Agent UI alike. Turning it off stops all memory writes on this machine until you turn it back on; a private chat pauses it for that chat only. To keep even a chat's first message out of memory, choose **Private chat** in the message box's **+** menu before you send it (while memory is turned off it can't be chosen, and says so); an open chat can be made private with the eye button in its header, which stays filled while the chat is private. Either switch takes effect on the next message, in open chats as well as new ones; the Agent UI's background goal runs and scheduled tasks follow it too.
 
 ### Via the Agent UI (recommended)
 
@@ -101,12 +101,7 @@ The agent remembered across sessions -- no copy-paste, no notes app. Run `gaia c
 
 ## How It Works
 
-Agent memory operates on four principles:
-
-1. **Store automatically once enabled** -- conversations, tool calls, errors, and preferences are captured without manual effort
-2. **Recall naturally** -- each turn, the few stored memories most relevant to your message are added to the agent's context automatically, each with the date it was learned, along with what you asked it to remember earlier in the same chat (the latest eight). For anything more, the LLM searches with its own tools: hybrid semantic+keyword search finds memories by meaning, not just exact words.
-3. **Learn continuously** -- LLM extraction from every conversation, not just regex patterns. The agent sees what it already knows and decides what's new, what's changed, and what's contradicted -- like intelligent memory management.
-4. **Be temporally aware** -- the agent knows the current time, what is coming up, what is overdue, and proactively surfaces time-sensitive items
+The native agent can save facts and preferences, look up earlier conversations and use stored context in later chats. Ask GAIA to remember a fact, then ask about it in a new chat. `recall` searches by keyword. Use `search_past_conversations` to look up earlier turns by keyword or date.
 
 Everything is stored in a single file at `~/.gaia/memory.db` (SQLite with WAL mode for concurrent reads). Storage is local: no cloud services, no external dependencies. When you chat with a cloud model, recalled memories travel with the conversation — see [Privacy](#privacy).
 
@@ -197,17 +192,19 @@ repeats what is saved, is left alone.
 
 ### recall
 
-Searches memory for relevant knowledge using **hybrid semantic+keyword search** -- it finds concepts, not just exact keywords. If you say "frontend framework," it matches memories about React, Vue, and Angular, even if those exact words aren't in your query.
+In the native agent, `recall` searches saved memories by keyword. Include a distinctive term from the saved fact, such as the project name or the framework you use. Chat recall works even when the embedding model is unavailable.
+
+The current chat comes first: when the conversation already holds the answer, GAIA answers from it and does not search memory or report what is or isn't stored.
 
 ```
 You: "What do you know about my deployment process?"
 Agent: [recalls skill entries about deployment workflow]
 
 You: "What do you know about Sarah?"
-Agent: [recalls all entries linked to entity person:sarah_chen]
+Agent: [searches stored memories for Sarah]
 ```
 
-Recall also supports **temporal filtering** with `time_from` and `time_to`. The agent converts natural language dates ("last week", "in March") to concrete time ranges using the current date it always knows:
+For a date range, `search_past_conversations` accepts `time_from` and `time_to`. Ask for the topic and the period you want to search.
 
 ```
 You: "What did we discuss about deployment last week?"
@@ -258,7 +255,7 @@ Agent: [asks to erase all of memory, then erases it]
 
 ### search_past_conversations
 
-Searches across all past conversation sessions by keyword (`query`), time range (`days` or `time_from`/`time_to`), or both.
+Searches across all past conversation sessions by keyword (`query`), time range (`days` or `time_from`/`time_to`), or both. The current conversation is preferred over a search; this is for what it does not hold.
 
 ```
 You: "What did we discuss about database migration?"
@@ -275,7 +272,7 @@ Memory turns GAIA into a personal knowledge system that grows smarter with every
 
 - **Daily journal** -- log your work; recall it weeks later by date ("what did I work on the first week of April?").
 - **Meeting notes** -- paste standup notes; the agent extracts per-person facts and deadlines automatically.
-- **Research notes** -- save article summaries and find them later by concept, not just keywords.
+- **Research notes** — save article summaries and find them later by topic keywords.
 - **Personal reminders** -- set due dates (including recurring ones); the agent surfaces them proactively.
 - **Contact profiles** -- knowledge about people accumulates across conversations, linked to entities.
 - **Error learning** -- when a tool fails, the agent remembers the pattern and avoids it next time.
@@ -446,9 +443,10 @@ The Agent UI has a **Memory** page for seeing and correcting what GAIA knows abo
 gaia chat --ui
 ```
 
-Full-featured (`gaiapy`) and Fast and light (`gaiacpp`) share one memory, so what one remembered the other knows, and the page shows the same memory whichever agent is chosen under **Settings › Agent**. Reminders, due dates and where an item came from work the same on both. Switching agents changes nothing on the page.
-
-**Goals** run on Full-featured. While Fast and light is the agent, the **Goals** tab says so; the rest of the page works as usual.
+The desktop app, terminal UI and CLI all use the same local memory store.
+Reminders, due dates and source details remain available after upgrading from
+the previous Python agent. The **Goals** tab works with `gaiacpp` through
+background goal runs.
 
 ### About you
 
@@ -487,12 +485,7 @@ The Advanced tab also provides maintenance tools for keeping your memory healthy
 
 ### Memories saved without a search vector
 
-If the embedding model is unreachable when a memory is written, the memory is still saved, but recall by meaning cannot find it until it is re-embedded (keyword recall still can). The agent logs one warning per session naming the first affected memory and how to repair it, and `gaia memory status` shows the running total as **Without vector**.
-
-To repair, either:
-
-- Start any memory-enabled agent with the embedding model loaded -- it re-embeds up to 100 missing vectors on every start.
-- Click **Rebuild Embeddings** on the Memory page's **Advanced** tab (`gaia chat --ui`) to embed up to 500 at a time.
+A memory without a search vector is still available to native chat by keyword. `gaia memory status` lists these entries as **Without vector**. To make them searchable by meaning on the Memory page, open **Advanced** and choose **Rebuild Embeddings** once the embedding model is available.
 
 ### Terminal UI: `/memory`
 
@@ -544,7 +537,7 @@ A learned procedure keeps a track record after it is first used. When GAIA recal
 
 **Off switches:**
 
-- `GAIA_MEMORY_DISABLED=1` turns off both synthesis and recall.
+- `GAIA_MEMORY_DISABLED=1` turns off all of memory, synthesis and recall included, for either agent program. `gaiacpp` also takes `--no-memory`.
 - `"skill_synthesis": { "enabled": false }` in `memory_settings.json` skips synthesis while leaving the rest of memory active.
 - A procedure you disable (`enabled = 0`) or that has been superseded is never recalled.
 

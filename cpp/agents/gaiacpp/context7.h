@@ -3,6 +3,7 @@
 #pragma once
 
 #include <gaia/tool_registry.h>
+#include "text_util.h"
 
 #include <algorithm>
 #include <sstream>
@@ -11,12 +12,6 @@
 #include <tuple>
 
 namespace gaia::context7 {
-
-inline std::string trim(const std::string& s) {
-    const auto start = s.find_first_not_of(" \r\t\n");
-    if (start == std::string::npos) return {};
-    return s.substr(start, s.find_last_not_of(" \r\t\n") - start + 1);
-}
 
 inline bool validId(const std::string& id) {
     if (id.empty() || id.front() != '/' || id.size() > 512) return false;
@@ -61,7 +56,7 @@ inline std::string resolve(const std::string& library, const std::string& text) 
     std::istringstream input(text);
     std::string line;
     while (std::getline(input, line)) {
-        line = trim(line);
+        line = detail::trim(line);
         if (line.rfind("----------", 0) == 0) {
             consider();
             id.clear();
@@ -74,7 +69,7 @@ inline std::string resolve(const std::string& library, const std::string& text) 
         if (colon == std::string::npos) continue;
         auto key = line.substr(0, colon);
         if (key.rfind("- ", 0) == 0) key.erase(0, 2);
-        const auto value = trim(line.substr(colon + 1));
+        const auto value = detail::trim(line.substr(colon + 1));
         if (key == "Title") title = normalize(value);
         if (key == "Context7-compatible library ID" || key == "Context7-compatible Library ID" || key == "Library ID")
             id = value;
@@ -112,8 +107,8 @@ inline void registerSearch(ToolRegistry& tools) {
     search.callback = [&tools, modern](const json& args) -> json {
         struct Refused { json result; };
         try {
-            const auto library = trim(args.at("library").get<std::string>());
-            const auto query = trim(args.at("query").get<std::string>());
+            const auto library = detail::trim(args.at("library").get<std::string>());
+            const auto query = detail::trim(args.at("query").get<std::string>());
             if (library.empty() || query.empty()) throw std::invalid_argument("Provide a library and a query.");
             auto call = [&](const std::string& name, const json& params) {
                 const auto* tool = endpoint(tools, name);
@@ -123,7 +118,7 @@ inline void registerSearch(ToolRegistry& tools) {
                 const auto result = tools.executeTool(tool->name, params);
                 if (result.contains("error")) throw Refused{result};
                 const auto text = result.value("content", "");
-                if (trim(text).empty()) throw std::runtime_error("Context7 returned no text for " + name + ".");
+                if (detail::trim(text).empty()) throw std::runtime_error("Context7 returned no text for " + name + ".");
                 return text;
             };
             auto id = library;

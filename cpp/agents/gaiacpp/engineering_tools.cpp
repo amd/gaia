@@ -4,6 +4,7 @@
 #include "engineering_tools.h"
 
 #include "python_service.h"
+#include "text_util.h"
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
@@ -12,10 +13,7 @@
 namespace gaia {
 
 bool developerModel(std::string model) {
-    auto pos = model.find_first_not_of(" \t\r\n");
-    if (pos == std::string::npos) return false;
-    model = model.substr(pos, model.find_last_not_of(" \t\r\n") - pos + 1);
-    std::transform(model.begin(), model.end(), model.begin(), [](unsigned char c) { return std::tolower(c); });
+    model = detail::lowerAscii(detail::trim(model));
     return model == "fireworks.deepseek-v4p1-flash" ||
            model == "fireworks.accounts/fireworks/models/deepseek-v4p1-flash";
 }

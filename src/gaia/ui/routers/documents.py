@@ -26,6 +26,7 @@ from typing import Dict, List, Literal, Optional
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
+from gaia.disk_full import DISK_FULL, disk_full_message, full_drive, is_disk_full
 from gaia.security import read_block
 from gaia.upload_names import reserve_copy_path, unsafe_name_char
 from gaia.utils.image_formats import IMAGE_EXTENSIONS
@@ -314,7 +315,7 @@ async def upload_by_path(
                     )
                     chunk_count = 0
                     index_error = _failure_text(e)
-                    error_kind = getattr(e, "kind", None)
+                    error_kind = _failure_kind(e)
 
                 if chunk_count == 0:
                     doc = db.add_document(
@@ -404,7 +405,7 @@ async def upload_by_path(
                         doc_id,
                         "failed",
                         last_error=_failure_text(e),
-                        error_kind=getattr(e, "kind", None),
+                        error_kind=_failure_kind(e),
                     )
                     logger.error(
                         "Background indexing failed for %s: %s",
@@ -819,7 +820,7 @@ async def reindex_document(
             doc_id,
             "failed",
             last_error=error_msg,
-            error_kind=getattr(exc, "kind", None),
+            error_kind=_failure_kind(exc),
         )
         logger.error("Reindex failed for %s: %s", doc_id, exc, exc_info=True)
         raise HTTPException(
@@ -920,7 +921,14 @@ def _failure_text(error: BaseException) -> str:
     """
     if isinstance(error, ModelServerIndexError) and error.kind in _SERVER_OUT:
         return _SERVER_OUT[error.kind]
+    if is_disk_full(error):
+        return disk_full_message(full_drive(error))
     return str(error)
+
+
+def _failure_kind(error: BaseException) -> Optional[str]:
+    """The named cause a failed row carries, for the UI to word; None without one."""
+    return DISK_FULL if is_disk_full(error) else getattr(error, "kind", None)
 
 
 def _waiting_for_server(
@@ -989,7 +997,7 @@ def _record_failed_document(
         doc["id"],
         "failed",
         last_error=_failure_text(error),
-        error_kind=getattr(error, "kind", None),
+        error_kind=_failure_kind(error),
     )
 
 
@@ -1170,7 +1178,9 @@ async def _run_index_job(job: IndexJob, db: ChatDatabase) -> None:
     the file being indexed and marks it and the queued ones ``cancelled``;
     files already added stay. The user's Stop drops the rows of the rest; when
     GAIA is closing they stay, and the next start marks them interrupted, with
-    Retry. The embedder is loaded once for the whole folder.
+    Retry. The embedder is loaded once for the whole folder. An error outside
+    any one file ends the job ``failed`` with its ``error``, and the files it
+    never reached get ``failed`` rows with that reason, so they can be retried.
     """
     from .._chat_helpers import one_embedder_load
 
@@ -1223,7 +1233,7 @@ async def _run_index_job(job: IndexJob, db: ChatDatabase) -> None:
                     logger.warning("Failed to index %s: %s", item.path, e)
                     item.state = "failed"
                     item.error = _failure_text(e)
-                    item.error_kind = getattr(e, "kind", None)
+                    item.error_kind = _failure_kind(e)
                     job.errors.append(f"{item.path.name}: {item.error}")
                     job.failures.append(
                         {"file": item.path.name, "kind": item.error_kind}
@@ -1262,6 +1272,31 @@ async def _run_index_job(job: IndexJob, db: ChatDatabase) -> None:
             len(job.errors),
         )
         raise
+    except Exception as e:  # pylint: disable=broad-except
+        # The task is the job's boundary: it must end, or the dialog polls forever.
+        logger.error(
+            "Folder job %s for %s failed: %s", job.id, job.folder, e, exc_info=True
+        )
+        left = [item for item in job.files if item.state in ("queued", "running")]
+        job.error = _failure_text(e) or type(e).__name__
+        # Not added to ``errors``: those count the files the job actually tried.
+        for item in left:
+            item.state = "failed"
+            item.error = job.error
+        job.finish("failed")
+        for item in left:
+            if item.row_id is None:
+                continue
+            try:
+                db.update_document_status(item.row_id, "failed", last_error=job.error)
+            except Exception as record_err:  # pylint: disable=broad-except
+                logger.error(
+                    "Could not mark %s failed after folder job %s broke: %s",
+                    item.path,
+                    job.id,
+                    record_err,
+                    exc_info=True,
+                )
     else:
         job.finish("done")
         logger.info(

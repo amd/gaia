@@ -112,7 +112,7 @@ def test_local_only_stops_a_cloud_model_before_the_agent_is_asked(
             "content": (
                 f"Local only is on, so '{CLOUD}' was blocked: it is a cloud model. "
                 "Pick a local model. To allow cloud models again, turn off Local "
-                "only under Settings > Privacy."
+                "only under Settings > Safety and privacy."
             ),
             "fatal": True,
             "failure": helpers.MODEL_UNAVAILABLE,

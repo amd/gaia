@@ -50,12 +50,12 @@ the Agent UI; `GAIA_TUI_AGENT` and `--agent-program` are the terminal UI's own.
 The copy that is found is checked before it is run (`catalog.VerifyNative`,
 the counterpart of `verified_native_flagship`). When a `gaiacpp.install.json`
 sits beside a file named `gaiacpp` (`gaiacpp.exe` on Windows), which is what the
-Agent UI's download writes, the file's SHA-256 must equal the record's
-`sha256`. A mismatch, an unreadable record or one with no checksum is an error
+Agent UI's download, the one-line installer and the npm package write, the
+file's SHA-256 must equal the record's `sha256`. A mismatch, an unreadable record or one with no checksum is an error
 that names the file and the record; no other copy and no other program is run
-in its place. No record means no check: an installer's copy or a build of your
-own has none. A path given to `--agent-program` or `GAIA_TUI_AGENT` is checked
-the same way. `TestNativeNamesMatchTheBackend` fails when the record's file
+in its place. No record means no check: a setup or package's copy (`.exe`,
+`.pkg`, `.deb`, `.rpm`) or a build of your own has none. A path given to
+`--agent-program` or `GAIA_TUI_AGENT` is checked the same way. `TestNativeNamesMatchTheBackend` fails when the record's file
 name or the variable's name drifts from the Python side.
 
 A build in your checkout is **not** picked up by itself: starting `gaia-cli`
@@ -298,7 +298,7 @@ All under `/control/v1/`.
 | `status` | GET | — | view, agent, streaming, size, pid, frame_seq |
 | `screen` | GET | `?format=plain\|ansi` | rendered frame |
 | `keys` | POST | `{"keys": ["p"]}` | `{sent, seq, settled}` |
-| `text` | POST | `{"text": "..."}` | `{sent_runes, seq, settled}` |
+| `text` | POST | `{"text": "..."}` | `{sent_runes, seq, settled}`. 32 or more characters in a row arrive together, as a pasted run does; pass `delay_ms` to send them one key at a time |
 | `wait` | POST | see below | blocks server-side |
 | `resize` | POST | `{"cols": 160, "rows": 50}` | — |
 | `frames` | GET | — | frame history |
@@ -441,7 +441,8 @@ colour support, and the TUI then emits no escape sequences at all. It reads as
 | What | Where |
 |---|---|
 | TUI control/state log | `$GAIA_TUI_HOME/gaia-tui.log` |
-| Agent debug log | `~/.gaia/logs/gaia-agent.log` (`gaia-agent` only; `gaiacpp` writes its log lines to stderr, which the TUI shows if the process exits with an error) |
+| Agent debug log | `~/.gaia/logs/gaia-agent.log` (`gaia-agent` only; `gaiacpp` writes its log lines to stderr, see the next row) |
+| Output of an agent that died | `~/.gaia/logs/agent-exit.log`, or `$GAIA_TUI_HOME/agent-exit.log`: the last 64 KB an agent the TUI runs wrote to stderr, added when it exits mid-turn. The error in the chat names the file. Past 1 MB it starts over and keeps one `.1` copy |
 | Lemonade (embedded) | `~/.gaia/lemonade/lemond.log` |
 | Event trace | `~/.gaia/traces/<ts>-<agent>.jsonl` via `--trace` |
 

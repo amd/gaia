@@ -18,8 +18,9 @@ reported preview/result records. The user-facing workflow is documented in
 [Improve GAIA while using it](/guides/harness-engineering).
 
 Developer mode is a saved setting (`developer_mode` in `~/.gaia/config.json`)
-with a switch in both apps, and it runs only on a DeepSeek model served by
-Fireworks with the Python harness. The fix loop that follows from it is scoped
+with a switch in both apps. The [native agent](/reference/harnesses#developer-mode)
+uses a Python tool service and `fireworks.deepseek-v4p1-flash` for this workflow.
+The fix loop that follows from it is scoped
 in [Developer mode](/plans/developer-mode).
 
 Repeated iteration uses individually approved feedback snapshots. **Live grants,

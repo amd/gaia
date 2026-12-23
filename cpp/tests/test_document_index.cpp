@@ -61,6 +61,15 @@ struct NoPdftotextOnPath {
     NoPdftotextOnPath() { setenv("PATH", "/nonexistent-gaia-test", 1); }
     ~NoPdftotextOnPath() { setenv("PATH", saved.c_str(), 1); }
 };
+
+// Puts a folder first on PATH for one test, and restores PATH after.
+struct PathPrefix {
+    std::string saved = std::getenv("PATH") ? std::getenv("PATH") : "";
+    explicit PathPrefix(const fs::path& dir) {
+        setenv("PATH", (dir.string() + ":" + saved).c_str(), 1);
+    }
+    ~PathPrefix() { setenv("PATH", saved.c_str(), 1); }
+};
 #endif
 
 const fs::path kNorthwind =
@@ -799,10 +808,36 @@ TEST(DocumentIndexTest, APdfIsReadWithoutPdftotext) {
 }
 #endif
 
+#ifndef _WIN32
+TEST(DocumentIndexTest, ALockedPdfTellsTheAgentToAskForThePassword) {
+    TempDir d;
+    const std::string pdf = d.write("locked.pdf", "%PDF-1.4\n");
+    // A stand-in pdftotext that fails the way poppler does on a locked PDF.
+    const fs::path bin = d.path / "bin";
+    fs::create_directories(bin);
+    std::ofstream(bin / "pdftotext")
+        << "#!/bin/sh\necho 'Command Line Error: Incorrect password' >&2\nexit 1\n";
+    fs::permissions(bin / "pdftotext",
+                    fs::perms::owner_read | fs::perms::owner_write | fs::perms::owner_exec,
+                    fs::perm_options::replace);
+    PathPrefix path(bin);
+    try {
+        DocumentIndex::extractPages(pdf);
+        FAIL() << "a locked PDF was read";
+    } catch (const std::runtime_error& e) {
+        const std::string why = e.what();
+        EXPECT_NE(why.find("locked.pdf"), std::string::npos) << why;
+        EXPECT_NE(why.find("password-protected"), std::string::npos) << why;
+        EXPECT_NE(why.find("save an unlocked copy"), std::string::npos) << why;
+        EXPECT_NE(why.find("Never guess or try passwords"), std::string::npos) << why;
+    }
+}
+#endif
+
 TEST(DocumentIndexTest, AMissingPdfReaderSaysWhatToInstallOrUseInstead) {
     const MissingDocumentReader missing("C:/docs/report.pdf", "pdftotext");
     const std::string user = MissingDocumentReader::remedy("report.pdf", "pdftotext");
-    for (const char* part : {"report.pdf", "pdftotext", "not installed", "poppler", "Full-featured", "Settings > Agent",
+    for (const char* part : {"report.pdf", "pdftotext", "not installed", "poppler", "Full-featured", "Settings > Models",
                              "--agent-program gaiapy"}) {
         EXPECT_NE(user.find(part), std::string::npos) << part << " in: " << user;
     }

@@ -160,6 +160,13 @@ json BashTools::doBashExecute(ShellSession& session, const json& args) {
         note = "The command was stopped at its time limit of " + durationText(timeoutMs) +
                ". If it needs longer, run it again with a larger timeout_ms.";
     }
+    if (result.exitCode == 0 && !result.cancelled && !result.timedOut &&
+        command.find("unittest") != std::string::npos &&
+        (result.stderrText().find("Ran 0 tests in ") != std::string::npos ||
+         result.stdoutText().find("Ran 0 tests in ") != std::string::npos)) {
+        note = "No tests ran. Check the documented runner. unittest discovery skips standalone test functions. "
+               "For those, run python -m pytest -q from the project root before changing the tests.";
+    }
     // Test discovery may fail before any assertion runs. Preserve the failure and suggest
     // checking how the tests were launched before the model rewrites working imports.
     if (result.exitCode != 0 && !result.cancelled && !result.timedOut && !out.contains("expected_exit")) {
@@ -351,7 +358,11 @@ bool onPath(const std::string& program) {
     for (std::string dir; std::getline(path, dir, ':');) {
         if (dir.empty()) continue;
         std::error_code ec;
-        if (std::filesystem::is_regular_file(std::filesystem::u8path(dir) / program, ec) && !ec) return true;
+        const std::filesystem::path candidate = std::filesystem::u8path(dir) / program;
+        // Apple's placeholder would open its installer, so it doesn't count as having the program.
+        if (std::filesystem::is_regular_file(candidate, ec) && !ec && !appleToolStub(candidate.u8string())) {
+            return true;
+        }
     }
     return false;
 }

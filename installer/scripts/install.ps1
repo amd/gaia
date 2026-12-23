@@ -32,12 +32,12 @@ $TUI_SUMS_FILE = "gaia-tui-SHA256SUMS.txt"
 $LEGACY_TUI = @{ Present = $false }
 $CORE_SUMS_FILE = "gaia-core-SHA256SUMS.txt"
 $GAIACPP_SUMS_FILE = "gaiacpp-SHA256SUMS.txt"
+$GAIACPP_RECORD_FILE = "gaiacpp.install.json"
 # The release this run installs from, resolved once. A hashtable so functions
 # can set it without reaching the caller's scope under iex.
 $RELEASE = @{ Tag = $null }
 
-# The flagship agent ships on its own cadence through the Agent Hub, the same
-# place `gaia init` and `gaia hub install` take it from.
+# The optional gaia-agent compatibility launcher ships through the Agent Hub.
 $GAIA_HUB_BASE_URL = if ($env:GAIA_HUB_BASE_URL) { $env:GAIA_HUB_BASE_URL } else { "https://hub.amd-gaia.ai" }
 $GAIA_HUB_BASE_URL = $GAIA_HUB_BASE_URL.TrimEnd('/')
 $FLAGSHIP_AGENT_ID = "gaia"
@@ -166,7 +166,7 @@ function Install-Core {
 }
 
 function Get-HubPlatform {
-    # The Agent Hub platform key - what the flagship agent publishes under,
+    # The Agent Hub platform key - what gaia-agent publishes under,
     # not GOARCH ("amd64").
     $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
     switch ($arch) {
@@ -227,14 +227,9 @@ function Resolve-ReleaseTag {
     return $tag
 }
 
-# Turn GAIA_RELEASE_TAG into one coherent release: gaia, the terminal binary
-# and the agent all from it. Throws on anything but vX.Y.Z or vX.Y.Z-rcN,
-# before anything installs.
-#   (unset)       latest everything
-#   v0.25.0       that release; the agent from the Agent Hub, as that release's
-#                 `gaia init` takes it
-#   v0.25.1-rc2   that pre-release; the agent frozen on it, as an RC core takes
-#                 it (gaia-agent-release.json)
+# Pin gaia, gaia-cli and gaiacpp to one release before installing anything.
+# A vX.Y.Z-rcN pin also carries its own gaia-agent in gaia-agent-release.json.
+# Stable releases get the optional compatibility launcher from the Agent Hub.
 function Resolve-Pin {
     $tag = $GAIA_RELEASE_TAG
     if (-not $tag) { return @{ Kind = ""; Tag = "" } }
@@ -255,9 +250,8 @@ function Resolve-Pin {
     return $pin
 }
 
-# Resolve one platform's agent from a release candidate's gaia-agent-release.json
-# (util/gaiapy_rc_assets.py writes it), the file an RC core installs its
-# flagship from. Returns @{Version; Sha256; Url}, or $null after saying why.
+# Resolve gaia-agent from the candidate's gaia-agent-release.json.
+# Returns @{Version; Sha256; Url}, or $null after saying why.
 function Resolve-ReleaseAgent {
     param(
         [Parameter(Mandatory)][string]$Tag,
@@ -270,14 +264,14 @@ function Resolve-ReleaseAgent {
         $manifest = Invoke-RestMethod -Uri $manifestUrl -UseBasicParsing -TimeoutSec $HTTP_TIMEOUT_SEC
     }
     catch {
-        Write-GaiaError "Could not fetch the GAIA agent manifest for ${Tag}: $_"
+        Write-GaiaError "Could not fetch the gaia-agent compatibility launcher manifest for ${Tag}: $_"
         Write-Host "  URL:  $manifestUrl" -ForegroundColor $COLOR_YELLOW
         return $null
     }
     if ($manifest -is [string]) { $manifest = $manifest | ConvertFrom-Json }
     $entry = $manifest.platforms.$Platform
     if (-not $manifest.agentVersion -or -not $entry) {
-        Write-GaiaError "$Tag carries no GAIA agent for $Platform."
+        Write-GaiaError "$Tag carries no gaia-agent compatibility launcher for $Platform."
         Write-Host "  Look: $manifestUrl" -ForegroundColor $COLOR_YELLOW
         return $null
     }
@@ -421,9 +415,7 @@ function Resolve-HubArtifact {
     }
 }
 
-# Download one resolved binary into $GAIA_BIN, refusing anything whose SHA-256
-# does not match the published digest. Shared by the terminal hub and the
-# flagship agent so there is exactly one place the verification rule lives.
+# Verify each downloaded binary against its published SHA-256 before installation.
 #
 # -Optional turns a failed resolve or download into a warning instead of a
 # failure: the hub is still usable without a given agent. A CHECKSUM MISMATCH
@@ -440,7 +432,7 @@ function Install-VerifiedBinary {
 
     if (-not $Resolved) {
         if ($Optional) {
-            Write-GaiaWarning "Skipping $Label - see above. The GAIA Terminal UI still works."
+            Write-GaiaWarning "Skipping $Label - see above."
             return $false
         }
         throw "GAIA install failed - see the error above."
@@ -570,45 +562,45 @@ function Install-Tui {
     }
 }
 
-# The flagship agent's frozen sidecar. The terminal hub spawns `gaia-agent` as a
-# child process, so without this binary the flagship cannot run -- which is what
-# this one-liner left behind before: a UI with no agent under it.
-#
-# Installed into $GAIA_BIN because that is the directory this installer owns and
-# has already put on PATH, so the hub's exec.LookPath finds gaia-agent there.
-#
-# Returns $true only when the agent binary is on disk. The caller uses that to
-# decide what to promise: the hub spawns gaia-agent as a child process, so
-# without it `gaia-cli` opens an agent list rather than a chat. ARM64 Windows
-# hits this every time — the sidecar publishes no build for it.
+# Keep gaia-agent on PATH for existing callers. Chat runs gaiacpp directly.
+# A missing launcher is optional, but a checksum mismatch is still fatal.
 function Install-FlagshipAgent {
     param([hashtable]$Pin = @{ Kind = "" })
-    Write-Step "Installing the GAIA flagship agent"
+    $label = "gaia-agent compatibility launcher"
+    Write-Step "Installing the optional $label"
 
     $platform = Get-HubPlatform
     if (-not $platform) {
-        Write-GaiaWarning "No flagship agent build for this architecture - skipping."
+        Write-GaiaWarning "No $label for this architecture - skipping."
         return $false
     }
     # The sidecar is published under win32-x64, not win-x64.
     $lockPlatform = $platform -replace '^win-', 'win32-'
     $filename = "gaia-agent-$lockPlatform.exe"
 
-    # A pinned candidate carries its own frozen agent; everything else takes
-    # the Agent Hub's, the same source as `gaia init`.
+    # A pinned candidate carries its own gaia-agent.
     if ($Pin.Kind -eq "rc") {
         $resolved = Resolve-ReleaseAgent -Tag $Pin.Tag -Platform $lockPlatform -Filename $filename
     }
     else {
-        $resolved = Resolve-HubArtifact -AgentId $FLAGSHIP_AGENT_ID -Filename $filename -Label "GAIA agent"
+        $resolved = Resolve-HubArtifact -AgentId $FLAGSHIP_AGENT_ID -Filename $filename -Label $label
+        # Earlier Hub builds ran a separate Python agent.
+        $version = $null
+        if ($resolved -and ($resolved.Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+\z' -or
+            -not [version]::TryParse($resolved.Version, [ref]$version) -or $version -lt [version]"0.4.0")) {
+            Write-GaiaWarning "Skipping unsupported Hub gaia-agent $($resolved.Version). The compatibility launcher requires 0.4.0 or later."
+            return $false
+        }
     }
-    $ok = Install-VerifiedBinary -Resolved $resolved -Filename $filename -DestName "gaia-agent.exe" -Label "GAIA agent" -Optional
-    if (-not $ok) { return $false }
+    $ok = Install-VerifiedBinary -Resolved $resolved -Filename $filename -DestName "gaia-agent.exe" -Label $label -Optional
+    if (-not $ok) {
+        if ($resolved) { Write-GaiaWarning "The $label did not install - skipping." }
+        return $false
+    }
     return [bool](Write-AgentInstallRecord -Resolved $resolved)
 }
 
-# Record the verified agent's version and SHA-256 beside it. GAIA's background
-# service starts this copy only when it still matches this record.
+# Record the verified launcher's version and SHA-256 beside it.
 function Write-AgentInstallRecord {
     param([Parameter(Mandatory)][hashtable]$Resolved)
 
@@ -623,28 +615,72 @@ function Write-AgentInstallRecord {
         [IO.File]::WriteAllText($record, $json, (New-Object System.Text.UTF8Encoding $false))
     }
     catch {
-        Write-GaiaError "Installed the GAIA agent, but could not write its install record $record`: $_"
+        Write-GaiaError "Installed the gaia-agent compatibility launcher, but could not write its install record $record`: $_"
         Write-Host "  Fix:  check you can write to $GAIA_BIN, then re-run this installer." -ForegroundColor $COLOR_YELLOW
         return $false
     }
     return $true
 }
 
-# A gaiacpp.exe left by an earlier install would run for a user who chose it
-# beside a gaia-cli from another release, so it goes whenever this release's
-# does not land.
+# Do not leave a gaiacpp.exe from an older release beside the new gaia-cli.
 function Remove-StaleGaiacpp {
     $stale = "$GAIA_BIN\gaiacpp.exe"
-    if (-not (Test-Path -LiteralPath $stale)) { return }
+    $found = Test-Path -LiteralPath $stale
     try {
-        Remove-Item -LiteralPath $stale -Force
+        # The program first: if it can't go, it keeps the record it is checked against.
+        foreach ($path in $stale, "$GAIA_BIN\$GAIACPP_RECORD_FILE") {
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
+        }
     }
     catch {
-        Write-GaiaError "Could not remove $stale, left by an earlier install: $_"
+        Write-GaiaError "Could not remove $path, left by an earlier install: $_"
         Write-Host "  Fix:  close any running GAIA, then re-run this installer." -ForegroundColor $COLOR_YELLOW
         throw "GAIA install failed - see the error above."
     }
-    Write-Step "Removed the native GAIA agent an earlier install left in $GAIA_BIN"
+    if ($found) { Write-Step "Removed the native GAIA agent an earlier install left in $GAIA_BIN" }
+}
+
+# Puts the verified gaiacpp in $GAIA_BIN with the record GAIA checks it against
+# before every run (gaia.daemon.sidecars.gaiacpp_fetch writes the same one).
+# Stopped at any point, it leaves a program with its own record or with none,
+# never with another version's.
+function Publish-Gaiacpp {
+    param(
+        [Parameter(Mandatory)][string]$Source,
+        [Parameter(Mandatory)][string]$Version,
+        [Parameter(Mandatory)][string]$Sha256,
+        [Parameter(Mandatory)][string]$Tag
+    )
+    $target = "$GAIA_BIN\gaiacpp.exe"
+    $record = "$GAIA_BIN\$GAIACPP_RECORD_FILE"
+    # GAIA's own download clears gaiacpp-part-* files left behind.
+    $newProgram = "$GAIA_BIN\gaiacpp-part-install.exe"
+    # Join-Path: .NET, unlike the cmdlets, reads "\" as part of the name off Windows.
+    $newRecord = Join-Path $GAIA_BIN "gaiacpp-part-install.json"
+    $oldRecord = "$GAIA_BIN\gaiacpp-part-previous.json"
+    $json = [ordered]@{ version = $Version; sha256 = $Sha256; tag = $Tag } | ConvertTo-Json
+    try {
+        # Both written in full first, so a full disk changes nothing.
+        Move-Item -LiteralPath $Source -Destination $newProgram -Force
+        # No BOM: Windows PowerShell's UTF8 encoding writes one.
+        [IO.File]::WriteAllText($newRecord, $json, (New-Object System.Text.UTF8Encoding $false))
+        if (Test-Path -LiteralPath $record) { Move-Item -LiteralPath $record -Destination $oldRecord -Force }
+        try {
+            Move-Item -LiteralPath $newProgram -Destination $target -Force
+        }
+        catch {
+            if ((Test-Path -LiteralPath $oldRecord) -and (Test-Path -LiteralPath $target)) {
+                Move-Item -LiteralPath $oldRecord -Destination $record -Force
+            }
+            throw
+        }
+        Move-Item -LiteralPath $newRecord -Destination $record -Force
+    }
+    finally {
+        foreach ($path in $newProgram, $newRecord, $oldRecord) {
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
+        }
+    }
 }
 
 # What `gaiacpp.exe --version` prints, or $null when it cannot start on this PC.
@@ -665,6 +701,17 @@ function Get-GaiacppVersion {
 #
 # A PC or release with no gaiacpp can install the CLI without chat. A
 # checksum mismatch, or a binary from another release, fails the install.
+
+function Resolve-MissingGaiacpp {
+    param([Parameter(Mandatory)][string]$Reason, [switch]$Retry)
+    Remove-StaleGaiacpp
+    Write-GaiaWarning "$Reason. GAIA chat requires gaiacpp."
+    if ($Retry) {
+        Write-Host "  To retry, run this installer again." -ForegroundColor $COLOR_YELLOW
+    }
+    return $false
+}
+
 function Install-Gaiacpp {
     Write-Step "Installing the native GAIA agent (gaiacpp)"
 
@@ -672,7 +719,7 @@ function Install-Gaiacpp {
     if ($arch -ne "AMD64") {
         Remove-StaleGaiacpp
         Write-GaiaWarning "No native GAIA agent is built for processor architecture '$arch'. GAIA chat requires gaiacpp."
-        return
+        return $false
     }
     $filename = "gaiacpp-windows-x64.exe"
 
@@ -689,12 +736,9 @@ function Install-Gaiacpp {
             Invoke-WebRequest -Uri $sumsUrl -OutFile "$stage\$GAIACPP_SUMS_FILE" -UseBasicParsing -TimeoutSec $HTTP_TIMEOUT_SEC
         }
         catch {
-            Remove-StaleGaiacpp
-            Write-GaiaWarning "Could not fetch the native GAIA agent's checksums for $tag. GAIA chat requires gaiacpp."
+            $hasAgent = Resolve-MissingGaiacpp -Reason "Could not fetch the native GAIA agent's checksums for $tag" -Retry
             Write-Host "  URL:  $sumsUrl" -ForegroundColor $COLOR_YELLOW
-            Write-Host "  A release from before the native agent shipped has none. Otherwise check your" -ForegroundColor $COLOR_YELLOW
-            Write-Host "  network and re-run this installer." -ForegroundColor $COLOR_YELLOW
-            return
+            return $hasAgent
         }
         # Same rule as Resolve-TuiAsset: exactly one line for the file, lowercase hex.
         $found = @()
@@ -703,9 +747,7 @@ function Install-Gaiacpp {
             if ($parts.Count -eq 2 -and $parts[1].TrimStart('*') -ceq $filename) { $found += $parts[0] }
         }
         if ($found.Count -eq 0) {
-            Remove-StaleGaiacpp
-            Write-GaiaWarning "$tag publishes no native GAIA agent for this PC ($filename). GAIA chat requires gaiacpp."
-            return
+            return Resolve-MissingGaiacpp -Reason "$tag publishes no native GAIA agent for this PC ($filename)"
         }
         if ($found.Count -ne 1 -or $found[0] -cnotmatch '^[0-9a-f]{64}\z') {
             Write-GaiaError "$tag publishes no single valid SHA-256 for $filename - refusing to install unverified."
@@ -717,20 +759,18 @@ function Install-Gaiacpp {
         $resolved = @{ Version = $tag; Sha256 = $found[0]; Url = "$releaseUrl/$filename" }
         $ok = Install-VerifiedBinary -Resolved $resolved -Filename $filename -DestName "gaiacpp.exe" -DestDir $stage -Label "native GAIA agent" -Optional
         if (-not $ok) {
-            Remove-StaleGaiacpp
-            Write-GaiaWarning "The native GAIA agent did not install. GAIA chat requires gaiacpp. Re-run this installer to retry."
-            return
+            return Resolve-MissingGaiacpp -Reason "The native GAIA agent did not install" -Retry
         }
 
-        # A user can switch gaia-cli to this gaiacpp, so one that cannot start
-        # on this PC must not be put there.
-        $expected = "gaiacpp " + ($tag.Substring(1) -replace '-rc([0-9]+)\z', '-rc.$1')
+        # gaia-cli runs this gaiacpp, so one that cannot start on this PC must
+        # not be put there.
+        $version = $tag.Substring(1) -replace '-rc([0-9]+)\z', '-rc.$1'
+        $expected = "gaiacpp $version"
         $got = Get-GaiacppVersion -Path "$stage\gaiacpp.exe"
         if ($null -eq $got) {
-            Remove-StaleGaiacpp
-            Write-GaiaWarning "The native GAIA agent $tag does not start on this PC. GAIA chat requires gaiacpp."
+            $hasAgent = Resolve-MissingGaiacpp -Reason "The native GAIA agent $tag does not start on this PC"
             Write-Host "  Report it at https://github.com/amd/gaia/issues with your Windows version." -ForegroundColor $COLOR_YELLOW
-            return
+            return $hasAgent
         }
         if ($got -cne $expected) {
             Write-GaiaError "The native GAIA agent on $tag reports '$got', not '$expected' - refusing to install it."
@@ -743,10 +783,10 @@ function Install-Gaiacpp {
             New-Item -ItemType Directory -Path $GAIA_BIN -Force | Out-Null
         }
         try {
-            Move-Item -LiteralPath "$stage\gaiacpp.exe" -Destination "$GAIA_BIN\gaiacpp.exe" -Force
+            Publish-Gaiacpp -Source "$stage\gaiacpp.exe" -Version $version -Sha256 $found[0] -Tag $tag
         }
         catch {
-            Write-GaiaError "Downloaded and verified the native GAIA agent, but could not write $GAIA_BIN\gaiacpp.exe: $_"
+            Write-GaiaError "Downloaded and verified the native GAIA agent, but could not put it and its install record in $GAIA_BIN`: $_"
             Write-Host "  Fix:  close any running GAIA (and any tool scanning that" -ForegroundColor $COLOR_YELLOW
             Write-Host "        folder), then re-run this installer." -ForegroundColor $COLOR_YELLOW
             throw "GAIA install failed - see the error above."
@@ -756,6 +796,7 @@ function Install-Gaiacpp {
         if (Test-Path $stage) { Remove-Item -Path $stage -Recurse -Force }
     }
     Write-Success "Native GAIA agent $tag installed to $GAIA_BIN\gaiacpp.exe."
+    return $true
 }
 
 # The user environment key Add-ToPath edits. Tests point it at a scratch key.
@@ -868,12 +909,7 @@ function Add-ToPath {
 }
 
 function Show-NextSteps {
-    param(
-        # False when the flagship sidecar was skipped — no published build for
-        # this platform (ARM64 Windows), or its download failed. The banner must
-        # not promise an agent that is not on disk.
-        [bool]$FlagshipInstalled = $true
-    )
+    param([bool]$GaiacppInstalled = $false)
     Write-Host "`n" -NoNewline
     Write-Host "================================" -ForegroundColor $COLOR_GREEN
     Write-Host "  GAIA Installed Successfully!" -ForegroundColor $COLOR_GREEN
@@ -882,7 +918,7 @@ function Show-NextSteps {
 
     Write-Host "Next steps:" -ForegroundColor $COLOR_CYAN
     Write-Host "  1. Open a new terminal window, so the gaia command is on your PATH" -ForegroundColor White
-    if ($FlagshipInstalled -and (Test-Path -LiteralPath "$GAIA_BIN\gaiacpp.exe" -PathType Leaf)) {
+    if ($GaiacppInstalled -and (Test-Path -LiteralPath "$GAIA_BIN\gaiacpp.exe" -PathType Leaf)) {
         Write-Host "  2. Open GAIA: " -ForegroundColor White -NoNewline
         Write-Host "gaia-cli" -ForegroundColor $COLOR_GREEN
         Write-Host "     On first launch it sets up the local model server and lets you" -ForegroundColor White
@@ -894,14 +930,8 @@ function Show-NextSteps {
         Write-Host "gaia init --yes" -ForegroundColor $COLOR_GREEN -NoNewline
         Write-Host " instead." -ForegroundColor White
     } else {
-        Write-Host "  2. Run: " -ForegroundColor White -NoNewline
-        Write-Host "gaia init" -ForegroundColor $COLOR_GREEN -NoNewline
-        Write-Host " to set up the local model runtime and download the models" -ForegroundColor White
-        Write-Host "     (~6 GB; ~28 GB on PCs whose GPU can run the larger model)" -ForegroundColor White
-        Write-Host "  3. Open the GAIA Terminal UI: " -ForegroundColor White -NoNewline
-        Write-Host "gaia-cli" -ForegroundColor $COLOR_GREEN
-        Write-Host "     GAIA chat is unavailable. See the warning above." -ForegroundColor $COLOR_YELLOW
-        Write-Host "     Re-run this installer to retry." -ForegroundColor $COLOR_YELLOW
+        Write-Host "  2. Chat requires a verified copy of gaiacpp, the native GAIA agent." -ForegroundColor $COLOR_YELLOW
+        Write-Host "     Check the installation messages above and re-run this installer to retry." -ForegroundColor $COLOR_YELLOW
     }
     Write-Host "`n"
 
@@ -940,13 +970,13 @@ function Main {
 
     # After Install-Tui so the compatibility launcher lands in
     # the same directory as gaia-cli.
-    $flagshipInstalled = Install-FlagshipAgent -Pin $pin
+    $null = Install-FlagshipAgent -Pin $pin
 
     # The engine gaia-cli runs, from the same release.
-    Install-Gaiacpp
+    $gaiacppInstalled = Install-Gaiacpp
 
     # Show next steps
-    Show-NextSteps -FlagshipInstalled:$flagshipInstalled
+    Show-NextSteps -GaiacppInstalled:$gaiacppInstalled
 }
 
 # Run installer

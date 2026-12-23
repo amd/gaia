@@ -104,7 +104,7 @@ print(result)
 
 `gaiacpp` is the GAIA agent as one native program, with no Python runtime. It reads and writes files, runs shell commands, edits code, searches documents and the web, and remembers, while the model runs separately on the model server.
 
-| | `gaiacpp` | The Python agent |
+| | `gaiacpp` | Previous Python agent (historical baseline) |
 |---|---|---|
 | Download | 11 MB (Windows), 14 MB (macOS), 19 MB (Linux); 5 to 7 MB compressed | 156 to 169 MB |
 | Peak memory over 388 coding tasks | 17 MB at the median, 47 MB at most | About 190 MB after one turn |

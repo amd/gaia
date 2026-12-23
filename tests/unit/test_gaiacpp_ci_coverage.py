@@ -238,6 +238,11 @@ def test_native_contract_inputs_trigger_the_suite_and_run_all_modules():
             "src/gaia/agents/tools/rag_tools.py",
             "src/gaia/llm/lemonade_client.py",
             "src/gaia/harness_cli.py",
+            "src/gaia/env.py",
+            "src/gaia/llm/lemonade_choice.py",
+            "src/gaia/harnesses.py",
+            "src/gaia/harness_modes.py",
+            "src/gaia/harness_modes.json",
         } <= paths
         services = (REPO_ROOT / "src/gaia").glob("*_service.py")
         assert {p.relative_to(REPO_ROOT).as_posix() for p in services} <= paths
@@ -325,7 +330,9 @@ def test_the_tui_tests_refuse_to_stand_the_mock_agent_in_for_gaiacpp():
     assert 'requireNativeEnv = "GAIA_TEST_REQUIRE_GAIACPP"' in native
     assert re.search(r"os\.Getenv\(requireNativeEnv\) == \"1\" \{\s+t\.Fatalf", switch)
     assert re.search(r"os\.Getenv\(requireNativeEnv\) == \"1\" \{\s+t\.Fatalf", native)
-    assert "func TestNativeAgentUsesGaiasOwnServerAndAsksForAFolder(" in native
+    assert (
+        "func TestNativeAgentUsesGaiasOwnServerAndAsksBeforeAnOutsideWrite(" in native
+    )
     # That test may not hand gaiacpp the server's address.
     assert 't.Setenv("LEMONADE_BASE_URL", lemonadeStub' not in native
 

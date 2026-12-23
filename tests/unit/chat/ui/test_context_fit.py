@@ -172,6 +172,16 @@ async def test_fit_reports_the_history_and_whether_a_smaller_window_holds_it(db)
     assert fit["turns_hidden"] > 0
 
 
+async def test_tool_results_are_not_overhead_but_tool_definitions_are(db):
+    """gaiacpp's ``tools`` holds this chat's tool results too; those are history."""
+    sid = _chat(db, turns=1)
+    helpers.record_relayed_context(
+        sid, {"system": 3000, "tools": 9000, "tool_definitions": 2000}, None
+    )
+    view = await chat.get_context_fit(sid, ctx_size=32768, db=db)
+    assert view["fit"]["history_budget"] == history.local_history_budget(32768, 5000)
+
+
 async def test_a_larger_window_fits(db):
     sid = _chat(db, turns=2, size=200)
     view = await chat.get_context_fit(sid, ctx_size=131072, db=db)

@@ -1,0 +1,142 @@
+// Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+#include "task_checks.h"
+#include "text_util.h"
+
+#include <algorithm>
+#include <array>
+#include <ctime>
+#include <regex>
+#include <sstream>
+
+namespace gaia::task_checks {
+namespace {
+
+constexpr std::array<const char*, 7> kDays = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
+constexpr std::array<const char*, 7> kEnds = {"SAT", "SUN", "MON", "TUE", "WED", "THU", "FRI"};
+
+std::optional<int> requestedStart(const std::string& request) {
+    if (request.size() > 4096) return {};
+    const std::string text = detail::lowerAscii(request);
+    if (text.find("week") == std::string::npos) return {};
+    static const std::regex iso(R"(\biso(?:[ -]8601)?[ -]weeks?\b)");
+    static const std::regex starts(
+        R"(\bweeks?[ -](?:start(?:s|ing)?|begin(?:s|ning)?|commenc(?:es|ing))(?: on| is)? )"
+        R"((sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b)");
+    std::optional<int> start;
+    if (std::regex_search(text, iso)) start = 1;
+    for (std::sregex_iterator i(text.begin(), text.end(), starts), end; i != end; ++i) {
+        for (int day = 0; day < 7; ++day) {
+            if (detail::lowerAscii(kDays[day]) != (*i)[1].str()) continue;
+            if (start && *start != day) return {}; // More than one calendar in the request.
+            start = day;
+        }
+    }
+    return start;
+}
+
+std::string weekRule(int start) {
+    return std::string("Weeks start on ") + kDays[start] + ". Pandas weekly periods name the END day. Use "
+           "to_period('W-" + kEnds[start] + "').dt.start_time and verify the weekday of the saved dates.";
+}
+
+// Only accept a real date. At local noon the weekday is independent of the DST
+// offset. Ignore dates the C library cannot represent or normalises to another day.
+std::optional<int> weekday(const std::string& date) {
+    if (date.size() != 10 || date[4] != '-' || date[7] != '-') return {};
+    for (size_t i = 0; i < date.size(); ++i) {
+        if (i != 4 && i != 7 && (date[i] < '0' || date[i] > '9')) return {};
+    }
+    std::tm stamp{};
+    stamp.tm_year = std::stoi(date.substr(0, 4)) - 1900;
+    stamp.tm_mon = std::stoi(date.substr(5, 2)) - 1;
+    stamp.tm_mday = std::stoi(date.substr(8, 2));
+    stamp.tm_hour = 12;
+    stamp.tm_isdst = -1;
+    const auto input = stamp;
+    if (std::mktime(&stamp) == std::time_t(-1) || input.tm_year != stamp.tm_year ||
+        input.tm_mon != stamp.tm_mon || input.tm_mday != stamp.tm_mday) return {};
+    return stamp.tm_wday;
+}
+
+bool noRun(const std::string& request) {
+    static const std::regex restricted(
+        R"(\b(?:no|never|skip|avoid|without|do not|don(?:'|\xE2\x80\x99)?t|must not|cannot|can(?:'|\xE2\x80\x99)?t)\b.{0,36})"
+        R"(\b(?:run\w*|execut\w*|test\w*|pytest|unittest|python|commands?|shell|tools?)\b|\b(?:read[ -]only|plan only|advice only|how (?:do|can|would|should) (?:i|we)|do not (?:fix|edit)|explain only|edit first|fix first|before (?:testing|running))\b)"
+        R"(|\b(?:unittest|tox|nox|nose2|only use|use only|instead of pytest|except pytest)\b)",
+        std::regex::icase);
+    return std::regex_search(request, restricted);
+}
+
+} // namespace
+
+bool asksForTestRepair(const std::string& request) {
+    if (request.size() > 4096 || noRun(request)) return false;
+    static const std::regex action(R"(\b(?:fix|repair|debug|resolve)\b)", std::regex::icase);
+    static const std::regex problem(R"(\b(?:fail(?:s|ed|ing|ures?)?|flaky|broken|breaks?|broke|red)\b)", std::regex::icase);
+    static const std::regex tests(R"(\b(?:tests?|pytest|unittest|ctest|test suite|ci)\b)", std::regex::icase);
+    return std::regex_search(request, action) && std::regex_search(request, problem) && std::regex_search(request, tests);
+}
+
+std::string guidance(const std::string& request, bool canRun) {
+    if (request.size() > 4096) return {};
+    std::string note;
+    if (const auto start = requestedStart(request)) note = "\n" + weekRule(*start);
+    if (!canRun || noRun(request)) return note;
+    static const std::regex maintain(R"(\b(?:keep|ensure|make sure|leave)\b.{0,48}\b(?:suite|tests?)\b.{0,24})"
+                                     R"(\b(?:pass\w*|green|working)\b)", std::regex::icase);
+    if (asksForTestRepair(request)) {
+        note += "\nReproduce the failure locally before editing or requesting logs. Run the project's test suite "
+                "from the project root now. For Python tests with def test_* use python -m pytest -q. Read the "
+                "failing assertion and its implementation. For intermittent failures compare a clean first run "
+                "with a repeat. Fix the cause, preserve the assertions and rerun the suite.";
+    } else if (std::regex_search(request, maintain)) {
+        note += "\nPreserve unrelated options and validation. When inserting lines with file_edit, include the matched "
+                "lines in new_string so they are preserved. Check imports for new names. Exercise the changed "
+                "behavior directly, including precedence and missing inputs where relevant. Then run the entire "
+                "suite from the project root. For Python tests with def test_* use python -m pytest -q. "
+                "Running one file or collecting zero tests cannot verify the suite.";
+    }
+    return note;
+}
+
+std::optional<std::string> weekStartMismatch(const std::string& request, const std::string& text) {
+    const auto start = requestedStart(request);
+    if (!start) return {};
+    std::istringstream rows(text);
+    std::string row;
+    if (!std::getline(rows, row) || row.size() > 4096) return {};
+    if (row.compare(0, 3, "\xef\xbb\xbf") == 0) row.erase(0, 3);
+    const char sep = row.find('\t') == std::string::npos ? ',' : '\t';
+    std::istringstream header(row);
+    size_t count = 0;
+    std::optional<size_t> target;
+    for (std::string cell; std::getline(header, cell, sep); ++count) {
+        cell = detail::lowerAscii(cell);
+        cell.erase(std::remove_if(cell.begin(), cell.end(), [](char c) {
+            return c == ' ' || c == '"' || c == '_' || c == '-' || c == '\r';
+        }), cell.end());
+        if (cell == "weekstart" || cell == "weekbeginning" || cell == "weekstarting" || cell == "startofweek") {
+            if (target) return {};
+            target = count;
+        }
+    }
+    if (!target) return {};
+    while (std::getline(rows, row)) {
+        // Skip ambiguous quoted delimiters, multi-line cells and irregular records.
+        if (static_cast<size_t>(std::count(row.begin(), row.end(), sep)) + 1 != count) continue;
+        std::istringstream fields(row);
+        std::string date;
+        for (size_t i = 0; i <= *target; ++i) std::getline(fields, date, sep);
+        if (!date.empty() && date.back() == '\r') date.pop_back();
+        if (date.size() == 12 && date.front() == '"' && date.back() == '"') date = date.substr(1, 10);
+        const auto actual = weekday(date);
+        if (actual && *actual != *start) {
+            return "The saved week start " + date + " is a " + kDays[*actual] + ". " + weekRule(*start);
+        }
+    }
+    return {};
+}
+
+} // namespace gaia::task_checks

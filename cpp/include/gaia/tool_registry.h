@@ -43,6 +43,11 @@ using ToolCallGate = std::function<std::string(const ToolInfo& tool, const json&
 /// stops the call, and the message becomes the tool's error.
 using ToolRunObserver = std::function<void(const ToolInfo& tool, const json& args)>;
 
+/// Puts a call to the user in the confirm callback's place. It may call `ask` with a card that lists
+/// more than this call, or answer from one already given. Its answer is treated as the callback's.
+using ToolConfirmRoute =
+    std::function<ToolConfirmResult(const ToolInfo& tool, const json& args, const ToolConfirmCallback& ask)>;
+
 /// The grant an "always" answer to this call records ("bash_execute:cmd:git status"),
 /// or "" when the tool refuses standing grants, has no scope rule, or nothing narrow enough to grant.
 GAIA_API std::string grantKeyOf(const ToolInfo& tool, const json& args);
@@ -237,6 +242,9 @@ public:
     /// If no callback is set and policy is CONFIRM, the tool is denied (fail-closed).
     void setConfirmCallback(ToolConfirmCallback cb);
 
+    /// Install (or clear, with {}) what stands between a gated call and the confirm callback.
+    void setConfirmRoute(ToolConfirmRoute route) { confirmRoute_ = std::move(route); }
+
     /// Set the default policy for tools registered without an explicit policy.
     void setDefaultPolicy(ToolPolicy policy);
 
@@ -258,6 +266,14 @@ public:
 
     /// A cleared chat starts with no declined calls.
     void forgetDeclinedCalls();
+
+    /// Remember the user's no to a call that was on the declined card but has not been made yet.
+    void declineToo(const std::string& tool, const json& args) { noteDeclined(tool, callIdentity(tool, args)); }
+
+    /// Whether this call would be refused because the user declined it or what it reaches.
+    bool wasDeclined(const std::string& tool, const json& args) const {
+        return declinedRefusal(tool, callIdentity(tool, args)).has_value();
+    }
 
     /// Added to the refusal of a call nobody could approve, e.g. the flag that allows it.
     void setUnattendedRemedy(std::string remedy) { unattendedRemedy_ = std::move(remedy); }
@@ -286,6 +302,7 @@ private:
     std::map<std::string, ToolInfo> tools_;
     std::map<std::string, std::string> offNotices_;  // tools left out on purpose -> what a call is told
     ToolConfirmCallback confirmCallback_;
+    ToolConfirmRoute confirmRoute_;
     ToolPolicy defaultPolicy_ = ToolPolicy::ALLOW;
     std::shared_ptr<AllowedToolsStore> allowedStore_;
     std::vector<std::string> withheldPatterns_;  // kept so a tool registered later is dropped too

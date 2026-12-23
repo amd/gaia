@@ -92,6 +92,7 @@ class SessionPermissions:
         self._grants: Dict[str, GrantScope] = {}
         self._relayed: Dict[str, str] = {}
         self._relayed_agent: Optional[str] = None
+        self._relayed_from_saved: Set[str] = set()
         self._handler: Any = None
 
     @property
@@ -155,6 +156,17 @@ class SessionPermissions:
         with self._lock:
             self._relayed = {str(g["key"]): str(g["label"]) for g in grants}
             self._relayed_agent = agent_id
+
+    def note_relayed_from_saved(self, scope: str) -> None:
+        """The agent holds *scope* because it was kept for every chat."""
+        with self._lock:
+            self._relayed_from_saved.add(scope)
+
+    def relayed_from_saved(self, scopes: Set[str]) -> List[str]:
+        """Keys of the agent's grants that go when saved *scopes* are removed."""
+        with self._lock:
+            mine = self._relayed_from_saved & scopes
+            return [k for k, label in self._relayed.items() if label in mine]
 
     def forget_relayed(self, key: Optional[str] = None) -> int:
         """Drop relayed grants the sidecar no longer holds. Returns the count."""

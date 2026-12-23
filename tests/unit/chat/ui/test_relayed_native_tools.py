@@ -469,6 +469,91 @@ class TestActivityLines:
         assert result["summary"] == "Declined by user"
         assert "bash_execute" not in result["summary"]
 
+    @pytest.mark.parametrize(
+        "tool", ["bash_execute", "remember", "install_cli", "mcp_notes_add"]
+    )
+    def test_the_users_no_reads_the_same_for_every_gaiacpp_tool(self, tool):
+        """The refusal as gaiacpp's tool registry words it, for the model to read."""
+        handler = _relay(
+            {"type": "tool_call", "tool": tool, "args": {}},
+            {
+                "type": "tool_result",
+                "tool": tool,
+                "data": {
+                    "status": "denied",
+                    "error": "This action was declined by the user, so it did not run.",
+                    "hint": "Do not try it again another way.",
+                },
+            },
+        )
+        result = handler.events[-1]
+        assert result["success"] is False
+        assert result["data"]["status"] == "denied"
+        assert result["summary"] == "Declined by user"
+
+    @pytest.mark.parametrize(
+        "why", [{"timed_out": True}, {"denied_by": "policy"}], ids=["timeout", "policy"]
+    )
+    @pytest.mark.parametrize("tool", ["bash_execute", "remember"])
+    def test_a_refusal_nobody_made_is_not_called_the_users_no(self, tool, why):
+        handler = _relay(
+            {"type": "tool_call", "tool": tool, "args": {}},
+            {
+                "type": "tool_result",
+                "tool": tool,
+                "data": {"status": "denied", "error": "Not run.", **why},
+            },
+        )
+        assert "Declined by user" not in handler.events[-1]["summary"]
+
+    def test_a_gaiacpp_call_whose_prompt_nobody_answered_is_a_timeout(self):
+        """The result as gaiacpp's tool registry sends it: an error, not a denial."""
+        from gaia.ui._chat_helpers import _denial
+
+        handler = _relay(
+            {
+                "type": "tool_call",
+                "tool": "file_write",
+                "args": {"path": "tip.py", "content": "x"},
+            },
+            {
+                "type": "tool_result",
+                "tool": "file_write",
+                "data": {
+                    "status": "error",
+                    "not_executed": True,
+                    "error": "Tool 'file_write' was not run: it needs approval "
+                    "and nobody could give it.",
+                },
+            },
+        )
+        result = handler.events[-1]
+        assert result["success"] is False
+        assert _denial(result) == "timedOut"
+        assert result["summary"] == "Timed out with no answer. Nothing ran."
+
+    def test_a_gaiacpp_call_that_ran_and_failed_stays_a_failure(self):
+        from gaia.ui._chat_helpers import _denial
+
+        handler = _relay(
+            {"type": "tool_call", "tool": "file_write", "args": {"path": "tip.py"}},
+            {
+                "type": "tool_result",
+                "tool": "file_write",
+                "data": {"status": "error", "error": "Disk full"},
+            },
+        )
+        assert _denial(handler.events[-1]) is None
+
+    def test_a_keyed_warning_keeps_its_level_key_and_params(self):
+        wire = _FIXTURE.parent / "stdio" / "gaia_stdio_wire.json"
+        sent = json.loads(wire.read_text(encoding="utf-8"))["samples"]["keyed_warning"]
+        shown = _relay(sent).events[-1]
+        assert shown["status"] == "warning"
+        assert {k: shown[k] for k in ("message", "key", "params")} == {
+            k: sent[k] for k in ("message", "key", "params")
+        }
+
     def test_an_already_declined_gaiacpp_call_stays_denied_without_raw_tool_name(self):
         handler = _relay(
             {
@@ -1099,7 +1184,19 @@ def test_recording_progress_and_findings_survive_the_native_relay():
     "bad",
     [
         {"phase": "recording", "state": 0, "stage": 6},
+        {"phase": "recording", "state": 0, "stage": True},
+        {"phase": "recording", "state": False, "stage": 1},
+        {"phase": "recording", "state": 0, "stage": 1, "percent": True},
+        {"phase": "recording", "state": 0, "stage": 1, "eta_seconds": False},
         {"phase": "recording", "state": 0, "stage": 1, "percent": 110},
+        {"phase": "recording_found", "section": True, "sections": 1, "items": []},
+        {"phase": "recording_found", "section": 1, "sections": True, "items": []},
+        {
+            "phase": "recording_found",
+            "section": 1,
+            "sections": 1,
+            "items": [{"title": "Action", "start": "00:00", "seconds": False}],
+        },
         {
             "phase": "recording_found",
             "section": 1,

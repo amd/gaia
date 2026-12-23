@@ -7,6 +7,7 @@ The real binary: tests/integration/test_gaiacpp_client.py.
 
 import importlib.util
 import json
+import sys
 import time
 from pathlib import Path
 
@@ -71,6 +72,78 @@ def test_the_env_path_is_used(fake, tmp_path, monkeypatch):
 
 
 # -- one-shot -----------------------------------------------------------------
+
+
+def test_a_routed_step_arrives_before_the_child_exits(tmp_path):
+    from gaia.gaiacpp_client.oneshot import run_record
+
+    marker = tmp_path / "seen"
+    prompt = "x" * 200_000
+    script = """
+import json, sys, time
+from pathlib import Path
+sys.stderr.write("!" * 200000)
+step = {"schema": "gaiacpp.step/1", "step": 1, "args": sys.stdin.read()[:3]}
+print(json.dumps(step), flush=True)
+while not Path(sys.argv[1]).exists():
+    time.sleep(0.01)
+print(json.dumps({"type": "result", "status": "success", "result": "done"}))
+"""
+    steps = []
+
+    def receive(event):
+        steps.append(event)
+        marker.touch()
+
+    result = run_record(
+        [sys.executable, "-c", script, str(marker)],
+        prompt=prompt,
+        timeout=15,
+        on_step=receive,
+    )
+    assert steps == [{"schema": "gaiacpp.step/1", "step": 1, "args": "xxx"}]
+    assert result.ok and result.answer == "done"
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["not json"],
+        ['{"type":"unknown"}'],
+        ['{"type":"result","status":"success"}', '{"schema":"gaiacpp.step/1"}'],
+        ['{"schema":"gaiacpp.step/1"}'],
+    ],
+)
+def test_a_routed_stream_needs_steps_then_one_final_record(lines):
+    from gaia.gaiacpp_client.oneshot import run_record
+
+    script = "import sys; print(*sys.argv[1:], sep='\\n')"
+    with pytest.raises(GaiacppProtocolError):
+        run_record([sys.executable, "-c", script, *lines], on_step=lambda _: None)
+
+
+def test_a_stalled_routed_stream_obeys_the_turn_timeout():
+    from gaia.gaiacpp_client.oneshot import run_record
+
+    with pytest.raises(GaiacppTimeoutError):
+        run_record(
+            [sys.executable, "-c", "import time; time.sleep(60)"],
+            prompt="x" * 200_000,
+            timeout=0.5,
+            on_step=lambda _: None,
+        )
+
+
+def test_a_routed_stream_reports_argument_errors_before_stdin_is_read():
+    from gaia.gaiacpp_client.oneshot import run_record
+
+    script = "import sys; print('unknown flag', file=sys.stderr); sys.exit(2)"
+    with pytest.raises(GaiacppExitedError, match="unknown flag"):
+        run_record(
+            [sys.executable, "-c", script],
+            prompt="x" * 200_000,
+            on_step=lambda _: None,
+        )
 
 
 def test_run_sends_the_prompt_last_after_a_double_dash(fake, tmp_path):

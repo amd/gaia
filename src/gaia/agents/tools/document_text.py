@@ -20,6 +20,7 @@ from gaia.utils.document_formats import (
     UNSUPPORTED_DOCUMENTS,
     unsupported_document_message,
 )
+from gaia.utils.parsing import password_protected_message
 
 #: Extensions read_file extracts text from, and the file_type it reports.
 READABLE_DOCUMENTS = {
@@ -371,9 +372,7 @@ def _read_pdf_pages(path: str) -> Tuple[str, Dict[str, Any]]:
             "a PDF; re-download or re-export it."
         ) from e
     if reader.is_encrypted and not reader.decrypt(""):
-        raise ValueError(
-            f"{name} is password-protected. Ask the user for an unlocked copy."
-        )
+        raise ValueError(password_protected_message(name))
 
     pages, size, has_text = [], 0, False
     for number, page in enumerate(reader.pages, 1):

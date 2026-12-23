@@ -328,7 +328,7 @@ def _device_for(client, model: str) -> Optional[str]:
         if recipe != "llamacpp":
             return None
         backend = preferred_llamacpp_backend() or default_llamacpp_backend(
-            client.get_system_info(timeout=5)
+            client.get_hardware_info(first_wait=5)
         )
     except (LemonadeClientError, GaiaConfigError) as e:
         logger.warning("Warm-up can't say where %s runs: %s", model, e)

@@ -42,6 +42,7 @@ from gaia.api import local_http
 from gaia.daemon.errors import DaemonError
 from gaia.daemon.timeouts import agent_read_timeout
 from gaia.logger import get_logger
+from gaia.tls import client_ssl_context
 from gaia.utils.background_tasks import spawn_background
 
 logger = get_logger(__name__)
@@ -257,7 +258,8 @@ def authenticated_agent_router(authorize) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
         client = httpx.AsyncClient(
-            timeout=httpx.Timeout(read_timeout, connect=CONNECT_TIMEOUT)
+            timeout=httpx.Timeout(read_timeout, connect=CONNECT_TIMEOUT),
+            verify=await client_ssl_context(),
         )
         try:
             upstream = await client.send(

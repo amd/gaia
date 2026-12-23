@@ -268,6 +268,15 @@ def saved_hybrid_setting(args) -> Optional[str]:
     return setting if is_hybrid_model(getattr(config, setting)) else None
 
 
+def run_chose_reader(args) -> bool:
+    """Whether the run names its own image reader, or its server or settings
+    file isn't GAIA's, so GAIA picks none."""
+    if args.print_config or getattr(args, "print_other_server", False):
+        return True
+    switches = {"--vision-model", "--no-vision", "--bare"}
+    return bool(switches & set(passed_switch_names(args)))
+
+
 def vision_reader_switch(args, base_url: Optional[str]) -> List[str]:
     """``--vision-model`` naming the model GAIA reads pictures with, when that
     isn't the chat model gaiacpp would send them to, or ``--no-vision`` when no
@@ -279,9 +288,7 @@ def vision_reader_switch(args, base_url: Optional[str]) -> List[str]:
     is added when the run names its own reader, or its server or settings file
     isn't GAIA's.
     """
-    if args.print_config or getattr(args, "print_other_server", False):
-        return []
-    if {"--vision-model", "--no-vision", "--bare"} & set(passed_switch_names(args)):
+    if run_chose_reader(args):
         return []
     return _vision_flags(args.print_model, base_url)
 
@@ -351,6 +358,8 @@ def print_argv(binary: Path, args, vision: Sequence[str] = ()) -> List[str]:
         argv += ["--output-format", args.print_output_format]
     if args.print_verbose:
         argv.append("--verbose")
+    if args.print_quiet:
+        argv.append("--quiet")
     if args.print_max_steps is not None:
         argv += ["--max-steps", str(args.print_max_steps)]
     if args.print_yes:
@@ -444,8 +453,8 @@ def resolve_gaiacpp() -> Path:
         raise HarnessLaunchError(
             "gaia runs gaiacpp, the native GAIA agent, and it isn't installed "
             f"(looked in {looked}). Get it with `gaia agent-program download` or "
-            "in the GAIA app's Settings, point "
-            f"{fetch.NATIVE_FLAGSHIP_PATH_ENV} at a build of your own."
+            "in Settings › Models › Agent. To use your own build, point "
+            f"{fetch.NATIVE_FLAGSHIP_PATH_ENV} at it."
         )
     if _is_this_program(binary):
         raise HarnessLaunchError(
@@ -514,13 +523,27 @@ def run_print(args, harness: str) -> int:
                 no_web=args.print_no_web,
                 no_skills=args.print_no_skills,
                 yes=args.print_yes,
+                quiet=args.print_quiet,
                 binary=binary,
             )
         # gaiacpp only reaches the model server; gaia -p starts GAIA's own.
         vision: List[str] = []
         if not getattr(args, "print_other_server", False):
+            from gaia.llm.lemonade_manager import LemonadeManager
+
             reached = _start_server(args.print_model, args.base_url, preload=False)
-            vision = vision_reader_switch(args, reached or args.base_url)
+            busy = LemonadeManager.busy_notice()
+            if busy:
+                # Picking an image reader would wait out two more timeouts.
+                if not run_chose_reader(args):
+                    busy += (
+                        " No image reader was chosen for this run, so any image "
+                        "goes to the chat model. Pass --vision-model <id> to "
+                        "choose one."
+                    )
+                print(f"⏳ gaia: {busy}", file=sys.stderr, flush=True)
+            else:
+                vision = vision_reader_switch(args, reached or args.base_url)
         return run_program(print_argv(binary, args, vision))
     except KeyboardInterrupt:
         return _emit_failure(output_format, "interrupted", code=130, kind="cancelled")

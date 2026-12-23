@@ -49,7 +49,7 @@ func nativeExecutableName() string {
 
 // VerifyNative checks the gaiacpp at binary against the download record beside
 // it, as verified_native_flagship does on the Python side. No record means no
-// check: a build of your own or an installer's copy has none. A record that is
+// check: a build of your own or a package's copy has none. A record that is
 // there must be readable, carry a checksum, and match the file.
 func VerifyNative(binary string) error {
 	name := filepath.Base(binary)

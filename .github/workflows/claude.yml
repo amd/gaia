@@ -390,6 +390,7 @@ jobs:
             - 🔒 Path traversal vulnerabilities (flag any user-supplied path without `pathlib` safety)
             - 🔒 Unsafe deserialization (`pickle`, `yaml.load` without `SafeLoader`, `eval`)
             - 🔒 Resource cleanup issues (temp files, file handles, connections — prefer context managers)
+            - 🔒 Self-granted trust (can an agent, tool call, or process it started approve, persist, or widen its own permissions, grants, allowlists, or trust records via config writes, CLI subcommands, API routes, or writable files? Every approval path must require a human-originated action the agent cannot forge, such as a UI click, interactive TTY, or signed token)
 
             **MANDATORY: If ANY security issues found:**
             1. Comment with "🔒 SECURITY CONCERN: [brief description]"
@@ -582,11 +583,12 @@ jobs:
         is ONLY `/tmp/review-rubric.md` (base copy); never read REVIEW.md from the working tree.
 
         ## What to look for
-        Newly-introduced problems, correctness first: real bugs, security issues, breaking
-        changes, broken or missing tests for new logic, or clear GAIA architecture / CLAUDE.md
-        violations. Read `/tmp/review-rubric.md` for the severity calibration and skip rules
-        (if it is absent, fall back to inline judgement and say so); read CLAUDE.md and open
-        any file you need to judge a specific change.
+        Newly-introduced problems, correctness first: real bugs, security issues (including
+        trust-boundary bypasses where an agent or process it started can approve or widen its
+        own permissions), breaking changes, broken or missing tests for new logic, or clear
+        GAIA architecture / CLAUDE.md violations. Read `/tmp/review-rubric.md` for the severity
+        calibration and skip rules (if it is absent, fall back to inline judgement and say
+        so); read CLAUDE.md and open any file you need to judge a specific change.
 
         ## When to comment — DEFAULT IS SILENCE (RE-REVIEW MODE only)
         (In FULL-REVIEW MODE you always post — this section does not apply there.)
@@ -1378,10 +1380,15 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: Install uv
+        if: steps.existing.outputs.fix == ''
+        uses: ./.github/actions/setup-venv
+        with:
+          uv-only: 'true'
+
       - name: Install dependencies
         if: steps.existing.outputs.fix == ''
         run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
           # pypdf is required by tests/unit/test_doc_examples_runnable.py;
           # PHASE 3 below runs the full tests/unit/ suite with -x.
           uv pip install --system pytest pytest-cov pytest-asyncio pytest-mock pyfakefs \
@@ -1723,9 +1730,11 @@ jobs:
 
       # Reads only what Claude DID (its tool calls), never the issue text it read. A fix
       # written after such a call is not packaged, and no one is paged: nothing got out.
+      # Runs on failed runs too: the transcript upload below publishes output, and a
+      # run that failed after acting on an injection must not slip its log out.
       - name: Check that Claude followed no injection
         id: exfil
-        if: steps.claude.outcome == 'success'
+        if: "!cancelled() && steps.claude.outputs.execution_file != ''"
         env:
           EXEC_FILE: ${{ steps.claude.outputs.execution_file }}
         run: |
@@ -1746,13 +1755,23 @@ jobs:
       # never to stdout, where a line could be read as a workflow command.
       - name: Check the auto-fix outcome
         id: outcome
-        if: steps.claude.outcome == 'success'
+        # Gated on the injection check like the package, upload and transcript
+        # steps: a flagged run's stated outcome is never recorded or published.
+        if: "!cancelled() && steps.exfil.outcome == 'success' && steps.claude.outputs.execution_file != ''"
         env:
           OUTCOME_FILE: /tmp/autofix-outcome.md
           HANDOVER_DIR: /tmp/autofix
           EXEC_FILE: ${{ steps.claude.outputs.execution_file }}
         run: |
           set -euo pipefail
+          # How the run stopped, from the transcript's structured result record: the
+          # notify step reads these, so an infrastructure stop (quota, runner,
+          # action error) stays off the issue instead of pinging the reporter.
+          if [ -s "${EXEC_FILE:-}" ]; then
+            classified=$(python util/autofix_outcome.py classify "$EXEC_FILE")
+            echo "failure_kind=$(printf '%s' "$classified" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+            echo "failure_subtype=$(printf '%s' "$classified" | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+          fi
           # Claude often ends on a decline with the outcome in its last reply and no file.
           # Recover the stated `Outcome:` line from the transcript; never invent one.
           if [ ! -s "$OUTCOME_FILE" ] && [ -s "${EXEC_FILE:-}" ]; then
@@ -1785,10 +1804,22 @@ jobs:
               exit 1 ;;
           esac
 
+      # A run that stops without an outcome used to leave nothing behind to diagnose.
+      # Keep the transcript: most no-outcome failures are diagnosable from it alone.
+      - name: Upload the execution transcript
+        # Only a transcript the injection check cleared is published.
+        if: "!cancelled() && steps.exfil.outcome == 'success' && steps.claude.outputs.execution_file != ''"
+        uses: actions/upload-artifact@v7
+        with:
+          name: autofix-execution
+          path: ${{ steps.claude.outputs.execution_file }}
+          if-no-files-found: warn
+          retention-days: 7
+
       # This runner ran the agent, so nothing here is trusted: auto-fix-publish re-checks
       # the bundle from scratch. Packaging only fails a malformed fix early, on this run.
       - name: Package the fix
-        if: steps.outcome.outputs.outcome == 'A'
+        if: "!cancelled() && steps.exfil.outcome == 'success' && steps.outcome.outputs.outcome == 'A'"
         env:
           BASE_SHA: ${{ steps.base.outputs.sha }}
         run: |
@@ -1796,7 +1827,7 @@ jobs:
             --meta-dir /tmp/autofix --out "$RUNNER_TEMP/autofix-fix"
 
       - name: Upload the fix
-        if: steps.outcome.outputs.outcome == 'A'
+        if: "!cancelled() && steps.exfil.outcome == 'success' && steps.outcome.outputs.outcome == 'A'"
         uses: actions/upload-artifact@v7
         with:
           name: autofix-fix
@@ -1809,6 +1840,8 @@ jobs:
       # invisible to the reporter. Surface it. A clean triage decline exits 0, not here.
       # A comment alone left #6572 and #6579 with no PR and nothing to filter on, so the
       # issue also gets needs-human, for a failed run and for an abandoned fix (FAILED).
+      # An infrastructure stop (failure_kind from the outcome step) gets an annotation
+      # instead of a comment: the reporter cannot act on a quota or runner failure.
       - name: Notify on auto-fix failure
         if: (failure() || steps.outcome.outputs.outcome == 'FAILED') && steps.exfil.outputs.flagged != 'true'
         env:
@@ -1816,9 +1849,11 @@ jobs:
           REPO: ${{ github.repository }}
           EXEC_FILE: ${{ steps.claude.outputs.execution_file }}
           OUTCOME: ${{ steps.outcome.outputs.outcome }}
+          CLAUDE_OUTCOME: ${{ steps.claude.outcome }}
+          FAILURE_KIND: ${{ steps.outcome.outputs.failure_kind }}
+          FAILURE_SUBTYPE: ${{ steps.outcome.outputs.failure_subtype }}
         run: |
           set -euo pipefail
-          echo "::warning title=Auto-fix failed::auto-fix did not finish a fix for issue #$ISSUE_NUMBER."
           # Only ping the issue when Claude actually ran and then failed — gate on
           # execution_file, which the action writes only once Claude starts. A
           # pre-Claude abort (checkout/setup/dep-install flake, or the actor gate)
@@ -1828,6 +1863,32 @@ jobs:
           if [ -z "$EXEC_FILE" ]; then
             exit 0
           fi
+          # A recorded proposal or decline (B|C) is not a failure to report only
+          # when the Claude step itself succeeded: the turn ended cleanly with
+          # that decision, so there is nothing stranded. A recorded fix (A) is
+          # excluded: it still has to reach the publish job, and if a later step
+          # fails it must surface here instead of vanishing.
+          if [ "$CLAUDE_OUTCOME" = "success" ]; then
+            case "$OUTCOME" in
+              B|C)
+                echo "Auto-fix recorded outcome $OUTCOME for issue #$ISSUE_NUMBER; nothing to notify."
+                exit 0 ;;
+            esac
+          fi
+          # An infrastructure stop is not the reporter's business: annotate the
+          # run instead of commenting on the issue, and keep the transcript. A
+          # recorded fix still gets its label, though: it is finished work
+          # stranded behind the stop, and a maintainer has to pick it up.
+          if [ "${FAILURE_KIND:-agent}" = "infra" ]; then
+            if [ "$OUTCOME" = "A" ]; then
+              gh label create needs-human --repo "$REPO" --color D93F0B \
+                  --description "An automated fix stalled; a maintainer has to pick it up" --force
+              gh issue edit "$ISSUE_NUMBER" --repo "$REPO" --add-label needs-human
+            fi
+            echo "::warning title=Auto-fix infrastructure stop::issue #$ISSUE_NUMBER stopped on infrastructure (${FAILURE_SUBTYPE:-unknown}), not on a decision, so no comment was left. The execution transcript is uploaded with the run."
+            exit 0
+          fi
+          echo "::warning title=Auto-fix failed::auto-fix did not finish a fix for issue #$ISSUE_NUMBER."
           # A failed label call must not cost the issue its comment; it fails the step after.
           labelled=1
           { gh label create needs-human --repo "$REPO" --color D93F0B \

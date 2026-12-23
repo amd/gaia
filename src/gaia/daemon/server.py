@@ -293,6 +293,15 @@ def run(host: str = HOST) -> None:
     except DaemonStartError as e:
         logger.error("daemon: %s", e)
         raise
+    try:
+        _serve(host)
+    finally:
+        # Also on a failed start: a lock left held reads as a running daemon.
+        home_lock.release()
+
+
+def _serve(host: str) -> None:
+    """Everything :func:`run` does while it holds the GAIA home's lock."""
     import uvicorn
 
     from gaia.login_path import apply_login_path
@@ -332,7 +341,6 @@ def run(host: str = HOST) -> None:
             other.port,
             host_dir(),
         )
-        home_lock.release()
         return
 
     # One-time versioned state migration (§0.10 step 0). Runs before the port is
@@ -396,11 +404,16 @@ def run(host: str = HOST) -> None:
 
     # GAIA's own private, self-contained Lemonade instance (#3121), which the
     # daemon starts at boot and stops at shutdown.
-    from gaia.daemon.lemonade import EmbeddedLemonadeOwner, restore_cloud_keys
+    from gaia.daemon.lemonade import (
+        EmbeddedLemonadeOwner,
+        restore_cloud_keys_without_blocking,
+    )
     from gaia.utils.end_with_me import end_with_me
 
     lemonade_owner = EmbeddedLemonadeOwner(
-        owner_pid=pid, restore_keys=restore_cloud_keys, tie=end_with_me
+        owner_pid=pid,
+        restore_keys=restore_cloud_keys_without_blocking,
+        tie=end_with_me,
     )
 
     # The front ends using it: unload its models when the last app closes, and
@@ -545,10 +558,7 @@ def run(host: str = HOST) -> None:
     app.state.server = server
 
     logger.info("daemon: starting on http://%s:%s (pid=%s)", host, port, pid)
-    try:
-        server.run()
-    finally:
-        home_lock.release()
+    server.run()
 
 
 if __name__ == "__main__":  # pragma: no cover - exercised via `python -m gaia.daemon`

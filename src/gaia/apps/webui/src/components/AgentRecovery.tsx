@@ -28,8 +28,7 @@ interface Props {
 }
 
 /**
- * The chosen gaiacpp can't start: say why, and offer to download it again. Nothing
- * changes until the user picks one.
+ * If gaiacpp can't start, explain why and offer to download it again.
  */
 export function AgentRecovery({ problem, onRetry, kept = false, onBusy, nested = false }: Props) {
     const t = useT();
@@ -93,7 +92,7 @@ export function AgentRecovery({ problem, onRetry, kept = false, onBusy, nested =
             )}
             <div className="agent-recovery-actions">
                 {canDownload && !job && (
-                    <button type="button" className="btn-secondary" onClick={() => void start()} disabled={busy}>
+                    <button type="button" className={nested ? 'btn-primary' : 'btn-secondary'} onClick={() => void start()} disabled={busy}>
                         <Download size={13} aria-hidden="true" /> {t('newChat.agent.downloadAgain', { name: NAME })}
                     </button>
                 )}

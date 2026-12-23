@@ -4,13 +4,19 @@
 
 from __future__ import annotations
 
+import errno
 import json
+import queue
 import subprocess
+import sys
+import threading
+import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional, Sequence
 
 from gaia.gaiacpp_client._binary import (
     PathLike,
+    StderrTail,
     child_env,
     common_argv,
     find_gaiacpp,
@@ -79,8 +85,8 @@ def run(
     return run_record(argv, env=env, timeout=timeout)
 
 
-def run_record(argv, *, prompt=None, env=None, timeout=None) -> RunResult:
-    """Read one native JSON record. Large combined prompts travel over stdin."""
+def run_record(argv, *, prompt=None, env=None, timeout=None, on_step=None) -> RunResult:
+    """Read a native result. Forward stream-json steps as they arrive if requested."""
     data = prompt.encode("utf-8") if prompt is not None else None
     try:
         proc = subprocess.Popen(  # pylint: disable=consider-using-with
@@ -94,7 +100,10 @@ def run_record(argv, *, prompt=None, env=None, timeout=None) -> RunResult:
     except OSError as e:
         raise GaiacppError(f"could not start {argv[0]}: {e}") from e
     try:
-        out, err = proc.communicate(input=data, timeout=timeout)
+        if on_step is None:
+            out, err = proc.communicate(input=data, timeout=timeout)
+        else:
+            out, err = _stream_record(proc, data, timeout, on_step)
     except subprocess.TimeoutExpired as e:
         # A command gaiacpp started can hold the pipes open past gaiacpp itself.
         kill_tree(proc)
@@ -113,6 +122,85 @@ def run_record(argv, *, prompt=None, env=None, timeout=None) -> RunResult:
             stderr=stderr,
         )
     return _parse(out, proc.returncode, stderr)
+
+
+def _stream_record(proc, data, timeout, on_step):
+    """Keep the final line for the caller to add routing and attempts metadata."""
+    deadline = None if timeout is None else time.monotonic() + timeout
+    lines = queue.Queue()
+    stderr = StderrTail()
+
+    def send_prompt():
+        try:
+            with proc.stdin as stream:
+                stream.write(data)
+        except OSError as exc:
+            # Like communicate(), preserve the native diagnostic if it rejected
+            # argv and closed stdin before reading the prompt.
+            if not isinstance(exc, BrokenPipeError) and not (
+                sys.platform == "win32" and exc.errno == errno.EINVAL
+            ):
+                raise
+
+    def read_steps():
+        with proc.stdout as stream:
+            for line in stream:
+                if line.strip():
+                    lines.put(line)
+
+    def read_errors():
+        with proc.stderr as stream:
+            stderr.drain(stream)
+
+    def worker(action):
+        try:
+            action()
+        except OSError as exc:
+            lines.put(exc)
+        finally:
+            lines.put(None)
+
+    # All three pipes can fill before the first step. Only the caller writes to stdout.
+    actions = [read_steps, read_errors]
+    if data is not None:
+        actions.append(send_prompt)
+    for action in actions:
+        threading.Thread(target=worker, args=(action,), daemon=True).start()
+
+    pending = len(actions)
+    final = b""
+    while pending:
+        remaining = None if deadline is None else deadline - time.monotonic()
+        if remaining is not None and remaining <= 0:
+            raise subprocess.TimeoutExpired(proc.args, timeout)
+        # Periodically return to the main thread so Ctrl+C works on Windows.
+        try:
+            line = lines.get(
+                timeout=0.25 if remaining is None else min(0.25, remaining)
+            )
+        except queue.Empty:
+            continue
+        if line is None:
+            pending -= 1
+            continue
+        if isinstance(line, OSError):
+            raise GaiacppError(
+                f"could not exchange data with gaiacpp: {line}"
+            ) from line
+        if final:
+            raise GaiacppProtocolError("gaiacpp wrote a line after its result")
+        try:
+            event = json.loads(line)
+        except ValueError as exc:
+            raise GaiacppProtocolError("gaiacpp wrote invalid stream-json") from exc
+        if isinstance(event, dict) and event.get("schema") == "gaiacpp.step/1":
+            on_step(event)
+        elif isinstance(event, dict) and event.get("type") == "result":
+            final = line
+        else:
+            raise GaiacppProtocolError("expected a step or result from gaiacpp")
+    proc.wait(timeout=None if deadline is None else max(0, deadline - time.monotonic()))
+    return final, stderr.text().encode("utf-8")
 
 
 def _parse(stdout: bytes, returncode: int, stderr: str) -> RunResult:

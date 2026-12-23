@@ -128,7 +128,8 @@ def _scratch_env(home: Path, binary: Path) -> dict:
     return env
 
 
-def test_gaia_p_answers_from_a_plain_openai_compatible_server(tmp_path, gateway):
+@pytest.mark.parametrize("fmt", ["json", "stream-json"])
+def test_gaia_p_answers_from_a_plain_openai_compatible_server(tmp_path, gateway, fmt):
     binary = gaiacpp_binary()
     if binary is None:
         pytest.skip(
@@ -162,7 +163,8 @@ def test_gaia_p_answers_from_a_plain_openai_compatible_server(tmp_path, gateway)
             "--no-skills",
             "--no-session-persistence",
             "--output-format",
-            "json",
+            fmt,
+            *(["--quiet", "--verbose"] if fmt == "stream-json" else []),
         ],
         cwd=work,
         env=_scratch_env(home, binary),
@@ -177,9 +179,15 @@ def test_gaia_p_answers_from_a_plain_openai_compatible_server(tmp_path, gateway)
     assert (
         done.returncode == 0
     ), f"stdout:\n{done.stdout}\nstderr:\n{done.stderr}\n{seen}"
-    record = json.loads(done.stdout.strip().splitlines()[-1])
+    *steps, record = [json.loads(line) for line in done.stdout.splitlines()]
     assert record["is_error"] is False
     assert record["result"] == ANSWER
+    if fmt == "stream-json":
+        assert steps and all(step["schema"] == "gaiacpp.step/1" for step in steps)
+        assert record["conversation"][-1]["content"] == ANSWER
+    else:
+        assert not steps
+        assert "conversation" not in record
 
     chats = [r for r in gateway.requests if r["path"] == "/v1/chat/completions"]
     assert chats, seen
@@ -232,6 +240,92 @@ def test_chat_and_legacy_launchers_use_the_native_binary(tmp_path, gateway, argv
     assert ANSWER in result.stdout
     assert any(r["path"] == "/v1/chat/completions" for r in gateway.requests)
     assert not any("python" in r["client"].lower() for r in gateway.requests)
+
+
+@pytest.mark.parametrize("interactive", [False, True], ids=["print", "repl"])
+def test_resume_legacy_text_keeps_the_old_file_and_drops_grants(
+    tmp_path, gateway, interactive
+):
+    """A user's pre-upgrade history reaches the model, with a new native save ID."""
+    binary = gaiacpp_binary()
+    if binary is None:
+        pytest.skip("Build gaiacpp or set GAIA_TEST_GAIACPP to test chat upgrades.")
+    gateway.require_key = False
+    home = tmp_path / "home"
+    sessions = home / ".gaia" / "sessions"
+    sessions.mkdir(parents=True)
+    work = tmp_path / "work"
+    work.mkdir()
+    original = json.dumps(
+        {
+            "session_id": "legacy",
+            "chat_history": [
+                {"role": "user", "content": "What was the label?"},
+                {"role": "assistant", "content": "Sundial-227"},
+            ],
+            "indexed_documents": ["private-ledger.txt"],
+            "watched_directories": ["do-not-watch"],
+            "path_permissions": ["do-not-grant"],
+        }
+    ).encode()
+    old = sessions / "legacy.json"
+    old.write_bytes(original)
+    (home / ".gaia" / "config.json").write_text(
+        '{"flagship_agent":"gaiapy"}', encoding="utf-8"
+    )
+    launcher = (
+        [str(binary)]
+        if interactive
+        else [
+            sys.executable,
+            "-m",
+            "gaia.cli",
+            "-p",
+            "Please repeat it",
+            "--output-format",
+            "json",
+        ]
+    )
+    done = subprocess.run(
+        [
+            *launcher,
+            "--resume",
+            "legacy",
+            "--base-url",
+            f"http://127.0.0.1:{gateway.server_port}/v1",
+            "--model",
+            "mock",
+            "--no-memory",
+            "--no-skills",
+        ],
+        input="Please repeat it\n/quit\n" if interactive else None,
+        cwd=work,
+        env=_scratch_env(home, binary),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=180,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    assert old.read_bytes() == original
+    new = [f for f in sessions.glob("*.json") if f != old]
+    assert len(new) == 1, (done.stdout, done.stderr)
+    if interactive:
+        assert "Imported chat text" in done.stdout
+        assert new[0].stem in done.stdout
+    else:
+        record = json.loads(done.stdout.strip().splitlines()[-1])
+        assert record["resumed_from"] == "legacy"
+        assert record["session_id"] == new[0].stem
+    saved = new[0].read_text(encoding="utf-8")
+    assert "messages" in json.loads(saved)
+    chats = [r for r in gateway.requests if r["path"] == "/v1/chat/completions"]
+    assert chats
+    wire = json.dumps(chats[0]["body"]["messages"])
+    assert "Sundial-227" in wire and "Sundial-227" in saved
+    for marker in ("private-ledger.txt", "do-not-watch", "do-not-grant"):
+        assert marker not in wire and marker not in saved
 
 
 def test_native_chat_indexes_watches_and_resumes(tmp_path, gateway):

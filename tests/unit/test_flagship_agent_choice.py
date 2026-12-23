@@ -192,7 +192,7 @@ def test_the_daemon_starts_gaiacpp_when_it_is_chosen(fake_gaiacpp, monkeypatch):
     assert m._resolve_secret_delivery().startswith("installed binary 0.1.0")
 
 
-def test_a_chosen_gaiacpp_that_is_missing_fails_and_says_how_to_switch_back(
+def test_a_chosen_gaiacpp_that_is_missing_says_where_to_install_it(
     no_gaiacpp,
 ):
     _choose("gaiacpp")
@@ -200,7 +200,7 @@ def test_a_chosen_gaiacpp_that_is_missing_fails_and_says_how_to_switch_back(
         _flagship_manager().build_spawn_command(port=45123)
     text = str(e.value)
     assert "gaiacpp" in text and str(no_gaiacpp) in text
-    assert "Settings › Agent" in text
+    assert "Settings › Models › Agent" in text and "gaia init" in text
 
 
 def test_a_gaiacpp_that_cannot_report_its_version_is_not_started(fake_gaiacpp):
@@ -284,10 +284,7 @@ def test_an_unproven_harness_with_no_launcher_is_not_run_as_the_python_agent(
 
 
 @pytest.mark.parametrize("saved", ["gaiacode", "gaiazzz"])
-def test_an_unrunnable_harness_tells_the_chat_to_choose_another_in_settings(
-    monkeypatch, saved
-):
-    # Known-but-not-runnable and unknown names both reach the user as "choose another".
+def test_an_unrunnable_harness_names_the_native_recovery_command(monkeypatch, saved):
     from gaia.ui.sidecar import daemon_client
     from gaia.ui.sidecar.profiles import GAIA_PROFILE
 
@@ -312,7 +309,8 @@ def test_an_unrunnable_harness_tells_the_chat_to_choose_another_in_settings(
     _chat_helpers._dispatch_sidecar_query(_Handler(), request, [], "m", "gaia")
 
     [error] = [e["content"] for e in events if e["type"] == "agent_error"]
-    assert "Settings" in error and "Choose another" in error
+    assert "gaia config set flagship_agent gaiacpp" in error
+    assert "Choose another" not in error
     for word in ("reinstall", "restart", "send your message again. if"):
         assert word not in error.lower(), word
     assert error != GAIA_PROFILE.start_failed_text()

@@ -20,6 +20,7 @@ on:
       - 'src/gaia/ui/server.py'
       - 'tests/fixtures/skill_command_cases.json'
       - 'tests/fixtures/speech_text_cases.json'
+      - 'tests/fixtures/gaia_home_expand_cases.json'
       - 'src/gaia/ui/database.py'
       - 'src/gaia/ui/models.py'
       - 'src/gaia/ui/routers/**'
@@ -46,6 +47,7 @@ on:
       - 'src/gaia/ui/server.py'
       - 'tests/fixtures/skill_command_cases.json'
       - 'tests/fixtures/speech_text_cases.json'
+      - 'tests/fixtures/gaia_home_expand_cases.json'
       - 'src/gaia/ui/database.py'
       - 'src/gaia/ui/models.py'
       - 'src/gaia/ui/routers/**'
@@ -178,6 +180,7 @@ jobs:
         working-directory: src/gaia/apps/webui
         run: |
           npx tsc --noEmit
+          npx tsc -p visual/tsconfig.json --noEmit
 
       # Main pushes and dispatches measure coverage; a PR skips the cost. Only
       # the Linux lane measures it: the scripts below are bash and the artifact
@@ -312,6 +315,14 @@ jobs:
             xvfb-run -a node --test tests/electron/sigterm-electron.test.mjs
           else
             node --test tests/electron/sigterm-electron.test.mjs
+          fi
+
+      - name: The zoom outlives a restart on another port
+        run: |
+          if [ "${RUNNER_OS}" = Linux ]; then
+            xvfb-run -a node --test tests/electron/zoom-electron.test.mjs
+          else
+            node --test tests/electron/zoom-electron.test.mjs
           fi
 
   # Open or update a bot PR when an area rose past the baseline.

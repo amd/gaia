@@ -39,7 +39,7 @@ from __future__ import annotations
 import re
 import time
 import uuid
-from typing import Any, Callable, ContextManager, Dict, List, Optional
+from typing import Any, Callable, ContextManager, Dict, List, Optional, TypeGuard
 
 from gaia.agents.base.call_risk import RISK_NOTE_ARG, SCRIPT_ARG
 from gaia.agents.base.live_output import COMMAND_OUTPUT_PHASE
@@ -69,6 +69,8 @@ from gaia.ui.sidecar.native_tools import (
     NATIVE_MUTATING_TOOLS,
     NATIVE_TOOL_LABELS,
     as_flagship_call,
+    grant_tool,
+    is_chat_only_scope,
     native_command_output,
     native_prompt_summary,
     native_result_summary,
@@ -100,7 +102,7 @@ AGENT_FAILED = "agent_failed"
 ENGINE_START_FAILED_MESSAGE = (
     "The model server isn't answering, so GAIA can't reply yet. It normally "
     "starts again on its own, so send your message again in a moment. If it "
-    "keeps happening, open Settings > Setup and press Run setup again."
+    "keeps happening, open Settings > Models > Setup and press Run setup again."
 )
 
 #: Connection/timeout-shaped fragments of requests/urllib3 error reprs.
@@ -207,6 +209,7 @@ def _augment_error_detail(detail: str, profile: RelayProfile = GAIA_PROFILE) -> 
     model server that refused the connection (an address and socket error).
     """
     from gaia.llm.providers.lemonade import LemonadeEngineStartError
+    from gaia.llm.surface_hints import MEMORY_REPAIR_HINT, surface_wording
 
     if detail.startswith(LemonadeEngineStartError.headline):
         logger.warning(
@@ -215,6 +218,8 @@ def _augment_error_detail(detail: str, profile: RelayProfile = GAIA_PROFILE) -> 
             detail,
         )
         return ENGINE_START_FAILED_MESSAGE
+    if MEMORY_REPAIR_HINT in detail:
+        return surface_wording(detail, "agent_ui")
     if (
         profile.lemonade_hint
         and not _ALREADY_ADVISED_RE.search(detail)
@@ -399,6 +404,7 @@ def _with_relayed_failure_record(
     content: str,
     failure: Optional[str],
     *,
+    detail: Optional[str] = None,
     model_id: Optional[str] = None,
     agent: Optional[str] = None,
 ) -> str:
@@ -411,7 +417,7 @@ def _with_relayed_failure_record(
 
     if RECORD_ID_RE.search(content) or (failure and RECORD_ID_RE.search(failure)):
         return content
-    reason = content or failure or ""
+    reason = detail or content or failure or ""
     if not reason:
         return content
     note = record_note(
@@ -429,12 +435,17 @@ def _with_relayed_failure_record(
 
 def _recording_fields(event: Dict[str, Any]) -> Dict[str, Any]:
     """Only forward the recording card's fields, never the raw transcript."""
+
+    def is_int(value: object) -> TypeGuard[int]:
+        # JSON booleans are distinct from numbers, even though bool subclasses int.
+        return isinstance(value, int) and not isinstance(value, bool)
+
     if event.get("phase") == "recording":
         stage, state = event.get("stage"), event.get("state")
         if (
-            type(stage) is not int
+            not is_int(stage)
             or stage not in range(6)
-            or type(state) is not int
+            or not is_int(state)
             or state not in range(3)
         ):
             raise TypeError("Expected a recording stage and its state")
@@ -442,20 +453,12 @@ def _recording_fields(event: Dict[str, Any]) -> Dict[str, Any]:
         for key in ("percent", "eta_seconds"):
             if key in event:
                 value = event[key]
-                if (
-                    type(value) is not int
-                    or value < 0
-                    or (key == "percent" and value > 100)
-                ):
+                if not is_int(value) or value < 0 or (key == "percent" and value > 100):
                     raise TypeError(f"Invalid recording {key}")
                 result[key] = value
         return result
     section, sections = event.get("section"), event.get("sections")
-    if (
-        type(section) is not int
-        or type(sections) is not int
-        or not 1 <= section <= sections
-    ):
+    if not is_int(section) or not is_int(sections) or not 1 <= section <= sections:
         raise TypeError("Invalid recording section number")
     items = event.get("items")
     if not isinstance(items, list):
@@ -466,7 +469,8 @@ def _recording_fields(event: Dict[str, Any]) -> Dict[str, Any]:
             not isinstance(item, dict)
             or not isinstance(item.get("title"), str)
             or not isinstance(item.get("start"), str)
-            or type(item.get("seconds")) not in (float, int)
+            or not isinstance(item.get("seconds"), (float, int))
+            or isinstance(item["seconds"], bool)
         ):
             raise TypeError("Expected a recording finding with a title and timestamp")
         findings.append({key: item[key] for key in ("title", "start", "seconds")})
@@ -527,39 +531,52 @@ def _dispatch_one(
             rerun_question = event.get("rerun_question")
             if not (isinstance(rerun_question, str) and rerun_question.strip()):
                 rerun_question = None
+            offered = str(event.get("always_scope") or "")
+            # Reading a folder's files for this chat is the one lasting answer to a folder card.
+            fresh_consent = tool in _FRESH_CONSENT_TOOLS and not (
+                tool == PATH_ACCESS_PROMPT_TOOL and is_chat_only_scope(offered)
+            )
             # A re-run of a declined call is allowed once or not at all.
             grantable_scope = (
-                str(event.get("always_scope") or "")
-                if tool not in _FRESH_CONSENT_TOOLS
+                offered
+                if not fresh_consent
+                and not is_chat_only_scope(offered)
                 and rerun_question is None
                 and event.get("needs_person") is not True
                 and not _has_risk_note(event)
                 else ""
             )
             # Covered by an "always allow" the person kept for every chat.
-            if grantable_scope and saved_grants.allows(tool, grantable_scope):
+            if grantable_scope and saved_grants.allows(
+                grant_tool(tool), grantable_scope
+            ):
                 if handler.allow_relay_without_asking(confirm_id):
                     return False
             always_scope = (
-                str(event.get("always_scope") or "")
+                offered
                 if offers_always
-                and tool not in _FRESH_CONSENT_TOOLS
+                and not fresh_consent
                 and rerun_question is None
                 and event.get("needs_person") is not True
                 else ""
             )
-            event_args = event.get("args")
-            path_access = (
-                event_args.get("path")
-                if tool == PATH_ACCESS_PROMPT_TOOL and isinstance(event_args, dict)
-                else None
+            # The wider answer beside "new files in <folder>" on the same card.
+            changes_scope = (
+                str(event.get("changes_scope") or "") if always_scope else ""
             )
+            event_args = event.get("args")
+            opens: List[Any] = []
+            if tool == PATH_ACCESS_PROMPT_TOOL and isinstance(event_args, dict):
+                named = event_args.get("paths")
+                opens = named if isinstance(named, list) else [event_args.get("path")]
             handler.set_relay_confirmation(
                 confirm_id,
                 always_scope or None,
-                path_access if isinstance(path_access, str) else None,
-                tool,
+                [path for path in opens if isinstance(path, str)],
+                grant_tool(tool),
                 str(event.get("always_label") or "") or None,
+                changes_scope or None,
+                _has_risk_note(event),
             )
             # The UI's own approval prompt.
             # gaiacpp's names for a tool and its arguments, read as the flagship's.
@@ -577,6 +594,8 @@ def _dispatch_one(
                 request["always_scope"] = always_scope
                 if event.get("always_label"):
                     request["always_label"] = str(event["always_label"])
+            if changes_scope:
+                request["changes_scope"] = changes_scope
             if event.get("risk"):
                 request["risk"] = str(event["risk"])
             if rerun_question is not None:
@@ -835,7 +854,7 @@ def _dispatch_one(
             tool = called[1]
         else:
             tool, _ = as_flagship_call(sent_tool, None)
-        data = normalize_native_result(sent_tool, event.get("data"))
+        data = normalize_native_result(event.get("data"))
         was_sensitive = getattr(handler, "relay_sensitive_memory", False)
         handler.relay_sensitive_memory = False
         if was_sensitive:
@@ -940,10 +959,24 @@ def _dispatch_one(
             )
             if failure_text is not None:
                 out["failure"] = failure_text
+            # Set when a reply broke off: the answer is what it had written, so
+            # the log and the report take the technical reason, never the text.
+            failure_detail = event.get("failure_detail")
+            if not isinstance(failure_detail, str) or not failure_detail:
+                failure_detail = None
+            if failure_detail:
+                logger.warning(
+                    "%s relay: reply cut off mid-answer: %s",
+                    profile.agent_id,
+                    failure_detail,
+                )
+                # Judged here: the partial answer's own words say nothing about it.
+                out["retryable"] = True
             # A native sidecar writes no GF-* fault record of its own.
             out["content"] = _with_relayed_failure_record(
                 cleaned,
                 failure_text,
+                detail=failure_detail,
                 model_id=model_id,
                 agent=profile.agent_id,
             )

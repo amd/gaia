@@ -68,7 +68,7 @@ def test_a_skill_added_since_the_chat_opened_is_listed(chat):
     assert "weekly-digest" in agent.system_prompt
     assert agent.follow_installed_skills() is False
 
-    add("expense-report")  # Settings › Skills › Add
+    add("expense-report")  # Settings › Abilities › Skills › Add
     assert agent.follow_installed_skills() is True
     assert "expense-report" in agent.system_prompt
 

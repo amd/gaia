@@ -49,7 +49,7 @@ def test_no_p_leaves_print_prompt_unset(parser):
     assert parser.parse_args([]).print_prompt is None
 
 
-@pytest.mark.parametrize("fmt", ["text", "json"])
+@pytest.mark.parametrize("fmt", ["text", "json", "stream-json"])
 def test_output_format_choices(parser, fmt):
     args = parser.parse_args(["-p", "x", "--output-format", fmt])
     assert args.print_output_format == fmt
@@ -544,8 +544,11 @@ def stub_env(monkeypatch):
     monkeypatch.setattr(_StubAgent, "factory", _StubAgent, raising=False)
     monkeypatch.setattr("gaia.gaiacpp_client.find_gaiacpp", lambda binary: "gaiacpp")
 
-    def record(argv, *, prompt, timeout):
-        assert argv[:4] == ["gaiacpp", "-p", "--output-format", "json"]
+    def record(argv, *, prompt, timeout, on_step=None):
+        fmt = "stream-json" if on_step else "json"
+        assert argv[:4] == ["gaiacpp", "-p", "--output-format", fmt]
+        if on_step:
+            on_step({"schema": "gaiacpp.step/1", "kind": "model", "step": 1})
         agent = _StubAgent.factory(
             _StubConfig(
                 model_id=argv[argv.index("--model") + 1],
@@ -1265,7 +1268,7 @@ def test_an_unknown_model_is_called_unknown_not_undownloaded(
     err = capsys.readouterr().err
     assert "Gemma-4-E4B-typo isn't a model the model server knows" in err
     assert "not downloaded" not in err
-    assert "Settings > Model" not in err
+    assert "Settings > Models > Model provider" not in err
     assert _StubAgent.instances == []
 
 
@@ -2083,6 +2086,11 @@ def test_full_access_is_announced_on_stderr(stub_env, capsys):
     assert "full access is on" in capsys.readouterr().err
 
 
+def test_quiet_still_announces_full_access(stub_env, capsys):
+    print_mode.run("q", model="m", full_access=True, quiet=True)
+    assert "full access is on" in capsys.readouterr().err
+
+
 def test_ctrl_c_exits_130_without_a_traceback(stub_env, capsys):
     class _Interrupted(_StubAgent):
         def process_query(self, text):
@@ -2437,3 +2445,29 @@ def test_streamed_text_never_reaches_stdout(capsys):
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == ""
+
+
+def test_quiet_flag_parses_and_defaults_off(parser):
+    assert parser.parse_args(["-p", "x"]).print_quiet is False
+    assert parser.parse_args(["-p", "x", "--quiet"]).print_quiet is True
+
+
+def test_routed_steps_precede_the_native_result(stub_env, capsys):
+    assert print_mode.run("q", model="m", quiet=True, output_format="stream-json") == 0
+    step, result = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert step == {"schema": "gaiacpp.step/1", "kind": "model", "step": 1}
+    assert result["status"] == "success"
+    assert "--quiet" in _agent().config.argv
+
+
+def test_quiet_keeps_the_failure_line_on_stderr(stub_env, capsys):
+    _StubAgent.result = {"status": "failed", "result": "partial", "error": "ran out"}
+    assert print_mode.run("q", model="m", quiet=True) == 1
+    captured = capsys.readouterr()
+    assert "❌ gaia -p:" in captured.err
+    assert "ran out" in captured.err
+
+
+def test_quiet_failure_before_the_turn_still_prints_its_reason(capsys):
+    assert print_mode.run("q", time_limit=5, attempts=2, quiet=True) == 2
+    assert "time-limit" in capsys.readouterr().err

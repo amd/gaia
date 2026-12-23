@@ -1,0 +1,21 @@
+// Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+#pragma once
+
+#include <optional>
+#include <string>
+
+namespace gaia::task_checks {
+
+// A request for a repair is different from a question about a failure.
+bool asksForTestRepair(const std::string& request);
+
+// Short guidance beside the request. This never starts a command or changes permissions.
+std::string guidance(const std::string& request, bool canRun);
+
+// Check only a named week-start column of a saved delimited table. Empty if
+// the user did not specify a boundary or the table cannot be read confidently.
+std::optional<std::string> weekStartMismatch(const std::string& request, const std::string& text);
+
+} // namespace gaia::task_checks

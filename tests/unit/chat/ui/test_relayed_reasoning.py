@@ -145,3 +145,24 @@ def test_a_relayed_answer_restart_takes_the_tokens_back():
     } in events
     # The dropped text is not narration of the call that follows.
     assert not any(e and e.get("type") == "commentary" for e in events)
+
+
+def test_a_note_before_a_checklist_update_ends_there():
+    """gaiacpp sends no tool_call for its checklist, so two notes ran together (#10960)."""
+    handler = SSEOutputHandler()
+    plan = {"steps": [{"description": "Map the folder"}], "current_step": 0}
+    for event in (
+        {"type": "token", "delta": "I'll map out the folder first."},
+        {"type": "status", "message": "", "plan": plan},
+        {"type": "token", "delta": "Now let me read the claims."},
+        {"type": "tool_call", "tool": "file_read", "args": {"path": "claims.csv"}},
+    ):
+        relay._dispatch_one(handler, event, GAIA_PROFILE)
+    events = []
+    while not handler.event_queue.empty():
+        events.append(handler.event_queue.get_nowait())
+
+    notes = [e["content"] for e in events if e["type"] == "commentary"]
+    assert notes == ["I'll map out the folder first.", "Now let me read the claims."]
+    kinds = [e["type"] for e in events]
+    assert kinds.index("commentary") < kinds.index("plan")

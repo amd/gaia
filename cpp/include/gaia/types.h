@@ -370,6 +370,8 @@ struct UsageStats {
     int serverPromptTokens = 0;
     /// The window one request gets on that server (capacity_tokens); 0 when not sent.
     int serverWindow = 0;
+    /// GAIA's own guess for a stopped reply whose server sent no count.
+    bool estimated = false;
 
     void operator+=(const UsageStats& other) {
         promptTokens += other.promptTokens;
@@ -521,12 +523,20 @@ struct AgentConfig {
     /// GAIA_EVICT_THRESHOLD and GAIA_EVICT_MIN_BATCH win.
     long evictThresholdTokens = 0;
     long evictMinBatchTokens = 0;
+    /// On a hosted model, a tool result over a quarter of the loaded window reaches the model as
+    /// a summary plus its read_tool_output id; one over half of it, or over a quarter on a local
+    /// model, is saved to the folder set with Agent::setToolResultFolder().
+    /// GAIA_TOOL_RESULT_SUMMARIES=on|off wins. Not JSON.
+    bool toolResultSummaries = true;
     /// The server is the user's own (GAIA's saved `external` choice): GAIA never reloads a
     /// model there, so the window it is loaded with is the budget. Set by the host, not JSON.
     bool usersServer = false;
     bool debug = false;
     bool showPrompts = false;
     bool streaming = defaultStreaming();  // also controlled by GAIA_STREAMING=1
+    /// Stream only on a turn whose model calls tools natively: a prompt-JSON model writes its
+    /// calls as text, which is not an answer. Set by the host, not JSON.
+    bool streamNativeOnly = false;
     bool silentMode = false;
     bool structuredEvents = false;  // Always emit structured events (thought, goal, answer)
                                     // even during streaming. Used by JsonEventOutputHandler
@@ -564,6 +574,9 @@ struct AgentConfig {
     /// ...: whichever levels the model takes). Empty sends nothing, and the
     /// server uses its own default. Also set by GAIA_REASONING_EFFORT.
     std::string reasoningEffort;
+    /// reasoningEffort is a preference for every hosted model (GAIA's cloud_reasoning_effort): a
+    /// model that refuses it is asked again without it, instead of ending the turn.
+    bool reasoningEffortOptional = false;
 
     /// Reply shape requested on the prompt-JSON path. Ignored under native
     /// tool calling.

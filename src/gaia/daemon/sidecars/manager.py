@@ -372,7 +372,7 @@ class AgentSidecarManager:
         self.shutdown()
 
     def _native_flagship_command(self, port: int):
-        """The command for ``gaiacpp``, the agent the user chose in Settings."""
+        """The command for ``gaiacpp``, the native GAIA agent."""
         try:
             binary = fetch.verified_native_flagship()
         except IntegrityError as e:
@@ -384,7 +384,7 @@ class AgentSidecarManager:
             raise SidecarSpawnError(
                 "Cannot start the GAIA agent: it is gaiacpp, which is not "
                 f"installed on this PC (looked in: {looked}). Download it in "
-                f"Settings › Agent or run `gaia init`. Sidecar logs: {self.log_dir}."
+                f"Settings › Models › Agent or run `gaia init`. Sidecar logs: {self.log_dir}."
             )
         try:
             self.installed_binary_version = fetch.native_flagship_version(binary)

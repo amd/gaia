@@ -115,8 +115,10 @@ uv pip install -e ".[dev]"
 uv pip install -e ".[dev,talk,rag,ui]"
 ```
 
-**The GAIA agent** (the Python harness, `gaiapy`) is a separate package in the same
-repository. Install it too, editable, to run `gaia chat` or the agent from source:
+**The Python client** (`gaiapy`) is a separate package in this repository.
+For `gaia chat`, [build the native agent](/cpp/gaia-agent#quick-start) in `cpp/build`
+or set `GAIA_GAIACPP_PATH` to the executable. To import `gaiapy` and use its
+compatibility commands from a checkout, install the client in editable mode.
 
 ```bash
 uv pip install -e hub/agents/gaia/python
@@ -591,7 +593,9 @@ Windows setup install the flagship agent's `gaia-agent` binary from the download
 `agent-pkg-gaia-vX.Y.Z`) fills either, so a core release does not rebuild it.
 A final core release therefore fails unless that flagship release was cut from
 the same code: same frozen sources at its tag, its hashes committed to the
-lock, and it is the hub's latest. The flagship release opens a PR that commits
+lock, and it is the hub's latest. The lock must also pin this release's terminal UI,
+and a `gaiacpp` no older than the previous final, so publish this version's
+`terminal-hub` (dispatch `release_components.yml`) before cutting the flagship. The flagship release opens a PR that commits
 those hashes to the lock once it publishes; merge it, then check before tagging:
 
 ```bash

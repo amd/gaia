@@ -4,5 +4,5 @@
     "lib": ["ES2022", "DOM"],
     "types": ["node"]
   },
-  "include": ["./*.ts"]
+  "include": ["./*.ts", "../src/types/agent.ts"]
 }

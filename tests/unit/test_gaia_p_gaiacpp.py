@@ -284,10 +284,32 @@ def test_routed_print_runs_native_and_preserves_restrictions(
     assert started == []
 
 
-def test_verbose_goes_to_native_json(monkeypatch, gaiacpp, started):
-    assert _main(monkeypatch, ["-p", "hi", "--output-format", "json", "--verbose"]) == 0
+@pytest.mark.parametrize("flags", [["--attempts", "2"], ["--model", "hybrid"]])
+def test_routed_print_keeps_quiet_and_stream_json(
+    monkeypatch, gaiacpp, python_run, flags
+):
+    argv = [
+        "-p",
+        "hi",
+        "--output-format",
+        "stream-json",
+        "--quiet",
+        "--verbose",
+        *flags,
+    ]
+    assert _main(monkeypatch, argv) == 0
+    options = python_run.call_args.kwargs
+    assert options["binary"] == gaiacpp
+    assert options["quiet"] is True
+    assert options["verbose"] is True
+    assert options["output_format"] == "stream-json"
+
+
+@pytest.mark.parametrize("fmt", ["json", "stream-json"])
+def test_verbose_goes_to_native_json(monkeypatch, gaiacpp, started, fmt):
+    assert _main(monkeypatch, ["-p", "hi", "--output-format", fmt, "--verbose"]) == 0
     assert started == [
-        [str(gaiacpp), "-p", "--output-format", "json", "--verbose", "--", "hi"]
+        [str(gaiacpp), "-p", "--output-format", fmt, "--verbose", "--", "hi"]
     ]
 
 
@@ -402,6 +424,14 @@ def test_allowed_tools_reach_gaiacpp_as_one_list(monkeypatch, gaiacpp, started):
             "--",
             "hi",
         ]
+    ]
+
+
+def test_quiet_and_stream_json_reach_gaiacpp(monkeypatch, gaiacpp, started):
+    argv = ["-p", "hi", "--output-format", "stream-json", "--quiet"]
+    assert _main(monkeypatch, argv) == 0
+    assert started == [
+        [str(gaiacpp), "-p", "--output-format", "stream-json", "--quiet", "--", "hi"]
     ]
 
 
@@ -1191,3 +1221,52 @@ def test_claude_launches_native_without_starting_lemonade(
     assert started.pop() == [str(gaiacpp), *flags]
     assert _main(monkeypatch, ["-p", "hi", *flags]) == 0
     assert started.pop() == [str(gaiacpp), "-p", *flags, "--", "hi"]
+
+
+def _busy_server(monkeypatch, server):
+    from gaia.llm.lemonade_manager import LemonadeManager
+
+    def reached(*_args, **_kwargs):
+        LemonadeManager._busy_notice = "Lemonade Server at http://x is busy."
+        return "http://127.0.0.1:1/api/v1"
+
+    server.side_effect = reached
+    monkeypatch.setattr(LemonadeManager, "_busy_notice", None)
+
+
+def test_a_busy_model_server_skips_picking_a_reader_and_says_so(
+    monkeypatch, capsys, gaiacpp, started, reader, server
+):
+    """#11230: each reader check would wait out its own timeout on a busy server."""
+    _busy_server(monkeypatch, server)
+    reader.pick = (_GEMMA, None)
+    assert _main(monkeypatch, ["-p", "hi", "--model", _CLOUD]) == 0
+    assert started == [[str(gaiacpp), "-p", "--model", _CLOUD, "--", "hi"]]
+    assert reader.asked == []
+    err = capsys.readouterr().err
+    assert err.count("is busy") == 1
+    assert "No image reader was chosen for this run" in err
+    assert "Pass --vision-model <id> to choose one." in err
+
+
+def test_a_busy_model_server_still_passes_the_users_reader(
+    monkeypatch, capsys, gaiacpp, started, reader, server
+):
+    _busy_server(monkeypatch, server)
+    argv = ["-p", "hi", "--model", _CLOUD, "--vision-model", _GEMMA]
+    assert _main(monkeypatch, argv) == 0
+    assert started == [
+        [str(gaiacpp), "-p", "--model", _CLOUD, "--vision-model", _GEMMA, "--", "hi"]
+    ]
+    assert reader.asked == []
+    err = capsys.readouterr().err
+    assert err.count("is busy") == 1
+    assert "--vision-model" not in err
+
+
+def test_a_busy_model_server_keeps_stdout_for_the_answer(
+    monkeypatch, capsys, gaiacpp, started, server
+):
+    _busy_server(monkeypatch, server)
+    assert _main(monkeypatch, ["-p", "hi"]) == 0
+    assert capsys.readouterr().out == ""

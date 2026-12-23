@@ -74,35 +74,6 @@ bool isValidImageSize(const std::string& size) {
 
 using detail::trim;
 
-fs::path expandUserPath(const std::string& raw) {
-    if (raw == "~" || raw.rfind("~/", 0) == 0 || raw.rfind("~\\", 0) == 0) {
-#ifdef _WIN32
-        const std::string home = getEnvVar("USERPROFILE");
-#else
-        const std::string home = getEnvVar("HOME");
-#endif
-        if (!home.empty()) {
-            const fs::path base = fs::u8path(home);
-            return raw.size() <= 2 ? base : base / fs::u8path(raw.substr(2));
-        }
-    }
-    return fs::u8path(raw);
-}
-
-fs::path gaiaConfigDirPath() {
-    const std::string explicitDir = trim(getEnvVar("GAIA_CONFIG_DIR"));
-    if (!explicitDir.empty()) return expandUserPath(explicitDir);
-    const std::string home = trim(gaiaHome());
-    return home.empty() ? fs::path() : expandUserPath(home);
-}
-
-fs::path gaiaConfigFilePath() {
-    const std::string file = trim(getEnvVar("GAIA_CONFIG_FILE"));
-    if (!file.empty()) return expandUserPath(file);
-    const fs::path dir = gaiaConfigDirPath();
-    return dir.empty() ? fs::path() : dir / "config.json";
-}
-
 std::string sanitizeFilenameSegment(const std::string& raw, size_t maxLen, const std::string& fallback) {
     std::string out;
     bool lastUnderscore = false;
@@ -178,8 +149,7 @@ std::string formatImageHttpError(const std::string& model, const MediaEndpoint& 
     }
     if (e.status() == 404) {
         return "Image generation with " + model + " failed (HTTP 404): " + serverMsg +
-               ". Confirm the model is downloaded in Settings > Model provider or choose another in Settings > Image "
-               "creation.";
+               ". Confirm the model is downloaded in Settings > Models > Model provider or choose another in Settings > Models > Image creation.";
     }
     return "Image generation with " + model + " failed (HTTP " + std::to_string(e.status()) + "): " + serverMsg;
 }
@@ -452,7 +422,7 @@ json generateAudio(const MediaToolsOptions& opts, const json& args, bool music) 
     if (body.contains("cfg") && (recipe != "thinksound" || !body["cfg"].is_number()))
         throw std::runtime_error("Only ThinkSound accepts numeric cfg");
 
-    const auto dir = gaiaConfigDirPath();
+    const auto dir = paths::configDir();
     if (dir.empty()) throw std::runtime_error("Set GAIA_HOME to save generated audio");
     const auto cache = dir / "cache" / "audio" / "generations";
     const std::string kind = music ? "music" : "sfx";
@@ -516,7 +486,7 @@ double pcmSeconds(const std::string& type, const std::string& bytes, int& rate) 
 json recordSpeech(const MediaToolsOptions& opts, const json& args, const std::string& prefix = "speech") {
     const auto pieces = speech::split(trim(args.at("text").get<std::string>()));
     if (pieces.empty()) throw std::runtime_error("Text to speak must not be empty");
-    const auto cfg = mediaSettings(gaiaConfigFilePath());
+    const auto cfg = mediaSettings(paths::configFile());
     auto voice = args.value("voice", "");
     if (voice.empty() && cfg.contains("read_aloud_voice") && !cfg["read_aloud_voice"].is_null())
         voice = cfg.at("read_aloud_voice").get<std::string>();
@@ -546,7 +516,7 @@ json recordSpeech(const MediaToolsOptions& opts, const json& args, const std::st
         copy["save_to"] = output;
         audioTarget(opts, copy, name);
     }
-    const auto dir = gaiaConfigDirPath();
+    const auto dir = paths::configDir();
     if (dir.empty()) throw std::runtime_error("Set GAIA_HOME to save speech");
     const auto cache = dir / "cache" / "audio" / "generations";
     const auto path = cache / name;
@@ -859,7 +829,7 @@ void registerAudioGeneration(ToolRegistry& registry, const std::shared_ptr<Media
 
 ImageSettings MediaTools::loadImageSettingsFromConfig() {
     ImageSettings out;
-    const fs::path path = gaiaConfigFilePath();
+    const fs::path path = paths::configFile();
     const json cfg = mediaSettings(path);
     auto readOptStr = [&](const char* key) -> std::string {
         if (!cfg.contains(key) || cfg[key].is_null()) return "";
@@ -887,7 +857,7 @@ ImageSettings MediaTools::loadImageSettingsFromConfig() {
 }
 
 std::string MediaTools::defaultImageOutputDir() {
-    const fs::path dir = gaiaConfigDirPath();
+    const fs::path dir = paths::configDir();
     return dir.empty() ? std::string() : (dir / "cache" / "sd" / "images").u8string();
 }
 
@@ -1423,9 +1393,9 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options, 
                             return {{"status", "error"},
                                     {"error", model +
                                                   ", the image model chosen in GAIA's image settings, is not downloaded "
-                                                  "on this Lemonade. Choose another model in Settings > Image creation, "
+                                                  "on this Lemonade. Choose another model in Settings > Models > Image creation, "
                                                   "or download " +
-                                                  model + " in Settings > Model provider."}};
+                                                  model + " in Settings > Models > Model provider."}};
                         }
                         return {{"status", "error"},
                                 {"error", "Image model '" + model +

@@ -58,6 +58,7 @@ async function openMenu() {
     fireEvent.click(screen.getByRole('button', { name: /^(Local|Cloud)/ }));
     const dialog = await screen.findByRole('dialog', { name: 'Choose where GAIA runs' });
     await within(dialog).findByRole('option', { name: /^Cloud/ });
+    await waitFor(() => expect(within(dialog).getByRole('listbox')).not.toHaveAttribute('aria-busy'));
     return dialog;
 }
 const mode = (dialog: HTMLElement, name: RegExp) => within(dialog).getByRole('option', { name });
@@ -144,7 +145,7 @@ describe('RunModeChip modes', () => {
         serve([model(GEMMA)], [], { ...FIREWORKS, models_discovered: false, key_source: 'stored' });
         render(<RunModeChip />);
         const dialog = await openMenu();
-        expect(mode(dialog, /^Cloud/)).toHaveTextContent('The Fireworks AI key found no models. Check or replace it.');
+        expect(mode(dialog, /^Cloud/)).toHaveTextContent("The Fireworks AI key found no models: the key may be wrong, or Fireworks AI didn't answer. Try again, or check the key.");
         fireEvent.click(mode(dialog, /^Cloud/));
         expect(mockedApi.selectModel).not.toHaveBeenCalled();
         // The way forward checks the saved key; it never asks to add one that exists.

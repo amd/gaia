@@ -29,6 +29,8 @@ For a checkout, [build the executable](/cpp/gaia-agent) in `cpp/build` or set
 `GAIA_GAIACPP_PATH` to a local build. Missing builds and failed download
 verification stop the launch. Installing the Python package alone is insufficient.
 
+The desktop app offers **Download** or **Update** under [Settings → Models → Agent](/guides/agent-ui/settings). The [terminal UI](/guides/tui#when-the-saved-gaiacpp-cant-start) reports a missing program or failed checksum and offers recovery where available.
+
 ## On the command line
 
 | Command | Behavior |
@@ -67,7 +69,7 @@ does not run Lemonade generation, transcription or embedding models. Start
 a new session to change providers. In a Claude TUI session, use
 `/model claude-haiku-4-5` to change models on the same provider. The daemon cannot use this launch flag.
 
-## What the two share
+## Calling the engine from Python
 
 ```python
 from gaiapy import Session, run
@@ -377,7 +379,7 @@ again, the UI reports a conflict. Shell commands and other tools that may
 change files can leave untracked changes. The standalone terminal and print
 commands do not create these UI snapshots.
 
-## Working on one
+## Developing the engine and client
 
 The native loop lives in `cpp/agents/gaiacpp/`. Python transport code lives in
 `src/gaia/gaiacpp_client/` and is re-exported by `gaiapy`. The older `gaiapy.agent` and `gaiapy.chat_agent` imports point to the same SDK.

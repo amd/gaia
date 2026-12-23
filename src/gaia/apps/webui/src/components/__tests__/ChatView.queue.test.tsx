@@ -195,6 +195,34 @@ describe('messages typed during a reply', () => {
         expect(mockedApi.sendMessageStream.mock.calls[1][1]).toBe('late addition');
     });
 
+    it('go back into the box to be edited, ahead of what is typed there', async () => {
+        await startTurn();
+        await type('second');
+        await type('third');
+        fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'half a thought' } });
+        await act(async () => {
+            fireEvent.click(screen.getByRole('button', { name: 'Edit queued message: second' }));
+        });
+        expect(screen.getByLabelText('Message')).toHaveProperty('value', 'second\n\nhalf a thought');
+        expect(screen.getByLabelText('Message')).toHaveFocus();
+        expect(screen.queryByRole('button', { name: 'Edit queued message: second' })).toBeNull();
+        expect(screen.getByRole('button', { name: 'Edit queued message: third' })).toBeInTheDocument();
+
+        await act(async () => {
+            current().onDone({ type: 'done', content: 'answer one', message_id: 2 } as StreamEvent);
+        });
+        expect(mockedApi.sendMessageStream.mock.calls[1][1]).toBe('third');
+    });
+
+    it('come back for editing, last first, on the up arrow in an empty box', async () => {
+        await startTurn();
+        await type('second');
+        await type('third');
+        await act(async () => { fireEvent.keyDown(screen.getByLabelText('Message'), { key: 'ArrowUp' }); });
+        expect(screen.getByLabelText('Message')).toHaveProperty('value', 'third');
+        expect(screen.getByRole('button', { name: 'Edit queued message: second' })).toBeInTheDocument();
+    });
+
     it('go back into the composer when the user stops the reply', async () => {
         await startTurn();
         await type('never mind this');

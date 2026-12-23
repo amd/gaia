@@ -7,6 +7,7 @@
 //   gaiacpp -p "prompt" [--output-format json]   One headless run (prompt from stdin when omitted)
 //   gaiacpp serve [--host H] [--port N]      OpenAI-compatible server (for Lemonade / apps)
 //   gaiacpp --stdio                          The GAIA terminal UI's agent child (JSON Lines)
+//   gaiacpp acp                              An Agent Client Protocol client's agent (JSON-RPC)
 
 #include <algorithm>
 #include <atomic>
@@ -45,7 +46,9 @@
 #include <gaia/repl.h>
 #include <gaia/security.h>
 #include <gaia/session.h>
+#include <gaia/utf8.h>
 
+#include "acp_server.h"
 #include "auto_approve.h"
 #include "bash_tools.h"
 #include "delegation.h"
@@ -59,6 +62,7 @@
 #include "result_schema.h"
 #include "sidecar.h"
 #include "stdio_server.h"
+#include "stoppable_stdin.h"
 #include "text_util.h"
 #include "settings.h"
 
@@ -133,7 +137,9 @@ double selfPeakRssMb() {
 constexpr const char* kFireworksUrl = "https://api.fireworks.ai/inference/v1";
 
 struct Cli {
-    enum class Mode { Interactive, Print, Serve, Mcp, Stdio } mode = Mode::Interactive;
+    enum class Mode { Interactive, Print, Serve, Mcp, Stdio, Acp } mode = Mode::Interactive;
+    // An app drives the agent over the stdio protocol; `acp` wraps that protocol.
+    bool appChild() const { return mode == Mode::Stdio || mode == Mode::Acp; }
     std::optional<std::string> prompt;
     std::string promptFile;
     std::optional<std::string> appendSystemPrompt;  // --append-system-prompt
@@ -146,6 +152,7 @@ struct Cli {
     std::string jsonSchema;                          // --json-schema FILE|JSON
     bool noSessionPersistence = false;               // --no-session-persistence
     std::string outputFormat = "text";
+    bool quiet = false;  // -p --quiet: no step trace on stderr, only the record/answer
     std::string model;
     std::string baseUrl;
     std::string provider;
@@ -230,6 +237,8 @@ void printUsage() {
         "                                        for another program's agent to call\n"
         "  gaiacpp --stdio [options]            Agent child of the GAIA terminal UI:\n"
         "                                        queries in, JSON Lines events out\n"
+        "  gaiacpp acp [options]                Agent Client Protocol on stdin/stdout, for\n"
+        "                                        Open WebUI, Zed and other ACP clients\n"
         "  gaiacpp skills list|install DIR|NAME[@VER] [--allow-experimental]|remove NAME\n"
         "                                        Manage installed skills (hub or folder)\n"
         "  gaiacpp models list|pull NAME [--checkpoint C --recipe R]\n"
@@ -301,8 +310,10 @@ void printUsage() {
         "                            file, or the schema itself): returned as\n"
         "                            structured_result, else the run fails\n"
         "  --no-session-persistence  Don't save this run's session (no session_id)\n"
-        "  --verbose                 Include conversation in -p --output-format json\n"
-        "  --output-format FMT       text (default) or json\n"
+        "  --verbose                 Include conversation in JSON or stream-json result\n"
+        "  --output-format FMT       text (default), json, or stream-json (one JSON\n"
+        "                            line per step, then the final record)\n"
+        "  --quiet                   With -p: no step trace on stderr, only the answer/record\n"
         "  -y, --yes                 Download the model without asking when it is not\n"
         "                            on disk (otherwise asked; refused with no terminal)\n"
         "  --cwd DIR                 Work in DIR\n"
@@ -341,6 +352,7 @@ void printUsage() {
         "                            from what you typed; nothing applies until you approve it\n"
         "                            (also GAIA_LEARNING=1). Off by default\n"
         "  --no-memory               Don't remember or recall facts across sessions\n"
+        "                            (env GAIA_MEMORY_DISABLED=1)\n"
         "  --no-documents            No document search: leave out index_document, query_documents\n"
         "                            and code search, and never load the embedding model\n"
         "  --no-media                Disable image generation, audio generation and transcription\n"
@@ -377,7 +389,7 @@ void printUsage() {
         "                            GAIA can't check. --mcp and serve deny gated tools\n"
         "                            without it, and need --full-access for those commands.\n"
         "  --deny-gated              With -p: refuse tools that require approval, including edits\n"
-        "  --accept-edits            With --stdio: file edits inside the working directory\n"
+        "  --accept-edits            With --stdio or acp: file edits inside the working directory\n"
         "                            run without asking and every other gated tool still\n"
         "                            asks. With -p: only those edits run and every other\n"
         "                            gated tool is refused\n"
@@ -416,7 +428,11 @@ void printUsage() {
         "GAIA_REASONING_EFFORT.\n";
 }
 
+// Set while `acp` serves sessions: a bad setting is that request's error, not the process's exit.
+bool usageErrorsThrow = false;
+
 [[noreturn]] void usageError(const std::string& msg) {
+    if (usageErrorsThrow) throw std::invalid_argument(msg);
     std::cerr << "gaiacpp: " << msg << "\nRun 'gaiacpp --help' for usage.\n";
     std::exit(2);
 }
@@ -592,6 +608,7 @@ Cli parseArgs(int argc, char** argv) {
         if (a == "-h" || a == "--help") { printUsage(); std::exit(0); }
         else if (a == "-v" || a == "--version") { std::cout << "gaiacpp " GAIACPP_VERSION "\n"; std::exit(0); }
         else if (a == "serve" && i == 1) setMode(Cli::Mode::Serve, a);
+        else if (a == "acp" && i == 1) setMode(Cli::Mode::Acp, a);
         else if (a == "-p" || a == "--print") {
             setMode(Cli::Mode::Print, a);
             if (!cli.prompt && i + 1 < argc && !looksLikeOption(argv[i + 1])) cli.prompt = argv[++i];
@@ -626,6 +643,7 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--no-session-persistence") cli.noSessionPersistence = true;
         else if (a == "--json-schema") cli.jsonSchema = need(i, a);
         else if (a == "--output-format") cli.outputFormat = need(i, a);
+        else if (a == "--quiet") cli.quiet = true;
         else if (a == "-m" || a == "--model") cli.model = need(i, a);
         else if (a == "--base-url") cli.baseUrl = need(i, a);
         else if (a == "--provider") cli.provider = need(i, a);
@@ -782,15 +800,18 @@ Cli parseArgs(int argc, char** argv) {
     if (cli.apiKeyHeader && !cli.apiKeyHeader->empty() && !gaia::validApiKeyHeader(*cli.apiKeyHeader)) {
         usageError("--api-key-header must be an HTTP header name such as api-key");
     }
-    if (cli.outputFormat != "text" && cli.outputFormat != "json") {
-        usageError("--output-format must be text or json");
+    if (cli.outputFormat != "text" && cli.outputFormat != "json" && cli.outputFormat != "stream-json") {
+        usageError("--output-format must be text, json or stream-json");
     }
-    if (cli.verbose && (cli.mode != Cli::Mode::Print || cli.outputFormat != "json")) {
-        usageError("--verbose requires -p --output-format json");
+    if (cli.verbose && (cli.mode != Cli::Mode::Print || cli.outputFormat == "text")) {
+        usageError("--verbose requires -p --output-format json or stream-json");
     }
     if (cli.denyGated && cli.mode != Cli::Mode::Print) usageError("--deny-gated goes with -p");
-    if (cli.acceptEdits && cli.mode != Cli::Mode::Stdio && cli.mode != Cli::Mode::Print) {
-        usageError("--accept-edits goes with --stdio or -p");
+    if (cli.quiet && cli.mode != Cli::Mode::Print) {
+        usageError("--quiet goes with -p");
+    }
+    if (cli.acceptEdits && !cli.appChild() && cli.mode != Cli::Mode::Print) {
+        usageError("--accept-edits goes with --stdio, acp or -p");
     }
     if (cli.workspace && cli.mode != Cli::Mode::Stdio) usageError("--workspace goes with --stdio");
     if (cli.apiRequest && (cli.mode != Cli::Mode::Stdio || !cli.historyFile.empty() ||
@@ -1088,6 +1109,13 @@ struct Settings {
 // The window a model starts from when nobody set one, before its own floor.
 constexpr int kUnsetWindow = 32768;
 
+// Whether a provider runs the model, asking the server only when its name doesn't say.
+bool hostedModel(gaia::LemonadeClient& client, const gaia::AgentConfig& cfg, const std::string& provider) {
+    if (provider == "fireworks" || gaia::isHostedModel(cfg.modelId, cfg.baseUrl)) return true;
+    const std::optional<gaia::json> entry = gaia::catalogEntry(client, cfg.modelId);  // any other cloud provider
+    return entry && entry->is_object() && entry->value("recipe", "") == "cloud";
+}
+
 Settings buildSettings(const Cli& cli) {
     // The model and server default to what GAIA set up, resolved below only when nothing names them.
     gaia::ServerOrigin server;
@@ -1099,8 +1127,9 @@ Settings buildSettings(const Cli& cli) {
                          {"maxSteps", 1000}};
     // Nobody watches a headless run to send it again: a server that answers with a failure
     // (5xx, 429, an unreadable reply) gets about a minute and a half (2+4+8+16+30+30 s)
-    // instead of fourteen seconds. One that can't be reached still gets three tries, so a
-    // wrong address fails fast. A settings file's "llmRetries" still wins.
+    // instead of fourteen seconds. One that can't be reached, or a cloud provider that drops
+    // the connection, still gets three tries, so a wrong address fails fast. A settings file's
+    // "llmRetries" still wins.
     if (cli.mode == Cli::Mode::Print) merged["llmRetries"] = 6;
     // A headless run has nobody to stop a think that never ends: DeepSeek V4.1 Flash reasoned
     // 32768 and 131072 tokens on one step without a tool call. A file, the
@@ -1241,7 +1270,7 @@ Settings buildSettings(const Cli& cli) {
     const bool explicitTarget = merged.contains("modelId") && merged.contains("baseUrl");
     const bool windowGiven = cli.useClaude || fileSetsWindow || !startupEnv()[gaia::Setting::ContextSize].empty() || cli.ctxSize > 0;
     // The apps' --stdio child starts on the saved default and switches models per turn through Lemonade.
-    const bool appChild = cli.mode == Cli::Mode::Stdio;
+    const bool appChild = cli.appChild();
     const gaia::ModelOrder order = appChild ? gaia::ModelOrder::SavedDefaultFirst : gaia::ModelOrder::LastPickFirst;
     std::optional<gaia::GaiaServer> resolvedServer;  // resolveGaiaServer(), when already read
     if (!merged.contains("modelId") && provider == "fireworks") {
@@ -1410,15 +1439,48 @@ Settings buildSettings(const Cli& cli) {
     // Without a model, --mcp reports a missing key only from a tool that needs one.
     if (reachesModel) (void)gaia::resolveApiKey(s.cfg);
     s.cfg.contextSizeChosen = windowGiven;
-    if (hostedUnset) {
+    if (reachesModel) {
         gaia::LemonadeClient catalogue(
             gaia::LemonadeClientConfig{s.cfg.baseUrl, s.cfg.modelId, s.cfg.contextSize, s.cfg.debug});
         catalogue.setApiKey(gaia::resolveApiKey(s.cfg), s.cfg.apiKeyHeader);
-        s.cfg.contextSize = gaia::hostedContextWindow(catalogue, s.cfg.modelId);
+        if (hostedUnset) s.cfg.contextSize = gaia::hostedContextWindow(catalogue, s.cfg.modelId);
+        try {
+            if (!windowGiven && !hostedUnset) {
+                s.cfg.contextSize = gaia::localWindowFor(catalogue, s.cfg.modelId, s.cfg.contextSize);
+            }
+            if (!appChild && s.cfg.reasoningEffort.empty()) {
+                const std::string effort = gaia::savedCloudEffort(s.cfg.modelId);
+                if (!effort.empty() && hostedModel(catalogue, s.cfg, provider)) {
+                    s.cfg.reasoningEffort = effort;
+                    s.cfg.reasoningEffortOptional = true;
+                }
+            }
+        } catch (const std::runtime_error& e) {
+            // As above: only a config.json that can't be read, never a bad value in one.
+            if (!explicitTarget) throw;
+            std::cerr << "gaiacpp: this run leaves out the context size and cloud reasoning effort set in GAIA: "
+                      << e.what() << '\n';
+        }
         if (s.cfg.maxTokensFromWindow) s.cfg.maxTokens = gaia::localMaxOutputTokens(s.cfg.contextSize);
     }
     gaia::noteKeySource(s.server, s.cfg, gaiaKey);
     return s;
+}
+
+// The REPL's /model: the new model starts at its own window and effort, as after a --stdio switch.
+void switchReplModel(gaia::Agent& agent, const std::string& modelId, const Settings& settings) {
+    gaia::AgentConfig cfg = agent.config();
+    cfg.modelId = modelId;
+    const bool hosted =
+        gaia::isHostedModel(modelId, cfg.baseUrl) || !agent.resolveCloudProvider(cfg).empty();
+    if (settings.launchEffort.empty()) gaia::applySavedEffort(cfg, [&] { return hosted; });
+    if (!settings.windowSet) {
+        cfg.contextSize = gaia::unsetWindowFor(modelId, cfg.baseUrl, kUnsetWindow, hosted,
+                                               [&] { return agent.hostedContextWindow(cfg); });
+        if (!hosted) cfg.contextSize = gaia::localWindowFor(agent.lemonade(), modelId, cfg.contextSize);
+        if (cfg.maxTokensFromWindow) cfg.maxTokens = gaia::localMaxOutputTokens(cfg.contextSize);
+    }
+    agent.setConfig(cfg);
 }
 
 // The Agent constructor lets GAIA_* variables override its config; re-apply the
@@ -1550,7 +1612,7 @@ gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) 
         usageError(e.what());
     }
     // Full access builds no folder scope, so it could not apply the setting. --stdio keeps the scope.
-    if (allowed && cli.fullAccess && cli.mode != Cli::Mode::Stdio) {
+    if (allowed && cli.fullAccess && !cli.appChild()) {
         usageError("Full access (--full-access, --yolo, or \"yolo\": true in the settings file) and "
                    "GAIA_ALLOWED_PATHS can't be used together: full access lifts the folder scope that "
                    "GAIA_ALLOWED_PATHS narrows. Drop one of them.");
@@ -1576,10 +1638,20 @@ void checkModelOnDisk(const Cli& cli, const Settings& settings) {
 }
 
 std::atomic<gaia::Agent*> g_agent{nullptr};
+
+// How far a -p turn got before it threw, for the record main() prints after the agent is gone.
+struct PartialTurn {
+    int steps = 0;
+    int toolCalls = 0;
+    int toolErrors = 0;
+};
+PartialTurn g_partialTurn;
 std::atomic<gaia::ApiServer*> g_server{nullptr};
 
-// How long `serve` has to stop cleanly after SIGTERM or Ctrl+C before it exits anyway.
-constexpr unsigned kServeStopGraceSeconds = 10;
+// How long `serve`, `acp` and --mcp have to stop cleanly after SIGTERM or Ctrl+C before they exit anyway.
+constexpr unsigned kStopGraceSeconds = 10;
+
+bool stopAsked() { return g_signals.load() > 0; }
 
 // First signal: stop gracefully. A second one exits at once, since a blocking
 // model call or tool can't see the cancel flag until it returns.
@@ -1587,7 +1659,7 @@ extern "C" void onSignal(int) {
     if (g_signals.fetch_add(1) > 0) std::_Exit(130);
 #ifndef _WIN32
     // A server must go down when told to, even if a request never reaches a cancel point.
-    if (g_server.load()) alarm(kServeStopGraceSeconds);
+    if (g_server.load()) alarm(kStopGraceSeconds);
 #endif
     if (auto* s = g_server.load()) s->stop();
     if (auto* a = g_agent.load()) a->requestCancel();
@@ -1596,6 +1668,8 @@ extern "C" void onSignal(int) {
 #ifndef _WIN32
 extern "C" void onStopGraceOver(int) { std::_Exit(143); }
 #endif
+
+void writeStepLog(gaia::GaiaAgent& agent, const Cli& cli, bool tui = false);
 
 // Tools only: the calling program brings its own model, so none is contacted.
 int runMcp(const Cli& cli) {
@@ -1622,8 +1696,14 @@ int runMcp(const Cli& cli) {
     if (cli.preApproveTools && !cli.skipPermissions) agent.setPreApproval([] { return true; });
     if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
     applyLaunchConfig(agent, cli, settings);
-    gaia::McpStdioServer server(agent, "gaiacpp", GAIACPP_VERSION, std::cin, transport);
+    writeStepLog(agent, cli);
+    gaia::StoppableStdin input(stopAsked, std::chrono::seconds(kStopGraceSeconds));
+    std::istream in(&input);
+    gaia::McpStdioServer server(agent, "gaiacpp", GAIACPP_VERSION, in, transport);
+    const gaia::CommandCancelScope stopCommands(stopAsked);
+    g_agent = &agent;
     server.run();
+    g_agent = nullptr;
     return 0;
 }
 
@@ -1657,9 +1737,11 @@ std::string newPrintSessionId() {
 
 // Keep explicit GAIA_STEP_LOG records intact. An automatically named trace
 // includes timings and counts only: tool arguments and errors can contain user data.
-void writeStepLog(gaia::GaiaAgent& agent, const Cli& cli, bool tui = false) {
+void writeStepLog(gaia::GaiaAgent& agent, const Cli& cli, bool tui) {
     std::string path = startupEnv()[gaia::Setting::StepLog];
-    if (path.empty() && !cli.trace && !cli.stats) return;
+    // Capture stdout before print mode redirects progress to stderr.
+    std::streambuf* wire = cli.outputFormat == "stream-json" ? std::cout.rdbuf() : nullptr;
+    if (path.empty() && !cli.trace && !cli.stats && !wire) return;
     const bool automatic = cli.trace && path.empty();
     if (automatic) {
         const auto home = gaia::gaiaHome();
@@ -1683,7 +1765,7 @@ void writeStepLog(gaia::GaiaAgent& agent, const Cli& cli, bool tui = false) {
         }
         if (cli.trace) std::cerr << "gaiacpp trace: " << path << '\n';
     }
-    agent.setStepLogger([writer, automatic, stats = cli.stats, tui, &agent](const gaia::json& step) {
+    agent.setStepLogger([writer, automatic, stats = cli.stats, tui, &agent, wire](const gaia::json& step) {
         std::lock_guard<std::mutex> lock(writer->mutex);
         if (stats && step.value("kind", "") == "llm") {
             std::ostringstream line;
@@ -1692,6 +1774,12 @@ void writeStepLog(gaia::GaiaAgent& agent, const Cli& cli, bool tui = false) {
                  << step.value("output_tokens", 0) << " output tokens";
             if (tui) agent.console().printInfo(line.str());
             else std::cerr << line.str() << '\n';
+        }
+        if (wire) {
+            gaia::json event = step;
+            event["schema"] = "gaiacpp.step/1";
+            std::ostream out(wire);
+            out << event.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
         }
         if (!writer->log.is_open()) return;
         gaia::json line;
@@ -1777,6 +1865,7 @@ int runStdio(const Cli& cli) {
         g_agent = nullptr;
         // The reader may still be blocked on stdin, which a normal exit would wait for.
         if (code != 0 || server.hostGone()) {
+            gaia::releaseAllScratchDirs();
             std::cerr.flush();
             std::_Exit(code);
         }
@@ -1788,6 +1877,92 @@ int runStdio(const Cli& cli) {
              << std::endl;
         throw;
     }
+}
+
+// An Agent Client Protocol client's agent: JSON-RPC on stdin and stdout. Each ACP
+// session is a stdio session of its own, built when the client asks for it.
+int runAcp(const Cli& cli) {
+#ifdef _WIN32
+    _setmode(_fileno(stdin), _O_BINARY);
+#endif
+    // stdout is the wire; anything else printed goes to stderr.
+    std::ostream wire(std::cout.rdbuf());
+    std::cout.rdbuf(std::cerr.rdbuf());
+    std::string folder;  // the first session's: a process has one working directory
+    const gaia::AcpBackendFactory factory = [&cli, &folder](const gaia::AcpSessionRequest& request,
+                                                            gaia::AcpEventSink sink)
+        -> std::unique_ptr<gaia::AcpBackend> {
+        std::error_code ec;
+        const bool first = folder.empty();
+        if (first) {
+            fs::current_path(fs::u8path(request.cwd), ec);
+            if (ec) throw std::runtime_error("Cannot work in " + request.cwd + ": " + ec.message());
+        } else if (!fs::equivalent(fs::u8path(folder), fs::u8path(request.cwd), ec) || ec) {
+            throw std::runtime_error("This gaiacpp acp process already works in " + folder +
+                                     ", and a process has one working folder. Start another "
+                                     "gaiacpp acp for " + request.cwd + ".");
+        }
+        const Settings settings = buildSettings(cli);
+        gaia::AgentConfig cfg = settings.cfg;
+        cfg.silentMode = true;
+        cfg.debug = cli.debug;
+        const gaia::NativeToolCalls launchMode = cfg.nativeToolCalls;
+        gaia::applyStdioModel(cfg, cfg.modelId, launchMode);
+        gaia::GaiaAgent::Options options = agentOptions(cli, settings);
+        // As with --stdio, --full-access turns approval prompts off; it does not widen the folders.
+        options.fullAccess = false;
+        auto agent = std::make_unique<gaia::GaiaAgent>(cfg, options);
+        pinConfig(*agent, cfg);
+        connectMcpServers(*agent, settings, cli.noWeb);
+        // The servers the client handed this session, such as the chat's own tools.
+        for (auto server = request.mcpServers.begin(); server != request.mcpServers.end(); ++server) {
+            std::string why;
+            if (!agent->connectMcpServer(server.key(), server.value(), why)) {
+                while (!why.empty() && (why.back() == '.' || std::isspace(static_cast<unsigned char>(why.back())))) {
+                    why.pop_back();
+                }
+                throw std::runtime_error("Could not connect the MCP server '" + server.key() +
+                                         "' the client passed with this session: " + why +
+                                         ". Fix or remove it in the client, then start a new session.");
+            }
+        }
+        applyLaunchConfig(*agent, cli, settings);
+        writeStepLog(*agent, cli);
+
+        gaia::StdioOptions so;
+        so.fullAccess = cli.fullAccess || cli.skipPermissions;
+        so.acceptEdits = cli.acceptEdits;
+        so.preApproveTools = cli.preApproveTools;
+        so.agentVersion = GAIACPP_VERSION;
+        so.editRoots = {gaia::workingFolderUtf8()};
+        so.memory = options.memory;
+        so.nativeTools = launchMode;
+        so.launchEffort = settings.launchEffort;
+        so.unsetWindow = settings.windowSet ? 0 : kUnsetWindow;
+        so.reasoningDeltas = true;  // ACP clients show them as the agent's thoughts
+        auto backend = std::make_unique<gaia::StdioAcpBackend>(std::move(agent), std::move(so), std::move(sink));
+        // Only a session that started claims the folder; a failed one leaves the next free to choose.
+        if (first) folder = request.cwd;
+        return backend;
+    };
+    gaia::AcpOptions ao;
+    ao.agentVersion = GAIACPP_VERSION;
+    gaia::StoppableStdin input(stopAsked, std::chrono::seconds(kStopGraceSeconds));
+    std::istream in(&input);
+    gaia::AcpServer server(in, wire, factory, ao);
+    usageErrorsThrow = true;
+    const int code = server.run();
+    // A stop lets the commands its turns run end first.
+    for (int i = 0; i < 50 && stopAsked() && server.busy(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    // A model call in flight can't be interrupted, and the client is no longer there to read its answer.
+    if (server.busy()) {
+        gaia::releaseAllScratchDirs();
+        std::cerr.flush();
+        std::_Exit(code);
+    }
+    return code;
 }
 
 struct PrintSession {
@@ -1820,7 +1995,12 @@ PrintSession openPrintSession(const Cli& cli, const gaia::SessionStore& store, c
                                      ". Pass a session_id an earlier --output-format json run reported, or "
                                      "drop --resume to start a new session.");
         }
-        return {cli.resume, store.load(cli.resume)};
+        PrintSession resumed;
+        resumed.history = store.loadForResume(cli.resume, resumed.id);
+        if (resumed.id != cli.resume && !cli.quiet && (cli.mode == Cli::Mode::Print || cli.noSessionPersistence)) {
+            std::cerr << "Imported legacy chat text. The original is unchanged. Reattach documents as needed.\n";
+        }
+        return resumed;
     }
     if (!cli.continueLast) return {newPrintSessionId(), {}};
     // The newest file that is this folder's, or that can't be read and so might be.
@@ -1895,7 +2075,8 @@ std::string repairToSchema(const gaia::AgentConfig& cfg, const gaia::json& schem
               {{"role", "user"},
                {"content", "JSON Schema:\n" + schema.dump(2) + "\n\nAnswer:\n" + answer +
                                "\n\nWhy it does not meet the schema:\n" + listed}}})}};
-    if (!cfg.reasoningEffort.empty()) body["reasoning_effort"] = cfg.reasoningEffort;
+    // GAIA's level for hosted models isn't for a side call, and this one couldn't ask again without it.
+    if (!cfg.reasoningEffort.empty() && !cfg.reasoningEffortOptional) body["reasoning_effort"] = cfg.reasoningEffort;
     gaia::LemonadeClient client(gaia::LemonadeClientConfig{cfg.baseUrl, cfg.modelId, cfg.contextSize, cfg.debug});
     client.setApiKey(gaia::resolveApiKey(cfg), cfg.apiKeyHeader);
     // Counted whether or not it succeeds: it was sent.
@@ -1978,7 +2159,8 @@ gaia::json printErrorKind(bool isError, const std::string& status, bool refused,
 
 int runPrint(const Cli& cli) {
     // Another program reads this run's output: colour codes would only be noise in it.
-    gaia::ansi::setColourOff(cli.outputFormat == "json" || !gaia::ReplRunner::isInteractiveTerminal());
+    gaia::ansi::setColourOff(cli.outputFormat != "text" || !gaia::ReplRunner::isInteractiveTerminal());
+    const bool streamJson = cli.outputFormat == "stream-json";
     std::string prompt;
     if (cli.prompt) prompt = *cli.prompt;
     else if (!cli.promptFile.empty()) {
@@ -2074,15 +2256,23 @@ int runPrint(const Cli& cli) {
 
     g_agent = &agent;
     const auto t0 = std::chrono::steady_clock::now();
-    // Progress goes to stderr; stdout carries only the answer.
-    std::streambuf* stdoutBuf = std::cout.rdbuf(std::cerr.rdbuf());
+    // Progress goes to stderr; stdout carries only the answer. With --quiet the trace
+    // goes nowhere instead: stdout is pointed at a null sink, so stderr stays clean too.
+    struct NullStreambuf : std::streambuf {
+        int overflow(int) override { return 0; }
+    };
+    NullStreambuf quietSink;
+    std::streambuf* stdoutBuf = std::cout.rdbuf(cli.quiet ? &quietSink : std::cerr.rdbuf());
     gaia::json result;
     try {
-        const gaia::TurnMarker busy;  // another gaiacpp holds off its idle review while this run has the model
         result = agent.processQuery(prompt);
     } catch (...) {
         std::cout.rdbuf(stdoutBuf);
         g_agent = nullptr;
+        const gaia::Agent::TurnToolCallCounts calls = agent.turnToolCallCounts();
+        g_partialTurn.steps = agent.turnStep();
+        g_partialTurn.toolCalls = calls.calls;
+        g_partialTurn.toolErrors = calls.errors;
         throw;
     }
     std::cout.rdbuf(stdoutBuf);
@@ -2138,7 +2328,8 @@ int runPrint(const Cli& cli) {
     const int llmRetries = result.value("llm_retries", 0) + helpers.value("llm_retries", 0);
     const int rateLimited = result.value("rate_limited", 0) + helpers.value("rate_limited", 0);
     // Same names as `gaia -p --output-format json`, so one reader takes both agents.
-    gaia::json out = {{"status", status},
+    gaia::json out = {{"type", "result"},
+                      {"status", status},
                       {"is_error", status != "success" && !result.value("caveats_only", false)},
                       {"steps", result.value("steps_taken", 0)},
                       {"tool_errors", result.value("tool_errors", 0)},
@@ -2170,6 +2361,7 @@ int runPrint(const Cli& cli) {
     if (!cli.noSessionPersistence) {
         if (sessionSaveError.empty()) {
             out["session_id"] = session.id;
+            if (cli.resumeGiven && session.id != cli.resume) out["resumed_from"] = cli.resume;
         } else {
             out["session_saved"] = false;
             out["session_error"] = sessionSaveError;
@@ -2195,15 +2387,24 @@ int runPrint(const Cli& cli) {
         for (const auto& message : agent.history()) out["conversation"].push_back(message.toJson());
     }
     if (!refusal.empty()) {
+        // Quiet drops the trace, never the failure: a script must still get the reason.
         std::cerr << refusal << "\n";
-        if (cli.outputFormat == "json") {
+        if (cli.outputFormat == "json" || streamJson) {
             out["result"] = refusal;
             out["error"] = refusal;
             std::cout << out.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
         }
         return 1;
     }
-    if (cli.outputFormat == "json") {
+    const bool failedRun = status != "success" && !(status == "incomplete" && result.value("caveats_only", false));
+    // The trace that names the failure went to the quiet sink: one stderr line keeps the reason.
+    if (cli.quiet && failedRun && schemaErrors.empty()) {
+        std::string reason = result.value("result", "");
+        reason = gaia::sanitizeTerminalText(gaia::utf8Clip(reason.substr(0, reason.find('\n')), 600));
+        std::cerr << "gaiacpp: the run ended with status " << status << " ("
+                  << out["error_kind"].get<std::string>() << ")" << (reason.empty() ? "" : ": " + reason) << "\n";
+    }
+    if (cli.outputFormat == "json" || streamJson) {
         out["result"] = result.value("result", "");
         if (structured) out["structured_result"] = *structured;
         std::cout << out.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
@@ -2216,7 +2417,7 @@ int runPrint(const Cli& cli) {
     }  // with --json-schema, stdout carries only checked JSON; the answer is already on stderr
     // A finished turn whose answer only carries a caveat (a claim it didn't show) exits 0; the
     // caveat stays in the answer and the JSON (status incomplete, caveats_only true).
-    return status == "success" || (status == "incomplete" && result.value("caveats_only", false)) ? 0 : 1;
+    return failedRun ? 1 : 0;
 }
 
 int runServe(const Cli& cli) {
@@ -2230,6 +2431,7 @@ int runServe(const Cli& cli) {
     cfg.silentMode = true;
     gaia::GaiaAgent agent(cfg, unattended(agentOptions(cli, settings)));
     pinConfig(agent, cfg);
+    writeStepLog(agent, cli);
     agent.setOutputHandler(std::make_unique<gaia::CleanConsole>());
     // No person at the keyboard: the client that started the server owns safety.
     agent.setToolConfirmCallback([](const std::string&, const gaia::json&) {
@@ -2312,10 +2514,22 @@ int runInteractive(const Cli& cli) {
         if (cli.resumeGiven || cli.continueLast) {
             auto session = openPrintSession(cli, *store, gaia::workingFolderUtf8());
             if (cli.noSessionPersistence) agent.setHistory(std::move(session.history));
-            else repl.setResumeId(session.id);
+            // The REPL loads the original before choosing its next save ID.
+            // A freshly imported legacy chat has not been saved under that ID yet.
+            else repl.setResumeId(cli.resumeGiven ? cli.resume : session.id);
         }
         if (!cli.noSessionPersistence) repl.setSessionStore(store);
     }
+    repl.addCommand("/model", "Show or change the active model", [&](const std::string& args, gaia::Agent& a) {
+        const std::string model = gaia::detail::trim(args);
+        if (model.empty()) return repl.emit("Current model: " + a.config().modelId);
+        try {
+            switchReplModel(a, model, settings);
+            repl.emit("Model set to: " + model);
+        } catch (const std::exception& e) {
+            repl.emit("The model was not changed. " + std::string(e.what()));
+        }
+    });
     repl.run();
     return 0;
 }
@@ -2487,6 +2701,8 @@ int main(int argc, char** argv) {
         if (argc > 1 && std::string(argv[1]) == "models") return runModels(argc, argv);
         Cli cli = parseArgs(argc, argv);
         if (cli.noFullModelServer) gaia::setFullModelServerOff(true);
+        // Exactly "1", as the Python agent reads it.
+        if (startupEnv()[gaia::Setting::MemoryDisabled] == "1") cli.noMemory = true;
         // Chats, memory and logs readable by this account only, older installs included.
         try {
             gaia::hardenGaiaHome();
@@ -2598,15 +2814,17 @@ int main(int argc, char** argv) {
                     return runPrint(cli);
                 } catch (const std::exception& e) {
                     // A JSON reader parses stdout whether or not the run got as far as an answer.
-                    if (cli.outputFormat == "json") {
+                    if (cli.outputFormat != "text") {
                         const auto* setup = dynamic_cast<const gaia::SetupError*>(&e);
                         std::string kind = setup ? setup->kind : gaia::errorKindOf(e);
                         if (kind.empty()) kind = "setup";
-                        const gaia::json out = {{"status", "error"}, {"is_error", true},
+                        const PartialTurn& got = g_partialTurn;
+                        const gaia::json out = {{"type", "result"}, {"status", "error"}, {"is_error", true},
                                                 {"error_kind", kind},
                                                 {"result", std::string(e.what())},
-                                                {"steps", 0}, {"num_steps", 0}, {"num_llm_calls", 0},
-                                                {"num_tool_calls", 0}, {"error_count", 0},
+                                                {"steps", got.steps}, {"num_steps", got.steps},
+                                                {"num_llm_calls", 0}, {"num_tool_calls", got.toolCalls},
+                                                {"tool_errors", got.toolErrors}, {"error_count", got.toolErrors},
                                                 {"llm_retries", 0}, {"rate_limited", 0}};
                         std::cout << out.dump(-1, ' ', false, gaia::json::error_handler_t::replace)
                                   << std::endl;
@@ -2616,6 +2834,7 @@ int main(int argc, char** argv) {
             case Cli::Mode::Serve: return runServe(cli);
             case Cli::Mode::Mcp: return runMcp(cli);
             case Cli::Mode::Stdio: return runStdio(cli);
+            case Cli::Mode::Acp: return runAcp(cli);
             case Cli::Mode::Interactive: return runInteractive(cli);
         }
     } catch (const std::exception& e) {

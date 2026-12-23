@@ -113,6 +113,17 @@ const PLAN_NPU_NOT_READY = {
     },
 };
 const PLAN_NO_VISION = { ...PLAN, chat_model: { id: MINE.id, user_set: true, size_gb: 0, downloaded: true }, recommended_model: null };
+// A chat model that reads no images, beside four downloaded ones that do.
+const TEXT_ONLY = entry({ id: 'gpt-oss-20b-mxfp4-GGUF', name: 'gpt-oss 20B', downloaded: true, size_gb: 0, planned: true, selected: true });
+const PLAN_VISION_CHOICES = {
+    ...PLAN,
+    chat_model: { id: TEXT_ONLY.id, user_set: true, size_gb: 0, downloaded: true },
+    catalog: [
+        TEXT_ONLY,
+        ...[{ ...QWEN, roles: ['chat'] }, GEMMA, QWEN_4B, QWEN_2B].map((e) => ({ ...e, fits: true, setup_offer: true, reads_images: true, downloaded: true, size_gb: 0 })),
+        EMBED,
+    ],
+};
 const PLAN_TOO_BIG = {
     ...PLAN,
     chat_model: { id: QWEN_ID, user_set: true, size_gb: 23.3, downloaded: false },
@@ -242,7 +253,7 @@ const RUN_AGENT_FAILED = {
 };
 // The model passed; the real chat ran on the chosen gaiacpp, which could not reach the model server.
 const NATIVE_SAID = 'the model server at http://127.0.0.1:13305/api/v1 did not answer (connection refused).';
-const NATIVE_CHAT_FAILED = `The test chat runs on gaiacpp, and it didn't answer: ${NATIVE_SAID.slice(0, -1)}. Qwen3.6 35B A3B passed its own test, so the model isn't the problem. Finish setup on the Python agent, or test again. The setup report has the details.`;
+const NATIVE_CHAT_FAILED = `The test chat runs on gaiacpp, and it didn't answer: ${NATIVE_SAID.slice(0, -1)}. Qwen3.6 35B A3B passed its own test, so the model isn't the problem. Test again. The setup report has the details.`;
 const RUN_NATIVE_AGENT_FAILED = {
     ...RUN, state: 'failed', error: NATIVE_CHAT_FAILED, models: DONE_ROWS,
     tests: [
@@ -251,9 +262,9 @@ const RUN_NATIVE_AGENT_FAILED = {
         test('agent', 'failed', { subject: QWEN_ID, kind: 'agent', agent: 'gaiacpp', agent_error: NATIVE_SAID, error: NATIVE_CHAT_FAILED, seconds: 4 }),
     ],
 };
-// The chosen gaiacpp isn't on this PC: the same two fixes a new chat offers (#8772).
+// The native agent isn't on this PC: the same download a new chat offers (#8772).
 const NATIVE_MISSING = 'gaiacpp is chosen as the agent but it is not installed on this PC (looked in: C:\\Users\\you\\.gaia\\bin\\gaiacpp.exe).';
-const NATIVE_MISSING_FAILED = `The test chat couldn't run: ${NATIVE_MISSING.slice(0, -1)}. Download gaiacpp again, or finish setup on the Python agent. The setup report has the details.`;
+const NATIVE_MISSING_FAILED = `The test chat couldn't run: ${NATIVE_MISSING.slice(0, -1)}. Download gaiacpp again. The setup report has the details.`;
 const RUN_NATIVE_AGENT_MISSING = {
     ...RUN, state: 'failed', error: NATIVE_MISSING_FAILED, models: DONE_ROWS,
     tests: [
@@ -268,7 +279,7 @@ const RUN_NATIVE_AGENT_MISSING = {
 // The model passed, but this GAIA release has no gaiacpp to download: not a network fault.
 const RUN_NATIVE_NO_RELEASE = {
     ...RUN, state: 'failed', models: DONE_ROWS,
-    error: 'gaiacpp, the GAIA agent, could not be downloaded: this GAIA release has no gaiacpp to download. Use the Python agent, or update GAIA.',
+    error: 'gaiacpp, the GAIA agent, could not be downloaded: this GAIA release has no gaiacpp to download. Update GAIA.',
     components: { server: 'done', backend: 'done', agent: 'failed' }, component_kinds: { agent: 'no_release' },
     tests: [test('server', 'passed', { seconds: 1 }), test('chat', 'passed', { subject: QWEN_ID, seconds: 21 })],
 };
@@ -316,6 +327,11 @@ const SERVER_FAILED = {
 };
 
 const HARDWARE = { compatible: true, blockers: [], warnings: [], ram_gb: 128, gpu_name: 'AMD Radeon 8060S', npu_detected: true, disk_free_gb: 25, lemonade_running: true };
+const HARDWARE_DISK_SHORT = {
+    ...HARDWARE, compatible: false, disk_free_gb: 2.1,
+    blockers: [`Not enough disk space: downloading ${GEMMA_ID} needs about 8.0 GB, but only 2.1 GB is free on ${PLAN.disk.path}.`],
+    disk_short: { need_gb: 8, free_gb: 2.1, free_up_gb: 5.9, path: PLAN.disk.path },
+};
 /** No model server answered, so the GPU, NPU and model memory are unknown (#9584). */
 const HARDWARE_TWO_GPUS = { ...HARDWARE, gpu_name: DGPU_NAME, gpu_names: [DGPU_NAME, 'AMD Radeon 8060S'] };
 const HARDWARE_NO_SERVER = { ...HARDWARE, gpu_name: null, npu_detected: null, lemonade_running: false };
@@ -555,9 +571,7 @@ export const SETUP_SCENES: SetupScene[] = [
             const title = page.locator('#setup-title');
             await expect(title).toBeFocused();
             expect(await title.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe('none');
-            // Its focus mark spans the words, not the whole column.
-            const [titleWidth, columnWidth] = await title.evaluate((el) => [el.getBoundingClientRect().width, el.parentElement!.getBoundingClientRect().width]);
-            expect(titleWidth).toBeLessThan(columnWidth / 2);
+            expect(await title.evaluate((el) => getComputedStyle(el).boxShadow)).toBe('none');
         },
     },
     {
@@ -585,6 +599,17 @@ export const SETUP_SCENES: SetupScene[] = [
         reach: async (page) => {
             await toPlan(page);
             await expect(page.locator('.setup-stage .setup-error')).toBeVisible();
+        },
+    },
+    {
+        // Too little disk for the chat model: setup can't start until space is freed.
+        name: 'plan-disk-blocked',
+        answers: { plan: PLAN_SHORT, hardware: HARDWARE_DISK_SHORT },
+        reach: async (page) => {
+            await toPlan(page);
+            // One disk message, not the plan's own beside it.
+            await expect(page.locator('.setup-stage .setup-error')).toHaveCount(1);
+            await page.locator('.setup-stage .setup-error .dl-details').scrollIntoViewIfNeeded();
         },
     },
     {
@@ -707,6 +732,19 @@ export const SETUP_SCENES: SetupScene[] = [
             await page.keyboard.press('Enter');
             await expect(more).toHaveAttribute('open');
             await expect(more.locator('.mc-chip.is-untested')).toBeVisible();
+        },
+    },
+    {
+        // Several downloaded models read images; only the one GAIA would pick says Recommended.
+        name: 'models-vision-choices',
+        answers: { plan: PLAN_VISION_CHOICES },
+        reach: async (page) => {
+            await toModels(page);
+            const images = page.locator('.mc-job').nth(1);
+            await expect(images.getByRole('radio')).toHaveCount(5);
+            await expect(images.locator('.mc-pill')).toHaveCount(1);
+            await expect(images.locator('li', { has: page.locator('.mc-pill') }).getByRole('radio')).toBeChecked();
+            await images.scrollIntoViewIfNeeded();
         },
     },
     {

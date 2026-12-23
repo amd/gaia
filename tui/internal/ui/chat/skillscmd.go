@@ -32,7 +32,7 @@ const (
 	skillsListOnlyDesc  = "List the skills this chat can run"
 	skillsListOnlyUsage = "/skills lists the skills this chat can run. Type /<skill-name> to run one."
 	skillsAddElsewhere  = "Adding a skill from a link isn't available in this chat yet. " +
-		"Add it in the Agent UI under Settings › Skills, then type /skills here to see it."
+		"Add it in the Agent UI under Settings › Abilities › Skills, then type /skills here to see it."
 )
 
 // skillsListOnly reports a chat where `/skills` lists and cannot add.

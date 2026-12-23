@@ -4,7 +4,7 @@
 import { useEffect, useId, useState } from 'react';
 import { Download } from 'lucide-react';
 import { useT } from '../../i18n/useT';
-import type { MessageKey } from '../../i18n/registry';
+import { ref, type MessageKey } from '../../i18n/registry';
 import * as api from '../../services/api';
 import type { AgentProgram } from '../../types';
 import { AgentDownloadRow, useAgentDownload } from './AgentDownload';
@@ -42,7 +42,7 @@ export function AgentChoice() {
         return () => { live = false; };
     }, [revision, follow]);
 
-    const why = program?.unavailable_code ? t(WHY[program.unavailable_code]) : program?.unavailable_reason;
+    const why = program?.unavailable_code ? ref(WHY[program.unavailable_code]) : program?.unavailable_reason;
     const outdated = program?.installed && program.update_available;
     const showJob = job && (job.state === 'downloading' || job.state === 'failed');
     return (

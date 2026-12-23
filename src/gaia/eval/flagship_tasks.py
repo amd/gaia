@@ -1142,7 +1142,7 @@ class TaskResult:
     input_tokens: int = 0
     output_tokens: int = 0
     judge: Dict[str, Any] = field(default_factory=dict)
-    harness: str = harness.GAIA
+    harness: str = bench_config.DEFAULT_HARNESS
     cached_tokens: int = 0
     #: Cut off at the time cap; steps and tool calls are what it did before then.
     timed_out: bool = False
@@ -1212,8 +1212,8 @@ def _run_agent(
         from gaia_reference.agent import GaiaAgent, GaiaAgentConfig
     except ImportError as exc:
         raise RuntimeError(
-            "The flagship agent is not installed. From the repo root run "
-            "`pip install -e hub/agents/gaia/python`."
+            "The Python reference benchmark requires a GAIA source checkout. "
+            "Use the default gaiacpp harness to evaluate the installed agent."
         ) from exc
 
     previous_cwd, previous_db = os.getcwd(), os.environ.get("GAIA_MEMORY_DB")

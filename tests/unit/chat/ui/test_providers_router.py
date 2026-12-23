@@ -204,7 +204,7 @@ def _write_config(data):
 def test_side_effecting_reads_need_the_ui_header(client, monkeypatch, path):
     """A cross-site GET carries no X-Gaia-UI, so it must not push a key or restore."""
     called = []
-    monkeypatch.setattr(providers, "_cloud_entry", lambda p: called.append(p))
+    monkeypatch.setattr(providers, "_cloud_entries", lambda: called.append("read"))
     monkeypatch.setattr(providers, "restore_last_model", lambda db: called.append(db))
     resp = client.get(path, headers={"X-Gaia-UI": ""})
     assert resp.status_code == 403
@@ -256,6 +256,9 @@ def test_unreachable_user_run_lemonade_is_theirs_to_start_with_no_command(
 def test_list_does_not_repeat_a_provider_when_a_later_lookup_fails(
     client, lemonade, keys, monkeypatch
 ):
+    """The read after a key replay fails: said on that provider, listed once."""
+    lemonade.cloud["fireworks"] = {"name": "fireworks"}
+    keys["stored"]["fireworks"] = KEY
     seen = []
     real = lemonade.request
 
@@ -267,8 +270,41 @@ def test_list_does_not_repeat_a_provider_when_a_later_lookup_fails(
 
     monkeypatch.setattr(providers.requests, "request", flaky)
     body = client.get("/api/providers").json()
-    assert body["lemonade_error"]
     assert [p["id"] for p in body["providers"]] == ["local", "fireworks", "amd"]
+    assert "not reachable" in body["providers"][1]["error"]
+    assert KEY not in json.dumps(body)
+
+
+def test_list_asks_the_model_server_once_for_every_provider(client, lemonade, keys):
+    """/system-info can take seconds; one read per provider made Customize wait for each."""
+    lemonade.cloud["fireworks"] = {"name": "fireworks", "models_discovered": True}
+    lemonade.cloud["amd"] = {"name": "amd", "base_url": "https://gw.example/v1"}
+    body = client.get("/api/providers").json()
+    assert [p.get("registered") for p in body["providers"]] == [None, True, True]
+    assert lemonade.paths("GET").count("system-info") == 1
+
+
+def test_local_models_read_the_model_server_once_each_and_together(
+    client, lemonade, keys, monkeypatch
+):
+    """The list, the hardware and the health check overlap instead of queueing."""
+    lemonade.answers[("GET", "system-info")] = (200, _STRIX_128)
+    together = threading.Barrier(3, timeout=20)
+    real = lemonade.request
+
+    def meet(method, url, **kwargs):
+        # Breaks, and fails the request, unless all three are in flight at once.
+        together.wait()
+        return real(method, url, **kwargs)
+
+    monkeypatch.setattr(providers.requests, "request", meet)
+    resp = client.get("/api/providers/local/models")
+    assert resp.status_code == 200, resp.text
+    assert sorted(lemonade.paths("GET")) == [
+        "health",
+        "models?show_all=true",
+        "system-info",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -490,7 +526,7 @@ def test_an_env_key_is_not_registered_on_a_remote_lemonade(
 ):
     monkeypatch.setenv("FIREWORKS_API_KEY", ENV_KEY)
     monkeypatch.setattr(providers, "_base_url", lambda: "http://10.0.0.5:13305/api/v1")
-    monkeypatch.setattr(providers, "_cloud_entry", lambda p: lemonade.cloud.get(p))
+    monkeypatch.setattr(providers, "_cloud_entries", lambda: lemonade.cloud)
     fw = client.get("/api/providers").json()["providers"][1]
     assert lemonade.calls == []
     assert replay == []
@@ -1327,7 +1363,7 @@ def test_provider_summaries_read_only_and_carry_no_secret(client, lemonade, keys
         ],
         "lemonade_error": None,
     }
-    assert lemonade.paths() == ["system-info", "system-info"]
+    assert lemonade.paths() == ["system-info"]
     assert keys["ensure"] == []
     assert KEY not in resp.text and "gw.example" not in resp.text
 
@@ -1635,7 +1671,7 @@ def test_connect_unregistered_provider_names_settings_not_a_command(
     assert resp.status_code == 409, resp.text
     detail = resp.json()["detail"]
     assert "no cloud provider registered" in detail
-    assert "Settings > Model provider" in detail
+    assert "Settings > Models > Model provider" in detail
     assert "connect it again" in detail
     assert "older than" not in detail
     assert "gaia gateway install" not in detail
@@ -2643,7 +2679,7 @@ def test_list_never_replays_a_stored_key_to_a_remote_lemonade(
     lemonade.cloud["fireworks"] = {"name": "fireworks"}
     keys["stored"]["fireworks"] = KEY
     monkeypatch.setattr(providers, "_base_url", lambda: "http://10.0.0.5:13305/api/v1")
-    monkeypatch.setattr(providers, "_cloud_entry", lambda p: lemonade.cloud.get(p))
+    monkeypatch.setattr(providers, "_cloud_entries", lambda: lemonade.cloud)
     fw = client.get("/api/providers").json()["providers"][1]
     assert keys["ensure"] == []
     assert "not on this PC" in fw["error"]
@@ -3065,7 +3101,7 @@ def test_cloud_provider_views_are_marked_and_do_not_list_models_under_local_only
         "blocked": True,
         "blocked_reason": "Local only is on; turn it off in Settings to use cloud models.",
     }
-    assert lemonade.paths("GET") == ["system-info", "system-info"]
+    assert lemonade.paths("GET") == ["system-info"]
     assert keys["ensure"] == []
 
 
@@ -3092,7 +3128,7 @@ def test_selecting_a_cloud_model_is_refused_under_local_only(
     assert resp.status_code == 409
     assert "Local only is on" in resp.json()["detail"]
     # The app names its own setting, never a command to run.
-    assert "Settings > Privacy" in resp.json()["detail"]
+    assert "Settings > Safety and privacy" in resp.json()["detail"]
     assert "gaia config" not in resp.json()["detail"]
     assert lemonade.calls == []
     assert db.get_setting("custom_model") is None
@@ -3252,7 +3288,7 @@ def test_selecting_a_listed_cloud_model_is_refused_under_local_only(
         "Can't switch to big-model · othercloud: Local only is on, so it was blocked: it is a cloud model."
         in detail
     )
-    assert "Settings > Privacy" in detail and "gaia config" not in detail
+    assert "Settings > Safety and privacy" in detail and "gaia config" not in detail
     assert lemonade.paths() == ["models?show_all=true"]
     assert db.get_setting("custom_model") is None
 
@@ -3278,7 +3314,7 @@ def test_selecting_a_router_collection_is_refused_under_local_only(
         "it is a 'collection.router' model, which can forward requests to the cloud"
         in detail
     )
-    assert "Settings > Privacy" in detail and "gaia config" not in detail
+    assert "Settings > Safety and privacy" in detail and "gaia config" not in detail
     assert db.get_setting("custom_model") is None
 
 
@@ -3309,7 +3345,7 @@ def test_local_only_key_refusal_names_the_app_setting(
     client, lemonade, keys, local_only_on
 ):
     resp = client.post("/api/providers/fireworks/connect", json={"api_key": KEY})
-    assert "Settings > Privacy" in resp.json()["detail"]
+    assert "Settings > Safety and privacy" in resp.json()["detail"]
     assert "gaia config" not in resp.json()["detail"]
 
 
@@ -3591,7 +3627,71 @@ def test_refresh_provider_errors_when_no_models_discovered(client, lemonade, key
     lemonade.answers[("POST", "cloud/auth")] = (200, {"models_discovered": False})
     resp = client.post("/api/providers/venice/refresh")
     assert resp.status_code == 502
-    assert "Venice" in resp.json()["detail"]
+    detail = resp.json()["detail"]
+    assert detail["status"] == providers.CLOUD_NO_MODELS
+    # Lemonade can't tell a refused key from a provider that didn't answer.
+    assert "the key may be wrong" in detail["message"]
+    assert "Venice didn't answer" in detail["message"]
+
+
+def test_refresh_retries_discovery_after_it_found_nothing(client, lemonade, keys):
+    assert client.post("/api/providers", json=ADD_BODY).status_code == 200
+    lemonade.answers[("POST", "cloud/auth")] = (200, {"models_discovered": False})
+    assert client.post("/api/providers/venice/refresh").status_code == 502
+
+    lemonade.answers[("POST", "cloud/auth")] = (200, {"models_discovered": True})
+    lemonade.models = [
+        {"id": "venice.deepseek-v4-1-flash-1214", "recipe": "cloud", "labels": []},
+    ]
+    lemonade.calls.clear()
+    resp = client.post("/api/providers/venice/refresh")
+    assert resp.status_code == 200, resp.text
+    assert lemonade.paths("POST").count("cloud/auth") == 1
+    assert [m["id"] for m in resp.json()["models"]] == [
+        "venice.deepseek-v4-1-flash-1214"
+    ]
+
+
+def _clear_fireworks_env(monkeypatch):
+    from gaia.llm.providers.fireworks import API_KEY_ENV_VARS
+
+    for name in API_KEY_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_refresh_on_the_users_server_fails_when_it_lists_no_models(
+    client, lemonade, keys, monkeypatch
+):
+    monkeypatch.setattr(providers, "_uses_users_server", lambda: True)
+    lemonade.models = []
+    resp = client.post("/api/providers/fireworks/refresh")
+    assert resp.status_code == 502, resp.text
+    assert resp.json()["detail"]["status"] == providers.CLOUD_NO_MODELS
+
+
+def test_refresh_with_only_lemonades_env_key_fails_when_it_lists_no_models(
+    client, lemonade, keys, monkeypatch
+):
+    _clear_fireworks_env(monkeypatch)
+    lemonade.cloud["fireworks"] = {"name": "fireworks", "env_var_set": True}
+    lemonade.models = []
+    resp = client.post("/api/providers/fireworks/refresh")
+    assert resp.status_code == 502, resp.text
+    assert resp.json()["detail"]["status"] == providers.CLOUD_NO_MODELS
+    assert "cloud/auth" not in lemonade.paths("POST")
+
+
+def test_refresh_with_only_lemonades_env_key_lists_its_models(
+    client, lemonade, keys, monkeypatch
+):
+    _clear_fireworks_env(monkeypatch)
+    lemonade.cloud["fireworks"] = {"name": "fireworks", "env_var_set": True}
+    lemonade.models = [
+        {"id": "fireworks.glm-5p3-flash", "recipe": "cloud", "labels": []}
+    ]
+    resp = client.post("/api/providers/fireworks/refresh")
+    assert resp.status_code == 200, resp.text
+    assert [m["id"] for m in resp.json()["models"]] == ["fireworks.glm-5p3-flash"]
 
 
 def test_refresh_leaves_a_known_models_list_alone(client, lemonade, keys, monkeypatch):

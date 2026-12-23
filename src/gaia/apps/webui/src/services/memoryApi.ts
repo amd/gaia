@@ -26,13 +26,13 @@ function toQuery(params: Record<string, unknown>): string {
 
 export type MemoryAgent = 'gaiapy' | 'gaiacpp';
 
-/** What the selected agent can do with the memory both agents share. */
+/** Capabilities reported by the memory store. */
 export interface MemoryStoreSupports {
-    /** Background goals run on Full-featured only. */
+    /** The native agent supports goals. Older backends may not. */
     goals: boolean;
 }
 
-/** The selected agent; both read and write the one memory the endpoints below serve. */
+/** The agent name includes the legacy alias for compatibility with older backends. */
 export interface MemoryStore {
     agent: MemoryAgent;
     supports: MemoryStoreSupports;
@@ -56,6 +56,16 @@ export async function getMemoryStore(): Promise<MemoryStore> {
 }
 
 // ── Stats & Activity ────────────────────────────────────────────────────────
+
+/** The damaged memory file no retry can load; `damaged` is false when it is sound. */
+export function getMemoryHealth() {
+    return apiFetch<{ damaged: boolean; path: string | null; reason: string | null }>('GET', '/memory/health');
+}
+
+/** Set a damaged memory file aside and keep the memories it still holds. */
+export function repairMemory() {
+    return apiFetch<{ kept_at: string; memories: number }>('POST', '/memory/repair');
+}
 
 export function getMemoryStats() {
     return apiFetch<any>('GET', '/memory/stats');

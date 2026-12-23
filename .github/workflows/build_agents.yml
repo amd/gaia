@@ -84,6 +84,7 @@ on:
       - 'src/gaia/cli.py'
       - 'src/gaia/llm/__init__.py'
       - 'src/gaia/llm/lemonade_client.py'
+      - 'src/gaia/llm/lemonade_manager.py'
       - 'src/gaia/config.py'
       - 'src/gaia/developer_mode.py'
       - 'src/gaia/filesystem/index.py'
@@ -104,6 +105,11 @@ on:
       - 'src/gaia/ui/_chat_helpers.py'
       # `gaia -p` hands gaiacpp its switches from here.
       - 'src/gaia/harness_cli.py'
+      - 'src/gaia/env.py'
+      - 'src/gaia/llm/lemonade_choice.py'
+      - 'src/gaia/harnesses.py'
+      - 'src/gaia/harness_modes.py'
+      - 'src/gaia/harness_modes.json'
   pull_request:
     # No `branches:` filter: it matches the PR base, so `[ main ]` skipped stacked PRs (#2767).
     types: [opened, synchronize, reopened, ready_for_review, labeled]

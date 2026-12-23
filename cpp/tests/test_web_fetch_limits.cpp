@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -35,6 +36,7 @@
 #include <gaia/tool_registry.h>
 #include <gaia/web_tools.h>
 
+#include "../src/retry_after.h"
 #include "support/wait_until.h"
 
 using namespace gaia;
@@ -452,6 +454,33 @@ TEST(WebSearchRateLimit, ALimitThatStaysEndsWithOneClearErrorAfterOneRetry) {
     EXPECT_TRUE(has(error, "web_fetch")) << error;
 }
 
+// A failure that only says "search failed" ends in "I can't answer" for facts the model knows.
+TEST(WebSearchFailure, EveryFailureSaysToAnswerSettledFactsAndKeepCurrentFiguresOut) {
+    WebTools::resetSearchCooldownsForTests();
+    AllowPrivateFetch allow;
+    auto advises = [](const json& r) {
+        const std::string error = r.value("error", "");
+        return r.value("status", "") == "error" && has(error, "If you know the answer and it is a settled fact") &&
+               has(error, "Never give current figures");
+    };
+    RateLimitedSearch limited(100, "0");
+    const json first = search("http" + limited.at("/s"));
+    EXPECT_TRUE(advises(first)) << first.dump();
+    const json coolingDown = search("http" + limited.at("/s"));
+    EXPECT_TRUE(advises(coolingDown)) << coolingDown.dump();
+    RateLimitedSearch broken(100, "", 500);
+    const json serverError = search("http" + broken.at("/s"));
+    EXPECT_TRUE(advises(serverError)) << serverError.dump();
+    const json offline = search("http://no..such..host/s");
+    EXPECT_TRUE(advises(offline)) << offline.dump();
+
+    CommandCancelScope scope([] { return true; });
+    const json stopped = search("http" + broken.at("/s"));
+    EXPECT_EQ(stopped.value("status", ""), "error") << stopped.dump();
+    EXPECT_FALSE(advises(stopped)) << "a call the user stopped needs no answer: " << stopped.dump();
+    WebTools::resetSearchCooldownsForTests();
+}
+
 TEST(WebSearchRateLimit, ALongRetryAfterIsNotWaitedForOrRetried) {
     RateLimitedSearch s(100, "120");
     AllowPrivateFetch allow;
@@ -463,6 +492,32 @@ TEST(WebSearchRateLimit, ALongRetryAfterIsNotWaitedForOrRetried) {
     EXPECT_EQ(r.value("retry_after_seconds", 0), 120) << r.dump();
     EXPECT_TRUE(has(r.value("error", ""), "asked to wait 120 seconds")) << r.dump();
     EXPECT_FALSE(has(r.value("error", ""), "short wait")) << r.dump();
+}
+
+TEST(WebSearchRateLimit, ARetryAfterDateIsHeededLikeSeconds) {
+    AllowPrivateFetch allow;
+    const auto dateIn = [](int seconds) {
+        const std::time_t at = std::time(nullptr) + seconds;
+        std::tm utc{};
+        gaia::retry::gmtimeUtc(at, &utc);
+        char text[64];
+        std::strftime(text, sizeof text, "%a, %d %b %Y %H:%M:%S GMT", &utc);
+        return std::string(text);
+    };
+    for (const int status : {202, 429}) {
+        SCOPED_TRACE(status);
+        WebTools::resetSearchCooldownsForTests();
+        RateLimitedSearch s(100, dateIn(300), status);
+        const json r = search("http" + s.at("/s"));
+        EXPECT_EQ(s.served.load(), 1) << "a long wait is not retried: " << r.dump();
+        EXPECT_GE(r.value("retry_after_seconds", 0), 280) << r.dump();
+        EXPECT_LE(r.value("retry_after_seconds", 0), 300) << r.dump();
+    }
+    WebTools::resetSearchCooldownsForTests();
+    RateLimitedSearch hours(100, dateIn(4 * 3600));
+    const json r = search("http" + hours.at("/s"));
+    EXPECT_EQ(r.value("retry_after_seconds", 0), 15 * 60) << "search is never left alone for longer: " << r.dump();
+    WebTools::resetSearchCooldownsForTests();
 }
 
 TEST(WebSearchRateLimit, AnErrorStatusWithRetryAfterIsHeededToo) {

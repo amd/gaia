@@ -472,6 +472,20 @@ def test_gaiacpp_is_not_let_out_of_the_working_directory():
     assert _decision(card)["decision"] == "timeout"
 
 
+@pytest.mark.parametrize("action", ["file_write", "write_files"])
+def test_gaiacpp_write_card_that_opens_a_folder_is_not_let_out(action):
+    card = {
+        "type": "needs_confirmation",
+        "action": action,
+        "confirm_id": "c4",
+        "summary": "x.md\n\nThis is outside this chat's folders. Allowing it once "
+        "covers only what is shown here, and reading it back.",
+    }
+    assert _decision(card)["decision"] == "timeout"
+    assert harness.unanswered_approvals([card, _refused("file_write")]) == 0
+    assert _decision({**card, "summary": "x.md"})["decision"] == "allow"
+
+
 @pytest.mark.parametrize("kind", ["final", "error"])
 def test_gaiacpp_input_closes_when_the_turn_ends(kind):
     assert harness.answer_gaiacpp(json.dumps({"type": kind})) is harness.CLOSE_STDIN

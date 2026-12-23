@@ -4066,7 +4066,7 @@ class AgentEvalRunner:
                 f"[WARN] Developer settings force the '{forced}' tool set on every "
                 "model, so this scorecard will not compare with the committed "
                 "baseline. Set Tools for small models back to Follow the model "
-                "(Settings > Developer) to score the shipped behaviour."
+                "(Settings > Advanced) to score the shipped behaviour."
             )
 
         if audit_only:

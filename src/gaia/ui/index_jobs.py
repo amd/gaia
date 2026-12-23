@@ -9,7 +9,8 @@ work went on unseen (#10930). Now the request records an :class:`IndexJob`,
 starts a task that indexes the files one at a time, and answers with the
 job's id. ``GET /api/documents/index-jobs/{id}`` reports each file's state:
 ``queued``, ``extracting``, ``embedding`` (with chunk counts), ``done``,
-``failed`` with its reason, or ``cancelled``. Every file gets a waiting
+``failed`` with its reason, or ``cancelled``. A job that breaks outside any
+one file ends ``failed`` with its ``error``. Every file gets a waiting
 library row when the job starts, so one GAIA never reached still shows,
 marked interrupted, after any kind of exit.
 """
@@ -99,8 +100,10 @@ class IndexJob:
     skipped_files_truncated: bool = False
     skipped_images: int = 0
     id: str = field(default_factory=lambda: f"{_RUN}-{uuid.uuid4().hex[:12]}")
-    #: ``running``, ``done`` or ``cancelled``.
+    #: ``running``, ``done``, ``cancelled``, or ``failed`` with ``error``.
     state: str = "running"
+    #: Why the job as a whole failed; per-file failures are in ``errors``.
+    error: Optional[str] = None
     documents: List[Dict[str, Any]] = field(default_factory=list)
     errors: List[str] = field(default_factory=list)
     failures: List[Dict[str, Any]] = field(default_factory=list)
@@ -148,6 +151,7 @@ class IndexJob:
         return {
             "job_id": self.id,
             "state": self.state,
+            "error": self.error,
             "folder": self.folder,
             "recursive": self.recursive,
             "files": files,

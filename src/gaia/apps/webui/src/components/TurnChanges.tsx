@@ -26,7 +26,7 @@ interface TurnChangesProps {
 export function TurnChanges({ sessionId, messageId }: TurnChangesProps) {
     const t = useT();
     const { turn, error: loadError, refresh } = useTurnChanges(sessionId, messageId);
-    // An agent that keeps no record of a turn's changes (gaiacpp) simply shows nothing here.
+    // Older sessions may have no snapshot, even when a file was written.
     const unrecorded = !turn || (turn.files.length === 0 && !turn.incomplete);
     const [phase, setPhase] = useState<Phase>('idle');
     const [message, setMessage] = useState<string | null>(null);

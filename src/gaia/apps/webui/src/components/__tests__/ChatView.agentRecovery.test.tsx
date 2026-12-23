@@ -3,8 +3,8 @@
 
 /**
  * A turn in an open chat failed because the chosen gaiacpp can't start: the
- * chat offers the same two fixes a new chat does, under that turn, and once
- * one works it sends the question again the way Try again does.
+ * chat offers to download it again under that turn. Once it works the chat
+ * sends the question again the way Try again does.
  */
 
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -17,6 +17,8 @@ import * as api from '../../services/api';
 vi.mock('../../services/api');
 
 const mockedApi = vi.mocked(api);
+/** The question the last send asked the server to replace, if any. */
+const replacedFrom = () => (mockedApi.sendMessageStream.mock.lastCall?.[2] as api.SendExtras | undefined)?.replaceFrom;
 
 const SESSION: Session = {
     id: 'session-1',
@@ -76,12 +78,6 @@ beforeEach(() => {
     mockedApi.getSystemStatus.mockResolvedValue(READY);
     mockedApi.getStartScreen.mockResolvedValue(MISSING);
     mockedApi.getAgentPrograms.mockResolvedValue(PROGRAMS);
-    mockedApi.deleteMessagesFrom.mockImplementation(async (_sid, id) => {
-        const at = server.findIndex((m) => m.id === id);
-        const count = server.length - at;
-        server = server.slice(0, at);
-        return { deleted: true, count };
-    });
     mockedApi.sendMessageStream.mockImplementation((_sid, text) => {
         sends.push(text as string);
         return new AbortController();
@@ -143,7 +139,7 @@ describe('an open chat whose agent could not start', () => {
         expect(document.querySelector('.agent-recovery')).toBeNull();
     });
 
-    it('shows only the two fixes, not the ran-on-Fast-and-light note, when gaiacpp is missing', async () => {
+    it('offers a download without a switch notice when gaiacpp is missing', async () => {
         server = [question, { ...agentDown, agentProgram: 'gaiacpp' }];
         useChatStore.setState({ messages: [...server] });
         render(<ChatView sessionId={SESSION.id} />);
@@ -193,7 +189,7 @@ describe('an open chat whose agent could not start', () => {
 
         await waitFor(() => expect(sends).toEqual([QUESTION]));
         expect(api.updateSettings).not.toHaveBeenCalled();
-        expect(mockedApi.deleteMessagesFrom).toHaveBeenCalledWith(SESSION.id, 41);
+        expect(replacedFrom()).toBe(41);
     });
 
     it('keeps what the user is typing while it downloads and sends again', async () => {

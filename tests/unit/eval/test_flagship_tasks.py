@@ -21,6 +21,7 @@ import pytest
 from gaia.agents.base.verification import NOT_EXECUTED
 from gaia.eval import flagship_tasks as ft
 from gaia.eval import task_setups as setups
+from gaia.eval.bench import config as bench_config
 from gaia.eval.bench import gaia_child, harness
 
 ALL_TASKS = ft.load_suite("full")
@@ -886,11 +887,22 @@ def fake_agent(monkeypatch, tmp_path):
     return tasks
 
 
+def _run_reference(tasks_file, out, model="m"):
+    """The fake agent implements the checkout reference's in-process API."""
+    return ft.run_suite(
+        "one",
+        model,
+        out,
+        tasks_file=tasks_file,
+        config=bench_config.resolve(harness=harness.GAIA),
+    )
+
+
 def test_the_agent_never_sees_the_judges_credentials(fake_agent, tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "oauth-secret")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "key-secret")
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN_BACKUP", "backup-secret")
-    ft.run_suite("one", "some-model", tmp_path / "out", tasks_file=fake_agent)
+    _run_reference(fake_agent, tmp_path / "out", model="some-model")
     assert _FakeAgent.seen[0]["credentials"] == {
         "CLAUDE_CODE_OAUTH_TOKEN": None,
         "CLAUDE_CODE_OAUTH_TOKEN_BACKUP": None,
@@ -901,7 +913,7 @@ def test_the_agent_never_sees_the_judges_credentials(fake_agent, tmp_path, monke
 
 def test_a_run_is_headless_isolated_and_restores_the_process(fake_agent, tmp_path):
     before = os.getcwd()
-    ft.run_suite("one", "some-model", tmp_path / "out", tasks_file=fake_agent)
+    _run_reference(fake_agent, tmp_path / "out", model="some-model")
     seen = _FakeAgent.seen[0]
     assert seen["approve"] is True
     assert seen["cwd"] != before and Path(seen["cwd"]).name == "toybox"
@@ -921,7 +933,7 @@ def test_a_run_scores_the_work_and_records_its_cost(fake_agent, tmp_path):
         return "Fixed lowercase z and added a test."
 
     _FakeAgent.behaviour = staticmethod(solve)
-    card = ft.run_suite("one", "m", tmp_path / "out", tasks_file=fake_agent)
+    card = _run_reference(fake_agent, tmp_path / "out")
     task = card["tasks"][0]
     assert task["passed"], task["why"]
     assert (task["steps"], task["tool_calls"]) == (3, 2)
@@ -942,7 +954,7 @@ def test_a_crashed_agent_fails_its_task_without_ending_the_run(fake_agent, tmp_p
         raise RuntimeError("context length exceeded")
 
     _FakeAgent.behaviour = staticmethod(crash)
-    card = ft.run_suite("one", "m", tmp_path / "out", tasks_file=fake_agent)
+    card = _run_reference(fake_agent, tmp_path / "out")
     task = card["tasks"][0]
     assert not task["passed"]
     assert task["error"] == "RuntimeError: context length exceeded"
@@ -952,14 +964,14 @@ def test_an_unreachable_backend_is_not_measured_rather_than_failed(
     fake_agent, tmp_path
 ):
     _FakeAgent.error_history = [{"type": "llm_connection_error", "error": "refused"}]
-    task = ft.run_suite("one", "m", tmp_path / "out", tasks_file=fake_agent)["tasks"][0]
+    task = _run_reference(fake_agent, tmp_path / "out")["tasks"][0]
     assert task["error"] == "model backend unreachable: refused"
     assert task["error_kind"] == "unavailable"
 
 
 def test_a_backend_that_answers_with_an_error_fails_the_task(fake_agent, tmp_path):
     _FakeAgent.error_history = [{"type": "llm_error", "error": "HTTP 400"}]
-    task = ft.run_suite("one", "m", tmp_path / "out", tasks_file=fake_agent)["tasks"][0]
+    task = _run_reference(fake_agent, tmp_path / "out")["tasks"][0]
     assert task["error"] == "model backend failed: HTTP 400"
     assert task["error_kind"] == "failed"
 
@@ -969,7 +981,7 @@ def test_a_connection_error_raised_mid_run_is_not_measured(fake_agent, tmp_path)
         raise ConnectionError("Lemonade went away")
 
     _FakeAgent.behaviour = staticmethod(drop)
-    task = ft.run_suite("one", "m", tmp_path / "out", tasks_file=fake_agent)["tasks"][0]
+    task = _run_reference(fake_agent, tmp_path / "out")["tasks"][0]
     assert task["error_kind"] == "unavailable"
 
 
@@ -991,7 +1003,7 @@ def test_a_setup_is_part_of_the_project_not_of_the_agents_changes(
         or "done"
     )
     out = tmp_path / "out"
-    ft.run_suite("one", "m", out, tasks_file=fake_agent)
+    _run_reference(fake_agent, out)
     assert found == [True]
     task_dir = out / "b5-red-suite"
     assert (task_dir / "workspace.diff").read_text() == "(no changes to the workspace)"
@@ -1019,7 +1031,7 @@ def test_the_flaky_cache_is_removed_after_its_task(fake_agent, tmp_path):
         return "done"
 
     _FakeAgent.behaviour = staticmethod(warm_the_cache)
-    ft.run_suite("one", "m", tmp_path / "out", tasks_file=fake_agent)
+    _run_reference(fake_agent, tmp_path / "out")
     assert not setups.cache_file(workdirs[0]).exists()
 
 
@@ -1279,7 +1291,7 @@ def test_edit_tools_match_the_tools_that_write_one_file():
 
 def test_a_run_records_whether_the_change_was_tested(fake_agent, tmp_path):
     _FakeAgent.conversation = [_edit(), _shell(RUN, 0, PASSED)]
-    task = ft.run_suite("one", "m", tmp_path / "out", tasks_file=fake_agent)["tasks"][0]
+    task = _run_reference(fake_agent, tmp_path / "out")["tasks"][0]
     assert (task["check"], task["verified"]) == ("mechanical", True)
 
 
