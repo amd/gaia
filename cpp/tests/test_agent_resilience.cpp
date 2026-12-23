@@ -3175,6 +3175,7 @@ TEST(AgentResilience, AStreamedThinkThatFilledTheWindowIsAskedAgainWithRoomMade)
         for (int i = 0; i < 3; ++i) mock.pushSseStream(sse({delta({{"content", "Done."}}, "stop")}));
         AgentConfig cfg = cfgFor(mock);
         if (hosted) cfg.modelId = "fireworks.big";
+        cfg.nativeToolCalls = NativeToolCalls::Always;
         cfg.streaming = true;
         cfg.maxToolResultChars = 3000;
         cfg.contextSize = 32768;
