@@ -4137,6 +4137,15 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "Settings and troubleshooting \342\200\272 Troubleshooting \342\200\272 The disk is full",
+     "When there's no room left, GAIA says **The disk is full**, names the drive, and tells you it couldn't save what you just did: a new chat, a message, a setting, a memory or a document. Nothing already saved is lost.\n"
+         "\n"
+         "- **Free some space on that drive**, then do it again. You don't need to restart GAIA. A document that failed for this reason has **Retry**\n"
+         "- **An answer that couldn't be saved stays on screen** with a note under it. Copy it before you send another message or leave the chat, because GAIA has no other copy\n"
+         "- **Models take the most room.** Remove ones you don't use in **Settings \342\206\222 Models \342\206\222 Model provider**, under **Manage downloads and disk space**",
+     "",
+     "settings.model"},
+    {"agent_ui",
      "Settings and troubleshooting \342\200\272 Troubleshooting \342\200\272 Document indexing fails",
      "- The reason shows under the document in the library. A damaged, password-protected or scanned (no text) PDF is marked **Can't be read**: retrying won't help until you re-export the file, remove the password or run OCR on it\n"
          "- Ensure the file is a supported format and does not need a password to open (PDFs with only permission restrictions index fine)\n"
@@ -5094,6 +5103,14 @@ constexpr SectionEntry kSections[] = {
          "Your message only enters the transcript once the agent actually received it. If\n"
          "delivery fails you are told why, and the text goes back to the queue (or to the\n"
          "composer, if the turn has already ended) rather than disappearing.\n"
+         "\n"
+         "A message can be as long as you like: the composer never cuts it. Text the model\n"
+         "has no room for is still limited by the model's context window.\n"
+         "\n"
+         "If the agent stops unexpectedly, what it had written stays in the conversation\n"
+         "and your next message starts it again, without the earlier messages. The error\n"
+         "names a log, `~/.gaia/logs/agent-exit.log`, with the last lines the agent wrote;\n"
+         "attach it to a bug report.\n"
          "\n"
          "Mid-turn messages need agent contract 2.15 or newer. On an older one `Enter`\n"
          "queues as before, and the TUI says so with the command to update.",

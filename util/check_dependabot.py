@@ -44,6 +44,10 @@ EXCLUDED = {
         "vendored fork wired in by a `replace` in tui/go.mod; updated by "
         "rebasing on upstream, not by Dependabot."
     ),
+    "tui/third_party/textarea": (
+        "vendored fork wired in by a `replace` in tui/go.mod; updated by "
+        "rebasing on upstream, not by Dependabot."
+    ),
 }
 
 
