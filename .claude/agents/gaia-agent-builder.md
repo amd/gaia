@@ -29,7 +29,7 @@ Follow [`CLAUDE.md`](../../CLAUDE.md) → "How You Communicate".
 - Public SDK API design → `sdk-architect`
 
 ## Before you write anything, read:
-- [`CLAUDE.md`](../../CLAUDE.md) — project conventions, "No Silent Fallbacks" rule, agent registry table
+- [`CLAUDE.md`](../../CLAUDE.md) — project conventions, the "Privacy First, Always" hard rule, "No Silent Fallbacks" rule, agent registry table
 - [`src/gaia/agents/base/agent.py`](../../src/gaia/agents/base/agent.py) — base `Agent`
 - [`src/gaia/agents/registry.py`](../../src/gaia/agents/registry.py) — `KNOWN_TOOLS`, `AgentRegistration`, `class_factory`, and the entry-point groups
 - [`tests/fixtures/agents/hello-world/`](../../tests/fixtures/agents/hello-world/) — the smallest complete agent package, the shape `gaia agent init` scaffolds

@@ -6,6 +6,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 GAIA (Generative AI Is Awesome) is AMD's open-source framework for running generative AI applications locally on AMD hardware, with specialized optimizations for Ryzen AI processors with NPU support.
 
+**GAIA is privacy first, always and forever.** This hard rule comes before every other
+goal: see [Privacy First, Always](#important-privacy-first-always).
+
 **Key Documentation:**
 - External site: https://amd-gaia.ai
 - Development setup: [`docs/reference/dev.mdx`](docs/reference/dev.mdx)
@@ -187,6 +190,30 @@ This self-review step is mandatory - never skip verification of your output.
   temporary commit or a patch file.
 
 ## Development Standards
+
+### IMPORTANT: Privacy First, Always
+
+**GAIA is privacy first, always and forever. This is a hard rule.** Nothing leaves the
+user's PC unless they chose it. No metric, deadline, partner or convenience outranks it,
+and no feature trades it away. When a change could go either way, take the more private one.
+
+- **No tracking.** Never add a user, device or install ID, a fingerprint, per-action
+  events, or an analytics or crash-reporting service, not even with an off switch.
+- **Off until the user says yes.** Anything sent to GAIA's developers is opt-in, asked in
+  plain words with an equally easy no. Silence, closing the question or a failure to save
+  the answer means no. "On by default with an opt-out" is not consent.
+- **Say exactly what is sent.** The app and the docs name every field, and the user can
+  turn it off at any time. Sending one more field than the user agreed to means asking again.
+- **Collect the least that answers the question.** Prefer totals with no ID. Never send
+  chats, files, memory, prompts, file names, models used, hardware or location.
+- **The user's own choices are theirs.** A cloud model, web search or connector sends data
+  only because the user picked it, only to that service, and Local only refuses cloud models.
+- **Logs and reports stay on the PC** until the user shares them.
+
+Existing downloads and update checks fetch files; never add anything to them that
+identifies the user or the install. A PR that breaks this rule is blocked, whatever it gains.
+
+**Every other file links here, never restates.**
 
 ### Documentation Requirements
 

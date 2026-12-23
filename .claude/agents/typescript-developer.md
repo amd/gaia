@@ -11,6 +11,10 @@ You write TypeScript for GAIA. The primary surface is the Agent UI (`src/gaia/ap
 
 Follow [`CLAUDE.md`](../../CLAUDE.md) → "How You Communicate".
 
+## Hard rule: privacy first
+
+Nothing leaves the PC or identifies the user without their yes. Follow [Privacy First, Always](../../CLAUDE.md#important-privacy-first-always).
+
 ## When to use
 
 - Editing the Agent UI under `src/gaia/apps/webui/src/` or `services/`

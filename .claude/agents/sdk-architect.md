@@ -56,6 +56,7 @@ Concrete agents are **not** in this tree — the shipped one is `hub/agents/gaia
 4. **Logger** via `from gaia.logger import get_logger`, never stdlib `logging`
 5. **No silent fallbacks** (per CLAUDE.md) — raise actionable errors; don't auto-switch models / providers / caches
 6. **Tool docstrings are LLM-visible spec** — they must describe args + return
+7. **Privacy first** — no API sends data off the PC or identifies the user without their yes: [Privacy First, Always](../../CLAUDE.md#important-privacy-first-always)
 
 ## Naming conventions
 

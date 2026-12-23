@@ -51,6 +51,7 @@ Follow [`CLAUDE.md`](../../CLAUDE.md) → "How You Communicate".
 
 Severity, the nit budget, and length caps come from [`REVIEW.md`](../../REVIEW.md). Within that, make sure the review answers:
 
+- **Privacy** — does any new data path leave the PC or identify the user? See [Privacy First, Always](../../CLAUDE.md#important-privacy-first-always); a break is always 🔴
 - **Architectural impact** — High / Medium / Low, with one-line rationale
 - **Dependency direction** — clean / violates upward or circular
 - **Layering** — correct layer? Could it be pushed down for more reuse?

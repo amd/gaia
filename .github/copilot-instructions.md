@@ -16,6 +16,7 @@ When guidance conflicts, follow this order:
 
 ## How to work in GAIA
 
+- GAIA is privacy first, always and forever: a hard rule. Follow [Privacy First, Always](../CLAUDE.md#important-privacy-first-always).
 - Write for humans first. Be concise, direct, and action-oriented.
 - Keep changes scope-clean. Do not reformat or refactor unrelated files.
 - Reuse existing GAIA patterns before inventing new ones, especially under `src/gaia/agents/base/` and `src/gaia/agents/registry.py`.

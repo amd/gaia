@@ -11,6 +11,10 @@ You own the GAIA CLI. The entire user surface for `gaia <subcommand>` lives in `
 
 Follow [`CLAUDE.md`](../../CLAUDE.md) → "How You Communicate".
 
+## Hard rule: privacy first
+
+Nothing leaves the PC or identifies the user without their yes. Follow [Privacy First, Always](../../CLAUDE.md#important-privacy-first-always).
+
 ## When to use
 
 - Adding a new `gaia <subcommand>` or nested subcommand
