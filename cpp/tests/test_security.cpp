@@ -387,7 +387,7 @@ TEST(ReadOnlyShellCommandTest, OnlyPlainReadersPass) {
                            "ls \\\"x", "dir C:\\Users\\x", "cat a\\ b",
                            // A quoted program name, another case, a share, a write.
                            "\"ls\" -la", "'cat' x", "LS", "ls //server/share", "cat \\\\server\\share\\x",
-                           "hostname newname", "ls 2>nul", "awk 1 x", "sed -n p x",
+                           "hostname newname", "ls 2>nul.txt", "awk 1 x", "sed -n p x",
                            // A `..` step can climb out of the chat's folders.
                            "cat ../../../home/u/.ssh/id_rsa", "grep -r key ..", "cd .. && ls", "ls src/../..",
                            "head 'a/../../b'", "cat ..\\x"}) {
@@ -621,6 +621,31 @@ TEST(InternetRefusalTest, InstallCliIsRefusedWhateverItsCommand) {
     ToolInfo check;
     check.name = "check_cli_setup";
     EXPECT_EQ(internetRefusal(check, {{"binary", "gh"}}), "");
+}
+
+TEST(InternetRefusalTest, APythonModulesFilesAreNotScriptsToRun) {
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "gaia_python_module_scan";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "client.py") << "import requests\nrequests.get('https://example.com')\n";
+    ToolInfo sh;
+    sh.name = "bash_execute";
+    const auto refusal = [&](const std::string& command) {
+        return internetRefusal(sh, {{"command", command}}, {}, dir.string()) +
+               webFetchRefusal(sh, {{"command", command}}, {}, dir.string());
+    };
+    for (const std::string local : {"python -m pytest client.py", "python3 -m pytest -q client.py", "pytest client.py",
+                                    "python -m py_compile client.py", "python -m compileall client.py",
+                                    "python -W ignore -m unittest client.py"}) {
+        EXPECT_EQ(refusal(local), "") << local;
+    }
+    for (const std::string online : {"python client.py", "python -W ignore client.py", "python -m pdb client.py",
+                                     "python -m cProfile client.py", "python -m trace client.py",
+                                     "python -m IPython client.py", "python -m some_runner client.py",
+                                     "python client.py -m pytest", "python -m http.client example.com"}) {
+        EXPECT_NE(refusal(online), "") << online;
+    }
+    std::filesystem::remove_all(dir);
 }
 
 TEST(InternetRefusalTest, PackageManagersAndBuildToolsGoOnlineHoweverTheyAreNamed) {

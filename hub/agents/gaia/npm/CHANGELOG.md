@@ -22,6 +22,11 @@ Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
   each reply's reasoning back with it on a Loom model, on later turns too, since
   Loom reuses a chat only when the next request continues it exactly. The
   reasoning stays in memory and is not in `model_messages`.
+- **A cloud provider that times out or can't be reached is named too, and asked
+  again where that helps.** The same `failure: "reply_cut"` sentence says the
+  provider took too long, couldn't be reached, that the PC looks offline, or that
+  a secure connection failed; a network fault with no plain sentence quotes the
+  connection error instead of claiming the answer was cut off.
 
 ## [0.3.14]
 

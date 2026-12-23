@@ -34,7 +34,9 @@ import { RenderCard } from './render/RenderCard';
 import * as api from '../services/api';
 import { log } from '../utils/logger';
 import { plainAnswerText } from '../utils/plainText';
+import { calendarDaysAgo } from '../utils/format';
 import { AnswerStats } from './AnswerStats';
+import { PathLink } from './PathLink';
 import { dropErrorsEchoedInAnswer, isErrorContent, isModelFailure, namesAgentLog } from '../utils/answerErrors.core';
 import { SERVER_CANCELLED_TEXT, splitCutOff, turnEnding } from '../utils/turnEnding.core';
 export { SERVER_CANCELLED_TEXT };
@@ -58,6 +60,7 @@ import { useChatStore } from '../stores/chatStore';
 import { useLogsStore } from '../stores/logsStore';
 import { CLAIMS_ESCAPE } from '../hooks/useEscapeToClose';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
+import { AutomationNote } from './AutomationNote';
 import { dropAnswerDrafts } from '../utils/answerDrafts';
 import { describeFailedTurn, failedTurnDetails, serverMessageText } from '../utils/failedTurn';
 import { localizeServerDownReply } from '../utils/serverDownReply';
@@ -221,8 +224,7 @@ export function formatShortTimestamp(iso: string, t: Translate, now: Date = new 
     const when = new Date(iso);
     const locale = dateLocale(t);
     const time = dateFormat(locale, SHORT_TIME).format(when);
-    const dayStart = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-    const daysAgo = Math.round((dayStart(now) - dayStart(when)) / 86_400_000);
+    const daysAgo = calendarDaysAgo(when, now);
     if (daysAgo === 0) return time;
     if (daysAgo === 1) return t('msg.yesterdayAt', { time });
     return dateFormat(locale, when.getFullYear() === now.getFullYear() ? SHORT_DATE : SHORT_DATE_YEAR).format(when);
@@ -476,6 +478,44 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     const runMarker = message.role === 'system' ? SCHEDULE_RUN_MARKER.exec(message.content) : null;
     if (runMarker) {
         return <div className="msg-run-divider" role="separator">{t('msg.scheduledRun', { n: runMarker[1], time: runMarker[2] })}</div>;
+    }
+
+    if (message.automation) {
+        return (
+            <div className="msg msg-automation" title={hoverTimestamp}>
+                <AutomationNote
+                    origin={message.automation}
+                    failed={message.failed}
+                    text={message.content}
+                    actions={(
+                        <div className="msg-actions">
+                            <button
+                                type="button"
+                                className={`msg-copy ${copyState === 'idle' ? '' : copyState}`}
+                                onClick={handleCopy}
+                                title={copyState === 'copied' ? t('msg.copied') : copyState === 'failed' ? t('msg.copyFailed') : t('msg.copy')}
+                                aria-label={copyState === 'copied' ? t('msg.copiedAria') : copyState === 'failed' ? t('msg.copyFailed') : t('msg.copy')}
+                            >
+                                {copyState === 'copied' ? <Check size={12} /> : copyState === 'failed' ? <AlertCircle size={12} /> : <Copy size={12} />}
+                            </button>
+                            {onDelete && (
+                                <button
+                                    type="button"
+                                    className={`msg-action-btn msg-delete ${confirmDelete ? 'confirm' : ''}`}
+                                    onClick={handleDelete}
+                                    title={confirmDelete ? t('msg.confirmDelete') : t('msg.delete')}
+                                    aria-label={confirmDelete ? t('msg.confirmDeleteAria') : t('msg.delete')}
+                                >
+                                    <Trash2 size={12} />
+                                </button>
+                            )}
+                        </div>
+                    )}
+                >
+                    <RenderedContent content={message.content} sessionId={message.session_id} />
+                </AutomationNote>
+            </div>
+        );
     }
 
     return (
@@ -859,25 +899,11 @@ function inlineCodePath(children: React.ReactNode): string | null {
 
 function FilePathLink({ path, label }: { path: string; label?: string }) {
     const t = useT();
-    const handleClick = (e: React.MouseEvent) => {
-        e.preventDefault();
-        api.openFileOrFolder(path).catch((err) => {
-            log.ui.error('Failed to open path', err);
-        });
-    };
     return (
-        <span
-            className="file-path-link"
-            dir="ltr"
-            onClick={handleClick}
-            title={t('msg.openInExplorer', { path: visibleName(path) })}
-            role="button"
-            tabIndex={0}
-            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleClick(e as unknown as React.MouseEvent); } }}
-        >
+        <PathLink path={path} className="file-path-link" dir="ltr" title={t('msg.openInExplorer', { path: visibleName(path) })} t={t}>
             <FolderOpen size={12} className="file-path-icon" />
             {visibleName(label ?? path)}
-        </span>
+        </PathLink>
     );
 }
 

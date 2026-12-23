@@ -383,6 +383,15 @@ const VISION_PLAN = {
     ],
 };
 
+export const CONTEXT_CAP = {
+    max_context_tokens: null, min: 8192, max: 16777216, options: [32768, 65536, 131072, 262144, 524288, 1048576], note: null,
+};
+
+export const MODEL_THINKING = {
+    model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B (Multimodal)', chosen: null, stale: null,
+    options: ['low', 'high', 'xhigh'],
+};
+
 const ROUTES: Record<string, unknown> = {
     'GET /setup/plan': VISION_PLAN,
     'GET /sessions': { sessions: SESSIONS, total: SESSIONS.length },
@@ -423,6 +432,9 @@ const ROUTES: Record<string, unknown> = {
     [`GET /chat/performance/${ANSWER_SESSION}`]: CHAT_PERFORMANCE,
     [`GET /chat/context-fit/${ANSWER_SESSION}`]: CHAT_CONTEXT_FIT,
     'GET /providers/local/context': MODEL_CONTEXT,
+    'GET /providers/local/thinking': MODEL_THINKING,
+    'GET /providers/context-cap': CONTEXT_CAP,
+    'GET /gpu-memory': { applies: false },
     // A model on this PC: the composer shows no spending.
     [`GET /spending/chat/${ANSWER_SESSION}`]: {
         paid: false, model: 'Gemma-4-E4B-it-GGUF', price_source: 'list price',
@@ -446,7 +458,8 @@ const ROUTES: Record<string, unknown> = {
     'GET /tunnel/status': { active: false, url: null, token: null, startedAt: null, error: null },
     'GET /mcp/status': { servers: [] },
     'GET /schedules': SCHEDULES,
-    'GET /automations': { automations: [], delivers: true },
+    'GET /automations': { automations: [] },
+    'GET /automations/deliveries': { deliveries: [] },
     'GET /goals/health': { error: null },
     'GET /memory/health': { damaged: false, path: null, reason: null },
     'GET /documents': DOCUMENTS,
@@ -606,15 +619,6 @@ const FIREWORKS_MODELS = [
     { id: 'fireworks.deepseek-v4p1', context_length: 131072, downloaded: true, labels: [], rank: 2, note: 'long documents', evidence: null, price: null },
     { id: 'fireworks.other-model', context_length: 65536, downloaded: true, labels: [], rank: null, note: null, evidence: null, price: null },
 ];
-
-export const CONTEXT_CAP = {
-    max_context_tokens: null, min: 8192, max: 16777216, options: [32768, 65536, 131072, 262144, 524288, 1048576], note: null,
-};
-
-export const MODEL_THINKING = {
-    model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B (Multimodal)', chosen: null, stale: null,
-    options: ['low', 'high', 'xhigh'],
-};
 
 export const FAILED_LINK_CHECK = {
     ok: false, url: 'https://huggingface.co/unsloth/flint-GGUF',
@@ -888,8 +892,8 @@ export const AUTOMATIONS = [
     { ...AUTOMATION, id: 'b4b4b4b4', name: 'Mount Rainier weekend weather window for a two-day climb', kind: 'alert', paused: true, every_seconds: 21600, next_at: AT + 3600, prompt: 'Tell me when a two-day window opens with low wind and no storms.' },
 ];
 
-export async function withAutomations(page: Page, automations: unknown[], delivers: boolean | null = true): Promise<void> {
-    await page.route('**/api/automations', (route) => route.fulfill({ json: { automations, delivers } }));
+export async function withAutomations(page: Page, automations: unknown[]): Promise<void> {
+    await page.route('**/api/automations', (route) => route.fulfill({ json: { automations } }));
 }
 
 /** The desktop app's backend as services/backend-supervisor.cjs reports it; no apiBase, so requests stay mocked. */

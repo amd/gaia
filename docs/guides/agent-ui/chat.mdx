@@ -26,7 +26,7 @@ Type your message and press `Enter` to send; `Shift+Enter` starts a new line. Us
   session panel.
 - **Fast and light:** shown beside the run-mode chip while the Fast and
   light agent (`gaiacpp`) answers, so you know which agent you're talking to.
-  Click it to open **Settings › Agent**. Full-featured shows no chip.
+  Click it to open **Settings › Models › Agent**. Full-featured shows no chip.
 - **Research:** the telescope chip next to the message box. While it is on,
   each message in that chat is researched: GAIA searches the web, reads the
   sources and writes a report that cites each page it read. Turned on before a
@@ -142,6 +142,7 @@ Under each answer, a line says how long it took and where it ran, for example "A
   such as a saved deliverable, open in your file explorer when clicked. So does
   a file the answer names only by file name, in code formatting, when it is one
   of the files that turn wrote; two written files with the same name stay plain.
+  When a path can't be opened, the reason shows beside it.
 
 </Accordion>
 
@@ -183,9 +184,13 @@ wrote, with a line under it saying the model server stopped. Send your message
 again, or press **Try again**. If the server is still down, press **Start the
 model server** first.
 
-If a cloud provider drops the connection, the reply says which one, such as
-"Fireworks AI closed the connection before it finished." Your key is fine: press
-**Try again**.
+If a cloud provider drops the connection before any of the answer has arrived,
+GAIA asks it again a few times. If that doesn't help, or part of the answer
+was already there, the reply says which provider it was, such as "Fireworks AI
+closed the connection before it finished." Your key is fine: press **Try again**.
+It also says when the provider took too long to answer, when your PC looks
+offline, or when a secure connection couldn't be made. Any other network
+fault is shown in the connection's own words.
 
 </Accordion>
 
@@ -324,7 +329,7 @@ Recordings and video links can be transcribed in a chat too; see [Transcription 
 
 ## Read aloud
 
-Press the speaker button on a reply to hear it in a voice that runs on this PC; press it again to stop. Pick the voice and speed in **Settings → Read aloud**. The speaker button isn't shown on macOS.
+Press the speaker button on a reply to hear it in a voice that runs on this PC; press it again to stop. Pick the voice and speed in **Settings → Models → Read aloud**. The speaker button isn't shown on macOS.
 
 <AccordionGroup>
 
@@ -332,13 +337,13 @@ Press the speaker button on a reply to hear it in a voice that runs on this PC; 
 
 <Note>
   Read aloud works on Windows and Linux. On macOS the speaker button isn't shown
-  and Settings → Read aloud says why: GAIA hasn't verified the voice there yet
+  and Settings → Models → Read aloud says why: GAIA hasn't verified the voice there yet
   ([#8831](https://github.com/amd/gaia/issues/8831)).
 </Note>
 
 The speaker button on a reply reads it in a voice that runs on
 this PC through Lemonade; press it again to stop. Code blocks and links are
-skipped, so you hear the words. **Settings → Read aloud** picks the voice
+skipped, so you hear the words. **Settings → Models → Read aloud** picks the voice
 (American or British English, female or male, with **Preview**), the speed
 (0.5× to 2×), and whether every reply is read when it finishes. The voices
 speak English, so a reply in another language is read with an English accent.
@@ -450,7 +455,7 @@ A smaller context window, including one you set, makes it fold sooner.
 
 **Context size** sits at the top of the session panel's **Context &
 performance** section, and the meter's breakdown links to it with **Change
-context size**. It lists the same sizes as Settings › Agent:
+context size**. It lists the same sizes as Settings › Models › Agent:
 **Automatic** and every size up to the largest that fits this PC, 1M tokens
 included where it fits. Under it, the panel says how many tokens this chat's
 history takes and how much of it the model keeps in view at the current size.
@@ -525,7 +530,8 @@ runs, time to the first word, how fast it read the prompt and wrote the
 answer, tokens in and out, how many were reused from the prompt cache, time
 in the model against time in GAIA (tools, waiting on you, GAIA's own work),
 tool calls, model loads, model memory and cost. Hover a number for the exact
-value. Anything that was not measured says "unknown". The panel reads nothing
+value. Anything that was not measured says "unknown", such as the writing
+speed of a one-word answer; hover it for the reason. The panel reads nothing
 until you open it.
 
 </Accordion>

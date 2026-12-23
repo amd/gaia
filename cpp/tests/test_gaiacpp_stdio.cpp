@@ -391,6 +391,7 @@ struct Start {
     bool shell = false;
     std::function<bool()> hostAlive;
     std::chrono::milliseconds confirmTimeout = std::chrono::minutes(15);
+    bool reasoningDeltas = false;
     NativeToolCalls nativeTools = NativeToolCalls::Always;
     std::string launchEffort;
     int unsetWindow = 0;
@@ -414,6 +415,7 @@ protected:
     std::atomic<int> exitCode_{-1};
     size_t queries_ = 0;
     bool stopped_ = false;
+    bool reasoningDeltas_ = false;
 
     void SetUp() override {
         std::mt19937_64 rng(std::random_device{}());
@@ -457,6 +459,7 @@ protected:
         so.log = &log_;
         so.hostAlive = s.hostAlive;
         so.confirmTimeout = s.confirmTimeout;
+        so.reasoningDeltas = reasoningDeltas_ = s.reasoningDeltas;
         server_ = std::make_unique<StdioServer>(*agent_, in_, out_, so);
         thread_ = std::thread([this] {
             exitCode_ = server_->run();
@@ -492,6 +495,31 @@ protected:
         return n;
     }
 
+    // Run one streamed turn whose model thinks, and return the thoughts written to stdout.
+    std::string thoughtsOf(bool deltas) {
+        mock_.enableSseStreaming(true);
+        const auto chunk = [](const json& delta, const char* finish) {
+            json choice = {{"index", 0}, {"delta", delta}};
+            if (finish) choice["finish_reason"] = finish;
+            return "data: " + json{{"choices", json::array({choice})}}.dump() + "\n\n";
+        };
+        mock_.pushSseStream(chunk({{"reasoning_content", "Two plus two."}}, nullptr) + chunk({{"content", "4"}}, "stop") +
+                            "data: [DONE]\n\n");
+        Start s;
+        s.streaming = true;
+        s.reasoningDeltas = deltas;
+        start(s);
+        ask("2+2?");
+        const json terminal = waitTerminal(1);
+        EXPECT_EQ(terminal.value("type", ""), "final") << terminal.dump();
+        EXPECT_EQ(terminal.value("answer", ""), "4") << terminal.dump();
+        std::string thoughts;
+        for (const auto& e : events()) {
+            if (e.value("type", "") == "reasoning") thoughts += e.value("delta", "");
+        }
+        return thoughts;
+    }
+
     // Close stdin, let the server finish, and check what every test must hold.
     void stop() {
         if (stopped_) return;
@@ -499,7 +527,12 @@ protected:
         outBuf_.unblock();
         inBuf_.close();
         if (thread_.joinable()) thread_.join();
-        const auto all = events();
+        auto all = events();
+        if (reasoningDeltas_) {  // an embedder's extra event, outside the terminal UI's contract
+            all.erase(std::remove_if(all.begin(), all.end(),
+                                     [](const json& e) { return e.is_object() && e.value("type", "") == "reasoning"; }),
+                      all.end());
+        }
         expectCanonical(all);
         EXPECT_EQ(countTerminals(all), queries_) << "each query ends in exactly one final or error";
     }
@@ -878,6 +911,15 @@ TEST_F(GaiacppStdio, AReplyThatRunsOutWhileReasoningIsNotBlamedOnTheModelServer)
     EXPECT_TRUE(progress) << "no reasoning progress was reported";
 }
 
+// The terminal UI's contract has no thoughts; an embedder that asks for them gets each one.
+TEST_F(GaiacppStdio, TheTerminalUiIsNeverSentTheModelsThoughts) {
+    EXPECT_EQ(thoughtsOf(false), "");
+}
+
+TEST_F(GaiacppStdio, AnEmbedderThatAsksForThoughtsGetsThem) {
+    EXPECT_EQ(thoughtsOf(true), "Two plus two.");
+}
+
 TEST_F(GaiacppStdio, APlainLineAndAJsonLookingLineAreBothQueries) {
     mock_.pushResponse(answer("one"));
     mock_.pushResponse(answer("two"));
@@ -915,8 +957,8 @@ TEST_F(GaiacppStdio, AnUnparseableJsonLineIsAnErrorNotAPrompt) {
 
 // ---- approvals ----
 
-// #9784: a reminder Discord can't deliver says so on its card, before approval.
-TEST_F(GaiacppStdio, AnAutomationNothingCanDeliverSaysSoBeforeApproval) {
+// #11300: a terminal can't show a reminder, so its card says where it arrives, before approval.
+TEST_F(GaiacppStdio, AnAutomationATerminalCannotShowSaysWhereItArrives) {
     const json call = {{"name", "Stretch"}, {"at", "2m"}, {"say", "Stretch"}};
     mock_.pushResponse(toolCall("create_automation", call));
     mock_.pushResponse(answer("Set."));
@@ -926,7 +968,7 @@ TEST_F(GaiacppStdio, AnAutomationNothingCanDeliverSaysSoBeforeApproval) {
     ask("remind me in 2 minutes to stretch");
     const json prompt = waitFor("needs_confirmation");
     ASSERT_TRUE(prompt.is_object());
-    const std::string warning = "reach you only through Discord, which isn't connected";
+    const std::string warning = "in the GAIA desktop app, not in this terminal";
     EXPECT_NE(prompt.value("summary", "").find(warning), std::string::npos) << prompt.dump();
     decide("allow", prompt["confirm_id"]);
     ASSERT_TRUE(waitTerminal(1).is_object());
@@ -3415,6 +3457,79 @@ TEST_F(GaiacppStdioBinary, StartsAndAnswersSentinelsWithNoModelServer) {
     EXPECT_EQ(events[1]["answer"], "conversation_cleared");
 }
 
+// ---- `gaiacpp acp`: what main.cpp adds around each session ----
+
+namespace {
+json acpRequest(int id, const std::string& method, const json& params) {
+    return {{"jsonrpc", "2.0"}, {"id", id}, {"method", method}, {"params", params}};
+}
+}  // namespace
+
+// Runs `gaiacpp acp` with `requests` on stdin, then end of input; returns its replies by id.
+std::map<int, json> runAcpRequests(const fs::path& dir, const std::string& baseUrl, const std::vector<json>& requests,
+                                   const std::map<std::string, std::string>& extraEnv, ProcessResult& r) {
+    {
+        std::ofstream in(dir / "work" / "stdin.txt", std::ios::binary);
+        for (const auto& request : requests) in << request.dump() << "\n";
+    }
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    std::map<std::string, std::string> env = {{"LEMONADE_BASE_URL", baseUrl + "/api/v1"},
+                                              {"GAIACPP_CONFIG", (dir / "no-config.json").string()},
+                                              {"GAIA_HOME", (dir / "gaia-home").string()}};
+    for (const auto& [name, value] : extraEnv) env[name] = value;
+    r = ProcessRunner::run(bin + " acp " + kQuietFlags + " < stdin.txt", 120000, (dir / "work").string(), env, 1 << 20);
+    std::map<int, json> replies;
+    std::string line;
+    std::istringstream out(r.stdout_output);
+    while (std::getline(out, line)) {
+        const json message = json::parse(line, nullptr, false);
+        if (message.is_object() && message.contains("id") && message["id"].is_number_integer() &&
+            !message.contains("method")) {
+            replies[message["id"].get<int>()] = message;
+        }
+    }
+    return replies;
+}
+
+TEST_F(GaiacppStdioBinary, AcpAnswersABadSettingAsThatRequestsErrorAndKeepsRunning) {
+    bench::MockLlmServer mock;
+    const std::string work = (dir_ / "work").u8string();
+    ProcessResult r;
+    const auto replies = runAcpRequests(dir_, mock.baseUrl(),
+                                        {acpRequest(1, "initialize", {{"protocolVersion", 1}}),
+                                         acpRequest(2, "session/new", {{"cwd", work}, {"mcpServers", json::array()}}),
+                                         acpRequest(3, "initialize", {{"protocolVersion", 1}})},
+                                        {{"GAIA_FINAL_CHECK", "sometimes"}}, r);
+    ASSERT_FALSE(r.timedOut) << r.stderr_output;
+    EXPECT_EQ(r.exitCode, 0) << "a bad setting ends the request, not the process: " << r.stderr_output;
+    ASSERT_TRUE(replies.count(2)) << r.stdout_output << r.stderr_output;
+    EXPECT_EQ(replies.at(2)["error"]["code"], -32602) << replies.at(2).dump();
+    EXPECT_NE(replies.at(2)["error"].value("message", "").find("GAIA_FINAL_CHECK"), std::string::npos)
+        << replies.at(2).dump();
+    EXPECT_TRUE(replies.count(3) && replies.at(3).contains("result")) << "still answering after it";
+}
+
+TEST_F(GaiacppStdioBinary, AcpAFailedFirstSessionDoesNotClaimItsFolder) {
+    bench::MockLlmServer mock;
+    fs::create_directories(dir_ / "first");
+    fs::create_directories(dir_ / "second");
+    const json unreachable = json::array(
+        {{{"type", "http"}, {"name", "gone"}, {"url", "http://127.0.0.1:1/mcp"}, {"headers", json::array()}}});
+    ProcessResult r;
+    const auto replies = runAcpRequests(
+        dir_, mock.baseUrl(),
+        {acpRequest(1, "initialize", {{"protocolVersion", 1}}),
+         acpRequest(2, "session/new", {{"cwd", (dir_ / "first").u8string()}, {"mcpServers", unreachable}}),
+         acpRequest(3, "session/new", {{"cwd", (dir_ / "second").u8string()}, {"mcpServers", json::array()}})},
+        {}, r);
+    ASSERT_FALSE(r.timedOut) << r.stderr_output;
+    ASSERT_TRUE(replies.count(2) && replies.count(3)) << r.stdout_output << r.stderr_output;
+    ASSERT_TRUE(replies.at(2).contains("error")) << replies.at(2).dump();
+    EXPECT_NE(replies.at(2)["error"].value("message", "").find("'gone'"), std::string::npos) << replies.at(2).dump();
+    EXPECT_TRUE(replies.at(3).contains("result")) << "the folder was never taken: " << replies.at(3).dump();
+}
+
 TEST_F(GaiacppStdioBinary, ClaudeFlagsAndUnknownFlagsFailLoudly) {
     bench::MockLlmServer mock;
     for (const std::string flag : {"--use-claude", "--claude-model claude-sonnet-5"}) {
@@ -3436,7 +3551,7 @@ TEST_F(GaiacppStdioBinary, ClaudeFlagsAndUnknownFlagsFailLoudly) {
     EXPECT_NE(headless.stderr_output.find("--dev goes with --stdio"), std::string::npos) << headless.stderr_output;
     const ProcessResult mcp = ProcessRunner::run(bin + " --mcp --accept-edits", 60000, (dir_ / "work").string());
     EXPECT_EQ(mcp.exitCode, 2);
-    EXPECT_NE(mcp.stderr_output.find("--accept-edits goes with --stdio or -p"), std::string::npos)
+    EXPECT_NE(mcp.stderr_output.find("--accept-edits goes with --stdio, acp or -p"), std::string::npos)
         << mcp.stderr_output;
     EXPECT_EQ(mock.requestCount(), 0);
 }

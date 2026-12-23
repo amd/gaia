@@ -10,7 +10,7 @@ import { toolRowText } from './AgentActivity';
 import { agentEventToStep } from '../utils/streamSteps';
 import { answerLatencies } from '../utils/answerLatency';
 import { applyStatusEvent, selectToolStatus } from '../utils/statusEvents';
-import { carryMessageKeys, fromApiMessages, isEchoOfFailedTool, keepFailedReply, onlyFailureAfter, persistedQuestion, policyReceiptAnchor, stripStreamingEnvelope } from '../utils/chatStream';
+import { carryMessageKeys, fromApiMessages, isEchoOfFailedTool, keepFailedReply, lastTurnMessage, onlyFailureAfter, persistedQuestion, policyReceiptAnchor, stripStreamingEnvelope } from '../utils/chatStream';
 import { useChatStore } from '../stores/chatStore';
 import { replyMood } from '../utils/gaiaEyes';
 import { useBackendStore } from '../stores/backendStore';
@@ -759,7 +759,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             if (titleShown) return;
             titleShown = true;
             api.getSession(sessionId)
-                .then((s) => updateSessionInList(sessionId, { title: s.title }))
+                .then((s) => updateSessionInList(sessionId, { title: s.title, icon: s.icon, icon_hue: s.icon_hue }))
                 .catch((err) => log.chat.warn('Could not refresh the chat title', err));
         };
         streamBufferRef.current = '';
@@ -1233,7 +1233,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                             carryMessageKeys(prevMsgs, msgs, messageKeysRef.current);
                             setMessages(msgs);
                             lastMsgCountRef.current = msgs.length;
-                            if (reattach && !content && msgs[msgs.length - 1]?.role === 'user') {
+                            if (reattach && !content && lastTurnMessage(msgs)?.role === 'user') {
                                 addMessage({
                                     id: Date.now() + 2,
                                     session_id: sessionId,
@@ -1735,8 +1735,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
             setActionError(null);
             try {
                 // Explicit rename — pin against the auto-retitler (#2165).
-                await api.updateSession(sessionId, { title, title_is_custom: true });
-                updateSessionInList(sessionId, { title });
+                const saved = await api.updateSession(sessionId, { title, title_is_custom: true });
+                updateSessionInList(sessionId, { title, icon: saved.icon, icon_hue: saved.icon_hue });
             } catch (err) {
                 log.chat.error(`Could not rename chat ${sessionId}`, err);
                 setActionError(t('chat.renameFailed', { error: requestErrorParam(err) }));
@@ -1797,7 +1797,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
 
     // Stale connector-reply cue (#2119): when the newest reply was a connector
     // auth-required error, offer to re-run once the account is connected.
-    const lastMessage = messages.length > 0 ? messages[messages.length - 1] : undefined;
+    const lastMessage = lastTurnMessage(messages);
     const lastConnectProviders = useMemo(() => connectCardProviders(lastMessage), [lastMessage]);
     const lastConnectAccounts = useMemo(() => connectCardAccounts(lastMessage), [lastMessage]);
     const lastIsConnectorError = !isStreaming
@@ -1923,7 +1923,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                                 busy={busy}
                                 readOnly={!!retiredAgent}
                                 unsent={unsent}
-                                isLast={idx === messages.length - 1}
+                                isLast={msg === lastMessage}
                                 comparing={!!comparison}
                                 comparison={comparison?.messageId === msg.id ? comparison : null}
                                 laterCount={msg.role === 'user' ? laterTurns(messages, idx) : 0}

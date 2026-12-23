@@ -57,6 +57,7 @@ def test_python_store_and_api_read_gaiacpp_record():
                 "checked": False,
                 "failures": 0,
                 "last_alert": "",
+                "session_id": "chat-1",
             },
             {
                 "id": "ef56ab78",
@@ -88,6 +89,7 @@ def test_python_store_and_api_read_gaiacpp_record():
     assert [a.id for a in items] == ["ab12cd34", "ef56ab78"]
     assert items[0].kind == store.KIND_REMINDER
     assert items[0].say == "Call Sam"
+    assert items[0].session_id == "chat-1"
     assert items[1].days == "mon,tue,wed,thu,fri"
 
     client = _client()

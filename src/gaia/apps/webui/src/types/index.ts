@@ -3,11 +3,12 @@
 
 /** Types shared across the GAIA Agent UI frontend. */
 
-import type { TurnSummaryResponse } from './api.gen';
+import type { AutomationOrigin, TurnSummaryResponse } from './api.gen';
 import type { PageElementWire } from '../../services/browser-pane/contract';
 import type { SetupNpuProblem } from './setup';
 import type { AgentStep } from './steps';
 
+export type { AutomationOrigin } from './api.gen';
 export * from './files';
 export * from './setup';
 export * from './steps';
@@ -19,6 +20,11 @@ export interface Session {
     /** True when the title was explicitly set (rename/API) and is pinned
      *  against auto-retitling (#2165). */
     title_is_custom?: boolean;
+    /** What the list draws beside the title: a name and hue from utils/chatIcons.ts. */
+    icon?: string;
+    icon_hue?: string;
+    /** The user picked it, so GAIA leaves it alone. */
+    icon_is_custom?: boolean;
     created_at: string;
     updated_at: string;
     model: string;
@@ -309,7 +315,8 @@ export interface AgentMcpServer {
 }
 
 export interface InferenceStats {
-    tokens_per_second: number;
+    /** Absent when the answer was too short to time. */
+    tokens_per_second?: number;
     time_to_first_token: number;
     input_tokens: number;
     output_tokens: number;
@@ -553,6 +560,8 @@ export interface Message {
     page_elements?: PageElementWire[] | null;
     /** Notices from adding indexed files to the document library. */
     libraryNotices?: string[];
+    /** Set when an automation posted this message, rather than a turn. */
+    automation?: AutomationOrigin | null;
 }
 
 /** What one turn used, wrote, and sent off this PC (`done.turn_summary`). */

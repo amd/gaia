@@ -1653,7 +1653,7 @@ async def retry_with(
         await turn_queue.acquire(sid)
         try:
             earlier, question, recorded = answer_retry.split_latest_turn(
-                model_context_messages(db, sid), record
+                model_context_messages(db, sid, automations=False), record
             )
             messages = answer_retry.build_retry_messages(
                 earlier, question, resolve_ctx_size(request.model)

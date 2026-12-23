@@ -37,6 +37,21 @@
 }
 .schedule-undo:hover { background: var(--bg-hover); }
 
+/* What the screen is for, and its one main action */
+.schedule-lead {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 16px;
+}
+.schedule-lead p {
+    flex: 1 1 240px;
+    margin: 0;
+    font-size: var(--fs-ui);
+    color: var(--text-secondary);
+}
+
 /* Create form */
 .schedule-create-form {
     display: flex;
@@ -168,19 +183,24 @@
 .schedule-list {
     display: flex;
     flex-direction: column;
-    gap: 6px;
 }
 
-/* Individual schedule card */
+/* One schedule: a row told apart by a line, not a box */
 .schedule-card {
     display: flex;
     flex-direction: column;
-    padding: 10px 12px;
-    border-radius: var(--radius-sm);
-    background: var(--bg-secondary);
-    border: 1px solid var(--border-light);
+    position: relative;
+    margin-inline: -10px;
+    padding: 12px 10px;
     cursor: pointer;
     transition: background var(--duration-fast) var(--ease);
+}
+.schedule-card::before {
+    content: '';
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline: 10px;
+    border-block-start: 1px solid var(--border-light);
 }
 
 .schedule-card:hover {
@@ -188,7 +208,6 @@
 }
 
 .schedule-card.selected {
-    border-color: var(--accent);
     background: var(--bg-hover);
 }
 
@@ -197,8 +216,8 @@
 }
 
 @keyframes schedule-flash {
-    0% { border-color: var(--accent-green); }
-    100% { border-color: var(--border-light); }
+    0% { background: color-mix(in srgb, var(--accent-green) 12%, transparent); }
+    100% { background: transparent; }
 }
 
 .schedule-card-header {
@@ -223,23 +242,18 @@
     font-size: var(--fs-caption);
     font-weight: 500;
     text-transform: capitalize;
-    padding: 2px 8px;
-    border-radius: var(--radius-sm);
 }
 
 .schedule-card-status.active {
     color: var(--accent-green);
-    background: color-mix(in srgb, var(--accent-green) 10%, transparent);
 }
 
 .schedule-card-status.paused {
-    color: var(--accent-yellow);
-    background: color-mix(in srgb, var(--accent-yellow) 10%, transparent);
+    color: var(--text-secondary);
 }
 
 .schedule-card-status.cancelled {
     color: var(--text-muted);
-    background: var(--bg-tertiary);
 }
 
 .schedule-card-meta {
@@ -376,17 +390,15 @@
 .schedule-results-list {
     display: flex;
     flex-direction: column;
-    gap: 6px;
     max-height: 200px;
     overflow-y: auto;
 }
 
 .schedule-result-item {
-    padding: 8px 10px;
-    border-radius: var(--radius-sm);
-    background: var(--bg-tertiary);
+    padding-block: 8px;
     font-size: 12px;
 }
+.schedule-result-item + .schedule-result-item { border-block-start: 1px solid var(--border-light); }
 
 .schedule-result-time {
     color: var(--text-muted);
@@ -511,15 +523,5 @@
     gap: 4px;
     flex-shrink: 0;
     font-size: var(--fs-caption);
-    color: var(--text-muted);
-}
-
-.schedule-delivery-note {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin-bottom: 8px;
-    font-size: 12px;
     color: var(--text-muted);
 }

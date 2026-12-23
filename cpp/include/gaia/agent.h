@@ -154,6 +154,10 @@ public:
     ///         "url" or "headers" of the wrong type or out of range. Nothing is started.
     bool connectMcpServer(const std::string& name, const json& config);
 
+    /// connectMcpServer(), with the reason for a failure in `why`, for a caller whose
+    /// user never sees the agent's console.
+    bool connectMcpServer(const std::string& name, const json& config, std::string& why);
+
     /// Connect every server in `registry` that `active` accepts, skipping the
     /// ones marked `"disabled": true`. A server that can't be configured or
     /// reached doesn't stop the others.
@@ -410,7 +414,9 @@ public:
     std::string resolveCloudProvider(const AgentConfig& cfg);
 
     /// "Fireworks AI closed the connection before it finished." when `e` is cfg's cloud provider
-    /// dropping the connection, seen directly or through Lemonade. "" for any other failure.
+    /// dropping the connection, seen directly or through Lemonade, or the like for another network
+    /// fault Lemonade relays (timeout, offline, TLS; libcurl's own words for one it has no sentence for).
+    /// "" for any other failure.
     std::string providerDropCause(const std::exception& e, const AgentConfig& cfg);
 
     /// Cached cloud provider name from an earlier catalog lookup for cfg's model, or "".
@@ -870,9 +876,6 @@ private:
     /// Attempt to reconnect to a previously registered MCP server using its stored config.
     bool reconnectMcpServer(const std::string& name);
     void dropMcpServerTools(const std::string& name);
-
-    /// connectMcpServer(), with the reason for a failure in `why`.
-    bool connectMcpServer(const std::string& name, const json& config, std::string& why);
 
     /// The explicit skill-set choice: `requested`, else `AgentConfig::skillSet`.
     /// One place, so a caller cannot read the config field twice and disagree.

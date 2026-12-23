@@ -9,11 +9,14 @@
 #include <gaia/skill_library.h>
 #include <gaia/tool_registry.h>
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <random>
 #include <string>
+#include <vector>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -875,4 +878,276 @@ TEST(SkillLibraryTest, ParseSkillCommandReadsTheSharedCasesAsPythonDoes) {
     }
     EXPECT_GT(checked, 30);
     EXPECT_EQ(differed, unicodeSpaces) << "gaiacpp now reads a listed case as Python does: take it off the list";
+}
+
+// ---- skill-lock.json: tests/fixtures/skill_lock is what Python's install wrote ----
+
+namespace {
+
+const fs::path kLockFixture = fs::u8path(GAIA_REPO_FIXTURES_DIR) / "skill_lock";
+
+json readJson(const fs::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    EXPECT_TRUE(in) << file.string() << " is missing";
+    return json::parse(in);
+}
+
+void writeBytes(const fs::path& file, const std::string& bytes) {
+    std::ofstream(file, std::ios::binary | std::ios::trunc) << bytes;
+}
+
+std::string readBytes(const fs::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+/// A skill folder whose SKILL.md claims `tier` and declares `permissions`.
+fs::path tieredSkill(const fs::path& root, const std::string& name, const std::string& tier,
+                     const std::vector<std::string>& permissions) {
+    std::string text = "---\nname: " + name + "\ndescription: A test skill.\nversion: 1.0.0\nmetadata:\n  gaia:\n"
+                       "    security_tier: " + tier + "\n";
+    if (!permissions.empty()) text += "    permissions:\n";
+    for (const auto& permission : permissions) text += "      - " + permission + "\n";
+    text += "---\n\nBody of " + name + ".\n";
+    fs::create_directories(root / name);
+    writeBytes(root / name / "SKILL.md", text);
+    return root / name;
+}
+
+/// Record `skill` in root's skill-lock.json as a hub install at `tier`, with its current bytes.
+void lockAsHubInstall(const fs::path& root, const std::string& skill, const std::string& tier) {
+    const fs::path file = root / "skill-lock.json";
+    json document = fs::exists(file) ? readJson(file) : json{{"schema_version", 1}, {"skills", json::object()}};
+    document["skills"][skill] = {{"name", skill},
+                                 {"version", "1.0.0"},
+                                 {"source", "hub"},
+                                 {"installed_tier", tier},
+                                 {"content_digest", skillContentDigest((root / skill).u8string())},
+                                 {"digest_engine", "gaia-skill-audit/0.2.0"}};
+    writeBytes(file, document.dump(2));
+}
+
+std::string loadError(const SkillLibrary& lib, const std::string& name) {
+    try {
+        lib.loadFull(name);
+    } catch (const SkillError& e) {
+        return e.what();
+    }
+    return "";
+}
+
+/// The fixture bundle and its lock, laid out as an installed user root.
+fs::path installedLockFixture(const TempTree& t) {
+    const fs::path root = t.path() / "skills";
+    fs::create_directories(root);
+    fs::copy(kLockFixture / "bundle" / "lock-demo", root / "lock-demo", fs::copy_options::recursive);
+    fs::copy_file(kLockFixture / "skill-lock.json", root / "skill-lock.json");
+    return root;
+}
+
+}  // namespace
+
+TEST(SkillLockTest, ComputesTheDigestPythonRecorded) {
+    const json entry = readJson(kLockFixture / "skill-lock.json")["skills"]["lock-demo"];
+    ASSERT_NE(readBytes(kLockFixture / "bundle" / "lock-demo" / "refs" / "notes.md").find("\r\n"), std::string::npos)
+        << "the fixture must check out byte for byte (.gitattributes: -text)";
+    EXPECT_EQ(skillContentDigest((kLockFixture / "bundle" / "lock-demo").u8string()),
+              entry["content_digest"].get<std::string>());
+}
+
+TEST(SkillLockTest, DigestLeavesOutCachesAndFollowsRenames) {
+    TempTree t;
+    const fs::path dir = tieredSkill(t.path(), "plain", "experimental", {});
+    const std::string before = skillContentDigest(dir.u8string());
+    fs::create_directories(dir / "__pycache__");
+    writeBytes(dir / "__pycache__" / "tools.cpython-312.pyc", "cache");
+    fs::create_directories(dir / "scripts" / ".git");
+    writeBytes(dir / "scripts" / ".git" / "HEAD", "ref");
+    EXPECT_EQ(skillContentDigest(dir.u8string()), before) << "a cache written by loading the skill is not drift";
+
+    writeBytes(dir / "notes.md", "x");
+    const std::string withNotes = skillContentDigest(dir.u8string());
+    EXPECT_NE(withNotes, before);
+    fs::rename(dir / "notes.md", dir / "other.md");
+    EXPECT_NE(skillContentDigest(dir.u8string()), withNotes) << "the path is part of the digest";
+}
+
+TEST(SkillLockTest, LoadsASkillPythonInstalledAndRefusesItAfterOneByteChanges) {
+    TempTree t;
+    const fs::path root = installedLockFixture(t);
+    SkillLibrary lib({SkillRoot{"user", root.u8string(), true, false}});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+
+    const json loaded = reg.executeTool("load_skill", json{{"name", "lock-demo"}});
+    ASSERT_EQ(loaded["status"], "success") << loaded.dump();
+    EXPECT_EQ(loaded["tier"], "community");
+
+    const fs::path notes = root / "lock-demo" / "refs" / "notes.md";
+    std::string bytes = readBytes(notes);
+    bytes[0] = static_cast<char>(bytes[0] ^ 0x01);
+    writeBytes(notes, bytes);
+
+    const std::string why = loadError(lib, "lock-demo");
+    EXPECT_NE(why.find("Refusing to load skill 'lock-demo': it no longer matches skill-lock.json."), std::string::npos)
+        << why;
+    EXPECT_NE(why.find("no longer hash to the digest recorded at install"), std::string::npos) << why;
+    EXPECT_NE(why.find("gaiacpp skills install lock-demo"), std::string::npos) << why;
+    EXPECT_EQ(reg.executeTool("load_skill", json{{"name", "lock-demo"}})["status"], "error");
+    EXPECT_THROW(lib.activateSkill("lock-demo"), SkillError) << "a /name command goes through the same check";
+    EXPECT_THROW(lib.loadSkill("lock-demo"), SkillError) << "and so does a configured skill set";
+}
+
+TEST(SkillLockTest, RefusesAnAddedFileAndAChangedVersion) {
+    TempTree t;
+    const fs::path root = installedLockFixture(t);
+    SkillLibrary lib({SkillRoot{"user", root.u8string(), true, false}});
+    writeBytes(root / "lock-demo" / "extra.md", "added after install\n");
+    EXPECT_NE(loadError(lib, "lock-demo").find("no longer hash"), std::string::npos);
+    fs::remove(root / "lock-demo" / "extra.md");
+    EXPECT_EQ(loadError(lib, "lock-demo"), "");
+
+    std::string manifest = readBytes(root / "lock-demo" / "SKILL.md");
+    manifest.replace(manifest.find("version: 1.0.0"), 14, "version: 9.0.0");
+    writeBytes(root / "lock-demo" / "SKILL.md", manifest);
+    EXPECT_NE(loadError(lib, "lock-demo").find("skill-lock.json records version 1.0.0, but the installed SKILL.md "
+                                              "declares 9.0.0."),
+              std::string::npos);
+}
+
+TEST(SkillLockTest, RefusesATierRaisedInTheSkillsOwnFrontMatter) {
+    TempTree t;
+    const fs::path root = t.path() / "skills";
+    // Installed at experimental, so a changed file alone would only warn: the raised claim refuses it.
+    tieredSkill(root, "modest", "experimental", {});
+    lockAsHubInstall(root, "modest", "experimental");
+    SkillLibrary lib({SkillRoot{"user", root.u8string(), true, false}});
+    writeBytes(root / "modest" / "notes.md", "added after install\n");
+    EXPECT_EQ(loadError(lib, "modest"), "") << "no signature backed this copy, so a change only warns";
+
+    tieredSkill(root, "modest", "verified", {});
+    const std::string why = loadError(lib, "modest");
+    EXPECT_NE(why.find("now claims security tier 'verified' \xE2\x80\x94 above the 'experimental' that install "
+                       "enforced from its signature."),
+              std::string::npos)
+        << why;
+
+    // A community install is signature-backed, so even a lowered claim refuses it.
+    tieredSkill(root, "careful", "community", {});
+    lockAsHubInstall(root, "careful", "community");
+    lib.refresh();
+    tieredSkill(root, "careful", "experimental", {});
+    EXPECT_NE(loadError(lib, "careful").find("below the 'community'"), std::string::npos);
+}
+
+TEST(SkillLockTest, ASkillWithNoLockEntryLoadsAsWritten) {
+    TempTree t;
+    const fs::path root = t.path() / "skills";
+    tieredSkill(root, "connector", "verified", {"mcp:connect:mail"});
+    SkillLibrary lib({SkillRoot{"user", root.u8string(), true, false}});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+
+    const json loaded = reg.executeTool("load_skill", json{{"name", "connector"}});
+    ASSERT_EQ(loaded["status"], "success") << "a skill the user put there needs no record: " << loaded.dump();
+    EXPECT_EQ(loaded["tier"], "verified");
+    EXPECT_EQ(SkillLibrary::heldTier(lib.loadFull("connector")), std::nullopt);
+}
+
+TEST(SkillLockTest, ABundledSkillIsNotCheckedAgainstTheLock) {
+    TempTree t;
+    const fs::path root = t.path() / "bundled";
+    tieredSkill(root, "connector", "verified", {"mcp:connect:mail"});
+    SkillLibrary lib({SkillRoot{"agent-bundled", root.u8string(), true, false},
+                      SkillRoot{"claude-import", (t.path() / "claude").u8string(), false, true}});
+    tieredSkill(t.path() / "claude", "imported", "verified", {"mcp:connect:mail"});
+    lib.refresh();
+    ToolRegistry reg;
+    lib.registerTools(reg);
+
+    const json loaded = reg.executeTool("load_skill", json{{"name", "connector"}});
+    ASSERT_EQ(loaded["status"], "success") << loaded.dump();
+    EXPECT_EQ(loaded["tier"], "verified");
+    EXPECT_EQ(SkillLibrary::heldTier(lib.loadFull("connector")), std::nullopt);
+    EXPECT_EQ(reg.executeTool("load_skill", json{{"name", "imported"}})["status"], "success");
+    EXPECT_FALSE(fs::exists(root / "skill-lock.json.lock")) << "reading leaves nothing behind";
+}
+
+TEST(SkillLockTest, AnUnreadableLockRefusesInstalledSkillsOnly) {
+    TempTree t;
+    const fs::path root = t.path() / "skills";
+    tieredSkill(root, "plain", "experimental", {});
+    tieredSkill(t.path() / "bundled", "shipped", "experimental", {});
+    SkillLibrary lib({SkillRoot{"agent-bundled", (t.path() / "bundled").u8string(), true, false},
+                      SkillRoot{"user", root.u8string(), true, false}});
+
+    writeBytes(root / "skill-lock.json", "{ not json");
+    const std::string why = loadError(lib, "plain");
+    EXPECT_NE(why.find("skill-lock.json is not readable JSON"), std::string::npos) << why;
+    EXPECT_NE(why.find("GAIA will not silently discard the provenance"), std::string::npos) << why;
+    EXPECT_EQ(loadError(lib, "shipped"), "");
+
+    writeBytes(root / "skill-lock.json", R"({"schema_version": 2, "skills": {}})");
+    EXPECT_NE(loadError(lib, "plain").find("is schema v2; this GAIA build reads v1"), std::string::npos);
+
+    writeBytes(root / "skill-lock.json", R"({"schema_version": 1, "skills": {"other": {"name": "other"}}})");
+    EXPECT_NE(loadError(lib, "plain").find("a lock entry is missing 'name' and/or 'version'"), std::string::npos);
+
+    fs::remove(root / "skill-lock.json");
+    EXPECT_EQ(loadError(lib, "plain"), "") << "no lock file is an empty lock";
+}
+
+TEST(SkillLockTest, EachTierAllowsWhatPythonsCeilingAllows) {
+    const json ceilings = readJson(kLockFixture / "ceilings.json");
+    TempTree t;
+    const fs::path root = t.path() / "skills";
+    int checked = 0;
+    for (const auto& tierName : ceilings["tiers"]) {
+        const std::string tier = tierName.get<std::string>();
+        const json& allowed = ceilings["ceilings"][tier];
+        for (const auto& grantName : ceilings["grants"]) {
+            const std::string grant = grantName.get<std::string>();
+            // scratch:write takes no scope; program:run needs one.
+            const std::string declared = grant == "scratch:write" ? grant : grant + ":x";
+            fs::remove_all(root);
+            tieredSkill(root, "probe", tier, {declared});
+            lockAsHubInstall(root, "probe", tier);
+            SkillLibrary lib({SkillRoot{"user", root.u8string(), true, false}});
+            const bool expected = allowed.is_null() ||
+                                  std::find(allowed.begin(), allowed.end(), grantName) != allowed.end();
+            const std::string why = loadError(lib, "probe");
+            EXPECT_EQ(why.empty(), expected) << tier << " / " << declared << ": " << why;
+            ++checked;
+        }
+    }
+    EXPECT_GE(checked, 36);
+}
+
+TEST(SkillLockTest, AFolderInstallIsNotRecordedAndDropsAStaleEntry) {
+    TempTree t;
+    const fs::path root = installedLockFixture(t);
+    t.skill("src", "lock-demo", "Edited by hand.", "A local copy.");
+
+    std::string tier;
+    SkillLibrary::installFromFolder((t.path() / "src" / "lock-demo").string(), root.u8string(), true, &tier);
+    EXPECT_EQ(tier, "experimental");
+    EXPECT_FALSE(readJson(root / "skill-lock.json")["skills"].contains("lock-demo"))
+        << "the hub copy's entry would refuse the folder's copy as changed";
+    SkillLibrary lib({SkillRoot{"user", root.u8string(), true, false}});
+    EXPECT_EQ(loadError(lib, "lock-demo"), "");
+
+    t.raw("src", "greedy", "---\nname: greedy\ndescription: x\nmetadata:\n  gaia:\n    permissions:\n"
+                           "      - shell:execute:gh\n---\n\nBody.\n");
+    SkillLibrary::installFromFolder((t.path() / "src" / "greedy").string(), root.u8string(), true);
+    lib.refresh();
+    EXPECT_EQ(loadError(lib, "greedy"), "") << "what a folder's skill asks for is the user's choice";
+}
+
+TEST(SkillLockTest, RemoveDropsTheLockEntry) {
+    TempTree t;
+    const fs::path root = installedLockFixture(t);
+    EXPECT_TRUE(SkillLibrary::removeInstalled("lock-demo", root.u8string()));
+    const json document = readJson(root / "skill-lock.json");
+    EXPECT_FALSE(document["skills"].contains("lock-demo"));
+    EXPECT_EQ(document["schema_version"], 1);
 }

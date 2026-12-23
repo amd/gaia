@@ -11,6 +11,7 @@ import { useDialogFocus } from '../hooks/useDialogFocus';
 import * as api from '../services/api';
 import { log } from '../utils/logger';
 import { requestErrorParam } from '../utils/requestErrors';
+import { attachDocuments, attachFailureText } from '../utils/chatDocuments';
 import { formatSize } from '../utils/format';
 import { examplePath } from '../utils/platform';
 import { cleanPastedPath } from '../utils/pastedPath';
@@ -371,30 +372,22 @@ export function DocumentLibrary() {
     }, [targetSessionId, targetChatName, updateSessionInList, addDraftDocuments, t]);
 
     /** Attach a folder's newly indexed documents where the user chose. */
-    const attachIndexed = useCallback(async (docIds: string[], label: string) => {
+    const attachIndexed = useCallback(async (docs: Document[], label: string) => {
+        const docIds = docs.map((d) => d.id).filter(Boolean);
         if (docIds.length === 0) return;
         if (!targetSessionId) {
             addDraftDocuments(docIds);
             log.doc.info(`"${label}" will be attached to the next new chat`);
             return;
         }
-        const attached: string[] = [];
-        for (const id of docIds) {
-            try {
-                await api.attachDocument(targetSessionId, id);
-                attached.push(id);
-            } catch (attachErr) {
-                log.doc.warn(`Could not attach document to session: ${attachErr}`);
-            }
-        }
-        const freshSession = useChatStore.getState().sessions.find(s => s.id === targetSessionId);
-        const existing = freshSession?.document_ids ?? [];
-        const added = attached.filter((id) => !existing.includes(id));
-        if (added.length > 0) {
-            updateSessionInList(targetSessionId, { document_ids: [...existing, ...added] });
+        const failures = await attachDocuments(targetSessionId, docIds);
+        if (failures.length > 0) {
+            const nameOf = (id: string) => docs.find((d) => d.id === id)?.filename || id;
+            setActionError(attachFailureText(t, failures, nameOf, targetChatName));
+            return;
         }
         log.doc.info(`Attached "${label}" to session ${targetSessionId}`);
-    }, [targetSessionId, updateSessionInList, addDraftDocuments]);
+    }, [targetSessionId, targetChatName, addDraftDocuments, t]);
 
     // Shared upload state-machine: preflight extension check, set UI state,
     // run the caller-provided uploader, attach the result where the user
@@ -500,7 +493,7 @@ export function DocumentLibrary() {
      */
     const finishFolderJob = useCallback(async (result: IndexJob | IndexFolderResponse, folderName: string, recursive: boolean, attach = true) => {
         setFolderJob(null);
-        if (attach) await attachIndexed(result.documents.map((d) => d.id).filter(Boolean), folderName);
+        if (attach) await attachIndexed(result.documents, folderName);
         const jobFailure = folderJobFailure(t, result);
         if (jobFailure) {
             setUploadError({ filename: folderName, error: jobFailure, kind: 'folder_job_failed' });
@@ -1049,7 +1042,7 @@ export function DocumentLibrary() {
                         </div>
                         <button
                             type="button"
-                            className="btn-secondary drop-zone-browse"
+                            className="btn-primary drop-zone-browse"
                             disabled={docsOff || isUploading}
                             onClick={(e) => { e.stopPropagation(); openFileBrowserFromLibrary(); }}
                             title={t('docs.browseTitle')}
@@ -1202,6 +1195,7 @@ export function DocumentLibrary() {
                                 {group.docs.map((doc) => (
                                     <div key={doc.id} hidden={!matchesFilter(doc)} className={`doc-row ${doc.indexing_status === 'indexing' ? 'doc-row-indexing' : ''}`}>
                                         <div className="doc-row-head">
+                                            <FileText size={16} strokeWidth={1.75} className="doc-row-icon" aria-hidden="true" />
                                             <div className="doc-info">
                                                 <DocName name={visibleName(doc.filename)} />
                                             </div>

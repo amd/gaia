@@ -444,8 +444,10 @@ TEST(AutomationStoreTest, GaiaAgentRegistersAndRunsAutomationTools) {
     json misspelled = agent.toolRegistry().executeTool("edit_automation", json{{"ref", "Call Sam"}, {"colour", "x"}});
     EXPECT_EQ(misspelled.value("status", ""), "error") << "the schema is still checked: " << misspelled.dump();
 
-    // Before approval: nothing delivers an automation until Discord is paired.
-    EXPECT_NE(agent.automationDeliveryWarning("create_automation").find("only through Discord"), std::string::npos);
+    // A terminal can't show it, so the card says where it will: the desktop app, unless Discord is paired too.
+    EXPECT_EQ(agent.automationDeliveryWarning("create_automation"), kDesktopAppOnlyNote);
+    EXPECT_NE(created.value("message", "").find("It arrives in the GAIA desktop app."), std::string::npos)
+        << created.dump();
     EXPECT_EQ(agent.automationDeliveryWarning("list_automations"), "");
     fs::create_directories(dir.path / "discord");
     std::ofstream(dir.path / "discord" / "bridge.json") << R"({"owner_id": "1234"})";

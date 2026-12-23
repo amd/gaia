@@ -11,7 +11,7 @@
 
 import { useState } from 'react';
 import {
-    Ban, CalendarClock, Check, Circle, Code2, FileText, Globe, ListChecks, Loader2, Mail, MessageSquare, Pause, Play, Square, Terminal,
+    Ban, CalendarClock, Check, Code2, FileText, Globe, ListChecks, Loader2, Mail, MessageSquare, Pause, Play, Square, Terminal,
     X,
     Zap,
     type LucideIcon,
@@ -20,7 +20,8 @@ import { useChatStore } from '../../stores/chatStore';
 import { useScheduleStore } from '../../stores/scheduleStore';
 import { useSessionPanelStore } from '../../stores/sessionPanelStore';
 import { describeSchedule, formatNextRun } from '../../utils/scheduleText';
-import type { PlanItemStatus } from '../AgentActivity';
+import { PLAN_RING, type PlanItemStatus } from '../AgentActivity';
+import { StatusRing } from '../StatusRing';
 import { visibleText } from '../CalendarApproval';
 import { PanelSection } from './PanelSection';
 import { useAppear } from './appear';
@@ -73,12 +74,12 @@ function FocusChip({ facet, onGo }: { facet: FocusFacet; onGo: (id: NonNullable<
     );
 }
 
-const PLAN_STATE: Record<PlanItemStatus, { label: MessageKey; Icon: LucideIcon }> = {
-    done: { label: 'activity.planStatus.done', Icon: Check },
-    running: { label: 'activity.planStatus.running', Icon: Loader2 },
-    failed: { label: 'activity.planStatus.failed', Icon: X },
-    stopped: { label: 'activity.planStatus.stopped', Icon: Ban },
-    pending: { label: 'activity.planStatus.pending', Icon: Circle },
+const PLAN_LABEL: Record<PlanItemStatus, MessageKey> = {
+    done: 'activity.planStatus.done',
+    running: 'activity.planStatus.running',
+    failed: 'activity.planStatus.failed',
+    stopped: 'activity.planStatus.stopped',
+    pending: 'activity.planStatus.pending',
 };
 
 /** The plan a turn is working through, ticking over as it runs and kept as it ended until the next message. */
@@ -102,15 +103,11 @@ export function PlanSection({ plan }: { plan: LivePlan | null }) {
             <ol className={`sp-list sp-plan${plan.finished ? '' : ' is-live'}`} aria-label={t('plan.listLabel')}>
                 {plan.steps.map((step, i) => {
                     const state = plan.statuses[i] ?? 'pending';
-                    const { label, Icon } = PLAN_STATE[state];
+                    const label = t(PLAN_LABEL[state]);
                     return (
                         <li key={`${i}-${step}`} className={`sp-row-line sp-plan-step is-${state}`} aria-current={state === 'running' ? 'step' : undefined}>
-                            <span className="sp-row-icon" title={t(label)}>
-                                <Icon
-                                    size={ICON}
-                                    className={state === 'running' ? 'spin' : state === 'done' ? 'plan-icon-done' : undefined}
-                                    aria-label={t(label)}
-                                />
+                            <span className="sp-row-icon" role="img" title={label} aria-label={label}>
+                                <StatusRing status={PLAN_RING[state]} size={ICON} />
                             </span>
                             <span className="sp-plan-text"><bdi>{step}</bdi></span>
                         </li>

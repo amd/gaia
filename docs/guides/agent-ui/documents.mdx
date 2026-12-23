@@ -67,11 +67,15 @@ To add by path, type or paste a file or folder into **Add a file or folder by
 path** and press **Add**. A folder adds only the files directly inside it unless
 you tick **Include subfolders**.
 
+If a file reaches the library but can't be attached to the chat, GAIA names it
+and says why. **Ask GAIA about these** in the file browser asks only about the
+files that were attached, and sends nothing when none were. The file stays
+selected, so you can press it again.
+
 The list shows the open chat's documents first, under **In this chat**, then the
 rest under **Other documents**. Each row has the name, then its size, when it
-was added and which other chats use it. Hover over a row, or move to it with
-the keyboard, for its buttons: open its folder, add it to the chat, or remove
-it. A long name keeps its end, so the file type stays readable.
+was added and which other chats use it. The buttons at the row's end open its
+folder, add it to the chat, or remove it. A long name keeps its end, so the file type stays readable.
 
 </Accordion>
 
@@ -290,7 +294,7 @@ change applies from GAIA's next step, without a restart:
   document bar instead, which also takes it out of the chat's search.
 - **Permissions:** Ask, Auto, Workspace or Full access, the same setting as
   the shield in the message box. It covers this chat only; new chats follow
-  **Settings → Permissions**. [Workspace](/guides/agent-ui/control#workspace)
+  **Settings → Safety and privacy → Permissions**. [Workspace](/guides/agent-ui/control#workspace)
   covers the folders listed above, and says here when commands still ask
   because this PC has no sandbox for them.
 - **Internet:** this is a filter, not a firewall. Turn it off and GAIA
@@ -497,7 +501,7 @@ steps failed, for example "Ran 3 commands, 1 failed".
 
 <Accordion title="How long copies are kept">
 
-**Settings → Privacy → Undo history** sets how long copies are kept (7 days by
+**Settings → Safety and privacy → Privacy → Undo history** sets how long copies are kept (7 days by
 default) and how much space they may use (500 MB, oldest first), and shows how
 much they use now.
 
@@ -511,25 +515,49 @@ The sidebar lists your chats under search, **New chat**, **Memory**, **Usage**, 
 <AccordionGroup>
 <Accordion title="The sidebar">
 
-- **Sidebar:** search, New chat, **Memory**, **Scheduled**, **Connectors**,
+- **Sidebar:** search, New chat, **Memory**, **Usage**, **Scheduled**, **Connectors**,
   **Documents** and **Skills**, then your chats. Memory opens as a page;
   Scheduled and Documents open as dialogs over your chat; Connectors and
   Skills open their tabs in Settings.
   **Needs you** at the top holds chats waiting on a permission or a question;
   **Pinned** comes next, then Today, Yesterday, Previous 7 days
-  and older. A dot on each chat says whether it is running, waiting for you, done
-  or failed; a finished chat keeps its dot until you open it. Eval and
+  and older. A ring and a word on each chat say how it stands: **Working**,
+  **Needs your OK**, **Has a question**, **Ready**, **Stopped** or **Failed**. A finished chat keeps
+  its ring and word until you open it, then goes back to a plain line; a failed
+  one keeps its ring until your next message. The chat you have open also says
+  which step it is on. Chats with the same title show when each was last used,
+  so you can tell them apart. Eval and
   scheduled runs are hidden behind **Show background runs** at the end of
   the list. To rename a chat, double-click it or click the pencil on its row;
   Enter saves, Escape cancels. Right-click any chat in the sidebar to open its
-  menu with **Rename**, **Pin**, **Copy session ID**, **Copy title** and
+  menu with **Rename**, **Change icon**, **Pin**, **Copy session ID**, **Copy title** and
   **Delete**. Deleting a chat hides it at once and shows a toast with **Undo**
   for 10 seconds; Undo brings it back where it was. On a phone, each chat has one
   **⋯** button instead of the pencil, pin and delete icons; it opens the same
-  menu, and Delete acts at once the same way. At the bottom: where answers are generated
-  right now (the place, such as Local or Fireworks AI, above the model's name;
-  hover for the full text),
-  notifications, mobile access and Settings. Collapse it with `Ctrl+B` (`⌘B` on macOS).
+  menu, and Delete acts at once the same way.
+
+</Accordion>
+
+<Accordion title="The bottom of the sidebar">
+
+Here you see where answers are generated right now (the place, such as Local or
+Fireworks AI, above the model's name; hover for the full text), then notifications,
+mobile access and Settings. Collapse the sidebar with `Ctrl+B` (`⌘B` on macOS).
+
+</Accordion>
+
+<Accordion title="Chat icons">
+
+- When GAIA names a chat, it also gives it a small colored icon, such as a plane for
+  a trip or a bug for a code problem. It comes with the title, in the same request, so nothing
+  extra is sent. If the model names no icon, GAIA picks one from the words in the title. Older chats
+  get theirs that way too, and a chat with no clear topic keeps a plain speech bubble.
+- While a chat works, waits for you or has failed, that status shows in the icon's place.
+- To change one, right-click the chat (on a phone, tap **⋯**) and choose **Change icon**,
+  then pick an icon and a color. GAIA never replaces an icon you picked; **Let GAIA pick**
+  hands it back. Renaming a chat changes its icon only when the new name clearly fits another.
+- To turn them off, switch off **Chat icons** in **Settings → General**. Only the icons you
+  picked yourself still show.
 
 </Accordion>
 
@@ -574,7 +602,7 @@ answer it was still writing stops there. Its unsent draft goes with it.
 
 <Accordion title="What stays in Memory">
 
-Deleting a chat, one at a time or with **Settings → Privacy → Delete all chats**,
+Deleting a chat, one at a time or with **Settings → Safety and privacy → Privacy → Delete all chats**,
 also removes its conversation and tool calls from Memory. What GAIA learned about
 you from it stays under **About you** in Memory. The chat menus and the
 **Delete all chats** dialog say so.
