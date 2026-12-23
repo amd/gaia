@@ -61,6 +61,15 @@ export const KIND_ICON: Record<FileKind, LucideIcon> = {
     file: FileIcon,
 };
 
+/** Five families in the place hues (status.css); an unknown type stays neutral. The card's words say the type. */
+const KIND_HUE: Partial<Record<FileKind, string>> = {
+    sheet: 'teal', data: 'teal',
+    text: 'coral', word: 'coral', pdf: 'coral',
+    slides: 'violet',
+    code: 'sky',
+    image: 'moss', audio: 'moss', video: 'moss', archive: 'moss',
+};
+
 const META = {
     writing: 'docPane.card.writing',
     ready: 'docPane.card.ready',
@@ -99,7 +108,7 @@ export const Page = memo(function Page({ path, text, picture, onBroken }: PagePr
                 <span className="doc-page-body">
                     {blocks.map((block, i) => <span key={i} className={`doc-page-${block.kind}`} dir="auto">{block.text}</span>)}
                 </span>
-            ) : text !== null && <Icon className="doc-page-icon" />}
+            ) : text !== null && <Icon className={`doc-page-icon${KIND_HUE[kind] ? ' duo' : ''}`} data-hue={KIND_HUE[kind]} />}
         </span>
     );
 });

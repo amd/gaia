@@ -12430,19 +12430,46 @@ for (const [locale, count] of [['en', '8 images'], ['de', '8 Bilder'], ['ar', 'Ø
     }
 }
 
-test('pictures and file icons read on the dark theme, still and folded', async ({ page }) => {
+/** Each type icon's drawn colour, and its contrast with the page it sits on. */
+const typeIcons = (page: Page) =>
+    page.locator('.doc-card .doc-page-icon').evaluateAll((icons) => {
+        const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
+        const rgb = (colour: string) => {
+            ctx.fillStyle = colour;
+            ctx.fillRect(0, 0, 1, 1);
+            return [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3);
+        };
+        const light = (c: number[]) => {
+            const [r, g, b] = c.map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05;
+        };
+        return icons.map((icon) => {
+            const colour = rgb(getComputedStyle(icon).color);
+            const [a, b] = [light(colour), light(rgb(getComputedStyle(icon.closest('.doc-page')!).backgroundColor))];
+            return { name: icon.closest('.doc-card')!.querySelector('.doc-card-name')!.textContent!, colour: colour.join(), ratio: Math.max(a, b) / Math.min(a, b) };
+        });
+    });
+
+for (const theme of ['light', 'dark'] as const) test(`pictures and file icons read on the ${theme} theme, tinted by family`, async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.setViewportSize({ width: 1440, height: 1200 });
-    await open(page, `#${ANSWER_SESSION}`, 'en', async (p) => { await withDocumentGroup(p, GROUP_MIXED, ['berths.json']); }, 'dark');
+    await open(page, `#${ANSWER_SESSION}`, 'en', async (p) => { await withDocumentGroup(p, GROUP_MIXED, ['berths.json']); }, theme);
     await page.locator('.doc-group-head').press('Enter');
     await expect(page.locator('.doc-card').first()).toContainText('47');
     await expect(page.locator('.doc-card.is-gone')).toContainText('No longer on disk');
     await page.locator('.doc-group').evaluate((el) => el.scrollIntoView({ block: 'start' }));
-    await shot(page, 'file-group-dark-en');
+    await shot(page, `file-group-${theme}-en`);
+    const icons = await typeIcons(page);
+    expect(icons.filter((i) => i.ratio < 4.5), 'type icons too faint for their page').toEqual([]);
+    const tint = (name: string) => icons.find((i) => i.name === name)!.colour;
+    expect(tint('berths.json'), 'data goes with spreadsheets').toBe(tint('harbour-budget-2027.xlsx'));
+    expect(tint('berth-plan.pdf'), 'PDF goes with documents').toBe(tint('board-letter.docx'));
+    expect(new Set(['approach.mp4', 'charts.zip', 'foghorn.mp3'].map(tint)).size, 'media and archives are one family').toBe(1);
+    expect(new Set(icons.map((i) => i.colour)).size, 'five families, and an unknown type stays neutral').toBe(6);
     expect(await gridProblems(page)).toEqual([]);
     expect(await groupAudit(page)).toEqual([]);
     await page.locator('.doc-card .doc-page-picture').click();
-    await shot(page, 'picture-viewer-dark-en');
+    await shot(page, `picture-viewer-${theme}-en`);
 });
 
 test('fifty documents scroll inside the group instead of filling the chat', async ({ page }) => {

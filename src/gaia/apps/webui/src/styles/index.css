@@ -109,7 +109,7 @@
     --status-ready: var(--accent-green);
     --status-failed: var(--danger);
     --status-idle: var(--text-muted);
-    /* Places and chats, as duotone icons (status.css), and nothing else. One
+    /* Places, chats and file types, as duotone icons (status.css), and nothing else. One
      * lightness per theme, so side by side they read as a family. */
     --hue-coral: #A73D0E;
     --hue-rose: #A53765;
