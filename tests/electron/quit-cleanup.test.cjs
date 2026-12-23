@@ -129,11 +129,9 @@ describe("installQuitCleanup", () => {
   });
 
   test.each(["win32", "linux", "darwin"])(
-    "the default timeout outlasts the slowest agent and backend stop on %s",
+    "the default timeout outlasts the slowest backend stop on %s",
     (platform) => {
-      // Agents and the backend stop side by side, so the slower one sets the bar.
-      // Past the deadline the app quits with the agent's children still running.
-      const AgentProcessManager = require("../../src/gaia/apps/webui/services/agent-process-manager.cjs");
+      // Past the deadline the app quits with the backend's children still running.
       const { worstCaseKillMs } = require("../../src/gaia/apps/webui/services/process-tree.cjs");
       const portManager = require("../../src/gaia/apps/webui/services/port-manager.cjs");
       const backend = worstCaseKillMs({
@@ -141,7 +139,6 @@ describe("installQuitCleanup", () => {
         graceMs: portManager.BACKEND_KILL_GRACE_MS,
         forceWaitMs: portManager.BACKEND_FORCE_WAIT_MS,
       });
-      expect(AgentProcessManager.worstCaseStopMs(platform)).toBeLessThan(CLEANUP_TIMEOUT_MS);
       expect(backend).toBeLessThan(CLEANUP_TIMEOUT_MS);
     }
   );

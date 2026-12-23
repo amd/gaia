@@ -5,7 +5,7 @@
  * Zustand store for notification management.
  *
  * Handles permission requests, security alerts, status changes, and general
- * notifications from OS agents. Notifications are persisted in memory and
+ * notifications. Notifications are persisted in memory and
  * cleared on dismiss or on session end.
  */
 
@@ -213,16 +213,8 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
     const allow = decision !== 'deny';
     const always = (decision === 'always' || decision === 'always_everywhere') && !requiresFreshConsent(notification.tool);
     const everywhere = always && decision === 'always_everywhere';
-    const electronApi = window.gaiaAPI;
-    if (notification.sessionId) {
-      await confirmTool(notification.sessionId, allow, { always, confirmId: notification.confirmId, ...(everywhere ? { everywhere } : {}) });
-    } else if (everywhere) {
-      throw new Error("This prompt can't be allowed in every chat. Allow it for this chat or once.");
-    } else if (electronApi?.notification?.respondPermission) {
-      await electronApi.notification.respondPermission(id, allow ? 'allow' : 'deny', always);
-    } else {
-      throw new Error('No agent is waiting for this answer any more.');
-    }
+    if (!notification.sessionId) throw new Error('No agent is waiting for this answer any more.');
+    await confirmTool(notification.sessionId, allow, { always, confirmId: notification.confirmId, ...(everywhere ? { everywhere } : {}) });
     set((state) => ({
       notifications: state.notifications.map((n) =>
         n.id === id
@@ -232,7 +224,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
     }));
     // The run goes on, often silently (a long tool), so the answer itself ends the wait.
     const chat = useChatStore.getState();
-    if (notification.sessionId && notification.sessionId === chat.currentSessionId && chat.awaitingUser) {
+    if (notification.sessionId === chat.currentSessionId && chat.awaitingUser) {
       chat.setAwaitingUser(false);
     }
   },

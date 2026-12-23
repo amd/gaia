@@ -76,7 +76,7 @@ beforeEach(() => {
 describe("chat banners", () => {
   test("shows a silent OS banner that opens its chat when clicked", async () => {
     const win = createMockWindow();
-    new NotificationService(win, null, null);
+    new NotificationService(win, null);
     const shown = await electronMock.ipcMain.simulateInvoke("notification:show", {
       title: "GAIA needs your approval",
       body: "Fix the build",
@@ -102,7 +102,7 @@ describe("chat banners", () => {
   });
 
   test("refuses a malformed payload and reports no OS support", async () => {
-    new NotificationService(createMockWindow(), null, null);
+    new NotificationService(createMockWindow(), null);
     await expect(electronMock.ipcMain.simulateInvoke("notification:show", { body: "x" })).rejects.toThrow(TypeError);
     MockNotification.isSupported.mockReturnValueOnce(false);
     jest.spyOn(console, "warn").mockImplementation(() => {});
@@ -115,7 +115,7 @@ describe("chat banners", () => {
 describe("taskbar flash", () => {
   test("flashes until focused, only when the window is not focused", async () => {
     const win = createMockWindow({ focused: false });
-    new NotificationService(win, null, null);
+    new NotificationService(win, null);
     expect(await electronMock.ipcMain.simulateInvoke("notification:flash")).toBe(true);
     expect(win.flashFrame).toHaveBeenCalledWith(true);
     win.emit("focus");
@@ -123,7 +123,7 @@ describe("taskbar flash", () => {
 
     const focusedWin = createMockWindow({ focused: true });
     electronMock.ipcMain._handlers.clear();
-    new NotificationService(focusedWin, null, null);
+    new NotificationService(focusedWin, null);
     expect(await electronMock.ipcMain.simulateInvoke("notification:flash")).toBe(false);
     expect(focusedWin.flashFrame).not.toHaveBeenCalled();
   });
@@ -146,7 +146,7 @@ describe("tray badge for chats that need you", () => {
     const tray = newTray();
     tray.create();
     tray.setActivity(idle);
-    new NotificationService(createMockWindow(), null, tray);
+    new NotificationService(createMockWindow(), tray);
     await electronMock.ipcMain.simulateInvoke("notification:attention", 2);
     expect(tray.tray.setToolTip).toHaveBeenLastCalledWith("GAIA — idle · 2 chats need you");
     tray.setNotificationCount(1);
@@ -161,7 +161,7 @@ describe("tray badge for chats that need you", () => {
     const tray = newTray();
     tray.create();
     tray.setActivity({ ...idle, needsYou: [{ id: "a", title: "Trip plan", reason: "approval" }] });
-    new NotificationService(createMockWindow(), null, tray);
+    new NotificationService(createMockWindow(), tray);
     await electronMock.ipcMain.simulateInvoke("notification:attention", 1);
     expect(tray.tray.setToolTip).toHaveBeenLastCalledWith("GAIA — 'Trip plan' needs your approval");
   });
@@ -170,7 +170,7 @@ describe("tray badge for chats that need you", () => {
     const tray = newTray();
     expect(() => tray.setAttentionCount(-1)).toThrow(TypeError);
     expect(() => tray.setAttentionCount(1.5)).toThrow(TypeError);
-    new NotificationService(createMockWindow(), null, null);
+    new NotificationService(createMockWindow(), null);
     await expect(electronMock.ipcMain.simulateInvoke("notification:attention", 1)).rejects.toThrow(/tray/);
   });
 });
@@ -202,7 +202,6 @@ describe("preload ↔ main channel contract", () => {
     const preload = fs.readFileSync(path.join(WEBUI, "preload.cjs"), "utf8");
     new NotificationService(
       createMockWindow(),
-      null,
       new TrayManager(createMockWindow(), { reopenWindow: jest.fn() })
     );
     new KeepAwake();

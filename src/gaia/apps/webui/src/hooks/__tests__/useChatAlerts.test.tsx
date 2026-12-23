@@ -37,9 +37,6 @@ function fakeElectron() {
     });
     const api = {
         notification: {
-            onNotification: on('notification:new'),
-            onPermissionRequest: on('notification:permission-request'),
-            respondPermission: vi.fn(),
             show: vi.fn().mockResolvedValue(true),
             flash: vi.fn().mockResolvedValue(true),
             setAttentionCount: vi.fn().mockResolvedValue(undefined),
@@ -73,21 +70,14 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
-describe('Electron notifications (#4813)', () => {
-    it('subscribes once at app level, with the panel closed, and unsubscribes on unmount', () => {
+describe('banner clicks (#4813)', () => {
+    it('subscribes once at app level and unsubscribes on unmount', () => {
         const { unmount, rerender } = render(<Harness />);
         rerender(<Harness />);
-        expect(electron.api.notification.onNotification).toHaveBeenCalledTimes(1);
-        expect(electron.api.notification.onPermissionRequest).toHaveBeenCalledTimes(1);
-
-        const n = { id: 'n1', type: 'error', title: 'Agent Crashed' } as GaiaNotification;
-        act(() => electron.emit('notification:new', n));
-        act(() => electron.emit('notification:permission-request', { ...n, id: 'n2', type: 'permission_request' }));
-        expect(useNotificationStore.getState().notifications.map((x) => x.id)).toEqual(['n2', 'n1']);
+        expect(electron.api.tray.onNavigate).toHaveBeenCalledTimes(1);
 
         unmount();
-        expect(electron.listeners['notification:new']).toEqual([]);
-        expect(electron.listeners['notification:permission-request']).toEqual([]);
+        expect(electron.listeners['tray:navigate']).toEqual([]);
     });
 
     it('opens the chat whose banner was clicked', () => {

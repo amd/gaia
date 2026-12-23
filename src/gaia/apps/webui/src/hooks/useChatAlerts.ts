@@ -36,15 +36,12 @@ interface BatteryManagerLike extends EventTarget {
     level: number;
 }
 
-/** Electron IPC: subscribe once, unsubscribe on unmount. */
+/** Opens the chat whose OS banner was clicked. */
 function useElectronNotifications(): void {
     useEffect(() => {
         const electron = window.gaiaAPI;
         if (!electron) return;
-        const add = useNotificationStore.getState().addNotification;
         const offs = [
-            electron.notification.onNotification(add),
-            electron.notification.onPermissionRequest(add),
             electron.tray.onNavigate((target) => {
                 if (target === 'notifications') {
                     useNotificationStore.getState().setShowPanel(true);

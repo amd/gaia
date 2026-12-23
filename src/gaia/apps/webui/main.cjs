@@ -5,12 +5,11 @@
 // Self-contained entry point for the desktop installer.
 //
 // Starts the Python backend (gaia chat --ui), creates the system tray icon,
-// manages OS agent subprocesses, and loads the frontend.
+// and loads the frontend.
 //
 // Services (co-located per T0 decision):
 //   services/tray-manager.js          — System tray icon + context menu (T1)
-//   services/agent-process-manager.js — OS agent subprocess lifecycle (T2)
-//   services/notification-service.js  — Desktop notifications + permission prompts (T5)
+//   services/notification-service.js  — Desktop banners, taskbar flash and badge (T5)
 //   preload.cjs                       — contextBridge for IPC channels (T0/T1)
 
 const {
@@ -109,7 +108,6 @@ const {
   quitOnTermSignal,
   RESTART_FOR_UPDATE,
 } = require("./services/quit-guard.cjs");
-const AgentProcessManager = require("./services/agent-process-manager.cjs");
 const NotificationService = require("./services/notification-service.cjs");
 const KeepAwake = require("./services/keep-awake.cjs");
 const PortManager = require("./services/port-manager.cjs");
@@ -314,9 +312,6 @@ let engineInstall = null;
 let trayManager = null;
 /** Settles once the tray knows whether this desktop shows tray icons. */
 let trayHostReady = null;
-
-/** @type {AgentProcessManager | null} */
-let agentProcessManager = null;
 
 /** @type {NotificationService | null} */
 let notificationService = null;
@@ -1134,9 +1129,6 @@ function startTerminal() {
 function initializeServices() {
   console.log("[main] Initializing services...");
 
-  // T2: Agent Process Manager (manages OS agent subprocesses)
-  agentProcessManager = new AgentProcessManager();
-
   // T1: Tray Manager (system tray icon + context menu)
   trayManager = new TrayManager(mainWindow, {
     backendPort,
@@ -1157,12 +1149,8 @@ function initializeServices() {
     console.error(`[main] Could not read the sign-in start setting: ${err.message}`);
   }
 
-  // T5: Notification Service (routes agent notifications to OS + renderer)
-  notificationService = new NotificationService(
-    mainWindow,
-    agentProcessManager,
-    trayManager
-  );
+  // T5: Notification Service (chat banners, taskbar flash and badge)
+  notificationService = new NotificationService(mainWindow, trayManager);
 
   // #5226: hold off idle sleep while a chat turn runs
   keepAwake = new KeepAwake();
@@ -1536,15 +1524,6 @@ app.whenReady().then(async () => {
     if (mainWindow) await loadApp();
   }
 
-  // Auto-start enabled agents (T2); in dev QA mode the installed app owns them.
-  if (agentProcessManager && !devQa) {
-    try {
-      await agentProcessManager.startAllEnabled();
-    } catch (err) {
-      console.error("Failed to auto-start agents:", err.message);
-    }
-  }
-
   // macOS and Linux: the shutdown is the OS's, so don't ask.
   powerMonitor.on("shutdown", () => quitGuard.allow());
 }).catch((err) => {
@@ -1665,11 +1644,7 @@ async function cleanup() {
     );
   }
 
-  // Clean up notification timers
-  if (notificationService) {
-    notificationService.destroy();
-    notificationService = null;
-  }
+  notificationService = null;
 
   if (keepAwake) {
     keepAwake.destroy();
@@ -1686,9 +1661,9 @@ async function cleanup() {
     paneBridge = null;
   }
 
-  // The install, the agents, the backend and the dev servers stop side by side: each
+  // The install, the backend and the dev servers stop side by side: each
   // waits out its own grace period, and in series they could overrun the quit's time limit.
-  await Promise.all([installStopped, stopAgentsForQuit(), stopBackendForQuit(), stopDevServersForQuit()]);
+  await Promise.all([installStopped, stopBackendForQuit(), stopDevServersForQuit()]);
   if (updating) await stopDaemonForUpdate();
 
   // Destroy tray icon
@@ -1720,17 +1695,6 @@ async function stopDaemonForUpdate() {
   } catch (err) {
     console.error(`[main] Couldn't stop the GAIA daemon before the update: ${err.message}`);
   }
-}
-
-async function stopAgentsForQuit() {
-  if (!agentProcessManager) return;
-  console.log("Stopping all managed agents...");
-  try {
-    await agentProcessManager.stopAll();
-  } catch (err) {
-    console.error("Error stopping agents:", err.message);
-  }
-  agentProcessManager = null;
 }
 
 async function stopBackendForQuit() {

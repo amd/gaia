@@ -44,8 +44,7 @@ All Electron tests live under `tests/electron/`. Shared setup is in `tests/elect
 
 - `test_electron_chat_app.js` - Agent UI structure, configuration and frontend wiring
 - `test_electron_chat_installer.js` - Packaging and first-run installer readiness
-- `test_agent_process_manager.js` - Backend Python process lifecycle
-- `test_notification_service.js` - Notification plumbing
+- `chat-alerts.test.cjs` - Desktop banners, taskbar flash and badge
 - `*.test.cjs` - Main-process services: tray, auto-updater, backend installer, deep links, quit handling and more
 
 ## GitHub Actions Integration
@@ -54,7 +53,7 @@ All Electron tests live under `tests/electron/`. Shared setup is in `tests/elect
 
 1. **test-electron-framework** - every Jest suite in `tests/electron/` plus the `node:test` helpers, with coverage uploaded as an artifact
 2. **test-webui-vitest** - type-check, Vitest component tests, the right-to-left layout check and the browser auto-scroll check
-3. **test-apps-integration** - the Agent UI process manager and notification service suites
+3. **test-apps-integration** - the Agent UI chat-alert suite (banners, taskbar flash, badge)
 4. **test-sigterm-quit** - launches the real Electron on Linux and macOS and checks SIGTERM quits it
 
 ## Debugging Tests
@@ -119,7 +118,7 @@ it('slow test', async () => {
 }, 10000);
 ```
 
-If a suite passes but Jest hangs on exit, a service interval is still running. Clear it in `afterEach`, or pass `--forceExit` as CI does for the process manager suite.
+If a suite passes but Jest hangs on exit, a service interval is still running. Clear it in `afterEach`, or pass `--forceExit`.
 
 ### Coverage below threshold
 

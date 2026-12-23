@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 vi.mock('../../services/api', () => ({
     confirmTool: vi.fn(() => Promise.resolve({ status: 'ok', approved: true, granted: null })),
@@ -25,7 +25,7 @@ function permissionRequest(
     return {
         id,
         type: 'permission_request',
-        agentId: sessionId ?? 'os-agent',
+        agentId: sessionId ?? 'gaia',
         sessionId,
         agentName: 'GAIA',
         title: `Allow ${tool}?`,
@@ -39,23 +39,11 @@ function permissionRequest(
     };
 }
 
-const respondPermission = vi.fn();
-
 beforeEach(() => {
     localStorage.clear();
     useNotificationStore.setState({ notifications: [] });
     vi.mocked(confirmTool).mockClear();
-    respondPermission.mockReset().mockResolvedValue(undefined);
-    delete window.gaiaAPI;
 });
-afterEach(() => { delete window.gaiaAPI; });
-
-function withIpc() {
-    Object.defineProperty(window, 'gaiaAPI', {
-        configurable: true,
-        value: { notification: { respondPermission } },
-    });
-}
 
 describe('respondToPermission for chat prompts', () => {
     it('allow once sends approved=true, always=false with the confirm id', async () => {
@@ -83,12 +71,11 @@ describe('respondToPermission for chat prompts', () => {
         expect(useNotificationStore.getState().notifications[0].response).toBe('deny');
     });
 
-    it('goes to the API, not IPC, even inside Electron', async () => {
-        withIpc();
-        useNotificationStore.getState().addNotification(permissionRequest('p1', 'write_file', 'chat-A'));
-        await useNotificationStore.getState().respondToPermission('p1', 'allow');
-        expect(confirmTool).toHaveBeenCalledOnce();
-        expect(respondPermission).not.toHaveBeenCalled();
+    it('throws and stays pending when the prompt names no chat', async () => {
+        useNotificationStore.getState().addNotification(permissionRequest('p1', 'read_file'));
+        await expect(useNotificationStore.getState().respondToPermission('p1', 'allow')).rejects.toThrow(/No agent is waiting/);
+        expect(confirmTool).not.toHaveBeenCalled();
+        expect(useNotificationStore.getState().notifications[0].response).toBeUndefined();
     });
 
     it('throws and stays pending when the answer does not reach the agent', async () => {
@@ -102,32 +89,6 @@ describe('respondToPermission for chat prompts', () => {
     it('throws for an unknown request id', async () => {
         await expect(useNotificationStore.getState().respondToPermission('nope', 'allow')).rejects.toThrow(/no longer pending/);
         expect(confirmTool).not.toHaveBeenCalled();
-    });
-});
-
-describe('respondToPermission for OS-agent prompts', () => {
-    it('delivers through IPC, forwarding always', async () => {
-        withIpc();
-        useNotificationStore.getState().addNotification(permissionRequest('p1', 'read_file'));
-        await useNotificationStore.getState().respondToPermission('p1', 'always');
-        expect(respondPermission).toHaveBeenCalledExactlyOnceWith('p1', 'allow', true);
-        expect(confirmTool).not.toHaveBeenCalled();
-        expect(useNotificationStore.getState().notifications[0].response).toBe('allow');
-    });
-
-    it('throws and stays pending with no IPC bridge', async () => {
-        useNotificationStore.getState().addNotification(permissionRequest('p1', 'read_file'));
-        await expect(useNotificationStore.getState().respondToPermission('p1', 'allow')).rejects.toThrow();
-        expect(confirmTool).not.toHaveBeenCalled();
-        expect(useNotificationStore.getState().notifications[0].response).toBeUndefined();
-    });
-
-    it('throws and stays pending when IPC rejects', async () => {
-        withIpc();
-        respondPermission.mockRejectedValueOnce(new Error('main process gone'));
-        useNotificationStore.getState().addNotification(permissionRequest('p1', 'read_file'));
-        await expect(useNotificationStore.getState().respondToPermission('p1', 'deny')).rejects.toThrow('main process gone');
-        expect(useNotificationStore.getState().notifications[0].response).toBeUndefined();
     });
 });
 

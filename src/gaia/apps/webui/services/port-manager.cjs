@@ -159,7 +159,7 @@ async function writeDiagnosticsBundle(destPath, logger) {
 
 class PortManager {
   // Instance wrappers so callers can pattern-match the other services
-  // (TrayManager, AgentProcessManager) and inject a logger once.
+  // (e.g. TrayManager) and inject a logger once.
   constructor({ logger } = {}) {
     this.logger = logger || null;
   }

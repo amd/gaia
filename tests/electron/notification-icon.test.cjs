@@ -79,7 +79,7 @@ describe("notification icon", () => {
         }
       }
     }
-    expect(constructions).toBeGreaterThanOrEqual(2);
+    expect(constructions).toBeGreaterThanOrEqual(1);
     expect(offenders).toEqual([]);
   });
 });
