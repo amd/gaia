@@ -31,6 +31,7 @@ on:
       # test_skill_suggestions.py reads the advice cases shared with gaiacpp.
       - 'cpp/tests/fixtures/advice_requests.json'
       - 'cpp/agents/gaiacpp/main.cpp'
+      - 'cpp/agents/gaiacpp/sidecar.cpp'
       - 'hub/agents/gaia/CAPABILITY_MATRIX.md'
       # ChatAgent's tests, moved here in #6099, reuse its characterization harness.
       - 'tests/unit/test_profilespec_characterization.py'
@@ -115,6 +116,7 @@ on:
       # test_skill_suggestions.py reads the advice cases shared with gaiacpp.
       - 'cpp/tests/fixtures/advice_requests.json'
       - 'cpp/agents/gaiacpp/main.cpp'
+      - 'cpp/agents/gaiacpp/sidecar.cpp'
       - 'hub/agents/gaia/CAPABILITY_MATRIX.md'
       # ChatAgent's tests, moved here in #6099, reuse its characterization harness.
       - 'tests/unit/test_profilespec_characterization.py'

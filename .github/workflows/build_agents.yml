@@ -58,6 +58,7 @@ on:
       - 'tests/unit/test_gaia_p_gaiacpp.py'
       - 'tests/unit/test_gaia_chat_relay.py'
       - 'tests/unit/test_gaiacpp_client.py'
+      - 'tests/unit/test_native_launch_settings.py'
       - 'tests/fixtures/fake_gaiacpp.py'
       - 'tests/unit/conftest.py'
       - 'tests/unit/real_home_guard.py'
@@ -74,6 +75,7 @@ on:
       - 'src/gaia/ui/sidecar/**'
       - 'setup.py'
       - 'hub/agents/gaia/python/pyproject.toml'
+      - 'hub/agents/gaia/python/openapi.gaia.json'
       - 'hub/agents/gaia/python/packaging/smoke_test.py'
       - 'hub/agents/gaia/npm/**'
       - 'tests/integration/test_chat_hub_wheel_journey.py'
@@ -332,9 +334,11 @@ jobs:
           python -m pip install --quiet uv pytest pytest-timeout pytest-asyncio
           # Exercise the same native build directly and via the source Python launcher.
           uv pip install --system --quiet -e ".[ui]" -e hub/agents/gaia/python
+          python -m gaiapy.export_openapi --check
           # Keep the unit suite's process-wide fixtures out of the native journeys.
           python -m pytest \
             tests/unit/test_gaiacpp_client.py \
+            tests/unit/test_native_launch_settings.py \
             tests/unit/test_gaia_chat_relay.py \
             tests/unit/test_gaia_p_gaiacpp.py -q --timeout=300
           GAIA_TEST_GAIACPP="${bin}" python -m pytest \
@@ -370,12 +374,15 @@ jobs:
           else
             export GAIA_TEST_GAIACPP="$PWD/$bin"
           fi
+          GAIA_E2E_PYTHON="$(python -c 'import sys; print(sys.executable, end="")')"
+          export GAIA_E2E_PYTHON
           log="$RUNNER_TEMP/native-tests.log"
           cd tui
           go test ./test -v -count=1 -timeout=5m \
-            -run '^(TestAgentProgramSwitchEndToEnd|TestNativeAgentUsesGaiasOwnServerAndAsksForAFolder)$' | tee "$log"
+            -run '^(TestAgentProgramSwitchEndToEnd|TestNativeAgentUsesGaiasOwnServerAndAsksBeforeAnOutsideWrite|TestColdStartThroughTheRealGaiaDaemonStart)$' | tee "$log"
           grep -q '^--- PASS: TestAgentProgramSwitchEndToEnd ' "$log"
-          grep -q '^--- PASS: TestNativeAgentUsesGaiasOwnServerAndAsksForAFolder ' "$log"
+          grep -q '^--- PASS: TestNativeAgentUsesGaiasOwnServerAndAsksBeforeAnOutsideWrite ' "$log"
+          grep -q '^--- PASS: TestColdStartThroughTheRealGaiaDaemonStart ' "$log"
 
       - name: Package agents for ${{ matrix.platform }}
         run: >-

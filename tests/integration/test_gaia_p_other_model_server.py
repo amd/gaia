@@ -19,6 +19,7 @@ import re
 import subprocess
 import sys
 import threading
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -99,15 +100,23 @@ class _Handler(BaseHTTPRequestHandler):
         pass
 
 
-@pytest.fixture
-def gateway():
+@contextmanager
+def _running_gateway():
     server = _Gateway()
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    yield server
-    server.shutdown()
-    server.server_close()
-    thread.join(timeout=10)
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=10)
+
+
+@pytest.fixture
+def gateway():
+    with _running_gateway() as server:
+        yield server
 
 
 def _scratch_env(home: Path, binary: Path) -> dict:
@@ -126,6 +135,83 @@ def _scratch_env(home: Path, binary: Path) -> dict:
         TEST_GATEWAY_KEY=KEY,
     )
     return env
+
+
+def test_saved_key_reaches_only_its_own_loopback_server(tmp_path, gateway, monkeypatch):
+    """A second local server must not inherit the saved server's credentials."""
+    from gaia import config, harness_cli
+    from gaia.connectors import store
+    from gaia.gaiacpp_client import Session, run
+
+    binary = gaiacpp_binary()
+    if binary is None:
+        assert "gaiacpp" not in os.environ.get("GAIA_TEST_HARNESSES", "").split(",")
+        pytest.skip("Build gaiacpp or set GAIA_TEST_GAIACPP for the real binary test.")
+    home = tmp_path / "home"
+    profile = home / ".gaia"
+    profile.mkdir(parents=True)
+    work = tmp_path / "work"
+    work.mkdir()
+    env = _scratch_env(home, binary)
+    del env["TEST_GATEWAY_KEY"]
+    for name in set(os.environ) - env.keys():
+        monkeypatch.delenv(name)
+    for name, value in env.items():
+        if os.environ.get(name) != value:
+            monkeypatch.setenv(name, value)
+    monkeypatch.setenv("GAIA_NO_DOTENV", "1")
+    monkeypatch.setattr(config, "GAIA_CONFIG_DIR", profile)
+    monkeypatch.setattr(config, "GAIA_CONFIG_FILE", profile / "config.json")
+    config.GAIA_CONFIG_FILE.write_text(
+        json.dumps(
+            {
+                "harness_mode": "full",
+                "lemonade_mode": "external",
+                "lemonade_base_url": f"http://127.0.0.1:{gateway.server_port}/v1",
+                "lemonade_api_key_stored": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    reads = []
+
+    def saved_key(name):
+        reads.append(name)
+        return KEY
+
+    monkeypatch.setattr(store, "peek_secret", saved_key)
+    args = [
+        "--api-key-header",
+        "X-Api-Key",
+        "--native-tools",
+        "always",
+        "--no-memory",
+        "--no-skills",
+        "--no-web",
+    ]
+    with _running_gateway() as other:
+        other.require_key = False
+        override = f"http://127.0.0.1:{other.server_port}/v1"
+        for server, url, expected in ((gateway, None, KEY), (other, override, None)):
+            options = dict(
+                binary=binary, model="mock", cwd=work, base_url=url, args=args
+            )
+            assert run("hi", timeout=90, **options).answer == ANSWER
+            with Session(**options) as session:
+                assert session.ask("hi", timeout=90).answer == ANSWER
+            command = [str(binary), "-p", "--model", "mock", "--cwd", str(work), *args]
+            if url:
+                command += ["--base-url", url]
+            assert (
+                harness_cli.run_program(
+                    [*command, "--no-session-persistence", "--", "hi"]
+                )
+                == 0
+            )
+            chats = [r for r in server.requests if r["path"] == "/v1/chat/completions"]
+            assert len(chats) >= 3 and all(r["key"] == expected for r in chats)
+        assert all(not r["key"] and not r["authorization"] for r in other.requests)
+        assert len(reads) == 3
 
 
 @pytest.mark.parametrize("fmt", ["json", "stream-json"])

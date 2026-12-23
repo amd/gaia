@@ -35,6 +35,13 @@ def _fake_module():
     return module
 
 
+@pytest.fixture(autouse=True)
+def _full_harness(monkeypatch):
+    # The protocol stub does not implement a native --help capability probe.
+    # Keep the auto hardware profile deterministic on low-RAM CI machines.
+    monkeypatch.setenv("GAIA_HARNESS_RAM_GB", "64")
+
+
 @pytest.fixture
 def fake(tmp_path):
     return _fake_module().launcher(tmp_path)
@@ -531,6 +538,58 @@ def test_sdk_forwards_native_tool_options(tmp_path, monkeypatch):
         "--max-helpers",
         "0",
     ]
+
+
+@pytest.mark.parametrize("name", ["full_access", "accept_edits", "workspace"])
+def test_permission_switches_require_real_booleans(monkeypatch, name):
+    client = Session()
+    client.info["permission_modes"] = ["workspace"]
+    sent = []
+    monkeypatch.setattr(client, "_write", sent.append)
+    switch = getattr(client, f"set_{name}")
+    for value in ("false", "true", 0, 1, None):
+        with pytest.raises(TypeError, match="boolean"):
+            switch(value)
+    assert not sent
+    for enabled in (True, False):
+        switch(enabled)
+        assert sent[-1] == {"gaia_control": name, "enabled": enabled}
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "workspace_access",
+        "use_claude",
+        "enable_memory",
+        "enable_web",
+        "enable_media",
+        "enable_skills",
+        "debug",
+        "memory_incognito",
+        "dynamic_tools",
+    ],
+)
+def test_sdk_rejects_truthy_strings_in_config_switches(name):
+    from gaia.gaiacpp_client import GaiaAgentConfig
+
+    with pytest.raises(TypeError, match=name):
+        GaiaAgentConfig(**{name: "false"})
+    config = GaiaAgentConfig()
+    setattr(config, name, "false")
+    with pytest.raises(TypeError, match=name):
+        config.session()
+
+
+@pytest.mark.parametrize("enabled, value", [(None, None), (False, "0"), (True, "1")])
+def test_dynamic_tools_only_overrides_native_settings_when_requested(enabled, value):
+    from gaia.gaiacpp_client import GaiaAgentConfig
+
+    config = GaiaAgentConfig(dynamic_tools=enabled)
+    assert config.session()._env.get("GAIA_DYNAMIC_TOOLS") == value
+    assert not config.env
+    config.env["GAIA_DYNAMIC_TOOLS"] = "1"
+    assert config.session()._env["GAIA_DYNAMIC_TOOLS"] == "1"
 
 
 @pytest.mark.parametrize("verbose", [False, True])

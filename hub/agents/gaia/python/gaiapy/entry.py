@@ -202,15 +202,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         binary = str(resolve_gaiacpp())
         if os.name == "posix" and argv is None:
-            from gaia.daemon.sidecars.native_launch import helper_env
-            from gaia.env import unfreeze_loader_paths
+            from gaia.harness_cli import native_command
 
             # Preserve signal delivery and the PID watched by a stdio host.
-            os.execve(
-                binary,
-                [binary, *native],
-                unfreeze_loader_paths({**os.environ, **helper_env()}),
-            )
+            command, env = native_command([binary, *native])
+            os.execve(binary, command, env)
         return run_program([binary, *native])
     except (HarnessLaunchError, OSError) as exc:
         print(f"gaia-agent: {exc}", file=sys.stderr)

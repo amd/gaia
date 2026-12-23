@@ -8,9 +8,9 @@ import os
 import sys
 from collections import deque
 from pathlib import Path
-from typing import Deque, Dict, List, Optional, Sequence, Union
+from typing import Deque, Dict, List, Optional, Sequence, Tuple, Union
 
-from gaia.gaiacpp_client.errors import GaiacppNotFoundError
+from gaia.gaiacpp_client.errors import GaiacppError, GaiacppNotFoundError
 
 PathLike = Union[str, "os.PathLike[str]"]
 
@@ -55,12 +55,16 @@ def find_gaiacpp(binary: Optional[PathLike] = None) -> Path:
     return found
 
 
-def child_env(extra: Optional[Dict[str, str]]) -> Dict[str, str]:
-    """Keep private daemon credentials out of an independent agent session."""
-    from gaia.daemon.sidecars.native_launch import helper_env
-    from gaia.env import child_env as build_env
+def native_command(
+    argv: Sequence[str], env: Optional[Dict[str, str]]
+) -> Tuple[List[str], Dict[str, str]]:
+    """Prepare launch settings and report any failures through the SDK."""
+    from gaia.daemon.sidecars.native_launch import prepare_launch
 
-    return build_env({**helper_env(), **(extra or {})})
+    try:
+        return prepare_launch(argv, env)
+    except ValueError as exc:
+        raise GaiacppError(str(exc)) from exc
 
 
 def own_group_kwargs() -> dict:

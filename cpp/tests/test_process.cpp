@@ -1129,6 +1129,25 @@ TEST_F(ShellSessionTest, CommandsRunInFoldersWithNonAsciiNames) {
     }
 }
 
+TEST_F(ShellSessionTest, ParentEnvironmentChangesDoNotBecomeShellOverrides) {
+    testsupport::EnvGuard parent("GAIA_PARENT_ONLY");
+    for (const auto& shell : sessionShells()) {
+        parent.set("first");
+        ShellSession session("", shell);
+        const bool posix = posixSyntax(shell);
+        ASSERT_EQ(session.run(posix ? "export GAIA_LOCAL_ONLY=1" : "set GAIA_LOCAL_ONLY=1", 30000).exitCode, 0);
+        parent.set("second");
+        ASSERT_EQ(session.run("echo hello", 30000).exitCode, 0);
+        const auto state = session.environment();
+        EXPECT_EQ(state.count("GAIA_PARENT_ONLY"), 0u) << shell;
+        ASSERT_EQ(state.count("GAIA_LOCAL_ONLY"), 1u) << shell;
+        EXPECT_EQ(state.at("GAIA_LOCAL_ONLY"), "1");
+        parent.set("third");
+        const auto echoed = session.run(posix ? "echo $GAIA_PARENT_ONLY" : "echo %GAIA_PARENT_ONLY%", 30000);
+        EXPECT_NE(echoed.stdout_output.find("third"), std::string::npos) << shell;
+    }
+}
+
 // A shell rewrites the environment it inherits (Git Bash turns PATH into its
 // own form). Only what a command changed counts as the session's.
 TEST_F(ShellSessionTest, EnvironmentHoldsOnlyWhatACommandChanged) {

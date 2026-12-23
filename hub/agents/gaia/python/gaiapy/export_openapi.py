@@ -1,66 +1,278 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Export the OpenAPI spec for the flagship sidecar's REST surface — #4605.
+"""Export the native sidecar's machine-readable contract from the checkout.
 
-The committed ``openapi.gaia.json`` is the **cross-implementation source of
-truth** for the ``/v1/gaia/*`` contract: a typed TypeScript or Python client
-conforms to it, and so does anything else embedding the sidecar instead of
-reading ``docs/guides/gaia.mdx`` prose. This module both *produces* that
-artifact and lets CI *diff* it, so a route or schema change that isn't
-regenerated fails loudly instead of silently drifting from the published
-contract (#1645).
-
-The spec is built from a minimal FastAPI app that mounts ONLY the gaia router
-plus the three probe routes (``/health``, ``/version``,
-``/v1/gaia/version``) — the reference operations ``gaia_reference.server.build_app``
-serves (pinned by ``test_openapi_artifact``), built without touching the real
-caller-auth environment (no token file, no live model-server probe wiring).
-Only the ``info`` block differs from the live ``/openapi.json``: its title and
-version are pinned here so regenerating on any machine yields the same bytes.
-
-Usage::
-
-    # Regenerate the committed artifact (run after changing routes/contract):
-    python -m gaiapy.export_openapi
-
-    # CI drift check — non-zero exit if the committed file is stale:
-    python -m gaiapy.export_openapi --check
+Run python -m gaiapy.export_openapi [--check]. FastAPI translates type
+declarations to OpenAPI. These signatures have no serving implementation.
+The published operations are checked against the C++ HTTP registrations.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List, Literal, Optional
 
-# Stable identity for the exported document. Pinned (not derived from runtime
-# state) so regenerating on any machine yields the same bytes.
+from fastapi import APIRouter, FastAPI, Query
+from fastapi.responses import StreamingResponse
+from gaiapy import __version__
+from gaiapy import _api_models as models
+from gaiapy import caller_auth
+from pydantic import Field, field_validator, model_validator
+
+AGENT_ID = "gaia"
+ARTIFACT_PATH = Path(__file__).resolve().parents[1] / "openapi.gaia.json"
+NATIVE_SOURCE = ARTIFACT_PATH.parents[4] / "cpp/agents/gaiacpp/sidecar.cpp"
 OPENAPI_TITLE = "GAIA Agent API"
 OPENAPI_DESCRIPTION = (
-    "REST surface for the GAIA flagship agent sidecar (/v1/gaia/*). "
-    "Cross-implementation contract for embedders and typed clients."
+    "GAIA native agent HTTP API. The version is the minimum complete contract. "
+    "Use /version capabilities to discover additional features."
 )
 
-# Committed artifact lives at the gaia package root (next to pyproject.toml).
-ARTIFACT_PATH = Path(__file__).resolve().parents[1] / "openapi.gaia.json"
+
+class QueryRequest(models.QueryRequest):
+    run_id: str = Field(
+        pattern=r"^[A-Za-z0-9_.:-]{1,128}$",
+        description="Unique run identifier. Use a UUID for compatibility with older clients.",
+    )
+    ctx_size: Optional[int] = Field(
+        default=None,
+        ge=1024,
+        le=2147483647,
+        description="Model context window for this turn, in tokens.",
+    )
+    allowed_tools: Optional[List[str]] = Field(
+        default=None,
+        min_length=1,
+        description="Only offer tools matching these globs for this one-shot request. Normal permission checks still apply.",
+    )
+
+    @field_validator("run_id")
+    @classmethod
+    def _run_id_is_uuid(cls, v: str) -> str:
+        # Native session IDs also accept short identifiers matching the field pattern.
+        return v
+
+    @model_validator(mode="after")
+    def _no_persistent_allowlist(self):
+        if self.allowed_tools and self.session_id:
+            raise ValueError("allowed_tools applies only to one-shot requests")
+        return self
+
+
+class ToolDecisionRequest(models._Strict):
+    decision: Literal["allow", "deny", "always", "always_changes", "timeout"] = Field(
+        description=(
+            "Use always only for the advertised always_scope. Use always_changes only "
+            "for an explicitly selected changes_scope. Send timeout if nobody answered."
+        )
+    )
+    confirm_id: Optional[str] = Field(
+        default=None,
+        description="Repeat the pending confirmation's id to reject stale answers.",
+    )
+
+
+class MemoryEdit(models._Strict):
+    content: str = Field(min_length=1)
+
+
+class NewMemory(MemoryEdit):
+    category: str = "fact"
+    entity: Optional[str] = None
+    sensitive: bool = False
+    due_at: Optional[str] = None
+
+
+class MemoryChange(models._Strict):
+    id: str
+    status: Literal["created", "updated", "deleted"]
+
+
+class AgentEvent(models._Strict):
+    session_id: str = Field(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
+    source: str
+    payload: str
+
+
+class EventReceipt(models._Strict):
+    session_id: str
+    queued: Literal[True]
+    delivery: Literal["running", "next_turn"]
+
+
+router = APIRouter()
+
+
+@router.post(
+    "/events",
+    responses={
+        400: {"description": "Invalid event"},
+        404: {"description": "Unknown session"},
+        409: {"description": "Inbox full"},
+    },
+)
+async def post_event(body: AgentEvent) -> EventReceipt:
+    """Queue input for an existing session without starting a turn."""
+    raise RuntimeError("Schema only")
+
+
+@router.post("/memory")
+async def create_memory(body: NewMemory) -> MemoryChange:
+    """Remember one item in the local store."""
+    raise RuntimeError("Schema only")
+
+
+@router.put("/memory/{id}", responses={404: {"description": "Unknown memory"}})
+async def update_memory(id: str, body: MemoryEdit) -> MemoryChange:
+    """Replace the text of a saved memory."""
+    raise RuntimeError("Schema only")
+
+
+@router.delete("/memory/{id}", responses={404: {"description": "Unknown memory"}})
+async def forget_memory(id: str) -> MemoryChange:
+    """Remove a saved memory."""
+    raise RuntimeError("Schema only")
+
+
+@router.get("/init")
+async def init() -> Dict[str, Any]:
+    """Readiness preflight — the row data the TUI's preflight screen renders."""
+    raise RuntimeError("Schema only")
+
+
+@router.get("/memory")
+async def memory(limit: int = Query(300, ge=1, le=1000)) -> Dict[str, Any]:
+    """The ``/memory`` view's snapshot, for the daemon transport."""
+    raise RuntimeError("Schema only")
+
+
+@router.get("/skills")
+async def skills() -> Dict[str, Any]:
+    """The skills this agent can load, for the Agent UI's Skills settings."""
+    raise RuntimeError("Schema only")
+
+
+@router.post(
+    "/query", response_class=StreamingResponse, responses=models._QUERY_SSE_RESPONSES
+)
+async def query(request: QueryRequest):
+    """Run the flagship agent loop for one request, streaming canonical SSE."""
+    raise RuntimeError("Schema only")
+
+
+@router.post("/query/{run_id}/cancel", response_model=models.QueryCancelResponse)
+async def cancel_query(run_id: str) -> models.QueryCancelResponse:
+    """Ask a live run to stop."""
+    raise RuntimeError("Schema only")
+
+
+@router.post("/query/{run_id}/respond", response_model=models.QueryRespondResponse)
+async def respond_to_query(
+    run_id: str, body: models.QueryRespondRequest
+) -> models.QueryRespondResponse:
+    """Deliver a user's answer to a mid-run ``needs_input`` question."""
+    raise RuntimeError("Schema only")
+
+
+@router.post("/query/{run_id}/followup", response_model=models.QueryFollowUpResponse)
+async def followup_to_query(
+    run_id: str, body: models.QueryFollowUpRequest
+) -> models.QueryFollowUpResponse:
+    """Hand a live run something the user typed after it started."""
+    raise RuntimeError("Schema only")
+
+
+@router.post(
+    "/query/{run_id}/tool_decision", response_model=models.ToolDecisionResponse
+)
+async def tool_decision(run_id: str, body: ToolDecisionRequest):
+    """Answer a ``needs_confirmation`` while the agent is still parked on it."""
+    raise RuntimeError("Schema only")
+
+
+@router.post("/sessions/{session_id}/bypass", response_model=models.BypassResponse)
+async def set_bypass(session_id: str, body: models.BypassRequest):
+    """Turn full access on or off for a session."""
+    raise RuntimeError("Schema only")
+
+
+@router.post(
+    "/sessions/{session_id}/workspace", response_model=models.WorkspaceResponse
+)
+async def set_workspace(session_id: str, body: models.WorkspaceRequest):
+    """Turn workspace access on or off for a session."""
+    raise RuntimeError("Schema only")
+
+
+@router.post("/sessions/{session_id}/internet", response_model=models.InternetResponse)
+async def set_internet(session_id: str, body: models.InternetRequest):
+    """Turn a session's internet on or off from its agent's next tool call."""
+    raise RuntimeError("Schema only")
+
+
+@router.get("/sessions/{session_id}/grants", response_model=models.GrantsResponse)
+async def list_grants(session_id: str) -> models.GrantsResponse:
+    """The calls the user answered "always" to in this session, so far."""
+    raise RuntimeError("Schema only")
+
+
+@router.get("/sessions/{session_id}/tools", response_model=models.ToolsResponse)
+async def list_tools(session_id: str) -> models.ToolsResponse:
+    """The tools the session's agent can call now, skills loaded so far included."""
+    raise RuntimeError("Schema only")
+
+
+@router.delete("/sessions/{session_id}", response_model=models.SessionDeletedResponse)
+async def delete_session(session_id: str) -> models.SessionDeletedResponse:
+    """End a session and close its agent, stopping its MCP servers."""
+    raise RuntimeError("Schema only")
+
+
+@router.delete("/sessions/{session_id}/grants", response_model=models.GrantsResponse)
+async def revoke_grants(
+    session_id: str, key: Optional[str] = None
+) -> models.GrantsResponse:
+    """Revoke one "always" answer (``?key=``), or all of them."""
+    raise RuntimeError("Schema only")
+
+
+def native_version(source: str) -> str:
+    found = re.search(r'\bkApiVersion\s*=\s*"([0-9.]+)"', source)
+    if not found:
+        raise ValueError("Cannot read the native HTTP contract version")
+    return found.group(1)
+
+
+def native_operations(source: str):
+    """Turn httplib's literal and regex registrations into comparable paths."""
+    registration = re.compile(
+        r'^\s*server_\.(Get|Post|Put|Delete|Patch)\(\s*(?:R"\(([^"]+)\)"|"([^"]+)")',
+        re.MULTILINE,
+    )
+    for match in registration.finditer(source):
+        method, pattern, literal = match.groups()
+        path = pattern or literal
+        if pattern:
+            if "/query/" in path:
+                key = "run_id"
+            elif "/sessions/" in path:
+                key = "session_id"
+            else:
+                key = "id"
+            path = path.replace("([^/]+)", "{" + key + "}")
+        yield path, method.lower()
 
 
 def build_app():
-    """Build a minimal FastAPI app mounting ONLY the gaia router + probes.
-
-    Mirrors ``gaia_reference.server.build_app`` route-for-route, without its
-    caller-auth env wiring or model-server warm-up lifespan — this app's
-    whole purpose is a static schema, never a request.
-    """
-    from fastapi import FastAPI
-    from gaia_reference.server import AGENT_ID, API_VERSION, router
-    from gaiapy import __version__, caller_auth
-
+    """Build the schema with no daemon, model, credentials or live handlers."""
+    version = native_version(NATIVE_SOURCE.read_text(encoding="utf-8"))
     app = FastAPI(
         title=OPENAPI_TITLE,
-        version=API_VERSION,
+        version=version,
         description=OPENAPI_DESCRIPTION,
         docs_url=None,
     )
@@ -71,25 +283,29 @@ def build_app():
 
     @app.get("/version", include_in_schema=True)
     async def version() -> Dict[str, str]:
-        return {"apiVersion": API_VERSION, "agentVersion": __version__}
+        return {"apiVersion": version, "agentVersion": __version__}
 
     @app.get(f"/v1/{AGENT_ID}/version", include_in_schema=True)
     async def agent_version() -> Dict[str, str]:
-        return {"apiVersion": API_VERSION, "version": __version__, "agent": AGENT_ID}
+        return {"apiVersion": version, "version": __version__, "agent": AGENT_ID}
 
     app.include_router(router, prefix=f"/v1/{AGENT_ID}")
 
-    # Declare the sidecar's bearer gate (#4605) — this app mounts the SAME
-    # router the sidecar gates in server.py, so its exported document must
-    # describe the same posture even though this minimal app never wires the
-    # dependency itself.
     caller_auth.install_openapi_security(app)
     return app
 
 
 def build_spec() -> Dict[str, Any]:
     """Return the OpenAPI document for the ``/v1/gaia/*`` routes as a dict."""
-    return build_app().openapi()
+    spec = build_app().openapi()
+    published = {(p, m) for p, methods in spec["paths"].items() for m in methods}
+    native = set(native_operations(NATIVE_SOURCE.read_text(encoding="utf-8")))
+    if published != native:
+        raise ValueError(
+            f"Native API mismatch. Missing operations {sorted(native - published)}, "
+            f"obsolete operations {sorted(published - native)}"
+        )
+    return spec
 
 
 def render(spec: Dict[str, Any]) -> str:

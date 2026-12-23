@@ -220,6 +220,7 @@ def test_wheel_from_checkout_ships_every_starter_skill(checkout, tmp_path):
             source = archive.read(f"gaiapy/{module}.py")
             assert b"gaia_reference" not in source
         assert "gaiapy/export_openapi.py" not in archive.namelist()
+        assert "gaiapy/_api_models.py" not in archive.namelist()
         archive.extractall(tmp_path / "installed")
 
     # An isolated interpreter loads the built wheel against the matching core.
@@ -274,6 +275,7 @@ def test_wheel_built_from_the_sdist_ships_every_starter_skill(checkout, tmp_path
             source = archive.read(f"gaiapy/{module}.py")
             assert b"gaia_reference" not in source
         assert "gaiapy/export_openapi.py" not in archive.namelist()
+        assert "gaiapy/_api_models.py" not in archive.namelist()
         archive.extractall(tmp_path / "installed")
 
     # An isolated interpreter loads the built wheel against the matching core.

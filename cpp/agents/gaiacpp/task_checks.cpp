@@ -20,6 +20,11 @@ std::optional<int> requestedStart(const std::string& request) {
     if (request.size() > 4096) return {};
     const std::string text = detail::lowerAscii(request);
     if (text.find("week") == std::string::npos) return {};
+    // A calendar mentioned as an alternative or an exception is not a requirement.
+    static const std::regex ambiguous(
+        R"(\b(?:no|not|never|avoid|except|without|skip|non|don(?:'|\xE2\x80\x99)?t|instead of|rather than|versus|vs|compare|or)\b)"
+        R"([^.!?\n]{0,48}\b(?:iso|weeks?)\b|\b(?:iso(?:[ -]8601)?[ -]weeks?|weeks? (?:starting|beginning) [a-z]+) (?:or|vs|versus|is wrong|is incorrect|are wrong|are incorrect)\b)");
+    if (std::regex_search(text, ambiguous)) return {};
     static const std::regex iso(R"(\biso(?:[ -]8601)?[ -]weeks?\b)");
     static const std::regex starts(
         R"(\bweeks?[ -](?:start(?:s|ing)?|begin(?:s|ning)?|commenc(?:es|ing))(?: on| is)? )"
@@ -79,10 +84,55 @@ bool asksForTestRepair(const std::string& request) {
     return std::regex_search(request, action) && std::regex_search(request, problem) && std::regex_search(request, tests);
 }
 
+bool requestsNewTests(const std::string& request) {
+    if (request.size() > 4096) return false;
+    static const std::regex add(
+        R"(\b(?:add|write|create|include|implement)\s+(?:(?:a|an|new|some|one|more|unit|integration|regression|automated|failing)\s+){0,4}tests?\b)",
+        std::regex::icase);
+    static const std::regex avoid(
+        R"(\b(?:no|not|skip|avoid|without|never|do not|don(?:'|\xE2\x80\x99)?t|how (?:can|do|should) i)\b[^.!?\n]{0,60}\btests?\b)",
+        std::regex::icase);
+    return std::regex_search(request, add) && !std::regex_search(request, avoid);
+}
+
+bool conditionalOption(const std::string& request) {
+    if (request.size() > 4096 || request.find("--") == std::string::npos) return false;
+    static const std::regex source(R"(\b(?:environment(?: variable)?|env[ -]?var|getenv|environ)\b)", std::regex::icase);
+    static const std::regex conditional(
+        R"(\b(?:optional (?:only )?(?:if|when|provided)|required unless|optional as long as)\b)",
+        std::regex::icase);
+    static const std::regex defaulted(
+        R"(\b(?:optional (?:even|regardless)|default (?:if|when|to)|use (?:a |the )?defaults?|allow neither)\b)",
+        std::regex::icase);
+    return std::regex_search(request, source) && std::regex_search(request, conditional) &&
+           !std::regex_search(request, defaulted);
+}
+
+bool removedRequirement(const std::string& before, const std::string& after) {
+    static const std::regex required(R"(\brequired\s*=\s*True\b)");
+    return before.size() <= 16384 && after.size() <= 16384 && before.find("add_argument") != std::string::npos &&
+           std::regex_search(before, required) && !std::regex_search(after, required);
+}
+
+bool validatesMissingInput(const std::string& code) {
+    static const std::regex check(
+        R"(\b(?:required\s*=(?!\s*False\b)|raise\s+\w+|return\s+[1-9]|(?:error|exit)\s*\())");
+    return code.size() > 16384 || std::regex_search(code, check);
+}
+
 std::string guidance(const std::string& request, bool canRun) {
     if (request.size() > 4096) return {};
     std::string note;
     if (const auto start = requestedStart(request)) note = "\n" + weekRule(*start);
+    if (conditionalOption(request)) {
+        note += "\nAn alternative source for a required option must preserve the error when neither source is "
+                "set. Check three cases: explicit flag plus environment, environment alone, and neither. "
+                "With argparse use fallback = os.getenv(name), then default=fallback, required=not fallback.";
+    }
+    if (requestsNewTests(request)) {
+        note += "\nThe request includes adding tests. Save a test that exercises the new behavior. Reading an "
+                "existing test or changing only the implementation does not add coverage.";
+    }
     if (!canRun || noRun(request)) return note;
     static const std::regex maintain(R"(\b(?:keep|ensure|make sure|leave)\b.{0,48}\b(?:suite|tests?)\b.{0,24})"
                                      R"(\b(?:pass\w*|green|working)\b)", std::regex::icase);

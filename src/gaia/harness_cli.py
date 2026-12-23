@@ -465,15 +465,21 @@ def resolve_gaiacpp() -> Path:
     return binary
 
 
+def native_command(argv: Sequence[str]) -> Tuple[List[str], Dict[str, str]]:
+    """Prepare the same launch for terminal subprocesses and POSIX exec."""
+    from gaia.daemon.sidecars.native_launch import prepare_launch
+
+    try:
+        return prepare_launch(argv)
+    except ValueError as exc:
+        raise HarnessLaunchError(str(exc)) from exc
+
+
 def run_program(argv: Sequence[str]) -> int:
     """Run *argv* on this terminal and return its exit code."""
-    from gaia.daemon.sidecars.native_launch import helper_env
-
-    helpers = helper_env()
+    command, env = native_command(argv)
     try:
-        proc = subprocess.Popen(
-            list(argv), env={**os.environ, **helpers}
-        )  # pylint: disable=consider-using-with
+        proc = subprocess.Popen(command, env=env)  # pylint: disable=consider-using-with
     except OSError as e:
         raise HarnessLaunchError(f"could not start {argv[0]}: {e}") from e
     try:

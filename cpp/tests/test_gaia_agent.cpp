@@ -500,11 +500,81 @@ TEST(GaiaAgentTest, CheckWeekStartsOnlyWithAnUnambiguousCalendarAndColumn) {
     ASSERT_TRUE(sunday);
     EXPECT_NE(sunday->find("W-SAT"), std::string::npos);
     EXPECT_FALSE(weekStartMismatch("Group by week", report));
+    for (const std::string request : {"Use the fiscal calendar, not ISO weeks. Save weekly.csv.",
+                                      "Use weeks starting on Sunday rather than ISO weeks.",
+                                      "Do not use weeks starting on Monday.",
+                                      "Choose ISO weeks or fiscal periods.",
+                                      "Group by non-ISO week."}) {
+        EXPECT_FALSE(weekStartMismatch(request, "week_start,count\n2024-01-07,1\n")) << request;
+        EXPECT_TRUE(task_checks::guidance(request, true).empty()) << request;
+    }
     EXPECT_FALSE(weekStartMismatch("Compare ISO weeks and weeks starting on Tuesday", report));
     EXPECT_FALSE(weekStartMismatch("ISO weeks", "date,amount\n2024-01-09,1\n"));
     EXPECT_FALSE(weekStartMismatch("ISO weeks", "week_start,count\n2024-02-31,3\n"));
     EXPECT_FALSE(weekStartMismatch("Weeks starting Monday", "count\t\"Week Start\"\r\n1\t\"2024-01-01\"\r\n"));
     EXPECT_TRUE(weekStartMismatch("Weeks starting Monday", "count\t\"Week Start\"\r\n1\t\"2024-01-02\"\r\n"));
+}
+
+TEST(GaiaAgentTest, ADeclinedOrUnansweredWriteIsNotRetriedByTheAnswerCheck) {
+    for (auto decision : {ToolConfirmResult::DENY, ToolConfirmResult::UNATTENDED}) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        const auto file = w.path / "report.txt";
+        mock.pushResponse(toolCallResponse("file_write", {{"path", file.u8string()}, {"content", "first"}}));
+        mock.pushResponse(answer("Nothing was written."));
+        mock.pushResponse(toolCallResponse("file_write", {{"path", file.u8string()}, {"content", "again"}}, "c2"));
+        auto options = optionsFor(w);
+        options.fullAccess = false;
+        GaiaAgent agent(cfgFor(mock), options);
+        int approvals = 0;
+        agent.toolRegistry().setConfirmCallback([&](const auto&, const auto&) { ++approvals; return decision; });
+        const auto result = agent.processQuery("Write a file named report.txt");
+        EXPECT_EQ(approvals, 1);
+        EXPECT_EQ(mock.requestCount(), 2);
+        EXPECT_EQ(result["result"], "Nothing was written.");
+        EXPECT_FALSE(fs::exists(file));
+    }
+}
+
+TEST(GaiaAgentTest, ConditionalOptionsPreserveTheMissingInputError) {
+    using namespace task_checks;
+    const std::string request = "Make --host optional when the environment variable is set.";
+    EXPECT_TRUE(conditionalOption(request));
+    EXPECT_FALSE(conditionalOption("Make --host optional and use an environment variable if defined."));
+    EXPECT_FALSE(conditionalOption("Make --host optional when the environment variable is set. Otherwise use a default."));
+    EXPECT_NE(guidance(request, false).find("neither"), std::string::npos);
+    EXPECT_TRUE(removedRequirement("p.add_argument('--host', required = True)", "p.add_argument('--host')"));
+    EXPECT_FALSE(removedRequirement("required=True", "required=False"));
+    EXPECT_TRUE(validatesMissingInput("p.add_argument('--host', default=v, required=not v)"));
+    EXPECT_TRUE(validatesMissingInput("if not host: p.error('host is required')"));
+    EXPECT_FALSE(validatesMissingInput("p.add_argument('--host', required = False)"));
+    EXPECT_FALSE(validatesMissingInput("if host is None: return {}"));
+}
+
+TEST(GaiaAgentTest, ASourceChangeDoesNotProveTheRequestedTestWasAdded) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const auto src = w.path / "parser.py", test = w.path / "test_parser.py";
+    std::ofstream(test) << "from parser import parse\n";
+    mock.pushResponse(toolCallResponse("file_write", {{"path", src.u8string()}, {"content", "def parse(x): return x"}}));
+    mock.pushResponse(toolCallResponse("file_read", {{"path", test.u8string()}}, "c2"));
+    mock.pushResponse(answer("I fixed the parser and added a new regression test."));
+    mock.pushResponse(toolCallResponse("file_edit", {{"path", test.u8string()}, {"old_string", "from parser import parse"},
+        {"new_string", "from parser import parse\n\ndef test_blank(): assert parse('') == ''"}}, "c3"));
+    mock.pushResponse(answer("I added a regression test for blank input."));
+    auto cfg = cfgFor(mock);
+    cfg.maxSteps = 9;
+    GaiaAgent agent(cfg, optionsFor(w));
+    agent.toolRegistry().setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const auto result = agent.processQuery("Fix the parser and add a regression test for blank input.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 5u) << result.dump();
+    EXPECT_NE(bodies[3].find("edits show no test change"), std::string::npos);
+    EXPECT_EQ(result["result"], "I added a regression test for blank input.");
+    EXPECT_FALSE(task_checks::requestsNewTests("Fix it without adding tests."));
+    EXPECT_FALSE(task_checks::requestsNewTests("Do not add a new test."));
+    EXPECT_FALSE(task_checks::requestsNewTests("How do I write unit tests?"));
+    EXPECT_TRUE(task_checks::requestsNewTests("Add unit tests. Do not run commands."));
 }
 
 TEST(GaiaAgentTest, WrongWeekdayInSavedTableSendsTheAnswerBack) {
@@ -3731,6 +3801,43 @@ bool has(const std::vector<std::string>& v, const std::string& x) {
 }
 }  // namespace
 
+TEST(GaiaAgentTest, DynamicToolsAreReadForEachNewSessionAndKeepFeatureGates) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponses(answer("Hi."), 2);
+    const auto file = w.path / "prefs.json";
+    testsupport::EnvGuard prefs("GAIA_CONFIG_FILE"), mode("GAIA_DYNAMIC_TOOLS");
+    prefs.set(file.u8string());
+    mode.clear();
+    auto full = cfgFor(mock);
+    full.nativeToolCalls = NativeToolCalls::Always;
+    full.featureTier = "full";
+    auto options = optionsFor(w);
+    options.memory = false;
+    std::ofstream(file) << R"({"dynamic_tools":false})";
+    GaiaAgent first(full, options);
+    first.processQuery("hello");
+    auto tools = toolNamesIn(json::parse(mock.receivedBodies().back()));
+    EXPECT_TRUE(has(tools, "generate_image"));
+    EXPECT_FALSE(has(tools, "remember"));
+    EXPECT_FALSE(first.toolRegistry().isEnabled("remember"));
+
+    std::ofstream(file) << R"({"dynamic_tools":true})";
+    GaiaAgent second(full, options);
+    second.processQuery("hello");
+    EXPECT_FALSE(has(toolNamesIn(json::parse(mock.receivedBodies().back())), "generate_image"));
+    EXPECT_TRUE(first.toolRegistry().isListed("generate_image"));
+
+    mode.set("0");
+    GaiaAgent explicitOff(full, options);
+    EXPECT_TRUE(explicitOff.toolRegistry().isListed("generate_image"));
+    std::ofstream(file) << R"({"dynamic_tools":false})";
+    mode.set("  YeS ");
+    GaiaAgent explicitOn(full, options);
+    EXPECT_FALSE(explicitOn.toolRegistry().isListed("generate_image"));
+    EXPECT_TRUE(explicitOn.toolRegistry().isEnabled("generate_image"));
+}
+
 TEST(GaiaAgentTest, ACompactModelGetsFewerToolsAndNoProseToolList) {
     Workdir w;
     bench::MockLlmServer mock;
@@ -4765,6 +4872,10 @@ TEST(GaiaAgentTest, AnOfferToReadInsteadOfReadingIsSentBack) {
     EXPECT_TRUE(GaiaAgent::handBackNote(
         "I will now proceed to identify the discrepancy by analyzing the functions in `lib/parser.py`.", listed));
     EXPECT_TRUE(GaiaAgent::handBackNote("I will investigate the error in parser.py.", listed));
+    EXPECT_TRUE(GaiaAgent::handBackNote(
+        "The failure is reproducible. I will now read tests/test_parser.py to understand how the inputs are set "
+        "up and then look at the implementation of the parser to see why it returns no value on the first call.", listed));
+    EXPECT_FALSE(GaiaAgent::handBackNote("I will now read parser.py. I found a missing return and fixed it.", listed));
     EXPECT_FALSE(GaiaAgent::handBackNote("I will investigate the issue.", listed));
     EXPECT_FALSE(GaiaAgent::handBackNote("I diagnosed the error in parser.py.", listed));
     EXPECT_TRUE(GaiaAgent::handBackNote(

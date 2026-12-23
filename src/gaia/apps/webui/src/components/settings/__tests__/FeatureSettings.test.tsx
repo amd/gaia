@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUSY_POLL_MS, FeatureSettings, formatSavedGb } from '../FeatureSettings';
 import * as api from '../../../services/api';
 import { syncModelAfterSettingChange, useModelStore } from '../../../stores/modelStore';
+import { harnessParts } from '../../../test/harnessModes';
 import type { ActiveModel, HarnessModeId, HarnessParts, HarnessView } from '../../../types';
 
 vi.mock('../../../services/api', async (importOriginal) => {
@@ -21,12 +22,6 @@ vi.mock('../../../stores/modelStore', async (importOriginal) => ({
 
 const mockedApi = vi.mocked(api);
 
-const MODES: Record<HarnessModeId, HarnessParts> = {
-    light: { memory: false, document_search: false, image_reading: false, web: true, skills: false, media: false, helpers: false, full_model_server: false },
-    balanced: { memory: true, document_search: true, image_reading: true, web: true, skills: true, media: false, helpers: false, full_model_server: false },
-    full: { memory: true, document_search: true, image_reading: true, web: true, skills: true, media: true, helpers: true, full_model_server: true },
-};
-
 /** What the backend reports per mode: the image-reading saving counts only with a text-only build. */
 const modeSaved = (textBuild: boolean): Record<HarnessModeId, number> =>
     ({ light: textBuild ? 2930 : 1870, balanced: 1090, full: 0 });
@@ -35,7 +30,7 @@ const modeSaved = (textBuild: boolean): Record<HarnessModeId, number> =>
 function harnessView(mode: HarnessModeId, overrides: Partial<HarnessParts> = {}, over: Partial<HarnessView> = {}): HarnessView {
     const saved = modeSaved(over.image_reading_available ?? true);
     return {
-        mode,
+        ...harnessParts(mode, overrides),
         auto: false,
         auto_reason: null,
         recommended: 'full',
@@ -43,17 +38,6 @@ function harnessView(mode: HarnessModeId, overrides: Partial<HarnessParts> = {},
         ram_gb: 64,
         chat_model: 'Qwen3.5 4B',
         image_reading_available: true,
-        embedder_mb: 780,
-        overrides,
-        parts: { ...MODES[mode], ...overrides },
-        part_ids: ['memory', 'document_search', 'image_reading', 'web', 'skills', 'media', 'helpers', 'full_model_server'],
-        modes: MODES,
-        applies_to: {
-            memory: ['gaiapy', 'gaiacpp'], document_search: ['gaiapy', 'gaiacpp'], image_reading: ['gaiapy', 'gaiacpp'],
-            web: ['gaiapy', 'gaiacpp'], skills: ['gaiapy', 'gaiacpp'],
-            media: ['gaiapy', 'gaiacpp'], helpers: ['gaiacpp'], full_model_server: ['gaiapy', 'gaiacpp'],
-        },
-        harness: 'gaiapy',
         saved_mb: saved[mode],
         mode_saved_mb: saved,
         busy: false,
@@ -326,7 +310,8 @@ describe('FeatureSettings', () => {
         expect(docs).toHaveTextContent('frees the search model');
     });
 
-    it('on Full-featured, Helper agents is the part that does nothing', async () => {
+    it('on a legacy Full-featured response, Helper agents is the part that does nothing', async () => {
+        mockedApi.getHarness.mockResolvedValue(harnessView('full', {}, { harness: 'gaiapy' }));
         const { container } = render(<FeatureSettings />);
         await screen.findByRole('radio', { name: /^Full/ });
         const noted = [...container.querySelectorAll('[data-part]')]
@@ -338,7 +323,7 @@ describe('FeatureSettings', () => {
 
     // #10120: the expected set comes from the backend's own capability data
     // (applies_to), so a new part or a changed agent list is covered without
-    // editing this test, and both agents run every time.
+    // editing this test. Cover both native and legacy responses.
     it.each(['gaiapy', 'gaiacpp'] as const)(
         'marks exactly the parts %s cannot do, as its capability data says',
         async (agent) => {
@@ -559,8 +544,8 @@ describe('FeatureSettings: Image reading and Document search', () => {
         expect(row.querySelector('bdi[dir="ltr"]')).toHaveTextContent('1.5 GB');
     });
 
-    it('on Full-featured with Memory on, Document search claims to free nothing: Memory keeps the model loaded', async () => {
-        mockedApi.getHarness.mockResolvedValue(harnessView('light', { memory: true }));
+    it('on a legacy Full-featured response with Memory on, Document search claims to free nothing', async () => {
+        mockedApi.getHarness.mockResolvedValue(harnessView('light', { memory: true }, { harness: 'gaiapy' }));
         const { container } = render(<FeatureSettings />);
         await screen.findByRole('radio', { name: /^Light/ });
         const row = container.querySelector('[data-part="document_search"]')!;

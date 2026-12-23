@@ -481,6 +481,13 @@ const audit = async (page: Page): Promise<string[]> => {
     });
 };
 
+// APIRequestContext bypasses the page's mocks, as a late fetch can when a page closes.
+test('unmocked API requests stay on the fixture server', async ({ request }) => {
+    const response = await request.get('/api/fixture-probe');
+    expect(response.status()).toBe(501);
+    expect(await response.json()).toEqual({ detail: 'Missing Playwright API fixture' });
+});
+
 // The icon-gap rule on two probes: a label its own box clips just short of the icon (Linux fonts did this to the
 // model pill), which is fine, and a bare label with no gap, which is not.
 test('the icon-gap rule ignores text its own box clips and still catches a label touching its icon', async ({ page }) => {
@@ -982,7 +989,11 @@ for (const locale of ['en', 'ar']) {
             });
             const panel = page.locator('.agent-recovery');
             await expect(panel).toBeVisible();
-            await expect(panel.locator('.agent-recovery-actions button')).toHaveCount(gaiacpp === 'downloadable' ? 1 : 0);
+            const action = panel.locator('.agent-recovery-actions button');
+            await expect(action).toHaveCount(1);
+            if (gaiacpp === 'unavailable') {
+                await expect(action).toContainText(locale === 'ar' ? 'إعادة المحاولة' : 'Try again');
+            }
             await expect(panel.locator('.new-chat-details-text')).toHaveCount(0);
             await shot(page, `new-chat-gaiacpp-missing-${gaiacpp}-${locale}`);
             expect(await audit(page)).toEqual([]);
@@ -9305,7 +9316,7 @@ for (const locale of ['ar', 'en']) {
             await expect(notice.locator('.harness-notice-off')).toBeVisible();
             if (locale === 'en') {
                 await expect(notice).toContainText('GAIA is running in Light on this PC to save memory.');
-                await expect(notice.locator('.harness-notice-off')).toHaveText('Turned off: Memory, Document search, Image reading, Skills, Pictures and sound.');
+                await expect(notice.locator('.harness-notice-off')).toHaveText('Turned off: Memory, Document search, Image reading, Skills, Pictures and sound, Helper agents.');
             }
             await shot(page, `harness-notice-${locale}${at}`);
             if (width) {

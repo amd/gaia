@@ -144,7 +144,7 @@ std::string shownBlock(const std::string& text) {
 // The command keeps its line breaks; a path, URL or id is one line, so its
 // own text can't add a line that reads as part of the card, and a joiner or
 // mark in a name can't make it read as another.
-std::string promptSummary(const std::string& tool, const json& args) {
+std::string promptSummary(const std::string& tool, const json& args, bool inspectTarget = true) {
     const auto one = [&args](const char* key) { return visible(argOf(args, key), Shown::Name); };
     if (tool == kPathAccessPrompt) {
         const std::string kind = argOf(args, "kind");
@@ -197,6 +197,10 @@ std::string promptSummary(const std::string& tool, const json& args) {
         if (!adds) return one("path") + "\n\nWhat will be saved:\n" + shownBlock(content);
         const auto newLine = args.find("new_line");
         const bool breaks = newLine != args.end() && newLine->is_boolean() && newLine->get<bool>();
+        if (!inspectTarget) {
+            return one("path") + (breaks ? "\n\nAppend on a new line:\n" : "\n\nAppend to the end:\n") +
+                   shownBlock(content);
+        }
         const FileIOTools::AppendLanding landing = FileIOTools::appendLanding(argOf(args, "path"), content, breaks);
         if (!landing.fileHasText) return one("path") + "\n\nWhat will be added to the end:\n" + shownBlock(content);
         return one("path") + "\n\nThe file ends with:\n" + shownBlock(landing.lastLine) +
@@ -327,14 +331,24 @@ std::string approvalSummary(const std::string& tool, const json& args, const std
     return promptSummary(tool, args) + (shellNote.empty() ? "" : "\n\n" + visible(shellNote, Shown::Line));
 }
 
+namespace {
+
+std::pair<std::string, std::string> approvalText(const std::string& tool, const json& args, bool inspectTarget) {
+    std::string body = promptSummary(tool, args, inspectTarget);
+    UncutPrompt scope;
+    const std::string uncut = promptSummary(tool, args, inspectTarget);
+    const auto full = uncut == body ? "" : clipCounted(uncut, kFullSummaryBytes);
+    return {std::move(body), full};
+}
+
+}  // namespace
+
 std::string approvalFullSummary(const std::string& tool, const json& args) {
-    const std::string body = promptSummary(tool, args);
-    std::string uncut;
-    {
-        UncutPrompt scope;
-        uncut = promptSummary(tool, args);
-    }
-    return uncut == body ? "" : clipCounted(uncut, kFullSummaryBytes);
+    return approvalText(tool, args, true).second;
+}
+
+std::pair<std::string, std::string> fileApprovalText(const std::string& tool, const json& args) {
+    return approvalText(tool, args, false);
 }
 
 std::string forwardingQuestion(const json& args) {

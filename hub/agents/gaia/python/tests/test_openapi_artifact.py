@@ -103,22 +103,52 @@ def test_docs_url_is_disabled_but_openapi_json_is_reachable():
     assert app.openapi_url == "/openapi.json"
 
 
-def test_exported_operations_match_the_real_server(spec, monkeypatch):
-    # The export app copies the probe routes by hand; a route added only to
-    # server.build_app must not be missing from the published contract.
-    from gaia_reference.server import build_app
-    from gaiapy import caller_auth
+def test_exported_operations_match_native_registrations(spec):
+    source = export_openapi.NATIVE_SOURCE.read_text(encoding="utf-8")
+    assert spec["info"]["version"] == export_openapi.native_version(source)
+    assert set(export_openapi.native_operations(source)) == {
+        (path, method) for path, ops in spec["paths"].items() for method in ops
+    }
 
-    monkeypatch.delenv(caller_auth.TOKEN_ENV_VAR, raising=False)
-    monkeypatch.delenv(caller_auth.TOKEN_FILE_ENV_VAR, raising=False)
-    caller_auth.reset()
-    try:
-        live = build_app().openapi()
-    finally:
-        caller_auth.reset()
 
-    def operations(doc):
-        return {(path, method) for path, ops in doc["paths"].items() for method in ops}
+def test_native_route_drift_breaks_the_export(tmp_path, monkeypatch):
+    source = export_openapi.NATIVE_SOURCE.read_text(encoding="utf-8")
+    changed = tmp_path / "sidecar.cpp"
+    changed.write_text(
+        source + '\nserver_.Post("/v1/gaia/extra", handler);\n', encoding="utf-8"
+    )
+    monkeypatch.setattr(export_openapi, "NATIVE_SOURCE", changed)
+    with pytest.raises(ValueError, match="/v1/gaia/extra"):
+        export_openapi.build_spec()
 
-    assert set(spec["paths"]) == set(live["paths"])
-    assert operations(spec) == operations(live)
+
+def test_native_memory_and_events_are_protected_and_typed(spec):
+    paths = spec["paths"]
+    for path, verb, name in [
+        ("/v1/gaia/memory", "post", "NewMemory"),
+        ("/v1/gaia/memory/{id}", "put", "MemoryEdit"),
+        ("/v1/gaia/memory/{id}", "delete", None),
+        ("/v1/gaia/events", "post", "AgentEvent"),
+    ]:
+        op = paths[path][verb]
+        assert op["security"] == [{"bearerAuth": []}]
+        if name:
+            body = op["requestBody"]["content"]["application/json"]["schema"]
+            assert body["$ref"] == f"#/components/schemas/{name}"
+    schemas = spec["components"]["schemas"]
+    assert set(schemas["AgentEvent"]["required"]) == {"session_id", "source", "payload"}
+    assert schemas["NewMemory"]["required"] == ["content"]
+    assert schemas["MemoryEdit"]["required"] == ["content"]
+    assert (
+        "always_changes"
+        in schemas["ToolDecisionRequest"]["properties"]["decision"]["enum"]
+    )
+
+
+def test_native_query_supports_short_ids_and_one_shot_allowlist():
+    request = dict(query="hello", run_id="run-1", context=[], allowed_tools=["file_*"])
+    assert export_openapi.QueryRequest(**request, ctx_size=1024).ctx_size == 1024
+    with pytest.raises(ValueError):
+        export_openapi.QueryRequest(**request, ctx_size=512)
+    with pytest.raises(ValueError):
+        export_openapi.QueryRequest(**request, session_id="chat")

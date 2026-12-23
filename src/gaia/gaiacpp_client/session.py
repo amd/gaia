@@ -19,9 +19,9 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence
 from gaia.gaiacpp_client._binary import (
     PathLike,
     StderrTail,
-    child_env,
     common_argv,
     find_gaiacpp,
+    native_command,
     own_group_kwargs,
 )
 from gaia.gaiacpp_client.errors import (
@@ -140,15 +140,18 @@ class Session:
         argv = [str(exe), "--stdio"] + self._argv_tail
         if self._on_question is not None:
             argv.append("--stdio-questions")
+        # The caller decides approvals through the session. An inherited
+        # unattended shell setting must not bypass the callback.
+        argv, env = native_command(
+            argv, {"GAIA_AUTO_APPROVE_TOOLS": "0", **(self._env or {})}
+        )
         try:
             self._proc = subprocess.Popen(  # pylint: disable=consider-using-with
                 argv,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                # The caller decides approvals through the session. An inherited
-                # unattended shell setting must not bypass the callback.
-                env=child_env({"GAIA_AUTO_APPROVE_TOOLS": "0", **(self._env or {})}),
+                env=env,
                 **own_group_kwargs(),
             )
         except OSError as e:
@@ -396,6 +399,8 @@ class Session:
 
     def set_skill(self, name: str, enabled: bool) -> None:
         """Load or unload an installed skill between turns, awaiting acknowledgement."""
+        if not isinstance(enabled, bool):
+            raise TypeError("enabled must be a boolean")
         self._require_running()
         if self._in_turn:
             raise GaiacppError("change skills only between turns")
@@ -422,19 +427,23 @@ class Session:
 
     def set_full_access(self, enabled: bool) -> None:
         """Turn approval prompts off or on from the next tool call."""
-        self._write({CONTROL_KEY: "full_access", "enabled": bool(enabled)})
+        self._set_permission("full_access", enabled)
 
     def set_accept_edits(self, enabled: bool) -> None:
         """Let file edits inside the working folder run without asking."""
-        self._write({CONTROL_KEY: "accept_edits", "enabled": bool(enabled)})
+        self._set_permission("accept_edits", enabled)
 
     def set_workspace(self, enabled: bool) -> None:
         """Allow eligible edits and sandboxed commands in the project, or revoke the grant."""
+        self._set_permission("workspace", enabled)
+
+    def _set_permission(self, name: str, enabled: bool) -> None:
+        # A string such as "false" is truthy and must never grant permission.
         if not isinstance(enabled, bool):
             raise TypeError("enabled must be a boolean")
-        if "workspace" not in self.info.get("permission_modes", ()):
+        if name == "workspace" and name not in self.info.get("permission_modes", ()):
             raise GaiacppError("update gaiacpp to use workspace mode")
-        self._write({CONTROL_KEY: "workspace", "enabled": enabled})
+        self._write({CONTROL_KEY: name, "enabled": enabled})
 
     # -- internals ------------------------------------------------------------
 

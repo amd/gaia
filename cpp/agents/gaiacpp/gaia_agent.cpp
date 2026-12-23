@@ -290,13 +290,29 @@ bool GaiaAgent::browserPaneReachable() const {
     return !path.empty() && std::filesystem::exists(std::filesystem::u8path(path), ec);
 }
 
+namespace {
+
+bool enabledValue(const std::string& value) {
+    const auto flag = detail::lowerAscii(detail::trimAllSpace(value));
+    return flag == "1" || flag == "true" || flag == "yes" || flag == "on";
+}
+
+bool dynamicToolsEnabled() {
+    std::string value;
+    if (readEnvVar(settingName(Setting::DynamicTools), value)) return enabledValue(value);
+    const auto prefs = readGaiaConfig();
+    auto saved = prefs.find("dynamic_tools");
+    if (saved == prefs.end()) return true;
+    if (saved->is_boolean()) return saved->get<bool>();
+    std::cerr << "[GAIA] Warning: dynamic_tools must be a boolean. Using dynamic discovery.\n";
+    return true;
+}
+
+}  // namespace
+
 bool GaiaAgent::learnedSkillsApply() const {
     if (!options_.learnedSkills || !memory_ || memoryOff() || memoryPrivate()) return false;
-    std::string off = gaia::setting(gaia::Setting::NoLearnedSkills);
-    off = detail::lowerAscii(std::move(off));
-    const size_t a = off.find_first_not_of(" \t\r\n"), b = off.find_last_not_of(" \t\r\n");
-    off = a == std::string::npos ? "" : off.substr(a, b - a + 1);
-    return !(off == "1" || off == "true" || off == "yes" || off == "on");
+    return !enabledValue(setting(Setting::NoLearnedSkills));
 }
 
 ResolvedSkill GaiaAgent::learnedSkillBody(const Skill& authored) const {
@@ -1815,7 +1831,7 @@ void GaiaAgent::registerTools() {
     // until the run's first turn picks it in or the model reaches it through
     // call_tool. The sent list is then fixed for the run, so the prompt cache
     // behind it survives every step.
-    {
+    if (dynamicToolsEnabled()) {
         static const std::set<std::string> kCritical = {
             "bash_execute", "analyze_data_file", "file_read", "file_write", "file_edit", "file_search",
             "search_skill_hub", "install_skill", "capture_skill", "remove_skill", "run_skill_tool",
@@ -1849,8 +1865,8 @@ void GaiaAgent::registerTools() {
             if (options_.documentsOff && kDocumentsOff.count(name)) continue;
             if (toolRegistry().setListed(name, false)) heldBackTools_.push_back(name);
         }
-        rebuildSystemPrompt();
     }
+    rebuildSystemPrompt();
 }
 
 void GaiaAgent::registerLoopControlTools() {
@@ -5659,7 +5675,7 @@ std::optional<std::string> GaiaAgent::announcedStepNote(const std::string& answe
         R"((read|open|look|check|search|list|inspect|analy[sz]e|review|extract|compute|calculate)"
         R"(|identify|diagnose|investigate|debug)"
         R"(|count|compare|find|scan|parse|examine|retrieve|tally|total|go through|dig into)"
-        R"(|use|fetch|browse|visit|navigate|pull|gather)\b([^?!\n]{0,120})\s*(?![\s\S]))",
+        R"(|use|fetch|browse|visit|navigate|pull|gather)\b((?:[^.!?\n]|\.(?!\s)){0,360})\.?\s*(?![\s\S]))",
         std::regex::icase);
     if (!calls.empty() && std::regex_search(tail, m, announces) &&
         (std::regex_search(m[2].str(), namesFile) || std::regex_search(m[2].str(), namesWebOrBrowser) ||
@@ -9334,6 +9350,42 @@ bool GaiaAgent::needsReproduction(bool beforeEdit) const {
     return found;
 }
 
+namespace {
+
+// A source edit is not evidence for a separate claim that a test was added.
+bool missingTestEdit(const std::string& request, const std::string& answer,
+                     const std::vector<GaiaAgent::CallSeen>& calls) {
+    if (!task_checks::requestsNewTests(request)) return false;
+    static const std::regex claim(
+        R"(\b(?:added|wrote|written|created|included|implemented)\b[^.!?\n]{0,42}\btests?\b)"
+        R"(|\btests?\b[^.!?\n]{0,26}\b(?:added|created|written|implemented)\b)", std::regex::icase);
+    static const std::regex qualified(
+        R"(\b(?:not|never|no|if|would|without|couldn(?:'|\xE2\x80\x99)?t|haven(?:'|\xE2\x80\x99)?t)\b[^.!?\n]{0,64}\b(?:tests?|added|written|created)\b)",
+        std::regex::icase);
+    const auto text = answer.substr(0, 4096);
+    if (!std::regex_search(text, claim) || std::regex_search(text, qualified)) return false;
+    static const std::regex testFile(R"((?:^|[/\\])(?:tests?|specs?)[/\\]|(?:^|[/\\._-])(?:tests?|specs?)(?:[._-][^/\\]*)$|Tests?\.[a-z]+$)",
+                                     std::regex::icase);
+    static const std::regex inlineTest(R"(\b(?:def test_|func Test|TEST(?:_F|_P)?\(|test\(|it\(|describe\()|#\[test\]|@Test\b)");
+    for (const auto& call : calls) {
+        if (!call.succeeded) continue;
+        if (call.name == "file_edit" || call.name == "file_write") {
+            if (!call.args.is_object()) return false;
+            if (std::regex_search(call.args.value("path", ""), testFile)) return false;
+            const auto body = call.args.find(call.name == "file_edit" ? "new_string" : "content");
+            if (body != call.args.end() && body->is_string()) {
+                const auto& source = body->get_ref<const std::string&>();
+                if (source.size() > 64000 || std::regex_search(source, inlineTest)) return false;
+            }
+        } else if (call.name != "update_plan" && GaiaAgent::mayChangeFiles({call})) {
+            return false; // A command or a project-specific tool may have added it.
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
 std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bool factsOnly) {
     std::error_code ec;
     std::vector<fs::path> roots;
@@ -9342,6 +9394,17 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
     if (roots.empty()) roots.push_back(here);
 
     const auto& calls = turnToolCalls();
+
+    // A correction can ask for the same action again. A refusal or an unanswered
+    // card ends that attempt, even when the requested output is still missing.
+    for (const auto& call : calls) {
+        if (call.succeeded) continue;
+        if (toolRegistry().wasDeclined(call.name, call.args)) return std::nullopt;
+        const auto result = parseBoundedJsonOrDiscarded(call.output);
+        if (result.is_object() && result.contains("not_executed") && result["not_executed"] == true) {
+            return std::nullopt;
+        }
+    }
 
     auto native = [](std::string p) {
 #ifndef _WIN32
@@ -9601,6 +9664,25 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
             break;
         }
         if (wrongWeek) notes.push_back(*wrongWeek + " Recompute the table from the source and check the result.");
+        if (task_checks::conditionalOption(turnRequest())) {
+            bool removed = false, checked = false;
+            for (const auto& call : seen) {
+                if (!call.succeeded || (call.name != "file_edit" && call.name != "file_write") ||
+                    !call.args.is_object() || !detail::endsWith(call.args.value("path", ""), ".py")) continue;
+                const auto code = call.args.value(call.name == "file_edit" ? "new_string" : "content", "");
+                if (task_checks::removedRequirement(call.args.value("old_string", ""), code)) removed = true;
+                if (task_checks::validatesMissingInput(code)) checked = true;
+            }
+            if (removed && !checked) {
+                notes.push_back("The edit removed a required argument without showing an error for missing input. "
+                                "Check the case where neither source is supplied. Preserve the existing failure "
+                                "when both are missing, and keep the explicit argument ahead of the environment.");
+            }
+        }
+        if (missingTestEdit(turnRequest(), answer, seen)) {
+            notes.push_back("Your reply says you added a test, but the edits show no test change. Add the requested "
+                            "case to the project's tests with file_edit, or say clearly that you did not add it.");
+        }
         if (!testClaim && needsReproduction(false)) {
             notes.push_back("You found local Python tests but have not tried them. Run the project test command "
                             "from its root (python -m pytest -q for pytest), inspect the failure and fix it "

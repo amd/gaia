@@ -4365,13 +4365,25 @@ TEST_F(GaiacppStdioBinary, AClosedStdoutPipeEndsTheProcessCleanly) {
     auto child = spawn(mock.baseUrl(), {}, {}, {{"TEMP", temp}, {"TMP", temp}, {"TMPDIR", temp}});
     ASSERT_TRUE(waitEvent(child->out, [](const json& e) { return e.is_object() && e.contains("model_id"); })
                     .is_object());
-    ASSERT_FALSE(fs::is_empty(temp)) << "no scratch folder to clean up: " << stderrText();
+    ASSERT_TRUE(std::any_of(fs::directory_iterator(temp), fs::directory_iterator(),
+                            [](const auto& entry) { return entry.is_directory(); }))
+        << "no scratch folder to clean up: " << stderrText();
     child->closeStdout();
     child->send(json{{"gaia_query", "is anyone reading?"}}.dump());
     ASSERT_TRUE(child->waitExit(kWait)) << "stdin is still open: " << stderrText();
     EXPECT_EQ(child->exitCode(), 0) << "an exit, not a signal";
     EXPECT_NE(stderrText().find("the host left"), std::string::npos) << stderrText();
-    EXPECT_TRUE(fs::is_empty(temp)) << "the scratch folder was left behind";
+    for (const auto& leftover : fs::directory_iterator(temp)) {
+#ifndef _WIN32
+        // The shared lock's inode must outlive the process. It must never hold session data.
+        if (leftover.path().filename() == "gaia-native-scratch-cleanup.lock") {
+            ASSERT_TRUE(fs::is_regular_file(leftover.symlink_status()));
+            EXPECT_EQ(leftover.file_size(), 0u);
+            continue;
+        }
+#endif
+        ADD_FAILURE() << "scratch entry left behind: " << leftover.path().filename();
+    }
     EXPECT_EQ(mock.requestCount(), 0);
 }
 

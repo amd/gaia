@@ -17,9 +17,9 @@ from typing import Any, Dict, Optional, Sequence
 from gaia.gaiacpp_client._binary import (
     PathLike,
     StderrTail,
-    child_env,
     common_argv,
     find_gaiacpp,
+    native_command,
     own_group_kwargs,
 )
 from gaia.gaiacpp_client.errors import (
@@ -88,13 +88,14 @@ def run(
 def run_record(argv, *, prompt=None, env=None, timeout=None, on_step=None) -> RunResult:
     """Read a native result. Forward stream-json steps as they arrive if requested."""
     data = prompt.encode("utf-8") if prompt is not None else None
+    argv, env = native_command(argv, env)
     try:
         proc = subprocess.Popen(  # pylint: disable=consider-using-with
             argv,
             stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            env=child_env(env),
+            env=env,
             **own_group_kwargs(),
         )
     except OSError as e:

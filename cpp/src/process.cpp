@@ -1290,12 +1290,6 @@ struct ShellSession::Impl {
     std::map<std::string, std::string> baselineEnv;
     std::map<std::string, std::string> overrides;   ///< set or changed by the session
     std::set<std::string> unset;                    ///< removed by the session
-    /// True once baselineEnv is the environment the shell itself starts with.
-    /// A shell rewrites what it inherits (Git Bash turns PATH into /c/... form),
-    /// and measured against the process's own environment every command would
-    /// seem to have changed those variables.
-    bool baselineFromShell = false;
-
     /// Generate the per-command script that restores state, invokes the
     /// command file, and reports the resulting cwd + environment to
     /// `stateFile`.
@@ -1610,13 +1604,14 @@ ProcessResult ShellSession::run(const std::string& command,
     if (impl_->posixScript) script = rewriteCmdNullRedirects(command);
 #endif
     result = runSessionScript(build, impl_->posixScript, impl_->shell, script, timeoutMs, maxOutputBytes,
-                              maxTailBytes, state, impl_->baselineFromShell ? nullptr : &baseline);
-    if (!impl_->baselineFromShell) {
+                              maxTailBytes, state, &baseline);
+    // Each command starts a new shell. Compare its final environment with its
+    // own startup values, including Git Bash's rewrites of PATH and TMPDIR.
+    if (!baseline.empty()) {
         auto own = impl_->posixScript ? parseEnvRecordsNul(baseline) : parseEnvLines(baseline);
         for (const auto& kv : ChildEnvScope::current()) own.erase(kv.first);
         if (!own.empty()) {
-            impl_->baselineEnv = own;
-            impl_->baselineFromShell = true;
+            impl_->baselineEnv = std::move(own);
         }
     }
     impl_->absorbState(state);

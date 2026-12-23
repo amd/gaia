@@ -991,11 +991,12 @@ access none of these is refused: the shell runs any command.
 |---|---|
 | `y` | Run it this once |
 | `a`, then `Enter` | Run it, and stop asking about that kind of command for the rest of the session. `a` highlights the choice and `Enter` confirms it; `Backspace` takes the highlight back. The prompt names exactly what `a` covers: `pytest (runs the test code it finds)` covers every spelling of a test run (`python -m pytest`, `cd proj && pytest 2>&1 \| tail`), never a different program. A command that runs code it does not show says so — `make (runs the Makefile's commands)`, `pip install (runs the package's setup code)`, `python -m explore (runs that Python module)` — and `python (any script)` and `Python snippets (run_python)` cover any Python code. Anything that runs code from the agent's own scratch folder never offers `a`: a script there, a shell command run there or naming a path there, or a script handed one. Writing there never asks, so each run is answered on its own. Deletes never offer `a` |
+| `c`, then `Enter` | When the prompt offers it, allow changes to files in the named folder for this session. Files outside the chat still need permission to open. |
 | `n` / `Esc` | Don't run it. The agent is told you said no |
 | `Tab`, then `Enter` | Move through the choices and confirm the highlighted one, without a letter |
 
 The prompt never reads an answer out of a message you are typing. Anything typed
-while it is up stays in the message box. With text there, `y`, `a` and `n` are
+while it is up stays in the message box. With text there, `y`, `a`, `c` and `n` are
 typed like any other letter, and `Tab` then `Enter` (or `Esc` to deny) answers.
 With the box empty, a `y` or `n` that starts a word is typed too; pressed on its
 own it answers a moment later, or at once with `Enter`. Send the message once
@@ -1153,9 +1154,15 @@ RUNS CODE  Run this command?
 
 The first line is a risk badge — `READ`, `WRITE`, `RUNS CODE` or
 `DESTRUCTIVE` — and the question. A prompt to let GAIA into a file or folder
-outside the chat's folders is headed `ACCESS`. Saving files there is one `WRITE`
-prompt for the files of one step, listing each one; **a** then covers new files
-directly in that folder for the session, and a file already there still asks. Tools GAIA knows get a plain question (`Run
+outside the chat's folders is headed `ACCESS`. When GAIA saves new files there,
+one `WRITE` prompt lists the files from that step. **a** then **Enter** covers
+new files directly in that folder for this session. When a daemon prompt also
+offers **c**, choose **c** then **Enter** to allow changes in that folder.
+Outside the chat's folders, that covers new files and files you approved for
+changes. Opening or changing another file already there still asks. **Backspace**
+clears the highlight before you confirm either grant.
+
+Tools GAIA knows get a plain question (`Run
 this command?`, `Write this file?`, `Install this skill?`); any other tool reads
 `Allow <tool>?`. A `DESTRUCTIVE` prompt adds a warning line under the call.
 

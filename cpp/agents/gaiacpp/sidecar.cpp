@@ -1490,9 +1490,12 @@ private:
             browserSummary =
                 url.empty() ? "Wait for sign-in in GAIA Browser" : "Open " + url + " in GAIA Browser for sign-in";
         }
-        const bool exportText = tool == "file_write" && args.contains("from_document");
+        const bool fileChange = tool == "file_write" || tool == "file_edit" || tool == kWriteFilesPrompt;
+        const auto fileText = fileChange ? fileApprovalText(tool, args) : std::pair<std::string, std::string>{};
         const std::string summary = shell                     ? "Run: " + visible(args.value("command", ""), Shown::Command)
-                                    : pathAccess || tool == kWriteFilesPrompt || standalone || isDesktopTool(tool) || exportText || tool == "download_file" || tool == "add_watch_directory" || tool == "summarize_document"
+                                    : fileChange              ? fileText.first
+                                    : pathAccess || standalone || isDesktopTool(tool) || tool == "download_file" ||
+                                          tool == "add_watch_directory" || tool == "summarize_document"
                                         ? approvalSummary(tool, args)
                                     : tool == "web_fetch"     ? forwardingQuestion(args)
                                     : !browserSummary.empty() ? browserSummary
@@ -1505,6 +1508,7 @@ private:
                    {"summary", summary},
                    {"confirm_id", confirmId},
                    {"args", args}};
+        if (!fileText.second.empty()) ev["full_summary"] = fileText.second;
         if (personal) ev["needs_person"] = true;
         if (!pathAccess) {
             ev["risk"] = toolRisk(tool);

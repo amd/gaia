@@ -222,6 +222,7 @@ ML_EXCLUDES = [
 EXCLUDES = [
     "gaia_reference",
     "gaiapy.export_openapi",
+    "gaiapy._api_models",
     *ML_EXCLUDES,
     *GPL_EXCLUDES,
     *LGPL_EXCLUDES,

@@ -3,9 +3,11 @@
 
 #include "settings.h"
 
+#include <fstream>
+#include <iostream>
 #include <stdexcept>
 
-#include "gaia/types.h"
+#include "path_utils.h"
 
 namespace gaia {
 
@@ -26,6 +28,7 @@ constexpr SettingInfo kSettings[] = {
     {Setting::MaxHelpers, "GAIA_MAX_HELPERS", "", false, "Most helpers a turn may start, 0 to 64"},
     {Setting::GaiaCtxSize, "GAIA_CTX_SIZE", "", false, "Context window for local models; GAIA_CONTEXT_SIZE wins"},
     {Setting::MemoryDisabled, "GAIA_MEMORY_DISABLED", "", false, "1 turns memory off"},
+    {Setting::DynamicTools, "GAIA_DYNAMIC_TOOLS", "", false, "0 lists all eligible tools in each new session"},
     {Setting::TurnLog, "GAIA_TURN_LOG", "", false, "File gaiacpp appends one line per turn to"},
     {Setting::StepLog, "GAIA_STEP_LOG", "", false, "File gaiacpp appends one line per step to"},
     {Setting::Learning, "GAIA_LEARNING", "", false, "1 turns skill learning on"},
@@ -71,6 +74,25 @@ const SettingInfo& settingInfo(Setting s) {
 std::string setting(Setting s) {
     const SettingInfo& info = settingInfo(s);
     return getEnvVar(info.name, info.fallback);
+}
+
+json readGaiaConfig() {
+    const std::filesystem::path path = paths::configFile();
+    std::error_code ec;
+    if (path.empty() || !std::filesystem::is_regular_file(path, ec)) return json::object();
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        std::cerr << "[GAIA] Warning: could not read GAIA config at " << path.u8string()
+                  << "; using default settings." << std::endl;
+        return json::object();
+    }
+    json parsed = json::parse(in, nullptr, false);
+    if (parsed.is_discarded() || !parsed.is_object()) {
+        std::cerr << "[GAIA] Warning: ignoring malformed GAIA config at " << path.u8string()
+                  << "; using default settings." << std::endl;
+        return json::object();
+    }
+    return parsed;
 }
 
 EnvSettings EnvSettings::read() {

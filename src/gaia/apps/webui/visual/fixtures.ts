@@ -7,6 +7,7 @@
  */
 
 import type { Locator, Page, Route } from '@playwright/test';
+import { harnessParts } from '../src/test/harnessModes';
 
 /** Every snapshot sees the same afternoon, so "Today" and relative times hold. */
 export const NOW = new Date('2026-10-16T15:00:00Z');
@@ -309,12 +310,6 @@ export async function withoutGaiacpp(page: Page): Promise<void> {
 
 type HarnessMode = 'light' | 'balanced' | 'full';
 
-const HARNESS_MODES: Record<HarnessMode, Record<string, boolean>> = {
-    light: { memory: false, document_search: false, image_reading: false, web: true, skills: false, media: false, helpers: false, full_model_server: false },
-    balanced: { memory: true, document_search: true, image_reading: true, web: true, skills: true, media: false, helpers: false, full_model_server: false },
-    full: { memory: true, document_search: true, image_reading: true, web: true, skills: true, media: true, helpers: true, full_model_server: true },
-};
-
 /**
  * GET /api/harness: *mode* chosen by the user, with *overrides*, on the native
  * agent and a 64 GB PC running Qwen3.5 4B (which has a text-only build) unless *over* says otherwise.
@@ -325,18 +320,9 @@ export function harness(mode: HarnessMode, overrides: Record<string, boolean> = 
     const textBuild = over.image_reading_available ?? true;
     const modeSaved = { light: textBuild ? 2930 : 1870, balanced: 1090, full: 0 };
     return {
-        mode, overrides,
+        ...harnessParts(mode, overrides),
         auto: false, auto_reason: null, recommended: 'full', recommended_reason: 'ram', ram_gb: 64,
-        chat_model: 'Qwen3.5 4B', image_reading_available: true, embedder_mb: 780,
-        parts: { ...HARNESS_MODES[mode], ...overrides },
-        part_ids: ['memory', 'document_search', 'image_reading', 'web', 'skills', 'media', 'helpers', 'full_model_server'],
-        modes: HARNESS_MODES,
-        applies_to: {
-            memory: ['gaiapy', 'gaiacpp'], document_search: ['gaiapy', 'gaiacpp'], image_reading: ['gaiapy', 'gaiacpp'],
-            web: ['gaiapy', 'gaiacpp'], skills: ['gaiapy', 'gaiacpp'],
-            media: ['gaiapy', 'gaiacpp'], helpers: ['gaiacpp'], full_model_server: ['gaiapy', 'gaiacpp'],
-        },
-        harness: 'gaiacpp',
+        chat_model: 'Qwen3.5 4B', image_reading_available: true,
         saved_mb: modeSaved[mode],
         mode_saved_mb: modeSaved,
         busy: false,

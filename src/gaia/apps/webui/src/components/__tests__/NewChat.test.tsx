@@ -879,7 +879,7 @@ describe('NewChat when the chosen gaiacpp cannot start', () => {
 
         expect(await screen.findByRole('button', { name: 'Download Fast and light again' })).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Use Full-featured' })).toBeNull();
-        // Nothing is switched until the user picks it.
+        // Recovery never changes the saved settings.
         expect(api.updateSettings).not.toHaveBeenCalled();
     });
 
@@ -913,6 +913,36 @@ describe('NewChat when the chosen gaiacpp cannot start', () => {
         expect(await screen.findByText("Fast and light can't be downloaded here: gaiacpp is not built for this kind of PC")).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: /Download Fast and light/ })).not.toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Use Full-featured' })).toBeNull();
+    });
+
+    it('rechecks the agent after a manual repair, keeping the draft for the user to send', async () => {
+        vi.mocked(api.getAgentPrograms).mockResolvedValue(programs({ can_download: false, unavailable_code: 'custom_build' }));
+        const onSend = vi.fn().mockResolvedValue(undefined);
+        render(<NewChat onSend={onSend} />);
+        const retry = await screen.findByRole('button', { name: 'Try again' });
+        const box = screen.getByLabelText('Message');
+        fireEvent.change(box, { target: { value: 'summarize my notes' } });
+        fireEvent.keyDown(box, { key: 'Enter' });
+        vi.mocked(api.getStartScreen).mockResolvedValue(START);
+
+        fireEvent.click(retry);
+
+        await waitFor(() => expect(screen.queryByText(/isn't on this PC/)).toBeNull());
+        expect(box).toHaveValue('summarize my notes');
+        expect(onSend).not.toHaveBeenCalled();
+        expect(api.startAgentDownload).not.toHaveBeenCalled();
+        expect(api.updateSettings).not.toHaveBeenCalled();
+    });
+
+    it('can offer the download after retrying a failed release check', async () => {
+        vi.mocked(api.getAgentPrograms).mockRejectedValueOnce(new Error('offline'));
+        render(<NewChat onSend={vi.fn()} />);
+
+        fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+
+        expect(await screen.findByRole('button', { name: 'Download Fast and light again' })).toBeInTheDocument();
+        expect(screen.queryByText(/offline/)).toBeNull();
+        expect(api.startAgentDownload).not.toHaveBeenCalled();
     });
 
     it("words a known download problem in the UI's own terms, not the server's English", async () => {

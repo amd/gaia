@@ -1905,6 +1905,8 @@ TEST_F(GaiacppSidecar, ApprovalAllowRunsDenySkipsAndStaleOrUnknownIdsAreRejected
     EXPECT_EQ(c1["tool_label"], "file_write");
     EXPECT_EQ(c1["risk"], "write");
     EXPECT_EQ(c1["args"]["content"], "AAA");
+    EXPECT_NE(c1.value("summary", "").find("allowed.txt"), std::string::npos);
+    EXPECT_NE(c1.value("summary", "").find("AAA"), std::string::npos);
     EXPECT_EQ(c1.value("always_scope", ""), "changes to files in " + work_.string()) << c1.dump();
     EXPECT_TRUE(c1["summary"].is_string());
     ASSERT_TRUE(c1["confirm_id"].is_string() && !c1["confirm_id"].get<std::string>().empty()) << c1.dump();
@@ -2008,6 +2010,44 @@ json grantKeys(const json& body) {
 }
 
 // The Agent UI leaves the time a turn waited on its user out of "Answered in"; it reads that off final.performance.
+TEST_F(GaiacppSidecar, FileCardsPreviewTheProposedTextWithoutReadingTheTarget) {
+    const auto file = work_ / "draft.txt";
+    const auto appendTarget = work_ / "append.txt";
+    std::ofstream(file) << "original";
+    std::ofstream(appendTarget) << "PRIVATE_LAST_LINE";
+    const std::string after = std::string(5000, 'b') + "edited";
+    mock().pushResponse(toolReply("file_edit", {{"path", file.string()}, {"old_string", "original"},
+                                                {"new_string", after}}));
+    auto append = writeArgs(appendTarget, "addition");
+    append["append"] = true;
+    mock().pushResponse(toolReply("file_write", append));
+    mock().pushResponse(answerReply("No changes."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const std::string run = "run-review";
+    Turn t(port_, queryBody(run, "revise a file", {{"session_id", "review"},
+                                                  {"allowed_paths", json::array({work_.string()})}}));
+    for (const std::string action : {"file_edit", "file_write"}) {
+        const auto& target = action == "file_edit" ? file : appendTarget;
+        auto card = t.waitEvent([&](const json& e) { return isConfirmFor(e, target) && e.value("action", "") == action; });
+        ASSERT_TRUE(card) << t.describe();
+        const auto summary = card->value("summary", "");
+        EXPECT_NE(summary.find(target.filename().string()), std::string::npos);
+        EXPECT_EQ(card->dump().find("PRIVATE_LAST_LINE"), std::string::npos);
+        if (action == "file_edit") {
+            EXPECT_NE(summary.find("original"), std::string::npos);
+            EXPECT_NE(card->value("full_summary", "").find("edited"), std::string::npos);
+        } else {
+            EXPECT_NE(summary.find("addition"), std::string::npos);
+        }
+        const auto response = decide(run, "deny", card->at("confirm_id").get<std::string>());
+        ASSERT_TRUE(response);
+        ASSERT_EQ(response->status, 200);
+    }
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    EXPECT_EQ(readFile(file), "original");
+    EXPECT_EQ(readFile(appendTarget), "PRIVATE_LAST_LINE");
+}
+
 TEST_F(GaiacppSidecar, TheFinalEventSaysHowLongTheTurnWaitedOnItsUser) {
     const fs::path file = work_ / "waited.txt";
     mock().pushResponse(toolReply("file_write", writeArgs(file, "hi")));

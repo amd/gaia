@@ -1768,16 +1768,26 @@ esac
     assert "private-cli-output" not in str(turn.events)
 
 
-def test_bookmark_interoperates_with_python_index_and_requires_consent(pc):
+@pytest.fixture
+def saved_memory_pc(pc):
+    """Exercise persistent tools only inside this test's private GAIA home."""
+    _, common = pc
+    # CI disables cross-chat storage globally. Enable it only for these child
+    # processes so each test can check consent and then revoke it with --no-memory.
+    common["env"]["GAIA_MEMORY_DISABLED"] = "0"
+    common["args"] = ["--no-web", "--no-skills", "--full-access"]
+    return pc
+
+
+def test_bookmark_interoperates_with_python_index_and_requires_consent(saved_memory_pc):
     from gaia.filesystem.index import FileSystemIndexService
 
-    work, common = pc
+    work, common = saved_memory_pc
     (work / "notes.txt").write_text("content stays private", encoding="utf8")
     legacy = FileSystemIndexService(
         str(Path(common["env"]["GAIA_HOME"]) / "file_index.db")
     )
     legacy.add_bookmark(str(work), label="Private project")
-    common["args"] = ["--no-web", "--no-skills", "--full-access"]
     decisions = iter(["deny", "allow", "allow"])
     asked = []
 
@@ -1786,12 +1796,13 @@ def test_bookmark_interoperates_with_python_index_and_requires_consent(pc):
         return next(decisions)
 
     with Session(on_confirmation=confirm, **common) as agent:
-        agent.ask("bookmark my notes", timeout=120)
+        denied = agent.ask("bookmark my notes", timeout=120)
+        assert len(asked) == 1, denied.answer
         assert len(legacy.list_bookmarks()) == 1
         agent.clear_history()
         turn = agent.ask("bookmark my notes", timeout=120)
         saved = {item["path"]: item["label"] for item in legacy.list_bookmarks()}
-        assert saved[str((work / "notes.txt").resolve())] == "My notes", turn.answer
+        assert saved.get(str((work / "notes.txt").resolve())) == "My notes", turn.answer
     with Session(on_confirmation=confirm, **common) as agent:
         turn = agent.ask("show my bookmarks", timeout=120)
         assert (
@@ -1807,15 +1818,14 @@ def test_bookmark_interoperates_with_python_index_and_requires_consent(pc):
         assert len(asked) == 3
 
 
-def test_saved_scratchpad_reopens_python_tables_with_fresh_consent(pc):
+def test_saved_scratchpad_reopens_python_tables_with_fresh_consent(saved_memory_pc):
     from gaia.scratchpad.service import ScratchpadService
 
-    _, common = pc
+    _, common = saved_memory_pc
     path = Path(common["env"]["GAIA_HOME"]) / "scratchpad.db"
     legacy = ScratchpadService(str(path))
     legacy.create_table("ledger", "item TEXT, amount REAL")
     legacy.insert_rows("ledger", [{"item": "paper", "amount": 20.25}])
-    common["args"] = ["--no-web", "--no-skills", "--full-access"]
     asked = []
     decisions = iter(["deny", "allow", "allow"])
 
@@ -1824,8 +1834,8 @@ def test_saved_scratchpad_reopens_python_tables_with_fresh_consent(pc):
         return next(decisions)
 
     with Session(on_confirmation=confirm, **common) as agent:
-        agent.ask("append to saved ledger", timeout=120)
-        assert len(asked) == 1 and "ledger" in asked[0]["summary"]
+        denied = agent.ask("append to saved ledger", timeout=120)
+        assert len(asked) == 1 and "ledger" in asked[0]["summary"], denied.answer
         assert legacy.row_count("ledger") == 1
         agent.clear_history()
         response = agent.ask("append to saved ledger", timeout=120)
@@ -1914,6 +1924,41 @@ def test_the_environment_is_not_changed_for_the_caller(pc):
     before = dict(os.environ)
     run("please say hello", timeout=120, **common)
     assert dict(os.environ) == before
+
+
+@pytest.mark.parametrize(
+    "saved, override, dynamic",
+    [
+        (None, None, True),
+        (False, None, False),
+        (True, False, False),
+        (False, True, True),
+    ],
+)
+def test_sdk_dynamic_tools_uses_saved_setting_unless_overridden(
+    pc, monkeypatch, saved, override, dynamic
+):
+    """The SDK and UI preference control the native session's real tool list."""
+    import gaiapy
+
+    work, common = pc
+    monkeypatch.delenv("GAIA_DYNAMIC_TOOLS", raising=False)
+    env = common["env"]
+    config = Path(env["GAIA_HOME"]) / "config.json"
+    env.update(GAIA_CONFIG_FILE=str(config), GAIA_FEATURE_TIER="full")
+    if saved is not None:
+        config.write_text(json.dumps({"dynamic_tools": saved}), encoding="utf-8")
+    with gaiapy.GaiaAgent(
+        binary=common["binary"],
+        model_id=MODEL,
+        env=env,
+        working_directory=work,
+        dynamic_tools=override,
+    ) as agent:
+        tools = agent.get_tools_info()
+        assert tools["file_read"]["listed"]
+        assert tools["search_tools"]["listed"]
+        assert any(not tool["listed"] for tool in tools.values()) is dynamic
 
 
 def test_public_sdk_and_registry_use_the_native_session(pc, monkeypatch):

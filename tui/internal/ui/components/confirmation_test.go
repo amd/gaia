@@ -1095,6 +1095,7 @@ func TestTabWalksTheChoices(t *testing.T) {
 	enter := tea.KeyMsg{Type: tea.KeyEnter}
 
 	scoped := NewConfirmationModel("r", "run_shell_command", "x", "").WithLiveChannel("c", "pwd")
+	folder := NewConfirmationModel("r", "file_write", "x", "").WithLiveChannel("c", "new files in /out").WithChangesScope("changes to files in /out")
 	unscoped := NewConfirmationModel("r", "run_shell_command", "x", "")
 	for _, tc := range []struct {
 		name string
@@ -1102,6 +1103,7 @@ func TestTabWalksTheChoices(t *testing.T) {
 		want []ConfirmState
 	}{
 		{"scoped", scoped, []ConfirmState{ConfirmationApproved, ConfirmationAlways, ConfirmationDenied, ConfirmationApproved}},
+		{"folder", folder, []ConfirmState{ConfirmationApproved, ConfirmationAlways, ConfirmationDenied, ConfirmationAlwaysChanges, ConfirmationApproved}},
 		{"unscoped", unscoped, []ConfirmState{ConfirmationApproved, ConfirmationDenied, ConfirmationApproved}},
 	} {
 		m := tc.m
@@ -1112,6 +1114,27 @@ func TestTabWalksTheChoices(t *testing.T) {
 				t.Errorf("%s: tab %d then Enter -> %v, want %v", tc.name, i+1, decided.State(), want)
 			}
 		}
+	}
+}
+
+func TestFolderGrantIsNeverConfirmedWhenItsLabelIsHidden(t *testing.T) {
+	m := NewConfirmationModel("r", "file_write", "new file /out/a.txt", "").
+		WithLiveChannel("c", "new files in /out").WithChangesScope("changes to files in /out")
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")})
+	if !m.Chosen() {
+		t.Fatal("c did not select a visible grant")
+	}
+	m.SetWidth(32)
+	m.SetMaxRows(5)
+	if m.OffersGrant("c") || strings.Contains(stripANSI(m.View()), "c always") {
+		t.Errorf("screen too small to show the grant:\n%s", m.View())
+	}
+	if _, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter}); cmd != nil {
+		t.Fatal("after a resize Enter confirmed a hidden folder grant")
+	}
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if msg := cmd().(ConfirmationDecidedMsg); msg.Approved || msg.Always || msg.AlwaysChanges {
+		t.Fatal("Esc must deny even when a folder grant was highlighted")
 	}
 }
 

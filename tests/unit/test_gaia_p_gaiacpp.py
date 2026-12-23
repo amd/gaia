@@ -35,6 +35,9 @@ def home(tmp_path, monkeypatch):
     gaia_home = tmp_path / "gaia-home"
     gaia_home.mkdir()
     monkeypatch.setenv("GAIA_HOME", str(gaia_home))
+    # Use a stable full profile for argv tests. The stand-in binary cannot
+    # answer a --help probe on machines that auto-select a smaller profile.
+    monkeypatch.setenv("GAIA_HARNESS_RAM_GB", "64")
     monkeypatch.setattr("gaia.config.GAIA_CONFIG_FILE", gaia_home / "config.json")
     monkeypatch.delenv(fetch.NATIVE_FLAGSHIP_PATH_ENV, raising=False)
     monkeypatch.delenv("GAIA_MODEL_ID", raising=False)
@@ -194,6 +197,28 @@ def test_a_plain_p_passes_nothing_gaiacpp_was_not_asked_for(
 ):
     assert _main(monkeypatch, ["-p", "hi"]) == 0
     assert started == [[str(gaiacpp), "-p", "--", "hi"]]
+
+
+def test_a_low_ram_launch_keeps_explicit_helper_limits(monkeypatch, gaiacpp, started):
+    monkeypatch.setenv("GAIA_HARNESS_RAM_GB", "8")
+    supported = {
+        "--no-memory",
+        "--no-documents",
+        "--no-vision",
+        "--no-skills",
+        "--no-media",
+        "--max-helpers",
+        "--no-full-model-server",
+    }
+    monkeypatch.setattr(fetch, "native_flagship_flags", lambda binary: supported)
+    assert _main(monkeypatch, ["-p", "hi", "--max-helpers", "2"]) == 0
+    (argv,) = started
+    assert argv[0] == str(gaiacpp) and argv[-2:] == ["--", "hi"]
+    assert supported.issubset(argv)
+    assert (
+        argv.count("--max-helpers") == 1
+        and argv[argv.index("--max-helpers") + 1] == "2"
+    )
 
 
 def test_the_model_server_is_started_first_without_loading_a_model(

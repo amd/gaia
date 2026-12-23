@@ -8,6 +8,7 @@ on:
     branches: ["main"]
     paths:
       - 'src/gaia/apps/webui/**'
+      - 'src/gaia/harness_modes.json'
       # The coverage-by-area scripts and bot-PR workflow these lanes run.
       - 'util/coverage_areas.py'
       - 'util/coverage_ratchet.py'
@@ -36,6 +37,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - 'src/gaia/apps/webui/**'
+      - 'src/gaia/harness_modes.json'
       # The coverage-by-area scripts and bot-PR workflow these lanes run.
       - 'util/coverage_areas.py'
       - 'util/coverage_ratchet.py'
@@ -177,6 +179,7 @@ jobs:
 
       # Also runs src/types/apiContract.ts, the hand-written vs generated API type drift guard.
       - name: Type-check
+        shell: bash
         working-directory: src/gaia/apps/webui
         run: |
           npx tsc --noEmit

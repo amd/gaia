@@ -17,7 +17,7 @@ const NAME = agentName(ID);
 
 interface Props {
     problem: AgentProblem;
-    /** Ask for the agent again, after a download. */
+    /** Ask for the agent again, after a download or a manual repair. */
     onRetry: () => void;
     /** A message was sent while the agent can't start; it stayed in the box. */
     kept?: boolean;
@@ -33,33 +33,31 @@ interface Props {
 export function AgentRecovery({ problem, onRetry, kept = false, onBusy, nested = false }: Props) {
     const t = useT();
     const [open, setOpen] = useState(false);
-    const [program, setProgram] = useState<AgentProgram | null>(null);
+    // Undefined while checking, null when an older server omits gaiacpp.
+    const [program, setProgram] = useState<AgentProgram | null>();
+    const [revision, refresh] = useState(0);
     const [checkError, setCheckError] = useState<Param | null>(null);
     const [retrying, setRetrying] = useState(false);
-    const live = useRef(true);
-    const retryRef = useRef(onRetry);
-    retryRef.current = onRetry;
 
     const { job, start, follow, interrupted } = useAgentDownload(() => {
-        if (!live.current) return;
         setRetrying(true);
-        retryRef.current();
+        onRetry();
     });
 
     useEffect(() => {
-        live.current = true;
+        let live = true;
         api.getAgentPrograms()
             .then((listing) => {
-                if (!live.current) return;
+                if (!live) return;
                 setProgram(listing.programs.find((p) => p.id === ID) ?? null);
                 follow(listing.download);
             })
             .catch((err: unknown) => {
                 log.api.warn('Could not read whether gaiacpp can be downloaded', err);
-                if (live.current) setCheckError(requestErrorParam(err));
+                if (live) setCheckError(requestErrorParam(err));
             });
-        return () => { live.current = false; };
-    }, [follow]);
+        return () => { live = false; };
+    }, [follow, revision]);
 
     // A fresh answer that still names a problem ends the wait, so the buttons work again.
     useEffect(() => setRetrying(false), [problem]);
@@ -70,6 +68,19 @@ export function AgentRecovery({ problem, onRetry, kept = false, onBusy, nested =
     busyRef.current = onBusy;
     useEffect(() => busyRef.current?.(busy), [busy]);
     const canDownload = program?.can_download === true;
+    const idle = !job || job.state === 'idle';
+    // Setup already has Test again. In chat the recovery card replaces the
+    // original retry, even when the download service itself is unreachable.
+    const checked = program !== undefined || checkError !== null;
+    const canRetry = !nested && (job?.state === 'done' || (idle && checked && !canDownload));
+    const retry = () => {
+        if (idle) {
+            setCheckError(null);
+            setProgram(undefined);
+            refresh((v) => v + 1);
+        }
+        onRetry();
+    };
     const reason: Param | null = !program || program.can_download
         ? null
         : program.unavailable_code ? ref(WHY[program.unavailable_code]) : program.unavailable_reason;
@@ -91,9 +102,14 @@ export function AgentRecovery({ problem, onRetry, kept = false, onBusy, nested =
                 </p>
             )}
             <div className="agent-recovery-actions">
-                {canDownload && !job && (
+                {canDownload && idle && (
                     <button type="button" className={nested ? 'btn-primary' : 'btn-secondary'} onClick={() => void start()} disabled={busy}>
                         <Download size={13} aria-hidden="true" /> {t('newChat.agent.downloadAgain', { name: NAME })}
+                    </button>
+                )}
+                {canRetry && (
+                    <button type="button" className="btn-secondary" onClick={retry} disabled={busy}>
+                        {t('newChat.tryAgain')}
                     </button>
                 )}
             </div>

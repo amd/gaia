@@ -83,11 +83,11 @@ class build_py(_build_py):
     """Include repository starter skills in wheels built from a checkout."""
 
     def find_package_modules(self, package, package_dir):
-        # Schema regeneration introspects the historical routes in the checkout.
+        # The native schema exporter and its types run only from a checkout.
         return [
             item
             for item in super().find_package_modules(package, package_dir)
-            if item[:2] != ("gaiapy", "export_openapi")
+            if item[:2] not in {("gaiapy", "export_openapi"), ("gaiapy", "_api_models")}
         ]
 
     def run(self) -> None:

@@ -48,6 +48,25 @@ func copyProgram(t *testing.T, src, dst string) {
 	}
 }
 
+// The test removes the user's PATH, so a dynamic Windows build needs its local libraries too.
+func copyNativeProgram(t *testing.T, src, dst string) {
+	t.Helper()
+	copyProgram(t, src, dst)
+	if runtime.GOOS != "windows" {
+		return
+	}
+	entries, err := os.ReadDir(filepath.Dir(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.Type().IsRegular() && strings.EqualFold(filepath.Ext(name), ".dll") {
+			copyProgram(t, filepath.Join(filepath.Dir(src), name), filepath.Join(filepath.Dir(dst), name))
+		}
+	}
+}
+
 // shot saves the screen for one stage when shotsEnv asks for it.
 func (l *liveTUI) shot(name string) {
 	l.t.Helper()
@@ -108,7 +127,7 @@ func TestAgentProgramSwitchEndToEnd(t *testing.T) {
 		}
 		nativeSource = mock
 	}
-	copyProgram(t, nativeSource, nativePath)
+	copyNativeProgram(t, nativeSource, nativePath)
 
 	// gaiacpp's gate asks the model server whether its default model is on disk.
 	lemonadeStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

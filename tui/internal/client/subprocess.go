@@ -620,7 +620,7 @@ func (s *SubprocessClient) Send(ctx context.Context, query string) (<-chan inter
 			var evt interface{}
 			var perr error
 			if s.canonical {
-				evt = event.ParseCanonicalEvent(line)
+				evt = event.ParseCanonicalStdioEvent(line)
 			} else {
 				evt, perr = event.ParseEvent(line)
 			}
@@ -842,6 +842,9 @@ func (s *SubprocessClient) Respond(ctx context.Context, requestID, value string)
 // RespondToolPermission delivers the user's yes/no/always decision to the
 // agent thread parked on the prompt.
 func (s *SubprocessClient) RespondToolPermission(confirmID string, decision PermissionDecision) error {
+	if decision == PermissionAlwaysChanges {
+		return fmt.Errorf("the folder changes grant requires the HTTP sidecar, nothing was sent")
+	}
 	fields := map[string]interface{}{
 		controlKey: "tool_decision",
 		"decision": string(decision),

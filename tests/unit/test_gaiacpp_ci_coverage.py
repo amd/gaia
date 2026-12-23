@@ -212,12 +212,14 @@ def test_native_contract_inputs_trigger_the_suite_and_run_all_modules():
         "tests/unit/test_gaia_p_gaiacpp.py",
         "tests/unit/test_gaia_chat_relay.py",
         "tests/unit/test_gaiacpp_client.py",
+        "tests/unit/test_native_launch_settings.py",
         "tests/integration/test_gaiacpp_client.py",
         "tests/integration/test_messaging_bridge_gaiacpp.py",
         "tests/integration/test_gaia_p_other_model_server.py",
         "tests/integration/test_gaiacpp_memory_contract.py",
     }
     assert suites <= set(step["run"].split())
+    assert "python -m gaiapy.export_openapi --check" in step["run"]
     for event in ("push", "pull_request"):
         paths = set(_triggers("build_agents.yml")[event]["paths"])
         assert suites <= paths
@@ -229,6 +231,7 @@ def test_native_contract_inputs_trigger_the_suite_and_run_all_modules():
             "src/gaia/daemon/**",
             "src/gaia/ui/sidecar/**",
             "hub/agents/gaia/python/pyproject.toml",
+            "hub/agents/gaia/python/openapi.gaia.json",
             "hub/agents/gaia/python/gaiapy/**",
             "hub/skills/**",
             "docs/cpp/gaia-agent.mdx",
@@ -282,6 +285,12 @@ def test_a_change_on_the_python_side_of_the_seam_runs_the_contract_suite():
         assert path in paths, f"{path} no longer triggers the contract suite"
 
 
+@pytest.mark.parametrize("event", ["push", "pull_request"])
+def test_electron_tracks_the_shared_harness_modes(event):
+    paths = _triggers("test_electron.yml")[event]["paths"]
+    assert "src/gaia/harness_modes.json" in paths
+
+
 # ── the terminal UI ──
 
 
@@ -315,10 +324,22 @@ def test_tui_launches_the_binary_from_its_own_commit(lane):
     assert FIND_BUILT_GAIACPP in step["run"]
     assert "GAIA_TEST_GAIACPP=" in step["run"]
     assert "pipefail" in step["run"]
+    assert "GAIA_E2E_PYTHON=" in step["run"]
+    go_tests = REPO_ROOT / "tui" / "test"
+    functions = {
+        name
+        for source in go_tests.glob("*_test.go")
+        for name in re.findall(
+            r"^func (Test\w+)\(", source.read_text(encoding="utf-8"), re.M
+        )
+    }
     for name in (
+        "TestColdStartThroughTheRealGaiaDaemonStart",
         "TestAgentProgramSwitchEndToEnd",
-        "TestNativeAgentUsesGaiasOwnServerAndAsksForAFolder",
+        "TestNativeAgentUsesGaiasOwnServerAndAsksBeforeAnOutsideWrite",
     ):
+        assert name in functions
+        assert name in step["run"].split(" | tee")[0]
         assert f"grep -q '^--- PASS: {name} " in step["run"]
     _loud(job, step)
 

@@ -209,25 +209,6 @@ std::string usersLlamacppArgs(const json* catalogEntry) {
     return detail::trim(raw->get<std::string>());
 }
 
-json readGaiaConfig() {
-    const std::filesystem::path path = paths::configFile();
-    std::error_code ec;
-    if (path.empty() || !std::filesystem::is_regular_file(path, ec)) return json::object();
-    std::ifstream in(path, std::ios::binary);
-    if (!in) {
-        std::cerr << "[Lemonade] Warning: could not read GAIA config at " << path.u8string()
-                  << "; using default load options." << std::endl;
-        return json::object();
-    }
-    json parsed = json::parse(in, nullptr, false);
-    if (parsed.is_discarded() || !parsed.is_object()) {
-        std::cerr << "[Lemonade] Warning: ignoring malformed GAIA config at " << path.u8string()
-                  << "; using default load options." << std::endl;
-        return json::object();
-    }
-    return parsed;
-}
-
 std::string preferredLlamacppBackend(const json& cfg) {
     const auto it = cfg.find("llamacpp_backend");
     if (it == cfg.end() || it->is_null() || !it->is_string()) return {};

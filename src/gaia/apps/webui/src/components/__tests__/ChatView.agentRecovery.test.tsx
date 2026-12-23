@@ -129,6 +129,23 @@ describe('an open chat whose agent could not start', () => {
         expect(screen.getByText(QUESTION)).toBeInTheDocument();
     });
 
+    it('can retry the failed turn after a manual repair when there is no download', async () => {
+        mockedApi.getAgentPrograms.mockResolvedValue({
+            ...PROGRAMS,
+            programs: [{ ...PROGRAMS.programs[0], can_download: false, unavailable_code: 'custom_build' }],
+        });
+        render(<ChatView sessionId={SESSION.id} />);
+        await screen.findByText(/Build gaiacpp first/);
+        expect(sends).toEqual([]);
+
+        fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+        await waitFor(() => expect(sends).toEqual([QUESTION]));
+        expect(replacedFrom()).toBe(41);
+        expect(api.startAgentDownload).not.toHaveBeenCalled();
+        expect(api.updateSettings).not.toHaveBeenCalled();
+    });
+
     it('offers nothing when the agent is not why the turn failed', async () => {
         mockedApi.getStartScreen.mockResolvedValue({ ...MISSING, skills_error: null, agent_problem: null });
         render(<ChatView sessionId={SESSION.id} />);

@@ -863,6 +863,12 @@ struct TierRig {
         return result;
     }
 
+    std::string state() const {
+        std::string info = "shell cwd " + shell->cwd() + ", changed variables:";
+        for (const auto& entry : shell->environment()) info += " " + entry.first;
+        return info;
+    }
+
     // "run", "ask" or "refuse", as the fixture names them.
     std::string verdict(const std::string& command) {
         const json result = run(command);
@@ -884,7 +890,7 @@ TEST(ShellTierTest, AgreesWithThePythonAgentOnTheSharedCases) {
     std::map<std::string, int> seen;
     for (const auto& c : rig.fixture["cases"]) {
         const std::string command = c["command"].get<std::string>();
-        EXPECT_EQ(rig.verdict(command), c["verdict"].get<std::string>()) << command;
+        EXPECT_EQ(rig.verdict(command), c["verdict"].get<std::string>()) << command << " (" << rig.state() << ")";
         ++seen[c["verdict"].get<std::string>()];
     }
     EXPECT_GT(seen["refuse"], 20);
@@ -914,7 +920,7 @@ TEST(ShellTierTest, AFolderWithNoCredentialFileIsStillReadAndSearched) {
         TierRig rig(mode);
         for (const char* command : {"cat clean/*", "grep -r a clean", "cat notes.txt"}) {
             const json ran = rig.run(command);
-            EXPECT_EQ(ran.value("exit_code", -1), 0) << command << ": " << ran.dump();
+            EXPECT_EQ(ran.value("exit_code", -1), 0) << command << ": " << ran.dump() << " (" << rig.state() << ")";
             EXPECT_EQ(rig.asked, 0) << command;
         }
     }
@@ -1003,7 +1009,7 @@ TEST(ShellTierTest, ADotFileAsksAndNothingElseDoes) {
     for (const char* command : {"cat ./notes.txt", "ls .", "ls ./sub", "ls sub/.", "ls -a"}) {
         const json ran = rig.run(command);
         EXPECT_EQ(rig.asked, 0) << command;
-        EXPECT_EQ(ran.value("exit_code", -1), 0) << command << ": " << ran.dump();
+        EXPECT_EQ(ran.value("exit_code", -1), 0) << command << ": " << ran.dump() << " (" << rig.state() << ")";
     }
 }
 

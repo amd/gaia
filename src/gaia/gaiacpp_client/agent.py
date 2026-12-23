@@ -65,9 +65,33 @@ class GaiaAgentConfig:
 
     memory_incognito: bool = False
     chunk_overlap: Optional[int] = None
+    dynamic_tools: Optional[bool] = None
+
+    def __post_init__(self) -> None:
+        self._validate_switches()
+
+    def _validate_switches(self) -> None:
+        for name in (
+            "use_claude",
+            "workspace_access",
+            "enable_memory",
+            "enable_web",
+            "enable_media",
+            "enable_skills",
+            "debug",
+            "memory_incognito",
+            "dynamic_tools",
+        ):
+            value = getattr(self, name)
+            if name == "dynamic_tools" and value is None:
+                continue
+            if not isinstance(value, bool):
+                raise TypeError(f"{name} must be a boolean")
 
     def session(self) -> Session:
         """Build the client without starting a process during registry discovery."""
+        # A caller can edit this mutable config between sessions.
+        self._validate_switches()
         args = []
         if self.claude_model is not None and not self.use_claude:
             raise ValueError("claude_model requires use_claude=True")
@@ -112,6 +136,8 @@ class GaiaAgentConfig:
             if enabled:
                 args.append(flag)
         env = self.env.copy()
+        if self.dynamic_tools is not None:
+            env.setdefault("GAIA_DYNAMIC_TOOLS", "1" if self.dynamic_tools else "0")
         # Keep the SDK's historical precedence. Per-session env overrides the
         # inherited environment, and both override the configuration fields.
         for key, value in (
@@ -218,6 +244,8 @@ class GaiaAgent:
         return result
 
     def set_workspace(self, enabled: bool) -> None:
+        if not isinstance(enabled, bool):
+            raise TypeError("enabled must be a boolean")
         self._start().set_workspace(enabled)
 
     def get_tools_info(self) -> Dict[str, Dict[str, Any]]:

@@ -58,7 +58,7 @@ describe('Test step, when the chat failed on gaiacpp', () => {
         expect(screen.getByRole('alert')).toHaveTextContent("Fast and light didn't answer the test chat");
     });
 
-    it('keeps the model message when the chat failed on the Python agent', () => {
+    it('keeps the model message for an older backend that omits the program', () => {
         show([passedModel, row('agent', 'failed', { subject: QWEN.id, kind: 'agent', error: 'got no answer' })]);
         expect(screen.getByText("GAIA's assistant didn't answer a test message.")).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Choose another model' })).toBeInTheDocument();
@@ -73,10 +73,22 @@ describe('Test step, when the chat failed on gaiacpp', () => {
         expect(await screen.findByRole('button', { name: 'Download Fast and light again' })).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Use Full-featured' })).toBeNull();
         expect(screen.getByRole('button', { name: 'Test again' })).toBeInTheDocument();
-        // One way to switch, not two, and the path stays behind Details.
+        // Recovery never offers another agent or exposes local paths in the chat.
         expect(screen.queryByRole('button', { name: 'Finish setup on Full-featured' })).not.toBeInTheDocument();
         expect(screen.queryByText(/Fast and light said:/)).not.toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Choose another model' })).not.toBeInTheDocument();
+    });
+
+    it('keeps a single setup retry when a manual repair is needed', async () => {
+        vi.mocked(api.getAgentPrograms).mockResolvedValue(withoutGaiacpp('Build gaiacpp first.'));
+        const detail = 'gaiacpp has not been built yet.';
+        const { onRetry } = show([passedModel, { ...failedOnNative, agent_error: detail, agent_problem: { code: 'gaiacpp_missing', detail } }]);
+
+        await screen.findByText(/Build gaiacpp first/);
+        expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+        await userEvent.click(screen.getByRole('button', { name: 'Test again' }));
+        expect(onRetry).toHaveBeenCalledTimes(1);
+        expect(api.startAgentDownload).not.toHaveBeenCalled();
     });
 
     it('downloads the missing gaiacpp on the button, then runs the test again', async () => {
