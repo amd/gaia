@@ -1693,6 +1693,8 @@ TEST(RewriteCmdNullRedirectsTest, LeavesEverythingElseAlone) {
              std::string("echo '2>nul'"),
              std::string("echo \\>nul"),
              std::string("echo hi >nul.txt"),
+             std::string("echo hi >nul'x'.txt"),
+             std::string("echo hi >nul\"x\""),
              std::string("ls 2>&1 >out.log"),
              std::string("cat <<<nul"),
              std::string("echo nul"),

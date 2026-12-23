@@ -3281,7 +3281,7 @@ std::string dropQuotedSentences(const std::string& text) {
 // `lead` is the text in front of the path of a passive claim.
 bool deniesPath(const std::string& lead) {
     static const std::regex denial(
-        R"((?:^|[^\w'-])(?:(?:no|neither|nor)\s+(?:(?:such|new|actual|extra|other|output)\s+)*(?:files?\s+)?)"
+        R"((?:^|[^\w'-])(?:(?:no|neither|nor|not\s+(?:a|any|the)|never\s+(?:a|any))\s+(?:(?:such|new|actual|extra|other|output)\s+)*(?:files?\s+)?)"
         R"((?:(?:named|called)\s+)?(?:[`"'*(]*[^\s`"'*,;]+\.\w+[`"'*)]*\s*(?:,\s*(?:(?:or|nor|and)\s+)?|(?:or|nor|and)\s+))*)"
         R"(|(?:whether|if)\s+(?:(?:the|a|any)\s+)?(?:file\s+)?)[`"'*(]*$)",
         std::regex::icase);
