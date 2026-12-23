@@ -26,7 +26,7 @@ def test_the_headless_reasoning_budget_is_read_from_the_code(tmp_path):
     root = _tree(tmp_path, {main: 'if (print) merged["reasoningBudget"] = 4321;'})
     assert gen.headless_reasoning_budget(root) == 4321
     _tree(tmp_path, {main: "// moved"})
-    with pytest.raises(SystemExit, match="reasoning budget"):
+    with pytest.raises(gen.TableError, match="reasoning budget"):
         gen.headless_reasoning_budget(root)
 
 
