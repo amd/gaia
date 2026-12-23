@@ -8,11 +8,14 @@
 #include <gaia/tool_registry.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include <gaia/memory_store.h>
 #include <gaia/session.h>
@@ -1839,3 +1842,31 @@ TEST_F(PrivateDataTest, AnExisting0644MemoryFileIsTightenedOnOpen) {
     EXPECT_EQ(modeOf(db), 0600u);
 }
 #endif
+
+TEST_F(AllowedToolsStoreTest, ConcurrentSavesAcrossInstancesStayValid) {
+    constexpr int kThreads = 8;
+    std::atomic<bool> start{false};
+    std::vector<std::thread> threads;
+    for (int i = 0; i < kThreads; ++i) {
+        threads.emplace_back([this, &start, i] {
+            AllowedToolsStore workerStore(storeDir.string());
+            while (!start.load()) std::this_thread::yield();
+            for (int j = 0; j < 10; ++j) {
+                workerStore.addAlwaysAllowed("tool_" + std::to_string(i) + "_" + std::to_string(j));
+            }
+        });
+    }
+    start.store(true);
+    for (auto& t : threads) t.join();
+
+    const fs::path file = storeDir / "allowed_tools.json";
+    ASSERT_TRUE(fs::exists(file));
+    std::ifstream in(file);
+    ASSERT_TRUE(in.is_open());
+    const json parsed = json::parse(in);
+    EXPECT_TRUE(parsed.contains("allowed_tools"));
+    EXPECT_TRUE(parsed["allowed_tools"].is_array());
+    for (const auto& entry : fs::directory_iterator(storeDir)) {
+        EXPECT_EQ(entry.path().filename().string().find(".tmp"), std::string::npos) << entry.path();
+    }
+}

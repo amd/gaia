@@ -84,6 +84,12 @@ public:
         bool screenshots = false;    // take_screenshot (off unless asked: privacy)
         // The shell this agent's commands run in; unset = one per process.
         std::shared_ptr<ShellSession> shell;
+        // Optional per-worker key mixed into the temp scratch directory name, so
+        // multiple agents running in one process never share spilled tool outputs.
+        std::string scratchScope;
+        // Pin this agent's turns to llama.cpp id_slot=0 (side calls to slot 1).
+        // Pooled workers disable this so they do not all collide on slot 0.
+        bool pinConversationSlot = true;
         // Read on every call, so a chat can flip them mid-turn. Unset = on.
         std::shared_ptr<std::atomic<bool>> internetOff;    // nothing that goes online runs
         std::shared_ptr<std::atomic<bool>> memoryOff;      // memory neither read nor written

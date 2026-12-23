@@ -5,12 +5,14 @@
 #include "gaia/json_utils.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <random>
 #include <set>
 #include <sstream>
 #include <iostream>
@@ -22,6 +24,7 @@
 #include "gaia/process.h"
 #include "gaia/secrets.h"
 #include "long_option.h"
+#include "replace_file.h"
 #include "text_util.h"
 #include "path_utils.h"
 #include "shell_words.h"
@@ -400,8 +403,12 @@ void AllowedToolsStore::save() const {
     for (const auto& name : allowed_) {
         j["allowed_tools"].push_back(name);
     }
-    // Write beside the file and rename, so a crash never leaves half a list.
-    const std::string tmp = filePath_ + ".tmp";
+    // Write beside the file with a unique temp name and rename, so a crash
+    // never leaves half a list and concurrent stores do not collide.
+    static const unsigned int processTag = std::random_device{}();
+    static std::atomic<unsigned long long> saves{0};
+    const std::string tmp =
+        filePath_ + ".tmp-" + std::to_string(processTag) + "-" + std::to_string(saves.fetch_add(1));
     try {
         makePrivateFile(tmp);
     } catch (const std::exception& e) {
@@ -412,15 +419,16 @@ void AllowedToolsStore::save() const {
         std::ofstream f(std::filesystem::u8path(tmp), std::ios::trunc);
         f << j.dump(2) << "\n";
         if (!f.flush()) {
+            f.close();
             std::cerr << "[gaia] warning: could not write allowed_tools store: " << tmp << "\n";
+            std::error_code ec;
+            std::filesystem::remove(std::filesystem::u8path(tmp), ec);
             return;
         }
     }
-    std::error_code ec;
-    std::filesystem::rename(std::filesystem::u8path(tmp), std::filesystem::u8path(filePath_), ec);
-    if (ec) {
-        std::cerr << "[gaia] warning: could not replace " << filePath_ << ": " << ec.message() << "\n";
-        std::filesystem::remove(std::filesystem::u8path(tmp), ec);
+    const std::string why = detail::replaceFile(std::filesystem::u8path(tmp), std::filesystem::u8path(filePath_));
+    if (!why.empty()) {
+        std::cerr << "[gaia] warning: could not replace " << filePath_ << ": " << why << "\n";
     }
 }
 

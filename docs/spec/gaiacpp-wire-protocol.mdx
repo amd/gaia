@@ -247,21 +247,23 @@ gaiacpp sends `context_usage` only after a counted model call, as on stdio. It d
 SERVE_KEY=$(openssl rand -hex 32) gaiacpp serve --port 0 --server-key-env SERVE_KEY
 ```
 
-Once bound it prints one line on stdout: `{"event": "ready", "url": "http://127.0.0.1:55884", "model": "…", "version": "…"}`.
+Pass `--workers N` (`1`–`64`, default `1`) to serve up to `N` independent conversations in parallel from one process, each with its own shell session and temp scratch folder (pass `--no-memory --no-documents` when requests should not share `memory.db` or hit separate in-memory document indexes). Pass `--max-queue M` (`0`–`256`, default `0`) to queue up to `M` extra requests when every worker is busy (`429 server_busy` once full; `409 agent_busy` when `M` is `0`).
+
+Once bound it prints one line on stdout: `{"event": "ready", "url": "http://127.0.0.1:55884", "model": "…", "version": "…", "workers": 1, "max_queue": 0}`.
 
 | Route | Reply |
 |---|---|
 | `POST /v1/chat/completions` | A `chat.completion`, or a stream with `stream: true` |
 | `GET /v1/models` | The agent's model |
 | `GET /v1/tools` | The agent's tools and their parameters |
-| `GET /health` | `status`, `version`, `model`, `tools` (the count), `busy`. No key needed |
+| `GET /health` | `status`, `version`, `model`, `tools` (the count), `busy`, `workers`, `busy_workers`, `queued`, `worker_stats` (per-worker `id`, `busy`, `requests`, `errors`, `total_tokens`, `last_duration_ms`). No key needed |
 | `POST /v1/tools/{name}` | Runs one tool directly; only with `--expose-tool-routes` |
 
 Every other route needs `Authorization: Bearer <key>` (401 otherwise). A `Host` that isn't loopback, or an `Origin` not allowed with `--allow-origin`, is 403. Errors are `{"error": {"message", "type", "code"}}`.
 
-The request carries the whole conversation; the server keeps nothing between requests. The last message must be from the user; client `tools`, `tool_calls`, images not sent as `data:` URLs and a body nested more than 256 levels deep are a 400. One completion runs at a time; a second is 409 `agent_busy`. A body over 32 MB is 413.
+The request carries the whole conversation; the server keeps nothing between requests. The last message must be from the user; client `tools`, `tool_calls`, images not sent as `data:` URLs and a body nested more than 256 levels deep are a 400. By default one completion runs at a time and a second is 409 `agent_busy`; with `--workers N`, up to `N` run in parallel, and with `--max-queue M` extra requests wait up to `M` deep before getting 429 `server_busy`. A body over 32 MB is 413.
 
-A successful reply has `finish_reason: "stop"` and a `gaia` object with `status`, `steps_taken` and `steps_limit`. **A turn that doesn't succeed is never a `stop`:** it is HTTP 500 with `type` `agent_error`, `code` the turn's status, and the agent's summary as `message`.
+A successful reply has `finish_reason: "stop"` and a `gaia` object with `status`, `worker`, `duration_ms`, `steps_taken` and `steps_limit` (included on the `finish_reason: "stop"` chunk when streaming). **A turn that doesn't succeed is never a `stop`:** it is HTTP 500 with `type` `agent_error`, `code` the turn's status, the agent's summary as `message`, and `gaia` carrying `status`, `worker`, `duration_ms`, `steps_taken`, and `usage`.
 
 With `stream: true`, content chunks carry the answer. Steps and tool activity arrive as chunks with an empty `delta` and a `gaia` field (`step`, `state`, `thought`, `goal`, `plan`, `tool_start`, `tool_end`, `answer_check`, `error`, `warning`). When the agent checks answers before accepting them (the flagship always does, and an unattended run does once), a reply's text is held until a tool starts or the turn ends, and only the accepted answer is sent: a draft the check sends back never reaches the client, and `answer_check` says only that a check runs, never what it found. The stream ends with a `finish_reason: "stop"` chunk, a usage chunk when `stream_options.include_usage` is set, and `data: [DONE]`. A failed turn sends one error frame and no `[DONE]`. A client that disconnects cancels the run.
 

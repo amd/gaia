@@ -83,7 +83,7 @@ GaiaAgent::GaiaAgent(const AgentConfig& config) : GaiaAgent(config, Options{}) {
 
 GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     : Agent(config), options_(options) {
-    setPinsConversationSlot(true);
+    setPinsConversationSlot(options_.pinConversationSlot);
     // An "always" answer lasts for this run: a saved one would outlive the chat that gave it.
     setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
     if (options_.skills) {
@@ -663,9 +663,10 @@ void GaiaAgent::registerTools() {
         // Run in the temp folder itself, the scratch folder would turn up among the user's files.
         const bool workingInTemp = fs::equivalent(fs::temp_directory_path(ec), fs::current_path(ec), ec) && !ec;
         if (options_.scratchDir && !workingInTemp) {
-            // One per process: runs side by side in a folder must not delete each other's saved results.
+            // One per process (or per worker when scratchScope is set): runs side by side must not share or delete each other's saved results.
             static const std::string kRun = "gaiacpp-run-" + std::to_string(std::random_device{}());
-            scratchDir_ = acquireScratchDir(kRun);
+            const std::string key = options_.scratchScope.empty() ? kRun : kRun + "-" + options_.scratchScope;
+            scratchDir_ = acquireScratchDir(key);
             setToolResultFolder(scratchDir_);
         }
     } else {
@@ -679,9 +680,11 @@ void GaiaAgent::registerTools() {
         // skipped for no-folder chats and still capped by GAIA_ALLOWED_PATHS via Workspace::addRoot().
         if (options_.scratchDir && !isNoFolderChat) {
             std::error_code anchorEc;
-            const std::string anchor = !options_.workspaceRoots.empty()
-                                           ? options_.workspaceRoots.front()
-                                           : fs::current_path(anchorEc).u8string();
+            const std::string baseAnchor = !options_.workspaceRoots.empty()
+                                               ? options_.workspaceRoots.front()
+                                               : fs::current_path(anchorEc).u8string();
+            const std::string anchor =
+                options_.scratchScope.empty() ? baseAnchor : baseAnchor + "#worker=" + options_.scratchScope;
             const std::string scratch = acquireScratchDir(anchor);
             if (!scratch.empty()) {
                 ws->addRoot(scratch);

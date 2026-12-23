@@ -59,9 +59,15 @@ struct ServerOptions {
     /// Maximum request body size in bytes (images arrive inline as base64).
     /// A larger body gets 413 however it is sent. run() refuses 0.
     size_t maxRequestBytes = 32u * 1024u * 1024u;
+
+    /// Maximum requests allowed to wait when every worker is busy.
+    /// 0 (default) rejects concurrent requests immediately with 409 `agent_busy`.
+    /// When > 0, extra requests wait up to this cap and get 429 `server_busy` once full.
+    /// run() refuses values above 256 (and pools above 64 workers).
+    size_t maxQueuedRequests = 0;
 };
 
-/// OpenAI-compatible server wrapping one Agent.
+/// OpenAI-compatible server wrapping one Agent or a pool of independent Agents.
 ///
 /// Endpoints:
 ///   POST   /v1/chat/completions  stateless multi-turn chat (stream + non-stream)
@@ -72,18 +78,24 @@ struct ServerOptions {
 ///   GET    /sessions             list sessions (when a store is set)
 ///   DELETE /sessions/:id         delete a session
 ///
-/// Each completion replaces the agent's history with the request's prior
-/// turns, so the agent is stateless across requests. One completion runs at a
-/// time; a concurrent one gets 409 `agent_busy`. A client that disconnects
-/// cancels its completion.
+/// Each completion replaces the checked-out worker's history with the request's
+/// prior turns, so the server is stateless across requests. Up to N completions
+/// run at once (one per worker); when all workers are busy, a request waits if
+/// maxQueuedRequests has room (429 `server_busy` when full), or gets 409
+/// `agent_busy` when maxQueuedRequests is 0. A client that disconnects cancels
+/// its completion (or drops out of the queue).
 ///
-/// The constructor installs the server's own OutputHandler on the agent so it
+/// The constructor installs the server's own OutputHandler on each agent so it
 /// can stream; do not replace it while the server exists. Token-level content
 /// streaming needs AgentConfig::streaming; without it the answer arrives as
 /// one delta after the tool activity events.
 class GAIA_API ApiServer {
 public:
     ApiServer(Agent& agent, ServerOptions options);
+
+    /// Serve a pool of independent agents concurrently. Must be non-empty and
+    /// contain no null or duplicate pointers. Each agent must outlive the server.
+    ApiServer(std::vector<Agent*> workers, ServerOptions options);
 
     /// Legacy constructor: default options on `port`.
     explicit ApiServer(Agent& agent, int port = 8200);
