@@ -3,6 +3,7 @@
 """Settings › Abilities end to end on the Python side: API, daemon, model server, agent."""
 
 import json
+import sys
 
 import pytest
 from fastapi.testclient import TestClient
@@ -195,6 +196,60 @@ def test_gaiacpp_starts_as_before_when_every_part_is_on(fake_gaiacpp):
     m = mgr.AgentSidecarManager(builtin_specs()["gaia"])
     argv, _ = m.build_spawn_command(port=45123)
     assert argv == [str(fake_gaiacpp), "--host", m.host, "--port", "45123"]
+
+
+def test_gaiacpp_gets_computer_use_only_when_the_switch_is_on(
+    fake_gaiacpp, monkeypatch
+):
+    asked = []
+    monkeypatch.setattr(
+        fetch,
+        "native_flagship_flags",
+        lambda b: asked.append(b) or frozenset({"--computer-use"}),
+    )
+    m = mgr.AgentSidecarManager(builtin_specs()["gaia"])
+    argv, _ = m.build_spawn_command(port=45123)
+    assert "--computer-use" not in argv
+    # With nothing on there is no flag to check, so --help is not run.
+    assert asked == []
+    GaiaConfig.save_keys({"harness_switches": {"computer_use": False}})
+    assert "--computer-use" not in m.build_spawn_command(port=45123)[0]
+    GaiaConfig.save_keys({"harness_switches": {"computer_use": True}})
+    monkeypatch.setattr(mgr, "_own_gaia_cli", lambda: "/opt/gaia/bin/gaia")
+    monkeypatch.delenv(mgr.COMPUTER_USE_CLI_ENV, raising=False)
+    argv, extra = m.build_spawn_command(port=45123)
+    assert argv[5:] == ["--computer-use"]
+    assert asked == [fake_gaiacpp]
+    # The server gaiacpp starts is this install's own gaia, unless one is named.
+    assert extra["env"][mgr.COMPUTER_USE_CLI_ENV] == "/opt/gaia/bin/gaia"
+    monkeypatch.setenv(mgr.COMPUTER_USE_CLI_ENV, "/elsewhere/gaia")
+    _, extra = m.build_spawn_command(port=45123)
+    assert mgr.COMPUTER_USE_CLI_ENV not in extra.get("env", {})
+
+
+def test_the_daemons_own_gaia_is_the_launcher_beside_its_python(monkeypatch, tmp_path):
+    name = "gaia.exe" if sys.platform == "win32" else "gaia"
+    monkeypatch.setattr(mgr.sys, "executable", str(tmp_path / "python"))
+    assert mgr._own_gaia_cli() is None
+    (tmp_path / name).write_text("", encoding="utf-8")
+    assert mgr._own_gaia_cli() == str(tmp_path / name)
+    monkeypatch.setattr(mgr.sys, "frozen", True, raising=False)
+    assert mgr._own_gaia_cli() == str(tmp_path / "python")
+
+
+def test_an_older_gaiacpp_starts_without_computer_use(
+    fake_gaiacpp, monkeypatch, caplog
+):
+    monkeypatch.setattr(
+        fetch, "native_flagship_flags", lambda b: frozenset({"--no-memory"})
+    )
+    GaiaConfig.save_keys({"harness_switches": {"computer_use": True}})
+    m = mgr.AgentSidecarManager(builtin_specs()["gaia"])
+    with caplog.at_level("WARNING"):
+        argv, _ = m.build_spawn_command(port=45123)
+    assert argv == [str(fake_gaiacpp), "--host", m.host, "--port", "45123"]
+    assert "cannot turn on: computer_use" in caplog.text
+    assert "gaia init" in caplog.text
 
 
 # ---------------------------------------------------------------- the model server
@@ -517,6 +572,32 @@ def test_config_set_repairs_an_unreadable_saved_value(tmp_path, capsys):
     assert json.loads(path.read_text(encoding="utf-8")) == {"harness_mode": "full"}
     assert "could not be read" in capsys.readouterr().out
     assert GaiaConfig.load().harness_mode == "full"
+
+
+def test_config_set_turns_a_switch_on_over_an_unreadable_saved_value(tmp_path, capsys):
+    from argparse import Namespace
+
+    from gaia.cli import handle_config_command
+
+    path = tmp_path / "config.json"
+    path.write_text(
+        json.dumps({"harness_switches": {"computer_use": "yes"}}), encoding="utf-8"
+    )
+    with pytest.raises(config_mod.GaiaConfigError):
+        GaiaConfig.load()
+    handle_config_command(
+        Namespace(
+            config=None,
+            config_action="set",
+            key="harness_switches",
+            value='{"computer_use": true}',
+        )
+    )
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "harness_switches": {"computer_use": True}
+    }
+    assert "harness_switches" in capsys.readouterr().out
+    assert hm.current_switches() == {"computer_use": True}
 
 
 def test_a_change_reloads_the_chat_model_with_the_new_settings(client, monkeypatch):

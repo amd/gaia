@@ -46,6 +46,14 @@ The agent supports the **Model Context Protocol** in both directions: connect ex
 
 Each chat runs its own copy of a server that runs on your PC. Once a chat has gone 15 minutes without a message, GAIA closes its copies to free memory, and starts one again the next time the chat needs it. Anything a server held only in memory, such as an open browser page, is gone by then; what it saved to disk stays.
 
+<Accordion title="When a server asks you a question">
+
+A server that runs on your PC can pause in the middle of a step and ask you to confirm something, such as deleting a file. GAIA shows its question as a permission card, with the server's own words set apart from GAIA's. **Allow** sends your yes to that server for that one question, and **Deny** sends a no.
+
+Only you can answer it: **Full access**, saved "always" choices and the server's pre-approved tools don't. If nobody answers, or the step runs unattended (a scheduled task, for example), the server is told no. A server that asks for more than a yes or a no, such as text to type in, is told no as well, and GAIA says so in the chat.
+
+</Accordion>
+
 <Accordion title="Slow responses from MCP servers">
 
 Misconfigured MCP servers can cause slow responses. If you experience timeouts, check `~/.gaia/mcp_servers.json` and remove any servers you don't need. See [Troubleshooting](/guides/agent-ui/settings#troubleshooting) for details.

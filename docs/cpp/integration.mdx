@@ -291,7 +291,7 @@ rebuild against each release.
 | This release | Events (`postEvent`, `processEvents`, `setEventReadyCallback`, `eventInbox`, `adoptEvents`), the run budget (`maxTurnTokens`, `maxTurnSeconds`, `stopReason`, `countTokensToward`), `addCancelCheck`, and `withholdTools` / `withheldPatterns` / `allowOnlyTools` / `allowedPatternSets` / `isWithheld` / `preApprove` / `AgentConfig::disallowedTools` / `AgentConfig::allowedTools` |
 
 The other additions of this release sit in experimental headers already: the MCP
-progress, cancel and `alwaysAllow` hooks (`mcp_client.h`), `JsonEventOutputHandler`'s
+progress, cancel, `alwaysAllow` and elicitation hooks (`mcp_client.h`, `Agent::setMcpQuestionPrompt`), `JsonEventOutputHandler`'s
 `Stdio` schema (`json_event_handler.h`), `RunBudget`, `EventInbox`, `approval_text.h`, `utf8.h`, OS randomness (`secure_random.h`: `secureRandomBytes`, `secureRandomHex`), and
 `gaia::gaia_testing`. Their names may change before they are called stable.
 

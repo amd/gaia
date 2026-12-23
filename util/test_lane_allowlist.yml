@@ -43,6 +43,13 @@ files:
 
   # Manual runs against running services.
 
+  # The real Windows desktop (GAIA_COMPUTER_LIVE=1): they launch Notepad, Calculator and Settings, change and restore display, audio and window settings, and time it. A hosted runner has no audio endpoint, no brightness-capable monitor and no settled shell, so results there would be noise; run them on a Windows PC with util/bench_computer_use.py.
+  tests/integration/computer/test_windows_controls_live.py: Drives the controls inside real Notepad, Calculator and Settings windows on the live Windows desktop; needs a real interactive desktop and GAIA_COMPUTER_LIVE=1.
+  tests/integration/computer/test_windows_desktop_live.py: Moves, snaps and restores real app windows and launches and quits apps on the live Windows desktop; needs a real interactive desktop and GAIA_COMPUTER_LIVE=1.
+  tests/integration/computer/test_windows_desktop_speed_live.py: Times window and app operations on the live Windows desktop; timings mean nothing on a shared hosted runner, and it needs GAIA_COMPUTER_LIVE=1.
+  tests/integration/computer/test_windows_system_live.py: Changes and restores real Windows settings, volume and media state; needs a real audio endpoint and display, which hosted runners lack, and GAIA_COMPUTER_LIVE=1.
+  tests/integration/computer/test_windows_system_speed_live.py: Times real Windows settings reads and writes; timings mean nothing on a shared hosted runner, and it needs GAIA_COMPUTER_LIVE=1.
+
   # Timing tests, run by hand.
   tests/integration/test_backend_stays_responsive.py: Times real requests while a large CSV indexes, so a slow runner would fail it at random and must not gate a release; run it by hand. Its deterministic checks are in tests/unit/test_thread_switching.py.
 
@@ -64,6 +71,7 @@ module_skips:
   - reason: Needs the [mcp] extra, which test_unit.yml does not install.
     runs_in: test_agent_mcp_server.yml
     paths:
+      - tests/unit/computer/test_mcp_computer_server.py
       - tests/unit/mcp/client/test_mcp_http_sdk_server.py
       - tests/unit/test_agent_ui_mcp_messages.py
       - tests/unit/test_mcp2_server.py

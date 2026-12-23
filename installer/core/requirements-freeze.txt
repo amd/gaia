@@ -561,6 +561,12 @@ click==8.5.1 \
     --hash=sha256:8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37 \
     --hash=sha256:9bbfada76703fd1d784b83eea012e3e8c6a001a876543ef104fa56aaaeb072b4
     # via uvicorn
+comtypes==1.5.0 ; sys_platform == 'win32' \
+    --hash=sha256:831ddb867bc17bc89cac525b4f32132ebd4bef1ffe6432406ec9f5d858c1a122 \
+    --hash=sha256:c648ed3b243b1eb3b7cb893a873d1b35104ca1c8922061f4b1efafeb255bacb5
+    # via
+    #   amd-gaia
+    #   pycaw
 cryptography==48.0.1 ; platform_machine == 'x86_64' and sys_platform == 'darwin' \
     --hash=sha256:08a597acce1ff37f347400087776599e2348a3a8bc53b44120e463cd274efe4a \
     --hash=sha256:09f73a725d582cef64b91281a322cd798d14a33b2b6f2b7ad9531dc336d84c02 \
@@ -1714,6 +1720,12 @@ psutil==7.2.2 \
     --hash=sha256:ed0cace939114f62738d808fdcecd4c869222507e266e574799e9c0faa17d486 \
     --hash=sha256:eed63d3b4d62449571547b60578c5b2c4bcccc5387148db46e0c2313dad0ee00 \
     --hash=sha256:fd04ef36b4a6d599bbdb225dd1d3f51e00105f6d48a28f006da7f9822f2606d8
+    # via
+    #   amd-gaia
+    #   pycaw
+pycaw==20260927 ; sys_platform == 'win32' \
+    --hash=sha256:3a833ace1a76d0cee134366366d64c56ea9552ebc6f572580e4299ad552743f6 \
+    --hash=sha256:d5b162a87536956af8dfa0fc53b1c77870a30706445ffd7f92a2ed184f65ddf4
     # via amd-gaia
 pycparser==3.12 ; implementation_name != 'PyPy' \
     --hash=sha256:a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e \
@@ -2472,6 +2484,7 @@ typing-extensions==4.16.0 \
     #   referencing
     #   starlette
     #   typing-inspection
+    #   winrt-runtime
 typing-inspection==0.4.5 \
     --hash=sha256:7f16c411e7930dc79596d42ab44672a3fe5f60eb34b781a1647e7872363120c7 \
     --hash=sha256:bc210535442b39e1bf2805e0c7a17dfd6a4ace760c84c7f7d16245d23a6b1c39
@@ -2689,6 +2702,57 @@ websockets==17.4 \
     --hash=sha256:f5f06f59e19aa0770aaf651ce91c196fa620b35aed49a7e6c36e7335f3f83db7 \
     --hash=sha256:fcac44d917672ad6257ad64b80b5168306f168a78cab5c0612e4c699caed18cf
     # via amd-gaia
+winrt-runtime==4.2.1 ; sys_platform == 'win32' \
+    --hash=sha256:1537eb3fcc6b806e763dccba799c5a02766385db6e19aa2a8dec60be0675ff6c \
+    --hash=sha256:250f1ce8627f218fd7a450f04426d9c4ab2972237e0b47cf552fdce483b8d505 \
+    --hash=sha256:27d0b45adbcddeb3949b5f19ac3b1533664a5b3748dd4a8ca2fd5cebebf5830f \
+    --hash=sha256:2fb89c1378b11a1e7688f3cab6b89b4a6dae3084a3201e799c74c15563875c1b \
+    --hash=sha256:47fbf015d6582e78c60ca2017d53c12d4bff2beb70c59b75c55ed51d72155048 \
+    --hash=sha256:5bd607fe329d4823fe3278105eedc4194efd60bd1eaba18103a93b3b2c90fe4d \
+    --hash=sha256:63c1105fd84c96e5db9757364333645d4f5cfe56907d40538a1bb3b19394c32c \
+    --hash=sha256:7d513c7d6913640204dfb722a48333c0270f4d662baa3d548ce7f1f7714c3bbf \
+    --hash=sha256:7f1032ed4563a954520cda22510d5ad2c5be0e4223be1cff0f658010435106b6 \
+    --hash=sha256:8125fbc026783f8aa251e1bbeba54999b6a23e69dc4cedda2e97a9c43541b803 \
+    --hash=sha256:85ba6203ac77d553af16d2f1b49291c68455d0f82368398062773dc32dcebceb \
+    --hash=sha256:8f85ca1f370477581c0084239d8a0d62c3ce36015a05a40c0c125846141f0124 \
+    --hash=sha256:9fc72129a9f2000fefe3aeaa03432c60631a7a5a766fb53a4ba1f3bf1b8179ac \
+    --hash=sha256:a098bbf9aa226427213cb65c2271a7973ea6e630acba191cbda5ade48be74caa \
+    --hash=sha256:a74e160e7d6dce4f526fd8f8e9b1caef89c4bbd85635c86380900f09c604a701 \
+    --hash=sha256:b190496cde441d80b238878f760d958f7f65a21173a4faafc589b199f7b6b088 \
+    --hash=sha256:b3d19ff89d585088b28835302e32fff4d41c8f05a3aedb393ca119a1caf5f0d2 \
+    --hash=sha256:c2546d082c071cbf5d8eac6faf2189a4124b84b8d03efe5b2355aeb0eeaa5fca \
+    --hash=sha256:c4c82b8aace86435f833059d583679e5dfb55260328609ddb8a8ba26bd79036c \
+    --hash=sha256:c538be372db10a2864775acc5becb8e00c296d27a7e164ae6c3f2c11cd546697 \
+    --hash=sha256:da9b2e9629fda87d85fe6182329e9198237f40c6f355bc830072db853c27ee15 \
+    --hash=sha256:ea34b6b9a19409225b0f798e16201a08c1eb48b132a18fb80b0b952ac4c0548e
+    # via
+    #   amd-gaia
+    #   winrt-windows-foundation
+    #   winrt-windows-foundation-collections
+    #   winrt-windows-media-control
+    #   winrt-windows-storage-streams
+winrt-windows-foundation==4!10.0.28000.3231 ; sys_platform == 'win32' \
+    --hash=sha256:6ea26d3eba0a2ca7652f7aabb86d4d6887506a5ea2daad9c5784ee0359d4097d \
+    --hash=sha256:c981f6d12d4cdaf0883a79973acc8cb3e7ad5be81b2d35efb4d0551a87f8f861
+    # via
+    #   winrt-windows-foundation-collections
+    #   winrt-windows-media-control
+    #   winrt-windows-storage-streams
+winrt-windows-foundation-collections==4!10.0.28000.3231 ; sys_platform == 'win32' \
+    --hash=sha256:17a3e919d23d6ad35fd2ecb81b2a0ef54e52a1095b4e80b364ef9b98a2f48510 \
+    --hash=sha256:a4bf6ec4f714c7feb00edb2bb3bd04231828eb81ae7a21ae50c19e3ad703f5a7
+    # via
+    #   winrt-windows-foundation
+    #   winrt-windows-media-control
+    #   winrt-windows-storage-streams
+winrt-windows-media-control==4!10.0.28000.3231 ; sys_platform == 'win32' \
+    --hash=sha256:b4765b0afa0ff8efbdbdb9ee96a149260c13b97624f6a53432cbf9cf9c676528 \
+    --hash=sha256:c5efef031359ce0ed19a124f88a01dfa3ca494167ae29215df1b3556d29843f2
+    # via amd-gaia
+winrt-windows-storage-streams==4!10.0.28000.3231 ; sys_platform == 'win32' \
+    --hash=sha256:b6ac387a83520ee3c4f27ee728612c108751fcbeaa1af7cddc75e786ec8fe7c3 \
+    --hash=sha256:e50fe31d3e4613ebacb1247e6f9b26483ed0220a7fe900fa363c908066707fbc
+    # via winrt-windows-media-control
 xlsxwriter==3.3.5 \
     --hash=sha256:428f41ab403564b0c4572112aa1f6ff92bbe2a4a75eb2f18e4e631b8d3645808 \
     --hash=sha256:655bd84020f3edbff5b5b6bd188d0b9865064c999aafccdae63e44d3f9dadf7e
