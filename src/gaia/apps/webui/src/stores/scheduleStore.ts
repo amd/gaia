@@ -125,8 +125,6 @@ interface ScheduleState {
     schedules: Schedule[];
     /** What GAIA set up when asked in chat (`/api/automations`), listed beside the schedules. */
     automations: Automation[];
-    /** False when no paired Discord DM would receive the automations; null when unknown. */
-    automationsDeliver: boolean | null;
     /** Why the automations could not be read; the schedules still show. */
     automationsError: string | MessageRef | null;
     loading: boolean;
@@ -169,7 +167,6 @@ let automationsVersion = 0;
 export const useScheduleStore = create<ScheduleState>((set, get) => ({
     schedules: [],
     automations: [],
-    automationsDeliver: null,
     automationsError: null,
     loading: false,
     error: null,
@@ -285,7 +282,7 @@ export const useScheduleStore = create<ScheduleState>((set, get) => ({
             const list = await automationsApi.listAutomations();
             // A pause or delete landed while this list was in flight: it is older than the screen.
             if (version !== automationsVersion) return;
-            set({ automations: list.automations, automationsDeliver: list.delivers, automationsError: null });
+            set({ automations: list.automations, automationsError: null });
         } catch (err) {
             log.api.error('Failed to load automations', err);
             set({ automationsError: parseApiError(err, ref('schedules.automationsLoadFailed')) });

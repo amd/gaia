@@ -959,8 +959,8 @@ TEST_F(GaiacppStdio, AnUnparseableJsonLineIsAnErrorNotAPrompt) {
 
 // ---- approvals ----
 
-// #9784: a reminder Discord can't deliver says so on its card, before approval.
-TEST_F(GaiacppStdio, AnAutomationNothingCanDeliverSaysSoBeforeApproval) {
+// #11300: a terminal can't show a reminder, so its card says where it arrives, before approval.
+TEST_F(GaiacppStdio, AnAutomationATerminalCannotShowSaysWhereItArrives) {
     const json call = {{"name", "Stretch"}, {"at", "2m"}, {"say", "Stretch"}};
     mock_.pushResponse(toolCall("create_automation", call));
     mock_.pushResponse(answer("Set."));
@@ -970,7 +970,7 @@ TEST_F(GaiacppStdio, AnAutomationNothingCanDeliverSaysSoBeforeApproval) {
     ask("remind me in 2 minutes to stretch");
     const json prompt = waitFor("needs_confirmation");
     ASSERT_TRUE(prompt.is_object());
-    const std::string warning = "reach you only through Discord, which isn't connected";
+    const std::string warning = "in the GAIA desktop app, not in this terminal";
     EXPECT_NE(prompt.value("summary", "").find(warning), std::string::npos) << prompt.dump();
     decide("allow", prompt["confirm_id"]);
     ASSERT_TRUE(waitTerminal(1).is_object());

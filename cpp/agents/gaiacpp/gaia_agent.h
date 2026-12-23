@@ -183,8 +183,8 @@ public:
     /// The approval line for an automation call, naming the automation an id points to; "" for any other tool.
     std::string automationConfirmSummary(const std::string& tool, const json& args) const;
 
-    /// For create_automation while Discord isn't paired, the line that says before
-    /// approval that nothing will deliver it; "" otherwise.
+    /// For create_automation outside the GAIA app while Discord isn't paired, the line that
+    /// says before approval where it will show up; "" otherwise.
     std::string automationDeliveryWarning(const std::string& tool) const;
 
     /// delegate_task for this agent: runs read-only helpers on stated tasks.

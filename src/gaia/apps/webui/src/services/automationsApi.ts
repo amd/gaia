@@ -31,8 +31,34 @@ export interface Automation {
 
 export interface AutomationList {
     automations: Automation[];
-    /** False when no paired Discord DM would receive what they send; null when that couldn't be checked. */
-    delivers: boolean | null;
+}
+
+/** Something an automation told the user: a message in a chat, or a notification. */
+export interface AutomationDelivery {
+    id: string;
+    name: string;
+    /** '' for a notice from GAIA itself. */
+    kind: AutomationKind | '';
+    text: string;
+    /** Epoch seconds. */
+    due_at: number;
+    delivered_at: number;
+    late: boolean;
+    failed: boolean;
+    /** The chat it is a message in; null for a notification. */
+    session_id: string | null;
+    announced: boolean;
+    read: boolean;
+}
+
+/** Notifications not dismissed, and chat messages not announced or not opened yet; oldest first. */
+export async function listDeliveries(): Promise<AutomationDelivery[]> {
+    return (await apiFetch<{ deliveries: AutomationDelivery[] }>('GET', '/automations/deliveries')).deliveries;
+}
+
+/** Resolves false when it was marked before, e.g. by another window. */
+export async function markDelivery(id: string, mark: 'announce' | 'read' | 'dismiss'): Promise<boolean> {
+    return (await apiFetch<{ first: boolean }>('POST', `/automations/deliveries/${encodeURIComponent(id)}/${mark}`, undefined, UI_HEADER)).first;
 }
 
 export function listAutomations(): Promise<AutomationList> {

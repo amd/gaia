@@ -6,6 +6,8 @@
 import type { GaiaBrowserPaneAPI } from '../../services/browser-pane/contract';
 import type { ComputerUseRaiseResult } from './computerUse';
 
+import type { AutomationDelivery } from '../services/automationsApi';
+
 // ── Notification Types ───────────────────────────────────────────────────
 
 export type NotificationType =
@@ -14,7 +16,8 @@ export type NotificationType =
   | 'security_alert'
   | 'status_change'
   | 'info'
-  | 'error';
+  | 'error'
+  | 'automation';
 export type NotificationPriority = 'low' | 'medium' | 'high' | 'critical';
 
 export interface GaiaNotification {
@@ -61,6 +64,8 @@ export interface GaiaNotification {
   ruleIds?: string[];
   policyVersion?: string;
   receiptId?: string;
+  /** For automation type: the delivery it shows. */
+  automation?: AutomationDelivery;
   /** For a device pairing notice: the paired device the Review and Deny actions act on. */
   deviceId?: string;
   actions?: string[];
@@ -165,8 +170,8 @@ export interface GaiaElectronAPI {
     onPermissionRequest: (cb: (data: GaiaNotification) => void) => () => void;
     respondPermission: (id: string, action: 'allow' | 'deny', remember: boolean) => Promise<void>;
     onNotification: (cb: (data: GaiaNotification) => void) => () => void;
-    /** OS banner for a chat event; resolves false when the OS has no notifications. */
-    show: (payload: { title: string; body: string; sessionId: string }) => Promise<boolean>;
+    /** OS banner; a click opens its chat, or the notifications without one. Resolves false when the OS has no notifications. */
+    show: (payload: { title: string; body: string; sessionId?: string }) => Promise<boolean>;
     /** Flash the taskbar button until the window is focused. */
     flash: () => Promise<boolean>;
     /** Chats needing the user, shown on the tray / dock badge. */

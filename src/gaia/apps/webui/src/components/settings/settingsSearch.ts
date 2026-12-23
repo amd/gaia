@@ -49,7 +49,7 @@ const SECTION_EXTRA: Partial<Record<SettingsSection, Pick<SearchEntry, 'also' | 
     messaging: { also: ['settings.messaging.pitch'], words: 'settings.search.words.messaging' },
     automations: { also: ['settings.automations.lede'], words: 'settings.search.words.automations' },
     memory: { also: ['settings.memory.lede'], words: 'settings.search.words.memory' },
-    notifications: { also: ['settings.alerts.lede'], words: 'settings.search.words.alerts' },
+    notifications: { also: ['settings.alerts.ledeAutomations'], words: 'settings.search.words.alerts' },
     voice: { also: ['readAloud.settings.lede'], words: 'settings.search.words.voice' },
     developer: { words: 'settings.search.words.developer' },
     about: { words: 'settings.search.words.about' },

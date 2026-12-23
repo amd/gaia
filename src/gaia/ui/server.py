@@ -612,6 +612,14 @@ def create_app(
         _sched_timeout = float(os.environ.get("GAIA_SCHEDULE_TIMEOUT", "300"))
         scheduled_runs = _ScheduledRuns(db, _sched_timeout)
 
+        def _tunnel_blocks_runs() -> bool:
+            """Whether a public tunnel is up, which holds back runs nobody watches."""
+            tunnel = getattr(app.state, "tunnel", None)
+            allow_tunnel = os.environ.get(
+                "GAIA_AUTONOMOUS_ALLOW_TUNNEL", ""
+            ).lower() in ("1", "true", "yes")
+            return bool(tunnel and tunnel.active and not allow_tunnel)
+
         async def _schedule_executor(
             prompt: str, *, allow_desktop: bool = False
         ) -> str:
@@ -622,11 +630,7 @@ def create_app(
             interactive sessions (SSE/doc plumbing); background runs are
             fresh-context by design.
             """
-            tunnel = getattr(app.state, "tunnel", None)
-            allow_tunnel = os.environ.get(
-                "GAIA_AUTONOMOUS_ALLOW_TUNNEL", ""
-            ).lower() in ("1", "true", "yes")
-            if tunnel and tunnel.active and not allow_tunnel:
+            if _tunnel_blocks_runs():
                 raise RuntimeError(
                     "Scheduled run suspended: public tunnel is active. "
                     "Stop the tunnel or set GAIA_AUTONOMOUS_ALLOW_TUNNEL=1."
@@ -638,6 +642,15 @@ def create_app(
         app.state.scheduler = scheduler
         await scheduler.start()
         logger.info("Task scheduler started (timeout=%ss)", _sched_timeout)
+
+        # What automations have to say reaches the user in the app, with or
+        # without Discord; their prompts run the way scheduled tasks do.
+        from gaia.ui.automation_delivery import AutomationDelivery
+
+        automation_delivery = AutomationDelivery(
+            db, scheduled_runs.run, turns_held=_tunnel_blocks_runs
+        )
+        automation_delivery.start()
 
         # Start document file monitor for auto re-indexing
         monitor = DocumentMonitor(
@@ -716,6 +729,7 @@ def create_app(
         # ngrok is its own process: left running, it keeps the public URL open.
         await tunnel.stop()
         logger.info("Mobile access tunnel stopped")
+        await automation_delivery.stop()
         await scheduler.shutdown()
         logger.info("Task scheduler stopped")
         await agent_loop.stop()

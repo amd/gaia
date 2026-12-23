@@ -12,6 +12,8 @@
 import { create } from 'zustand';
 import type { GaiaNotification, NotificationType } from '../types/agent';
 import { confirmTool } from '../services/api';
+import { markDelivery, type AutomationDelivery } from '../services/automationsApi';
+import { log } from '../utils/logger';
 import { useChatStore } from './chatStore';
 import { requiresFreshConsent } from '../utils/permissionPrompts.core';
 import {
@@ -96,6 +98,18 @@ interface NotificationState {
 
   /** Drop chat `sessionId`'s unanswered prompts once its run has ended. */
   dismissSessionPrompts: (sessionId: string) => void;
+
+  /** Match the automation entries to the server's list, which outlives a restart. */
+  syncAutomations: (rows: AutomationDelivery[]) => void;
+}
+
+/** Record on the server that the user read or dismissed *entries*; only automation entries live there. */
+function markOnServer(entries: GaiaNotification[], mark: 'read' | 'dismiss'): void {
+  for (const { automation } of entries) {
+    if (!automation) continue;
+    markDelivery(automation.id, mark)
+      .catch((err) => log.system.error(`Could not ${mark} the notification from "${automation.name}"; it comes back on the next check`, err));
+  }
 }
 
 // ── Store Implementation ─────────────────────────────────────────────────
@@ -120,26 +134,65 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
       };
     }),
 
-  dismiss: (id) =>
+  dismiss: (id) => {
+    markOnServer(get().notifications.filter((n) => n.id === id), 'dismiss');
     set((state) => ({
       notifications: state.notifications.map((n) =>
         n.id === id ? { ...n, dismissed: true } : n
       ),
-    })),
+    }));
+  },
 
-  markRead: (id) =>
+  markRead: (id) => {
+    markOnServer(get().notifications.filter((n) => n.id === id && !n.read), 'read');
     set((state) => ({
       notifications: state.notifications.map((n) =>
         n.id === id ? { ...n, read: true } : n
       ),
-    })),
+    }));
+  },
 
-  markAllRead: () =>
+  markAllRead: () => {
+    markOnServer(get().notifications.filter((n) => !n.read && !n.dismissed), 'read');
     set((state) => ({
       notifications: state.notifications.map((n) => ({ ...n, read: true })),
-    })),
+    }));
+  },
 
-  clearAll: () => set({ notifications: [] }),
+  clearAll: () => {
+    markOnServer(get().notifications.filter((n) => !n.dismissed), 'dismiss');
+    set({ notifications: [] });
+  },
+
+  syncAutomations: (rows) =>
+    set((state) => {
+      const known = new Map(state.notifications.filter((n) => n.automation).map((n) => [n.id, n]));
+      const entries = rows.map((row): GaiaNotification => {
+        const id = `automation-${row.id}`;
+        const seen = known.get(id);
+        return {
+          id,
+          type: 'automation',
+          agentId: 'automations',
+          agentName: 'GAIA',
+          title: row.name,
+          message: row.text,
+          timestamp: row.delivered_at * 1000,
+          read: row.read || !!seen?.read,
+          dismissed: false,
+          priority: 'medium',
+          automation: row,
+        };
+      });
+      const same = entries.length === known.size
+        && entries.every((e) => { const k = known.get(e.id); return !!k && k.read === e.read && !k.dismissed; });
+      if (same) return state;
+      return {
+        notifications: [...entries, ...state.notifications.filter((n) => !n.automation)]
+          .sort((a, b) => b.timestamp - a.timestamp)
+          .slice(0, MAX_NOTIFICATIONS),
+      };
+    }),
 
   setShowPanel: (show) => set({ showPanel: show }),
 

@@ -1421,9 +1421,97 @@
     "title": "AuthorizeRequest",
     "type": "object"
   },
+  "AutomationDeliveryList": {
+    "additionalProperties": true,
+    "properties": {
+      "deliveries": {
+        "items": {
+          "$ref": "#/components/schemas/AutomationDeliveryRow"
+        },
+        "title": "Deliveries",
+        "type": "array"
+      }
+    },
+    "required": [
+      "deliveries"
+    ],
+    "title": "AutomationDeliveryList",
+    "type": "object"
+  },
+  "AutomationDeliveryRow": {
+    "additionalProperties": true,
+    "description": "One message an automation delivered in the app.",
+    "properties": {
+      "announced": {
+        "title": "Announced",
+        "type": "boolean"
+      },
+      "delivered_at": {
+        "title": "Delivered At",
+        "type": "number"
+      },
+      "due_at": {
+        "title": "Due At",
+        "type": "number"
+      },
+      "failed": {
+        "title": "Failed",
+        "type": "boolean"
+      },
+      "id": {
+        "title": "Id",
+        "type": "string"
+      },
+      "kind": {
+        "title": "Kind",
+        "type": "string"
+      },
+      "late": {
+        "title": "Late",
+        "type": "boolean"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "read": {
+        "title": "Read",
+        "type": "boolean"
+      },
+      "session_id": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Session Id"
+      },
+      "text": {
+        "title": "Text",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "name",
+      "kind",
+      "text",
+      "due_at",
+      "delivered_at",
+      "late",
+      "failed",
+      "session_id",
+      "announced",
+      "read"
+    ],
+    "title": "AutomationDeliveryRow",
+    "type": "object"
+  },
   "AutomationList": {
     "additionalProperties": true,
-    "description": "Every automation; ``delivers`` is null when Discord's state can't be read.",
     "properties": {
       "automations": {
         "items": {
@@ -1431,24 +1519,41 @@
         },
         "title": "Automations",
         "type": "array"
-      },
-      "delivers": {
-        "anyOf": [
-          {
-            "type": "boolean"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "title": "Delivers"
       }
     },
     "required": [
-      "automations",
-      "delivers"
+      "automations"
     ],
     "title": "AutomationList",
+    "type": "object"
+  },
+  "AutomationOrigin": {
+    "description": "The automation a message came from, and when it was due (epoch seconds).",
+    "properties": {
+      "due_at": {
+        "title": "Due At",
+        "type": "number"
+      },
+      "kind": {
+        "title": "Kind",
+        "type": "string"
+      },
+      "late": {
+        "title": "Late",
+        "type": "boolean"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      }
+    },
+    "required": [
+      "name",
+      "kind",
+      "due_at",
+      "late"
+    ],
+    "title": "AutomationOrigin",
     "type": "object"
   },
   "AutomationRow": {
@@ -4086,6 +4191,21 @@
       "default_mode"
     ],
     "title": "DefaultPermissionModeResponse",
+    "type": "object"
+  },
+  "DeliveryMarked": {
+    "additionalProperties": true,
+    "description": "``first`` is false when it was marked before, e.g. by another window.",
+    "properties": {
+      "first": {
+        "title": "First",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "first"
+    ],
+    "title": "DeliveryMarked",
     "type": "object"
   },
   "DeviceAccessStatus": {
@@ -10324,6 +10444,16 @@
           }
         ],
         "title": "Agent Steps"
+      },
+      "automation": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/AutomationOrigin"
+          },
+          {
+            "type": "null"
+          }
+        ]
       },
       "content": {
         "title": "Content",
