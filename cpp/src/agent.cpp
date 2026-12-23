@@ -1955,7 +1955,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             LlmResult r = callLlm(messages, sysPrompt, plain ? *plain : cfg, allowTools, thinkingOverride);
             if (plain && withheld.empty() && effortRefusedBy_ != cfg.modelId) {
                 effortRefusedBy_ = cfg.modelId;
-                console_->printWarning(cfg.modelId + " doesn't take the reasoning effort \"" + cfg.reasoningEffort +
+                console_->printWarning(cfg.modelId + " refused a request with the reasoning effort \"" + cfg.reasoningEffort +
                                        "\" set in GAIA (cloud_reasoning_effort), so it runs without one.");
             }
             if (!withheld.empty()) {
