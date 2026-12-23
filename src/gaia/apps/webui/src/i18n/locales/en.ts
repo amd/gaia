@@ -4400,6 +4400,7 @@ export const enMessages = {
     'banner.download.progress': 'Download progress',
     'banner.download.starting': 'Starting download…',
     'banner.download.downloading': 'Downloading…',
+    'model.retired.moved': "Fireworks is retiring {from}, so GAIA now uses its replacement, {to}.",
     'model.restore.done': 'Restored your last model.',
     'model.restore.pick': 'Pick a model',
     'model.restore.failed': "Couldn't restore your last model, {model}: {reason}. Pick a model to continue.",

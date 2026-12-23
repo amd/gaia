@@ -4025,6 +4025,7 @@ const messages: Messages = {
     'banner.download.progress': 'Download-Fortschritt',
     'banner.download.starting': 'Download wird gestartet…',
     'banner.download.downloading': 'Wird heruntergeladen…',
+    'model.retired.moved': "Fireworks stellt {from} ein. GAIA verwendet jetzt den Nachfolger {to}.",
     'model.restore.done': 'Dein letztes Modell wurde wiederhergestellt.',
     'model.restore.pick': 'Modell auswählen',
     'model.restore.failed': 'Dein letztes Modell, {model}, konnte nicht wiederhergestellt werden: {reason}. Wähle ein Modell, um fortzufahren.',

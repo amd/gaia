@@ -485,6 +485,8 @@ export interface ActiveModelResponse {
  */
 export interface ProviderRestoreNotice {
   message: string | null;
+  moved_from?: string | null;
+  moved_to?: string | null;
   retry?: boolean | null;
   status: "failed" | "none" | "restored" | "pending";
   [k: string]: unknown | undefined;

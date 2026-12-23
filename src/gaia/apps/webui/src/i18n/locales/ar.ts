@@ -4393,6 +4393,7 @@ const messages: Messages = {
     'banner.download.progress': 'تقدّم التنزيل',
     'banner.download.starting': 'جارٍ بدء التنزيل…',
     'banner.download.downloading': 'جارٍ التنزيل…',
+    'model.retired.moved': "ستوقف Fireworks النموذج {from}، لذا يستخدم GAIA الآن بديله {to}.",
     'model.restore.done': 'تمت استعادة آخر نموذج استخدمته.',
     'model.restore.pick': 'اختر نموذجًا',
     'model.restore.failed': 'تعذّرت استعادة آخر نموذج استخدمته، {model}: {reason}. اختر نموذجًا للمتابعة.',

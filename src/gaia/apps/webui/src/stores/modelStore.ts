@@ -33,6 +33,9 @@ interface ModelState {
     error: string | null;
     /** One-line notice about restoring the last model, shown once per launch. */
     restoreNotice: ({ ok: boolean } & RestoreFailure) | null;
+    /** The saved model its provider is retiring, and the one GAIA now uses; null once dismissed. */
+    retiredMove: { from: string; to: string } | null;
+    dismissRetiredMove: () => void;
     /** A model picked while a reply was running; applied when that reply ends. */
     queued: string | null;
     /** Why applying the queued model failed, shown on the chip. */
@@ -59,6 +62,7 @@ const RESTORE_RETRIES = 24;
 export const MODEL_RETRY_INITIAL_MS = 1_000;
 export const MODEL_RETRY_MAX_MS = 30_000;
 let restoreRetries = 0;
+let retiredMoveSeen = false;
 let restoreTimer: ReturnType<typeof setTimeout> | null = null;
 // The failure the user closed; rechecks that repeat it stay quiet until they pick a model.
 let dismissedRestore: string | null = null;
@@ -85,6 +89,7 @@ export function resetModelRetryForTests(): void {
     failRetryMs = MODEL_RETRY_INITIAL_MS;
     restoreRetries = 0;
     dismissedRestore = null;
+    retiredMoveSeen = false;
     namesRequested = false;
     pickLoadWatch += 1;
 }
@@ -139,6 +144,8 @@ export const useModelStore = create<ModelState>((set, get) => ({
     active: null,
     error: null,
     restoreNotice: null,
+    retiredMove: null,
+    dismissRetiredMove: () => { retiredMoveSeen = true; set({ retiredMove: null }); },
     queued: null,
     queueError: null,
     names: {},
@@ -165,6 +172,7 @@ export const useModelStore = create<ModelState>((set, get) => ({
             set({
                 active,
                 error: null,
+                ...(r?.moved_from && r.moved_to && !retiredMoveSeen ? { retiredMove: { from: r.moved_from, to: r.moved_to } } : {}),
                 ...(r && r.status !== 'none' && r.message && !dismissed
                     ? { restoreNotice: { ok: r.status === 'restored', message: r.message, model: r.model, reason: r.reason, reasonCode: r.reason_code } }
                     : recovered ? { restoreNotice: null } : {}),

@@ -4328,6 +4328,7 @@ const messages: Messages = {
     'banner.download.progress': 'Progreso de la descarga',
     'banner.download.starting': 'Iniciando la descarga…',
     'banner.download.downloading': 'Descargando…',
+    'model.retired.moved': "Fireworks va a retirar {from}, así que GAIA ahora usa su reemplazo, {to}.",
     'model.restore.done': 'Se restauró tu último modelo.',
     'model.restore.pick': 'Elegir un modelo',
     'model.restore.failed': 'No se pudo restaurar tu último modelo, {model}: {reason}. Elige un modelo para continuar.',
