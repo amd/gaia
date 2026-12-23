@@ -801,6 +801,25 @@ TEST_F(GaiacppStdio, AnOnlineReplyWithNoCountReportsNoContext) {
     EXPECT_TRUE(contextReports(events()).empty());
 }
 
+TEST_F(GaiacppStdio, AReplyThatEndsUnfinishedEndsTheTurnWithAnErrorAndKeepsItsText) {
+    mock_.enableSseStreaming(true);
+    mock_.pushSseStream("data: " + json{{"choices", json::array({{{"delta", {{"content", "The heron walked"}}}}})}}.dump() + "\n\n");
+    Start s;
+    s.streaming = true;
+    start(s);
+    ask("Write a story.");
+    const json terminal = waitTerminal(1);
+    ASSERT_TRUE(terminal.is_object());
+    EXPECT_EQ(terminal.value("type", ""), "error") << terminal.dump();
+    EXPECT_EQ(terminal.value("detail", ""), "This answer was cut off before it was finished. What was already written is "
+                                            "kept above. Send your message again.");
+    std::string shown;
+    for (const auto& e : events()) {
+        if (e.value("type", "") == "token") shown += e.value("delta", "");
+    }
+    EXPECT_EQ(shown, "The heron walked");
+}
+
 TEST_F(GaiacppStdio, ALocalServersUsageIsNotTakenForItsContext) {
     // It can leave out what it served from cache, and doesn't say what window it runs.
     mock_.setModelsList(kOnlineModels);
@@ -3971,14 +3990,18 @@ TEST_F(GaiacppStdioBinary, AShellReadOfACredentialFileByAPatternIsRefused) {
 
 TEST_F(GaiacppStdioBinary, AClosedStdoutPipeEndsTheProcessCleanly) {
     bench::MockLlmServer mock;
-    auto child = spawn(mock.baseUrl());
+    const std::string temp = (dir_ / "temp").string();
+    fs::create_directories(temp);
+    auto child = spawn(mock.baseUrl(), {}, {}, {{"TEMP", temp}, {"TMP", temp}, {"TMPDIR", temp}});
     ASSERT_TRUE(waitEvent(child->out, [](const json& e) { return e.is_object() && e.contains("model_id"); })
                     .is_object());
+    ASSERT_FALSE(fs::is_empty(temp)) << "no scratch folder to clean up: " << stderrText();
     child->closeStdout();
     child->send(json{{"gaia_query", "is anyone reading?"}}.dump());
     ASSERT_TRUE(child->waitExit(kWait)) << "stdin is still open: " << stderrText();
     EXPECT_EQ(child->exitCode(), 0) << "an exit, not a signal";
     EXPECT_NE(stderrText().find("the host left"), std::string::npos) << stderrText();
+    EXPECT_TRUE(fs::is_empty(temp)) << "the scratch folder was left behind";
     EXPECT_EQ(mock.requestCount(), 0);
 }
 

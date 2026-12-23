@@ -363,6 +363,11 @@ target_sources(gaia_core PRIVATE $<TARGET_OBJECTS:gaia_sqlite3> $<TARGET_OBJECTS
 target_include_directories(gaia_core PRIVATE ${GAIA_SQLITE_INCLUDE_DIR} ${GAIA_STB_INCLUDE_DIR})
 target_compile_definitions(gaia_core PRIVATE ${GAIA_SQLITE_DEFINITIONS})
 
+# GCC on MinGW runs thread_local destructors on freed memory; see the file.
+if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_sources(gaia_core PRIVATE src/mingw_thread_exit.cpp)
+endif()
+
 # TUI sources (conditional on FTXUI availability)
 if(GAIA_BUILD_TUI)
     target_sources(gaia_core PRIVATE
@@ -691,6 +696,7 @@ if(GAIA_BUILD_TESTS)
     enable_testing()
 
     add_executable(tests_mock
+        tests/support/private_temp.cpp
         tests/test_types.cpp
         tests/test_image.cpp
         tests/test_tool_registry.cpp
@@ -796,6 +802,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_redteam4.cpp
         tests/test_web_fetch_limits.cpp
         tests/test_parity_guards.cpp
+        tests/test_thread_exit.cpp
     )
 
     if(NOT TARGET gaia_testing)

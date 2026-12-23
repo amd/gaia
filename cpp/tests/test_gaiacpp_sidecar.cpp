@@ -3210,6 +3210,19 @@ TEST_F(FewerCards, EightNewFilesInTheChatsOwnFolderInOneStepAreOneCard) {
     EXPECT_EQ(made(own, 8), 8);
 }
 
+// The app's chats work in ~/.gaia/documents unless told otherwise.
+TEST_F(FewerCards, EightNewFilesInTheDefaultChatFolderInOneStepAreOneCard) {
+    const fs::path gaia = fs::canonical(root_) / ".gaia";
+    const fs::path icons = gaia / "documents" / "icons";
+    fs::create_directories(icons);
+    allowed_ = json::array({(gaia / "documents").string()});
+    inOneStep(writes(icons, 8));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_HOME", gaia.string()}}));
+    const auto cards = run("r1", kAllowOnce);
+    ASSERT_EQ(cards.size(), 1u) << cardList(cards);
+    EXPECT_EQ(made(icons, 8), 8);
+}
+
 TEST_F(FewerCards, EightFilesAcrossTwoFoldersAreTwoCards) {
     const fs::path other = outside_ / "other";
     auto calls = writes(tabs_, 4);
@@ -4603,6 +4616,23 @@ TEST_F(GaiacppSidecar, AReplyCutOffByTheModelServerKeepsWhatItHadWritten) {
     EXPECT_EQ(last.value("answer", ""), "Once upon a time\n\nThe model server stopped before it finished this answer. "
                                         "What was already written is kept above. Send your message again.");
     EXPECT_NE(last.value("failure_detail", "").find("the connection was closed"), std::string::npos) << last.dump();
+}
+
+TEST_F(GaiacppSidecar, AReplyThatEndsUnfinishedIsTaggedAsCutNotAsAnswered) {
+    bench::MockLlmServer server;
+    server.enableSseStreaming(true);
+    writeGaiaServer(server.port(), "k");
+    server.pushSseStream("data: " + json{{"choices", json::array({{{"delta", {{"content", "The heron walked"}}}}})}}.dump() + "\n\n");
+    ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
+
+    Turn t(port_, queryBody("run-early", "Write a story.", {{"session_id", "chat-early"}, {"surface", "agent_ui"}}));
+    ASSERT_TRUE(t.waitDone(seconds(120))) << t.describe();
+    const json last = t.events().back();
+    ASSERT_EQ(last.value("type", ""), "final") << t.describe();
+    EXPECT_EQ(last.value("failed", false), true) << last.dump();
+    EXPECT_EQ(last.value("failure", ""), "reply_cut") << last.dump();
+    EXPECT_EQ(last.value("answer", ""), "The heron walked\n\nThis answer was cut off before it was finished. "
+                                        "What was already written is kept above. Send your message again.");
 }
 
 TEST_F(GaiacppSidecar, ACloudProviderThatDropsTheConnectionIsNamedAndTheSocketErrorIsForTheLog) {

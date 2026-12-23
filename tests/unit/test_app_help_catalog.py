@@ -176,6 +176,12 @@ def test_no_security_setting_is_a_control():
         ("pin a chat", "Your chats"),
         ("where are the logs", "Logs"),
         ("export a chat", "Export a chat"),
+        ("How do I make GAIA's text bigger?", "Text size and zoom"),
+        ("bigger text", "Text size and zoom"),
+        ("larger font", "Text size and zoom"),
+        ("change the font size", "Text size and zoom"),
+        ("text too small to read", "Text size and zoom"),
+        ("zoom in", "Text size and zoom"),
     ],
 )
 def test_a_question_finds_its_guide_section(topic, title_part):
