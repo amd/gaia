@@ -98,14 +98,14 @@ inline std::optional<int> retryAfterSeconds(const std::string& raw, std::time_t 
 //: and 1 to pin the bounds.
 inline int retryWaitMs(int retry, std::optional<int> retryAfter, double jitter01) {
     const int baseSec = retryAfter
-                            ? std::min(*retryAfter, kMaxWaitSec)
-                            : std::min(30, 2 << std::min(std::max(retry - 1, 0), 4));
+                            ? (std::min)(*retryAfter, kMaxWaitSec)
+                            : (std::min)(30, 2 << (std::min)((std::max)(retry - 1, 0), 4));
     const int baseMs = baseSec * 1000;
-    const int spreadMs = std::min(kMaxJitterMs, baseMs / 4);
+    const int spreadMs = (std::min)(kMaxJitterMs, baseMs / 4);
     const int waitMs =
         baseMs + static_cast<int>(std::clamp(jitter01, 0.0, 1.0) * static_cast<double>(spreadMs));
     // The cap holds after the jitter too, or a 60s Retry-After would wait 65.
-    return std::min(waitMs, kMaxWaitSec * 1000);
+    return (std::min)(waitMs, kMaxWaitSec * 1000);
 }
 
 }  // namespace retry
