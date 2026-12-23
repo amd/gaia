@@ -295,7 +295,8 @@ std::string lemonadeStatusOf(const HttpError& e) {
             return "unreachable";
         case TransportFailure::Timeout:
             return "unresponsive";
-        case TransportFailure::Dropped:  // only a streamed reply, never a status ping
+        case TransportFailure::Dropped:  // these two: only a streamed reply, never a status ping
+        case TransportFailure::EndedEarly:
         case TransportFailure::None:
             break;
     }
