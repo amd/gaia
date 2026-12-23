@@ -10,14 +10,21 @@
 
 const FENCE_RE = /^\s*(```|~~~)/;
 const CODE_SPAN_RE = /(`+)[\s\S]*?\1/g;
+/** Pairing a run this long takes seconds, and no code span opens with one. */
+const ENDLESS_BACKTICKS = '`'.repeat(200);
 const TEX_HINT_RE = /[\\^_{}]/;
 
 const dollars = (tex: string) => `$$${tex}$$`;
 
+/** Looks no further than the last *close*: past it, each opening would search the whole line for nothing. */
+function convertPairs(text: string, close: string, pair: RegExp): string {
+    const end = text.lastIndexOf(close) + close.length;
+    return end < close.length ? text : text.slice(0, end).replace(pair, (_m, tex: string) => dollars(tex)) + text.slice(end);
+}
+
 function convertProse(text: string): string {
-    return text
-        .replace(/\\\((.+?)\\\)/g, (_m, tex: string) => dollars(tex))
-        .replace(/\\\[(.+?)\\\]/g, (_m, tex: string) => dollars(tex))
+    const parens = convertPairs(text, '\\)', /\\\((.+?)\\\)/g);
+    return convertPairs(parens, '\\]', /\\\[(.+?)\\\]/g)
         .replace(/(^|[^\\$])\$(?![\s$])([^$\n]*?[^\s$\\])\$(?![\d$])/g, (m, lead: string, tex: string) =>
             (TEX_HINT_RE.test(tex) ? lead + dollars(tex) : m));
 }
@@ -49,6 +56,6 @@ export function normalizeMathDelimiters(text: string): string {
             inFence = !inFence;
             return line;
         }
-        return inFence ? line : convertLine(line);
+        return inFence || line.includes(ENDLESS_BACKTICKS) ? line : convertLine(line);
     }).join('\n');
 }
