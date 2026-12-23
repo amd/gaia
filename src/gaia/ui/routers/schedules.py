@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from ..models import WireModel
 from ..scheduler import DuplicateScheduleName, Scheduler
-from ..security import audit_approval, require_local_pc
+from ..security import audit_approval, open_to_devices, require_local_pc
 
 logger = logging.getLogger(__name__)
 
@@ -240,7 +240,11 @@ async def create_schedule(
         raise HTTPException(status_code=500, detail="Failed to create schedule")
 
 
-@router.get("/api/schedules", response_model=ScheduleListResponse)
+@router.get(
+    "/api/schedules",
+    response_model=ScheduleListResponse,
+    dependencies=[Depends(open_to_devices)],
+)
 async def list_schedules(
     scheduler: Scheduler = Depends(get_scheduler),
 ):
@@ -251,7 +255,9 @@ async def list_schedules(
 
 # Before the bare GET: names arrive with "/" decoded, so it would match first.
 @router.get(
-    "/api/schedules/{name:path}/results", response_model=ScheduleResultsResponse
+    "/api/schedules/{name:path}/results",
+    response_model=ScheduleResultsResponse,
+    dependencies=[Depends(open_to_devices)],
 )
 async def get_schedule_results(
     name: str,
@@ -268,7 +274,11 @@ async def get_schedule_results(
     return ScheduleResultsResponse(results=results, total=len(results))
 
 
-@router.get("/api/schedules/{name:path}", response_model=ScheduleResponse)
+@router.get(
+    "/api/schedules/{name:path}",
+    response_model=ScheduleResponse,
+    dependencies=[Depends(open_to_devices)],
+)
 async def get_schedule(
     name: str,
     scheduler: Scheduler = Depends(get_scheduler),

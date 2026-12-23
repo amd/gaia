@@ -18,6 +18,7 @@ import os
 import socket
 import sqlite3
 import ssl
+import sys
 import threading
 import time
 import uuid
@@ -28,6 +29,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from gaia.config import GaiaConfig
+from gaia.ui.devices import access as access_module
 from gaia.ui.devices import listener as listener_module
 from gaia.ui.devices import storage
 from gaia.ui.devices.access import DeviceAccess
@@ -37,6 +39,7 @@ from gaia.ui.routers import sessions as sessions_router
 from gaia.ui.security import ListenerScopeMiddleware
 from gaia.ui.server import create_app
 
+from .fake_nics import HOME_ADDRESS, fake_pc
 from .pinned_client import PinMismatch, PinnedConnection, call
 
 pytestmark = pytest.mark.allow_network  # TLS on 127.0.0.1 only
@@ -50,7 +53,8 @@ class _Running:
 
 
 @pytest.fixture
-def served(tmp_path):
+def served(tmp_path, monkeypatch):
+    fake_pc(monkeypatch)
     GaiaConfig.save_key("device_pairing", True)
     app = create_app(db_path=":memory:")
     access = DeviceAccess(app, folder=tmp_path / "devices", host="127.0.0.1", port=0)
@@ -267,11 +271,15 @@ def _pc(served, method, path, **kwargs):
         async with httpx.AsyncClient(
             transport=transport, base_url="http://127.0.0.1:4200"
         ) as client:
-            headers = {
-                "X-Gaia-UI": "1",
-                "Authorization": f"Bearer {served.app.state.ui_api_token}",
-            }
-            return await client.request(method, path, headers=headers, **kwargs)
+            return await client.request(
+                method,
+                path,
+                headers={
+                    "X-Gaia-UI": "1",
+                    "Authorization": f"Bearer {served.app.state.ui_api_token}",
+                },
+                **kwargs,
+            )
 
     return served.run(go())
 
@@ -284,7 +292,7 @@ def _redeem(served, invite, pin=None):
         "/api/devices/pair",
         body={
             "invitation": invite,
-            "device_name": "Alex's \u202ePhone",
+            "device_name": "Test \u202ephone",
             "platform": "ios",
         },
     )
@@ -315,7 +323,7 @@ def test_pair_allow_use_and_unpair(served):
         for secret in (token, token[:14], token_hash(token), offer["invite"]):
             assert secret not in resp.text
     (device,) = listing.json()["devices"]
-    assert device["name"] == "Alex's Phone" and device["status"] == "pending"
+    assert device["name"] == "Test phone" and device["status"] == "pending"
     assert device["expires_at"] is not None
     assert status_now.json()["pairing_open"] is False
 
@@ -440,9 +448,10 @@ def test_port_in_use_fails_loudly(tmp_path):
     assert access.status()["listening"] is False
 
 
-def test_port_held_on_one_address_fails_loudly(tmp_path):
+def test_port_held_on_one_address_fails_loudly(tmp_path, monkeypatch):
     # macOS lets a wildcard bind share a port another program holds on one
     # address; phones dialing that address would reach it and see a pin mismatch.
+    fake_pc(monkeypatch)
     GaiaConfig.save_key("device_pairing", True)
     with socket.socket() as taken:
         taken.bind(("127.0.0.1", 0))
@@ -542,10 +551,13 @@ def test_bind_socket_options_per_platform(
     assert getattr(socket, forbidden) not in options
 
 
-def test_listener_restarts_on_its_own_port(tmp_path):
+def test_listener_restarts_on_its_own_port(tmp_path, monkeypatch):
     # Connections the listener closed linger in TIME_WAIT; a restart must not
     # read them as another program.
     GaiaConfig.save_key("device_pairing", True)
+    fake_pc(monkeypatch)
+    # This test is about the port; answer the loopback client as a home peer.
+    monkeypatch.setattr(listener_module, "peer_route", lambda *args: "home")
     app = create_app(db_path=":memory:")
     access = DeviceAccess(app, folder=tmp_path / "devices", host="0.0.0.0", port=0)
     client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -592,14 +604,234 @@ def test_no_token_or_invite_in_logs(served, caplog):
     assert device["device_id"] in logged
 
 
-def _device_access(tmp_path):
+# ── The home network is the default route's subnet ────────────────────────
+
+
+@pytest.mark.parametrize(
+    "case, peer, dialed, admitted",
+    [
+        ("same subnet as the default route", "192.168.1.20", HOME_ADDRESS, True),
+        ("link-local on the home interface", "169.254.7.8", HOME_ADDRESS, True),
+        ("another private subnet", "192.168.2.20", HOME_ADDRESS, False),
+        ("Docker bridge", "172.17.0.2", "172.17.0.1", False),
+        ("corporate VPN", "10.8.0.5", "10.8.0.2", False),
+        ("home peer through Docker's address", "192.168.1.20", "172.17.0.1", False),
+        ("public address", "203.0.113.7", HOME_ADDRESS, False),
+    ],
+)  # fmt: skip
+def test_home_peers_at_accept_and_at_the_gate(
+    tmp_path, monkeypatch, case, peer, dialed, admitted
+):
+    """Accept-time and gate agree: only the default route's subnet is home."""
     GaiaConfig.save_key("device_pairing", True)
+    fake_pc(monkeypatch)
     app = create_app(db_path=":memory:")
-    return DeviceAccess(app, folder=tmp_path / "devices", host="127.0.0.1", port=0)
+    access = DeviceAccess(app, folder=tmp_path / "devices")
+    app.state.devices = access
+    invite, _ = access.pairing.open()
+    device = access.redeem(invite, "Phone", "ios", "192.168.1.20")
+    access.allow(device["device_id"])
+
+    route = listener_module.peer_route(access, (peer, 50000), (dialed, 4243), False)
+    assert (route == "home") is admitted, case
+
+    headers = [(b"authorization", f"Bearer {device['token']}".encode())]
+    scope = _gate_scope(
+        client=(peer, 50000),
+        server=(dialed, 4243),
+        headers=headers,
+        query_string=b"",
+    )
+    sent = asyncio.run(_through_gate(app, scope))
+    assert sent[0]["status"] == (200 if admitted else 403), case
+
+
+def test_stranger_is_hung_up_on_before_tls(tmp_path, monkeypatch):
+    """A refused peer never gets a ServerHello; a home peer gets the API."""
+    GaiaConfig.save_key("device_pairing", True)
+    fake_pc(monkeypatch)
+    app = create_app(db_path=":memory:")
+    access = DeviceAccess(app, folder=tmp_path / "devices", host="0.0.0.0", port=0)
+    client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    client.check_hostname = False
+    client.verify_mode = ssl.CERT_NONE
+    seen = []
+
+    async def scenario():
+        await access.start()
+        port = access.status()["port"]
+        try:
+            # 127.0.0.1 is never home on a listener bound to every address.
+            with pytest.raises((ssl.SSLError, ConnectionError)):
+                await asyncio.open_connection("127.0.0.1", port, ssl=client)
+            # The same client, once the screen counts it as home, gets TLS.
+            monkeypatch.setattr(
+                listener_module,
+                "peer_route",
+                lambda access, peer, local, loopback: seen.append(peer) or "home",
+            )
+            reader, writer = await asyncio.open_connection(
+                "127.0.0.1", port, ssl=client
+            )
+            writer.write(
+                b"GET /api/health HTTP/1.1\r\nHost: pc\r\nConnection: close\r\n\r\n"
+            )
+            assert (await reader.read()).startswith(b"HTTP/1.1 401")
+            writer.close()
+        finally:
+            await access.shutdown()
+
+    asyncio.run(scenario())
+    # Checked once at accept and once more at the gate.
+    assert len(seen) == 2
+
+
+def test_pairing_code_offers_only_the_default_route_address(tmp_path, monkeypatch):
+    GaiaConfig.save_key("device_pairing", True)
+    fake_pc(monkeypatch)
+    app = create_app(db_path=":memory:")
+    access = DeviceAccess(app, folder=tmp_path / "devices", host="0.0.0.0", port=0)
+
+    async def offer():
+        await access.start()
+        try:
+            return access.open_pairing()["origins"], access.status()["port"]
+        finally:
+            await access.shutdown()
+
+    origins, port = asyncio.run(offer())
+    assert origins == [f"https://{HOME_ADDRESS}:{port}"]
+
+
+def test_no_default_route_fails_loudly(tmp_path, monkeypatch):
+    GaiaConfig.save_key("device_pairing", True)
+    fake_pc(monkeypatch, default_route=None)
+    app = create_app(db_path=":memory:")
+    access = DeviceAccess(app, folder=tmp_path / "devices", host="0.0.0.0", port=0)
+
+    with pytest.raises(ListenerError) as failed:
+        asyncio.run(access.start())
+    status = access.status()
+    assert not status["listening"] and status["error_code"] == "no_home_network"
+    assert not status["waiting_for_home"]
+    assert "default route" in status["error_detail"]
+    assert "Connect the PC to your home Wi-Fi" in failed.value.detail
+    route = listener_module.peer_route(
+        access, ("192.168.1.20", 50000), (HOME_ADDRESS, 4243), False
+    )
+    assert route is None
+
+
+# ── Resumed before the PC has a home network ──────────────────────────────
+
+
+async def _until(condition, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        await asyncio.sleep(0.01)
+
+
+def _left_on(tmp_path, monkeypatch, port=0):
+    """A device folder whose listener the PC left on, and an access to resume it."""
+    GaiaConfig.save_key("device_pairing", True)
+    monkeypatch.setattr(access_module, "LISTENER_HOME_RETRY_SECONDS", 0.05)
+    fake_pc(monkeypatch)
+    app = create_app(db_path=":memory:")
+    folder = tmp_path / "devices"
+
+    async def turn_on():
+        first = DeviceAccess(app, folder=folder, host="0.0.0.0", port=0)
+        await first.start()
+        await first.shutdown()
+
+    asyncio.run(turn_on())
+    return DeviceAccess(app, folder=folder, host="0.0.0.0", port=port)
+
+
+def test_resume_waits_for_a_home_network_then_starts(tmp_path, monkeypatch):
+    access = _left_on(tmp_path, monkeypatch)
+    fake_pc(monkeypatch, default_route=None)
+
+    async def scenario():
+        try:
+            await access.resume()
+            status = access.status()
+            assert status["waiting_for_home"] and not status["listening"]
+            assert status["error_code"] == "no_home_network"
+            assert "default route" in status["error_detail"]
+            # No peer is admitted while it waits: there is nothing to dial.
+            assert (
+                listener_module.peer_route(
+                    access, ("192.168.1.20", 50000), (HOME_ADDRESS, 4243), False
+                )
+                is None
+            )
+            await asyncio.sleep(0.2)
+            assert access.waiting and not access.listening
+
+            fake_pc(monkeypatch)
+            await _until(lambda: access.listening)
+            status = access.status()
+            assert not status["waiting_for_home"] and status["error_code"] is None
+        finally:
+            await access.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_turning_off_while_waiting_cancels_the_wait(tmp_path, monkeypatch):
+    access = _left_on(tmp_path, monkeypatch)
+    fake_pc(monkeypatch, default_route=None)
+
+    async def scenario():
+        try:
+            await access.resume()
+            assert access.waiting
+            await access.stop()
+            status = access.status()
+            assert not status["waiting_for_home"] and status["error_code"] is None
+            fake_pc(monkeypatch)
+            await asyncio.sleep(0.3)
+            assert not access.listening
+            await access.resume()
+            assert not access.listening and not access.waiting
+        finally:
+            await access.shutdown()
+
+    asyncio.run(scenario())
+
+
+def test_other_start_failures_end_the_wait_loudly(tmp_path, monkeypatch):
+    with socket.socket() as taken:
+        taken.bind(("0.0.0.0", 0))
+        taken.listen(1)
+        port = taken.getsockname()[1]
+        access = _left_on(tmp_path, monkeypatch, port=port)
+
+        async def scenario():
+            try:
+                # With a home network, a taken port fails at once: no wait.
+                await access.resume()
+                assert not access.waiting
+                assert access.status()["error_code"] == "port_in_use"
+
+                # Waiting, then the network appears but the port is taken.
+                fake_pc(monkeypatch, default_route=None)
+                await access.resume()
+                assert access.waiting
+                fake_pc(monkeypatch)
+                await _until(lambda: not access.waiting)
+                status = access.status()
+                assert not status["listening"] and status["error_code"] == "port_in_use"
+            finally:
+                await access.shutdown()
+
+        asyncio.run(scenario())
 
 
 def test_listener_answers_with_the_os_trust_store_injected(tmp_path, monkeypatch):
-    # server.main() injects truststore before the listener starts.
+    # server.main() injects truststore before the lifespan resumes the listener.
     import truststore
 
     from gaia import tls
@@ -607,13 +839,15 @@ def test_listener_answers_with_the_os_trust_store_injected(tmp_path, monkeypatch
     client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     client.check_hostname = False
     client.verify_mode = ssl.CERT_NONE
-    access = _device_access(tmp_path)
+    access = _left_on(tmp_path, monkeypatch)
+    monkeypatch.setattr(listener_module, "peer_route", lambda *args: "home")
     monkeypatch.setattr(tls, "_injected", False)
     assert tls.use_os_trust_store()
 
     async def scenario():
         try:
-            await access.start()
+            await access.resume()
+            assert access.listening, access.status()
             reader, writer = await asyncio.open_connection(
                 "127.0.0.1", access.status()["port"], ssl=client
             )
@@ -631,16 +865,9 @@ def test_listener_answers_with_the_os_trust_store_injected(tmp_path, monkeypatch
         truststore.extract_from_ssl()
 
 
-def test_listener_that_cannot_finish_tls_does_not_report_listening(
-    tmp_path, monkeypatch
-):
-    from gaia.ui.devices import access as access_module
-
-    def context_without_certificate(identity):
-        return ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-
-    access = _device_access(tmp_path)
-    monkeypatch.setattr(access_module, "server_context", context_without_certificate)
+def _assert_unfinishable_tls_is_not_listening(tmp_path, monkeypatch, build_context):
+    access = _left_on(tmp_path, monkeypatch)
+    monkeypatch.setattr(access_module, "server_context", build_context)
 
     async def scenario():
         try:
@@ -760,3 +987,24 @@ def test_a_table_that_breaks_while_access_is_on_says_why(
     reply = client.request(method, path)
     assert reply.status_code == 409, reply.text
     assert "Reset pairing" in reply.json()["detail"]["message"]
+def test_listener_that_cannot_finish_tls_does_not_report_listening(
+    tmp_path, monkeypatch
+):
+    # A server context with no certificate has nothing to offer a client.
+    _assert_unfinishable_tls_is_not_listening(
+        tmp_path, monkeypatch, lambda identity: ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    )
+
+
+@pytest.mark.skipif(
+    sys.platform != "darwin", reason="truststore wraps Security.framework only on macOS"
+)
+def test_truststore_server_context_does_not_report_listening(tmp_path, monkeypatch):
+    import truststore
+
+    def truststore_context(identity):
+        context = truststore.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(identity.certificate_path, identity.key_path)
+        return context
+
+    _assert_unfinishable_tls_is_not_listening(tmp_path, monkeypatch, truststore_context)

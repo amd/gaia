@@ -24,3 +24,12 @@ def _isolate_gaia_logging(monkeypatch):
             handler.close()
     root.handlers[:] = saved_handlers
     root.setLevel(saved_level)
+
+
+@pytest.fixture(autouse=True)
+def _no_interface_cache(monkeypatch):
+    """Tests change the fake interfaces mid-test; only the cache test keeps it."""
+    from gaia.ui.devices import nics
+
+    monkeypatch.setattr(nics, "SNAPSHOT_SECONDS", 0.0)
+    monkeypatch.setattr(nics, "_cached", None)

@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: MIT
 
 """Paired devices: the PC turns access on, shows a pairing code, and allows,
-lists and unpairs devices; a device redeems the code on the listener.
+lists and unpairs devices; a device redeems the code on the listener. An
+allowed device may also list and unpair devices and close the pairing window;
+opening it and allowing a device stay at the PC.
 
 Every route answers 403 while ``device_pairing`` is off in
 ``~/.gaia/config.json``. Responses are never cached. The invitation appears
@@ -16,38 +18,65 @@ import sqlite3
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+)
 from starlette.background import BackgroundTask
 
 from gaia.config import GaiaConfig, GaiaConfigError
 from gaia.logger import get_logger
 
 from ..devices import (
+    DEVICE_CHANGES_KEPT,
+    DEVICE_CHANGES_PAGE,
     DEVICE_PAIRED_ACTIONS,
     DEVICE_PAIRED_EVENT,
+    HOME_ROUTE,
     PAIR_LOCKOUT_SECONDS,
     PAIR_ROUTE,
     PAIRING_LOCKOUT_ALERT,
+    ROUTES_ROUTE,
     SECURITY_ALERT_EVENT,
     SELF_ROUTE,
+    AwayRouteKind,
 )
-from ..devices.access import DeviceAccess, PairingUnavailable, iso
+from ..devices.access import (
+    AwayRouteRefused,
+    DeviceAccess,
+    PairingUnavailable,
+    iso,
+)
+from ..devices.changes import prune_device_changes, record_device_change
 from ..devices.listener import ListenerError
 from ..devices.pairing import PairingRefused
 from ..devices.storage import DeviceCertificateError, UnsafeDeviceFolderError
 from ..models import (
     DeviceAccessStatus,
+    DeviceChangeList,
     DevicePairingOffer,
     DevicePairRequest,
     DevicePairResponse,
+    DeviceRemoved,
+    DeviceRoutes,
     PairedDevice,
     PairedDeviceList,
 )
 from ..security import (
+    ROUTE_SCOPE_KEY,
+    allowed_device,
     audit_approval,
+    from_local_pc,
+    require_allowed_device,
     require_device,
     require_device_listener,
     require_local_pc,
+    require_pc_or_allowed_device,
 )
 from .sessions import emit_pc_event
 
@@ -82,6 +111,14 @@ router = APIRouter(
 )
 
 _AT_THE_PC = [Depends(require_local_pc)]
+# Opening pairing and allowing a device stay at the PC: they are the trust anchor.
+_PC_OR_DEVICE = [Depends(require_pc_or_allowed_device)]
+
+#: What a device sees in place of a PC-side failure, which can name PC paths.
+DEVICE_ACCESS_ERROR = (
+    "Something on the PC is stopping paired devices. Open Settings › Phones "
+    "and tablets on the PC to see what."
+)
 
 
 def _access(request: Request) -> DeviceAccess:
@@ -94,31 +131,50 @@ def _refused(code: str, message: str) -> HTTPException:
 
 
 @contextmanager
-def _folder_checked() -> Iterator[None]:
+def _folder_checked(request: Request) -> Iterator[None]:
     """The device table refuses to open once someone else can reach it."""
     try:
         yield
     except UnsafeDeviceFolderError as e:
-        raise _refused("unsafe_folder", str(e)) from e
+        detail = str(e) if from_local_pc(request) else DEVICE_ACCESS_ERROR
+        raise _refused("unsafe_folder", detail) from e
     except ListenerError as e:
-        raise _refused(e.code, e.detail) from e
+        detail = e.detail if from_local_pc(request) else DEVICE_ACCESS_ERROR
+        raise _refused(e.code, detail) from e
     except sqlite3.Error as e:
         error = DeviceAccess.unreadable(e)
-        raise _refused(error.code, error.detail) from e
+        detail = error.detail if from_local_pc(request) else DEVICE_ACCESS_ERROR
+        raise _refused(error.code, detail) from e
 
 
-@router.get("/status", response_model=DeviceAccessStatus, dependencies=_AT_THE_PC)
+def _status_for(request: Request) -> Dict[str, Any]:
+    """The access status; a device gets the error code without its PC-side text."""
+    status = _access(request).status()
+    if status["error_detail"] and not from_local_pc(request):
+        status["error_detail"] = DEVICE_ACCESS_ERROR
+    return status
+
+
+@router.get("/status", response_model=DeviceAccessStatus, dependencies=_PC_OR_DEVICE)
 def device_status(request: Request) -> Dict[str, Any]:
     """Whether GAIA listens for devices, the pairing window, recent failures."""
-    return _access(request).status()
+    return _status_for(request)
 
 
-@router.get("", response_model=PairedDeviceList, dependencies=_AT_THE_PC)
+@router.get("", response_model=PairedDeviceList, dependencies=_PC_OR_DEVICE)
 def list_devices(request: Request) -> Dict[str, Any]:
-    """Every paired device, pending ones included."""
+    """Every paired device, pending ones included; never a token or its hash."""
     access = _access(request)
-    with _folder_checked():
-        return {"devices": [access.describe(d) for d in access.devices()]}
+    with _folder_checked(request):
+        devices = access.devices()
+    prune_device_changes(request, [d.id for d in devices])
+    counts = request.app.state.db.device_change_counts()
+    return {
+        "devices": [
+            {**access.describe(d), "changes_count": counts.get(d.id, 0)}
+            for d in devices
+        ]
+    }
 
 
 @router.post("/listener", response_model=DeviceAccessStatus, dependencies=_AT_THE_PC)
@@ -140,6 +196,34 @@ async def turn_off_listener(request: Request) -> Dict[str, Any]:
     return access.status()
 
 
+@router.post(
+    "/routes/{kind}", response_model=DeviceAccessStatus, dependencies=_AT_THE_PC
+)
+async def turn_on_route(request: Request, kind: AwayRouteKind) -> Dict[str, Any]:
+    """Also let paired devices reach this PC over an away route, such as Tailscale."""
+    access = _access(request)
+    try:
+        await access.set_route(kind, True)
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail="Not Found") from e
+    except AwayRouteRefused as e:
+        raise _refused(e.code, e.detail) from e
+    return access.status()
+
+
+@router.delete(
+    "/routes/{kind}", response_model=DeviceAccessStatus, dependencies=_AT_THE_PC
+)
+async def turn_off_route(request: Request, kind: AwayRouteKind) -> Dict[str, Any]:
+    """Stop serving an away route, and keep it off across restarts."""
+    access = _access(request)
+    try:
+        await access.set_route(kind, False)
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail="Not Found") from e
+    return access.status()
+
+
 @router.post("/pairing", response_model=DevicePairingOffer, dependencies=_AT_THE_PC)
 def open_pairing(request: Request) -> Dict[str, Any]:
     """Open the pairing window: the code for the PC to show as a QR code."""
@@ -149,12 +233,16 @@ def open_pairing(request: Request) -> Dict[str, Any]:
         raise _refused(e.code, e.detail) from e
 
 
-@router.delete("/pairing", response_model=DeviceAccessStatus, dependencies=_AT_THE_PC)
+@router.delete(
+    "/pairing", response_model=DeviceAccessStatus, dependencies=_PC_OR_DEVICE
+)
 def close_pairing(request: Request) -> Dict[str, Any]:
     """Close the pairing window; its code stops working."""
-    access = _access(request)
-    access.pairing.close()
-    return access.status()
+    _access(request).pairing.close()
+    if not from_local_pc(request):
+        audit_approval(request, "pairing closed")
+        record_device_change(request, "pairingClosed")
+    return _status_for(request)
 
 
 @router.post(
@@ -181,6 +269,8 @@ async def reset_pairing(request: Request) -> Dict[str, Any]:
 )
 async def pair_device(request: Request, body: DevicePairRequest) -> Dict[str, Any]:
     """Redeem the invitation from the PC's code; the device's token, once."""
+    if request.scope.get(ROUTE_SCOPE_KEY) != HOME_ROUTE:
+        raise HTTPException(status_code=404, detail="Not Found")
     access = _access(request)
     peer = request.client.host if request.client else ""
     try:
@@ -216,6 +306,16 @@ async def pair_device(request: Request, body: DevicePairRequest) -> Dict[str, An
     return paired
 
 
+@router.get(
+    ROUTES_ROUTE.removeprefix("/api/devices"),
+    response_model=DeviceRoutes,
+    dependencies=[Depends(require_allowed_device)],
+)
+def device_routes(request: Request) -> Dict[str, Any]:
+    """Every origin this device may reach the PC at: home, then each away route on."""
+    return {"origins": _access(request).route_origins()}
+
+
 @router.delete(SELF_ROUTE.removeprefix("/api/devices"), status_code=204)
 def unpair_this_device(
     request: Request, device_id: str = Depends(require_device)
@@ -235,7 +335,7 @@ def unpair_this_device(
 def allow_device(request: Request, device_id: str) -> Dict[str, Any]:
     """Let a pending device in."""
     access = _access(request)
-    with _folder_checked():
+    with _folder_checked(request):
         device = access.allow(device_id)
     if device is None:
         raise HTTPException(
@@ -247,11 +347,63 @@ def allow_device(request: Request, device_id: str) -> Dict[str, Any]:
     return access.describe(device)
 
 
-@router.delete("/{device_id}", status_code=204, dependencies=_AT_THE_PC)
-def unpair_device(request: Request, device_id: str) -> Response:
-    """Unpair a device: its next request is refused and its streams end."""
-    with _folder_checked():
-        gone = _access(request).revoke(device_id)
+@router.delete("/{device_id}", response_model=DeviceRemoved, dependencies=_PC_OR_DEVICE)
+def unpair_device(
+    request: Request, device_id: str, background: BackgroundTasks
+) -> Dict[str, Any]:
+    """Unpair a device: its next request is refused and its streams end.
+
+    An allowed device may unpair itself or any other device. Its changes stay
+    on the PC; ``changes_count`` says how many.
+    """
+    access = _access(request)
+    caller = allowed_device(request)
+    itself = caller is not None and caller.device_id == device_id
+    with _folder_checked(request):
+        removed = access.describe_id(device_id)
+        # A device unpairing itself keeps this request; its others end after.
+        gone = access.revoke(device_id, end_requests=not itself)
     if not gone:
         raise HTTPException(status_code=404, detail="No paired device has that id.")
-    return Response(status_code=204, headers={"Cache-Control": "no-store"})
+    if caller is not None:
+        audit_approval(request, f"device {device_id} unpaired")
+        name = removed["name"] if removed else None
+        record_device_change(
+            request,
+            "deviceRemoved",
+            device_id=device_id,
+            **({"device": name} if name else {}),
+        )
+    if itself:
+        background.add_task(access.requests.end, device_id)
+    return {"changes_count": request.app.state.db.device_change_count(device_id)}
+
+
+@router.get(
+    "/{device_id}/changes",
+    response_model=DeviceChangeList,
+    dependencies=[Depends(require_pc_or_allowed_device)],
+)
+def device_changes(
+    request: Request,
+    device_id: str,
+    limit: int = Query(DEVICE_CHANGES_PAGE, ge=1, le=DEVICE_CHANGES_KEPT),
+) -> Dict[str, Any]:
+    """What a device changed on this PC, newest first: the PC may read any
+    device's, a device only its own."""
+    caller = allowed_device(request)
+    if caller is not None and caller.device_id != device_id:
+        raise HTTPException(
+            status_code=403,
+            detail="A paired device can see only its own changes. See every "
+            "device's on the PC, in Settings > Phones and tablets.",
+        )
+    access = _access(request)
+    with _folder_checked(request):
+        paired = [d.id for d in access.devices()]
+    prune_device_changes(request, paired)
+    changes, total = request.app.state.db.device_changes(device_id, limit)
+    return {
+        "changes": [{**c, "at": iso(c["at"])} for c in changes],
+        "total": total,
+    }
