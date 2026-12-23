@@ -80,62 +80,59 @@ inline std::string fromShellPath(std::string p) {
     return p;
 }
 
-/// Expand $VAR and ${VAR}, plus %VAR% on Windows, in one pass. A variable that
-/// is not set keeps its original text, the way os.path.expandvars does.
+/// Expand $VAR and ${VAR}, plus %VAR% on Windows, in one pass, by the rules of
+/// os.path.expandvars: a variable that is not set keeps its original text. On
+/// Windows a name may hold '-', "$$" and "%%" are one character, and
+/// single-quoted text is left alone. Held to tests/fixtures/gaia_home_expand_cases.json.
 inline std::string expandEnv(const std::string& value) {
+#ifdef _WIN32
+    constexpr bool windows = true;
+#else
+    constexpr bool windows = false;
+#endif
+    const auto inName = [](char ch) {
+        return std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' || (windows && ch == '-');
+    };
     std::string out;
     out.reserve(value.size());
     std::string::size_type i = 0;
     while (i < value.size()) {
         const char c = value[i];
-        if (c == '$') {
-            std::string::size_type start = i + 1;
-            const bool braced = start < value.size() && value[start] == '{';
-            if (braced) ++start;
-            std::string::size_type end = start;
-            if (braced) {
-                while (end < value.size() && value[end] != '}') ++end;
-                if (end == value.size()) {
-                    out.push_back(c);
-                    ++i;
-                    continue;
-                }
-            } else {
-                while (end < value.size() &&
-                       (std::isalnum(static_cast<unsigned char>(value[end])) || value[end] == '_')) {
-                    ++end;
-                }
-            }
-            const std::string::size_type after = braced ? end + 1 : end;
-            if (end == start) {
-                out.push_back(c);
-                ++i;
-                continue;
-            }
-            std::string found;
-            if (readEnv(value.substr(start, end - start), found)) {
-                out += found;
-            } else {
-                out.append(value, i, after - i);
-            }
-            i = after;
+        const char next = i + 1 < value.size() ? value[i + 1] : '\0';
+        if (windows && (c == '$' || c == '%') && next == c) {
+            out.push_back(c);
+            i += 2;
             continue;
         }
-#ifdef _WIN32
-        if (c == '%') {
-            const std::string::size_type end = value.find('%', i + 1);
-            if (end != std::string::npos && end > i + 1) {
-                std::string found;
-                if (readEnv(value.substr(i + 1, end - i - 1), found)) {
-                    out += found;
-                } else {
-                    out.append(value, i, end - i + 1);
-                }
-                i = end + 1;
-                continue;
+        const bool quoted = windows && c == '\'';
+        const bool percent = windows && c == '%';
+        const bool braced = c == '$' && next == '{';
+        if (quoted || percent || braced) {
+            const std::string::size_type start = i + (braced ? 2 : 1);
+            const std::string::size_type end = value.find(braced ? '}' : c, start);
+            // Never closed: the rest stays as written.
+            if (end == std::string::npos) return out.append(value, i, std::string::npos);
+            std::string found;
+            if (!quoted && readEnv(value.substr(start, end - start), found)) {
+                out += found;
+            } else {
+                out.append(value, i, end + 1 - i);
             }
+            i = end + 1;
+            continue;
         }
-#endif
+        if (c == '$' && inName(next)) {
+            std::string::size_type end = i + 1;
+            while (end < value.size() && inName(value[end])) ++end;
+            std::string found;
+            if (readEnv(value.substr(i + 1, end - i - 1), found)) {
+                out += found;
+            } else {
+                out.append(value, i, end - i);
+            }
+            i = end;
+            continue;
+        }
         out.push_back(c);
         ++i;
     }
@@ -161,6 +158,25 @@ inline std::string gaiaHome() {
         if (!chosen.empty()) return chosen;
     }
     return defaultGaiaHome();
+}
+
+/// GAIA's settings folder: $GAIA_CONFIG_DIR, then $GAIA_HOME, then ~/.gaia, as
+/// Python's gaia.config resolves it. Empty when no home can be found.
+inline std::filesystem::path configDir() {
+    for (const char* var : {"GAIA_CONFIG_DIR", "GAIA_HOME"}) {
+        const std::string chosen = normalize(envValue(var));
+        if (!chosen.empty()) return std::filesystem::u8path(chosen);
+    }
+    return std::filesystem::u8path(defaultGaiaHome());
+}
+
+/// GAIA's config.json: $GAIA_CONFIG_FILE when set and non-blank, else in configDir().
+/// Empty when no home can be found.
+inline std::filesystem::path configFile() {
+    const std::string file = normalize(envValue("GAIA_CONFIG_FILE"));
+    if (!file.empty()) return std::filesystem::u8path(file);
+    const std::filesystem::path dir = configDir();
+    return dir.empty() ? dir : dir / "config.json";
 }
 
 /// The user skill root: <gaiaHome()>/skills. Empty when no home can be found.

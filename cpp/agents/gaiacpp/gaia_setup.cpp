@@ -423,16 +423,7 @@ fs::path gaiaLemonadeDir() {
     return user.empty() ? fs::path() : user / ".gaia" / "lemonade";
 }
 
-fs::path gaiaConfigFile() {
-    const std::string file = paths::normalize(paths::envValue("GAIA_CONFIG_FILE"));
-    if (!file.empty()) return fs::u8path(file);
-    for (const char* var : {"GAIA_CONFIG_DIR", "GAIA_HOME"}) {
-        const std::string dir = paths::normalize(paths::envValue(var));
-        if (!dir.empty()) return fs::u8path(dir) / "config.json";
-    }
-    const fs::path user = userHome();
-    return user.empty() ? fs::path() : user / ".gaia" / "config.json";
-}
+fs::path gaiaConfigFile() { return paths::configFile(); }
 
 bool historyCompactionEnabled() {
     if (const std::optional<bool> forced = history_summary::envOverride()) return *forced;

@@ -371,11 +371,8 @@ std::vector<MatchedToken> findSkillCommandTokens(const std::string& typed) {
 namespace {
 // Where gaiapy keeps project_trust.json: beside config.json.
 fs::path projectTrustStore() {
-    const std::string configFile = paths::normalize(paths::envValue("GAIA_CONFIG_FILE"));
-    if (!configFile.empty()) return fs::u8path(configFile).parent_path() / "project_trust.json";
-    const std::string configDir = paths::normalize(paths::envValue("GAIA_CONFIG_DIR"));
-    const std::string dir = configDir.empty() ? paths::gaiaHome() : configDir;
-    return dir.empty() ? fs::path() : fs::u8path(dir) / "project_trust.json";
+    const fs::path config = paths::configFile();
+    return config.empty() ? config : config.parent_path() / "project_trust.json";
 }
 
 // A folder as the store compares it: absolute, links resolved, no trailing separator, and on
