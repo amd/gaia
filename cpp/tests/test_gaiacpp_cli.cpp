@@ -2954,7 +2954,7 @@ TEST_F(GaiacppCli, ALocalModelRunsAtTheContextSizeTheUserChoseInGaia) {
 
     const std::string low = attempt(" -m Qwen4-35B-A3B-GGUF", none);
     EXPECT_NE(low.find("below its 65536-token minimum"), std::string::npos) << low;
-    EXPECT_NE(low.find("Settings > Agent"), std::string::npos) << low;
+    EXPECT_NE(low.find("Settings > Models"), std::string::npos) << low;
     for (const char* bad : {"64k", "0", "-5"}) {
         const std::string said = attempt("", {{"GAIA_CTX_SIZE", bad}});
         EXPECT_NE(said.find("GAIA_CTX_SIZE must be a positive whole number of tokens"), std::string::npos) << said;
