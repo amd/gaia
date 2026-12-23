@@ -901,6 +901,7 @@ constexpr const char* kReplyProviderOffline =
     " could not be reached, because this PC looks offline. Check your internet connection.";
 constexpr const char* kReplyProviderInsecure =
     " could not be reached over a secure connection. Check this PC's date and time, and any proxy or security software.";
+constexpr const char* kReplyProviderFailed = "'s connection failed: ";  // then libcurl's own words
 constexpr const char* kReplyTryAgain = "Try again.";
 
 /// A network fault in libcurl's words (old and new wording), as Lemonade relays them after "CURL error: ".
@@ -909,6 +910,18 @@ struct RelayedFault {
     const char* said;  // what the user reads; after the provider's name when it starts with a space
     int retries;       // the most extra tries; -1 leaves it to the kind of failure
 };
+
+const std::string kCurlMark = "curl error: ";
+
+/// The failure's text with a server error's body, where Lemonade puts libcurl's words.
+std::string relayedText(const std::exception& e) {
+    std::string text = e.what();
+    if (const auto* http = dynamic_cast<const HttpError*>(&e)) {
+        if (http->status() >= 400 && http->status() < 500) return "";  // a refusal can echo the request's text
+        text += http->body();
+    }
+    return text;
+}
 
 const RelayedFault* relayedFault(const std::exception& e) {
     static constexpr RelayedFault kFaults[] = {
@@ -932,20 +945,25 @@ const RelayedFault* relayedFault(const std::exception& e) {
         {"problem with the ssl ca cert", kReplyProviderInsecure, 0},
         {"problem with the local ssl certificate", kReplyProviderInsecure, 0},
         {"failed writing received data", kReplyCutOff, 0},  // our own side hung up
-        {"", kReplyCutOff, -1}};
-    std::string text = e.what();
-    if (const auto* http = dynamic_cast<const HttpError*>(&e)) {
-        if (http->status() >= 400 && http->status() < 500) return nullptr;  // a refusal can echo the request's text
-        text += http->body();
-    }
-    text = detail::lowerAscii(text);
-    static const std::string kMark = "curl error: ";
-    const size_t at = text.find(kMark);
+        {"", kReplyProviderFailed, -1}};
+    const std::string text = detail::lowerAscii(relayedText(e));
+    const size_t at = text.find(kCurlMark);
     if (at == std::string::npos) return nullptr;
     for (const auto& fault : kFaults) {
-        if (text.compare(at + kMark.size(), std::char_traits<char>::length(fault.phrase), fault.phrase) == 0) return &fault;
+        if (text.compare(at + kCurlMark.size(), std::char_traits<char>::length(fault.phrase), fault.phrase) == 0) return &fault;
     }
     return nullptr;
+}
+
+/// libcurl's own words for a fault, as relayed: "Out of memory".
+std::string relayedCurlError(const std::exception& e) {
+    const std::string text = relayedText(e);
+    const size_t at = detail::lowerAscii(text).find(kCurlMark);
+    if (at == std::string::npos) return "";
+    const size_t from = at + kCurlMark.size();
+    std::string said = detail::trim(text.substr(from, std::min<size_t>(text.find_first_of("\"\\\r\n", from) - from, 200)));
+    while (!said.empty() && std::string(".!?").find(said.back()) != std::string::npos) said.pop_back();
+    return said;
 }
 
 /// Whether a request broke because the far end closed the connection.
@@ -4101,6 +4119,10 @@ std::string Agent::providerDropCause(const std::exception& e, const AgentConfig&
         if (provider.empty()) return "";  // a local model: Lemonade's own engine dropped it
         who = provider == "cloud" ? "The cloud provider" : cloudProviderPhrase(provider);
         if (who.rfind("the ", 0) == 0) who[0] = 'T';
+        if (fault->said == kReplyProviderFailed) {
+            const std::string curl = relayedCurlError(e);
+            return curl.empty() ? std::string(kReplyCutOff) : who + kReplyProviderFailed + curl + ".";
+        }
         return fault->said[0] == ' ' ? who + fault->said : fault->said;
     }
     return who + kReplyProviderClosed;

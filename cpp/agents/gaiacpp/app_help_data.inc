@@ -1068,7 +1068,8 @@ constexpr SectionEntry kSections[] = {
          "was already there, the reply says which provider it was, such as \"Fireworks AI\n"
          "closed the connection before it finished.\" Your key is fine: press **Try again**.\n"
          "It also says when the provider took too long to answer, when your PC looks\n"
-         "offline, or when a secure connection couldn't be made.",
+         "offline, or when a secure connection couldn't be made. Any other network\n"
+         "fault is shown in the connection's own words.",
      "",
      ""},
     {"agent_ui",

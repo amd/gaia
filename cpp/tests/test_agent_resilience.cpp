@@ -2585,7 +2585,7 @@ TEST(AgentStreaming, EachNetworkFaultFromACloudProviderIsSaidPlainlyAndRetriedOn
         {"SSL peer certificate or SSH remote key was not OK", insecure, 0},
         {"Problem with the SSL CA cert (path? access rights?)", insecure, 0},
         {"Failed writing received data to disk/application", cutOff, 0},
-        {"Out of memory", cutOff, 0}};
+        {"Out of memory", "Fireworks AI's connection failed: Out of memory.", 0}};
     for (const auto& c : cases) {
         SCOPED_TRACE(c.curl);
         bench::MockLlmServer mock;
