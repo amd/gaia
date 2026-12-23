@@ -110,7 +110,7 @@ Common options:
 | --------------------- | ------------------------------------------------------------- | ----------- |
 | `--base-url <url>`    | Override the download base URL from `binaries.lock.json`. Must be `https:` | `run`, `fetch`, `serve` |
 | `--allow-insecure-base-url` | Permit a non-`https` `--base-url` (a trusted local mirror) | `run`, `fetch`, `serve` |
-| `--sidecar-dir <dir>` | Where to install the agent sidecar (default `~/.gaia/agents/gaia`) | `run`, `fetch`, `serve` |
+| `--sidecar-dir <dir>` | Where to install the agent sidecar (default `~/.gaia/agents/gaia`, or `$GAIA_HOME/agents/gaia`) | `run`, `fetch`, `serve` |
 | `--cache-dir <dir>`   | Where to cache the terminal UI binary                          | `run`, `fetch` |
 | `--force`             | Re-download even when a verified binary is already cached      | `run`, `fetch`, `serve` |
 | `--platform <key>`    | Fetch for another platform                                     | `fetch` |
@@ -132,6 +132,12 @@ never touch stdout, which the terminal UI owns.
 | Agent sidecar   | `~/.gaia/agents/gaia/gaia-agent[.exe]`   |
 | Install record  | `~/.gaia/agents/gaia/.installed`         |
 | Terminal UI     | `~/.gaia/npm-cache/gaia-<version>/gaia-cli[.exe]` |
+
+With `GAIA_HOME` set (or `GAIA_CONFIG_DIR`, when `GAIA_HOME` isn't), the sidecar
+and its install record go under that folder instead of `~/.gaia`, where the GAIA
+CLI and daemon look for them. A leading `~` and variables in the value are
+expanded. The terminal UI's cache stays under `~/.gaia`; move it with
+`--cache-dir`.
 
 The sidecar goes into the GAIA daemon's own cache directory on purpose: the daemon
 is what spawns and supervises it, and it does its own SHA-256 check on the way. By

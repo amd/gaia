@@ -23,6 +23,11 @@ Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
 
 ### Fixed
 
+- **With `GAIA_HOME` set, the agent is installed where GAIA looks for it.** The
+  sidecar and its `.installed` record always went to `~/.gaia/agents/gaia`, so
+  the daemon, which follows `GAIA_HOME` (else `GAIA_CONFIG_DIR`), found no
+  agent. They now go to `$GAIA_HOME/agents/gaia`, with a leading `~` and
+  variables expanded. Without either variable nothing changes.
 - **A reply cut off part-way keeps its text.** When the model server stops while
   `gaiacpp` is answering, `final.answer` is what was already written plus a plain
   sentence, with `failure: "reply_cut"` (or `"model_server_down"` when the server
