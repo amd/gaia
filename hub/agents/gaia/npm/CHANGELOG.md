@@ -18,6 +18,11 @@ Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
   turn with `failure: "reply_cut"` and a sentence such as "Fireworks AI closed
   the connection before it finished. Try again." in place of a raw CURL error or
   advice about the local model server.
+- **A cloud provider that times out or can't be reached is named too, and asked
+  again where that helps.** The same `failure: "reply_cut"` sentence says the
+  provider took too long, couldn't be reached, that the PC looks offline, or that
+  a secure connection failed; a network fault with no plain sentence quotes the
+  connection error instead of claiming the answer was cut off.
 
 ## [0.3.14]
 
