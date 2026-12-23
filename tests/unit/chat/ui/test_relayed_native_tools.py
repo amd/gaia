@@ -387,6 +387,52 @@ class TestActivityLines:
         assert result["summary"] == "Declined by user"
         assert "bash_execute" not in result["summary"]
 
+    @pytest.mark.parametrize(
+        "tool", ["bash_execute", "remember", "install_cli", "mcp_notes_add"]
+    )
+    def test_the_users_no_reads_the_same_for_every_gaiacpp_tool(self, tool):
+        """The refusal as gaiacpp's tool registry words it, for the model to read."""
+        handler = _relay(
+            {"type": "tool_call", "tool": tool, "args": {}},
+            {
+                "type": "tool_result",
+                "tool": tool,
+                "data": {
+                    "status": "denied",
+                    "error": "This action was declined by the user, so it did not run.",
+                    "hint": "Do not try it again another way.",
+                },
+            },
+        )
+        result = handler.events[-1]
+        assert result["success"] is False
+        assert result["data"]["status"] == "denied"
+        assert result["summary"] == "Declined by user"
+
+    @pytest.mark.parametrize(
+        "why", [{"timed_out": True}, {"denied_by": "policy"}], ids=["timeout", "policy"]
+    )
+    @pytest.mark.parametrize("tool", ["bash_execute", "remember"])
+    def test_a_refusal_nobody_made_is_not_called_the_users_no(self, tool, why):
+        handler = _relay(
+            {"type": "tool_call", "tool": tool, "args": {}},
+            {
+                "type": "tool_result",
+                "tool": tool,
+                "data": {"status": "denied", "error": "Not run.", **why},
+            },
+        )
+        assert "Declined by user" not in handler.events[-1]["summary"]
+
+    def test_a_keyed_warning_keeps_its_level_key_and_params(self):
+        wire = _FIXTURE.parent / "stdio" / "gaia_stdio_wire.json"
+        sent = json.loads(wire.read_text(encoding="utf-8"))["samples"]["keyed_warning"]
+        shown = _relay(sent).events[-1]
+        assert shown["status"] == "warning"
+        assert {k: shown[k] for k in ("message", "key", "params")} == {
+            k: sent[k] for k in ("message", "key", "params")
+        }
+
     def test_an_already_declined_gaiacpp_call_stays_denied_without_raw_tool_name(self):
         handler = _relay(
             {

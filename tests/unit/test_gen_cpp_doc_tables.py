@@ -21,6 +21,15 @@ def test_committed_tables_match_the_code():
     )
 
 
+def test_the_headless_reasoning_budget_is_read_from_the_code(tmp_path):
+    main = "cpp/agents/gaiacpp/main.cpp"
+    root = _tree(tmp_path, {main: 'if (print) merged["reasoningBudget"] = 4321;'})
+    assert gen.headless_reasoning_budget(root) == 4321
+    _tree(tmp_path, {main: "// moved"})
+    with pytest.raises(SystemExit, match="reasoning budget"):
+        gen.headless_reasoning_budget(root)
+
+
 def test_check_names_the_command_to_run(monkeypatch, capsys):
     monkeypatch.setattr(gen, "stale_docs", lambda: {"cpp/README.md": "x"})
     assert gen.run_check() == 1
