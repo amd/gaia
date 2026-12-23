@@ -6,6 +6,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelSettings } from '../ModelSettings';
+import { PrivacySettings } from '../PrivacySettings';
 import { RunModeChip } from '../../RunModeChip';
 import { useModelStore } from '../../../stores/modelStore';
 import { useChatStore } from '../../../stores/chatStore';
@@ -17,6 +18,8 @@ import type { ActiveModel, ProviderInfo, ProviderModel, ProviderModelsResponse, 
 
 vi.mock('../../../services/api');
 vi.mock('../../../services/thinkingApi');
+vi.mock('../UndoHistorySettings', () => ({ UndoHistorySettings: () => null }));
+vi.mock('../ChatRetentionSettings', () => ({ ChatRetentionSettings: () => null }));
 
 const mockedApi = vi.mocked(api);
 
@@ -157,5 +160,29 @@ describe('the composer model menu while the model server is slow', () => {
 
         await answer();
         await waitFor(() => expect(cloud).toBeEnabled());
+    });
+
+    it('offers no cloud model it read before Local only was turned on', async () => {
+        quickServer();
+        const before = render(<RunModeChip />);
+        fireEvent.click(await screen.findByRole('button', { name: /^(Local|Mode)\b/ }));
+        await waitFor(() => expect(screen.getByRole('option', { name: /^Cloud/ })).toBeEnabled());
+        before.unmount();
+
+        mockedApi.getSettings.mockResolvedValue({ network_policy: 'cloud_allowed' } as never);
+        mockedApi.updateSettings.mockResolvedValue({ network_policy: 'local_ai_only', policy_notices: [] } as never);
+        const privacy = render(<PrivacySettings />);
+        const localOnly = await screen.findByRole('switch', { name: 'Local only' });
+        await waitFor(() => expect(localOnly).toBeEnabled());
+        fireEvent.click(localOnly);
+        await waitFor(() => expect(mockedApi.updateSettings).toHaveBeenCalled());
+        await act(async () => {});
+        privacy.unmount();
+
+        slowServer();
+        render(<RunModeChip />);
+        fireEvent.click(await screen.findByRole('button', { name: /^(Local|Mode)\b/ }));
+        expect(await screen.findByRole('option', { name: /^Cloud/ })).toBeDisabled();
+        expect(screen.queryByRole('option', { name: /^glm/ })).not.toBeInTheDocument();
     });
 });

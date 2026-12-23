@@ -4,7 +4,7 @@
 /** Providers, run modes and model lists, shared by the composer's model menu and Settings › Models. */
 
 import * as api from './api';
-import { dropRead, keepRead, lastRead, setRead } from '../utils/keptReads';
+import { dropRead, dropReads, keepRead, lastRead, setRead } from '../utils/keptReads';
 import { log } from '../utils/logger';
 import type { ProviderModelsResponse, ProvidersResponse, RunModeId, RunModesView } from '../types';
 
@@ -28,6 +28,9 @@ export const readModels = (provider: string, join = false) => keepRead(modelsKey
 export const keepModels = (provider: string, list: ProviderModelsResponse) => setRead(modelsKey(provider), list);
 /** After a key is added or removed: the list belonged to the old one. */
 export const forgetModels = (provider: string) => dropRead(modelsKey(provider));
+
+/** After Local only or a connection changed: what was read may offer a model that is no longer allowed. */
+export const forgetProviders = () => dropReads((key) => key === PROVIDERS || key.startsWith(modelsKey('')));
 
 const CONNECTED_KEY = 'gaia:connected-run-modes';
 

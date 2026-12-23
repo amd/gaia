@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it, vi } from 'vitest';
-import { dropRead, keepRead, lastRead, setRead } from '../keptReads';
+import { dropRead, dropReads, keepRead, lastRead, setRead } from '../keptReads';
 
 function later<T>() {
     let resolve!: (v: T) => void;
@@ -45,5 +45,17 @@ describe('keptReads', () => {
         again.resolve('of the old key');
         await second;
         expect(lastRead('k')).toBeUndefined();
+    });
+
+    it('shares no read that was under way when the answer was dropped', async () => {
+        const before = later<string>();
+        const old = keepRead('models:cloud', () => before.promise);
+        await keepRead('run-modes', async () => 'kept');
+        dropReads((key) => key.startsWith('models:'));
+        expect(await keepRead('models:cloud', async () => 'after', true)).toBe('after');
+        before.resolve('before');
+        await old;
+        expect(lastRead('models:cloud')).toBe('after');
+        expect(lastRead('run-modes')).toBe('kept');
     });
 });

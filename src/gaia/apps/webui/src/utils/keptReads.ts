@@ -46,15 +46,25 @@ export function keepRead<T>(key: string, send: () => Promise<T>, join = false): 
     return read;
 }
 
-/** Keep *value*, the backend's answer to a change; a read already under way can't undo it. */
-export function setRead<T>(key: string, value: T): void {
+/** A read already under way is neither kept nor shared from here on. */
+function supersede(key: string): void {
     landed.set(key, ++started);
+    inFlight.delete(key);
+}
+
+/** Keep *value*, the backend's answer to a change. */
+export function setRead<T>(key: string, value: T): void {
+    supersede(key);
     kept.set(key, value);
 }
 
 export function dropRead(key: string): void {
-    landed.set(key, ++started);
+    supersede(key);
     kept.delete(key);
+}
+
+export function dropReads(matches: (key: string) => boolean): void {
+    [...new Set([...kept.keys(), ...inFlight.keys()])].filter(matches).forEach(dropRead);
 }
 
 export function resetReadsForTests(): void {
