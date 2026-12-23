@@ -699,7 +699,6 @@ LemonadeStatus LemonadeClient::getStatus() {
     try {
         LemonadeHealth health = healthCheck();
         status.running     = health.running;
-        status.healthData  = health.raw;
 
         if (health.running) {
             status.contextSize = health.contextSize;
@@ -819,11 +818,6 @@ bool LemonadeClient::checkModelLoaded(const std::string& modelId) {
     return false;
 }
 
-json LemonadeClient::getStats() {
-    std::string body = httpGet("/stats", 10);
-    return parseBoundedJson(body);
-}
-
 json LemonadeClient::getSystemInfo(bool verbose) {
     std::string path = "/system-info";
     if (verbose) path += "?verbose=true";
@@ -844,11 +838,6 @@ json LemonadeClient::getHardwareInfo(std::optional<double> firstWaitSec) {
         return parseBoundedJson(http.get("/system-info", {}, timeoutSec).body);
     };
     return hardware_facts::read(baseUrl_, fetch, firstWaitSec).info;
-}
-
-json LemonadeClient::setParams(const json& params) {
-    std::string body = httpPost("/params", params.dump(), 30);
-    return parseBoundedJson(body);
 }
 
 json LemonadeClient::pullModel(const std::string& modelName, const std::string& checkpoint,
