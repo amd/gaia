@@ -19,6 +19,8 @@ NO_SUCH_PRODUCT = "{00000000-0000-0000-0000-000000000000}"
         f"msiexec /x {NO_SUCH_PRODUCT} /qn",
         ["sudo", "-n", "apt", "remove", "-y", "lemonade-no-such-package"],
         ["dpkg", "-r", "lemonade-no-such-package"],
+        ["sudo", "-n", "dpkg", "-r", "lemonade-no-such-package"],
+        ["/usr/bin/dpkg", "--purge", "lemonade-no-such-package"],
     ],
 )
 def test_changing_real_software_fails_the_test(command):
@@ -32,6 +34,15 @@ def test_a_blanket_except_does_not_hide_it():
             subprocess.run(["msiexec", "/x", NO_SUCH_PRODUCT, "/qn"], check=False)
         except Exception:  # what the installer does around its own calls
             pass
+
+
+def test_asking_about_a_package_is_allowed():
+    try:
+        subprocess.run(
+            ["dpkg", "-s", "lemonade-no-such-package"], capture_output=True, check=False
+        )
+    except FileNotFoundError:
+        pass  # no dpkg here: the guard let the call through, which is the point
 
 
 def test_other_programs_still_run():

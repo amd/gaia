@@ -35,7 +35,7 @@ import sqlite3
 import sys
 import tempfile
 import urllib.parse
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
@@ -993,14 +993,20 @@ def _changes_installed_software(args) -> bool:
         words = os.fsdecode(args).split()
     else:
         words = [os.fsdecode(a) for a in args]
-    names = [Path(w.strip('"')).name.lower().removesuffix(".exe") for w in words]
+    # PureWindowsPath splits on both separators, on every platform.
+    names = [
+        PureWindowsPath(w.strip('"')).name.lower().removesuffix(".exe") for w in words
+    ]
     if names and names[0] in ("sudo", "pkexec"):
-        names = [n for n in names[1:] if not n.startswith("-")]
+        names = names[1:]
+        while names and names[0].startswith("-"):
+            names = names[1:]
     if not names:
         return False
     if names[0] == "msiexec":
         return True
     changes = {"install", "remove", "purge", "-i", "-r", "-p"}
+    changes |= {"--install", "--remove", "--purge"}
     return (
         names[0] in ("apt", "apt-get", "dpkg", "dnf")
         and any("lemonade" in n for n in names)
