@@ -1203,33 +1203,22 @@ void refuseFatalDrift(const SkillLock& lock, const Skill& skill, const fs::path&
                      remediation + " Inspect the full picture with 'gaia skill lock --check'.");
 }
 
-/// Python's held_tier, from a lock already read.
+/// The tier an install record bounds `skill` to. A skill with no record is taken at its own claim.
 std::optional<std::string> heldTierIn(const SkillLock& lock, const Skill& skill) {
     const auto entry = lock.entries.find(skill.name);
-    if (entry == lock.entries.end()) {
-        return skill.root == kUserRoot ? std::optional<std::string>(kLowestTier) : std::nullopt;
-    }
+    if (entry == lock.entries.end()) return std::nullopt;
     if (entry->second.source == kSourceLocal || entry->second.installedTier.empty()) return std::nullopt;
     return effectiveTier(skill.securityTier(), entry->second.installedTier);
 }
 
-/// The checks Python runs when a skill loads: drift for an installed skill, then its tier's ceiling.
+/// Drift for an installed skill, then the ceiling of the tier it was installed at.
 void checkAgainstLock(const Skill& skill) {
     if (skill.directory().empty()) return;
     const fs::path directory = fs::u8path(skill.directory());
     const SkillLock lock = readSkillLock(directory.parent_path());
     if (skill.root == kUserRoot) refuseFatalDrift(lock, skill, directory);
     const std::optional<std::string> tier = heldTierIn(lock, skill);
-    if (!tier) return;
-    try {
-        enforceTierCeiling(skill.gaia.permissions, *tier, skill.name);
-    } catch (const SkillError& e) {
-        if (skill.root != kUserRoot || lock.entries.count(skill.name)) throw;
-        throw SkillError(std::string(e.what()) + " '" + skill.name + "' is in your skills folder with no " +
-                         kLockFilename + " entry, so it is held to '" + kLowestTier +
-                         "'. If you wrote it yourself, record it with 'gaia skill lock --relock'; otherwise "
-                         "remove it with 'gaia skill remove " + skill.name + "'.");
-    }
+    if (tier) enforceTierCeiling(skill.gaia.permissions, *tier, skill.name);
 }
 
 }  // namespace
@@ -1424,8 +1413,7 @@ std::string installBundle(const std::string& source, const std::string& destRoot
     }
     const SkillSignature sig =
         verifySkillBundle(src.u8string(), skill.name, skill.version.value_or(""), destRoot);
-    // Only a hub install is recorded; a folder's copy is held to the lowest tier like any untracked skill.
-    const std::string tier = hub ? effectiveTier(skill.securityTier(), sig.tier()) : std::string(kLowestTier);
+    const std::string tier = hub ? effectiveTier(skill.securityTier(), sig.tier()) : sig.tier();
     if (tierOut) *tierOut = tier;
     if (sig.tier() == "experimental" && !allowExperimental) {
         throw SkillError(
@@ -1435,7 +1423,7 @@ std::string installBundle(const std::string& source, const std::string& destRoot
             ", so it is an experimental skill. Install it only if you trust its source: "
             "rerun with --allow-experimental.");
     }
-    enforceTierCeiling(skill.gaia.permissions, tier, skill.name);
+    if (hub) enforceTierCeiling(skill.gaia.permissions, tier, skill.name);
 
     const fs::path root = fs::u8path(destRoot);
     fs::create_directories(root, ec);

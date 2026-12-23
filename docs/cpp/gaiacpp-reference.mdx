@@ -39,7 +39,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | Command | What it does |
 |---|---|
 | `gaiacpp skills list` | Lists installed `SKILL.md` skills with their folder and description. Unreadable and shadowed skills go to stderr |
-| `gaiacpp skills install <folder>` | Installs a skill from a local folder, after checking its signature if it has one. No install record is kept, so the skill is held to the `experimental` tier |
+| `gaiacpp skills install <folder>` | Installs a skill from a local folder, after checking its signature if it has one. No install record is kept |
 | `gaiacpp skills install <name>[@version]` | Downloads a skill from the hub (`GAIA_HUB_URL`, default `https://hub.amd-gaia.ai`), checks its SHA-256 and signature, installs it, and records the install in `skill-lock.json` as `gaia skill install` does |
 | `gaiacpp skills install … --allow-experimental` | Also installs an unsigned skill, or one signed by a key you don't trust |
 | `gaiacpp skills remove <name>` | Removes an installed skill and its install record. Exit 1 when there is none by that name |

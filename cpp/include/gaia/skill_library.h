@@ -124,12 +124,11 @@ public:
     /// no such skill exists, it no longer parses, or skill-lock.json refuses it:
     /// a hub install at community or verified whose files, version or tier changed,
     /// any hub install whose SKILL.md now claims a higher tier, a permission above
-    /// the tier the skill is held to, or a lock file that can't be read.
+    /// the tier it was installed at, or a lock file that can't be read.
     Skill loadFull(const std::string& name) const;
 
     /// The tier skill-lock.json holds `skill` to: the lower of its claim and the
-    /// tier recorded at install, or experimental for a user-root skill with no
-    /// entry. nullopt when nothing bounds it (bundled, .claude, a `local` entry).
+    /// tier recorded at install. nullopt when it has no hub install record.
     static std::optional<std::string> heldTier(const Skill& skill);
 
     /// Learned changes for a skill, composed over its authored body. Must not
@@ -169,10 +168,9 @@ public:
     /// doesn't know, is experimental and installs only with allowExperimental —
     /// the same gate as `gaia skill install --allow-experimental`.
     ///
-    /// A folder install is not recorded in skill-lock.json (an entry left by a
-    /// hub install of the same name is dropped), so the copy is held to
-    /// experimental whatever its signature: `tierOut` receives experimental,
-    /// and a permission above that ceiling refuses the install.
+    /// A folder install is not recorded in skill-lock.json, and an entry left by
+    /// a hub install of the same name is dropped. `tierOut` receives verified /
+    /// community / experimental.
     static std::string installFromFolder(const std::string& source,
                                          const std::string& destRoot = userRoot(),
                                          bool allowExperimental = false,

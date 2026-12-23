@@ -90,11 +90,11 @@ TEST(SkillSigningTest, UnsignedBundleIsUnsignedNotAnError) {
 
 TEST(SkillSigningTest, InstallGatesOnTier) {
     Scratch dest;
-    // Trusted signature: installs without asking. A folder install keeps no record, so it is held to experimental.
+    // Trusted signature: installs without asking, reports its tier.
     fs::copy_file(kTrust / "trusted-keys.json", dest.path / "trusted-keys.json");
     std::string tier;
     SkillLibrary::installFromFolder(kBundle.string(), dest.path.string(), false, &tier);
-    EXPECT_EQ(tier, "experimental");
+    EXPECT_EQ(tier, "community");
 
     // Unsigned: refused unless the user allows experimental skills.
     Scratch src;

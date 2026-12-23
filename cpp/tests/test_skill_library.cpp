@@ -1040,38 +1040,17 @@ TEST(SkillLockTest, RefusesATierRaisedInTheSkillsOwnFrontMatter) {
     EXPECT_NE(loadError(lib, "careful").find("below the 'community'"), std::string::npos);
 }
 
-TEST(SkillLockTest, AnInstalledSkillWithNoLockEntryIsHeldToExperimental) {
+TEST(SkillLockTest, ASkillWithNoLockEntryLoadsAsWritten) {
     TempTree t;
     const fs::path root = t.path() / "skills";
-    tieredSkill(root, "reader", "verified", {"network:read:example.com"});
     tieredSkill(root, "connector", "verified", {"mcp:connect:mail"});
     SkillLibrary lib({SkillRoot{"user", root.u8string(), true, false}});
     ToolRegistry reg;
     lib.registerTools(reg);
 
-    const json reader = reg.executeTool("load_skill", json{{"name", "reader"}});
-    ASSERT_EQ(reader["status"], "success") << reader.dump();
-    EXPECT_EQ(reader["tier"], "experimental") << "its own front matter says verified";
-    EXPECT_EQ(SkillLibrary::heldTier(lib.loadFull("reader")), std::optional<std::string>("experimental"));
-
-    const std::string why = loadError(lib, "connector");
-    EXPECT_NE(why.find("Skill 'connector' declares permission(s) above the 'experimental' ceiling: mcp:connect:mail. "
-                       "A 'experimental' skill may declare only: network:read, scratch:write. Install a copy signed "
-                       "at 'community' or higher from the hub instead"),
-              std::string::npos)
-        << why;
-    EXPECT_NE(why.find("'connector' is in your skills folder with no skill-lock.json entry, so it is held to "
-                       "'experimental'. If you wrote it yourself, record it with 'gaia skill lock --relock'; "
-                       "otherwise remove it with 'gaia skill remove connector'."),
-              std::string::npos)
-        << why;
-
-    // A `local` entry is the author's own record: it bounds nothing.
-    json document = {{"schema_version", 1},
-                     {"skills", {{"connector", {{"name", "connector"}, {"version", "1.0.0"}, {"source", "local"},
-                                                {"installed_tier", "verified"}}}}}};
-    writeBytes(root / "skill-lock.json", document.dump(2));
-    EXPECT_EQ(loadError(lib, "connector"), "");
+    const json loaded = reg.executeTool("load_skill", json{{"name", "connector"}});
+    ASSERT_EQ(loaded["status"], "success") << "a skill the user put there needs no record: " << loaded.dump();
+    EXPECT_EQ(loaded["tier"], "verified");
     EXPECT_EQ(SkillLibrary::heldTier(lib.loadFull("connector")), std::nullopt);
 }
 
@@ -1159,10 +1138,9 @@ TEST(SkillLockTest, AFolderInstallIsNotRecordedAndDropsAStaleEntry) {
 
     t.raw("src", "greedy", "---\nname: greedy\ndescription: x\nmetadata:\n  gaia:\n    permissions:\n"
                            "      - shell:execute:gh\n---\n\nBody.\n");
-    EXPECT_THROW(SkillLibrary::installFromFolder((t.path() / "src" / "greedy").string(), root.u8string(), true),
-                 SkillError)
-        << "it would install and then never load";
-    EXPECT_FALSE(fs::exists(root / "greedy"));
+    SkillLibrary::installFromFolder((t.path() / "src" / "greedy").string(), root.u8string(), true);
+    lib.refresh();
+    EXPECT_EQ(loadError(lib, "greedy"), "") << "what a folder's skill asks for is the user's choice";
 }
 
 TEST(SkillLockTest, RemoveDropsTheLockEntry) {

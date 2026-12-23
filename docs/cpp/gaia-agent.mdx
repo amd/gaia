@@ -321,12 +321,12 @@ On a local model a review can replace the model server's cached prompt for your 
 | A `community` or `verified` install whose files, version or tier no longer match the record | Refused: those are not the files the signature covered |
 | Any hub install whose `SKILL.md` now claims a higher tier | Refused |
 | An `experimental` install whose files changed | Loads, with a warning on stderr |
-| A skill with no record (copied in by hand, or installed from a folder) | Held to `experimental`: it loads unless it declares a permission above that tier's ceiling (`network:read` and `scratch:write`) |
+| A skill with no record (copied in by hand, or installed from a folder) | Loads as written, at the tier its `SKILL.md` claims. The Python agent is stricter: it holds the skill to `experimental` |
 | A `skill-lock.json` that can't be read | No skill in `~/.gaia/skills` loads until the file is fixed or deleted |
 
 The refusal names the skill, what changed and the command that puts it right. `load_skill` reports the tier a skill is held to, not the one its `SKILL.md` claims. Skills beside the binary, the built-in starter skills and `.claude/skills` are not installs, so none of this applies to them.
 
-`gaiacpp skills install <folder>` runs the same signature check on a local folder but writes no record, and drops one left by a hub install of the same name. The copy is therefore held to `experimental` whatever its signature, and a folder whose skill declares more than that ceiling allows is refused at install. `gaiacpp skills remove` deletes the skill's record with it. A skill installed from the hub by a `gaiacpp` older than this has no record either: install it again to give it one.
+`gaiacpp skills install <folder>` runs the same signature check on a local folder but writes no record, and drops one left by a hub install of the same name. `gaiacpp skills remove` deletes the skill's record with it. A skill installed from the hub by an older `gaiacpp` has no record either: install it again to have later edits noticed.
 
 Installing from the hub, or from a folder that has a `SIGNATURE.json`, needs a build with OpenSSL: it does the HTTPS download, the SHA-256 check and the signature check. A build without it stops the install and says so. The release binaries include it.
 
