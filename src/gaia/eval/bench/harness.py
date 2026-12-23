@@ -345,6 +345,17 @@ def gaiacpp_command(model: str, max_steps: int, workdir: Path) -> List[str]:
 GAIACPP_PATH_PROMPT = "allow_path_access"
 
 
+def _leaves_folder(card: Mapping[str, Any]) -> bool:
+    """Whether a card asks to reach outside the working directory.
+
+    A file write there is asked about once, place and content on one card.
+    """
+    return card.get("action") == GAIACPP_PATH_PROMPT or (
+        card.get("action") in ("file_write", "write_files")
+        and "outside this chat's folders" in str(card.get("summary") or "")
+    )
+
+
 def answer_gaiacpp(line: str) -> Any:
     """The host's side of a ``gaiacpp --stdio`` run: approve its shell cards, then hang up.
 
@@ -365,7 +376,7 @@ def answer_gaiacpp(line: str) -> Any:
         return CLOSE_STDIN
     if event.get("type") != "needs_confirmation":
         return None
-    leaves = event.get("action") == GAIACPP_PATH_PROMPT
+    leaves = _leaves_folder(event)
     return json.dumps(
         {
             "gaia_control": "tool_decision",
@@ -389,7 +400,7 @@ def unanswered_approvals(events: Sequence[Mapping[str, Any]]) -> int:
     refused = left_folder = 0
     for event in events:
         if event.get("type") == "needs_confirmation":
-            left_folder += event.get("action") == GAIACPP_PATH_PROMPT
+            left_folder += _leaves_folder(event)
         elif event.get("type") == "tool_result":
             said = json.dumps(event.get("data") or event.get("preview") or "")
             refused += GAIACPP_UNATTENDED in said

@@ -159,7 +159,7 @@ def test_a_part_must_be_true_or_false(bad):
 def test_an_unknown_mode_names_the_choices():
     with pytest.raises(ValueError) as e:
         hm.validate_mode("turbo")
-    assert "light" in str(e.value) and "Settings › Features" in str(e.value)
+    assert "light" in str(e.value) and "Settings › Abilities" in str(e.value)
 
 
 def test_unknown_part_lookup_raises():

@@ -5,7 +5,8 @@
  * A remark plugin that marks each table column whose body cells are all
  * numbers ("47.70", "$1,200", "-3%", "12 GB"), so it can line up on its end
  * edge. A column the markdown aligns itself keeps that alignment; any other
- * column stays at the start edge, so a column of prose reads normally.
+ * column stays at the start edge, so a column of prose reads normally. A cell
+ * of a word or two is marked short, so it is never split over two lines.
  */
 
 interface MdNode {
@@ -17,6 +18,7 @@ interface MdNode {
 }
 
 const NUMBER_RE = /^[-+−]?[$€£¥]?\s?\d[\d,.\s]*\s?(?:%|[kKmMbB]|[KMGT]?B|[$€£¥])?$/;
+const SHORT_CELL = 14;
 const BLANK_RE = /^[-—–]?$/;
 
 function textOf(node: MdNode): string {
@@ -28,6 +30,12 @@ function markTable(table: MdNode): void {
     const rows = table.children ?? [];
     const body = rows.slice(1);
     if (body.length === 0) return;
+    for (const row of body) {
+        for (const cell of row.children ?? []) {
+            if (textOf(cell).trim().length > SHORT_CELL) continue;
+            cell.data = { ...cell.data, hProperties: { ...cell.data?.hProperties, dataShort: '' } };
+        }
+    }
     const columns = Math.max(...rows.map((r) => r.children?.length ?? 0));
     for (let col = 0; col < columns; col++) {
         if (table.align?.[col]) continue;

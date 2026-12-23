@@ -186,6 +186,26 @@ func TestPathAccessPromptIsNotHeadedWrite(t *testing.T) {
 	}
 }
 
+// Several new files are one question that shows every one of them.
+func TestSavingSeveralFilesIsOneWritePromptThatListsThem(t *testing.T) {
+	m := NewConfirmationModel("run-1", "write_files",
+		"2 new files in /out/reports\na.md\nb.md", "").
+		WithLiveChannel("cid-1", "new files in /out/reports")
+	m.SetWidth(100)
+	view := stripANSI(m.View())
+	for _, want := range []string{
+		"WRITE", "Save these new files?", "a.md", "b.md", "y once",
+		"a always: new files in /out/reports (this session)", "n/esc deny",
+	} {
+		if !strings.Contains(view, want) {
+			t.Errorf("files card missing %q:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "DESTRUCTIVE") {
+		t.Errorf("files card is headed DESTRUCTIVE:\n%s", view)
+	}
+}
+
 // The trust question is asked in words and is not mistaken for a destructive action.
 func TestProjectTrustPromptAsksInWords(t *testing.T) {
 	if got := ActionTitle("trust_project_folder"); strings.Contains(got, "_") {

@@ -890,7 +890,7 @@ class GaiaAgent(
             # Built on the cheap model; each turn's route switches as needed.
             resolved.model_id = router.settings.cheap_model
         super().__init__(config=resolved)
-        #: The Settings › Features parts this agent was built with.
+        #: The Settings › Abilities parts this agent was built with.
         self.features = features
         self.features_withheld: List[str] = self._withhold_features_off(features)
         #: Picks each turn's model when the session runs on ``hybrid``.
@@ -1032,7 +1032,7 @@ class GaiaAgent(
         return REPOSITORY_WORK_PROMPT
 
     def _withhold_features_off(self, setup) -> List[str]:
-        """Withhold the tools of Settings › Features parts that are off; return their names.
+        """Withhold the tools of Settings › Abilities parts that are off; return their names.
 
         Only patterns naming a tool this agent has: a compact model's tier may
         already have left some out.

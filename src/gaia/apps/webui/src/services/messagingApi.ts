@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** Settings > Messaging: the Discord bridge (`/api/messaging/discord`). */
+/** Settings > Connectors > Messaging: the Discord bridge (`/api/messaging/discord`). */
 
 import { apiFetch, UI_HEADER } from './api';
 

@@ -4,7 +4,7 @@
 // AutomationStore: scheduled reminders, summaries, alerts and triggers stored in
 // $GAIA_HOME/automations/automations.json. Shares the exact JSON store, locking
 // protocol and schema used by Python's gaia.automations.store, the daemon
-// scheduler and Settings > Automations.
+// scheduler and Settings > Abilities > Automations.
 
 #pragma once
 

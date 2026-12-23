@@ -41,6 +41,8 @@ export interface GaiaNotification {
   alwaysScope?: string;
   /** `alwaysScope` in plain words, e.g. "editing notes.txt". */
   alwaysLabel?: string;
+  /** The wider "changes to files in <folder>" the same card also offers. */
+  changesScope?: string;
   /** The tool in plain words, e.g. "writing file". */
   toolLabel?: string;
   /** What the call does (read / write / execute / destructive), from the backend's call_risk. */

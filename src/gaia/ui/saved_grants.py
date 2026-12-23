@@ -5,7 +5,7 @@
 
 A chat's own grants (:mod:`gaia.ui.permissions`) end with the chat or the
 backend run. These are the ones the person chose to keep: answered at a prompt
-with "in every chat" ticked, listed in Settings › Permissions, and removed only
+with "in every chat" ticked, listed in Settings › Safety and privacy, and removed only
 there. Each covers exactly what its prompt offered — the same narrow scope a
 chat grant has (``gh issue list``, changes inside one folder), never a tool.
 
@@ -114,7 +114,7 @@ def saved() -> List[Dict[str, Any]]:
 def saved_or_none_on_error() -> List[Dict[str, Any]]:
     """:func:`saved` for a turn in flight: an unreadable file pre-approves nothing.
 
-    Logged as an error; Settings › Permissions reports it to the person.
+    Logged as an error; Settings › Safety and privacy reports it to the person.
     """
     from gaia.automations.files import StateFileError
 

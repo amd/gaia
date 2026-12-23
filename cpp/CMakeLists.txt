@@ -347,6 +347,7 @@ add_library(gaia_core
     src/memory_store.cpp
     src/automation_store.cpp
     src/replace_file.cpp
+    src/user_folders.cpp
     src/media_tools.cpp
     src/keyring.cpp
     src/mcp_stdio_server.cpp
@@ -556,6 +557,7 @@ if(GAIA_BUILD_GAIA_AGENT)
     add_executable(gaiacpp
         agents/gaiacpp/main.cpp
         agents/gaiacpp/gaia_agent.cpp
+        agents/gaiacpp/file_answers.cpp
         agents/gaiacpp/delegation.cpp
         agents/gaiacpp/learning.cpp
         agents/gaiacpp/sidecar.cpp
@@ -743,6 +745,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_settings.cpp
         tests/test_narrowed_catches.cpp
         agents/gaiacpp/gaia_agent.cpp
+        agents/gaiacpp/file_answers.cpp
         agents/gaiacpp/delegation.cpp
         agents/gaiacpp/learning.cpp
         agents/gaiacpp/embedded_skills.cpp

@@ -45,9 +45,9 @@
     transition: margin-inline-end var(--duration-slow) var(--ease);
 }
 
-/* Queued messages drop in, and their state change (queued → sending) eases. */
+/* A queued message rises out of the box below it, and its state change (queued → sending) eases. */
 .queued-message {
-    animation: queueIn var(--duration) var(--ease);
+    animation: queuedFromBox var(--duration) var(--ease);
     transition: border-color var(--duration) var(--ease), background var(--duration) var(--ease);
 }
 
@@ -59,6 +59,11 @@
 .sb-row-queue,
 .sb-row-status {
     animation: queueIn var(--duration) var(--ease);
+}
+
+@keyframes queuedFromBox {
+    from { opacity: 0; transform: translateY(24px); }
+    to { opacity: 1; transform: none; }
 }
 
 @keyframes queueIn {

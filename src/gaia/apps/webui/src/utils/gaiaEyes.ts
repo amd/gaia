@@ -81,6 +81,14 @@ export function finalGlyph(mood: string | null | undefined, answer: string): Eye
     return icon ?? 'brain';
 }
 
+/** A job this long ends with a thank-you for the wait. */
+const LONG_JOB_MS = 60_000;
+
+/** What the eyes play as a reply lands: its own mood, else a thank-you when it was a long wait. */
+export function endingMood(answer: string, tookMs: number): EyesMood | null {
+    return replyMood(answer) ?? (tookMs >= LONG_JOB_MS ? 'love' : null);
+}
+
 /** Every mood the eyes can draw. */
 export const EYES_MOODS = (Object.keys(EYES_VARIANTS) as EyesState[]).filter(
     (state): state is EyesMood => !NOT_MOODS.includes(state),

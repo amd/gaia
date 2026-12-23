@@ -503,12 +503,12 @@ void GaiaAgent::registerPlanTool() {
 
 const char* GaiaAgent::documentsOffNotice() {
     return "Document search is turned off (--no-documents), so GAIA can't index or search documents. "
-           "Turn it back on under Settings › Features in the Agent UI, or with /features in the TUI.";
+           "Turn it back on under Settings › Abilities in the Agent UI, or with /features in the TUI.";
 }
 
 const char* GaiaAgent::visionOffNotice() {
     return "Image reading is turned off (--no-vision), so GAIA can't look at images. "
-           "Turn it back on under Settings › Features in the Agent UI, or with /features in the TUI.";
+           "Turn it back on under Settings › Abilities in the Agent UI, or with /features in the TUI.";
 }
 
 std::vector<std::string> GaiaAgent::imageFiles(const std::vector<std::string>& paths) {
@@ -697,10 +697,14 @@ void GaiaAgent::registerTools() {
             return skills_ ? skills_->loadedDirectories() : std::vector<std::string>{};
         });
         auto& reg = toolRegistry();
-        reg.registerTool(Workspace::confineRead(FileIOTools::fileRead(), ws, {"path"}));
-        reg.registerTool(Workspace::confine(FileIOTools::fileWrite(), ws, {"path"}));
-        reg.registerTool(Workspace::confine(FileIOTools::fileEdit(), ws, {"path"}));
-        reg.registerTool(Workspace::confineRead(FileIOTools::fileSearch(), ws, {"path"}));
+        reg.registerTool(withFileAnswers(Workspace::confineRead(FileIOTools::fileRead(), ws, {"path"}),
+                                         FileIOTools::fileRead().callback));
+        reg.registerTool(withFileAnswers(Workspace::confine(FileIOTools::fileWrite(), ws, {"path"}),
+                                         FileIOTools::fileWrite().callback));
+        reg.registerTool(withFileAnswers(Workspace::confine(FileIOTools::fileEdit(), ws, {"path"}),
+                                         FileIOTools::fileEdit().callback));
+        reg.registerTool(withFileAnswers(Workspace::confineRead(FileIOTools::fileSearch(), ws, {"path"}),
+                                         FileIOTools::fileSearch().callback));
         reg.registerTool(Workspace::confine(GitTools::gitStatus(), ws, {"path"}));
         reg.registerTool(Workspace::confine(GitTools::gitDiff(), ws, {"path"}));
         reg.registerTool(Workspace::confine(GitTools::gitLog(), ws, {"path"}));
@@ -864,6 +868,7 @@ void GaiaAgent::registerTools() {
     });
     toolRegistry().setPreCheck([this, ws, readStaysInside, shellFolder, shellScope](
                                    const ToolInfo& tool, const json& args) -> std::optional<json> {
+        outsideFile_.reset();
         if (auto refusal = switchRefusal(tool, args)) return refusal;
         if (tool.name == "review_skill_suggestion" && args.is_object() && args.contains("id") &&
             args["id"].is_string()) {
@@ -953,18 +958,6 @@ void GaiaAgent::registerTools() {
             }
         }
         if (!ws) return std::nullopt;
-        // Canonical/normalized spelling for comparing refused paths (follows symlinks, strips trailing slash).
-        const auto normalizeRefusedPath = [](const std::string& path) -> std::string {
-            if (path.empty()) return "";
-            const std::string resolved = resolveWriteTarget(path);
-            fs::path p = resolved.empty() ? fs::u8path(path).lexically_normal() : fs::u8path(resolved);
-            std::string s = p.generic_u8string();
-#ifdef _WIN32
-            s = detail::lowerAscii(std::move(s));
-#endif
-            while (s.size() > 1 && s.back() == '/') s.pop_back();
-            return s;
-        };
         const auto isSameOrUnder = [](const std::string& path, const std::string& refused) -> bool {
             if (path.empty() || refused.empty()) return false;
             if (path == refused) return true;
@@ -1003,7 +996,7 @@ void GaiaAgent::registerTools() {
             return !key.empty() && allowedToolsStore()->isAlwaysAllowed(key);
         };
         // Asks the user about each outside place the call names; "" once it may run.
-        const auto openOutside = [this, &ws, &newFileGranted, normalizeRefusedPath, isSameOrUnder, refusedText](
+        const auto openOutside = [this, &ws, &newFileGranted, isSameOrUnder, refusedText](
                                      const std::function<Workspace::Outside()>& judge) -> std::string {
             std::string asked;
             for (;;) {
@@ -1011,7 +1004,7 @@ void GaiaAgent::registerTools() {
                 if (out.refusal.empty()) return "";
                 if (!askPathAccess_ || out.askPath.empty() || out.askPath == asked) return out.refusal;
                 asked = out.askPath;
-                const std::string norm = normalizeRefusedPath(asked);
+                const std::string norm = refusedPathKey(asked);
                 {
                     std::lock_guard<std::mutex> lock(turnListingMu_);
                     for (const auto& refused : turnRefusedPaths_) {
@@ -1172,10 +1165,12 @@ void GaiaAgent::registerTools() {
                 }
             }
         } else if (searchScope.absolutePattern) {
-            why = openOutside([&] { return ws->forReading()->judgePath(searchScope.target); });
+            if (!settlesOutsideFile(tool, args)) {
+                why = openOutside([&] { return ws->forReading()->judgePath(searchScope.target); });
+            }
         } else if (args.contains("path") && args["path"].is_string()) {
             const bool reads = tool.name == "file_read" || tool.name == "file_search";
-            why = openOutside([&] {
+            if (!settlesOutsideFile(tool, args)) why = openOutside([&] {
                 return (reads ? ws->forReading() : std::shared_ptr<const Workspace>(ws))
                     ->judgePath(args["path"].get<std::string>());
             });
@@ -1426,6 +1421,7 @@ std::string GaiaAgent::shellApprovalNote(const std::string& command) const {
 
 void GaiaAgent::installEgressGate(std::shared_ptr<const Workspace> startRoots) {
     toolRegistry().setCallGate([this, startRoots](const ToolInfo& tool, const json& args) -> std::string {
+        if (std::string outside = outsideFileNote(tool.name); !outside.empty()) return outside;
         // A shell fetch to this PC or the local network asks every time, as gaiapy's does; no grant covers it.
         if (isShellTool(tool.name) && args.is_object() && args.contains("command") && args["command"].is_string()) {
             const std::string privateFetch = shellPrivateFetchNote(
@@ -2686,13 +2682,13 @@ std::string GaiaAgent::systemContext() const {
     }
     if (options_.documentsOff) {
         out << "- Document search is off for this run: nothing is indexed. If the user asks to index or search "
-               "their documents, tell them document search is turned off, and that Settings > Features in the "
+               "their documents, tell them document search is turned off, and that Settings > Abilities in the "
                "app or /features in the terminal UI turns it back on.\n";
     }
     if (options_.visionOff) {
         out << "- Image reading is off for this run: you cannot look at images, photos, screenshots or scans. If "
                "the user asks about one, do not guess at what it shows: tell them image reading is turned off, "
-               "and that Settings > Features in the app or /features in the terminal UI turns it back on.\n";
+               "and that Settings > Abilities in the app or /features in the terminal UI turns it back on.\n";
     }
     if (options_.webOff) {
         out << "- Web access is off for this run. Do not search the web or fetch pages, repositories or "

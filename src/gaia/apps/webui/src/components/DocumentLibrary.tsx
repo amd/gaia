@@ -3,7 +3,7 @@
 
 import { ensureSearchModel } from '../utils/ensureSearchModel';
 import { useEffect, useState, useCallback, useId, useRef } from 'react';
-import { X, Upload, Trash2, FileText, FolderOpen, Search, StopCircle, CheckCircle, AlertCircle, Loader, MessageSquarePlus, RefreshCcw, Undo2 } from 'lucide-react';
+import { X, Upload, Trash2, FileText, FolderOpen, Search, StopCircle, CheckCircle, AlertCircle, MessageSquarePlus, RefreshCcw, Undo2 } from 'lucide-react';
 import { useChatStore } from '../stores/chatStore';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
 import { useFocusTrap } from '../hooks/useFocusTrap';
@@ -31,6 +31,7 @@ import { needsRetry, serverFailureText, serverNotAddedText, waitsForServerReturn
 import { setVisibleInterval } from '../utils/visibleInterval';
 import './DocumentLibrary.css';
 import { visibleName } from './CalendarApproval';
+import { StatusEyes } from './StatusEyes';
 
 /** A folder's first indexing error as one sentence: "empty.txt: File is empty." */
 function folderErrorSentence(error: string): string {
@@ -154,7 +155,7 @@ export function DocumentLibrary() {
     const { documents, setDocuments, setShowDocLibrary, openFileBrowserFromLibrary, openSettings,
             currentSessionId, sessions, updateSessionInList,
             draftDocumentIds, addDraftDocuments, removeDraftDocument } = useChatStore();
-    // Document search off under Settings › Features: the server refuses adds, so don't offer them.
+    // Document search off under Settings › Abilities: the server refuses adds, so don't offer them.
     const [docsOff, setDocsOff] = useState(false);
     useEffect(() => {
         let live = true;
@@ -831,7 +832,7 @@ export function DocumentLibrary() {
                     return (
                         <div className="doc-indexing-status">
                             <span className="doc-indexing-label">
-                                <Loader size={12} className="doc-spin" />
+                                <StatusEyes act="read" />
                                 {folderFileState(t, jobFile)}
                             </span>
                         </div>
@@ -846,7 +847,7 @@ export function DocumentLibrary() {
                                 <div className="doc-indexing-bar-fill" />
                             </div>
                             <span className="doc-indexing-label">
-                                <Loader size={12} className="doc-spin" />
+                                <StatusEyes act="read" />
                                 {startTime ? t.hint(t('docs.indexingLabel'), elapsed(startTime)) : t('docs.indexing')}
                             </span>
                         </div>
@@ -1030,7 +1031,7 @@ export function DocumentLibrary() {
                         >
                             {isUploading ? (
                                 <>
-                                    <div className="upload-spinner" />
+                                    <StatusEyes act="read" />
                                     <p>{uploadStatus}</p>
                                 </>
                             ) : (
@@ -1190,8 +1191,8 @@ export function DocumentLibrary() {
                             </div>
                         )}
                         {groups.map((group) => (
-                            <section key={group.key} className="doc-group" hidden={!group.docs.some(matchesFilter)} aria-label={group.title}>
-                                <h4 className="doc-group-title">{group.title}</h4>
+                            <section key={group.key} className="library-group" hidden={!group.docs.some(matchesFilter)} aria-label={group.title}>
+                                <h4 className="library-group-title">{group.title}</h4>
                                 {group.docs.map((doc) => (
                                     <div key={doc.id} hidden={!matchesFilter(doc)} className={`doc-row ${doc.indexing_status === 'indexing' ? 'doc-row-indexing' : ''}`}>
                                         <div className="doc-row-head">
