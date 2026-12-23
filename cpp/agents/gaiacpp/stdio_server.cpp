@@ -433,6 +433,7 @@ void StdioServer::applyControl(const json& message) {
     };
     if (verb == "full_access") {
         fullAccess_ = controlFlag(message, "enabled");
+        agent_.rebuildSystemPrompt();  // how to check its work depends on whether commands ask
         note(std::string("full access ") + (fullAccess_ ? "ENABLED: approval prompts are off" : "disabled"));
     } else if (verb == "accept_edits") {
         acceptEdits_ = controlFlag(message, "enabled");

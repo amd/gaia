@@ -1696,6 +1696,25 @@ TEST_F(GaiacppStdio, FullAccessTurnsPromptsOffAndBackOn) {
     EXPECT_FALSE(fs::exists(two));
 }
 
+TEST_F(GaiacppStdio, OnlyASessionThatAsksIsToldToCheckItsWorkWithoutQuestions) {
+    for (int i = 0; i < 3; ++i) mock_.pushResponse(answer("Hi."));
+    start();
+    ask("one");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    control({{"gaia_control", "full_access"}, {"enabled", true}});
+    ask("two");
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    control({{"gaia_control", "full_access"}, {"enabled", false}});
+    ask("three");
+    ASSERT_TRUE(waitTerminal(3).is_object());
+    const auto bodies = mock_.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    for (size_t i = 0; i < 3; ++i) {
+        EXPECT_EQ(bodies[i].find("Verify, without asking the user") != std::string::npos, i != 1) << i;
+        EXPECT_EQ(bodies[i].find("5. Verify. After a change") != std::string::npos, i == 1) << i;
+    }
+}
+
 TEST_F(GaiacppStdio, FullAccessAtLaunchSkipsPrompts) {
     const fs::path out = work_ / "out.txt";
     mock_.pushResponse(toolCall("file_write", {{"path", out.string()}, {"content", "hi"}}));

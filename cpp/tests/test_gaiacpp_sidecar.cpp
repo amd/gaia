@@ -3383,6 +3383,62 @@ TEST_F(FewerCards, WritingListingAndReadingBackEightFilesIsOneCard) {
 }
 
 // The folder grant covers what GAIA made, until someone else changes it.
+// The shell would ask for the whole folder; the file tools list what GAIA just wrote with no question.
+TEST_F(FewerCards, AShellListingOfFilesJustWrittenGoesToTheFileToolsInsteadOfAsking) {
+    const json ls = {{"command", "ls -la \"" + tabs_.generic_string() + "\""}};
+    mock().pushResponse(nativeBatchReply(writes(tabs_, 8)));
+    oneByOne({{"bash_execute", ls}, {"file_search", {{"pattern", "*"}, {"path", tabs_.string()}}}});
+    oneByOne({{"bash_execute", ls}, {"bash_execute", ls}});
+    oneByOne({{"bash_execute", {{"command", "cd \"" + tabs_.generic_string() + "\" && python -c \"print(1)\""}}}});
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const auto cards = run("r1", kAllowOnce);
+    ASSERT_EQ(cards.size(), 1u) << cardList(cards);
+    EXPECT_EQ(made(tabs_, 8), 8);
+    EXPECT_NE(modelRequests()[2].dump().find("holds only files you wrote"), std::string::npos);
+    // Asked for twice in a turn, it is wanted from the shell: the user decides, as before.
+    EXPECT_GE(run("r2", kDeny).size(), 1u);
+    EXPECT_GE(run("r3", kDeny).size(), 1u) << "a program still asks";
+    std::ofstream(tabs_ / "theirs.txt") << "not GAIA's";
+    oneByOne({{"bash_execute", ls}});
+    EXPECT_GE(run("r4", kDeny).size(), 1u) << "a folder holding a file GAIA didn't write still asks";
+}
+
+// Ask mode tells the model to check its work with what asks nothing, and still to run code it wrote.
+TEST_F(FewerCards, OnlyAChatThatAsksIsToldToCheckItsWorkWithoutQuestions) {
+    const std::string asking = "5. Verify, without asking the user for more than the job needs.";
+    const std::string free = "5. Verify. After a change, re-read the file, run the test or the program, and look at the output.";
+    for (int i = 0; i < 3; ++i) mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    run("r1", kDeny);
+    auto full = send("POST", "/v1/gaia/sessions/chat-fewer/bypass", bearer(), R"({"enabled":true})");
+    ASSERT_TRUE(full && full->status == 200);
+    run("r2", kDeny);
+    full = send("POST", "/v1/gaia/sessions/chat-fewer/bypass", bearer(), R"({"enabled":false})");
+    ASSERT_TRUE(full && full->status == 200);
+    run("r3", kDeny);
+    const auto reqs = modelRequests();
+    ASSERT_EQ(reqs.size(), 3u);
+    for (size_t i = 0; i < 3; ++i) {
+        const std::string system = reqs[i]["messages"][0]["content"].get<std::string>();
+        const bool asks = i != 1;
+        EXPECT_EQ(system.find(asking) != std::string::npos, asks) << i;
+        EXPECT_EQ(system.find(free) != std::string::npos, !asks) << i;
+        EXPECT_EQ(system.find("it opens (load a workbook") != std::string::npos, !asks) << i;
+        if (asks) EXPECT_NE(system.find("run it or its tests and look at the output"), std::string::npos) << i;
+    }
+}
+
+// The checks a job needs are kept: code GAIA wrote is still run, after the user allows it.
+TEST_F(FewerCards, CodeGaiaWroteIsStillRunAfterAsking) {
+    const fs::path script = work_ / "hello.py";
+    mock().pushResponse(toolReply("file_write", writeArgs(script, "print('hi')")));
+    oneByOne({{"bash_execute", {{"command", "python hello.py"}}}});
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const auto cards = run("r1", kAllowOnce);
+    ASSERT_EQ(cards.size(), 2u) << cardList(cards);
+    EXPECT_EQ(cards[1]["args"]["command"], "python hello.py");
+}
+
 TEST_F(FewerCards, AFileGaiaMadeStaysCoveredUntilSomeoneElseChangesIt) {
     json more = writeArgs(numbered(tabs_, 1), " and more");
     more["append"] = true;

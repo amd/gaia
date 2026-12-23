@@ -13,7 +13,9 @@
 
 #include <gaia/approval_text.h>
 #include <gaia/file_tools.h>
+#include <gaia/security.h>
 
+#include "bash_tools.h"
 #include "path_utils.h"
 #include "text_util.h"
 
@@ -100,6 +102,7 @@ void GaiaAgent::setFileCards(FileCards cards) {
     toolRegistry().setConfirmRoute([this](const ToolInfo& tool, const json& args, const ToolConfirmCallback& ask) {
         return putFileCard(tool, args, ask);
     });
+    rebuildSystemPrompt();
 }
 
 bool GaiaAgent::cardsShown() const { return fileCards_.shown && fileCards_.shown() && !preApprovalActive(); }
@@ -129,6 +132,27 @@ bool GaiaAgent::holdsOnlyOurs(const std::string& folder) const {
         if (++files > madeFiles_.size() || fs::is_symlink(it->symlink_status(ec)) || ec || !madeHere(entry)) return false;
     }
     return !ec && files > 0;
+}
+
+// The file tools answer this from what GAIA wrote; the shell would ask for the whole folder first.
+std::string GaiaAgent::ownFilesReadNote(const std::string& command,
+                                        const std::function<std::string()>& outsidePlace) {
+    ShellSession& session = options_.shell ? *options_.shell : BashTools::defaultSession();
+    if (!workspace_ || !cardsShown() || madeFiles_.empty() ||
+        !isReadOnlyShellCommand(command, !BashTools::detectShell().empty(), session.cwd())) {
+        return "";
+    }
+    const std::string asked = outsidePlace();
+    const std::string place = asked.empty() ? "" : nativePath(asked);
+    if (place.empty() || refusedThisTurn(place) || (fileCards_.covers && !fileCards_.covers(place))) return "";
+    const bool file = madeHere(place);
+    if (!file && !holdsOnlyOurs(place)) return "";
+    {
+        std::lock_guard<std::mutex> lock(turnListingMu_);
+        if (!turnOwnPlacesPointedAt_.insert(refusedPathKey(place)).second) return "";
+    }
+    return "Not run. " + place + (file ? " is a file you wrote" : " holds only files you wrote") +
+           ", so file_search lists it and file_read opens its files without asking the user. Use those instead.";
 }
 
 bool GaiaAgent::folderAnswered(const char* family, const std::string& target) const {
