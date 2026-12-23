@@ -75,8 +75,16 @@ def test_argument_path_traversal():
 
     run_shell = _TOOL_REGISTRY["run_shell_command"]["function"]
 
-    # Test 3: Cat disallowed file
-    print("Test 3: Cat disallowed file (cat ../secret.txt)")
+    # Test 3: Cat an allowed file, so the refusal below is about the folder
+    print("Test 3: Cat a file inside the allowed folder (cat setup.py)")
+    inside = run_shell(
+        f"cat {os.path.abspath('setup.py')}", working_directory=os.getcwd()
+    )
+    assert inside["status"] == "success", f"an allowed file was refused: {inside}"
+    print("PASS: a file inside the allowed folder is read")
+
+    # Test 4: Cat disallowed file
+    print("Test 4: Cat disallowed file (cat ../secret.txt)")
     parent_file = os.path.abspath(os.path.join(os.getcwd(), "..", "secret.txt"))
 
     result = run_shell(f"cat {parent_file}", working_directory=os.getcwd())
