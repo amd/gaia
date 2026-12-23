@@ -206,7 +206,8 @@ TEST(SkillHubTest, SignedBundleInstallsThroughTheHub) {
     fs::copy_file(kTrust / "trusted-keys.json", dest.path / "trusted-keys.json");
     std::string tier;
     const std::string where = SkillLibrary::installFromHub("signed-demo", "", dest.path.string(), false, &tier);
-    EXPECT_EQ(tier, "community");
+    // The key supports community, but this SKILL.md claims no tier, and the lower of the two counts.
+    EXPECT_EQ(tier, "experimental");
     EXPECT_TRUE(fs::is_regular_file(fs::path(where) / "SKILL.md"));
 
     unsetenv("GAIA_HUB_URL");
