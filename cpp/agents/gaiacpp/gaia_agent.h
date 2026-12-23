@@ -167,7 +167,7 @@ public:
     /// Whether the tools reach anywhere the user can (Options::fullAccess, as the run was started).
     bool fullAccess() const { return options_.fullAccess; }
 
-    /// Private scratch folder created for this agent, or "" when disabled, fullAccess, or excluded by GAIA_ALLOWED_PATHS.
+    /// Private scratch folder created for this agent, or "" when disabled, unusable, or excluded by GAIA_ALLOWED_PATHS.
     const std::string& scratchDir() const { return scratchDir_; }
 
     /// Files the user took off this chat; the prompt names them so the model leaves them alone.

@@ -89,7 +89,7 @@ def test_a_daemon_that_stopped_refreshing_frees_the_tick():
 def test_a_dead_daemon_frees_the_tick_at_once(monkeypatch):
     now = time.time()
     assert tick.claim(tick.OWNER_DAEMON, now, pid=4242)
-    monkeypatch.setattr(tick, "_alive", lambda pid: pid != 4242)
+    monkeypatch.setattr(tick, "pid_alive", lambda pid: pid != 4242)
     assert tick.claim(tick.OWNER_DISCORD, now + 1)
 
 
@@ -314,7 +314,7 @@ def test_another_daemon_holding_the_tick_is_logged(caplog, monkeypatch):
     now = time.time()
     _reminder(now - 1)
     assert tick.claim(tick.OWNER_DAEMON, now, pid=4242)
-    monkeypatch.setattr(tick, "_alive", lambda pid: True)
+    monkeypatch.setattr(tick, "pid_alive", lambda pid: True)
     with caplog.at_level(logging.ERROR, logger="gaia.automations.daemon_tick"):
         daemon_tick.AutomationsTick()(now + 1)
     assert len(store.load()) == 1

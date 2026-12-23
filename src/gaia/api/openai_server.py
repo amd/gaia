@@ -30,6 +30,7 @@ from fastapi.responses import StreamingResponse
 
 from gaia.agents.base.api_agent import ApiAgent
 from gaia.listener_guard import keep_listening_after_client_resets
+from gaia.tls import client_ssl_context
 
 from .agent_proxy import build_agent_proxy_router
 from .agent_registry import registry
@@ -765,7 +766,7 @@ async def _lemonade_health():
 
     try:
         async with httpx.AsyncClient(
-            timeout=_LEMONADE_HEALTH_TIMEOUT_SECONDS
+            timeout=_LEMONADE_HEALTH_TIMEOUT_SECONDS, verify=await client_ssl_context()
         ) as client:
             response = await client.get(f"{base_url}/health", headers=headers)
         response.raise_for_status()

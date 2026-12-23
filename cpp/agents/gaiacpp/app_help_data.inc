@@ -278,7 +278,8 @@ constexpr SectionEntry kSections[] = {
          "once, then rest, and read along while you type. The message box\n"
          "stays put while you type; send, and it drops to the bottom of the window and the\n"
          "dots clear away so the chat starts on a clean page. With reduced motion turned on in your\n"
-         "system settings, the dots and the eyes hold still.\n"
+         "system settings, the dots and the eyes hold still. The dots also come to rest after a minute without you, to save power, and\n"
+         "move again as soon as you do.\n"
          "\n"
          "- **\"Loading Qwen4-35B-A3B on your GPU\342\200\246 12s\"** under the message box means\n"
          "  the model is loading and reading GAIA's instructions ahead of your first\n"
@@ -1110,9 +1111,13 @@ constexpr SectionEntry kSections[] = {
          "again, or press **Try again**. If the server is still down, press **Start the\n"
          "model server** first.\n"
          "\n"
-         "If a cloud provider drops the connection, the reply says which one, such as\n"
-         "\"Fireworks AI closed the connection before it finished.\" Your key is fine: press\n"
-         "**Try again**.",
+         "If a cloud provider drops the connection before any of the answer has arrived,\n"
+         "GAIA asks it again a few times. If that doesn't help, or part of the answer\n"
+         "was already there, the reply says which provider it was, such as \"Fireworks AI\n"
+         "closed the connection before it finished.\" Your key is fine: press **Try again**.\n"
+         "It also says when the provider took too long to answer, when your PC looks\n"
+         "offline, or when a secure connection couldn't be made. Any other network\n"
+         "fault is shown in the connection's own words.",
      "",
      ""},
     {"agent_ui",

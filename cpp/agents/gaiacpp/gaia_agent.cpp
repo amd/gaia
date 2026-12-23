@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <iterator>
 #include <map>
+#include <random>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -657,6 +658,15 @@ void GaiaAgent::registerTools() {
         toolRegistry().registerTool(BashTools::envInspect());
         toolRegistry().registerTool(BashTools::getShellState(options_.shell));
         toolRegistry().registerTool(BashTools::resetShellSession(options_.shell));
+        std::error_code ec;
+        // Run in the temp folder itself, the scratch folder would turn up among the user's files.
+        const bool workingInTemp = fs::equivalent(fs::temp_directory_path(ec), fs::current_path(ec), ec) && !ec;
+        if (options_.scratchDir && !workingInTemp) {
+            // One per process: runs side by side in a folder must not delete each other's saved results.
+            static const std::string kRun = "gaiacpp-run-" + std::to_string(std::random_device{}());
+            scratchDir_ = acquireScratchDir(kRun);
+            setToolResultFolder(scratchDir_);
+        }
     } else {
         const bool isNoFolderChat =
             options_.workspaceRoots.size() == 1 &&

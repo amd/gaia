@@ -895,19 +895,81 @@ constexpr const char* kReplyCutOff = "This answer was cut off before it was fini
 constexpr const char* kReplyTextKept = "What was already written is kept above.";
 constexpr const char* kReplySendAgain = "Send your message again.";
 constexpr const char* kReplyProviderClosed = " closed the connection before it finished.";  // after the provider's name
+constexpr const char* kReplyProviderSlow = " took too long to answer.";
+constexpr const char* kReplyProviderUnreachable = " could not be reached.";
+constexpr const char* kReplyProviderOffline =
+    " could not be reached, because this PC looks offline. Check your internet connection.";
+constexpr const char* kReplyProviderInsecure =
+    " could not be reached over a secure connection. Check this PC's date and time, and any proxy or security software.";
+constexpr const char* kReplyProviderFailed = "'s connection failed: ";  // then libcurl's own words
 constexpr const char* kReplyTryAgain = "Try again.";
 
-/// Whether a request broke because the far end closed the connection, in libcurl's words as Lemonade relays them.
-bool relayedConnectionDrop(const std::exception& e) {
-    std::string said = e.what();
-    if (const auto* http = dynamic_cast<const HttpError*>(&e)) said += http->body();
-    said = detail::lowerAscii(said);
-    for (const char* phrase : {"curl error: server returned nothing", "curl error: failure when receiving data from the peer",
-                               "curl error: failed sending data to the peer", "curl error: transferred a partial file",
-                               "curl error: stream error in the http/2 framing layer"}) {
-        if (said.find(phrase) != std::string::npos) return true;
+/// A network fault in libcurl's words (old and new wording), as Lemonade relays them after "CURL error: ".
+struct RelayedFault {
+    const char* phrase;
+    const char* said;  // what the user reads; after the provider's name when it starts with a space
+    int retries;       // the most extra tries; -1 leaves it to the kind of failure
+};
+
+const std::string kCurlMark = "curl error: ";
+
+/// The failure's text with a server error's body, where Lemonade puts libcurl's words.
+std::string relayedText(const std::exception& e) {
+    std::string text = e.what();
+    if (const auto* http = dynamic_cast<const HttpError*>(&e)) {
+        if (http->status() >= 400 && http->status() < 500) return "";  // a refusal can echo the request's text
+        text += http->body();
     }
-    return false;
+    return text;
+}
+
+const RelayedFault* relayedFault(const std::exception& e) {
+    static constexpr RelayedFault kFaults[] = {
+        {"server returned nothing", kReplyProviderClosed, 3},
+        {"failure when receiving data from the peer", kReplyProviderClosed, 3},
+        {"failed sending data to the peer", kReplyProviderClosed, 3},
+        {"transferred a partial file", kReplyProviderClosed, 3},
+        {"stream error in the http/2 framing layer", kReplyProviderClosed, 3},
+        {"error in the http2 framing layer", kReplyProviderClosed, 3},
+        // Lemonade waits 30 s to connect, so each try can be that long in silence.
+        {"timeout was reached", kReplyProviderSlow, 1},
+        {"couldn't connect to server", kReplyProviderUnreachable, 3},
+        {"could not connect to server", kReplyProviderUnreachable, 3},
+        // One try covers a network switching over; more only delays saying the PC is offline.
+        {"couldn't resolve host name", kReplyProviderOffline, 1},
+        {"could not resolve hostname", kReplyProviderOffline, 1},
+        {"couldn't resolve proxy name", kReplyProviderUnreachable, 0},
+        {"could not resolve proxy name", kReplyProviderUnreachable, 0},
+        // A failed handshake can be a refused certificate, so none of these is tried again.
+        {"ssl ", kReplyProviderInsecure, 0},
+        {"problem with the ssl ca cert", kReplyProviderInsecure, 0},
+        {"problem with the local ssl certificate", kReplyProviderInsecure, 0},
+        {"failed writing received data", kReplyCutOff, 0},  // our own side hung up
+        {"", kReplyProviderFailed, -1}};
+    const std::string text = detail::lowerAscii(relayedText(e));
+    const size_t at = text.find(kCurlMark);
+    if (at == std::string::npos) return nullptr;
+    for (const auto& fault : kFaults) {
+        if (text.compare(at + kCurlMark.size(), std::char_traits<char>::length(fault.phrase), fault.phrase) == 0) return &fault;
+    }
+    return nullptr;
+}
+
+/// libcurl's own words for a fault, as relayed: "Out of memory".
+std::string relayedCurlError(const std::exception& e) {
+    const std::string text = relayedText(e);
+    const size_t at = detail::lowerAscii(text).find(kCurlMark);
+    if (at == std::string::npos) return "";
+    const size_t from = at + kCurlMark.size();
+    std::string said = detail::trim(text.substr(from, std::min<size_t>(text.find_first_of("\"\\\r\n", from) - from, 200)));
+    while (!said.empty() && std::string(".!?").find(said.back()) != std::string::npos) said.pop_back();
+    return said;
+}
+
+/// Whether a request broke because the far end closed the connection.
+bool relayedConnectionDrop(const std::exception& e) {
+    const RelayedFault* fault = relayedFault(e);
+    return fault && fault->said == kReplyProviderClosed;
 }
 
 /// Why a reply broke off, for the user. The address and socket error belong in the log.
@@ -1370,6 +1432,8 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             if (accumulated.empty() || cancelRequested()) throw;
             console_->printStreamEnd();
             const std::string dropped = providerDropCause(e, cfg);
+            // Only thinking had arrived: no answer text would repeat, so it can be sent again.
+            if (!dropped.empty() && stripReasoning(accumulated).empty()) throw;
             throw PartialStreamError(
                 std::string("The model's reply was cut off after part of it was already shown (") + e.what() +
                 "). The request was not sent again, because the text already shown would repeat. "
@@ -2082,14 +2146,16 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                                          cfg.reasoningEffort + "\". " + remedy);
             }
             const auto* partial = dynamic_cast<const PartialStreamError*>(&e);
-            const bool transient = isTransientLlmFailure(e) || (cfg.headless && partial);
-            if (!transient) throw;
-            // Each try at a cloud provider that keeps dropping is billed, so it gets three too.
             const std::string dropped = !partial             ? providerDropCause(e, cfg)
                                         : partial->byProvider ? partial->cause
                                                               : std::string();
-            const int allowed = !dropped.empty() || (http && http->status() == 0) ? std::min(cfg.llmRetries, 3)
-                                                                                  : cfg.llmRetries;
+            const RelayedFault* fault = dropped.empty() ? nullptr : relayedFault(e);
+            const bool transient = isTransientLlmFailure(e) || (fault && fault->retries > 0) || (cfg.headless && partial);
+            if (!transient) throw;
+            // Each try at a cloud provider that keeps dropping is billed, so it gets three too.
+            const int allowed = fault && fault->retries >= 0 ? std::min(cfg.llmRetries, fault->retries)
+                                : !dropped.empty() || (http && http->status() == 0) ? std::min(cfg.llmRetries, 3)
+                                                                                     : cfg.llmRetries;
             if (attempt >= allowed) throw;
             ++attempt;
             ++turnLlmRetries_;
@@ -2107,7 +2173,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 const double left =
                     std::chrono::duration<double>(*turnDeadline_ - turnClock()).count() - reserve;
                 if (left < 3.0) {
-                    throw TimeLimitReached(std::string(e.what()) + " (no time left to retry)");
+                    throw TimeLimitReached((dropped.empty() ? std::string(e.what()) : dropped) + " (no time left to retry)");
                 }
                 waitMs = std::min(waitMs, std::max(1000, static_cast<int>(left * 1000 / 4)));
             }
@@ -2605,8 +2671,8 @@ std::string Agent::toolResultForModel(const std::string& tool, const json& toolA
             reason = std::string("this agent has no ") + trs::kSearchTool + " tool to search it with";
         } else {
             try {
-                const json notice = trs::spillToFile(name, toolResult, full, toolResultFolder_,
-                                                     tools_.isEnabled(trs::kPageTool), id);
+                const json notice = trs::spillToFile(name, toolResult, trs::searchableText(toolResult, full),
+                                                     toolResultFolder_, tools_.isEnabled(trs::kPageTool), id);
                 std::cerr << "gaia: saved a " << full.size() << "-char " << name << " result to "
                           << notice.value("saved_to_file", "") << " instead of the context" << std::endl;
                 return notice.dump(-1, ' ', false, json::error_handler_t::replace);
@@ -4066,11 +4132,17 @@ std::string Agent::providerDropCause(const std::exception& e, const AgentConfig&
         if (!http || http->transport() != TransportFailure::Dropped) return "";
         if (who == "Fireworks") who = cloudProviderPhrase("fireworks");
     } else {
-        if (!relayedConnectionDrop(e)) return "";
+        const RelayedFault* fault = relayedFault(e);
+        if (!fault) return "";
         const std::string provider = resolveCloudProvider(cfg);
         if (provider.empty()) return "";  // a local model: Lemonade's own engine dropped it
         who = provider == "cloud" ? "The cloud provider" : cloudProviderPhrase(provider);
         if (who.rfind("the ", 0) == 0) who[0] = 'T';
+        if (fault->said == kReplyProviderFailed) {
+            const std::string curl = relayedCurlError(e);
+            return curl.empty() ? std::string(kReplyCutOff) : who + kReplyProviderFailed + curl + ".";
+        }
+        return fault->said[0] == ' ' ? who + fault->said : fault->said;
     }
     return who + kReplyProviderClosed;
 }
@@ -4724,6 +4796,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // The server has no model by that name.
     bool modelNotListed = false;
     std::string droppedBy;  // providerDropCause of that failure, "" for any other
+    bool connectionLost = false;  // no reply arrived: the connection to the model broke
     // Why a model call failed, for the user: the limit is the model's doing, not an "LLM error".
     const auto llmFailure = [&] {
         if (!droppedBy.empty()) return droppedBy + " " + kReplyTryAgain;
@@ -5256,10 +5329,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             });
             const bool closing = gathered && !modelNotListed && !dynamic_cast<const HttpError*>(&e) &&
                                  !dynamic_cast<const PartialStreamError*>(&e) &&
+                                 (droppedBy.empty() || relayedConnectionDrop(e)) &&
                                  llmError.find("no longer fits the model's context window") == std::string::npos;
             if (cut && !closing) cutReply(e);
             console_->printError(cut && !closing ? finalAnswer : droppedBy.empty() ? "LLM error: " + llmError : llmFailure());
             if (closing) {
+                connectionLost = relayedFault(e) != nullptr;
                 stopReason = "error";
                 break;
             }
@@ -5902,6 +5977,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const char* why = stopReason == "loop"  ? "[Stopped: repeated tool calls]"
                           : stopReason == "time"  ? "[Time limit nearly reached]"
                           : stopReason == "empty" ? "[Stopped: empty replies]"
+                          : connectionLost        ? "[Stopped: the connection to the model was lost]"
                           : stopReason == "error" ? "[Stopped: your last reply could not be used]"
                           : stopReason == "tool_call_format" ? "[Stopped: your tool calls could not be read]"
                                                   : "[Step limit reached]";
@@ -5923,6 +5999,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 // After a reply that used the whole limit, a full-size second try costs minutes more.
                 AgentConfig closingCfg = shortNext ? shortCfg : cfg;
                 if (atReplyLimit) closingCfg.maxTokens = std::min(closingCfg.maxTokens, 4096);
+                if (!droppedBy.empty()) closingCfg.llmRetries = 0;  // the step used up the retries
                 // After thinks that ran on, the wrap-up is short and is not stopped part-way: it is all
                 // that is left of the turn.
                 if (endedBy == "budget" || endedBy == "limit") {
@@ -5963,10 +6040,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     console_->printError(std::string("Closing answer failed: ") + e.what());
                 }
             } catch (const std::exception& e) {
-                const bool cut = replyBrokeOff(e);
-                if (cut) cutReply(e);
-                console_->printError(cut ? finalAnswer
-                                         : "Closing answer failed: " + (droppedBy.empty() ? std::string(e.what()) : droppedBy));
+                if (cancelRequested() && answerBeforeCheck.empty()) {
+                    halt(true);
+                } else {
+                    const bool cut = replyBrokeOff(e);
+                    if (cut) cutReply(e);
+                    console_->printError(cut ? finalAnswer
+                                             : "Closing answer failed: " + (droppedBy.empty() ? std::string(e.what()) : droppedBy));
+                }
             }
         }
         // The check ran out of room: the answer it checked stands, and the turn finished with it.

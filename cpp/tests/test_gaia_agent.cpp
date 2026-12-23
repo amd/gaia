@@ -8532,6 +8532,115 @@ TEST(GaiaAgentScratchDir, ScratchFolderGoesWhenTheLastChatOnTheProjectEnds) {
     EXPECT_FALSE(fs::exists(scratch));
 }
 
+// A `-p` run has full access: with no folder to save in, every large result was read again for a summary.
+TEST(GaiaAgentScratchDir, AFullAccessRunSavesALargeResultAndRemovesItAtTheEnd) {
+    testsupport::EnvGuard guard("GAIA_TOOL_RESULT_SUMMARIES");
+    testsupport::setEnv("GAIA_TOOL_RESULT_SUMMARIES", "on");
+    Workdir w;
+    bench::MockLlmServer mock;
+    AgentConfig cfg = cfgFor(mock);
+    cfg.contextSize = 32768;
+    auto options = optionsFor(w);
+    options.fullAccess = true;
+    auto agent = std::make_unique<GaiaAgent>(cfg, options);
+    ASSERT_FALSE(agent->scratchDir().empty());
+    const fs::path scratch = fs::u8path(agent->scratchDir());
+    EXPECT_EQ(agent->systemPrompt().find(scratch.filename().u8string()), std::string::npos)
+        << "nothing is confined here, so the prompt has no folder to name";
+    agent->toolRegistry().registerTool(
+        "big", "Return a large output", [](const json&) -> json { return json{{"text", std::string(40000, 'x')}}; }, {});
+    mock.pushResponse(toolCallResponse("big", json::object()));
+    mock.pushResponse(answer("done"));
+    agent->processQuery("Call big.");
+
+    ASSERT_EQ(mock.receivedBodies().size(), 2u) << "no model call spent on a summary";
+    EXPECT_NE(mock.receivedBodies()[1].find("saved_to_file"), std::string::npos);
+    const fs::path saved = scratch / fs::u8path("tool-result-big-");
+    EXPECT_TRUE(std::any_of(fs::directory_iterator(scratch), fs::directory_iterator{}, [&](const auto& e) {
+        return e.path().u8string().rfind(saved.u8string(), 0) == 0;
+    }));
+    agent.reset();
+    EXPECT_FALSE(fs::exists(scratch));
+}
+
+// The saved file must hide what the model's own view hides.
+TEST(GaiaAgentScratchDir, AFullAccessRunSavesNoSecretToTheFile) {
+    testsupport::EnvGuard guard("GAIA_TOOL_RESULT_SUMMARIES");
+    testsupport::setEnv("GAIA_TOOL_RESULT_SUMMARIES", "on");
+    Workdir w;
+    bench::MockLlmServer mock;
+    AgentConfig cfg = cfgFor(mock);
+    cfg.contextSize = 32768;
+    auto options = optionsFor(w);
+    options.fullAccess = true;
+    GaiaAgent agent(cfg, options);
+    ASSERT_FALSE(agent.scratchDir().empty());
+    const std::vector<std::string> secrets = {std::string("ghp_") + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8",
+                                              "hunter2hunter2", "MIIEowIBAAKCAQEAq7"};
+    const std::string printed = "token " + secrets[0] + "\nhttps://me:" + secrets[1] +
+                                "@example.com/x\n-----BEGIN RSA PRIVATE KEY-----\n" + secrets[2] +
+                                "\nabcdEFGH1234\n-----END RSA PRIVATE KEY-----\n";
+    agent.toolRegistry().registerTool(
+        "big", "Return a large output",
+        [printed](const json&) -> json { return json{{"stdout", printed + std::string(40000, 'x') + "\nLAST\n"}}; }, {});
+    mock.pushResponse(toolCallResponse("big", json::object()));
+    mock.pushResponse(answer("done"));
+    agent.processQuery("Call big.");
+
+    std::string saved;
+    for (const auto& e : fs::directory_iterator(fs::u8path(agent.scratchDir()))) {
+        std::ifstream in(e.path(), std::ios::binary);
+        saved.assign(std::istreambuf_iterator<char>(in), {});
+    }
+    ASSERT_NE(saved.find("\nLAST\n"), std::string::npos) << "saved whole, one line per line";
+    for (const auto& secret : secrets) {
+        EXPECT_EQ(saved.find(secret), std::string::npos) << secret;
+        EXPECT_EQ(mock.receivedBodies().back().find(secret), std::string::npos) << secret;
+    }
+}
+
+// A full disk or a read-only temp folder costs the saved copy, never the task.
+TEST(GaiaAgentScratchDir, AFullAccessRunThatCannotSaveStillAnswers) {
+    testsupport::EnvGuard guard("GAIA_TOOL_RESULT_SUMMARIES");
+    testsupport::setEnv("GAIA_TOOL_RESULT_SUMMARIES", "on");
+    Workdir w;
+    bench::MockLlmServer mock;
+    AgentConfig cfg = cfgFor(mock);
+    cfg.contextSize = 32768;
+    auto options = optionsFor(w);
+    options.fullAccess = true;
+    GaiaAgent agent(cfg, options);
+    const fs::path scratch = fs::u8path(agent.scratchDir());
+    ASSERT_FALSE(scratch.empty());
+    fs::remove_all(scratch);
+    std::ofstream(scratch) << "a file where the folder should be";
+    agent.toolRegistry().registerTool(
+        "big", "Return a large output", [](const json&) -> json { return json{{"text", std::string(40000, 'x')}}; }, {});
+    mock.pushResponse(toolCallResponse("big", json::object()));
+    mock.pushResponse(answer("done"));
+    const json out = agent.processQuery("Call big.");
+    EXPECT_EQ(out.value("status", ""), "success") << out.dump();
+    ASSERT_EQ(mock.receivedBodies().size(), 2u);
+    EXPECT_NE(mock.receivedBodies()[1].find("could not be saved to a searchable file"), std::string::npos);
+    EXPECT_NE(mock.receivedBodies()[1].find("read_tool_output"), std::string::npos);
+}
+
+TEST(GaiaAgentScratchDir, AFullAccessRunInTheTempFolderAddsNothingToIt) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    auto options = optionsFor(w);
+    options.fullAccess = true;
+    const fs::path before = fs::current_path();
+    fs::current_path(fs::temp_directory_path());
+    std::string scratch = "unset";
+    {
+        GaiaAgent agent(cfgFor(mock), options);
+        scratch = agent.scratchDir();
+    }
+    fs::current_path(before);
+    EXPECT_EQ(scratch, "");
+}
+
 TEST(GaiaAgentScratchDir, NoFolderChatGetsNoScratchAndRefusesTmp) {
     Workdir w;
     bench::MockLlmServer mock;
