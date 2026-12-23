@@ -154,6 +154,10 @@ public:
     ///         "url" or "headers" of the wrong type or out of range. Nothing is started.
     bool connectMcpServer(const std::string& name, const json& config);
 
+    /// connectMcpServer(), with the reason for a failure in `why`, for a caller whose
+    /// user never sees the agent's console.
+    bool connectMcpServer(const std::string& name, const json& config, std::string& why);
+
     /// Connect every server in `registry` that `active` accepts, skipping the
     /// ones marked `"disabled": true`. A server that can't be configured or
     /// reached doesn't stop the others.
@@ -300,9 +304,6 @@ public:
     /// follow-ups. Safe to call from any thread.
     bool queueFollowup(const std::string& text);
 
-    /// Discard any queued mid-turn follow-ups. Safe to call from any thread.
-    void clearPendingFollowups();
-
     /// Drain and return any queued mid-turn follow-ups that were never read.
     /// Safe to call from any thread.
     std::vector<std::string> takePendingFollowups();
@@ -318,8 +319,9 @@ public:
         followupReturnedCallback_ = std::move(cb);
     }
 
-    /// Called after each model call the server counted (Lemonade's x_lemonade_context) with
-    /// what it held, in the Agent UI's ``context_usage`` shape (see gaia/context_load.h).
+    /// Called after each model call Lemonade counted (x_lemonade_context), or for an online
+    /// model its provider did (usage), with what it held, in the Agent UI's ``context_usage``
+    /// shape (see gaia/context_load.h).
     void setContextCallback(std::function<void(const json&)> cb) { contextCallback_ = std::move(cb); }
 
     /// Number of queued mid-turn follow-ups waiting to be drained.
@@ -377,6 +379,10 @@ public:
     /// so a turn that is killed or hangs still leaves a record.
     void setStepLogger(std::function<void(const json&)> logger) { stepLogger_ = std::move(logger); }
 
+    /// Give the step logger the line for a tool a host ran itself, outside any turn (step 0).
+    /// `result` is what the tool returned, already masked. Does nothing without a logger.
+    void logHostToolCall(const std::string& name, const json& args, const json& result, double wallSeconds);
+
     /// Seconds one model request may take, asked before each request; unset = the client's own limit.
     void setRequestTimeout(std::function<int()> seconds) { requestTimeout_ = std::move(seconds); }
 
@@ -410,7 +416,9 @@ public:
     std::string resolveCloudProvider(const AgentConfig& cfg);
 
     /// "Fireworks AI closed the connection before it finished." when `e` is cfg's cloud provider
-    /// dropping the connection, seen directly or through Lemonade. "" for any other failure.
+    /// dropping the connection, seen directly or through Lemonade, or the like for another network
+    /// fault Lemonade relays (timeout, offline, TLS; libcurl's own words for one it has no sentence for).
+    /// "" for any other failure.
     std::string providerDropCause(const std::exception& e, const AgentConfig& cfg);
 
     /// Cached cloud provider name from an earlier catalog lookup for cfg's model, or "".
@@ -647,6 +655,12 @@ protected:
     /// subclass can note or flag what the tool brought in. `name` is the resolved tool name.
     virtual void onToolResult(const std::string& /*name*/, const json& /*args*/, json& /*result*/) {}
 
+    /// The calls the model made in this step that come after the one running now, with their arguments.
+    std::vector<std::pair<std::string, json>> stepCallsLeft() const;
+
+    /// Changes with every model step that made calls, so an answer about one step is not used in another.
+    unsigned long long stepSerial() const { return step_.serial; }
+
     /// Model usage this turn outside the agent's own calls (its helpers'), added to the turn's usage.
     virtual UsageStats sideUsage() const { return {}; }
 
@@ -871,9 +885,6 @@ private:
     bool reconnectMcpServer(const std::string& name);
     void dropMcpServerTools(const std::string& name);
 
-    /// connectMcpServer(), with the reason for a failure in `why`.
-    bool connectMcpServer(const std::string& name, const json& config, std::string& why);
-
     /// The explicit skill-set choice: `requested`, else `AgentConfig::skillSet`.
     /// One place, so a caller cannot read the config field twice and disagree.
     std::optional<std::string> requestedSkillSet(
@@ -952,17 +963,22 @@ private:
     std::function<void(const std::string&)> followupTakenCallback_;
     std::function<void(const std::vector<std::string>&)> followupReturnedCallback_;
     std::function<void(const json&)> contextCallback_;
-    /// Hand the call's server count to contextCallback_, when both are there.
+    /// Hand the call's own count to contextCallback_: Lemonade's, else an online provider's.
     void reportContext(const UsageStats& call, const std::vector<Message>& messages,
                        const std::string& systemPrompt, const AgentConfig& cfg);
     std::shared_ptr<EventInbox> events_ = std::make_shared<EventInbox>();
     /// Append waiting events to `messages`, and to `taken`: what the running turn must answer.
     void drainEvents(std::vector<Message>& messages, std::vector<AgentEvent>& taken);
 
+    struct StepCalls {
+        const std::vector<ToolCall>* calls = nullptr;  // null outside a step
+        const std::vector<json>* args = nullptr;
+        size_t at = 0;
+        unsigned long long serial = 0;
+    };
+    StepCalls step_;
+
     AgentState executionState_ = AgentState::PLANNING;
-    json currentPlan_;
-    int currentStep_ = 0;
-    int totalPlanSteps_ = 0;
     int planIterations_ = 0;
 
     struct ServerModelInfo {
@@ -974,7 +990,6 @@ private:
     };
     std::optional<ServerModelInfo> lookupServerModel(const AgentConfig& cfg);
 
-    std::vector<std::string> errorHistory_;
     std::vector<ToolCallRecord> turnToolCalls_;
     std::string turnRequest_;
     mutable std::mutex serverModelInfoMutex_;

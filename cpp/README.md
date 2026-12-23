@@ -204,8 +204,8 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_BRAVE_SEARCH_URL` | library | `https://api.search.brave.com/res/v1/web/search` | Endpoint `web_search` asks with `BRAVE_API_KEY` once DuckDuckGo turns a search away |
 | `GAIA_BROWSER_PANE_DISCOVERY` | library | `<gaiaHome>/run/browser-pane.json` | Path to the Electron browser-pane bridge discovery file (`url` and bearer `token`) |
 | `GAIA_BROWSER_TRACE_LOG` | gaiacpp | - | Set to `1` to write per-step JSONL diagnostics for `browser_browse` runs under `<gaiaHome>/logs/browser-trace.jsonl` |
-| `GAIA_CONFIG_DIR` | library, gaiacpp | - | GAIA's settings folder (`config.json`, `project_trust.json`). Stands in for `GAIA_HOME` where that is unset |
-| `GAIA_CONFIG_FILE` | library, gaiacpp | `$GAIA_CONFIG_DIR/config.json`, else `$GAIA_HOME/config.json` | GAIA's `config.json`, read for the model picked in GAIA |
+| `GAIA_CONFIG_DIR` | library | - | GAIA's settings folder (`config.json`, `project_trust.json`). Stands in for `GAIA_HOME` where that is unset |
+| `GAIA_CONFIG_FILE` | library | `$GAIA_CONFIG_DIR/config.json`, else `$GAIA_HOME/config.json` | GAIA's `config.json`, read for the model picked in GAIA |
 | `GAIA_CONFIRM_TIMEOUT_MS` | gaiacpp | `600000` (10 minutes) | Daemon sidecar: how long an approval card waits before its call is refused. `--stdio` waits 15 minutes |
 | `GAIA_CONTEXT_EVICTION` | library | `auto` | Evict old tool results from a request past half the loaded window: `off`, `on`, or `auto` (on for a local model). Read at each turn's start |
 | `GAIA_CONTEXT_SIZE` | library, gaiacpp | gaiacpp `32768`, library `16384` | Context window in tokens, as `--ctx-size` |
@@ -239,7 +239,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_MODEL_ID` | library, gaiacpp, examples | gaiacpp the model GAIA set up, library `Qwen3-4B-GGUF` | Model, as `-m` |
 | `GAIA_NO_LEARNED_SKILLS` | gaiacpp | - | `1`, `true`, `yes` or `on` keeps learned skills out of the prompt |
 | `GAIA_POLICY_FILE` | library | `$GAIA_HOME/policy.json` | The network policy file that holds Local only |
-| `GAIA_REASONING_BUDGET` | library, gaiacpp | gaiacpp `-p` `16384`, otherwise `0` (none) | Stop a reply that reasons past about this many tokens before acting, as `--reasoning-budget` |
+| `GAIA_REASONING_BUDGET` | library, gaiacpp | gaiacpp `-p` `32768`, otherwise `0` (none) | Stop a reply that reasons past about this many tokens before acting, as `--reasoning-budget` |
 | `GAIA_REASONING_EFFORT` | library, gaiacpp | - | Sent as `reasoning_effort` with every request, as `--effort` |
 | `GAIA_RESEND_REASONING` | gaiacpp | `1` under `-p` | `0` stops a `-p` run sending a reply's reasoning back within the turn |
 | `GAIA_SHELL_STATE` | library | - | Not a setting: a `ShellSession` never carries it from one command to the next |
@@ -327,7 +327,7 @@ The public headers, and which ones are stable:
 | `gaia/clean_console.h` | Experimental | Clean console output handler for agent examples |
 | `gaia/console.h` | Stable | Console output system for agent display |
 | `gaia/context_eviction.h` | Experimental | Evict stale tool results from the request sent to the model, before the window fills |
-| `gaia/context_load.h` | Experimental | What a model call put on the model server, as Lemonade counted it |
+| `gaia/context_load.h` | Experimental | How full a model call left the context, as Lemonade or the online provider counted it |
 | `gaia/database.h` | Experimental | SQLite-backed structured persistence for GAIA agents |
 | `gaia/document_index.h` | Experimental | DocumentIndex: index documents into page-tagged chunks and retrieve the ones that answer a question |
 | `gaia/egress.h` | Experimental | Ask before text a turn read from a private source leaves through a web tool |

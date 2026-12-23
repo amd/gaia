@@ -37,6 +37,7 @@ from gaia.llm.lemonade_client import (
 )
 from gaia.llm.lemonade_manager import gpu_display_info, gpu_names
 from gaia.logger import get_logger
+from gaia.tls import client_ssl_context
 
 from .. import setup_plan
 from ..database import ChatDatabase
@@ -116,7 +117,7 @@ def _model_download_check(model: str, full_gb: float) -> Dict[str, Any]:
             f"{model} needs about {need:.1f} GB."
         )
     elif free < (need if known else _DOWNLOAD_HEADROOM_GB):
-        result["short"] = _disk_short(need, free, where)
+        result["short"] = _disk_short(need, free, where, model)
         result["blocker"] = (
             f"Not enough disk space: downloading {model} needs about {need:.1f} GB, "
             f"but only {free:.1f} GB is free on {where}."
@@ -163,7 +164,9 @@ async def _probe_lemonade_devices() -> Dict[str, Any]:
 
         base_url = resolve_lemonade_base_url()
         auth = lemonade_auth_headers(resolve_lemonade_api_key(base_url=base_url))
-        async with httpx.AsyncClient(timeout=3.0) as client:
+        async with httpx.AsyncClient(
+            timeout=3.0, verify=await client_ssl_context()
+        ) as client:
             resp = await client.get(f"{base_url}/system-info", headers=auth)
             if resp.status_code != 200:
                 result["lemonade_error"] = _LEMONADE_SYSTEM_INFO_ERROR
@@ -219,15 +222,20 @@ class DiskShort(BaseModel):
     free_gb: float
     free_up_gb: float
     path: str
+    #: The chat model the space is for; None when GAIA itself needs it.
+    model: Optional[str] = None
 
 
-def _disk_short(need_gb: float, free_gb: float, path: str) -> DiskShort:
+def _disk_short(
+    need_gb: float, free_gb: float, path: str, model: Optional[str] = None
+) -> DiskShort:
     return DiskShort(
         need_gb=round(need_gb, 1),
         free_gb=round(free_gb, 1),
         # Never 0: a shortage too small to show still needs clearing.
         free_up_gb=max(0.1, round(need_gb - free_gb, 1)),
         path=path,
+        model=model,
     )
 
 
@@ -254,7 +262,7 @@ class PreflightReport(BaseModel):
     compatible: bool = True
     blockers: List[str] = Field(default_factory=list)
     warnings: List[str] = Field(default_factory=list)
-    #: The drive a disk blocker is about, the models' before GAIA's own.
+    #: The drive a disk blocker is about, GAIA's own before the models'.
     disk_short: Optional[DiskShort] = None
 
 
@@ -299,7 +307,7 @@ async def onboarding_preflight() -> PreflightReport:
     warnings = [*report.warnings, *filter(None, [download["warning"]])]
     free_gb = download["free_gb"]
     disk_short = download["short"]
-    if disk_short is None and not report.disk_ok:
+    if not report.disk_ok:
         disk_short = _disk_short(
             _decimal_gb(_DOWNLOAD_HEADROOM_GB),
             _decimal_gb(report.free_disk_gb),

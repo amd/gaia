@@ -196,14 +196,19 @@ check.
 | `tui`     | `~/.gaia/npm-cache/gaia-<agentVersion>/` | `gaia-cli[.exe]` |
 
 The sidecar directory is a **cross-repo contract** with
-`gaia.daemon.sidecars.fetch.default_cache_dir("gaia")`. The daemon spawns and
+`gaia.daemon.sidecars.fetch.default_cache_dir("gaia")`, so it follows the GAIA
+home as the daemon does: `$GAIA_HOME/agents/gaia/` when `GAIA_HOME` is set, else
+`$GAIA_CONFIG_DIR/agents/gaia/` when that is set, else the default above. A blank
+value counts as unset, and a leading `~` and variables are expanded. The `tui`
+directory does not move. The daemon spawns and
 supervises the sidecar and does its own SHA-256 check on the binary it finds
 there; installing an already-verified binary at that path turns the daemon's fetch
 into a cache hit instead of a second multi-hundred-megabyte download.
 
 ### 4.1 The `.installed` sentinel
 
-Installing the sidecar also writes `~/.gaia/agents/gaia/.installed`, the record
+Installing the sidecar also writes `.installed` beside it
+(`~/.gaia/agents/gaia/.installed` by default), the record
 the daemon and the TUI both read to answer "is this agent installed?". It is
 written on a **cache hit as well as a fresh download**, so an install staged by
 an earlier release repairs itself on the next run, and only when the fetch
@@ -524,6 +529,9 @@ that request (its `x_lemonade_context`), `measured` carries the count and
 included, against `window`, the window one request gets on the server (with
 parallel requests, its share). The parts stay estimates, fitted to that total,
 with `thinking` and `other` (what the estimate cannot itemize) beside them.
+`measured.source` says who counted: `"lemonade"`, or `"provider"` when
+`gaiacpp` runs an online model, where `used` is the provider's own `usage` and
+`window` the one GAIA runs that model at.
 Until the next request goes out, every later `context_usage` and
 `final.context` shows that count. Without one, every number is the estimate.
 
@@ -608,7 +616,10 @@ file is not opened. A file that changes after the
 prompt was built is not run; the call returns an error and the agent asks
 again. A prompt
 the agent raises on its own, such as `allow_path_access`, has the path it asks
-about in `args`.
+about in `args`, or `args.paths` when `gaiacpp` asks about several files at once.
+`gaiacpp` asks about new files written in one step outside the folders as one
+`write_files` prompt, with every file in `args.files`. Its prompt may also carry
+`changes_scope`, a second standing answer given with the decision `always_changes`.
 
 `/health` is liveness only. It says nothing about whether Lemonade is up or a
 model is loaded — `/v1/gaia/init` answers that.
@@ -617,7 +628,7 @@ model is loaded — `/v1/gaia/init` answers that.
 `/memory` view: `{ "available", "reason", "stats", "contexts", "shown",
 "total", "items" }`. `available: false` means the session has no live memory
 store (Lemonade down, embedding model not pulled, disabled via env, or turned
-off under Settings › Features) — `reason`
+off under Settings › Abilities › Features) — `reason`
 names why, so an outage never renders as "you have no memories". This is the
 daemon-transport counterpart of the stdio `MEMORY_DUMP_QUERY` sentinel; both
 paths call the same `build_memory_dump()` and return the identical shape.
@@ -712,8 +723,11 @@ server, not the provider. Offer to start the server. Older binaries never send
 `"reply_cut"` (from `gaiacpp`) means the reply broke off part-way, for example
 because the model server stopped. Its `answer` is the text already written, a
 blank line, then a plain sentence saying what happened, so show all of it. A
-cloud provider that drops the connection is a `reply_cut` too, even before any
-text: `answer` is then only the sentence, which names the provider. It is
+cloud provider that drops the connection, takes too long to answer or can't be
+reached (this PC offline, nothing accepting the connection, a secure connection
+that fails) is a `reply_cut` too, even before any text: `answer` is then only
+the sentence, which names the provider and what went wrong, quoting the
+connection error itself for a network fault it has no plain words for. It is
 sent even when the server then answers its health check with an error. If
 nothing answers there, `failure` is `"model_server_down"` and `answer` still
 keeps the text. Either way `failure_detail` holds the technical reason,
@@ -1130,7 +1144,7 @@ That is not an omission. The TUI reaches agents through the GAIA daemon's relay
 (`/v1/<agent>/*`) and holds only the daemon client token, never a sidecar bearer —
 `tui/internal/daemon` states this as an invariant. The TUI start-or-attaches the
 daemon under an advisory lock, and the daemon spawns and supervises the sidecar
-from `~/.gaia/agents/gaia/`. A sidecar spawned here would be a second process the
+from its own cache directory (§4). A sidecar spawned here would be a second process the
 TUI never talks to, competing for port `8141`.
 
 So `run`'s contribution to the sidecar is putting a **verified** binary where the

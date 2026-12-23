@@ -292,7 +292,7 @@ export async function createSession(data: Partial<Session> & { folders?: string[
     return apiFetch('POST', '/sessions', data);
 }
 
-export async function updateSession(id: string, data: { title?: string; title_is_custom?: boolean; system_prompt?: string; private?: boolean; agent_type?: string }): Promise<Session> {
+export async function updateSession(id: string, data: { title?: string; title_is_custom?: boolean; icon?: string; icon_hue?: string; system_prompt?: string; private?: boolean; agent_type?: string }): Promise<Session> {
     return apiFetch('PUT', `/sessions/${id}`, data);
 }
 
@@ -338,7 +338,8 @@ export async function getMessageCount(sessionId: string): Promise<number> {
 }
 
 export async function getMessages(sessionId: string): Promise<{ messages: Message[]; total: number }> {
-    const pageSize = 100;
+    // One request for nearly every chat: each further page is another round trip before anything shows.
+    const pageSize = 1000;
     const path = `/sessions/${sessionId}/messages`;
     const first = await apiFetch<{ messages: Message[]; total: number }>(
         'GET', `${path}?limit=${pageSize}&offset=0`,

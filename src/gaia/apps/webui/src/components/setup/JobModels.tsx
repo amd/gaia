@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useEffect, useId, useState, type ReactNode } from 'react';
-import { AlertTriangle } from 'lucide-react';
+import { AlertTriangle, FileText, Image, MessageSquare, Palette, Sparkles } from 'lucide-react';
 import { useT } from '../../i18n/useT';
 import type { SetupCatalogEntry, SetupPlan } from '../../types';
 import { ExperimentalWarning } from '../ExperimentalTag';
@@ -137,6 +137,8 @@ export function JobModels({ plan, selection, onSelection, disabled }: Props) {
     const untested = chatRows.filter((e) => e.support !== 'verified');
     const visionPick = resolveVision(catalog, selection);
     const builtIn = !!chat?.reads_images;
+    // The one GAIA would pick, whatever the user picks.
+    const visionAdvice = builtIn ? null : resolveVision(catalog, { ...selection, vision: null });
     const visionRows = catalog
         .filter((e) => (isVisionChoice(e, !!plan.experimental_backends) || e.id === plan.vision_model) && (!builtIn || e.id !== chat?.id))
         .sort((a, b) => Number(isVision(b) || b.reads_images) - Number(isVision(a) || a.reads_images));
@@ -166,7 +168,7 @@ export function JobModels({ plan, selection, onSelection, disabled }: Props) {
     return (
         <div className="mc">
             <section className="mc-job" aria-labelledby={`${groupId}-chat`}>
-                <h3 className="mc-job-title" id={`${groupId}-chat`}>{t('setup.job.chat')}</h3>
+                <h3 className="mc-job-title" id={`${groupId}-chat`}><MessageSquare size={18} className="duo" data-hue="sky" aria-hidden="true" /> {t('setup.job.chat')}</h3>
                 <p className="setup-hint">{t('setup.job.verifiedNote')}</p>
                 <ul className="mc-list" role="radiogroup" aria-labelledby={`${groupId}-chat`}>
                     {verified.map((e) => (
@@ -188,7 +190,7 @@ export function JobModels({ plan, selection, onSelection, disabled }: Props) {
             </section>
 
             <section className="mc-job" aria-labelledby={`${groupId}-vision`}>
-                <h3 className="mc-job-title" id={`${groupId}-vision`}>{t('setup.job.vision')}</h3>
+                <h3 className="mc-job-title" id={`${groupId}-vision`}><Image size={18} className="duo" data-hue="rose" aria-hidden="true" /> {t('setup.job.vision')}</h3>
                 {visionOffOnNpu(chat) ? (
                     <p className="setup-hint" role="note">{t('setup.job.visionOffNpu', { name: chat?.name ?? '' })}</p>
                 ) : builtIn ? (
@@ -206,7 +208,7 @@ export function JobModels({ plan, selection, onSelection, disabled }: Props) {
                 {!onNpu && (!builtIn || showVision) && (
                     <ul className="mc-list" role="radiogroup" aria-labelledby={`${groupId}-vision`}>
                         {visionRows.map((e) => (
-                            <RadioRow key={e.id} name={`${groupId}-vision-model`} entry={e} checked={visionPick === e.id} recommended={!builtIn && e.gaia_model && e.support === 'verified'} disabled={disabled} remote={remote} onPick={() => chooseVision(e.id)} />
+                            <RadioRow key={e.id} name={`${groupId}-vision-model`} entry={e} checked={visionPick === e.id} recommended={e.id === visionAdvice && e.support === 'verified'} disabled={disabled} remote={remote} onPick={() => chooseVision(e.id)} />
                         ))}
                         <li className={`mc-row${visionPick === null ? ' is-ticked' : ''}`}>
                             <label className="mc-row-main">
@@ -230,7 +232,7 @@ export function JobModels({ plan, selection, onSelection, disabled }: Props) {
 
             {embedder && (
                 <section className="mc-job" aria-labelledby={`${groupId}-docs`}>
-                    <h3 className="mc-job-title" id={`${groupId}-docs`}>{t('setup.job.documents')}</h3>
+                    <h3 className="mc-job-title" id={`${groupId}-docs`}><FileText size={18} className="duo" data-hue="coral" aria-hidden="true" /> {t('setup.job.documents')}</h3>
                     <ul className="mc-list">
                         <CheckRow
                             label={embedder.name}
@@ -247,7 +249,7 @@ export function JobModels({ plan, selection, onSelection, disabled }: Props) {
             )}
 
             <section className="mc-job" aria-labelledby={`${groupId}-extras`}>
-                <h3 className="mc-job-title" id={`${groupId}-extras`}>{t('setup.job.extras')}</h3>
+                <h3 className="mc-job-title" id={`${groupId}-extras`}><Sparkles size={18} className="duo" data-hue="violet" aria-hidden="true" /> {t('setup.job.extras')}</h3>
                 <p className="setup-hint">{t('setup.job.extrasNote')}</p>
                 <ul className="mc-list">
                     {speech && <CheckRow label={t('setup.job.speech')} note={t('setup.job.speechNote')} size={sizeOf(speech)} checked={selection.ticked.has(speech.id)} disabled={disabled} onChange={(on) => set(speech.id, on)} />}
@@ -268,7 +270,7 @@ export function JobModels({ plan, selection, onSelection, disabled }: Props) {
 
             {onServer.length > 0 && (
                 <section className="mc-job" aria-labelledby={`${groupId}-images`}>
-                    <h3 className="mc-job-title" id={`${groupId}-images`}>{t('setup.job.images')}</h3>
+                    <h3 className="mc-job-title" id={`${groupId}-images`}><Palette size={18} className="duo" data-hue="moss" aria-hidden="true" /> {t('setup.job.images')}</h3>
                     <p className="setup-hint">{imagesAllowed ? t('setup.job.imagesOnServer') : t('setup.job.imagesBlocked', { name: chat?.name ?? '' })}</p>
                     <ul className="mc-list" role="radiogroup" aria-labelledby={`${groupId}-images`}>
                         {onServer.map((e) => (

@@ -1642,11 +1642,45 @@ def test_an_rc_pin_records_the_candidates_agent_version(
 
 # ── functional: gaiacpp, beside gaia-cli and from its release ──────────────
 #
-# Optional like the agent: a machine or release without one keeps the Python
-# agent. Never unverified, and never one that cannot start or is another
-# release's, because a user can switch gaia-cli to the gaiacpp beside it.
+# A machine with no build uses the Python agent. Where one is built it is GAIA's
+# default, so an install without it says what to run. Never unverified, and never
+# one that cannot start or is another release's, because gaia-cli runs it.
 
 PYTHON_AGENT = "only the Python GAIA agent (the default) is available"
+SWITCH = "gaia config set flagship_agent gaiapy"
+RETRY = "run this installer again"
+
+
+def _assert_default_agent_missing(out: str, *, retry: bool) -> None:
+    assert "gaiacpp is the default GAIA agent" in out
+    assert "GAIA cannot answer without it" in out
+    assert SWITCH in out
+    assert (RETRY in out) is retry
+    assert "the default) is available" not in out
+
+
+@pytest.mark.parametrize("script", ["sh", "ps1"])
+def test_the_switch_the_installers_name_works(sh_text, ps1_text, script, tmp_path):
+    from gaia.config import GaiaConfig
+    from gaia.harnesses import PYTHON_HARNESS
+
+    assert SWITCH in (sh_text if script == "sh" else ps1_text)
+    _, _, _, key, value = SWITCH.split()
+    config = GaiaConfig()
+    config.set(key, value)
+    assert config.flagship_agent == PYTHON_HARNESS
+
+
+def test_the_installers_name_every_platform_gaiacpp_is_the_default_on(
+    sh_text, ps1_text
+):
+    """A platform the scripts call unsupported must not default to gaiacpp."""
+    from gaia.daemon.sidecars.gaiacpp_fetch import ASSETS
+    from gaia.harnesses import NATIVE_DEFAULT_PLATFORMS
+
+    for key in NATIVE_DEFAULT_PLATFORMS:
+        text = ps1_text if key.startswith("win32") else sh_text
+        assert ASSETS[key] in text
 
 
 def _run_install_gaiacpp(tmp_path, base_url, tag=None):
@@ -1692,6 +1726,7 @@ def test_gaiacpp_installs_beside_gaia_tui_from_its_release(tmp_path, fake_hub, t
     result, installed = _run_install_gaiacpp(tmp_path, fake_hub.base, tag=tag)
 
     assert result.returncode == 0, result.stdout + result.stderr
+    assert "stays the default" not in result.stdout
     assert os.access(installed, os.X_OK)
     want = _gaiacpp_version(tag or RELEASE_TAG)
     assert f'echo "gaiacpp {want}"' in installed.read_text(encoding="utf-8")
@@ -1710,9 +1745,7 @@ def test_a_machine_with_no_gaiacpp_build_keeps_the_python_agent(tmp_path):
 
 @posix_only
 @needs_curl
-def test_a_release_without_gaiacpp_keeps_the_python_agent_and_drops_a_stale_one(
-    tmp_path, fake_hub
-):
+def test_a_release_without_gaiacpp_says_so_and_drops_a_stale_one(tmp_path, fake_hub):
     fake_hub.release(gaiacpp=False)
     stale = tmp_path / "home" / ".gaia" / "bin" / "gaiacpp"
     stale.parent.mkdir(parents=True)
@@ -1721,8 +1754,54 @@ def test_a_release_without_gaiacpp_keeps_the_python_agent_and_drops_a_stale_one(
     result, installed = _run_install_gaiacpp(tmp_path, fake_hub.base)
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert PYTHON_AGENT in result.stdout
+    _assert_default_agent_missing(result.stdout, retry=True)
+    assert "&& gaia init" in result.stdout  # no Python agent here either
     assert not installed.exists()
+
+
+@posix_only
+@needs_curl
+def test_a_failed_gaiacpp_download_says_how_to_get_an_agent(tmp_path, fake_hub):
+    (fake_hub.root / "releases" / "download" / RELEASE_TAG / GAIACPP_ASSETS[1]).unlink()
+
+    result, installed = _run_install_gaiacpp(tmp_path, fake_hub.base)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    _assert_default_agent_missing(result.stdout, retry=True)
+    assert not installed.exists()
+
+
+@posix_only
+@needs_curl
+@pytest.mark.parametrize("saved,missing", [("gaiapy", False), ("gaiacpp", True)])
+def test_a_missing_gaiacpp_respects_the_saved_agent(tmp_path, fake_hub, saved, missing):
+    fake_hub.release(gaiacpp=False)
+    config = tmp_path / "home" / ".gaia" / "config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"flagship_agent": saved}, indent=2), encoding="utf-8")
+
+    result, _ = _run_install_gaiacpp(tmp_path, fake_hub.base)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    if missing:
+        _assert_default_agent_missing(result.stdout, retry=True)
+    else:
+        assert "You chose the Python GAIA agent" in result.stdout
+        assert SWITCH not in result.stdout
+
+
+@posix_only
+@pytest.mark.parametrize("missing", [True, False])
+def test_the_closing_banner_says_when_gaiacpp_is_missing(tmp_path, missing):
+    result, _ = _run_sh_function(
+        tmp_path,
+        f"FLAGSHIP_INSTALLED=1; GAIACPP_MISSING={int(missing)}; show_next_steps",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert ("gaiacpp, the native GAIA agent, is not installed" in result.stdout) is (
+        missing
+    )
 
 
 @posix_only
@@ -1746,6 +1825,7 @@ def test_a_gaiacpp_that_cannot_start_here_is_not_installed(tmp_path, fake_hub):
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "does not start on this machine" in result.stdout
+    _assert_default_agent_missing(result.stdout, retry=False)
     assert not installed.exists()
 
 
@@ -1804,14 +1884,60 @@ def test_ps1_arm64_keeps_the_python_agent_and_drops_a_stale_gaiacpp(tmp_path):
 
 
 @needs_powershell
-def test_ps1_a_release_without_gaiacpp_keeps_the_python_agent(tmp_path, fake_hub):
+def test_ps1_a_release_without_gaiacpp_says_how_to_get_an_agent(tmp_path, fake_hub):
     fake_hub.release(gaiacpp=False)
 
     result, bin_dir = _ps1_gaiacpp(tmp_path, fake_hub.base, prints="'unused'")
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert PYTHON_AGENT in result.stdout
+    _assert_default_agent_missing(result.stdout, retry=True)
     assert not (bin_dir / "gaiacpp.exe").exists()
+
+
+@needs_powershell
+def test_ps1_a_failed_gaiacpp_download_says_how_to_get_an_agent(tmp_path, fake_hub):
+    (fake_hub.root / "releases" / "download" / RELEASE_TAG / GAIACPP_ASSETS[0]).unlink()
+
+    result, bin_dir = _ps1_gaiacpp(tmp_path, fake_hub.base, prints="'unused'")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    _assert_default_agent_missing(result.stdout, retry=True)
+    assert not (bin_dir / "gaiacpp.exe").exists()
+
+
+@needs_powershell
+@pytest.mark.parametrize("saved,missing", [("gaiapy", False), ("gaiacpp", True)])
+def test_ps1_a_missing_gaiacpp_respects_the_saved_agent(
+    tmp_path, fake_hub, saved, missing
+):
+    fake_hub.release(gaiacpp=False)
+    config = tmp_path / "profile" / ".gaia" / "config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps({"flagship_agent": saved}, indent=2), encoding="utf-8")
+
+    result, _ = _ps1_gaiacpp(tmp_path, fake_hub.base, prints="'unused'")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    if missing:
+        _assert_default_agent_missing(result.stdout, retry=True)
+    else:
+        assert "You chose the Python GAIA agent" in result.stdout
+        assert SWITCH not in result.stdout
+
+
+@needs_powershell
+def test_ps1_the_closing_banner_says_when_gaiacpp_is_missing(tmp_path, fake_hub):
+    fake_hub.release(gaiacpp=False)
+    result, _ = _run_ps1(
+        tmp_path,
+        fake_hub.base,
+        "$ready = Install-Gaiacpp -FlagshipInstalled $false\n"
+        "Show-NextSteps -FlagshipInstalled:$false -DefaultAgentReady:$ready",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"{SWITCH}; gaia init" in result.stdout
+    assert "gaiacpp, the native GAIA agent, is not installed" in result.stdout
 
 
 @needs_powershell
@@ -1831,6 +1957,7 @@ def test_ps1_a_gaiacpp_that_cannot_start_here_is_not_installed(tmp_path, fake_hu
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "does not start on this PC" in result.stdout
+    _assert_default_agent_missing(result.stdout, retry=False)
     assert not (bin_dir / "gaiacpp.exe").exists()
 
 

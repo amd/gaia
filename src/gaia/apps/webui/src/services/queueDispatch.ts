@@ -201,6 +201,7 @@ export const sendInBackground: QueuedSend = (sessionId, text) => new Promise((re
     };
     const accepted = () => settle({ kind: 'accepted' });
     log.chat.info(`Sending queued message for chat ${sessionId} in the background`);
+    useChatStore.getState().setTurnStart(sessionId, Date.now());
     controller = api.sendMessageStream(sessionId, text, {
         onChunk: accepted,
         onAgentEvent: (event) => { if (fromServer(event)) accepted(); },

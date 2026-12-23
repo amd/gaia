@@ -7,6 +7,7 @@
 //   gaiacpp -p "prompt" [--output-format json]   One headless run (prompt from stdin when omitted)
 //   gaiacpp serve [--host H] [--port N]      OpenAI-compatible server (for Lemonade / apps)
 //   gaiacpp --stdio                          The GAIA terminal UI's agent child (JSON Lines)
+//   gaiacpp acp                              An Agent Client Protocol client's agent (JSON-RPC)
 
 #include <algorithm>
 #include <atomic>
@@ -45,6 +46,7 @@
 #include <gaia/session.h>
 #include <gaia/utf8.h>
 
+#include "acp_server.h"
 #include "auto_approve.h"
 #include "bash_tools.h"
 #include "delegation.h"
@@ -57,6 +59,7 @@
 #include "result_schema.h"
 #include "sidecar.h"
 #include "stdio_server.h"
+#include "stoppable_stdin.h"
 #include "text_util.h"
 #include "settings.h"
 
@@ -131,7 +134,9 @@ double selfPeakRssMb() {
 constexpr const char* kFireworksUrl = "https://api.fireworks.ai/inference/v1";
 
 struct Cli {
-    enum class Mode { Interactive, Print, Serve, Mcp, Stdio } mode = Mode::Interactive;
+    enum class Mode { Interactive, Print, Serve, Mcp, Stdio, Acp } mode = Mode::Interactive;
+    // An app drives the agent over the stdio protocol; `acp` wraps that protocol.
+    bool appChild() const { return mode == Mode::Stdio || mode == Mode::Acp; }
     std::optional<std::string> prompt;
     std::string promptFile;
     std::optional<std::string> appendSystemPrompt;  // --append-system-prompt
@@ -208,6 +213,8 @@ void printUsage() {
         "                                        for another program's agent to call\n"
         "  gaiacpp --stdio [options]            Agent child of the GAIA terminal UI:\n"
         "                                        queries in, JSON Lines events out\n"
+        "  gaiacpp acp [options]                Agent Client Protocol on stdin/stdout, for\n"
+        "                                        Open WebUI, Zed and other ACP clients\n"
         "  gaiacpp skills list|install DIR|NAME[@VER] [--allow-experimental]|remove NAME\n"
         "                                        Manage installed skills (hub or folder)\n"
         "  gaiacpp models list|pull NAME [--checkpoint C --recipe R]\n"
@@ -337,8 +344,9 @@ void printUsage() {
         "  --dangerously-skip-permissions\n"
         "                            Run gated tools (shell, writes, web) without asking.\n"
         "                            -p does this on its own, and also runs shell commands\n"
-        "                            GAIA can't check. --mcp and serve deny gated tools\n"
-        "                            without it, and need --full-access for those commands.\n"
+        "                            GAIA can't check. --mcp denies gated tools without it;\n"
+        "                            serve runs them either way. Both need --full-access\n"
+        "                            for those commands.\n"
         "  --accept-edits            With --stdio: file edits inside the working directory\n"
         "                            run without asking and every other gated tool still\n"
         "                            asks. With -p: only those edits run and every other\n"
@@ -372,7 +380,11 @@ void printUsage() {
         "GAIA_REASONING_EFFORT.\n";
 }
 
+// Set while `acp` serves sessions: a bad setting is that request's error, not the process's exit.
+bool usageErrorsThrow = false;
+
 [[noreturn]] void usageError(const std::string& msg) {
+    if (usageErrorsThrow) throw std::invalid_argument(msg);
     std::cerr << "gaiacpp: " << msg << "\nRun 'gaiacpp --help' for usage.\n";
     std::exit(2);
 }
@@ -548,6 +560,7 @@ Cli parseArgs(int argc, char** argv) {
         if (a == "-h" || a == "--help") { printUsage(); std::exit(0); }
         else if (a == "-v" || a == "--version") { std::cout << "gaiacpp " GAIACPP_VERSION "\n"; std::exit(0); }
         else if (a == "serve" && i == 1) setMode(Cli::Mode::Serve, a);
+        else if (a == "acp" && i == 1) setMode(Cli::Mode::Acp, a);
         else if (a == "-p" || a == "--print") {
             setMode(Cli::Mode::Print, a);
             if (!cli.prompt && i + 1 < argc && !looksLikeOption(argv[i + 1])) cli.prompt = argv[++i];
@@ -690,8 +703,8 @@ Cli parseArgs(int argc, char** argv) {
     if (cli.quiet && cli.mode != Cli::Mode::Print) {
         usageError("--quiet goes with -p");
     }
-    if (cli.acceptEdits && cli.mode != Cli::Mode::Stdio && cli.mode != Cli::Mode::Print) {
-        usageError("--accept-edits goes with --stdio or -p");
+    if (cli.acceptEdits && !cli.appChild() && cli.mode != Cli::Mode::Print) {
+        usageError("--accept-edits goes with --stdio, acp or -p");
     }
     if (cli.dev && cli.mode != Cli::Mode::Stdio) usageError("--dev goes with --stdio");
     return cli;
@@ -1116,7 +1129,7 @@ Settings buildSettings(const Cli& cli) {
     const bool explicitTarget = merged.contains("modelId") && merged.contains("baseUrl");
     const bool windowGiven = fileSetsWindow || !startupEnv()[gaia::Setting::ContextSize].empty() || cli.ctxSize > 0;
     // The apps' --stdio child starts on the saved default and switches models per turn through Lemonade.
-    const bool appChild = cli.mode == Cli::Mode::Stdio;
+    const bool appChild = cli.appChild();
     const gaia::ModelOrder order = appChild ? gaia::ModelOrder::SavedDefaultFirst : gaia::ModelOrder::LastPickFirst;
     std::optional<gaia::GaiaServer> resolvedServer;  // resolveGaiaServer(), when already read
     if (!merged.contains("modelId") && provider == "fireworks") {
@@ -1414,7 +1427,7 @@ gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) 
         usageError(e.what());
     }
     // Full access builds no folder scope, so it could not apply the setting. --stdio keeps the scope.
-    if (allowed && cli.fullAccess && cli.mode != Cli::Mode::Stdio) {
+    if (allowed && cli.fullAccess && !cli.appChild()) {
         usageError("Full access (--full-access, --yolo, or \"yolo\": true in the settings file) and "
                    "GAIA_ALLOWED_PATHS can't be used together: full access lifts the folder scope that "
                    "GAIA_ALLOWED_PATHS narrows. Drop one of them.");
@@ -1449,8 +1462,10 @@ struct PartialTurn {
 PartialTurn g_partialTurn;
 std::atomic<gaia::ApiServer*> g_server{nullptr};
 
-// How long `serve` has to stop cleanly after SIGTERM or Ctrl+C before it exits anyway.
-constexpr unsigned kServeStopGraceSeconds = 10;
+// How long `serve`, `acp` and --mcp have to stop cleanly after SIGTERM or Ctrl+C before they exit anyway.
+constexpr unsigned kStopGraceSeconds = 10;
+
+bool stopAsked() { return g_signals.load() > 0; }
 
 // First signal: stop gracefully. A second one exits at once, since a blocking
 // model call or tool can't see the cancel flag until it returns.
@@ -1458,7 +1473,7 @@ extern "C" void onSignal(int) {
     if (g_signals.fetch_add(1) > 0) std::_Exit(130);
 #ifndef _WIN32
     // A server must go down when told to, even if a request never reaches a cancel point.
-    if (g_server.load()) alarm(kServeStopGraceSeconds);
+    if (g_server.load()) alarm(kStopGraceSeconds);
 #endif
     if (auto* s = g_server.load()) s->stop();
     if (auto* a = g_agent.load()) a->requestCancel();
@@ -1467,6 +1482,8 @@ extern "C" void onSignal(int) {
 #ifndef _WIN32
 extern "C" void onStopGraceOver(int) { std::_Exit(143); }
 #endif
+
+void writeStepLog(gaia::GaiaAgent& agent, std::ofstream& log);
 
 // Tools only: the calling program brings its own model, so none is contacted.
 int runMcp(const Cli& cli) {
@@ -1478,6 +1495,7 @@ int runMcp(const Cli& cli) {
     cfg.silentMode = true;
     gaia::GaiaAgent::Options options = unattended(agentOptions(cli, settings));
     options.uncheckedNeedsFullAccess = true;
+    std::ofstream stepLog;  // before the agent, which writes to it
     gaia::GaiaAgent agent(cfg, options);
     pinConfig(agent, cfg);
     agent.setToolConfirmCallback([skip = cli.skipPermissions](const std::string& tool, const gaia::json&) {
@@ -1493,8 +1511,14 @@ int runMcp(const Cli& cli) {
     if (cli.preApproveTools && !cli.skipPermissions) agent.setPreApproval([] { return true; });
     if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
     applyLaunchConfig(agent, cli, settings);
-    gaia::McpStdioServer server(agent, "gaiacpp", GAIACPP_VERSION, std::cin, transport);
+    writeStepLog(agent, stepLog);
+    gaia::StoppableStdin input(stopAsked, std::chrono::seconds(kStopGraceSeconds));
+    std::istream in(&input);
+    gaia::McpStdioServer server(agent, "gaiacpp", GAIACPP_VERSION, in, transport);
+    const gaia::CommandCancelScope stopCommands(stopAsked);
+    g_agent = &agent;
     server.run();
+    g_agent = nullptr;
     return 0;
 }
 
@@ -1594,6 +1618,90 @@ int runStdio(const Cli& cli) {
              << std::endl;
         throw;
     }
+}
+
+// An Agent Client Protocol client's agent: JSON-RPC on stdin and stdout. Each ACP
+// session is a stdio session of its own, built when the client asks for it.
+int runAcp(const Cli& cli) {
+#ifdef _WIN32
+    _setmode(_fileno(stdin), _O_BINARY);
+#endif
+    // stdout is the wire; anything else printed goes to stderr.
+    std::ostream wire(std::cout.rdbuf());
+    std::cout.rdbuf(std::cerr.rdbuf());
+    std::string folder;  // the first session's: a process has one working directory
+    const gaia::AcpBackendFactory factory = [&cli, &folder](const gaia::AcpSessionRequest& request,
+                                                            gaia::AcpEventSink sink)
+        -> std::unique_ptr<gaia::AcpBackend> {
+        std::error_code ec;
+        const bool first = folder.empty();
+        if (first) {
+            fs::current_path(fs::u8path(request.cwd), ec);
+            if (ec) throw std::runtime_error("Cannot work in " + request.cwd + ": " + ec.message());
+        } else if (!fs::equivalent(fs::u8path(folder), fs::u8path(request.cwd), ec) || ec) {
+            throw std::runtime_error("This gaiacpp acp process already works in " + folder +
+                                     ", and a process has one working folder. Start another "
+                                     "gaiacpp acp for " + request.cwd + ".");
+        }
+        const Settings settings = buildSettings(cli);
+        gaia::AgentConfig cfg = settings.cfg;
+        cfg.silentMode = true;
+        cfg.debug = cli.debug;
+        const gaia::NativeToolCalls launchMode = cfg.nativeToolCalls;
+        gaia::applyStdioModel(cfg, cfg.modelId, launchMode);
+        gaia::GaiaAgent::Options options = agentOptions(cli, settings);
+        // As with --stdio, --full-access turns approval prompts off; it does not widen the folders.
+        options.fullAccess = false;
+        auto agent = std::make_unique<gaia::GaiaAgent>(cfg, options);
+        pinConfig(*agent, cfg);
+        connectMcpServers(*agent, settings);
+        // The servers the client handed this session, such as the chat's own tools.
+        for (auto server = request.mcpServers.begin(); server != request.mcpServers.end(); ++server) {
+            std::string why;
+            if (!agent->connectMcpServer(server.key(), server.value(), why)) {
+                while (!why.empty() && (why.back() == '.' || std::isspace(static_cast<unsigned char>(why.back())))) {
+                    why.pop_back();
+                }
+                throw std::runtime_error("Could not connect the MCP server '" + server.key() +
+                                         "' the client passed with this session: " + why +
+                                         ". Fix or remove it in the client, then start a new session.");
+            }
+        }
+        applyLaunchConfig(*agent, cli, settings);
+
+        gaia::StdioOptions so;
+        so.fullAccess = cli.fullAccess || cli.skipPermissions;
+        so.acceptEdits = cli.acceptEdits;
+        so.preApproveTools = cli.preApproveTools;
+        so.agentVersion = GAIACPP_VERSION;
+        so.editRoots = {gaia::workingFolderUtf8()};
+        so.memory = options.memory;
+        so.nativeTools = launchMode;
+        so.launchEffort = settings.launchEffort;
+        so.unsetWindow = settings.windowSet ? 0 : kUnsetWindow;
+        so.reasoningDeltas = true;  // ACP clients show them as the agent's thoughts
+        auto backend = std::make_unique<gaia::StdioAcpBackend>(std::move(agent), std::move(so), std::move(sink));
+        // Only a session that started claims the folder; a failed one leaves the next free to choose.
+        if (first) folder = request.cwd;
+        return backend;
+    };
+    gaia::AcpOptions ao;
+    ao.agentVersion = GAIACPP_VERSION;
+    gaia::StoppableStdin input(stopAsked, std::chrono::seconds(kStopGraceSeconds));
+    std::istream in(&input);
+    gaia::AcpServer server(in, wire, factory, ao);
+    usageErrorsThrow = true;
+    const int code = server.run();
+    // A stop lets the commands its turns run end first.
+    for (int i = 0; i < 50 && stopAsked() && server.busy(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    // A model call in flight can't be interrupted, and the client is no longer there to read its answer.
+    if (server.busy()) {
+        std::cerr.flush();
+        std::_Exit(code);
+    }
+    return code;
 }
 
 // A new -p session id. The random tail keeps two runs started in the same second apart.
@@ -1909,7 +2017,6 @@ int runPrint(const Cli& cli) {
     std::streambuf* stdoutBuf = std::cout.rdbuf(cli.quiet ? &quietSink : std::cerr.rdbuf());
     gaia::json result;
     try {
-        const gaia::TurnMarker busy;  // another gaiacpp holds off its idle review while this run has the model
         result = agent.processQuery(prompt);
     } catch (...) {
         std::cout.rdbuf(stdoutBuf);
@@ -2068,8 +2175,10 @@ int runServe(const Cli& cli) {
     const Settings settings = buildSettings(cli);
     gaia::AgentConfig cfg = settings.cfg;
     cfg.silentMode = true;
+    std::ofstream stepLog;  // before the agent, which writes to it
     gaia::GaiaAgent agent(cfg, unattended(agentOptions(cli, settings)));
     pinConfig(agent, cfg);
+    writeStepLog(agent, stepLog);
     agent.setOutputHandler(std::make_unique<gaia::CleanConsole>());
     // No person at the keyboard: the client that started the server owns safety.
     agent.setToolConfirmCallback([](const std::string&, const gaia::json&) {
@@ -2128,8 +2237,10 @@ int runInteractive(const Cli& cli) {
     checkModelOnDisk(cli, settings);
     gaia::GaiaAgent::Options options = cli.skipPermissions ? unattended(agentOptions(cli, settings)) : agentOptions(cli, settings);
     options.operatorApproved = cli.skipPermissions;
+    std::ofstream stepLog;  // before the agent, which writes to it
     gaia::GaiaAgent agent(settings.cfg, options);
     pinConfig(agent, settings.cfg);
+    writeStepLog(agent, stepLog);
     if (cli.skipPermissions) {
         agent.setToolConfirmCallback([](const std::string&, const gaia::json&) {
             return gaia::ToolConfirmResult::ALLOW_ONCE;
@@ -2429,6 +2540,7 @@ int main(int argc, char** argv) {
             case Cli::Mode::Serve: return runServe(cli);
             case Cli::Mode::Mcp: return runMcp(cli);
             case Cli::Mode::Stdio: return runStdio(cli);
+            case Cli::Mode::Acp: return runAcp(cli);
             case Cli::Mode::Interactive: return runInteractive(cli);
         }
     } catch (const std::exception& e) {

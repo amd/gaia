@@ -670,6 +670,33 @@ TEST_F(FileToolsTest, FileWriteAndEdit_AlwaysCoversTheFilesFolderOnlyWhereThatIs
 #endif
 }
 
+// One answer may cover a folder outside the chat's only where the folder is neither broad nor private.
+TEST_F(FileToolsTest, OnlyANarrowFolderIsOfferedAndRiskyFilesNeverShareACard) {
+    const fs::path home = fs::canonical(tempDir_) / "home";
+    for (const char* name : {"Documents/tabs", "Desktop", "Downloads", ".ssh"}) fs::create_directories(home / name);
+    testsupport::EnvGuard homeVar("HOME"), profile("USERPROFILE");
+    homeVar.set(home.string());
+    profile.set(home.string());
+    const auto offered = [](const fs::path& p) { return FileIOTools::offerableFolder(p.string()); };
+    EXPECT_EQ(offered(home / "Documents" / "tabs" / "a.md"), (home / "Documents" / "tabs").generic_u8string() + "/*");
+    for (const char* file : {"a.md", "Documents/a.md", "Desktop/a.md", "Downloads/a.md", ".ssh/config"}) {
+        EXPECT_EQ(offered(home / file), "") << file;
+    }
+    EXPECT_EQ(offered(home.root_path() / "a.md"), "") << "a drive root";
+    EXPECT_EQ(offered(home / "Documents" / "tabs" / ".." / "a.md"), "") << "`..` climbs back to Documents";
+
+    const auto shares = [&](const char* name) {
+        return FileIOTools::sharesCard((home / "Documents" / "tabs" / name).string());
+    };
+    EXPECT_TRUE(shares("a.md"));
+    EXPECT_FALSE(shares(".env"));
+    EXPECT_FALSE(shares("id_rsa"));
+    EXPECT_FALSE(shares(".git/config"));
+#ifdef _WIN32
+    EXPECT_FALSE(shares("setup.exe"));
+#endif
+}
+
 // The shell check and the file tools read one PATH: an entry means the same folder to both.
 TEST_F(FileToolsTest, AFolderOnPathIsFoundHoweverPathSpellsIt) {
     const fs::path bin = fs::path(writeFile("bin/notes.txt", "n")).parent_path();

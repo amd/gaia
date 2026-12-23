@@ -3,6 +3,7 @@
 
 #include "gaia/workspace.h"
 #include "gaia/ignore.h"
+#include "gaia/process.h"
 #include "gaia/secrets.h"
 #include "gaia/security.h"
 #include "long_option.h"
@@ -450,13 +451,22 @@ std::string canonicalOrRaw(const fs::path& p) {
     return (ec ? p : real).u8string();
 }
 
+#ifdef _WIN32
+constexpr const char* kScratchFix = "free some disk space or point TEMP at a folder you can write to.\n";
+#else
+constexpr const char* kScratchFix = "free some disk space or point TMPDIR at a folder you can write to.\n";
+#endif
 }  // namespace
 
 std::string stableScratchDir(const std::string& anchor) {
     constexpr const char* kScratchPrefix = "gaia-scratch-";
     std::error_code ec;
     const fs::path tempRoot = fs::temp_directory_path(ec);
-    if (ec || tempRoot.empty()) return "";
+    if (ec || tempRoot.empty()) {
+        std::cerr << "gaiacpp: no scratch folder, because the system temp folder can't be used ("
+                  << (ec ? ec.message() : "it has no path") << "). Large tool results will be shown clipped; " << kScratchFix;
+        return "";
+    }
 
 #ifdef _WIN32
     const std::string owner = getEnvVar("USERNAME");
@@ -511,7 +521,8 @@ std::string stableScratchDir(const std::string& anchor) {
     }
 #endif
     std::cerr << "gaiacpp: scratch directory " << candidate.u8string() << " is unusable (" << err
-              << ") and no fallback scratch directory could be created\n";
+              << ") and no fallback scratch directory could be created. Large tool results will be shown clipped; "
+              << kScratchFix;
     return "";
 }
 
@@ -538,6 +549,8 @@ bool isScratchFolderName(const fs::path& dir) {
 
 void touchFolder(const fs::path& dir) {
     std::error_code ec;
+    const fs::file_time_type changed = fs::last_write_time(dir, ec);
+    if (!ec && fs::file_time_type::clock::now() - changed < std::chrono::hours(1)) return;  // new, or in use already
     fs::last_write_time(dir, fs::file_time_type::clock::now(), ec);
     if (ec) std::cerr << "gaiacpp: could not mark scratch folder " << dir.u8string() << " in use: " << ec.message() << "\n";
 }
@@ -1027,8 +1040,8 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
     };
     if (written.size() > kMaxCommandBytes) return tooLong(written.size());
 #ifdef _WIN32
-    // cmd.exe expands %NAME% before any program sees the line.
-    const std::string command = posixShell ? written : expandCmdVariables(written);
+    // cmd.exe expands %NAME% before any program sees the line; bash is given nul as /dev/null.
+    const std::string command = posixShell ? rewriteCmdNullRedirects(written) : expandCmdVariables(written);
     if (command.size() > kMaxCommandBytes) return tooLong(command.size());
 #else
     const std::string& command = written;

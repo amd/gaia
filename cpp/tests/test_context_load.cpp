@@ -88,6 +88,22 @@ TEST(ContextLoad, NoLemonadeCountMeansNoReport) {
     EXPECT_EQ(zero.serverWindow, 0);
 }
 
+TEST(ContextLoad, AnOnlineProvidersCountIsNamedAsItsOwn) {
+    UsageStats online;
+    online.promptTokens = 32;
+    online.completionTokens = 26;
+    const json usage = measuredContextUsage(online, chat(), "You are GAIA.", 200000, 4096, "venice.deep",
+                                            ContextCount::Provider);
+    EXPECT_EQ(usage["used"], 58);
+    EXPECT_EQ(usage["window"], 200000);
+    EXPECT_EQ(usage["measured"]["source"], "provider");
+    EXPECT_EQ(usage["measured"]["prompt_tokens"], 32);
+    EXPECT_FALSE(usage["measured"].contains("window"));
+    EXPECT_EQ(parts(usage), 58);
+    EXPECT_TRUE(measuredContextUsage(UsageStats{}, chat(), "", 200000, 4096, "venice.deep", ContextCount::Provider)
+                    .is_null());
+}
+
 TEST(ContextLoad, ATurnKeepsTheLatestCallsCount) {
     UsageStats turn;
     turn += counted(1000, 10, 8192);

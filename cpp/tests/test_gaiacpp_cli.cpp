@@ -377,6 +377,66 @@ TEST_F(GaiacppCli, AStdioSessionWritesEachTurnsStepsToTheStepLog) {
     EXPECT_EQ(mock.requestCount(), 3) << "a bad path costs no model time";
 }
 
+namespace {
+std::vector<json> stepLines(const fs::path& file) {
+    std::ifstream in(file);
+    std::vector<json> out;
+    for (std::string line; std::getline(in, line);) out.push_back(json::parse(line));
+    return out;
+}
+std::vector<std::string> stepKinds(const fs::path& file) {
+    std::vector<std::string> kinds;
+    for (const json& step : stepLines(file)) {
+        EXPECT_EQ(step["schema"], "gaiacpp.step/1");
+        kinds.push_back(step.value("kind", ""));
+    }
+    return kinds;
+}
+}  // namespace
+
+TEST_F(GaiacppCli, AnInteractiveSessionWritesTheStepLog) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("file_read", R"({"path":"note.txt"})"), 1000, 0, 40));
+    mock.pushResponse(withUsage(finalAnswer("hello"), 1100, 900, 20));
+    std::ofstream(dir_ / "typed.txt") << "read it\nexit\n";
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const std::string cmd = bin + " -m mock-model --base-url " + mock.baseUrl() +
+                            " --native-tools always --no-final-check --no-memory --no-skills --no-web < \"" +
+                            (dir_ / "typed.txt").string() + "\"";
+    auto env = isolated();
+    const fs::path steps = dir_ / "steps.jsonl";
+    env["GAIA_STEP_LOG"] = steps.string();
+    const auto r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), env);
+    ASSERT_EQ(r.exitCode, 0) << r.stdout_output << r.stderr_output;
+    EXPECT_EQ(stepKinds(steps), (std::vector<std::string>{"llm", "tool", "llm"})) << r.stdout_output;
+}
+
+TEST_F(GaiacppCli, TheMcpServerWritesEachCallToTheStepLog) {
+    const auto call = [](int id, const std::string& name, const json& args) {
+        return json{{"jsonrpc", "2.0"}, {"id", id}, {"method", "tools/call"},
+                    {"params", {{"name", name}, {"arguments", args}}}}.dump() + "\n";
+    };
+    std::ofstream(dir_ / "mcp.jsonl") << call(1, "file_read", {{"path", "note.txt"}})
+                                      << call(2, "file_read", {{"path", "missing.txt"}});
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const std::string cmd = bin + " --mcp --base-url http://127.0.0.1:9/api/v1 --no-memory --no-skills --no-web < \"" +
+                            (dir_ / "mcp.jsonl").string() + "\"";
+    auto env = isolated();
+    const fs::path steps = dir_ / "steps.jsonl";
+    env["GAIA_STEP_LOG"] = steps.string();
+    const auto r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), env);
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    ASSERT_EQ(stepKinds(steps), (std::vector<std::string>{"tool", "tool"})) << r.stderr_output;
+    const std::vector<json> lines = stepLines(steps);
+    EXPECT_EQ(lines[0]["name"], "file_read");
+    EXPECT_EQ(lines[0]["ok"], true) << lines[0].dump();
+    EXPECT_NE(lines[0]["args"].get<std::string>().find("note.txt"), std::string::npos) << lines[0].dump();
+    EXPECT_EQ(lines[1]["ok"], false) << lines[1].dump();
+    EXPECT_FALSE(lines[1].value("error", "").empty()) << lines[1].dump();
+}
+
 TEST_F(GaiacppCli, LearningOutsideTheSidecarIsRefusedNotIgnored) {
     bench::MockLlmServer mock;
     const gaia::ProcessResult r = run(mock, "", " --learning");
@@ -1409,6 +1469,20 @@ SentPrompt sentPrompt(const std::string& body) {
     return p;
 }
 }  // namespace
+
+TEST_F(GaiacppCli, HeadlessRunsKeepTheirFullChecking) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(finalAnswer("plain"), 50, 0, 5));
+    ASSERT_EQ(run(mock, "").exitCode, 0);
+    const std::string system = sentPrompt(mock.receivedBodies().at(0)).system;
+    EXPECT_NE(system.find("5. Verify. After a change, re-read the file, run the test or the program, and look at the "
+                          "output.\n6. Keep going"), std::string::npos);
+    EXPECT_NE(system.find("it is where the user asked, it opens (load a workbook, deck or document with its library; "
+                          "parse a CSV or JSON), and it holds what was asked. Make or fix"), std::string::npos);
+    EXPECT_NE(system.find("1. Look before you answer. If the request names files or a folder, list and read them first. "
+                          "Never say a file or fact does not exist without checking."), std::string::npos);
+    EXPECT_EQ(system.find("without asking the user for more"), std::string::npos);
+}
 
 TEST_F(GaiacppCli, AppendSystemPromptGoesLastAndLeavesTheAgentsOwnPromptAndToolsAsTheyWere) {
     bench::MockLlmServer mock;
