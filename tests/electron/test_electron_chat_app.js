@@ -1364,8 +1364,8 @@ describe('Chat App Integration', () => {
     });
 
     it('should lazy-load the heavy Connectors and Advanced sections', () => {
-      expect(dialogContent).toContain("lazy(() => import('./ConnectorsPane')");
-      expect(dialogContent).toContain("lazy(() => import('./AdvancedSettings')");
+      expect(dialogContent).toContain("lazyPage(() => import('./ConnectorsPane')");
+      expect(dialogContent).toContain("lazyPage(() => import('./AdvancedSettings')");
       expect(dialogContent).toContain('<Suspense');
     });
 
@@ -1382,7 +1382,7 @@ describe('Chat App Integration', () => {
       expect(developerContent).toContain('mcp-status-connected');
       expect(developerContent).toContain("t('settings.developer.coderTitle')");
       expect(developerContent).toContain("t('settings.developer.tierTitle')");
-      expect(dialogContent).toContain("lazy(() => import('./DeveloperSettings')");
+      expect(dialogContent).toContain("lazyPage(() => import('./DeveloperSettings')");
     });
 
     it('should choose the context size in Model, sized to what fits, not in Advanced', () => {
