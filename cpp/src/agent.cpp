@@ -1942,10 +1942,22 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
     // The reasoning taken out of the history to see whether it was what the server refused.
     std::vector<std::pair<size_t, std::string>> withheld;
     bool triedWithout = false;
+    std::optional<AgentConfig> plain;  // cfg without its optional effort, once the model refused it
+    const auto dropEffort = [&] {
+        plain = cfg;
+        plain->reasoningEffort.clear();
+    };
+    const bool effortOptional = cfg.reasoningEffortOptional && !cfg.reasoningEffort.empty();
+    if (effortOptional && effortRefusedBy_ == cfg.modelId) dropEffort();
     for (;;) {
         const auto attemptStarted = std::chrono::steady_clock::now();
         try {
-            LlmResult r = callLlm(messages, sysPrompt, cfg, allowTools, thinkingOverride);
+            LlmResult r = callLlm(messages, sysPrompt, plain ? *plain : cfg, allowTools, thinkingOverride);
+            if (plain && withheld.empty() && effortRefusedBy_ != cfg.modelId) {
+                effortRefusedBy_ = cfg.modelId;
+                console_->printWarning(cfg.modelId + " doesn't take the reasoning effort \"" + cfg.reasoningEffort +
+                                       "\" set in GAIA (cloud_reasoning_effort), so it runs without one.");
+            }
             if (!withheld.empty()) {
                 // Answered without it: the reasoning was what the server refused.
                 withheld.clear();
@@ -2016,6 +2028,12 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 cut.finishReason = "length";
                 cut.cutOffReport = "the server reported it as HTTP 500: " + http->body().substr(0, 200);
                 return cut;
+            }
+            if (const auto* http = dynamic_cast<const HttpError*>(&e);
+                http && (http->status() == 400 || http->status() == 422) && !isContextOverflow(e) &&
+                effortOptional && !plain) {
+                dropEffort();
+                continue;
             }
             // A request carrying reasoning that the server rejects as malformed (400 or 422, not a full
             // context; a body may name only the message) is sent again without it, once. Only if that
@@ -3008,7 +3026,9 @@ json withinTimeLimit(const std::string& tool, const json& args,
 }  // namespace
 
 std::string Agent::askModelPlain(const std::vector<Message>& messages, const std::string& systemPrompt) {
-    return callLlm(messages, systemPrompt, config(), /*allowTools=*/false, /*thinkingOverride=*/false).content;
+    AgentConfig cfg = config();
+    if (cfg.reasoningEffortOptional) cfg.reasoningEffort.clear();
+    return callLlm(messages, systemPrompt, cfg, /*allowTools=*/false, /*thinkingOverride=*/false).content;
 }
 
 json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, const std::string& callId) {

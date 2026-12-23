@@ -2872,7 +2872,8 @@ TEST_F(GaiacppCli, ALocalModelRunsAtTheContextSizeTheUserChoseInGaia) {
     EXPECT_EQ(attempt("", {{"GAIA_CTX_SIZE", "50000"}, {"GAIA_CONTEXT_SIZE", "20000"}}), "20000");
     EXPECT_EQ(attempt(" --ctx-size 24000", pinned), "24000") << "a flag wins over both";
     EXPECT_EQ(attempt(" -m fireworks.big", pinned), "65536") << "a hosted model keeps its provider's window, capped";
-    EXPECT_EQ(attempt(" -m venice.fast", pinned), "65536") << "so does one only the catalogue says is hosted";
+    EXPECT_EQ(attempt(" -m venice.fast", pinned), attempt(" -m venice.fast", none))
+        << "nor does it size one only the catalogue says is hosted";
 
     const std::string low = attempt(" -m Qwen4-35B-A3B-GGUF", none);
     EXPECT_NE(low.find("below its 65536-token minimum"), std::string::npos) << low;

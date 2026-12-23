@@ -8,6 +8,7 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <iosfwd>
 #include <optional>
 #include <stdexcept>
@@ -78,6 +79,22 @@ bool historyCompactionEnabled();
 /// The thinking level saved for `modelId` in GAIA's config.json (`thinking_levels`), or "".
 /// Throws when the entry is not a one-word level, naming the file.
 std::string savedThinkingLevel(const std::string& modelId);
+
+/// The effort to send the hosted model `modelId` when nothing else names one: `cloud_reasoning_effort`
+/// in GAIA's config.json, or "" when it is off or gateway.json's no_reasoning_models lists the model.
+/// Throws std::invalid_argument on any other value, naming the accepted ones.
+std::string savedCloudEffort(const std::string& modelId);
+
+/// Sets `cfg`'s reasoning effort to the one GAIA saved for its model: the thinking level, else, when
+/// `hosted()`, savedCloudEffort(). For a session with no effort of its own. Throws as those do.
+void applySavedEffort(AgentConfig& cfg, const std::function<bool()>& hosted);
+
+/// The window for the local model `modelId` when no flag, settings file or GAIA_CONTEXT_SIZE set one,
+/// in the Python agent's order: GAIA_CTX_SIZE, the size chosen for it in Settings (`context_sizes`),
+/// then `automatic`, which `max_context_tokens` lowers to the model's floor at most. A chosen size is
+/// held to the window `client`'s catalogue says the model was trained for; a model the catalogue says
+/// is hosted keeps `automatic`. Throws std::invalid_argument on a size that can't be used, saying why.
+int localWindowFor(LemonadeClient& client, const std::string& modelId, int automatic);
 
 /// GAIA's running server alone (<GAIA_HOME>/lemonade/state.json, its process
 /// alive): runningPort and runningKey, or 0 and "" when none runs.

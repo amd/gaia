@@ -121,6 +121,9 @@ subsequent local-model reloads. For example:
 GAIA_CTX_SIZE=131072 gaia chat
 ```
 
+`gaiacpp` reads it too, for local models, when no `--ctx-size` or `GAIA_CONTEXT_SIZE`
+is given; see [Context size chosen in GAIA](/cpp/gaia-agent#context-size-chosen-in-gaia).
+
 Without an override, each model gets its own window. GPU/CPU models default to
 65,536 tokens, and unknown local models use the same default. Registered models
 keep their own default, and a registered model that declares its native maximum

@@ -49,10 +49,11 @@ struct StdioOptions {
     std::string memoryPath;              // empty = MemoryStore::defaultPath()
     // What --native-tools asked for; a model switch falls back to it.
     NativeToolCalls nativeTools = NativeToolCalls::Auto;
-    // Effort set explicitly at launch; empty means read config.json's thinking_levels per model.
+    // Effort set explicitly at launch; empty means read config.json's per model (applySavedEffort).
     std::string launchEffort;
     // The window each model starts from when nobody set one; 0 = one was set at launch
-    // (--ctx-size, GAIA_CONTEXT_SIZE, the settings file) and every model keeps it.
+    // (--ctx-size, GAIA_CONTEXT_SIZE, the settings file) and every model keeps it. A local
+    // model's own size (localWindowFor) replaces it.
     int unsetWindow = 0;
     std::ostream* log = nullptr;  // diagnostics; null = std::cerr
     // Whether anyone can still read stdout. Asked once stdin has closed, so a

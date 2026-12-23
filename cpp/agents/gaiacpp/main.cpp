@@ -992,6 +992,13 @@ struct Settings {
 // The window a model starts from when nobody set one, before its own floor.
 constexpr int kUnsetWindow = 32768;
 
+// Whether a provider runs the model, asking the server only when its name doesn't say.
+bool hostedModel(gaia::LemonadeClient& client, const gaia::AgentConfig& cfg, const std::string& provider) {
+    if (provider == "fireworks" || gaia::isHostedModel(cfg.modelId, cfg.baseUrl)) return true;
+    const std::optional<gaia::json> entry = gaia::catalogEntry(client, cfg.modelId);  // any other cloud provider
+    return entry && entry->is_object() && entry->value("recipe", "") == "cloud";
+}
+
 Settings buildSettings(const Cli& cli) {
     // The model and server default to what GAIA set up, resolved below only when nothing names them.
     gaia::ServerOrigin server;
@@ -1296,15 +1303,48 @@ Settings buildSettings(const Cli& cli) {
     // Without a model, --mcp reports a missing key only from a tool that needs one.
     if (reachesModel) (void)gaia::resolveApiKey(s.cfg);
     s.cfg.contextSizeChosen = windowGiven;
-    if (hostedUnset) {
+    if (reachesModel) {
         gaia::LemonadeClient catalogue(
             gaia::LemonadeClientConfig{s.cfg.baseUrl, s.cfg.modelId, s.cfg.contextSize, s.cfg.debug});
         catalogue.setApiKey(gaia::resolveApiKey(s.cfg), s.cfg.apiKeyHeader);
-        s.cfg.contextSize = gaia::hostedContextWindow(catalogue, s.cfg.modelId);
+        if (hostedUnset) s.cfg.contextSize = gaia::hostedContextWindow(catalogue, s.cfg.modelId);
+        try {
+            if (!windowGiven && !hostedUnset) {
+                s.cfg.contextSize = gaia::localWindowFor(catalogue, s.cfg.modelId, s.cfg.contextSize);
+            }
+            if (!appChild && s.cfg.reasoningEffort.empty()) {
+                const std::string effort = gaia::savedCloudEffort(s.cfg.modelId);
+                if (!effort.empty() && hostedModel(catalogue, s.cfg, provider)) {
+                    s.cfg.reasoningEffort = effort;
+                    s.cfg.reasoningEffortOptional = true;
+                }
+            }
+        } catch (const std::runtime_error& e) {
+            // As above: only a config.json that can't be read, never a bad value in one.
+            if (!explicitTarget) throw;
+            std::cerr << "gaiacpp: this run leaves out the context size and cloud reasoning effort set in GAIA: "
+                      << e.what() << '\n';
+        }
         if (s.cfg.maxTokensFromWindow) s.cfg.maxTokens = gaia::localMaxOutputTokens(s.cfg.contextSize);
     }
     gaia::noteKeySource(s.server, s.cfg, gaiaKey);
     return s;
+}
+
+// The REPL's /model: the new model starts at its own window and effort, as after a --stdio switch.
+void switchReplModel(gaia::Agent& agent, const std::string& modelId, const Settings& settings) {
+    gaia::AgentConfig cfg = agent.config();
+    cfg.modelId = modelId;
+    const bool hosted =
+        gaia::isHostedModel(modelId, cfg.baseUrl) || !agent.resolveCloudProvider(cfg).empty();
+    if (settings.launchEffort.empty()) gaia::applySavedEffort(cfg, [&] { return hosted; });
+    if (!settings.windowSet) {
+        cfg.contextSize = gaia::unsetWindowFor(modelId, cfg.baseUrl, kUnsetWindow, hosted,
+                                               [&] { return agent.hostedContextWindow(cfg); });
+        if (!hosted) cfg.contextSize = gaia::localWindowFor(agent.lemonade(), modelId, cfg.contextSize);
+        if (cfg.maxTokensFromWindow) cfg.maxTokens = gaia::localMaxOutputTokens(cfg.contextSize);
+    }
+    agent.setConfig(cfg);
 }
 
 // The Agent constructor lets GAIA_* variables override its config; re-apply the
@@ -1799,7 +1839,8 @@ std::string repairToSchema(const gaia::AgentConfig& cfg, const gaia::json& schem
               {{"role", "user"},
                {"content", "JSON Schema:\n" + schema.dump(2) + "\n\nAnswer:\n" + answer +
                                "\n\nWhy it does not meet the schema:\n" + listed}}})}};
-    if (!cfg.reasoningEffort.empty()) body["reasoning_effort"] = cfg.reasoningEffort;
+    // GAIA's level for hosted models isn't for a side call, and this one couldn't ask again without it.
+    if (!cfg.reasoningEffort.empty() && !cfg.reasoningEffortOptional) body["reasoning_effort"] = cfg.reasoningEffort;
     gaia::LemonadeClient client(gaia::LemonadeClientConfig{cfg.baseUrl, cfg.modelId, cfg.contextSize, cfg.debug});
     client.setApiKey(gaia::resolveApiKey(cfg), cfg.apiKeyHeader);
     // Counted whether or not it succeeds: it was sent.
@@ -2231,6 +2272,16 @@ int runInteractive(const Cli& cli) {
     applyLaunchConfig(agent, cli, settings);
     gaia::ReplRunner repl(agent);
     repl.setSessionStore(std::make_shared<gaia::SessionStore>());
+    repl.addCommand("/model", "Show or change the active model", [&](const std::string& args, gaia::Agent& a) {
+        const std::string model = gaia::detail::trim(args);
+        if (model.empty()) return repl.emit("Current model: " + a.config().modelId);
+        try {
+            switchReplModel(a, model, settings);
+            repl.emit("Model set to: " + model);
+        } catch (const std::exception& e) {
+            repl.emit("The model was not changed. " + std::string(e.what()));
+        }
+    });
     repl.run();
     return 0;
 }
