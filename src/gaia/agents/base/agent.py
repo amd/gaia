@@ -11830,7 +11830,7 @@ Do NOT wrap conversational replies in JSON.
                 continue
             try:
                 converted[name] = self._coerce_scalar(value, target)
-            except (TypeError, ValueError) as exc:
+            except (TypeError, ValueError, OverflowError) as exc:
                 problems.append(f"{name} expects {target.__name__} — {exc}")
         if problems:
             return tool_args, (

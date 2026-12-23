@@ -174,6 +174,12 @@ class TestUnconvertibleValuesAreRefusedNotPassedOn:
         _, err = host._coerce_tool_args("t", _sig(sample), {"timeout": "1.5"})
         assert err is not None and "whole number" in err
 
+    @pytest.mark.parametrize("raw", ["inf", "1e400", "nan"])
+    def test_a_number_too_big_to_count_with(self, host, raw):
+        for func, name in ((sample, "timeout"), (optional_sample, "start_line")):
+            _, err = host._coerce_tool_args("t", _sig(func), {name: raw})
+            assert err is not None and name in err
+
     def test_a_flag_confused_for_a_count(self, host):
         """True would coerce to 1 in Python — that hides a real model error."""
         _, err = host._coerce_tool_args("t", _sig(sample), {"timeout": True})
