@@ -7050,9 +7050,11 @@ bool runsScriptProgram(const std::string& text) {
 
 // Whether a file's write time says it was written at or after `began`.
 bool writtenSince(fs::file_time_type written, fs::file_time_type began) {
+    if (written >= began) return true;
     // A drive can keep write times in steps (two seconds on FAT32), so a new file can look older than it is.
+    // Only a time on a whole second can come from such a drive.
     constexpr std::chrono::seconds kCoarsestStep{2};
-    return written + kCoarsestStep >= began;
+    return written == std::chrono::floor<std::chrono::seconds>(written) && written + kCoarsestStep >= began;
 }
 }  // namespace
 
