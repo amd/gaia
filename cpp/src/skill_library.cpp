@@ -1279,18 +1279,31 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
     list.policy = ToolPolicy::ALLOW;
     list.usesWorkingFolder = false;
     list.callback = [this](const json&) -> json {
+        std::set<std::string> opened;
+        {
+            std::lock_guard<std::mutex> lock(loadedMutex_);
+            opened = opened_;
+        }
         json items = json::array();
+        bool anyOpened = false;
         for (const auto& [name, s] : skills_) {
             if (!cannotOffer(s).empty() || !unavailableReason(s).empty()) continue;
+            const bool wasOpened = opened.count(s.directory()) > 0;
+            anyOpened = anyOpened || wasOpened;
             items.push_back({{"name", name},
                              {"description", s.description},
                              {"root", s.root},
                              {"version", s.version ? json(*s.version) : json(nullptr)},
                              {"own_tools", s.toolNames()},
-                             {"loaded", isLoaded(name)}});
+                             {"loaded", wasOpened || isLoaded(name)}});
         }
-        return json{{"status", "success"}, {"skills", items}, {"failed", failures_},
-                    {"shadowed", shadowed_}};
+        json out = {{"status", "success"}, {"skills", items}, {"failed", failures_}, {"shadowed", shadowed_}};
+        // The instructions are a tool result, which a cleared or trimmed history no longer holds.
+        if (anyOpened) {
+            out["note"] = "If a loaded skill's instructions are no longer in this conversation, call load_skill "
+                          "again before using it.";
+        }
+        return out;
     };
     registry.registerTool(std::move(list));
 
