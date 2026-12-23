@@ -1278,10 +1278,11 @@ for (const locale of ['en', 'ar']) {
 
 for (const locale of ['en', 'ar']) {
     test(`the keyboard shortcuts sheet (${locale})`, async ({ page }) => {
-        await open(page, '', locale);
+        await open(page, '', locale, withDesktopBridges);
         await page.locator('textarea').first().focus();
         await page.keyboard.press('Control+/');
         await expect(page.locator('.shortcuts-dialog')).toBeVisible();
+        await expect(page.locator('.shortcuts-dialog kbd', { hasText: 'Ctrl++' })).toBeVisible();
         await shot(page, `shortcuts-${locale}`);
         expect(await audit(page)).toEqual([]);
     });
