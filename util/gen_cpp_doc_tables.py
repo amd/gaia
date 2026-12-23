@@ -237,6 +237,7 @@ ENV_VARS: dict[str, EnvVar] = {
         "Reply limit in tokens, as `--max-tokens`",
     ),
     "GAIA_MEMORY_DB": EnvVar("`$GAIA_HOME/memory.db`", "Memory database path"),
+    "GAIA_MEMORY_DISABLED": EnvVar("-", "`1` turns memory off, as `--no-memory`"),
     "GAIA_MODEL_BROKER_TOKEN": EnvVar("-", _DAEMON_SECRET),
     "GAIA_MODEL_BROKER_TOKEN_FILE": EnvVar("-", _DAEMON_SECRET),
     "GAIA_MODEL_ID": EnvVar(

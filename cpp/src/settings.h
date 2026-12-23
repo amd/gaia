@@ -36,6 +36,7 @@ enum class Setting : std::size_t {
     AgentMaxSteps,
     MaxTokens,
     MaxHelpers,
+    MemoryDisabled,
     TurnLog,
     StepLog,
     Learning,

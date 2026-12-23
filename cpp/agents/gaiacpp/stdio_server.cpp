@@ -751,7 +751,8 @@ json StdioServer::warmUp() {
 // left out rather than sent as a number that would read as a measurement.
 json StdioServer::memoryDump() {
     if (!options_.memory) {
-        return {{"available", false}, {"reason", "Memory is off for this session (--no-memory)."}};
+        return {{"available", false},
+                {"reason", "Memory is off for this session (--no-memory, or GAIA_MEMORY_DISABLED=1)."}};
     }
     const std::string path = options_.memoryPath.empty() ? MemoryStore::defaultPath() : options_.memoryPath;
     std::error_code ec;

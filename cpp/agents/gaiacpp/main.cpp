@@ -318,6 +318,7 @@ void printUsage() {
         "                            from what you typed; nothing applies until you approve it\n"
         "                            (also GAIA_LEARNING=1). Off by default\n"
         "  --no-memory               Don't remember or recall facts across sessions\n"
+        "                            (env GAIA_MEMORY_DISABLED=1)\n"
         "  --no-documents            No document search: leave out index_document, query_documents\n"
         "                            and code search, and never load the embedding model\n"
         "  --no-vision               No image reading: leave out analyze_image and refuse image\n"
@@ -2401,6 +2402,8 @@ int main(int argc, char** argv) {
         if (argc > 1 && std::string(argv[1]) == "models") return runModels(argc, argv);
         Cli cli = parseArgs(argc, argv);
         if (cli.noFullModelServer) gaia::setFullModelServerOff(true);
+        // Exactly "1", as the Python agent reads it.
+        if (startupEnv()[gaia::Setting::MemoryDisabled] == "1") cli.noMemory = true;
         // Chats, memory and logs readable by this account only, older installs included.
         try {
             gaia::hardenGaiaHome();
