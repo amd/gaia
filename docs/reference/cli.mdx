@@ -875,7 +875,7 @@ gaia uninstall [OPTIONS]
 | Option | Type | Description |
 |--------|------|-------------|
 | `--venv` | flag | Remove the Python environment (`~/.gaia/venv/`) |
-| `--purge` | flag | Remove venv + chats + documents + memory + sessions + undo snapshots of changed files + config + installed agents + caches + embedded Lemonade + logs + installer binaries (`~/.gaia/bin`) + traces + daemon state (`~/.gaia/host`) + saved sign-ins and API keys + website sign-ins from the agent browser and the desktop app's browser pane + the desktop app's `gaia` shim, and undo the installer's PATH edits |
+| `--purge` | flag | Remove venv + chats + documents + memory + sessions + chat summaries + transcripts + screenshots + schedules and automations + paired devices + undo snapshots of changed files + config + installed agents + caches + embedded Lemonade + logs + installer binaries (`~/.gaia/bin`) + traces + daemon state (`~/.gaia/host`) + saved sign-ins and API keys + website sign-ins from the agent browser and the desktop app's browser pane + the desktop app's `gaia` shim, and undo the installer's PATH edits |
 | `--purge-lemonade` | flag | Also remove a system-wide Lemonade Server — one you installed, or one an older GAIA installer added (requires `--purge`). GAIA's own Lemonade is removed by `--purge` |
 | `--purge-models` | flag | Also remove downloaded Lemonade models (requires `--purge`) |
 | `--purge-hf-cache` | flag | Also remove `~/.cache/huggingface/` (requires `--purge`) |
@@ -908,7 +908,9 @@ gaia uninstall --purge --purge-lemonade --yes
 
 <Warning>
 `--purge` permanently deletes your chat history, uploaded documents, what GAIA
-remembers about you (`memory.db`), its file and scratchpad indexes, goals, sessions,
+remembers about you (`memory.db`), its file, code and scratchpad indexes, goals, sessions,
+chat summaries, audio transcripts, screenshots, schedules, automations, messaging-adapter
+state, paired devices, saved permissions and folder trust, diagnostics bundles,
 `config.json`, installed agents (`~/.gaia/agents`), caches, embedded Lemonade downloads,
 agent traces, and the daemon's state in `~/.gaia/host` — including its custody database
 (agent memory, sessions, and audit history). It also deletes GAIA's sign-ins and API keys
@@ -925,7 +927,9 @@ to preview those instead.
 <Note>
 `--purge` keeps `~/.gaia` itself and what is not GAIA's to delete: your connector setup
 (`mcp_servers.json`, `connectors/`, and the MCP server secrets that file names), your own
-skills in `~/.gaia/skills`, and any file another tool put there. The plan and the end of the
+skills in `~/.gaia/skills`, eval scenarios in `~/.gaia/eval`, an agent export
+(`export.zip`), files a sandboxed command left in your project that GAIA moved to
+`~/.gaia/workspace-set-aside`, and any file another tool put there. The plan and the end of the
 run list each kept entry. The desktop app's `~/.local/bin/gaia` shim (or `$XDG_BIN_HOME/gaia`)
 is removed only when it is the app's exact wrapper around this GAIA home's venv; any other
 `gaia` there is left alone and named.
@@ -942,15 +946,17 @@ removes the installer's PATH entries: the `# Added by GAIA installer` block in
 on the Windows user PATH (and `~\.gaia\venv\Scripts`, which earlier installers added). The rest of each file and every
 other PATH entry are left exactly as they were. If you edited the installer's `export PATH`
 line by hand, it is kept and the command tells you to remove it yourself. A `GAIA_HOME`
-other than `~/.gaia` leaves these PATH edits alone, because they still point at `~/.gaia`.
+or `GAIA_CONFIG_DIR` other than `~/.gaia` leaves these PATH edits alone, because they still
+point at `~/.gaia`.
 Open a new terminal afterwards so it stops using the old PATH.
 </Note>
 
 <Note>
-`GAIA_HOME` moves the directory this command deletes into, and the resolved path is printed above the plan and in the `--purge` confirmation prompt. It must name a directory GAIA owns, and **both `--venv` and `--purge` check this** before deleting anything:
+`GAIA_HOME`, or `GAIA_CONFIG_DIR` when that is unset, moves the directory this command deletes into, and the resolved path is printed above the plan and in the `--purge` confirmation prompt. It must name a directory GAIA owns, and **both `--venv` and `--purge` check this** before deleting anything:
 
-- If it resolves to your home directory, a directory containing it, or a drive root, `gaia uninstall` refuses and exits `64` rather than deleting `$GAIA_HOME/documents` — which on Windows and macOS is your real `Documents` folder.
+- If it resolves to your home directory, a directory containing it, or a drive root, `gaia uninstall` refuses and exits `64` rather than deleting `$GAIA_HOME/documents` — which on Windows and macOS is your real `Documents` folder. It also refuses a folder every program shares, such as `~/.config` or `%APPDATA%`.
 - An existing `$GAIA_HOME` must also be named `.gaia` or hold something GAIA created (`config.json`, `chat/`, `lemonade/`, `memory.db`, …). A bare `venv/` does not count, so neither tier will eat the virtualenv of a project directory that `GAIA_HOME` happens to point at. A `$GAIA_HOME` that does not exist yet is a no-op, not an error.
+- Some data stays in `~/.gaia` whichever folder you choose, such as `gaia-cli`'s chats. When that folder exists the command says so; unset the variable and run it again to purge it too.
 </Note>
 
 ### Kill Command
