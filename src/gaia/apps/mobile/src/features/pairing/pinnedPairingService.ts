@@ -420,7 +420,7 @@ export function createPinnedPairingService(onAllowed?: (pcId: string) => void): 
                 });
             } catch (err) {
                 // AsyncStorage may hold the change despite the failure, and others may have saved since: undo only this one.
-                const now = await load();
+                const now = saved ?? state;
                 const at = state.pcs.indexOf(pc);
                 await save({
                     ...now,
