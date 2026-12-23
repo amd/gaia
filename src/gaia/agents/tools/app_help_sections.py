@@ -713,7 +713,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Ask about a document › Supported formats",
-        "| Category | Formats |\n|----------|---------|\n| **Documents** | PDF, Word, PowerPoint, Excel, TXT, Markdown |\n| **Data** | CSV, JSON, XML, YAML, HTML |\n| **Code** | Python, JavaScript, TypeScript, Java, C/C++, Go, Rust, Ruby, Shell |\n| **Config** | INI, CFG, TOML |",
+        "| Category | Formats |\n|----------|---------|\n| **Documents** | PDF, Word, PowerPoint, Excel, TXT, Markdown |\n| **Data** | CSV, JSON, XML, YAML, HTML |\n| **Code** | Python, JavaScript, TypeScript (with JSX/TSX), Java, Kotlin, Scala, C/C++, C#, Go, Rust, Ruby, PHP, Swift, R, SQL, CSS, Vue, Svelte, Shell, PowerShell, Batch |\n| **Config** | INI, CFG, CONF, TOML, `.properties`, Gradle, CMake, Make. Not `.env` files, which hold secrets |",
     ),
     (
         "agent_ui",

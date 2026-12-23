@@ -68,6 +68,9 @@ from gaia.rag.text_units import (
 )
 from gaia.security import PathValidator
 from gaia.utils.document_formats import (
+    CODE_EXTENSIONS,
+    FOLDER_INDEX_EXTENSIONS,
+    TEXT_DOCUMENT_EXTENSIONS,
     UNSUPPORTED_DOCUMENTS,
     unsupported_document_message,
 )
@@ -92,83 +95,6 @@ _TEXT_BOM_ENCODINGS = (
     (codecs.BOM_UTF16_LE, "utf-16"),
     (codecs.BOM_UTF16_BE, "utf-16"),
 )
-
-
-#: Plain-text documents, read as text.
-TEXT_DOCUMENT_EXTENSIONS = frozenset(
-    {".txt", ".md", ".mdx", ".markdown", ".rst", ".log"}
-)
-
-#: Source, markup and config files, read as text for Q&A.
-CODE_EXTENSIONS = frozenset(
-    {
-        ".py",
-        ".pyw",
-        ".java",
-        ".cpp",
-        ".cc",
-        ".cxx",
-        ".hpp",
-        ".h",
-        ".c",
-        ".cs",
-        ".go",
-        ".rs",
-        ".rb",
-        ".php",
-        ".swift",
-        ".kt",
-        ".kts",
-        ".scala",
-        ".js",
-        ".jsx",
-        ".ts",
-        ".tsx",
-        ".mjs",
-        ".cjs",
-        ".vue",
-        ".svelte",
-        ".astro",
-        ".css",
-        ".scss",
-        ".sass",
-        ".less",
-        ".styl",
-        ".stylus",
-        ".html",
-        ".htm",
-        ".svg",
-        ".sh",
-        ".bash",
-        ".ps1",
-        ".r",
-        ".sql",
-        ".yaml",
-        ".yml",
-        ".xml",
-        ".toml",
-        ".ini",
-        ".cfg",
-        ".conf",
-        ".env",
-        ".properties",
-        ".gradle",
-        ".cmake",
-        ".mk",
-        ".make",
-    }
-)
-
-#: Formats with a dedicated extractor (PDF, Office, CSV/TSV, JSON, EPUB).
-STRUCTURED_DOCUMENT_EXTENSIONS = frozenset(
-    {".pdf", ".pptx", ".docx", ".xlsx", ".csv", ".tsv", ".json", ".epub"}
-)
-
-#: What a folder walk indexes. Images need the vision model, and *.env files
-#: hold secrets, so both are indexed only when picked one at a time.
-FOLDER_INDEX_EXTENSIONS = (
-    STRUCTURED_DOCUMENT_EXTENSIONS | TEXT_DOCUMENT_EXTENSIONS | CODE_EXTENSIONS
-) - {".env"}
 
 
 def folder_index_skip_reason(file_path) -> Optional[str]:
