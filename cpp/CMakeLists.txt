@@ -691,6 +691,7 @@ if(GAIA_BUILD_TESTS)
     enable_testing()
 
     add_executable(tests_mock
+        tests/support/private_temp.cpp
         tests/test_types.cpp
         tests/test_image.cpp
         tests/test_tool_registry.cpp

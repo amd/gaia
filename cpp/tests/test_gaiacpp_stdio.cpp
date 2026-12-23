@@ -3971,14 +3971,18 @@ TEST_F(GaiacppStdioBinary, AShellReadOfACredentialFileByAPatternIsRefused) {
 
 TEST_F(GaiacppStdioBinary, AClosedStdoutPipeEndsTheProcessCleanly) {
     bench::MockLlmServer mock;
-    auto child = spawn(mock.baseUrl());
+    const std::string temp = (dir_ / "temp").string();
+    fs::create_directories(temp);
+    auto child = spawn(mock.baseUrl(), {}, {}, {{"TEMP", temp}, {"TMP", temp}, {"TMPDIR", temp}});
     ASSERT_TRUE(waitEvent(child->out, [](const json& e) { return e.is_object() && e.contains("model_id"); })
                     .is_object());
+    ASSERT_FALSE(fs::is_empty(temp)) << "no scratch folder to clean up: " << stderrText();
     child->closeStdout();
     child->send(json{{"gaia_query", "is anyone reading?"}}.dump());
     ASSERT_TRUE(child->waitExit(kWait)) << "stdin is still open: " << stderrText();
     EXPECT_EQ(child->exitCode(), 0) << "an exit, not a signal";
     EXPECT_NE(stderrText().find("the host left"), std::string::npos) << stderrText();
+    EXPECT_TRUE(fs::is_empty(temp)) << "the scratch folder was left behind";
     EXPECT_EQ(mock.requestCount(), 0);
 }
 
