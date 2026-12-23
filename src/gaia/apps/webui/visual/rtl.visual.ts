@@ -9693,8 +9693,10 @@ for (const locale of ['ar', 'en']) {
         await live.locator('.flow-live-row').click();
         await expect(live.locator('.flow-done')).toBeVisible();
         // In time order (#7865): the download finished first, so it is drawn first.
-        const [done, running] = [await live.locator('.flow-done').boundingBox(), await live.locator('.flow-tool.active').first().boundingBox()];
-        expect(done!.y).toBeLessThan(running!.y);
+        await expect(live.locator('.flow-tool.active').first()).toBeVisible();
+        // Both read in one frame: the page may still be scrolling to the new row.
+        const [done, running] = await live.evaluate((el) => ['.flow-done', '.flow-tool.active'].map((row) => el.querySelector(row)!.getBoundingClientRect().top));
+        expect(done).toBeLessThan(running);
         await shot(page, `speech-downloaded-${locale}`);
         expect(await audit(page)).toEqual([]);
     });

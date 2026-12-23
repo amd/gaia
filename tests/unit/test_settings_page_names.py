@@ -132,7 +132,9 @@ def test_a_translation_names_the_page_the_english_names(locale):
             for name in filter(None, (page, sub)):
                 checked += 1
                 if not any(label in translated[key] for label in labels[name]):
-                    wrong.append(f"{key}: no {sorted(labels[name])} in {translated[key]!r}")
+                    wrong.append(
+                        f"{key}: no {sorted(labels[name])} in {translated[key]!r}"
+                    )
     assert checked > 20
     assert not wrong, "\n  ".join(["Settings pages named wrongly:", *wrong])
 
