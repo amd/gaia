@@ -740,13 +740,15 @@ json batteryStatus() {
 #elif defined(__linux__)
     std::error_code ec;
     for (std::filesystem::directory_iterator it("/sys/class/power_supply", ec), end; !ec && it != end; it.increment(ec)) {
-        std::string type, status;
+        std::string type, status, scope;
         int percent = -1;
         std::ifstream(it->path() / "type") >> type;
+        std::ifstream(it->path() / "scope") >> scope;
         std::ifstream(it->path() / "capacity") >> percent;
         std::ifstream state(it->path() / "status");
         std::getline(state, status);
-        if (type == "Battery" && percent >= 0) return {{"percent", percent}, {"plugged_in", status != "Discharging"}};
+        // A wireless mouse or controller lists its own battery, with the scope "Device".
+        if (type == "Battery" && scope != "Device" && percent >= 0) return {{"percent", percent}, {"plugged_in", status != "Discharging"}};
     }
     return nullptr;
 #else
