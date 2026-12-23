@@ -768,6 +768,21 @@ TEST_F(GaiacppStdio, AStreamedOnlineReplyIsCountedFromItsLastChunk) {
     EXPECT_EQ(reports[0]["window"], 65536) << "max_context_tokens caps the provider's window";
 }
 
+TEST_F(GaiacppStdio, TheMeterMeasuresALoadedModelAgainstTheSavedCap) {
+    std::ofstream(work_ / "no-gaia-config.json") << R"({"max_context_tokens":65536})";
+    mock_.setHealth(R"({"status":"ok","all_models_loaded":[
+        {"model_name":"mock-model","recipe":"loom","max_context_window":1048576}]})");
+    json reply = json::parse(answer("Hello."));
+    reply["x_lemonade_context"] = {{"last_prompt_tokens", 1200}, {"capacity_tokens", 1048576}, {"slot_id", 0}};
+    mock_.pushResponse(reply.dump());
+    start();
+    ask("hi");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    const auto reports = contextReports(events());
+    ASSERT_EQ(reports.size(), 1u);
+    EXPECT_EQ(reports[0]["window"], 65536) << "the window the chat is fitted to: " << reports[0].dump();
+}
+
 TEST_F(GaiacppStdio, AnOnlineModelThatListsNoWindowIsMeasuredAgainstTheDefault) {
     mock_.setModelsList(kOnlineModels);
     mock_.pushResponse(answer("Hello."));

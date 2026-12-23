@@ -2243,6 +2243,25 @@ TEST_F(GaiacppCli, TheReplyLimitFollowsTheLoadedWindowUnlessOneIsGiven) {
     }
 }
 
+// A model GAIA finds already loaded with a larger window (a Loom bundle's is fixed at 1M) keeps to the
+// user's cap, on every way of starting a turn, and is not reloaded for it.
+TEST_F(GaiacppCli, TheSavedCapHoldsOnAModelAlreadyLoadedWithALargerWindow) {
+    fs::create_directories(dir_ / "gaia-home");
+    std::ofstream(dir_ / "gaia-home" / "config.json") << R"({"max_context_tokens":32768})";
+    const auto limit = [&](const std::string& args) {
+        bench::MockLlmServer mock;
+        mock.setHealth(R"({"status":"ok","all_models_loaded":[
+            {"model_name":"mock-model","recipe":"loom","max_context_window":1048576}]})");
+        mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+        const gaia::ProcessResult r = run(mock, "", args);
+        EXPECT_EQ(r.exitCode, 0) << r.stderr_output;
+        if (mock.receivedBodies().empty()) return -1;
+        return json::parse(mock.receivedBodies().back()).value("max_tokens", 0);
+    };
+    EXPECT_EQ(limit(""), 8192) << "a quarter of the 32K cap";
+    EXPECT_EQ(limit(" --ctx-size 65536"), 16384) << "a window asked for wins over the cap";
+}
+
 TEST_F(GaiacppCli, MaxHelpersMustBeAWholeNumber) {
     bench::MockLlmServer mock;
     const gaia::ProcessResult r = run(mock, "", " --max-helpers many");
