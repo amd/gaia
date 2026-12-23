@@ -7,9 +7,12 @@ by the GAIA hub R2 catalog.
 The npm ``fetch`` CLI downloads each binary and verifies its SHA-256 against this
 lock -- the lock's hashes are the integrity gate the CLI enforces on download.
 
-Schema 3.0 (two lanes): this package ships TWO executables per platform, and
-they come from DIFFERENT hub lanes at DIFFERENT versions:
+Schema 3.0: this package installs programs published in DIFFERENT places at
+DIFFERENT versions:
 
+* ``gaiacpp`` -- the native GAIA agent, attached to a core GAIA release on
+  GitHub: the same file ``gaia init`` and the daemon download. It is the agent
+  program ``npx @amd-gaia/gaia`` installs on every platform listed here.
 * ``sidecar`` -- the frozen Python agent, published by this package's own
   release into ``agents/gaia/<agentVersion>/``.
 * ``tui`` -- the Go terminal UI, which is the published ``terminal-hub``
@@ -24,6 +27,11 @@ Schema 2.0's single top-level ``baseUrl`` could not express two lanes::
       "schemaVersion": "3.0",
       "agentVersion": "0.1.0",
       "components": {
+        "gaiacpp": {
+          "componentVersion": "0.28.1",
+          "baseUrl": "https://github.com/amd/gaia/releases/download/v0.28.1",
+          "platforms": {"win32-x64": {filename, executable, sha256, size}, ...}
+        },
         "sidecar": {
           "componentVersion": "0.1.0",
           "baseUrl": "https://hub.amd-gaia.ai/agents/gaia/0.1.0",
@@ -40,7 +48,8 @@ Schema 2.0's single top-level ``baseUrl`` could not express two lanes::
 Usage::
 
     gen_binaries_lock.py --version X.Y.Z --sidecar-base-url URL \\
-        --tui-version A.B.C --tui-base-url URL --lock PATH \\
+        --tui-version A.B.C --tui-base-url URL \\
+        [--gaiacpp-version A.B.C --gaiacpp-base-url URL] --lock PATH \\
         --meta FILE [--meta FILE ...]
 
 Each ``--meta`` is a JSON array of
@@ -73,7 +82,14 @@ from pathlib import Path
 # for; the Go TUI cross-compiles to two more.
 SIDECAR_PLATFORMS = {"win32-x64", "darwin-arm64", "darwin-x64", "linux-x64"}
 TUI_PLATFORMS = SIDECAR_PLATFORMS | {"linux-arm64", "win32-arm64"}
-COMPONENTS = {"sidecar": SIDECAR_PLATFORMS, "tui": TUI_PLATFORMS}
+
+# platform key -> the bare binary a core release attaches for it. Mirrors ASSETS
+# in src/gaia/daemon/sidecars/gaiacpp_fetch.py, under a test.
+GAIACPP_ARTIFACT_NAMES = {
+    "win32-x64": "gaiacpp-windows-x64.exe",
+    "linux-x64": "gaiacpp-linux-x64",
+    "darwin-arm64": "gaiacpp-darwin-arm64",
+}
 
 # npm platform key -> the artifact terminal-hub publishes under
 # agents/terminal-hub/<version>/. Mirrors TUI_ARTIFACT_NAMES in
@@ -87,6 +103,14 @@ TUI_ARTIFACT_NAMES = {
     "linux-x64": "gaia-linux-x64",
     "linux-arm64": "gaia-linux-arm64",
 }
+
+COMPONENTS = {
+    "gaiacpp": set(GAIACPP_ARTIFACT_NAMES),
+    "sidecar": SIDECAR_PLATFORMS,
+    "tui": TUI_PLATFORMS,
+}
+# Components published by the core release: the names it gives their artifacts.
+PUBLISHED_NAMES = {"gaiacpp": GAIACPP_ARTIFACT_NAMES, "tui": TUI_ARTIFACT_NAMES}
 
 SCHEMA_VERSION = "3.0"
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -127,17 +151,19 @@ def _load_metas(paths: list[Path]) -> dict[str, dict[str, dict]]:
                     f"hash {sha!r}. Refusing to write a lock with a bad hash -- the "
                     "npm fetch CLI verifies downloads against it."
                 )
-            # The tui lane is published by someone else (the core release), so a
-            # wrong filename here is not a build failure anywhere -- it is a 404
-            # on a user's first run. This is the only place that catches it.
-            if component == "tui" and rec.get("filename") != TUI_ARTIFACT_NAMES[plat]:
+            # These are published by someone else (the core release), so a wrong
+            # filename here is not a build failure anywhere -- it is a 404 on a
+            # user's first run. This is the only place that catches it.
+            published = PUBLISHED_NAMES.get(component)
+            if published and rec.get("filename") != published[plat]:
                 raise SystemExit(
-                    f"error: {p} tui/{plat} names artifact "
-                    f"{rec.get('filename')!r}, but the terminal-hub lane publishes "
-                    f"{TUI_ARTIFACT_NAMES[plat]!r} for that platform. Fix the meta, "
-                    "or -- if terminal-hub renamed its artifacts -- update "
-                    "TUI_ARTIFACT_NAMES here AND in "
-                    "hub/agents/gaia/npm/src/platform.ts."
+                    f"error: {p} {component}/{plat} names artifact "
+                    f"{rec.get('filename')!r}, but the core release (terminal-hub for the "
+                    "terminal UI) publishes "
+                    f"{published[plat]!r} for that platform. Fix the meta, or -- if "
+                    "the artifact was renamed -- update the name here AND in "
+                    "hub/agents/gaia/npm/src/platform.ts (the terminal UI) or "
+                    "src/gaia/daemon/sidecars/gaiacpp_fetch.py (gaiacpp)."
                 )
             try:
                 merged.setdefault(component, {})[plat] = {
@@ -157,7 +183,7 @@ def _load_metas(paths: list[Path]) -> dict[str, dict[str, dict]]:
 
 
 def _checked_base_url(raw: str, version: str, flag: str) -> str:
-    """An http(s) directory URL whose trailing segment is ``version``."""
+    """An http(s) directory URL whose trailing segment is ``version`` (or its tag)."""
     base = raw.rstrip("/")
     if not re.match(r"^https?://", base):
         raise SystemExit(f"error: {flag} must be an http(s) URL, got '{base}'.")
@@ -165,7 +191,7 @@ def _checked_base_url(raw: str, version: str, flag: str) -> str:
     if tail != version:
         raise SystemExit(
             f"error: {flag} '{base}' ends with '{tail}', but the version for that "
-            f"component is '{version}'. Hub paths are agents/<id>/<version>/, so a "
+            f"component is '{version}'. Published paths end in the version, so a "
             "mismatch would point the installer at the wrong release."
         )
     return base
@@ -173,7 +199,7 @@ def _checked_base_url(raw: str, version: str, flag: str) -> str:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
-        description="Regenerate the two-lane binaries.lock.json (schema 3.0)."
+        description="Regenerate binaries.lock.json (schema 3.0)."
     )
     parser.add_argument(
         "--version", required=True, help="Agent (sidecar) version, e.g. 0.1.0."
@@ -195,6 +221,16 @@ def main(argv=None) -> int:
         required=True,
         help="Public directory the TUI's filenames are joined onto, e.g. "
         "https://hub.amd-gaia.ai/agents/terminal-hub/0.23.0",
+    )
+    parser.add_argument(
+        "--gaiacpp-version",
+        help="Core GAIA release whose gaiacpp is pinned, e.g. 0.28.1. Omitted, "
+        "the committed gaiacpp lane is kept.",
+    )
+    parser.add_argument(
+        "--gaiacpp-base-url",
+        help="That release's download directory, e.g. "
+        "https://github.com/amd/gaia/releases/download/v0.28.1",
     )
     parser.add_argument(
         "--lock", required=True, type=Path, help="Path to binaries.lock.json."
@@ -222,6 +258,17 @@ def main(argv=None) -> int:
         ),
     }
 
+    if bool(args.gaiacpp_version) != bool(args.gaiacpp_base_url):
+        raise SystemExit(
+            "error: pass --gaiacpp-version and --gaiacpp-base-url together."
+        )
+    if args.gaiacpp_version:
+        # A GitHub release directory is named by its tag, v<version>.
+        base = _checked_base_url(
+            args.gaiacpp_base_url, f"v{args.gaiacpp_version}", "--gaiacpp-base-url"
+        )
+        lanes["gaiacpp"] = (args.gaiacpp_version, base)
+
     if not args.lock.exists():
         raise SystemExit(f"error: lock file not found: {args.lock}")
     try:
@@ -235,13 +282,18 @@ def main(argv=None) -> int:
     if existing_schema is not None and existing_schema != SCHEMA_VERSION:
         raise SystemExit(
             f"error: {args.lock} declares schemaVersion {existing_schema!r} but this "
-            f"generator writes the two-lane schema {SCHEMA_VERSION!r}. Migrate the "
+            f"generator writes schema {SCHEMA_VERSION!r}. Migrate the "
             "lock (each component gains its own componentVersion + baseUrl, and its "
             "platform map moves under 'platforms') or use the generator that matches "
             "its schema."
         )
 
     metas = _load_metas(args.meta)
+    if ("gaiacpp" in metas) != ("gaiacpp" in lanes):
+        raise SystemExit(
+            "error: gaiacpp metas and --gaiacpp-version go together: one without "
+            "the other would pin a version whose hashes are another release's."
+        )
     lock["schemaVersion"] = SCHEMA_VERSION
     lock["agentVersion"] = args.version
     # Schema 2.0's shared base URL. Leaving it would be a second, silently stale
@@ -272,11 +324,13 @@ def main(argv=None) -> int:
                     f"{', '.join(sorted(COMPONENTS[component]))}. Remove the stale "
                     "entry -- it would ship a lock the installer 404s on."
                 )
-            if component == "tui" and rec.get("filename") != TUI_ARTIFACT_NAMES[plat]:
+            published = PUBLISHED_NAMES.get(component)
+            if published and rec.get("filename") != published[plat]:
                 raise SystemExit(
-                    f"error: {args.lock} tui/{plat} names artifact "
-                    f"{rec.get('filename')!r}, but the terminal-hub lane publishes "
-                    f"{TUI_ARTIFACT_NAMES[plat]!r}. This entry had no meta this run, "
+                    f"error: {args.lock} {component}/{plat} names artifact "
+                    f"{rec.get('filename')!r}, but the core release (terminal-hub for the "
+                    "terminal UI) publishes "
+                    f"{published[plat]!r}. This entry had no meta this run, "
                     "so it is a stale committed value -- fix it in the lock."
                 )
 
