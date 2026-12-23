@@ -180,30 +180,52 @@ def quiet_end(quiet: str, local: datetime) -> datetime:
     return _local(ends)
 
 
-def next_slot(slot: float, every: int) -> float:
-    """*slot* plus *every* seconds; whole days are counted on the local clock."""
+def _at_clock(wall: datetime, clock: str) -> datetime:
+    """*wall* moved to *clock* ("02:30:00"), or *wall* itself when unset."""
+    if not clock:
+        return wall
+    hour, minute, second = (int(part) for part in clock.split(":"))
+    return wall.replace(hour=hour, minute=minute, second=second, microsecond=0)
+
+
+def next_slot(slot: float, every: int, clock: str = "") -> float:
+    """*slot* plus *every* seconds; whole days are counted on the local clock.
+
+    *clock* is the local time a whole-day repeat keeps. A slot the
+    spring-forward gap pushed an hour late (02:30 does not exist, so it ran
+    at 03:30) steps back to 02:30 the next day instead of staying late."""
     if every % 86400:
         return slot + every
-    wall = datetime.fromtimestamp(slot) + timedelta(days=every // 86400)
-    return wall.timestamp()
+    wall = _at_clock(datetime.fromtimestamp(slot), clock)
+    return (wall + timedelta(days=every // 86400)).timestamp()
 
 
-def on_allowed_day(slot: float, every: int, days: str) -> float:
+def on_allowed_day(slot: float, every: int, days: str, clock: str = "") -> float:
     """The first slot from *slot* on that falls on one of *days*.
 
     A repeat that never lands on one (weekly from a Saturday, mon-fri) moves
-    day by day instead, so it still runs."""
+    day by day instead, so it still runs. Whole-day steps move on the local
+    clock without converting each skipped day to a timestamp: a skipped
+    spring-forward Sunday has no 02:30, and converting it would normalize
+    the time to 03:30 and carry that into Monday."""
 
     def allowed(at: float) -> bool:
         return day_allowed(days, datetime.fromtimestamp(at).astimezone())
 
     week = 7 * 86400
     for step, tries in ((every, max(7, week // every + 1)), (86400, 7)):
-        at = slot
-        for _ in range(tries):
-            if allowed(at):
-                return at
-            at = next_slot(at, step)
+        if step % 86400 == 0:
+            wall = _at_clock(datetime.fromtimestamp(slot), clock)
+            for _ in range(tries):
+                if day_allowed(days, wall):
+                    return wall.timestamp()
+                wall += timedelta(days=step // 86400)
+        else:
+            at = slot
+            for _ in range(tries):
+                if allowed(at):
+                    return at
+                at = next_slot(at, step)
     return slot  # Only hand-edited days match nothing; take_due skips those.
 
 

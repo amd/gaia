@@ -318,11 +318,22 @@ def run_edit(
         if not changes:
             raise store.AutomationError("Nothing to change; pass what should change.")
         if item.repeats and changes.keys() & {"every_seconds", "next_at", "days"}:
+            # A new --at/--every sets the time of day again; a --days-only
+            # edit keeps the clock the repeat already keeps.
+            clock = "" if (at or every) else item.clock
             changes["next_at"] = on_allowed_day(
                 changes.get("next_at", item.next_at),
                 changes.get("every_seconds", item.every_seconds),
                 changes.get("days", item.days),
+                clock,
             )
+            if at or every:
+                every_seconds = changes.get("every_seconds", item.every_seconds)
+                changes["clock"] = (
+                    datetime.fromtimestamp(changes["next_at"]).strftime("%H:%M:%S")
+                    if every_seconds % 86400 == 0
+                    else ""
+                )
         item = store.update(item.id, **changes)
     except (store.AutomationError, TimingError, checks.CheckError) as e:
         emit(f"❌ {e}")

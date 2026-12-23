@@ -73,6 +73,11 @@ class Automation:
     quiet: str = ""
     #: ``"mon,tue,wed,thu,fri"``: a run due on another day is skipped.
     days: str = ""
+    #: Local time (``"02:30:00"``) a whole-day repeat keeps; ``""`` derives
+    #: it from ``next_at``. Kept apart from ``next_at`` because a
+    #: spring-forward gap pushes that day's slot an hour late, and the
+    #: intended time would otherwise be lost for every later run.
+    clock: str = ""
     paused: bool = False
     created_at: float = 0.0
     last_run_at: float = 0.0
@@ -151,6 +156,7 @@ def add(item: Automation) -> Automation:
                 f"An automation is already called {item.name!r}. Pick another name, "
                 "or edit that one."
             )
+        item.clock = _clock(item)
         item.id = item.id or uuid.uuid4().hex[:8]
         item.created_at = item.created_at or time.time()
         items.append(item)
@@ -251,7 +257,8 @@ def _due_at(item: Automation, now: float) -> float:
     slot = item.next_at
     if not item.repeats:
         return slot
-    while (following := next_slot(slot, item.every_seconds)) <= now:
+    clock = _clock(item)
+    while (following := next_slot(slot, item.every_seconds, clock)) <= now:
         slot = following
     local = datetime.fromtimestamp(slot).astimezone()
     if _quiet(item, local):
@@ -268,16 +275,26 @@ def _quiet(item: Automation, local: datetime) -> bool:
         return False
 
 
+def _clock(item: Automation) -> str:
+    """The local time *item*'s whole-day repeat keeps, derived from
+    ``next_at`` for a record written before the field existed."""
+    if item.clock or not item.repeats or item.every_seconds % 86400:
+        return item.clock
+    return datetime.fromtimestamp(item.next_at).strftime("%H:%M:%S")
+
+
 def _next_run(item: Automation, now: float) -> float:
-    slot = _after(item.next_at, item.every_seconds, now)
-    return on_allowed_day(slot, item.every_seconds, item.days)
+    # Pin a legacy record's clock before a gap day can move its slot.
+    item.clock = _clock(item)
+    slot = _after(item.next_at, item.every_seconds, now, item.clock)
+    return on_allowed_day(slot, item.every_seconds, item.days, item.clock)
 
 
-def _after(slot: float, every: int, now: float) -> float:
+def _after(slot: float, every: int, now: float, clock: str = "") -> float:
     """The first slot after *now*. Whole days step in local time, so
     "every day at 8" stays at 8 across a daylight-saving change."""
     while slot <= now:
-        slot = next_slot(slot, every)
+        slot = next_slot(slot, every, clock)
     return slot
 
 

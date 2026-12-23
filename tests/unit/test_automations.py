@@ -10,6 +10,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -431,6 +432,39 @@ def test_a_daily_run_keeps_its_clock_time():
     eight = datetime(2027, 3, 13, 8, 0).timestamp()  # the day before US DST starts
     after = datetime.fromtimestamp(next_slot(eight, 86400))
     assert (after.hour, after.minute) == (8, 0)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="time.tzset is POSIX only")
+def test_a_gap_day_does_not_move_a_daily_run_for_good(monkeypatch):
+    # US DST starts Sun 14 Mar 2027: 02:30 does not exist that day, so the
+    # run lands at 03:30 -- but Monday is a valid 02:30 again, for a plain
+    # daily repeat and for a weekday one that skips the Sunday entirely.
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    try:
+        for days, start, expected in [
+            ("", (2027, 3, 13, 2, 30), [(14, 3), (15, 2), (16, 2)]),
+            ("mon,tue,wed,thu,fri", (2027, 3, 12, 2, 30), [(15, 2), (16, 2)]),
+        ]:
+            item = store.Automation(
+                "demo",
+                "Brief",
+                store.KIND_SUMMARY,
+                prompt="News",
+                every_seconds=86400,
+                next_at=datetime(*start).timestamp(),
+                days=days,
+            )
+            seen = []
+            for _ in expected:
+                item.next_at = store._next_run(item, item.next_at)
+                local = datetime.fromtimestamp(item.next_at)
+                seen.append((local.day, local.hour))
+                assert local.minute == 30
+            assert seen == expected
+    finally:
+        monkeypatch.undo()
+        time.tzset()
 
 
 def test_an_edit_while_a_check_runs_keeps_the_new_baseline():
