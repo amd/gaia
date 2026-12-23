@@ -10,6 +10,8 @@ is recorded beside it, to show what the feature is worth.
 
 Needs a running Lemonade (``LEMONADE_BASE_URL``, ``LEMONADE_API_KEY``) and the GPU to
 itself. It loads the model at ``--window``, so reload yours at its usual size afterwards.
+A Loom model's window is fixed when it is built, so ``--window`` is also saved as
+``max_context_tokens``, GAIA's cap for every model.
 
     context_trim.py --binary gaiacpp.exe --runs 3 --out trim.json
 
@@ -135,6 +137,8 @@ def main(argv: list[str] | None = None) -> int:
             home, work = Path(tmp) / "home", Path(tmp) / "work"
             home.mkdir()
             work.mkdir()
+            cap = {"max_context_tokens": args.window}
+            (home / "config.json").write_text(json.dumps(cap), "utf-8")
             facts = write_reports(work, seed=n + 1)
             ask = (
                 "Read report-01.txt to report-10.txt in this folder with file_read, one file "
