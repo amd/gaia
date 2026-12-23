@@ -95,7 +95,7 @@ def test_the_benchmark_is_one_pinned_commit_without_its_history():
 
 def test_the_missing_secret_is_named_before_anything_else():
     first = JOBS["plan"]["steps"][0]
-    assert "PC_EVALS_ANSWERS_PASSPHRASE is not set" in first["run"]
+    assert "AI_PC_EVALS_ANSWERS_PASSPHRASE is not set" in first["run"]
     assert JOBS["bench"]["needs"] == "plan"
 
 
@@ -104,7 +104,7 @@ def test_the_passphrase_reaches_only_the_steps_that_need_it():
         step["name"]
         for job in JOBS.values()
         for step in job["steps"]
-        if "PC_EVALS_ANSWERS_PASSPHRASE" in json.dumps(step.get("env") or {})
+        if "AI_PC_EVALS_ANSWERS_PASSPHRASE" in json.dumps(step.get("env") or {})
     }
     assert holders == {
         "Require the secrets",
@@ -277,10 +277,10 @@ def test_a_wrong_passphrase_names_the_secret_and_quotes_nothing(tmp_path, monkey
     (tmp_path / "secrets").mkdir()
     (tmp_path / "secrets" / "answers.enc").write_bytes(b"x")
     ci.unlock(tmp_path, "right")
-    with pytest.raises(ci.CIError, match="PC_EVALS_ANSWERS_PASSPHRASE") as e:
+    with pytest.raises(ci.CIError, match="AI_PC_EVALS_ANSWERS_PASSPHRASE") as e:
         ci.unlock(tmp_path, "wrong")
     assert "detail" not in str(e.value) and e.value.__suppress_context__
-    with pytest.raises(ci.CIError, match="PC_EVALS_ANSWERS_PASSPHRASE"):
+    with pytest.raises(ci.CIError, match="AI_PC_EVALS_ANSWERS_PASSPHRASE"):
         ci.unlock(tmp_path, "")
 
 

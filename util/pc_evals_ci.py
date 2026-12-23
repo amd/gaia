@@ -102,7 +102,7 @@ def unlock(bench: Path, passphrase: str) -> None:
     """Decrypt the answers in memory and drop them: a wrong passphrase fails now, not after hours of agent time."""
     if not passphrase:
         raise CIError(
-            "KW_ANSWERS_PASSPHRASE is empty. Set the repository secret PC_EVALS_ANSWERS_PASSPHRASE to the "
+            "KW_ANSWERS_PASSPHRASE is empty. Set the repository secret AI_PC_EVALS_ANSWERS_PASSPHRASE to the "
             "ai-pc-evals answers passphrase (its maintainers have it)."
         )
     sys.path.insert(0, str(bench / "tools"))
@@ -115,7 +115,7 @@ def unlock(bench: Path, passphrase: str) -> None:
         # Not chained: the original could describe what it opened.
         raise CIError(
             "The passphrase does not open the pinned benchmark's answers. Update the repository secret "
-            "PC_EVALS_ANSWERS_PASSPHRASE; it can change with a benchmark release."
+            "AI_PC_EVALS_ANSWERS_PASSPHRASE; it can change with a benchmark release."
         ) from None
     print("The passphrase opens the answers.")
 

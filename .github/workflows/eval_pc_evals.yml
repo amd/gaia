@@ -77,7 +77,7 @@ jobs:
     steps:
       - name: Require the secrets
         env:
-          HAS_PASSPHRASE: ${{ secrets.PC_EVALS_ANSWERS_PASSPHRASE != '' }}
+          HAS_PASSPHRASE: ${{ secrets.AI_PC_EVALS_ANSWERS_PASSPHRASE != '' }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           CLAUDE_CODE_OAUTH_TOKEN_SECONDARY: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_SECONDARY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -85,7 +85,7 @@ jobs:
           set -euo pipefail
           missing=0
           if [ "${HAS_PASSPHRASE}" != "true" ]; then
-            echo "::error::The repository secret PC_EVALS_ANSWERS_PASSPHRASE is not set, so nothing could be graded. Add the ai-pc-evals answers passphrase under Settings > Secrets and variables > Actions; the benchmark's maintainers have it."
+            echo "::error::The repository secret AI_PC_EVALS_ANSWERS_PASSPHRASE is not set, so nothing could be graded. Add the ai-pc-evals answers passphrase under Settings > Secrets and variables > Actions; the benchmark's maintainers have it."
             missing=1
           fi
           if [ -z "${CLAUDE_CODE_OAUTH_TOKEN}${CLAUDE_CODE_OAUTH_TOKEN_SECONDARY}${ANTHROPIC_API_KEY}" ]; then
@@ -129,7 +129,7 @@ jobs:
 
       - name: Check that the passphrase opens the answers
         env:
-          KW_ANSWERS_PASSPHRASE: ${{ secrets.PC_EVALS_ANSWERS_PASSPHRASE }}
+          KW_ANSWERS_PASSPHRASE: ${{ secrets.AI_PC_EVALS_ANSWERS_PASSPHRASE }}
         run: python util/pc_evals_ci.py unlock --bench ai-pc-evals
 
       - name: Check the inputs and choose the suites
@@ -345,7 +345,7 @@ jobs:
         if: ${{ !cancelled() && steps.claude_account.outcome == 'success' }}
         timeout-minutes: 150
         env:
-          KW_ANSWERS_PASSPHRASE: ${{ secrets.PC_EVALS_ANSWERS_PASSPHRASE }}
+          KW_ANSWERS_PASSPHRASE: ${{ secrets.AI_PC_EVALS_ANSWERS_PASSPHRASE }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ steps.claude_account.outputs.account == 'secondary' && secrets.CLAUDE_CODE_OAUTH_TOKEN_SECONDARY || secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           ANTHROPIC_API_KEY: ${{ steps.claude_account.outputs.account == 'none' && secrets.ANTHROPIC_API_KEY || '' }}
         run: |
@@ -383,7 +383,7 @@ jobs:
         id: check
         if: ${{ !cancelled() && steps.report.outcome == 'success' && steps.cleanup.outcome == 'success' }}
         env:
-          KW_ANSWERS_PASSPHRASE: ${{ secrets.PC_EVALS_ANSWERS_PASSPHRASE }}
+          KW_ANSWERS_PASSPHRASE: ${{ secrets.AI_PC_EVALS_ANSWERS_PASSPHRASE }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           CLAUDE_CODE_OAUTH_TOKEN_SECONDARY: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_SECONDARY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
