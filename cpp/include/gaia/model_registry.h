@@ -81,10 +81,14 @@ GAIA_API bool knownThinkFirstReply(const std::string& modelId);
 /// Whether ``modelId`` runs with thinking on when ``reasoningEffort`` is sent
 /// on the request, mirroring Python's ``requested_thinking``. Models without
 /// the ``enable_thinking`` switch still return nothing; for models with the
-/// switch, a non-empty ``reasoningEffort`` overrides the default ("off" is
-/// false, any other level is true) so the switch never contradicts the effort.
+/// switch, a non-empty ``reasoningEffort`` overrides the default ("off" and
+/// "none" are false, any other level is true) so the switch never contradicts
+/// the effort.
 GAIA_API std::optional<bool> knownThinking(const std::string& modelId,
                                            const std::string& reasoningEffort);
+
+/// Whether ``reasoningEffort`` asks for no thinking: "off" or "none", any case.
+GAIA_API bool effortTurnsThinkingOff(const std::string& reasoningEffort);
 
 /// The thinking levels ``modelId`` takes as a request's ``reasoning_effort``, or
 /// none for a model that offers no choice. Mirrors ``thinking_levels`` in Python's

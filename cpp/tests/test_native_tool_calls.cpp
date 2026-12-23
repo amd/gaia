@@ -375,6 +375,32 @@ TEST(NativeToolCallsTest, ModelWithoutAThinkingSwitchSendsNone) {
     EXPECT_FALSE(json::parse(mock.receivedBodies().back()).contains("chat_template_kwargs"));
 }
 
+TEST(NativeToolCallsTest, NoThinkingEffortTurnsThinkingOffOnAnUnlistedLocalModel) {
+    bench::MockLlmServer mock;
+    for (int i = 0; i < 4; ++i) mock.pushResponse(kPlainAnswer);
+
+    // Gemma has no row in GAIA's thinking table, so it stands in for any unlisted model.
+    ToolAgent agent(makeCfg(mock.baseUrl(), kToolCallingModel));
+    agent.initForTest();
+    auto runWithEffort = [&](const std::string& effort) {
+        AgentConfig c = agent.config();
+        c.reasoningEffort = effort;
+        agent.setConfig(c);
+        agent.processQuery("hello", 1);
+    };
+    runWithEffort("off");
+    runWithEffort("None");
+    runWithEffort("low");
+    runWithEffort("");
+
+    const auto& bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u);
+    EXPECT_EQ(json::parse(bodies[0])["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+    EXPECT_EQ(json::parse(bodies[1])["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+    EXPECT_FALSE(json::parse(bodies[2]).contains("chat_template_kwargs")) << "the template's own default";
+    EXPECT_FALSE(json::parse(bodies[3]).contains("chat_template_kwargs"));
+}
+
 TEST(NativeToolCallsTest, ALargeThinkingModelKeepsThinkingOn) {
     bench::MockLlmServer mock;
     mock.pushResponse(kPlainAnswer);
@@ -446,6 +472,12 @@ TEST(ModelRegistryTest, KnownThinkingAndSamplingFollowReasoningEffort) {
     EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", "low"), std::optional<bool>(true));
     EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", "high"), std::optional<bool>(true));
     EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", "xhigh"), std::optional<bool>(true));
+    EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", "none"), std::optional<bool>(false));
+    EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", " None "), std::optional<bool>(false));
+    EXPECT_TRUE(effortTurnsThinkingOff("off"));
+    EXPECT_TRUE(effortTurnsThinkingOff(" NONE "));
+    EXPECT_FALSE(effortTurnsThinkingOff(""));
+    EXPECT_FALSE(effortTurnsThinkingOff("low"));
 
     EXPECT_EQ(knownThinking("Qwen3.5-4B-GGUF", ""), std::optional<bool>(false));
     EXPECT_EQ(knownThinking("Qwen3.5-4B-GGUF", "high"), std::optional<bool>(true));

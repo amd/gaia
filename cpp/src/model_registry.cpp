@@ -222,11 +222,16 @@ bool knownThinkFirstReply(const std::string& modelId) {
 std::optional<bool> knownThinking(const std::string& modelId, const std::string& reasoningEffort) {
     const auto base = knownThinking(modelId);
     if (!base.has_value()) return std::nullopt;
+    if (reasoningEffort.find_first_not_of(" \t\r\n") == std::string::npos) return base;
+    return !effortTurnsThinkingOff(reasoningEffort);
+}
+
+bool effortTurnsThinkingOff(const std::string& reasoningEffort) {
     const auto first = reasoningEffort.find_first_not_of(" \t\r\n");
-    if (first == std::string::npos) return base;
+    if (first == std::string::npos) return false;
     std::string effort = reasoningEffort.substr(first, reasoningEffort.find_last_not_of(" \t\r\n") - first + 1);
     effort = detail::lowerAscii(std::move(effort));
-    return effort != "off";
+    return effort == "off" || effort == "none";
 }
 
 const std::vector<std::string>& knownThinkingLevels(const std::string& modelId) {

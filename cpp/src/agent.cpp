@@ -1229,8 +1229,13 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     requestBody["max_tokens"] = cfg.replyTokenLimit();
     requestBody["temperature"] = cfg.temperature;
     if (!cfg.reasoningEffort.empty()) requestBody["reasoning_effort"] = cfg.reasoningEffort;
-    const std::optional<bool> thinking =
+    std::optional<bool> thinking =
         thinkingOverride.has_value() ? thinkingOverride : knownThinking(cfg.modelId, cfg.reasoningEffort);
+    // An unlisted local model still gets the switch when thinking must be off; templates without it ignore it.
+    if (!thinking.has_value() && (sideCallTimeoutSec_ > 0 || effortTurnsThinkingOff(cfg.reasoningEffort)) &&
+        resolveCloudProvider(cfg).empty()) {
+        thinking = false;
+    }
     if (cfg.cardSampling) {
         if (const auto sampling = knownSampling(cfg.modelId, thinking)) {
             for (const auto& [key, value] : sampling->items()) requestBody[key] = value;
