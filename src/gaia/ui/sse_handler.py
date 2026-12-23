@@ -2650,6 +2650,9 @@ class SSEOutputHandler(OutputHandler):
             "args": tool_args,
             "confirm_id": confirm_id,
         }
+        # Which connector an MCP tool belongs to, so the card can name it
+        # rather than repeat the packed registry id.
+        request.update(_mcp_identity(tool_name))
         if call_args is not None and call_args != tool_args:
             request["call_args"] = call_args
         if rerun_question is not None:

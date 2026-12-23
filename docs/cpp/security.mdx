@@ -79,7 +79,7 @@ agent.connectMcpServer("fs", {{"command", "npx"}, {"args", {"-y", "some-fs-serve
 ```
 
 <Warning>
-  Because `CONFIRM` is fail-closed, an agent with `silentMode = true` (no confirm callback) **cannot execute any gated MCP tool**. For headless automation that legitimately needs them, install an explicit callback with `setToolConfirmCallback()` — an intentional opt-in, visible in your code. The [always-allow store](#persistent-permissions) never pre-approves an MCP tool.
+  Because `CONFIRM` is fail-closed, an agent with `silentMode = true` (no confirm callback) **cannot execute any gated MCP tool**. For headless automation that legitimately needs them, install an explicit callback with `setToolConfirmCallback()` — an intentional opt-in, visible in your code. A connector tool's "always" answer is kept for the chat only ([Persistent Permissions](#persistent-permissions)).
 </Warning>
 
 The classifier's verdict is a floor. `setDefaultPolicy(ToolPolicy::CONFIRM)` or `DENY` can still raise a proven-read-only MCP tool to a stricter policy; nothing lowers a gated tool back to `ALLOW`.
@@ -98,7 +98,7 @@ To run a trusted server's tools without asking, list them in its config entry:
 ```
 
 - Entries are names or globs (`*`, `?`, `[a-z]`) over **that server's own tool names**: `get_issue`, not `mcp_github_get_issue`. Another server can't gain the approval, even one whose prefixed name collides.
-- A matching tool runs without asking, for this session only; nothing is written to `AllowedToolsStore`. This list in your own config is the only standing approval an MCP tool gets: an "Always allow" answer on its card allows that one call, and a grant saved in `AllowedToolsStore` never approves an MCP tool ([Persistent Permissions](#persistent-permissions)). A call with a risk note still asks. A `DENY` policy and a disabled tool still refuse, and a tool [`--disallowed-tools`](/cpp/gaia-agent#choosing-the-model-endpoint) withholds is never registered at all.
+- A matching tool runs without asking, for this session only; nothing is written to `AllowedToolsStore`. An "Always allow" answer on an MCP tool's card is separate and covers that one tool for the chat only, keyed by server and tool (`mcp:<server>:<tool>`), since the tool can do something different on its next call; it is never kept for every chat ([Persistent Permissions](#persistent-permissions)). A call with a risk note still asks. A `DENY` policy and a disabled tool still refuse, and a tool [`--disallowed-tools`](/cpp/gaia-agent#choosing-the-model-endpoint) withholds is never registered at all.
 - A value that isn't an array of non-empty strings, or a glob longer than 256 characters, makes `connectMcpServer()` throw `std::invalid_argument` naming the server, before it connects. So does a name that is still connected: the old connection would otherwise keep the name and be sent the new server's tools. A glob that matches none of the server's tools is a warning, not an error: a server can rename its tools between versions, and an unmatched glob approves nothing.
 - C++ only. The Python agent ignores `alwaysAllow` and keeps asking, so a shared `mcp_servers.json` never approves more there.
 
@@ -256,7 +256,7 @@ store->addAlwaysAllowed("read_config");            // pre-approved for this agen
 agent.toolRegistry().setAllowedToolsStore(store);
 ```
 
-The store never pre-approves an MCP tool. For those, or instead of the store, install an auto-approving callback — an explicit, greppable opt-in rather than a silent default:
+A connector tool is keyed by its server and tool (`mcp:<server>:<tool>`) and is kept for the chat only, never for every chat. For those, or instead of the store, install an auto-approving callback — an explicit, greppable opt-in rather than a silent default:
 
 ```cpp
 agent.setToolConfirmCallback([](const std::string&, const gaia::json&) {
@@ -327,7 +327,7 @@ auto names = store.allAllowed();                 // list
 
 The store is global — all GAIA agents on the machine share one allowed set.
 
-A grant is keyed on what the call can do. A tool with a `grantScope` is granted for that scope only; an MCP tool, or a tool with `allowAlways = false` (such as `generate_image`), is never granted, so its "always" answer allows that one call and the next call asks again. `offersAlways(tool, args)` in `<gaia/tool_registry.h>` says whether a card should offer "always" at all. The GAIA agent (`gaiacpp`) keeps its grants in memory, for one run only, and never reads this file.
+A grant is keyed on what the call can do. A tool with a `grantScope` is granted for that scope only; a connector (MCP) tool is granted by its server and tool for this chat only; a tool with `allowAlways = false` (such as `generate_image`) is never granted, so its "always" answer allows that one call and the next call asks again. `offersAlways(tool, args)` in `<gaia/tool_registry.h>` says whether a card should offer "always" at all. The GAIA agent (`gaiacpp`) keeps its grants in memory, for one run only, and never reads this file.
 
 <Warning>
   **Known limitation:** Permissions are stored by tool name only, with no per-agent namespacing. If two agents both register a tool named `read_file`, a user's "Always Allow" decision for one agent applies to both. Use distinct tool names if you need per-agent permission boundaries.

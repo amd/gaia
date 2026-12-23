@@ -1,0 +1,89 @@
+// Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+/** A connector's permission card: it names the server, shows the call sent, and grants this chat only. */
+
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PermissionPrompt } from '../PermissionPrompt';
+import { useNotificationStore } from '../../stores/notificationStore';
+import { permissionRequestNotification } from '../../utils/toolEvents.core';
+import { tEn } from '../../i18n/translator';
+import type { StreamEvent } from '../../types';
+import type { GaiaNotification } from '../../types/agent';
+
+const originalRespond = useNotificationStore.getState().respondToPermission;
+const respond = vi.fn();
+
+function card(over: Partial<GaiaNotification> = {}): GaiaNotification {
+    return {
+        id: 'perm-1', type: 'permission_request', agentId: 'chat-1', sessionId: 'chat-1',
+        agentName: 'GAIA', title: '', message: '', timestamp: 1, read: false, dismissed: false, priority: 'high',
+        tool: 'mcp_tide_tide_height', mcpServer: 'tide', mcpServerLabel: 'tide', mcpTool: 'tide_height',
+        toolArgs: { harbour: 'Whitby' }, alwaysScope: 'mcp:tide:tide_height', alwaysLabel: 'tide_height (tide)',
+        ...over,
+    };
+}
+
+const show = (over: Partial<GaiaNotification> = {}) => {
+    useNotificationStore.getState().addNotification(card(over));
+    return render(<PermissionPrompt sessionId="chat-1" />);
+};
+
+beforeEach(() => {
+    localStorage.clear();
+    respond.mockReset().mockResolvedValue(undefined);
+    useNotificationStore.setState({ notifications: [], respondToPermission: respond });
+});
+afterEach(() => {
+    localStorage.clear();
+    useNotificationStore.setState({ notifications: [], respondToPermission: originalRespond });
+});
+
+describe('a connector tool permission card', () => {
+    it('names the connector instead of repeating the packed tool id', () => {
+        show();
+        expect(screen.getByRole('heading')).toHaveTextContent('Let GAIA use tide?');
+        expect(screen.getByRole('alertdialog')).not.toHaveTextContent('mcp_tide_tide_height');
+    });
+
+    it('says the tool and the arguments the server gets, on the line under it', () => {
+        show();
+        expect(screen.getByRole('alertdialog')).toHaveTextContent('tide height · harbour: Whitby');
+    });
+
+    it('lists exactly the arguments the prompt carries in Details', () => {
+        show();
+        fireEvent.click(screen.getByRole('button', { name: 'Details' }));
+        const details = screen.getByRole('alertdialog').querySelector('.perm-card-args pre');
+        expect(details?.textContent).toContain('"harbour": "Whitby"');
+        expect(details?.textContent).not.toContain('working_directory');
+    });
+
+    it('offers a lasting answer for this chat only, and sends it', async () => {
+        show();
+        expect(screen.queryByTestId('perm-everywhere')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByTestId('perm-always'));
+        await waitFor(() => expect(respond).toHaveBeenCalledExactlyOnceWith('perm-1', 'always'));
+    });
+
+    it('cannot be turned into an every-chat answer by an earlier choice', async () => {
+        localStorage.setItem('gaia:always-allow-everywhere', '1');
+        // In-process, the backend words the offered scope rather than sending its key.
+        show({ alwaysScope: 'tide_height (tide)' });
+        expect(screen.queryByTestId('perm-everywhere')).not.toBeInTheDocument();
+        expect(screen.getByTestId('perm-always')).toHaveTextContent('in this chat');
+        fireEvent.click(screen.getByTestId('perm-always'));
+        await waitFor(() => expect(respond).toHaveBeenCalledExactlyOnceWith('perm-1', 'always'));
+    });
+
+    it('carries the connector identity from the stream event to the notification', () => {
+        const event: StreamEvent = {
+            type: 'permission_request', tool: 'mcp_tide_tide_height', confirm_id: 'c1',
+            args: { harbour: 'Whitby' }, always_scope: 'mcp:tide:tide_height',
+            mcp_server: 'tide', mcp_server_label: 'Tide', mcp_tool: 'tide_height',
+        };
+        const n = permissionRequestNotification(event, 'chat-1', [], tEn);
+        expect([n.mcpServer, n.mcpServerLabel, n.mcpTool]).toEqual(['tide', 'Tide', 'tide_height']);
+    });
+});

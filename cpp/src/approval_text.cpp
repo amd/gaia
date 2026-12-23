@@ -270,6 +270,14 @@ std::string grantLabel(const std::string& key) {
         if (scope.rfind("cmd:", 0) == 0) return "Run " + visible(scope.substr(4), Shown::Name) + " commands";
         if (scope.rfind("exact:", 0) == 0) return "Run `" + visible(scope.substr(6), Shown::Name) + "`";
     }
+    // A connector tool's chat-only key: mcp:<server>:<tool> (mcpGrantKey in tool_registry.cpp).
+    if (key.rfind("mcp:", 0) == 0) {
+        const std::string rest = key.substr(4);
+        const size_t sep = rest.find(':');
+        const std::string server = visible(rest.substr(0, sep), Shown::Name);
+        const std::string tool = sep == std::string::npos ? "" : visible(rest.substr(sep + 1), Shown::Name);
+        return tool.empty() ? server : tool + " (" + server + ")";
+    }
     const std::string family = std::string(FileIOTools::kFileChangeFamily) + ":";
     if (key.rfind(family, 0) == 0 && key.size() >= family.size() + 2) {
         const std::string folder = key.substr(family.size(), key.size() - family.size() - 2);

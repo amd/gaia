@@ -1383,6 +1383,11 @@ private:
             ev["risk"] = toolRisk(tool);
             ev["tool_label"] = shownTool;
         }
+        // Which connector an MCP tool belongs to, so the card names it.
+        if (info && info->mcpServer) {
+            ev["mcp_server"] = *info->mcpServer;
+            if (info->mcpToolName) ev["mcp_tool"] = *info->mcpToolName;
+        }
         if (!key.empty()) {
             const std::string folder = changedFolder(key);
             // The desktop app words a folder grant from the Python agent's phrase.

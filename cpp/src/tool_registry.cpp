@@ -38,8 +38,15 @@ std::string deniedActionLabel(const std::string& tool) {
 
 }  // namespace
 
+std::string mcpGrantKey(const ToolInfo& tool) {
+    if (!tool.mcpServer || !tool.mcpToolName) return "";
+    return "mcp:" + *tool.mcpServer + ":" + *tool.mcpToolName;
+}
+
 std::string grantKeyOf(const ToolInfo& tool, const json& args) {
-    if (!tool.allowAlways || !tool.grantScope) return "";
+    if (!tool.allowAlways) return "";
+    if (tool.mcpServer) return mcpGrantKey(tool);
+    if (!tool.grantScope) return "";
     const std::string scope = tool.grantScope(args);
     if (scope.empty()) return "";
     return (tool.grantFamily.empty() ? tool.name : tool.grantFamily) + ":" + scope;
@@ -47,8 +54,8 @@ std::string grantKeyOf(const ToolInfo& tool, const json& args) {
 
 std::string standingGrantKey(const ToolInfo& tool, const json& args) {
     if (!tool.allowAlways) return "";
-    if (tool.grantScope) return grantKeyOf(tool, args);
-    return tool.mcpServer ? "" : tool.name;
+    if (tool.mcpServer || tool.grantScope) return grantKeyOf(tool, args);
+    return tool.name;
 }
 
 void ToolRegistry::registerTool(ToolInfo info) {

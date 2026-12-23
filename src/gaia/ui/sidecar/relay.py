@@ -47,6 +47,7 @@ from gaia.agents.base.tool_grants import (
     PATH_ACCESS_PROMPT_TOOL,
     PROJECT_TRUST_PROMPT_TOOL,
     SITE_ARG,
+    is_mcp_tool_name,
 )
 from gaia.agents.base.tools import reasoning_progress_message
 from gaia.agents.tools.app_help import APP_HELP_CARD_KIND, APP_HELP_TOOL, app_card_in
@@ -520,6 +521,10 @@ def _dispatch_one(
                 sent = str(event["tool_label"])
                 # gaiacpp sends its tool's name as the label.
                 request["tool_label"] = label if sent == tool else sent
+            # Which connector an MCP call reaches, so the card names it.
+            for field in MCP_TOOL_FIELDS:
+                if event.get(field):
+                    request[field] = str(event[field])
             # The whole call: the summary shortens code, and a path prompt is
             # worded from the path's kind. The card reads GAIA's folder, risk note
             # and resolved path from args, as in-process, so prompt_context goes
@@ -527,7 +532,8 @@ def _dispatch_one(
             args = dict(event["args"]) if isinstance(event.get("args"), dict) else {}
             context = event.get("prompt_context")
             if isinstance(context, dict):
-                if context.get("working_directory"):
+                # A connector's tool receives no folder: the card must not suggest one was sent.
+                if context.get("working_directory") and not is_mcp_tool_name(tool):
                     args["working_directory"] = str(context["working_directory"])
                 if context.get("risk_note"):
                     args[RISK_NOTE_ARG] = str(context["risk_note"])

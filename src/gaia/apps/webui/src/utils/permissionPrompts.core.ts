@@ -82,6 +82,15 @@ export function permissionPromptText(
   if (n.tool === PROJECT_TRUST_TOOL) {
     return { heading: t('prompt.trust.title'), question: t('prompt.trust.ask') };
   }
+  const mcp = mcpCall(n);
+  if (mcp) {
+    const server = mark(mcp.server);
+    const tool = mcp.tool ? mcpToolWords(mcp.tool) : server;
+    return {
+      heading: t('prompt.mcp.title', { server }),
+      question: t('prompt.mcp.ask', { server, tool }),
+    };
+  }
   const plain = PLAIN_TITLES[n.tool ?? ''];
   const actionKey = toolActionKey(n);
   if (actionKey) {
@@ -127,6 +136,8 @@ function toolAction(n: GaiaNotification, say: Say): string | null {
 
 /** The scope of a folder grant shared by writes, edits and renames. */
 const FILE_CHANGE_SCOPE = 'changes to files in ';
+/** A connector's tool grant (`MCP_SCOPE_PREFIX` in tool_grants.py): this chat only. */
+const MCP_SCOPE = 'mcp:';
 /** A chat's grants that also open a folder outside its own (`is_chat_only_scope` in native_tools.py). */
 const NEW_FILES_SCOPE = 'new files in ';
 const READING_SCOPE = 'reading files in ';
@@ -271,6 +282,19 @@ export function chatOnlyScope(scope: string | undefined): { kind: 'new' | 'readi
   return null;
 }
 
+/**
+ * Whether the lasting answer on this prompt ends with the chat: a folder
+ * outside it, or a connector's tool, whose next call can do something else
+ * entirely (`is_chat_only_scope` in native_tools.py).
+ */
+export function isChatOnlyGrant(
+  n: Pick<GaiaNotification, 'tool' | 'alwaysScope' | 'mcpServer' | 'mcpServerLabel' | 'mcpTool'>,
+): boolean {
+  return chatOnlyScope(n.alwaysScope) !== null
+    || n.alwaysScope?.startsWith(MCP_SCOPE) === true
+    || mcpCall(n) !== null;
+}
+
 /** The lasting answer a card may offer: none where every call asks afresh, but reading a folder's files is one. */
 export function offeredScope(n: Pick<GaiaNotification, 'tool' | 'alwaysScope'>): string | undefined {
   if (!requiresFreshConsent(n.tool)) return n.alwaysScope;
@@ -298,6 +322,7 @@ export function repeatedAllowCount(notifications: GaiaNotification[], prompt: Ga
 
 /** One-line description of a tool call, e.g. `run_shell_command · git status`, and the argument it came from. */
 export function summarize(n: GaiaNotification): { key: string; text: string } {
+  if (mcpCall(n)) return { key: '', text: mcpCallLine(n) };
   const args = n.toolArgs ?? {};
   // _site: the site a browser-pane read would show the model (SITE_ARG in tool_grants.py).
   const key = ['command', 'file_path', 'path', 'url', '_site', 'query', 'name']
@@ -307,6 +332,47 @@ export function summarize(n: GaiaNotification): { key: string; text: string } {
 
 /** Tools whose relayed summary is a command and its risk note (`COMMAND_SUMMARY_TOOLS` in sse_translation.py). */
 export const COMMAND_SUMMARY_TOOLS = new Set(['run_shell_command', 'wait_for_condition']);
+
+/**
+ * A connector's tool call: the server it reaches and the tool's own name, as
+ * the backend sent them. Null for anything that is not an MCP tool.
+ */
+export function mcpCall(
+  n: Pick<GaiaNotification, 'tool' | 'mcpServer' | 'mcpServerLabel' | 'mcpTool'>,
+): { server: string; tool: string } | null {
+  if (!n.tool?.startsWith('mcp_')) return null;
+  const rest = n.tool.slice('mcp_'.length);
+  const tool = (n.mcpTool ?? '').trim();
+  const raw = (n.mcpServer ?? '').trim();
+  const server = (n.mcpServerLabel ?? '').trim()
+    || raw
+    || (tool && rest.endsWith(`_${tool}`) ? rest.slice(0, -tool.length - 1) : rest)
+    || n.tool;
+  return {
+    server,
+    // A prompt saved before the identity travelled: read the tool off the tail.
+    tool: tool || (raw && rest.startsWith(`${raw}_`) ? rest.slice(raw.length + 1) : ''),
+  };
+}
+
+/** An MCP tool's name for a sentence: `tide_height` -> "tide height". */
+function mcpToolWords(tool: string): string {
+  return tool.replace(/[_-]+/g, ' ').trim();
+}
+
+/** A connector call's arguments on one line, e.g. `harbour: Whitby`. */
+function mcpArgsLine(args: Record<string, unknown>): string {
+  return Object.entries(args)
+    .filter(([, value]) => value !== undefined)
+    .map(([key, value]) => `${key}: ${typeof value === 'string' ? value : JSON.stringify(value) ?? String(value)}`)
+    .join(' · ');
+}
+
+/** A connector call in one line: its tool, then the arguments sent, e.g. `tide height · harbour: Whitby`. */
+export function mcpCallLine(n: GaiaNotification): string {
+  const call = mcpCall(n);
+  return [call?.tool ? mcpToolWords(call.tool) : '', mcpArgsLine(n.toolArgs ?? {})].filter(Boolean).join(' · ');
+}
 
 /** Tools whose relayed summary is the exact text being approved (`EXACT_TEXT_ARG` in call_risk.py). The flagship runs them from its send-email skill, so they also arrive namespaced. */
 const EXACT_MAIL_TOOLS = ['send_now', 'send_draft', 'reply_to_message', 'forward_message', 'discard_draft', 'update_draft'];

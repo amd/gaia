@@ -1349,6 +1349,9 @@ TEST(JsonEventCard, TheSummaryIsTheStdioServersForEveryKindOfCall) {
     EXPECT_EQ(grantLabel("bash_execute:cmd:git status"), "Run git status commands");
     EXPECT_EQ(grantLabel("bash_execute:exact:make all"), "Run `make all`");
     EXPECT_EQ(grantLabel("mcp_tool:x"), "Use mcp_tool");
+    // A connector tool's chat-only grant names the tool and the server it came from.
+    EXPECT_EQ(grantLabel("mcp:tide:tide_height"), "tide_height (tide)");
+    EXPECT_EQ(grantLabel("mcp:tide"), "tide");
 }
 
 // ---- lifetimes: the handler keeps no pointer to the agent ----

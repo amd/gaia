@@ -13,6 +13,8 @@ never touched, so approvals and grants still reach the tool that asked.
 import re
 from typing import Any, Dict, Optional, Tuple
 
+from gaia.agents.base.tool_grants import MCP_SCOPE_PREFIX
+
 _DENIED_BY_USER_RE = re.compile(r"^Tool '[^']+' execution denied by user$")
 
 #: gaiacpp's one card for several new files in one folder: ``{folder, files: [{path, content}]}``.
@@ -33,7 +35,7 @@ def is_changes_scope(scope: Optional[str]) -> bool:
 
 def is_chat_only_scope(scope: str) -> bool:
     """Whether *scope* may be allowed for this chat but never for every chat."""
-    return scope.startswith(_CHAT_ONLY_SCOPES)
+    return scope.startswith(_CHAT_ONLY_SCOPES) or scope.startswith(MCP_SCOPE_PREFIX)
 
 
 def changes_label(scope: str) -> str:

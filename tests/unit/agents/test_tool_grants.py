@@ -366,3 +366,61 @@ class TestCommandFamilies:
 
     def test_a_file_redirect_is_not_granted(self):
         assert grant_scope("run_shell_command", {"command": "pytest > out.txt"}) is None
+
+
+class TestMcpGrants:
+    """A connector's tool grants this chat only, named by its server and tool.
+
+    ``mcp_<server>_<tool>`` packs both with no escaping, so the scope is read
+    from the registry entry the MCP client registered, never split from the name.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _tool(self):
+        from gaia.agents.base.tools import _TOOL_REGISTRY
+
+        name = "mcp_tide_tide_height"
+        _TOOL_REGISTRY[name] = {"_mcp_server": "tide", "_mcp_tool": "tide_height"}
+        yield name
+        _TOOL_REGISTRY.pop(name, None)
+
+    def test_the_scope_names_the_server_and_the_tool(self, _tool):
+        scope = grant_scope(_tool, {"harbour": "Whitby"})
+
+        assert scope is not None
+        assert scope.key == "mcp:tide:tide_height"
+        assert scope.label == "tide_height (tide)"
+
+    def test_arguments_do_not_split_the_grant(self, _tool):
+        whitby = grant_scope(_tool, {"harbour": "Whitby"})
+        hartlepool = grant_scope(_tool, {"harbour": "Hartlepool"})
+
+        assert whitby.key == hartlepool.key
+
+    def test_two_servers_with_one_tool_name_are_two_grants(self):
+        from gaia.agents.base.tools import _TOOL_REGISTRY
+
+        _TOOL_REGISTRY["mcp_tide_forecast"] = {
+            "_mcp_server": "tide",
+            "_mcp_tool": "forecast",
+        }
+        _TOOL_REGISTRY["mcp_harbour_forecast"] = {
+            "_mcp_server": "harbour",
+            "_mcp_tool": "forecast",
+        }
+        try:
+            assert (
+                grant_scope("mcp_tide_forecast", {}).key
+                != grant_scope("mcp_harbour_forecast", {}).key
+            )
+        finally:
+            _TOOL_REGISTRY.pop("mcp_tide_forecast", None)
+            _TOOL_REGISTRY.pop("mcp_harbour_forecast", None)
+
+    def test_without_its_registry_entry_the_server_cannot_be_named(self):
+        assert grant_scope("mcp_unknown_tool", {}) is None
+
+    def test_a_risk_note_keeps_even_a_connector_call_unscoped(self, _tool):
+        from gaia.agents.base.call_risk import RISK_NOTE_ARG
+
+        assert grant_scope(_tool, {RISK_NOTE_ARG: "reaches outside"}) is None
