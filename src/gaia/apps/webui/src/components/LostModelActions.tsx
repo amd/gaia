@@ -19,17 +19,16 @@ export function LostModelActions({ lost, className, onPick, onUse }: Props) {
     const t = useT();
     const jumpToSetting = useChatStore((s) => s.jumpToSetting);
     const code = lost.reason_code;
+    const gone = code === 'provider_gone' && lost.provider_name ? lost.provider_name : undefined;
     return (
         <>
             {(code === 'provider_gone' || code === 'not_found') && (
                 <button
                     type="button"
                     className={className}
-                    onClick={() => { onUse?.(); jumpToSetting({ section: 'model', target: ADD_PROVIDER_TARGET }); }}
+                    onClick={() => { onUse?.(); jumpToSetting({ section: 'model', target: ADD_PROVIDER_TARGET, addProvider: gone }); }}
                 >
-                    {code === 'provider_gone' && lost.provider_name
-                        ? t('model.lost.reconnect', { provider: lost.provider_name })
-                        : t('model.lost.connect')}
+                    {gone ? t('model.lost.reconnect', { provider: gone }) : t('model.lost.connect')}
                 </button>
             )}
             <button type="button" className={className} onClick={() => { onUse?.(); onPick(); }}>
