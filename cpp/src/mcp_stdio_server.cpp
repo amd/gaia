@@ -110,7 +110,7 @@ json McpStdioServer::handleToolsCall(const json& params) {
     const std::string tool = resolved.empty() ? name : resolved;
     const auto started = std::chrono::steady_clock::now();
     const auto masked = detail::maskedToolResult(tool, agent_.toolRegistry().executeTool(name, arguments));
-    agent_.logHostToolCall(tool, arguments, masked ? *masked : json(detail::kToolOutputWithheld),
+    agent_.logHostToolCall(tool, arguments, masked ? *masked : json{{"error", detail::kToolOutputWithheld}},
                            std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
     if (!masked) {
         return json{{"content", json::array({json{{"type", "text"}, {"text", detail::kToolOutputWithheld}}})},
