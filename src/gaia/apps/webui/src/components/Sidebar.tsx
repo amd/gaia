@@ -491,7 +491,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         const list = q
             ? shownSessions.filter((s) => foldText(s.title).includes(needle) || contentHits.has(s.id))
             : shownSessions;
-        return groupSessionsForList(list, live, { showAutomated, now: today, repoOf: (id) => gitHeads[id]?.name });
+        return groupSessionsForList(list, live, { showAutomated, now: today, repoOf: (id) => (gitHeads[id] ? { root: gitHeads[id].main_root, name: gitHeads[id].name } : undefined) });
     }, [shownSessions, q, contentHits, live, showAutomated, today, gitHeads]);
     // Ticks once a minute, for the "6m" at the end of a row; the rows redraw only when their own text changes.
     const [now, setNow] = useState(() => Date.now());
@@ -847,7 +847,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                         <p className="sb-empty">{q ? (pending ? t('sidebar.searching') : t('sidebar.noMatch')) : t('sidebar.empty')}</p>
                     )}
                     {groups.map((g) => (
-                        <section key={g.repo ? `repo:${g.repo}` : g.label} className={`sb-group${g.label === 'Needs you' ? ' is-needs-you' : ''}${!g.repo && OLD_GROUPS.has(g.label) ? ' is-old' : ''}`}>
+                        <section key={g.repoRoot ? `repo:${g.repoRoot}` : g.label} className={`sb-group${g.label === 'Needs you' ? ' is-needs-you' : ''}${!g.repo && OLD_GROUPS.has(g.label) ? ' is-old' : ''}`}>
                             <h2 className="sb-group-label">
                                 {g.repo
                                     ? <span className="sb-group-repo" title={t(GROUP_LABEL[g.label])}><BookMarked size={12} aria-hidden="true" /> <bdi dir="ltr">{g.repo}</bdi></span>

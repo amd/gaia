@@ -15,13 +15,13 @@ import { startSetup } from '../setupApi';
 const ACTIONS: Record<string, () => Promise<unknown>> = {
     'undo a turn': () => undoTurn('s-1', 't-1', true),
     'undo the whole chat': () => undoAllChanges('s-1', true),
-    'turn on Auto-fix': () => git.setAutoFix('s-1', '/repo', true),
-    'turn off Auto-fix': () => git.setAutoFix('s-1', '/repo', false),
+    'turn on Auto-fix': () => git.turnAutoFixOn('s-1', '/repo', { repo: 'acme/widgets', number: 42 }),
+    'turn off Auto-fix': () => git.turnAutoFixOff('s-1', '/repo'),
     'send review comments to GAIA': () => git.claimAutoFix('s-1', '/repo', ['c-1']),
     'reopen handled comments': () => git.releaseAutoFix('s-1', '/repo', ['c-1']),
     'discard a block of changes': () => git.discardHunk('s-1', '/repo', 'a.py', 0, '-x'),
     'trust a repository': () => git.trustRepo('s-1', '/repo'),
-    'remove a worktree': () => git.removeWorktree('s-1', '/repo'),
+    'remove a worktree': () => git.removeWorktree('s-1', '/repo', ['.env']),
     'set the monthly limit': () => setSpendingLimit(20),
     'remove the monthly limit': () => setSpendingLimit(null),
     'start setup': () => startSetup(false, true, {

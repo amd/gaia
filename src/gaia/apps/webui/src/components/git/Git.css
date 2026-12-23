@@ -750,6 +750,7 @@ details[open] > summary > .git-fold { transform: rotate(90deg); }
 .git-dialog-note p { margin: 0 0 var(--sp-space-2); }
 .git-dialog-list { margin: 0 0 var(--sp-space-2); padding-inline-start: 18px; }
 .git-dialog-list li + li { margin-top: 2px; }
+.git-dialog-list.is-long { max-height: 160px; overflow-y: auto; }
 
 /* ── Review ──────────────────────────────────────────────────────────── */
 

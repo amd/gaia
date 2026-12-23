@@ -11,6 +11,8 @@ import json
 import os
 import shutil
 import subprocess
+import threading
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -114,7 +116,12 @@ def test_a_clean_repo_shows_its_branch_before_any_change(client, session_id, rep
     assert r["files"] == [] and r["totals"]["files"] == 0
     assert r["published"] is None and r["ahead"] is None
     assert r["last_commit"]["subject"] == "init"
-    assert r["worktree"] == {"linked": False, "main_root": str(repo), "managed": False}
+    assert r["worktree"] == {
+        "linked": False,
+        "main_root": str(repo),
+        "managed": False,
+        "ignored": [],
+    }
 
 
 def test_status_counts_work_made_outside_gaia(client, session_id, repo):
@@ -1061,17 +1068,23 @@ def _read_pr(client, session_id, repo, answers, pr=_PR, feedback=None):
     return resp.json()
 
 
-def _autofix(client, session_id, repo, enabled=True, confirmed=True):
-    return client.post(
-        f"/api/sessions/{session_id}/git/autofix",
-        json={"root": str(repo), "enabled": enabled, "confirmed": confirmed},
-    )
+def _autofix(client, session_id, repo, enabled=True, confirmed=True, number=42):
+    body = {"root": str(repo), "enabled": enabled, "confirmed": confirmed}
+    if enabled:
+        body.update(repo="acme/widgets", number=number)
+    return client.post(f"/api/sessions/{session_id}/git/autofix", json=body)
 
 
-def _claim(client, session_id, repo, keys, auto=True):
+def _claim(client, session_id, repo, keys, auto=True, number=42):
     resp = client.post(
         f"/api/sessions/{session_id}/git/autofix/claim",
-        json={"root": str(repo), "keys": keys, "auto": auto},
+        json={
+            "root": str(repo),
+            "keys": keys,
+            "auto": auto,
+            "repo": "acme/widgets",
+            "number": number,
+        },
     )
     assert resp.status_code == 200, resp.text
     return resp.json()
@@ -1378,7 +1391,8 @@ def test_no_bot_is_trusted_to_direct_unattended_work(
         login,
         "Lint failed",
         "2026-12-01T10:00:00Z",
-        association="NONE",
+        # A bot can hold the same association as a person who may push.
+        association="COLLABORATOR",
         typename="Bot",
     )
     body = _read_pr(client, session_id, repo, answers, feedback=_graphql([said]))
@@ -1590,6 +1604,7 @@ def test_turning_autofix_on_again_resends_no_comment_but_retries_a_failing_state
         "enabled": True,
         "handled": ["c1", "thread-1:reply-2"],
         "rounds": 0,
+        "pr": "acme/widgets#42",
     }
 
 
@@ -1701,7 +1716,12 @@ def test_a_new_chat_can_start_in_its_own_worktree(client, repo):
     expected = repo.parent / "widgets.worktrees" / "gaia-try-one"
     assert r["root"] == str(expected) and expected.is_dir()
     assert r["branch"] == "gaia/try-one" and r["name"] == "widgets"
-    assert r["worktree"] == {"linked": True, "main_root": str(repo), "managed": True}
+    assert r["worktree"] == {
+        "linked": True,
+        "main_root": str(repo),
+        "managed": True,
+        "ignored": [],
+    }
     # The main checkout is untouched.
     assert _git(repo, "branch", "--show-current") == "main"
     seen = client.post("/api/git/summary", json={"session_ids": [sid]}).json()[
@@ -1801,6 +1821,7 @@ def test_inspect_reads_a_folder_without_git(repo, client, monkeypatch):
     assert body["repo"] == {
         "root": str(repo),
         "name": "widgets",
+        "main_root": str(repo),
         "branch": "main",
         "detached": False,
         "linked": False,
@@ -1927,3 +1948,346 @@ def test_every_unasked_git_read_turns_hooks_off(client, session_id, repo, monkey
     assert git_calls, "expected git reads during the status read"
     for argv in git_calls:
         assert "core.hooksPath=" + os.devnull in argv, argv
+
+
+# ── other people's repositories and pull requests ───────────────────────
+
+
+def test_a_submodules_own_config_never_runs_a_program(client, session_id, repo):
+    inner = _init(repo / "vendor")
+    (inner / "lib.txt").write_text("one\n", encoding="utf-8")
+    (inner / ".gitattributes").write_text("*.txt filter=x\n", encoding="utf-8")
+    _git(inner, "add", ".")
+    _git(inner, "commit", "-q", "-m", "lib")
+    _git(repo, "-c", "advice.addEmbeddedRepo=false", "add", "vendor")
+    _git(repo, "commit", "-q", "-m", "vendor it")
+    ran = repo.parent / "ran.txt"
+    _git(inner, "config", "filter.x.clean", f"echo ran >> '{ran.as_posix()}'; cat")
+    (inner / "lib.txt").write_text("two\n", encoding="utf-8")
+
+    r = _only(client, session_id)
+    assert r["files"] == []
+    for scope in ("working", "branch"):
+        client.get(
+            f"/api/sessions/{session_id}/git/diff",
+            params={"root": str(repo), "scope": scope},
+        )
+    client.get(
+        f"/api/sessions/{session_id}/git/diff/file",
+        params={"root": str(repo), "path": "vendor"},
+    )
+    assert not ran.exists()
+
+
+def test_a_submodule_moved_to_another_commit_still_shows(client, session_id, repo):
+    inner = _init(repo / "vendor")
+    _git(inner, "commit", "-q", "--allow-empty", "-m", "one")
+    _git(repo, "-c", "advice.addEmbeddedRepo=false", "add", "vendor")
+    _git(repo, "commit", "-q", "-m", "vendor it")
+    _git(inner, "commit", "-q", "--allow-empty", "-m", "two")
+    assert list(_files(_only(client, session_id))) == ["vendor"]
+
+
+def test_autofix_works_only_on_the_pull_request_the_user_confirmed(
+    client, session_id, repo, on_feat, fake_gh
+):
+    _calls, answers = fake_gh
+    assert _autofix(client, session_id, repo, number=42).status_code == 200
+    body = _read_pr(client, session_id, repo, answers, _NO_CONFLICT, _ASKED)
+    assert body["autofix"]["enabled"] is True and body["autofix"]["next"]
+    # Another pull request from the same branch does not inherit the switch.
+    other = {**_NO_CONFLICT, "number": 43}
+    body = _read_pr(client, session_id, repo, answers, other, _ASKED)
+    assert body["pr"]["number"] == 43
+    assert body["autofix"]["enabled"] is False and body["autofix"]["next"] is None
+
+
+def test_turning_autofix_on_must_name_the_pull_request(
+    client, session_id, repo, on_feat
+):
+    resp = client.post(
+        f"/api/sessions/{session_id}/git/autofix",
+        json={"root": str(repo), "enabled": True, "confirmed": True},
+    )
+    assert resp.status_code == 400 and "no pull request" in resp.json()["detail"]
+
+
+def test_your_own_remotes_are_asked_before_one_added_for_someone_elses_work(
+    client, session_id, repo, on_feat, fake_gh
+):
+    calls, answers = fake_gh
+    _git(repo, "remote", "rename", "origin", "zed")
+    _git(repo, "remote", "add", "mallory", "https://github.com/mallory/widgets.git")
+    body = _read_pr(client, session_id, repo, answers, _NO_CONFLICT)
+    assert body["pr"]["repo"] == "acme/widgets"
+    assert calls[0][calls[0].index("--repo") + 1] == "acme/widgets"
+
+
+def test_autofix_is_turned_on_only_on_the_pc_running_gaia(
+    client, session_id, repo, on_feat, monkeypatch
+):
+    monkeypatch.setattr("gaia.ui.security.from_local_pc", lambda _request: False)
+    assert _autofix(client, session_id, repo).status_code == 403
+    assert _autofix(client, session_id, repo, enabled=False).status_code == 200
+
+
+def test_your_own_reply_does_not_make_a_maintainers_thread_untrusted(
+    client, session_id, repo, on_feat, fake_gh
+):
+    _calls, answers = fake_gh
+    asked = _node("a", "owner", "Use a constant", "2026-12-01T09:30:00Z")
+    mine = _node("b", "Dev", "Done?", "2026-12-01T10:00:00Z", "CONTRIBUTOR")
+    again = _node("c", "owner", "Not yet", "2026-12-01T11:00:00Z")
+    for viewer, trusted in ((True, True), (False, False)):
+        said = [asked, {**mine, "viewerDidAuthor": viewer}, again]
+        body = _read_pr(
+            client,
+            session_id,
+            repo,
+            answers,
+            feedback=_graphql(threads=[_thread("t", said)]),
+        )
+        assert body["feedback"][0]["trusted"] is trusted
+
+
+def test_a_long_thread_keeps_its_newest_reply(
+    client, session_id, repo, on_feat, fake_gh
+):
+    _calls, answers = fake_gh
+    said = [_node(f"n{i}", "owner", f"{i} " + "x" * 900, None) for i in range(4)]
+    said.append(_node("last", "owner", "Rename it to total", None))
+    body = _read_pr(
+        client,
+        session_id,
+        repo,
+        answers,
+        feedback=_graphql(threads=[_thread("t", said)]),
+    )
+    text = body["feedback"][0]["body"]
+    assert text.endswith("owner: Rename it to total") and text.startswith("…")
+    assert "owner: 0 " not in text and len(text) <= 2000
+
+
+# ── nothing is lost, and one broken repository stays its own problem ────
+
+
+def _worktree_chat(client, repo, branch="gaia/wt"):
+    sid = client.post(
+        "/api/sessions", json={"worktree": {"repo": str(repo), "branch": branch}}
+    ).json()["id"]
+    return sid, repo.parent / "widgets.worktrees" / branch.replace("/", "-")
+
+
+def _remove(client, sid, path, ignored=()):
+    return client.post(
+        f"/api/sessions/{sid}/git/worktree/remove",
+        json={"root": str(path), "confirmed": True, "ignored": list(ignored)},
+    )
+
+
+def test_removing_a_worktree_names_the_ignored_files_it_deletes(client, repo):
+    (repo / ".gitignore").write_text(".env\ndata/\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "ignore")
+    sid, path = _worktree_chat(client, repo)
+    (path / ".env").write_text("KEY=1\n", encoding="utf-8")
+    (path / "data").mkdir()
+    (path / "data" / "big.csv").write_text("1\n", encoding="utf-8")
+    assert _only(client, sid)["worktree"]["ignored"] == [".env", "data/"]
+    resp = _remove(client, sid, path, ["data/"])
+    assert resp.status_code == 400 and ".env" in resp.json()["detail"]
+    assert (path / ".env").exists()
+    assert _remove(client, sid, path, [".env", "data/"]).status_code == 200
+    assert not path.exists()
+
+
+def test_a_worktree_whose_commit_is_on_no_branch_is_not_removed(client, repo):
+    sid, path = _worktree_chat(client, repo)
+    _git(path, "switch", "-q", "--detach")
+    _git(path, "commit", "-q", "--allow-empty", "-m", "only here")
+    resp = _remove(client, sid, path)
+    assert resp.status_code == 400 and "on no branch" in resp.json()["detail"]
+    assert path.is_dir()
+    _git(path, "branch", "saved")
+    assert _remove(client, sid, path).status_code == 200
+
+
+@pytest.mark.parametrize("made", [True, False], ids=["timed out late", "refused"])
+def test_a_failed_worktree_leaves_nothing_that_blocks_a_retry(
+    client, repo, monkeypatch, made
+):
+    real = session_git._run
+
+    def fails(argv, cwd, **kw):
+        if "worktree" in argv and "add" in argv:
+            if made:
+                real(argv, cwd, **kw)
+            raise session_git.GitActionError("took longer than 600 s")
+        return real(argv, cwd, **kw)
+
+    ask = {"worktree": {"repo": str(repo), "branch": "gaia/wt"}}
+    with monkeypatch.context() as m:
+        m.setattr(session_git, "_run", fails)
+        resp = client.post("/api/sessions", json=ask)
+        assert resp.status_code == 400 and "600 s" in resp.json()["detail"]
+    assert _git(repo, "branch", "--list", "gaia/wt") == ""
+    assert client.post("/api/sessions", json=ask).status_code == 200
+
+
+def test_a_default_branch_renamed_on_the_remote_does_not_break_the_view(
+    client, session_id, repo, on_feat
+):
+    _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/master")
+    assert _only(client, session_id)["base"]["ref"] == "origin/main"
+
+
+def test_one_unreadable_repository_does_not_hide_the_others(
+    client, repo, tmp_path, monkeypatch
+):
+    other = _init(tmp_path / "gadgets")
+    sid = client.post(
+        "/api/sessions", json={"folders": [str(repo), str(other)]}
+    ).json()["id"]
+    real = session_repo._repo_status
+
+    def breaks(db, root, info, every_file=False):
+        if root == str(other):
+            raise session_git.GitActionError("bad object HEAD")
+        return real(db, root, info, every_file)
+
+    monkeypatch.setattr(session_repo, "_repo_status", breaks)
+    body = _status(client, sid)
+    assert [r["name"] for r in body["repos"]] == ["widgets"]
+    assert body["failed"] == [
+        {"root": str(other), "name": "gadgets", "error": "bad object HEAD"}
+    ]
+
+
+def test_one_malformed_git_file_does_not_blank_the_chat_list(
+    client, session_id, tmp_path
+):
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    bad = client.post("/api/sessions", json={"folders": [str(broken)]}).json()["id"]
+    (broken / ".git").write_bytes(b"gitdir: a\x00b\n")
+    resp = client.post("/api/git/summary", json={"session_ids": [bad, session_id]})
+    assert resp.status_code == 200, resp.text
+    assert list(resp.json()["sessions"]) == [session_id]
+
+
+def test_a_failed_worktree_leaves_the_users_own_worktrees_alone(client, repo, tmp_path):
+    drive = tmp_path / "drive"
+    _git(repo, "worktree", "add", "-q", "-b", "mine", str(drive / "mine"))
+    _git(repo, "branch", "feature/a")
+    # An external drive, unplugged while GAIA is asked for a branch git refuses.
+    drive.rename(tmp_path / "away")
+    ask = {"worktree": {"repo": str(repo), "branch": "feature"}}
+    assert client.post("/api/sessions", json=ask).status_code == 400
+    assert not (repo.parent / "widgets.worktrees" / "feature").exists()
+    (tmp_path / "away").rename(drive)
+    assert _git(drive / "mine", "branch", "--show-current") == "mine"
+
+
+def test_two_requests_for_one_branch_never_undo_the_one_that_worked(client, repo):
+    db = client.app.state.db
+    ready, results = threading.Barrier(2), []
+
+    def make():
+        ready.wait()
+        try:
+            results.append(session_repo.create_worktree(db, str(repo), "gaia/x"))
+        except session_git.GitActionError as e:
+            results.append(e)
+
+    threads = [threading.Thread(target=make) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    (made,) = [r for r in results if isinstance(r, tuple)]
+    assert _git(made[0], "branch", "--show-current") == "gaia/x"
+
+
+def test_a_folder_that_was_there_before_is_never_removed(client, repo):
+    mine = repo.parent / "widgets.worktrees" / "gaia-wt"
+    mine.mkdir(parents=True)
+    ask = {"worktree": {"repo": str(repo), "branch": "gaia/wt"}}
+    resp = client.post("/api/sessions", json=ask)
+    assert resp.status_code == 400 and "already exists" in resp.json()["detail"]
+    assert mine.is_dir() and _git(repo, "branch", "--list", "gaia/wt") == ""
+
+
+def test_a_stash_does_not_count_as_a_branch_holding_the_commit(client, repo):
+    sid, path = _worktree_chat(client, repo)
+    _git(path, "switch", "-q", "--detach")
+    _git(path, "commit", "-q", "--allow-empty", "-m", "only here")
+    (path / "app.py").write_text("x = 9\n", encoding="utf-8")
+    _git(path, "stash", "-q")
+    resp = _remove(client, sid, path)
+    assert resp.status_code == 400 and "on no branch" in resp.json()["detail"]
+
+
+def test_an_autofix_claim_for_another_pull_request_takes_nothing(
+    client, session_id, repo, on_feat
+):
+    assert _autofix(client, session_id, repo, number=42).status_code == 200
+    assert _claim(client, session_id, repo, ["c1"], number=43)["keys"] == []
+    assert _claim(client, session_id, repo, ["c1"], number=42)["keys"] == ["c1"]
+    # A switch saved before it named its pull request.
+    db = client.app.state.db
+    saved = json.loads(db.get_setting("git_autofix"))
+    for entry in saved.values():
+        del entry["pr"]
+    db.set_setting("git_autofix", json.dumps(saved))
+    assert _claim(client, session_id, repo, ["c2"])["keys"] == []
+
+
+def test_a_submodule_has_no_lines_to_discard(client, session_id, repo):
+    inner = _init(repo / "vendor")
+    _git(inner, "commit", "-q", "--allow-empty", "-m", "one")
+    _git(repo, "-c", "advice.addEmbeddedRepo=false", "add", "vendor")
+    _git(repo, "commit", "-q", "-m", "vendor it")
+    _git(inner, "commit", "-q", "--allow-empty", "-m", "two")
+    assert _files(_only(client, session_id))["vendor"]["submodule"] is True
+    (hunk,) = _hunks(client, session_id, repo, "vendor")
+    resp = client.post(
+        f"/api/sessions/{session_id}/git/discard",
+        json={
+            "root": str(repo),
+            "path": "vendor",
+            "hunk": 0,
+            "expected": hunk,
+            "confirmed": True,
+        },
+    )
+    assert resp.status_code == 400 and "submodule" in resp.json()["detail"]
+
+
+def test_worktrees_of_two_bare_repositories_are_not_one_repository(repo, tmp_path):
+    heads = []
+    for name in ("one", "two"):
+        bare = tmp_path / "src" / f"{name}.git"
+        _git(tmp_path, "clone", "-q", "--bare", str(repo), str(bare))
+        _git(bare, "worktree", "add", "-q", str(tmp_path / name), "main")
+        heads.append(session_repo.quick_head(str(tmp_path / name)))
+    assert [h["name"] for h in heads] == ["one", "two"]
+    assert heads[0]["main_root"] != heads[1]["main_root"]
+
+
+def test_a_time_limit_stops_what_git_started_too(repo, monkeypatch):
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "alias.slow")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "!sleep 40")
+    began = time.monotonic()
+    with pytest.raises(session_git.GitActionError, match="took longer than 1 s"):
+        session_git._run(["git", "slow"], str(repo), timeout=1)
+    assert time.monotonic() - began < 25
+
+
+def test_a_failure_names_the_git_command_not_the_settings_passed(repo):
+    with pytest.raises(
+        session_git.GitActionError, match="^`git switch nowhere` failed"
+    ):
+        session_repo._git_write(str(repo), "switch", "nowhere")
+    argv = session_git._read_git_argv("C:/x/git.exe", "status", "--porcelain")
+    assert session_git._shown(argv) == "git status"

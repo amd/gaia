@@ -98,6 +98,9 @@ function WorktreeOption({ folder, disabled }: { folder: string | null; disabled?
     useEffect(() => {
         let live = true;
         setRepo(null);
+        // GAIA's folder changed since the box was ticked: the chat must not start in the old one.
+        const kept = useChatStore.getState().draftWorktree;
+        if (kept && kept.repo !== folder) setWorktree(null);
         if (!folder) return undefined;
         Promise.resolve()
             .then(() => gitApi.inspectFolder(folder))
@@ -105,7 +108,7 @@ function WorktreeOption({ folder, disabled }: { folder: string | null; disabled?
             // No branch line is shown; the chat itself still starts in the folder.
             .catch((err) => log.ui.warn(`Could not check whether ${folder} is a git repository`, err));
         return () => { live = false; };
-    }, [folder]);
+    }, [folder, setWorktree]);
 
     if (!folder || !repo) return null;
     const on = worktree?.repo === folder;

@@ -391,7 +391,9 @@ async def create_session(
                 session_permissions.forget_session(session["id"])
         if made_worktree is not None:
             try:
-                session_repo.discard_worktree(db, made_worktree)
+                await asyncio.to_thread(
+                    session_repo.discard_worktree, db, made_worktree
+                )
             except GitActionError as cleanup_err:
                 logger.error(
                     "Could not remove the unused worktree %s: %s",

@@ -4935,7 +4935,7 @@ const KESTREL = {
     github: 'you/kestrel',
     gh: true,
     operation: null as string | null,
-    worktree: { linked: true, main_root: '/home/you/projects/kestrel', managed: true },
+    worktree: { linked: true, main_root: '/home/you/projects/kestrel', managed: true, ignored: ['.env', 'node_modules/'] },
     last_commit: { sha: '4be21a7', subject: 'Make the upload retry wait for the lock', at: 1764547200 },
     files: [
         { path: 'src/upload.ts', old_path: null, change: 'modified', staged: false, unstaged: true, additions: 14, deletions: 6, from_chat: true },
@@ -5040,7 +5040,7 @@ async function withCodingPanel(page: Page): Promise<void> {
     await page.route('**/api/git/summary', json({
         sessions: {
             [ANSWER_SESSION]: {
-                root: KESTREL.root, name: 'kestrel', branch: KESTREL.branch, detached: false, linked: true,
+                root: KESTREL.root, name: 'kestrel', main_root: '/home/you/projects/kestrel', branch: KESTREL.branch, detached: false, linked: true,
                 pr: { number: 318, state: 'open', checks: 'fail', conflicts: true, url: KESTREL_PR.url },
             },
         },
@@ -5308,7 +5308,7 @@ for (const locale of ['ar', 'en'] as const) {
                 cards: [], working_folder: { path: '/home/you/projects/gaia', name: 'gaia', gaia_folder: false, choosable: true },
             }));
             await p.route('**/api/git/inspect', json({
-                repo: { root: '/home/you/projects/gaia', name: 'gaia', branch: 'main', detached: false, linked: false },
+                repo: { root: '/home/you/projects/gaia', name: 'gaia', main_root: '/home/you/projects/gaia', branch: 'main', detached: false, linked: false },
             }));
         });
         const option = page.locator('.new-chat-worktree').first();
@@ -5462,11 +5462,25 @@ for (const locale of ['ar', 'en'] as const) {
         // Resolving the conflicts leads, so: commit, push, pull, new branch, fix checks, address comments, remove worktree.
         await expect(menu.locator('.popover-item')).toHaveCount(7);
         await expect(menu.locator('.popover-item-note')).toHaveCount(7);
-        // Each note is one short line or two, never three.
         expect(await wrappedThrice(menu.locator('.popover-item-note, .popover-item-title'))).toEqual([]);
+        // Every step is in view: the last one, which deletes a folder, once had its note cut off.
+        expect(await menu.evaluate((el) => el.scrollHeight - el.clientHeight), 'the menu scrolls').toBeLessThanOrEqual(1);
+        await expect(menu.locator('.popover-divider')).toHaveCount(1);
         expect(await audit(page)).toEqual([]);
         if (locale === 'ar') expect(await untranslated(page, '.git-more-menu')).toEqual([]);
         await shot(page, `git-more-menu-${locale}`);
+    });
+
+    test(`removing a worktree names the ignored files it deletes (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, withCodingPanel);
+        await gitSection(page).locator('.git-more-btn').click();
+        await page.locator('.git-more-menu .popover-item.is-danger').click();
+        const dialog = page.locator('.sp-git-dialog');
+        await expect(dialog.locator('.git-dialog-list li')).toHaveText(['.env', 'node_modules/']);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.sp-git-dialog')).toEqual([]);
+        await shot(page, `git-worktree-remove-${locale}`);
     });
 
     test(`the check count opens every check, each named by its icon (${locale})`, async ({ page }) => {
@@ -5527,8 +5541,9 @@ for (const locale of ['ar', 'en'] as const) {
         const dialog = page.locator('.sp-git-dialog');
         await expect(dialog).toBeVisible();
         await expect(dialog.locator('.git-dialog-list li')).toHaveCount(3);
-        // A lead, three short bullets and one line.
-        await expect(dialog.locator('.git-dialog-note p')).toHaveCount(2);
+        // The pull request it works on, a lead, three short bullets and one line.
+        await expect(dialog.locator('.git-dialog-note p')).toHaveCount(3);
+        await expect(dialog.locator('.git-dialog-pr')).toContainText('#318');
         expect(await wrappedThrice(dialog.locator('.git-dialog-note p, .git-dialog-list li'))).toEqual([]);
         expect(await audit(page)).toEqual([]);
         if (locale === 'ar') expect(await untranslated(page, '.sp-git-dialog')).toEqual([]);
@@ -5744,7 +5759,7 @@ for (const locale of ['ar', 'en'] as const) {
         await withPanelOpen(page);
         await open(page, `#${ANSWER_SESSION}`, locale, withGit({
             ...CLEAN_TREE, ahead: 0, behind: 0, base: { ...KESTREL.base, ahead: 0, behind: 0 },
-            worktree: { linked: false, main_root: KESTREL.root, managed: false },
+            worktree: { linked: false, main_root: KESTREL.root, managed: false, ignored: [] },
         }, null));
         const git = gitSection(page);
         await expect(git.locator('.git-branch-line')).toBeVisible();
@@ -5953,12 +5968,12 @@ for (const locale of ['ar', 'en'] as const) {
         await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
             await p.route('**/api/git/summary', json({
                 sessions: {
-                    [SESSIONS[0].id]: { root: '/home/you/projects/kestrel', name: 'kestrel', branch: 'main', detached: false, linked: false, pr: null },
+                    [SESSIONS[0].id]: { root: '/home/you/projects/kestrel', name: 'kestrel', main_root: '/home/you/projects/kestrel', branch: 'main', detached: false, linked: false, pr: null },
                     [SESSIONS[2].id]: {
-                        root: KESTREL.root, name: 'kestrel', branch: KESTREL.branch, detached: false, linked: true,
+                        root: KESTREL.root, name: 'kestrel', main_root: '/home/you/projects/kestrel', branch: KESTREL.branch, detached: false, linked: true,
                         pr: { number: 318, state: 'open', checks: 'fail', conflicts: true, url: KESTREL_PR.url },
                     },
-                    [SESSIONS[3].id]: { root: '/home/you/projects/gaia', name: 'gaia', branch: 'main', detached: false, linked: false, pr: null },
+                    [SESSIONS[3].id]: { root: '/home/you/projects/gaia', name: 'gaia', main_root: '/home/you/projects/gaia', branch: 'main', detached: false, linked: false, pr: null },
                 },
             }));
         });

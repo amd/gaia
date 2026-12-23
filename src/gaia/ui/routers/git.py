@@ -46,6 +46,16 @@ class DiscardHunkRequest(_Confirmed):
 
 class AutofixRequest(_Confirmed):
     enabled: bool
+    # The pull request the user was shown; needed to turn Auto-fix on.
+    repo: Optional[str] = Field(None, max_length=200)
+    number: Optional[int] = Field(None, ge=1)
+
+
+class RemoveWorktreeRequest(_Confirmed):
+    ignored: List[str] = Field(
+        default_factory=list,
+        description="Files git ignores that the dialog said are deleted too.",
+    )
 
 
 class AutofixClaimRequest(BaseModel):
@@ -55,6 +65,9 @@ class AutofixClaimRequest(BaseModel):
     )
     # True when Auto-fix made the claim, which uses one of its rounds.
     auto: bool = False
+    # The pull request the work was read from; an Auto-fix claim must name it.
+    repo: Optional[str] = Field(None, max_length=200)
+    number: Optional[int] = Field(None, ge=1)
 
 
 class SummaryRequest(BaseModel):
@@ -153,7 +166,10 @@ async def git_autofix(
     http_request: Request,
     db: ChatDatabase = Depends(get_db),
 ):
-    """Turn Auto-fix on or off for the branch; turning it on needs confirmation."""
+    """Turn Auto-fix on or off; turning it on needs confirmation on the PC running GAIA."""
+    if body.enabled:
+        # A standing rule to change and push code; anyone may still turn it off.
+        require_local_pc(http_request)
     # Saved settings only, so it works while GAIA is busy: that is when it must stop.
     result = await _read(
         session_repo.set_autofix,
@@ -162,6 +178,7 @@ async def git_autofix(
         body.root,
         body.enabled,
         body.confirmed,
+        (body.repo, body.number) if body.repo and body.number else None,
     )
     if body.enabled:
         audit_approval(http_request, f"Auto-fix turned on in chat {session_id}")
@@ -182,6 +199,7 @@ async def git_autofix_claim(
         body.root,
         body.keys,
         body.auto,
+        (body.repo, body.number) if body.repo and body.number else None,
     )
 
 
@@ -250,7 +268,7 @@ async def git_trust(
 @router.post("/api/sessions/{session_id}/git/worktree/remove")
 async def git_remove_worktree(
     session_id: str,
-    body: _Confirmed,
+    body: RemoveWorktreeRequest,
     http_request: Request,
     db: ChatDatabase = Depends(get_db),
 ):
@@ -263,6 +281,7 @@ async def git_remove_worktree(
         _session(db, session_id),
         body.root,
         body.confirmed,
+        body.ignored,
     )
 
 

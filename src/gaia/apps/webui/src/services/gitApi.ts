@@ -32,18 +32,24 @@ export async function getPullRequest(sessionId: string, root: string): Promise<P
     return apiFetch('GET', `${gitPath(sessionId)}/pr?${query({ root })}`);
 }
 
-/** Turn Auto-fix on or off for this branch's pull request; turning it on needs the user's confirm. */
-export async function setAutoFix(sessionId: string, root: string, enabled: boolean): Promise<{ enabled: boolean }> {
-    return apiFetch('POST', `${gitPath(sessionId)}/autofix`, { root, enabled, confirmed: enabled });
+/** Turn Auto-fix on for *pr*, the pull request the user was shown and confirmed; it works on no other. */
+export async function turnAutoFixOn(sessionId: string, root: string, pr: { repo: string; number: number }): Promise<{ enabled: boolean }> {
+    return apiFetch('POST', `${gitPath(sessionId)}/autofix`, { root, enabled: true, confirmed: true, repo: pr.repo, number: pr.number });
+}
+
+export async function turnAutoFixOff(sessionId: string, root: string): Promise<{ enabled: boolean }> {
+    return apiFetch('POST', `${gitPath(sessionId)}/autofix`, { root, enabled: false });
 }
 
 /**
  * Mark *keys* as being handled now, so the same work is never sent to GAIA twice.
- * Only an Auto-fix claim (*auto*) uses one of its rounds.
+ * Only an Auto-fix claim uses one of its rounds; it names the pull request it acts on (*autoFor*).
  * The reply's `keys` are the ones this call took; another window may hold the rest.
  */
-export async function claimAutoFix(sessionId: string, root: string, keys: string[], auto = false): Promise<{ claimed: boolean; rounds: number; keys: string[] }> {
-    return apiFetch('POST', `${gitPath(sessionId)}/autofix/claim`, { root, keys, auto });
+export async function claimAutoFix(sessionId: string, root: string, keys: string[], autoFor?: { repo: string; number: number }): Promise<{ claimed: boolean; rounds: number; keys: string[] }> {
+    return apiFetch('POST', `${gitPath(sessionId)}/autofix/claim`, {
+        root, keys, auto: !!autoFor, ...(autoFor ? { repo: autoFor.repo, number: autoFor.number } : {}),
+    });
 }
 
 /** Give back *keys* whose prompt never reached GAIA, so the next read can claim them again. */
@@ -61,8 +67,9 @@ export async function trustRepo(sessionId: string, root: string): Promise<{ root
     return apiFetch('POST', `${gitPath(sessionId)}/trust`, { root, confirmed: true });
 }
 
-export async function removeWorktree(sessionId: string, root: string): Promise<{ branch: string; repo: string }> {
-    return apiFetch('POST', `${gitPath(sessionId)}/worktree/remove`, { root, confirmed: true });
+/** *ignored* are the files the user was told go with it; the server refuses if there are others. */
+export async function removeWorktree(sessionId: string, root: string, ignored: string[]): Promise<{ branch: string; repo: string }> {
+    return apiFetch('POST', `${gitPath(sessionId)}/worktree/remove`, { root, confirmed: true, ignored });
 }
 
 export async function getGitSummary(sessionIds: string[]): Promise<{ sessions: Record<string, GitHead> }> {

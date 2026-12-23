@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -48,10 +49,15 @@ _SAFE_DIFF = [
     "--no-color",
     "--src-prefix=a/",
     "--dst-prefix=b/",
+    # A submodule is named, never entered: its own config was not checked.
+    "--ignore-submodules=dirty",
+    "--submodule=short",
 ]
 _EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 _WORK_SOURCES = {"added", "working_folder", "approved", "allowed_paths"}
 _MAX_FILES = 300
+# A worktree of a large repository writes every one of its files.
+_CHECKOUT_TIMEOUT_S = 600
 _MAX_DIFF_CHARS = 400_000
 _COUNT_UNTRACKED_BYTES = 512_000
 _NUL = "\x00"
@@ -75,6 +81,7 @@ _GITHUB = re.compile(r"github\.com[:/]+([^/\s]+)/([^/\s]+?)(?:\.git)?/?$", re.I)
 _RESERVED = {"con", "prn", "aux", "nul"} | {
     f"{d}{n}" for d in ("com", "lpt") for n in range(1, 10)
 }
+_OWN_REMOTES = ("upstream", "origin")
 _OPERATIONS = (
     ("rebase-merge", "rebase"),
     ("rebase-apply", "rebase"),
@@ -88,14 +95,14 @@ _PR_FIELDS = (
     "headRefName,baseRefName,headRepositoryOwner,isCrossRepository,"
     "statusCheckRollup,additions,deletions,changedFiles,updatedAt,headRefOid,author"
 )
-_AUTHOR = "author { login __typename } authorAssociation body url"
+_AUTHOR = "author { login __typename } authorAssociation viewerDidAuthor body url"
 _FEEDBACK_QUERY = (
     "query($owner: String!, $name: String!, $number: Int!) {"
     " repository(owner: $owner, name: $name) { pullRequest(number: $number) {"
     f" comments(last: 50) {{ nodes {{ id {_AUTHOR} createdAt isMinimized }} }}"
     f" reviews(last: 30) {{ nodes {{ id {_AUTHOR} state submittedAt }} }}"
     " reviewThreads(last: 50) { nodes { id isResolved isOutdated path line"
-    f" comments(first: 20) {{ nodes {{ id {_AUTHOR} createdAt }} }} }} }}"
+    f" comments(last: 20) {{ nodes {{ id {_AUTHOR} createdAt }} }} }} }}"
     " } } }"
 )
 
@@ -214,10 +221,12 @@ def _git(
     )
 
 
-def _git_write(root: str, *args: str) -> str:
+def _git_write(root: str, *args: str, timeout: float = session_git._TIMEOUT_S) -> str:
     # No write here may run the repository's hooks unasked.
     return session_git._run(
-        [session_git._git_exe(), "-c", f"core.hooksPath={os.devnull}", *args], root
+        [session_git._git_exe(), "-c", f"core.hooksPath={os.devnull}", *args],
+        root,
+        timeout=timeout,
     )
 
 
@@ -324,6 +333,7 @@ def _parse_status(out: str) -> Tuple[Dict[str, str], List[Dict[str, Any]]]:
         else:
             change = "modified"
         entry = _file(path, change, xy[0] != ".", xy[1] != ".")
+        entry["submodule"] = fields[2].startswith("S")
         entry["old_path"] = old_path
         files.append(entry)
     return head, files
@@ -339,6 +349,7 @@ def _file(path: str, change: str, staged: bool, unstaged: bool) -> Dict[str, Any
         "additions": None,
         "deletions": None,
         "from_chat": False,
+        "submodule": False,
     }
 
 
@@ -376,6 +387,11 @@ def _line_count(path: Path) -> Optional[int]:
     if b"\x00" in data[:8192]:
         return None
     return data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
+
+
+def _main_root(common_dir: Path) -> Path:
+    """The main checkout of a repository, or its git folder when it has none (bare)."""
+    return common_dir.parent if common_dir.name == ".git" else common_dir
 
 
 def _git_dirs(root: str) -> Tuple[Path, Path]:
@@ -423,7 +439,8 @@ def _base(root: str, remotes: List[Dict[str, Any]]) -> Optional[Dict[str, str]]:
             f"refs/remotes/{name}/HEAD",
             ok=(0, 1),
         )
-        if ref:
+        # A default branch renamed on the remote leaves its HEAD on a ref that is gone.
+        if ref and _ref_exists(root, f"refs/remotes/{ref}"):
             return {"ref": ref, "branch": ref.split("/", 1)[1]}
         for branch in ("main", "master"):
             if _ref_exists(root, f"refs/remotes/{name}/{branch}"):
@@ -526,6 +543,8 @@ def _repo_status(
         "--branch",
         "-z",
         "--untracked-files=all",
+        # Never enter a submodule: its own config was not checked.
+        "--ignore-submodules=dirty",
         "--",
         *specs,
     )
@@ -580,7 +599,7 @@ def _repo_status(
         base_state = {**base, "ahead": base_ahead, "behind": base_behind}
     git_dir, common_dir = _git_dirs(root)
     linked = _key(str(git_dir)) != _key(str(common_dir))
-    main_root = str(common_dir.parent)
+    main_root = str(_main_root(common_dir)) if linked else root
     push_remote = (
         None if detached else _push_remote(root, branch, published, upstream, remotes)
     )
@@ -593,9 +612,10 @@ def _repo_status(
         subject, when = _git(root, "log", "-1", "--format=%s%x00%ct").split(_NUL)
         last = {"sha": sha, "subject": subject, "at": int(when)}
     managed = any(_key(w["path"]) == _key(root) for w in _managed_worktrees(db))
+    ignored = _ignored_files(root) if managed else []
     return {
         "root": root,
-        "name": Path(main_root).name if linked else Path(root).name,
+        "name": Path(main_root).name.removesuffix(".git"),
         "branch": sha if detached else branch,
         "detached": detached,
         "initial": initial,
@@ -611,7 +631,13 @@ def _repo_status(
         "github": github,
         "gh": program_on_path("gh") is not None,
         "operation": _operation(git_dir),
-        "worktree": {"linked": linked, "main_root": main_root, "managed": managed},
+        "worktree": {
+            "linked": linked,
+            "main_root": main_root,
+            "managed": managed,
+            # Removing the worktree deletes these too, so the user is shown them.
+            "ignored": ignored,
+        },
         "last_commit": last,
         "files": shown,
         "more": len(files) - len(shown),
@@ -624,6 +650,21 @@ def _repo_status(
         },
         "pr_seen": _pr_seen(root, branch),
     }
+
+
+def _ignored_files(root: str) -> List[str]:
+    """Files and folders in *root* that git ignores, single files first."""
+    out = _git(
+        root,
+        "status",
+        "--porcelain",
+        "-z",
+        "--ignored",
+        "--untracked-files=normal",
+        "--ignore-submodules=dirty",
+    )
+    found = [tok[3:] for tok in out.split(_NUL) if tok.startswith("!! ")]
+    return sorted(found, key=lambda p: (p.endswith("/"), p.lower()))
 
 
 def _pr_seen(root: str, branch: str) -> Optional[Dict[str, Any]]:
@@ -642,14 +683,26 @@ def status(db: ChatDatabase, session: Dict[str, Any]) -> Dict[str, Any]:
             "reason": "git_missing",
             "repos": [],
             "untrusted": [],
+            "failed": [],
         }
-    repos, untrusted = [], []
+    repos, untrusted, failed = [], [], []
     for root, info in chat_repos(db, session).items():
         if needs_trust(db, root):
             untrusted.append({"root": root, "name": Path(root).name})
-        else:
+            continue
+        try:
             repos.append(_repo_status(db, root, info))
-    return {"available": True, "reason": None, "repos": repos, "untrusted": untrusted}
+        except GitActionError as e:
+            # Named beside the others, so one broken repository hides none of them.
+            logger.warning("Could not read the git state of %s: %s", root, e)
+            failed.append({"root": root, "name": Path(root).name, "error": str(e)})
+    return {
+        "available": True,
+        "reason": None,
+        "repos": repos,
+        "untrusted": untrusted,
+        "failed": failed,
+    }
 
 
 # ── diff ────────────────────────────────────────────────────────────────
@@ -905,12 +958,16 @@ def _find_pr(
 ) -> Optional[Dict[str, Any]]:
     """The pull request whose head is *branch* in one of this checkout's remotes.
 
-    *pushed_to* is the GitHub repository this branch is pushed to.
+    *pushed_to* is the GitHub repository this branch is pushed to. It is asked
+    before remotes added for other people's work.
     """
     gh = _gh()
     pusher = (pushed_to or "").split("/")[0].lower()
     owners = {r["slug"].split("/")[0].lower() for r in remotes if r["slug"]}
-    for slug in dict.fromkeys(r["slug"] for r in remotes if r["slug"]):
+    named = [r["slug"] for r in remotes if r["slug"] and r["name"] in _OWN_REMOTES]
+    rest = [r["slug"] for r in remotes if r["slug"]]
+    first = [pushed_to] if pushed_to in rest else []
+    for slug in dict.fromkeys([*named, *first, *rest]):
         proc = session_git._exec(
             [
                 gh,
@@ -993,13 +1050,29 @@ def _author(node: Dict[str, Any]) -> Tuple[str, bool]:
     if who.get("__typename") == "Bot":
         # A workflow can quote text anyone wrote, so a bot never directs work unattended.
         return login, False
-    return login, node.get("authorAssociation") in _TRUSTED_ASSOCIATIONS
+    # The signed-in user's own words, which from a fork carry no association.
+    mine = node.get("viewerDidAuthor") is True
+    return login, mine or node.get("authorAssociation") in _TRUSTED_ASSOCIATIONS
 
 
 def _capped(text: str) -> str:
     if len(text) <= _FEEDBACK_BODY_MAX:
         return text
     return text[: _FEEDBACK_BODY_MAX - 1] + "…"
+
+
+def _thread_body(said: List[str]) -> str:
+    """A thread's comments as one text; past the limit the oldest go, never the newest."""
+    kept: List[str] = []
+    room = _FEEDBACK_BODY_MAX
+    for text in reversed(said):
+        if kept and len(text) + 1 > room:
+            break
+        kept.insert(0, text)
+        room -= len(text) + 1
+    if len(kept) < len(said) and room >= 2:
+        kept.insert(0, "…")
+    return "\n".join(kept)
 
 
 def _feedback_item(
@@ -1082,8 +1155,8 @@ def _feedback(root: str, pr: Dict[str, Any]) -> List[Dict[str, Any]]:
         comments = [c for c in nodes if (c.get("body") or "").strip()]
         if thread.get("isResolved") or not comments or answered(comments[-1]):
             continue
-        body = "\n".join(
-            f"{_author(c)[0]}: {(c.get('body') or '').strip()}" for c in comments
+        body = _thread_body(
+            [f"{_author(c)[0]}: {(c.get('body') or '').strip()}" for c in comments]
         )
         first = comments[0]
         items.append(
@@ -1109,6 +1182,10 @@ def _feedback(root: str, pr: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 def _autofix_key(session_id: str, root: str, branch: str) -> str:
     return json.dumps([session_id, _key(root), branch])
+
+
+def _pr_id(repo: str, number: int) -> str:
+    return f"{repo.lower()}#{number}"
 
 
 def _autofix_entries(db: ChatDatabase) -> Dict[str, Dict[str, Any]]:
@@ -1138,6 +1215,7 @@ def _autofix_entry(
         "enabled": bool(entry and entry.get("enabled")),
         "handled": list((entry or {}).get("handled") or []),
         "rounds": int((entry or {}).get("rounds") or 0),
+        "pr": (entry or {}).get("pr"),
     }
 
 
@@ -1148,6 +1226,9 @@ def _autofix_view(
 ) -> Dict[str, Any]:
     """Whether Auto-fix is on, and the one thing it should fix next, if any."""
     enabled, rounds = entry["enabled"], entry["rounds"]
+    if pr is not None and entry["pr"] != _pr_id(pr["repo"], pr["number"]):
+        # The user agreed to another pull request; this one never inherits the switch.
+        enabled = False
     view: Dict[str, Any] = {
         "enabled": enabled,
         "next": None,
@@ -1190,24 +1271,33 @@ def set_autofix(
     root: str,
     enabled: bool,
     confirmed: bool,
+    pr: Optional[Tuple[str, int]] = None,
 ) -> Dict[str, Any]:
     """Turn Auto-fix on or off for the branch checked out in *root*.
 
-    Turning it on is a standing rule, so it needs ``confirmed``. Its rounds
+    *pr* is the repository and number of the pull request the user was shown;
+    Auto-fix works on that one only. Turning it on is a standing rule, so it needs ``confirmed``. Its rounds
     start over and a check or conflict still failing is tried again; comments
     GAIA was already sent are not sent twice.
     """
     what = "Auto-fix was not turned on" if enabled else "Auto-fix was not turned off"
     if enabled and not confirmed:
         raise GitActionError(f"{what}: it was not confirmed.")
+    if enabled and pr is None:
+        raise GitActionError(f"{what}: the request names no pull request.")
     root, _info = _require_repo(db, session, root)
     key = _autofix_key(session["id"], root, _current_branch(root, what))
     with _SETTINGS_LOCK:
         entries = _autofix_entries(db)
-        if enabled:
+        if enabled and pr is not None:
             sent = (entries.get(key) or {}).get("handled") or []
             kept = [k for k in sent if not k.startswith(_AUTOFIX_STATE_KEYS)]
-            entries[key] = {"enabled": True, "handled": kept, "rounds": 0}
+            entries[key] = {
+                "enabled": True,
+                "handled": kept,
+                "rounds": 0,
+                "pr": _pr_id(*pr),
+            }
         elif key in entries:
             entries[key]["enabled"] = False
         _save_autofix(db, entries)
@@ -1221,11 +1311,13 @@ def claim_autofix(
     root: str,
     keys: List[str],
     auto: bool = False,
+    pr: Optional[Tuple[str, int]] = None,
 ) -> Dict[str, Any]:
     """Mark *keys* handled, so neither Auto-fix nor the user is sent them again.
 
     An Auto-fix claim (*auto*) uses one of its rounds; the user's own click does
-    not. Off or at its limit, an Auto-fix claim takes nothing.
+    not. Off, at its limit or for another pull request (*pr*) than the one the user
+    confirmed, an Auto-fix claim takes nothing.
     """
     what = "Nothing was marked handled"
     root, _info = _require_repo(db, session, root)
@@ -1237,7 +1329,12 @@ def claim_autofix(
         new = [k for k in dict.fromkeys(keys) if k not in handled]
         rounds = int(entry.get("rounds") or 0)
         # The limit and the off switch hold here, whatever a window last read.
-        if auto and (not entry.get("enabled") or rounds >= AUTOFIX_LIMIT):
+        if auto and (
+            not entry.get("enabled")
+            or rounds >= AUTOFIX_LIMIT
+            or pr is None
+            or entry.get("pr") != _pr_id(*pr)
+        ):
             return {"claimed": 0, "keys": [], "rounds": rounds}
         entry["handled"] = (handled + new)[-_AUTOFIX_HANDLED_MAX:]
         entry["rounds"] = rounds + 1 if auto and new else rounds
@@ -1425,6 +1522,10 @@ def discard_hunk(
     entry = next((f for f in state["files"] if f["path"] == path), None)
     if entry is None:
         raise GitActionError(f"{what}: {path} has no uncommitted change.")
+    if entry["submodule"]:
+        raise GitActionError(
+            f"{what}: {path} is a submodule; which commit it is on is changed in it."
+        )
     if entry["staged"] or entry["change"] not in ("modified", "deleted"):
         raise GitActionError(
             f"{what}: {path} is new, staged or in conflict, so there is no "
@@ -1508,10 +1609,26 @@ def create_worktree(db: ChatDatabase, repo: str, branch: str) -> Tuple[str, str]
         )
     main_root = common_dir.parent
     path = main_root.parent / f"{main_root.name}.worktrees" / _slug(branch)
-    if path.exists():
-        raise GitActionError(f"{what}: {path} already exists.")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    _git_write(root, "worktree", "add", "-b", branch, str(path), "HEAD")
+    # Made here, each failing if it exists, so a failure undoes only what is ours.
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.mkdir()
+    except FileExistsError as e:
+        raise GitActionError(f"{what}: {path} already exists.") from e
+    except OSError as e:
+        raise GitActionError(f"{what}: {path} could not be made: {e}") from e
+    made = None
+    try:
+        _git_write(root, "branch", "--no-track", branch, "HEAD")
+        made = branch
+        _git_write(
+            root,
+            *("worktree", "add", str(path), branch),
+            timeout=_CHECKOUT_TIMEOUT_S,
+        )
+    except GitActionError as e:
+        left = _undo_worktree(str(main_root), path, made)
+        raise GitActionError(f"{what}: {e}{left}") from e
     with _SETTINGS_LOCK:
         known = [
             w for w in _managed_worktrees(db) if _key(w["path"]) != _key(str(path))
@@ -1521,6 +1638,37 @@ def create_worktree(db: ChatDatabase, repo: str, branch: str) -> Tuple[str, str]
     logger.info("Created worktree %s on %s", path, branch)
     inside = _rel(str(target), root)
     return str(path), str(path if inside == "." else path / inside)
+
+
+def _undo_worktree(repo: str, path: Path, branch: Optional[str]) -> str:
+    """Clear what a failed attempt made; returns what could not be cleared.
+
+    *path* and *branch* (None when it was never made) must be that attempt's own.
+    """
+    left = []
+    if branch is None:
+        try:
+            path.rmdir()
+        except OSError as e:
+            logger.warning("Could not remove the unused folder %s: %s", path, e)
+    else:
+        # Again once the folder is gone: the first try may fail on what is in it.
+        for _attempt in range(2):
+            try:
+                _git_write(repo, "worktree", "remove", "--force", "--force", str(path))
+                break
+            except GitActionError as e:
+                logger.warning("git could not remove the half-made %s: %s", path, e)
+                shutil.rmtree(path, ignore_errors=True)
+    if path.exists():
+        left.append(f"the folder {path}")
+    if branch is not None:
+        try:
+            _git_write(repo, "branch", "-D", branch)
+        except GitActionError as e:
+            logger.warning("Could not clear branch %s of %s: %s", branch, repo, e)
+            left.append(f"the branch {branch}")
+    return f" Remove {' and '.join(left)} before trying again." if left else ""
 
 
 def discard_worktree(db: ChatDatabase, path: str) -> None:
@@ -1543,9 +1691,17 @@ def _forget_worktree(db: ChatDatabase, path: str) -> None:
 
 
 def remove_worktree(
-    db: ChatDatabase, session: Dict[str, Any], root: str, confirmed: bool
+    db: ChatDatabase,
+    session: Dict[str, Any],
+    root: str,
+    confirmed: bool,
+    ignored: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    """Remove a worktree GAIA created; its branch and commits stay."""
+    """Remove a worktree GAIA created; its branch and commits stay.
+
+    *ignored* are the files git ignores that the user was told go with it; any
+    other one there refuses the removal, since nothing else holds a copy.
+    """
     what = "The worktree was not removed"
     root, state = _ready(db, session, root, confirmed, what)
     record = next(
@@ -1557,6 +1713,26 @@ def remove_worktree(
         raise GitActionError(
             f"{what}: it has {state['totals']['files']} uncommitted file(s). Commit "
             "or discard them first."
+        )
+    untold = [p for p in state["worktree"]["ignored"] if p not in (ignored or [])]
+    if untold:
+        raise GitActionError(
+            f"{what}: it holds files git ignores that would be deleted too: "
+            f"{', '.join(untold[:5])}{' and more' if len(untold) > 5 else ''}. "
+            "Open the dialog again to see them all."
+        )
+    if state["detached"] and not _git(
+        root,
+        "for-each-ref",
+        "--count=1",
+        "--contains",
+        "HEAD",
+        "--format=%(refname)",
+        *("refs/heads", "refs/remotes", "refs/tags"),
+    ):
+        raise GitActionError(
+            f"{what}: its last commit ({state['head']}) is on no branch or tag and would be "
+            "lost. Make a branch from it first."
         )
     _git_write(record["repo"], "worktree", "remove", root)
     _forget_worktree(db, root)
@@ -1590,7 +1766,7 @@ def quick_head(folder: str) -> Optional[Dict[str, Any]]:
                     raise GitActionError(f"{marker} does not name a git folder.")
                 git_dir = (root / text[len("gitdir:") :].strip()).resolve()
                 linked = git_dir.parent.name == "worktrees" and len(git_dir.parents) > 2
-                main_root = git_dir.parents[2] if linked else root
+                main_root = _main_root(git_dir.parents[1]) if linked else root
             else:
                 continue
             lines = (
@@ -1598,7 +1774,7 @@ def quick_head(folder: str) -> Optional[Dict[str, Any]]:
                 .read_text(encoding="utf-8", errors="replace")
                 .splitlines()
             )
-        except OSError as e:
+        except (OSError, ValueError) as e:
             raise GitActionError(f"Could not read the git folder of {root}: {e}") from e
         head = lines[0].strip() if lines else ""
         if not head:
@@ -1607,7 +1783,8 @@ def quick_head(folder: str) -> Optional[Dict[str, Any]]:
         branch = head[:7] if detached else head.split("refs/heads/", 1)[-1]
         return {
             "root": str(root),
-            "name": main_root.name,
+            "name": main_root.name.removesuffix(".git"),
+            "main_root": str(main_root),
             "branch": branch,
             "detached": detached,
             "linked": linked,

@@ -69,9 +69,30 @@ export function isAutomated(s: Session): boolean {
 export interface ListGroup {
     label: 'Needs you' | 'Pinned' | 'Repository' | RecencyGroup['label'];
     sessions: Session[];
-    /** For a 'Repository' group: the repository's name. */
+    /** For a 'Repository' group: the repository's name, with its folder when another shares it. */
     repo?: string;
+    /** For a 'Repository' group: its main checkout, which its worktrees share. */
+    repoRoot?: string;
 }
+
+/** The repository a chat works in: its main checkout and its name. */
+export interface ChatRepo {
+    root: string;
+    name: string;
+}
+
+/** Repositories by root, each under a name that tells it from the others shown. */
+function repoLabels(repos: ChatRepo[]): Map<string, string> {
+    const uses = new Map<string, number>();
+    for (const { name } of repos) uses.set(name, (uses.get(name) ?? 0) + 1);
+    return new Map(repos.map(({ root, name }) => {
+        const parent = root.split(/[\\/]/).filter(Boolean).slice(-2, -1)[0];
+        return [root, (uses.get(name) ?? 0) > 1 && parent ? `${parent}/${name}` : name];
+    }));
+}
+
+/** Chats older than this leave their repository's group for the dated ones. */
+const REPO_GROUP_DAYS = 7;
 
 /**
  * Needs you first, then pinned, then by recency. Eval and scheduled runs are
@@ -80,7 +101,7 @@ export interface ListGroup {
 export function groupSessionsForList(
     sessions: Session[],
     live: LiveRuns,
-    { showAutomated = false, now = new Date(), repoOf }: { showAutomated?: boolean; now?: Date; repoOf?: (id: string) => string | undefined } = {},
+    { showAutomated = false, now = new Date(), repoOf }: { showAutomated?: boolean; now?: Date; repoOf?: (id: string) => ChatRepo | undefined } = {},
 ): ListGroup[] {
     const visible = showAutomated ? sessions : sessions.filter((s) => !isAutomated(s));
     const byRecency = (a: Session, b: Session) => updatedAtMs(b) - updatedAtMs(a);
@@ -90,14 +111,22 @@ export function groupSessionsForList(
     const groups: ListGroup[] = [];
     if (needsYou.length) groups.push({ label: 'Needs you', sessions: needsYou });
     if (pinned.length) groups.push({ label: 'Pinned', sessions: pinned });
-    // Chats that work in a repository sit together under its name, the repository last worked in first.
-    const byRepo = new Map<string, Session[]>();
+    // This week's chats in a repository sit together under its name, the one last worked in first.
+    const since = new Date(now.getFullYear(), now.getMonth(), now.getDate() - REPO_GROUP_DAYS).getTime();
+    const byRepo = new Map<string, { repo: ChatRepo; list: Session[] }>();
+    const rest: Session[] = [];
     for (const s of [...others].sort(byRecency)) {
-        const repo = repoOf?.(s.id);
-        if (repo) byRepo.set(repo, [...(byRepo.get(repo) ?? []), s]);
+        const repo = updatedAtMs(s) >= since ? repoOf?.(s.id) : undefined;
+        if (!repo) {
+            rest.push(s);
+            continue;
+        }
+        const group = byRepo.get(repo.root) ?? { repo, list: [] };
+        group.list.push(s);
+        byRepo.set(repo.root, group);
     }
-    for (const [repo, list] of byRepo) groups.push({ label: 'Repository', repo, sessions: list });
-    const rest = others.filter((s) => !repoOf?.(s.id));
+    const labels = repoLabels([...byRepo.values()].map((g) => g.repo));
+    for (const [root, { repo, list }] of byRepo) groups.push({ label: 'Repository', repo: labels.get(root) ?? repo.name, repoRoot: root, sessions: list });
     return [...groups, ...groupSessionsByRecency(rest, now)];
 }
 

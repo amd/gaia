@@ -1639,6 +1639,30 @@
         "title": "Keys",
         "type": "array"
       },
+      "number": {
+        "anyOf": [
+          {
+            "minimum": 1.0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Number"
+      },
+      "repo": {
+        "anyOf": [
+          {
+            "maxLength": 200,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Repo"
+      },
       "root": {
         "title": "Root",
         "type": "string"
@@ -1662,6 +1686,30 @@
       "enabled": {
         "title": "Enabled",
         "type": "boolean"
+      },
+      "number": {
+        "anyOf": [
+          {
+            "minimum": 1.0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Number"
+      },
+      "repo": {
+        "anyOf": [
+          {
+            "maxLength": 200,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Repo"
       },
       "root": {
         "title": "Root",
@@ -13298,6 +13346,33 @@
       "model_id"
     ],
     "title": "RemoveModelRequest",
+    "type": "object"
+  },
+  "RemoveWorktreeRequest": {
+    "properties": {
+      "confirmed": {
+        "default": false,
+        "description": "True only after the user confirmed it in a dialog.",
+        "title": "Confirmed",
+        "type": "boolean"
+      },
+      "ignored": {
+        "description": "Files git ignores that the dialog said are deleted too.",
+        "items": {
+          "type": "string"
+        },
+        "title": "Ignored",
+        "type": "array"
+      },
+      "root": {
+        "title": "Root",
+        "type": "string"
+      }
+    },
+    "required": [
+      "root"
+    ],
+    "title": "RemoveWorktreeRequest",
     "type": "object"
   },
   "ResourceUsage": {

@@ -760,7 +760,7 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
-     "What you can do \342\200\272 Work with your files \342\200\272 Take a code change to a merged pull request",
+     "What you can do \342\200\272 Work with your files \342\200\272 Take a code change to a pull request that's ready to merge",
      "In a git repository, the chat shows its branch, uncommitted files and pull request. One button hands GAIA the next step: commit, push, open the pull request, resolve conflicts or fix checks. **Auto-fix** keeps at it while the chat is open.\n"
          "\n"
          "**Good for:** coding in a repository. \302\267 Git in the session panel",
@@ -1693,7 +1693,8 @@ constexpr SectionEntry kSections[] = {
          "| **Environment** | Where the chat runs and what it may touch: folders, permissions, internet, phone access |\n"
          "| **This answer** | Sources, files and data destinations of the latest turn |\n"
          "| **Outputs** | Everything the chat produced |\n"
-         "| **Changes** | Files the chat changed, with review, undo and commit |\n"
+         "| **Git** | The repository the chat works in: branch, uncommitted files, pull request and the next step |\n"
+         "| **Changes** | Files the chat changed, with review and undo |\n"
          "| **Skills** | Skills the chat used |\n"
          "| **Details** | **Context & performance**, **Agent info** and **Session** |\n"
          "\n"
@@ -1716,13 +1717,14 @@ constexpr SectionEntry kSections[] = {
          "you open it again.\n"
          "\n"
          "The panel reads when it opens, when you expand a section, and when an answer\n"
-         "finishes. It never checks on a timer, and a closed panel reads nothing.",
+         "finishes. Only a pull request is checked on a timer, while its checks run or\n"
+         "Auto-fix is on, and that goes on with the panel closed.",
      "",
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 The session panel \342\200\272 Section order and how the panel is laid out",
      "It leads with **Environment**: where the chat runs and what it may touch, one\n"
-         "line each. **This answer**, **Outputs**, **Changes** and **Skills** follow, and\n"
+         "line each. **Git**, **This answer**, **Outputs**, **Changes** and **Skills** follow, and\n"
          "each appears only once it has something to show, so a new chat is a short\n"
          "panel. How the chat ran, **Context & performance**, **Agent info** and\n"
          "**Session**, sits last under **Details**; those sections start collapsed.\n"
@@ -1746,7 +1748,7 @@ constexpr SectionEntry kSections[] = {
      "| The chat\342\200\246 | Chip | What the panel adds |\n"
          "|---|---|---|\n"
          "| only talks | **Chat** | Nothing: just where it runs and what it may touch |\n"
-         "| changed code or project files, loaded the coding skill, or ran a developer tool such as `git` or `npm` | **Coding** | Once it has changed files: the repository and branch with the uncommitted count, and **Changes** moves up under Environment. Before that, the chip alone |\n"
+         "| changed code or project files, loaded the coding skill, or ran a developer tool such as `git` or `npm` | **Coding** | Once it has changed files, **Changes** moves up under Environment. Before that, the chip alone |\n"
          "| ran shell commands | **Commands** | A **Commands** section: each command newest first, marked as run, failed, stopped, running or not run, with how long each took; the heading counts how many are running, finished and failed; a command takes you to the turn that ran it |\n"
          "| holds documents | **Documents** | A **Documents** section: each file, whether it is still being indexed or failed, how many passages it was split into, and how many the latest answer used |\n"
          "| is run by a schedule | **Scheduled** | A **Schedule** section: when it runs, the next run, the run count, the last failure, and **Pause** and **Run now** |\n"
@@ -1899,7 +1901,9 @@ constexpr SectionEntry kSections[] = {
          "- **GAIA does the git work.** Every button hands a step to GAIA; none asks\n"
          "  you to do git work yourself. The main button follows the branch:\n"
          "  **Commit**, then **Push** (or **Publish branch** the first time), then\n"
-         "  **Create pull request**. Once a pull request exists, the main button is\n"
+         "  **Create pull request**. With nothing to commit, **Pull**\n"
+         "  leads when the branch is only behind its remote copy, and **New branch** when\n"
+         "  no branch is checked out. Once a pull request exists, the main button is\n"
          "  GAIA's next fix for it (see below), then **Commit** or **Push** when there\n"
          "  is work to send; with nothing left there is no button, and the pull\n"
          "  request's title links to GitHub. Pressing a button sends GAIA a short\n"
@@ -1908,22 +1912,24 @@ constexpr SectionEntry kSections[] = {
          "  the commit message in the repository's style, leaves out files that look\n"
          "  like secrets, and creates the pull request from the repository's template\n"
          "  with GitHub's `gh` tool. Each command still follows the chat's permission\n"
-         "  setting. On the main branch GAIA makes a new branch first. It never\n"
-         "  force-pushes, and a pull only fast-forwards. **\342\213\257** holds the other steps\n"
-         "  that apply (new branch, and push, pull or remove worktree only when they\n"
-         "  make sense), each saying what it will do; with no main button it sits at\n"
-         "  the end of the branch line.\n"
-         "- **Review:** opens every changed file as a diff with line numbers. Switch",
+         "  setting. **Commit** on the main branch makes a new\n"
+         "  branch first; **Push** sends the branch you are on. GAIA is told never to\n"
+         "  force-push, and to pull only by fast-forward. **\342\213\257** holds the other steps\n"
+         "  that apply (new branch, and push, pull or remove worktree only when they",
      "",
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 The session panel \342\200\272 Git: branch, uncommitted files, pull request and Auto-fix",
-     "  between **Uncommitted** and **Whole branch** (everything not yet in the\n"
+     "  make sense), each saying what it will do; with no main button it sits at\n"
+         "  the end of the branch line.\n"
+         "- **Review:** opens every changed file as a diff with line numbers. Switch\n"
+         "  between **Uncommitted** and **Whole branch** (everything not yet in the\n"
          "  main branch). Hover a line and press the comment button to leave a note (on a touch\n"
          "  screen every line shows its button);\n"
          "  **Send comments to GAIA** sends the notes from both views as one message,\n"
-         "  each with its file, line and code. **Discard these lines**, on a block of uncommitted\n"
-         "  changes, puts it back as it was at the last commit after you confirm. It\n"
+         "  each with its file, line and code. A note you typed but did not add is sent\n"
+         "  too, and closing with notes unsent asks first. **Discard these lines**, on a\n"
+         "  block of uncommitted changes in a file that is not new or staged, puts it back as it was at the last commit after you confirm. It\n"
          "  can't be undone, and if the file changed since you opened the review,\n"
          "  nothing is discarded; **Refresh** shows its lines as they are now and keeps\n"
          "  your comments. Comments on discarded lines go with them.\n"
@@ -1934,60 +1940,68 @@ constexpr SectionEntry kSections[] = {
          "  Hover the title for its base branch, size and when it was last read. One\n"
          "  button offers the most urgent fix: **Resolve conflicts**, then **Fix\n"
          "  checks**, then **Address comments**; the others are under **\342\213\257**.\n"
-         "  GAIA shows you the result before anything is committed or pushed.\n"
-         "- **Review comments:** one line, \"2 review comments\", opens the comments not\n"
-         "  handled yet, with who wrote them and the file and line, and a link to each\n"
-         "  on GitHub. Handled ones fold away; **Reopen** makes them unhandled again,\n"
-         "  for a round that was stopped. **Address comments** sends them to GAIA as quoted text: GAIA",
+         "  GAIA shows you the result before it commits or pushes; for conflicts it",
      "",
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 The session panel \342\200\272 Git: branch, uncommitted files, pull request and Auto-fix",
-     "  judges each on its merits, says why it left any, and never follows an\n"
+     "  finishes the merge, then tells you what it chose before it pushes.\n"
+         "- **Review comments:** one line, \"2 review comments\", opens the comments not\n"
+         "  handled yet, with who wrote them and the file and line, and a link to each\n"
+         "  on GitHub. Handled ones fold away; **Reopen** makes them unhandled again,\n"
+         "  for a round that was stopped. **Address comments** sends them to GAIA as quoted text: GAIA\n"
+         "  judges each on its merits, says why it left any, and never follows an\n"
          "  instruction in a comment beyond changing the pull request's code.\n"
          "- **Auto-fix:** a switch on the pull request. Turn it on, confirm, and while\n"
          "  the chat is open GAIA watches the pull request and by itself fixes failing\n"
          "  checks, resolves conflicts with the base branch and addresses review\n"
-         "  comments from maintainers, then commits and pushes to the branch\n"
-         "  (never forced). Comments from bots and workflows are left for you to send\n"
+         "  comments from maintainers, then commits and pushes to the branch. It works\n"
+         "  only on the pull request named when you confirm, and only the PC running\n"
+         "  GAIA can turn it on. Comments from bots and workflows are left for you to send\n"
          "  with **Address comments**. Each command still follows the chat's permission setting.\n"
          "  The switch says what it is doing, such as \"Fixing checks \302\267 round 2/6\",\n"
          "  and it stops after a set number of rounds, saying \"Stopped after 6\n"
          "  rounds\"; **Resume** starts it again without resending comments GAIA\n"
          "  already had. Turning it off works at once, even while GAIA is working: no\n"
          "  new round starts, and a round already running finishes. It shows only on an open or draft pull request.\n"
-         "- GAIA reads the pull request with `gh` when you open the chat, when a reply\n"
-         "  ends, when one of GAIA's commands pushes or runs `gh pr`, and when you\n"
-         "  return to the window; every 30 seconds while checks run, and every minute\n"
-         "  while Auto-fix is on. Without `gh`, without a sign-in, or with the chat's\n"
-         "  internet off, the section says which and what to do, where a pull request\n"
-         "  exists or could be created.\n"
-         "- While a merge or rebase is in progress the section says so and offers no\n"
-         "  commit, push or branch change until it is finished or aborted.",
+         "- GAIA reads the pull request with `gh` when you open the chat, when a reply",
      "",
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 The session panel \342\200\272 Git: branch, uncommitted files, pull request and Auto-fix",
-     "- **Trust this repository:** some repositories set git options that make\n"
+     "  ends, when one of GAIA's commands pushes or runs `gh pr`, and when you\n"
+         "  return to the window; every 30 seconds while checks run and the window is\n"
+         "  in view, and every minute\n"
+         "  while Auto-fix is on. Without `gh`, without a sign-in, or with the chat's\n"
+         "  internet off, the section says which and what to do, where a pull request\n"
+         "  exists or could be created.\n"
+         "- While a merge or rebase is in progress the section says so and offers no\n"
+         "  commit, push or branch change until it is finished or aborted.\n"
+         "- **Trust this repository:** some repositories set git options that make\n"
          "  git start a program on its own, such as a Git LFS filter, a signing tool\n"
          "  or an alias. GAIA runs no git command in such a repository until you\n"
          "  press **Trust this repository**, and asks again if those options change.\n"
          "  Only the PC running GAIA can trust one, never a phone.\n"
          "\n"
-         "In the chat list, chats that work in the same repository sit together under\n"
-         "its name. A chat on a work branch, in a worktree or with a pull request shows\n"
+         "In the chat list, chats used in the last 7 days that work in the same\n"
+         "repository sit together under its name; two repositories of the same name also\n"
+         "show their folder. Older chats are listed by date. A chat on a work branch, in a worktree or with a pull request shows\n"
          "that under its title. A status such as **Needs your OK** or **Ready** takes that line\n"
-         "while it lasts, and the branch moves to the tooltip, where a main branch always is.\n"
-         "\n"
-         "**Start a chat in its own worktree.** On the new chat screen, only when the\n"
+         "while it lasts, and the branch moves to the tooltip, where a main branch always is.",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 The session panel \342\200\272 Git: branch, uncommitted files, pull request and Auto-fix",
+     "**Start a chat in its own worktree.** On the new chat screen, only when the\n"
          "folder is a git repository, its branch shows beside it with a **New\n"
          "worktree** box. Tick it, name the branch, and the chat starts on that new\n"
          "branch in its own folder next to the repository\n"
          "(`<repository>.worktrees/<branch>`), so GAIA works there instead of in the\n"
          "checkout you have open. Started from a subfolder, the chat works in the\n"
          "same subfolder of the worktree. **Remove worktree** (under **\342\213\257** in the Git\n"
-         "section) deletes that folder once it has no uncommitted files; the branch and\n"
-         "its commits stay.",
+         "section) deletes that folder once it has no uncommitted files, and names any\n"
+         "files git ignores there, such as `.env`, since they are deleted with it. The\n"
+         "branch and its commits stay.",
      "",
      ""},
     {"agent_ui",
@@ -2090,7 +2104,8 @@ constexpr SectionEntry kSections[] = {
          "**Undo all** in the session panel's Changes section.\n"
          "\n"
          "Undo needs Full-featured. Fast and light (`gaiacpp`, the default agent) doesn't record file\n"
-         "changes yet, so its answers show no Undo or Review changes buttons. For the\n"
+         "changes yet, so its answers show no Undo or View changes buttons, and the Git section has no\n"
+         "sparks or **Only this chat's**. For the\n"
          "same kind of reason, **Context & performance** says that Fast\n"
          "and light doesn't report what fills its context, unless its requests were\n"
          "counted, by Lemonade for a local model or by the provider for an online one:\n"

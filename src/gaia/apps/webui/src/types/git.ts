@@ -16,6 +16,8 @@ export interface GitFile {
     deletions: number | null;
     /** One of GAIA's file tools changed it in this chat. */
     from_chat: boolean;
+    /** Another repository inside this one; its own lines are not shown or changed here. */
+    submodule?: boolean;
 }
 
 export type CheckState = 'pass' | 'fail' | 'pending' | 'skipped' | 'neutral';
@@ -52,7 +54,13 @@ export interface GitRepoStatus {
     github: string | null;
     gh: boolean;
     operation: string | null;
-    worktree: { linked: boolean; main_root: string; managed: boolean };
+    worktree: {
+        linked: boolean;
+        main_root: string;
+        managed: boolean;
+        /** For a worktree GAIA made: files git ignores, which removing it deletes for good. */
+        ignored: string[];
+    };
     last_commit: { sha: string; subject: string; at: number } | null;
     files: GitFile[];
     more: number;
@@ -66,6 +74,8 @@ export interface GitStatus {
     repos: GitRepoStatus[];
     /** Repositories whose own git config names a program; not read until the user trusts them. */
     untrusted: { root: string; name: string }[];
+    /** Repositories git could not read, each with its reason. */
+    failed: { root: string; name: string; error: string }[];
 }
 
 export interface PrCheck {
@@ -154,6 +164,8 @@ export interface GitFileDiff {
 export interface GitHead {
     root: string;
     name: string;
+    /** The main checkout; every worktree of a repository shares it. */
+    main_root: string;
     branch: string;
     detached: boolean;
     linked: boolean;

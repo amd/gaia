@@ -13,10 +13,12 @@ import { Loader2, X } from 'lucide-react';
 import * as gitApi from '../../services/gitApi';
 import { requestErrorText } from '../../utils/requestErrors';
 import { useEscapeToClose } from '../../hooks/useEscapeToClose';
+import { useDialogFocus } from '../../hooks/useDialogFocus';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { useT } from '../../i18n/useT';
 import { visibleName } from '../CalendarApproval';
-import type { GitRepoStatus } from '../../types/git';
+import { refreshGit } from '../../stores/gitStore';
+import type { GitRepoStatus, PullRequest } from '../../types/git';
 
 interface ShellProps {
     title: string;
@@ -37,6 +39,7 @@ export function DialogShell({ title, note, run, danger, disabled, onRun, onClose
     useEscapeToClose(true, onClose, !running);
     const ref = useRef<HTMLDivElement>(null);
     useFocusTrap(ref, true);
+    useDialogFocus(ref, true);
 
     const go = async () => {
         setRunning(true);
@@ -97,15 +100,35 @@ interface DialogProps {
 
 export function RemoveWorktreeDialog({ sessionId, repo, onClose, onDone }: DialogProps) {
     const t = useT();
+    const ignored = repo.worktree.ignored ?? [];
     return (
         <DialogShell
             title={t('git.dlg.wt.title')}
-            note={<>{t('git.dlg.wt.note', { branch: repo.branch })} <Code>{repo.root}</Code></>}
+            note={(
+                <>
+                    <p>{t('git.dlg.wt.note', { branch: repo.branch })} <Code>{repo.root}</Code></p>
+                    {ignored.length > 0 && (
+                        <>
+                            <p>{t('git.dlg.wt.ignored')}</p>
+                            <ul className="git-dialog-list is-long" tabIndex={0} aria-label={t('git.dlg.wt.ignored')}>
+                                {/* All of them: agreeing deletes every one. */}
+                                {ignored.map((path) => <li key={path}><Code>{path}</Code></li>)}
+                            </ul>
+                        </>
+                    )}
+                </>
+            )}
             run={t('git.dlg.wt.run')}
             danger
             onRun={async () => {
-                const res = await gitApi.removeWorktree(sessionId, repo.root);
-                return t('git.done.wt', { branch: res.branch });
+                try {
+                    const res = await gitApi.removeWorktree(sessionId, repo.root, ignored);
+                    return t('git.done.wt', { branch: res.branch });
+                } catch (err) {
+                    // Refused because the folder changed: list what is in it now.
+                    await refreshGit(sessionId);
+                    throw err;
+                }
             }}
             onClose={onClose}
             onDone={onDone}
@@ -114,13 +137,14 @@ export function RemoveWorktreeDialog({ sessionId, repo, onClose, onDone }: Dialo
 }
 
 /** What Auto-fix will do on its own, said before it is turned on. */
-export function AutoFixDialog({ sessionId, repo, limit, onClose, onDone }: DialogProps & { limit: number }) {
+export function AutoFixDialog({ sessionId, repo, pr, limit, onClose, onDone }: DialogProps & { pr: PullRequest; limit: number }) {
     const t = useT();
     return (
         <DialogShell
             title={t('git.autofix.confirmTitle')}
             note={(
                 <>
+                    <p className="git-dialog-pr"><Code>{`${pr.repo}#${pr.number}`}</Code> <bdi>{visibleName(pr.title)}</bdi></p>
                     <p>{t('git.autofix.confirmLead')}</p>
                     <ul className="git-dialog-list">
                         <li>{t('git.autofix.confirmChecks')}</li>
@@ -132,7 +156,7 @@ export function AutoFixDialog({ sessionId, repo, limit, onClose, onDone }: Dialo
             )}
             run={t('git.autofix.confirmRun')}
             onRun={async () => {
-                await gitApi.setAutoFix(sessionId, repo.root, true);
+                await gitApi.turnAutoFixOn(sessionId, repo.root, pr);
                 return '';
             }}
             onClose={onClose}

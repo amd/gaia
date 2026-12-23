@@ -55,6 +55,17 @@ interface GitState {
 export const prKey = (sessionId: string, repo: Pick<GitRepoStatus, 'root' | 'branch'>) =>
     `${sessionId}\n${repo.root}\n${repo.branch}`;
 
+/**
+ * A repository git could not read this time stays as last read, its error beside it:
+ * dropping it would close a review being written on it.
+ */
+function keepUnread(before: GitStatus | undefined, now: GitStatus): GitStatus {
+    const failed = new Set((now.failed ?? []).map((f) => f.root));
+    const repos = [...now.repos];
+    (before?.repos ?? []).forEach((r, i) => { if (failed.has(r.root)) repos.splice(i, 0, r); });
+    return { ...now, repos };
+}
+
 const statusRead: Record<string, number> = {};
 /** Moves on when the app itself changes what a read would return, so an older reply is dropped. */
 const prEpoch: Record<string, number> = {};
@@ -76,7 +87,7 @@ export const useGitStore = create<GitState>((set, get) => ({
             const loaded = expectShape(await gitApi.getGitStatus(sessionId), (r) => Array.isArray(r.repos), 'git status');
             if (read !== statusRead[sessionId]) return;
             set((s) => ({
-                status: { ...s.status, [sessionId]: loaded },
+                status: { ...s.status, [sessionId]: keepUnread(s.status[sessionId], loaded) },
                 statusError: { ...s.statusError, [sessionId]: null },
             }));
         } catch (err) {
@@ -190,7 +201,8 @@ export function useGitStatus(sessionId: string): { status: GitStatus | null; err
 
 /** The chat touches exactly one repository, so a prompt need not say which. */
 export function isSoleRepo(status: GitStatus | null): boolean {
-    return !!status && status.repos.length + (status.untrusted?.length ?? 0) === 1;
+    if (!status) return false;
+    return new Set([...status.repos, ...(status.untrusted ?? []), ...(status.failed ?? [])].map((r) => r.root)).size === 1;
 }
 
 /** The repository a chat mainly works in: its folder's, which the backend lists first. */

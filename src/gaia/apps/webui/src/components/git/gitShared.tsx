@@ -22,7 +22,7 @@ import { visibleName } from '../CalendarApproval';
 import { finishedWork, isCodeFile } from '../session-panel/sessionFocus';
 import { sendToChat, type SendResult } from '../../utils/sendToChat';
 import type { MessageKey } from '../../i18n/registry';
-import type { AutoFixKind, AutoFixState, CheckState, GitChange, GitRepoStatus, PrFeedback, PrSeen, PrState, PullRequest } from '../../types/git';
+import type { AutoFixKind, AutoFixState, CheckState, GitChange, GitRepoStatus, PrFeedback, PrSeen, PrState, PullRequest, PullRequestRead } from '../../types/git';
 
 /** Added and removed line counts; colour is never the only signal, and a zero on either side is left out. */
 export function DiffStat({ additions, deletions }: { additions: number | null; deletions: number | null }) {
@@ -169,7 +169,7 @@ export function usePullRequestSync(sessionId: string, repo: GitRepoStatus | null
     const loadPr = useGitStore((s) => s.loadPr);
     const eligible = !!repo && canHavePr(repo);
     const key = repo ? prKey(sessionId, repo) : '';
-    const pending = useGitStore((s) => s.prs[key]?.read?.pr?.checks.state === 'pending');
+    const pending = useGitStore((s) => (s.prs[key]?.read?.pr?.checks.counts.pending ?? 0) > 0);
     const root = repo?.root;
     const branch = repo?.branch;
 
@@ -179,7 +179,8 @@ export function usePullRequestSync(sessionId: string, repo: GitRepoStatus | null
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [eligible, loadPr, sessionId, root, branch]);
 
-    useTurnEnd(busy, () => { if (eligible && repo) void loadPr(sessionId, repo); });
+    // Fresh: a read begun while GAIA was still pushing describes the state before it.
+    useTurnEnd(busy, () => { if (eligible && repo) void loadPr(sessionId, repo, true); });
 
     useEffect(() => {
         if (!eligible || !repo) return undefined;
@@ -230,10 +231,15 @@ export function useAutoFix(sessionId: string, repo: GitRepoStatus | null, busy: 
     const next = enabled ? read?.autofix.next ?? null : null;
     const nextKey = next ? `${next.kind}\n${next.keys.join('\n')}` : null;
 
-    useEffect(() => { if (!enabled) fired.current = null; }, [enabled]);
+    // Nothing left to do ends a round, so the same comment reopened is a new one.
+    useEffect(() => { if (!enabled || !nextKey) fired.current = null; }, [enabled, nextKey]);
+
+    // What was read before a reply ended says nothing about what that reply fixed.
+    const outdated = useRef<PullRequestRead | null>(null);
 
     useEffect(() => {
         if (!repo || !pr || !next || !nextKey || busy || fired.current === nextKey) return;
+        if (read === outdated.current || useGitStore.getState().prs[key]?.loading) return;
         // A turn can still be running on the server before this view has reattached to it.
         if (useChatStore.getState().runningSessionIds.includes(sessionId) || sending.has(sessionId)) return;
         sending.add(sessionId);
@@ -250,7 +256,7 @@ export function useAutoFix(sessionId: string, repo: GitRepoStatus | null, busy: 
         void (async () => {
             let res: Awaited<ReturnType<typeof gitApi.claimAutoFix>>;
             try {
-                res = await gitApi.claimAutoFix(sessionId, repo.root, next.keys, true);
+                res = await gitApi.claimAutoFix(sessionId, repo.root, next.keys, pr);
                 if (!Array.isArray(res.keys)) throw new Error('The Auto-fix claim reply has no keys; the GAIA server is older than this app.');
             } catch (err) {
                 fail(requestErrorText(err));
@@ -291,6 +297,7 @@ export function useAutoFix(sessionId: string, repo: GitRepoStatus | null, busy: 
     }, [nextKey, busy, key, readAt]);
 
     useTurnEnd(busy, () => {
+        outdated.current = read;
         if (useGitStore.getState().autofix[key]?.running) setRun(key, { running: null });
     });
 
@@ -371,6 +378,16 @@ export function askGaia(sessionId: string, text: string): Promise<SendResult> {
  * "working" while the reply it started runs, then goes back to rest. A message
  * the chat did not take throws, after *undo* gives back what was claimed for it.
  */
+/** Runs one task at a time: a double click lands before the first has shown anything. */
+export function useSingleFlight(): (task: () => Promise<unknown>) => void {
+    const running = useRef(false);
+    return (task) => {
+        if (running.current) return;
+        running.current = true;
+        void task().finally(() => { running.current = false; });
+    };
+}
+
 export function useHandoff(sessionId: string, busy: boolean) {
     const t = useT();
     const [sent, setSent] = useState<string | null>(null);

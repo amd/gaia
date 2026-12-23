@@ -287,6 +287,7 @@ export interface ApiSchemas {
   QuickLink: QuickLink;
   RateCard: RateCard;
   RemoveModelRequest: RemoveModelRequest;
+  RemoveWorktreeRequest: RemoveWorktreeRequest;
   ResourceUsage: ResourceUsage;
   RestartRequest: RestartRequest;
   RetryChoiceRequest: RetryChoiceRequest;
@@ -821,6 +822,8 @@ export interface AutofixClaimRequest {
    * @maxItems 50
    */
   keys: [string, ...string[]];
+  number?: number | null;
+  repo?: string | null;
   root: string;
 }
 export interface AutofixRequest {
@@ -829,6 +832,8 @@ export interface AutofixRequest {
    */
   confirmed?: boolean;
   enabled: boolean;
+  number?: number | null;
+  repo?: string | null;
   root: string;
 }
 export interface AutomationDeliveryList {
@@ -3577,6 +3582,17 @@ export interface RateCard {
 }
 export interface RemoveModelRequest {
   model_id: string;
+}
+export interface RemoveWorktreeRequest {
+  /**
+   * True only after the user confirmed it in a dialog.
+   */
+  confirmed?: boolean;
+  /**
+   * Files git ignores that the dialog said are deleted too.
+   */
+  ignored?: string[];
+  root: string;
 }
 export interface ResourceUsage {
   cpu?: CpuUsage | null;

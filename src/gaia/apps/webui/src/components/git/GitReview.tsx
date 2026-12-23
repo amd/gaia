@@ -14,13 +14,14 @@ import * as gitApi from '../../services/gitApi';
 import { requestErrorText } from '../../utils/requestErrors';
 import { expectShape } from '../../utils/responseShape';
 import { useEscapeToClose } from '../../hooks/useEscapeToClose';
+import { useDialogFocus } from '../../hooks/useDialogFocus';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { useT } from '../../i18n/useT';
 import { refreshGit } from '../../stores/gitStore';
 import { visibleName } from '../CalendarApproval';
 import { RadioGroup } from '../RadioGroup';
 import { DiffLines, lineKey, parseUnified, type DiffLine } from '../render/DiffLines';
-import { askGaia, CHANGE_NAME, DiffStat, FileGlyph, PathLabel } from './gitShared';
+import { askGaia, CHANGE_NAME, DiffStat, FileGlyph, PathLabel, useSingleFlight } from './gitShared';
 import type { DiffScope, GitFile, GitFileDiff, GitRepoStatus } from '../../types/git';
 
 /** Nothing hovers on a touch screen, so its lines show their comment button. */
@@ -106,6 +107,8 @@ export function GitReview({ sessionId, repo, busy, initialPath, initialScope = '
     const [open, setOpen] = useState<Record<string, boolean>>({});
     const [loaded, setLoaded] = useState<Record<string, Loaded>>({});
     const [notes, setNotes] = useState<Record<string, FileNotes>>({});
+    /** Comments still being typed, by file: counted and sent like saved ones, so none is lost. */
+    const [drafts, setDrafts] = useState<Record<string, Note>>({});
     const shownScope = useRef(scope);
     shownScope.current = scope;
     const dialogRef = useRef<HTMLDivElement>(null);
@@ -113,6 +116,7 @@ export function GitReview({ sessionId, repo, busy, initialPath, initialScope = '
     const closeRef = useRef<() => void>(onClose);
     useEscapeToClose(true, () => closeRef.current());
     useFocusTrap(dialogRef, true);
+    useDialogFocus(dialogRef, true);
 
     const loadFile = useCallback((file: GitFile, forScope: DiffScope) => {
         const key = `${forScope}\n${file.path}`;
@@ -205,6 +209,21 @@ export function GitReview({ sessionId, repo, busy, initialPath, initialScope = '
         });
     };
 
+    const setDraft = (filePath: string, draft: { line: DiffLine; text: string } | null) => {
+        const path = noteKey(filePath);
+        setDrafts((all) => {
+            const next = { ...all };
+            if (draft?.text.trim()) next[path] = { path: filePath, line: draft.line, text: draft.text.trim() };
+            else delete next[path];
+            return next;
+        });
+    };
+    const written = useMemo(() => {
+        const all = { ...notes };
+        for (const [path, draft] of Object.entries(drafts)) all[path] = { ...all[path], [lineKey(draft.line)]: draft };
+        return all;
+    }, [notes, drafts]);
+
     /** A file's hunks as the server splits them: each from its `@@` line to the next. */
     const hunksOf = (unified: string): string[] => {
         const lines = unified.split('\n');
@@ -232,30 +251,31 @@ export function GitReview({ sessionId, repo, busy, initialPath, initialScope = '
         }
         await rereadFile(file, (was) => notesAfterDiscard(was, unified, hunk));
     };
-    const discardable = (file: GitFile) => scope === 'working' && !file.staged && (file.change === 'modified' || file.change === 'deleted');
+    const discardable = (file: GitFile) => scope === 'working' && !file.staged && !file.submodule && (file.change === 'modified' || file.change === 'deleted');
 
     // Every comment is sent, the other tab's too: they exist nowhere else.
     const byScope = useMemo(() => {
         const lineOf = (note: Note) => note.line.newNo ?? note.line.oldNo ?? 0;
-        const of = (which: DiffScope) => Object.entries(notes)
+        const of = (which: DiffScope) => Object.entries(written)
             .filter(([at]) => at.startsWith(`${which}\n`))
             .flatMap(([, forFile]) => Object.values(forFile))
             .sort((a, b) => a.path.localeCompare(b.path) || lineOf(a) - lineOf(b));
         return { working: of('working'), branch: of('branch') };
-    }, [notes]);
+    }, [written]);
     const unsent = byScope.working.length + byScope.branch.length;
     const [leaving, setLeaving] = useState(false);
     // Closing with comments written asks first: they exist nowhere else.
     const close = () => (unsent > 0 ? setLeaving(true) : onClose());
 
     const [sendError, setSendError] = useState<string | null>(null);
-    const send = async () => {
+    const once = useSingleFlight();
+    const send = () => once(async () => {
         setSendError(null);
         const res = await askGaia(sessionId, reviewMessage(repo, byScope));
         // Not sent: the comments stay here, since they exist nowhere else.
         if (!res.ok) setSendError(res.reason ?? t('git.notSent'));
         else onClose();
-    };
+    });
 
     closeRef.current = close;
 
@@ -304,7 +324,7 @@ export function GitReview({ sessionId, repo, busy, initialPath, initialScope = '
                         </p>
                         <ul>
                             {(files ?? []).map((f) => {
-                                const count = Object.keys(notes[noteKey(f.path)] ?? {}).length;
+                                const count = Object.keys(written[noteKey(f.path)] ?? {}).length;
                                 return (
                                     <li key={f.path}>
                                         <button type="button" className={`git-review-file-link is-${f.change}`} onClick={() => jump(f)} title={`${visibleName(f.path)} · ${t(CHANGE_NAME[f.change])}`} aria-label={t('git.files.row', { change: t(CHANGE_NAME[f.change]), path: f.path })}>
@@ -349,9 +369,12 @@ export function GitReview({ sessionId, repo, busy, initialPath, initialScope = '
                                                     {!state.diff.binary && !state.diff.unified && <p className="sp-meta">{t('git.review.noText')}</p>}
                                                     {state.diff.unified && (
                                                         <DiffLines
+                                                            // Drawn anew per tab: a comment belongs to the lines it was written on.
+                                                            key={scope}
                                                             unified={state.diff.unified}
                                                             comments={Object.fromEntries(Object.entries(notes[noteKey(f.path)] ?? {}).map(([k, n]) => [k, n.text]))}
                                                             onComment={(line, text) => setNote(f.path, line, text)}
+                                                            onDraft={(draft) => setDraft(f.path, draft)}
                                                             onDiscardHunk={discardable(f) ? (hunk) => discardHunk(f, state.diff.unified, hunk) : undefined}
                                                             onReload={() => rereadFile(f, (was, now) => (now === null ? was : notesOnNewDiff(was, now)))}
                                                             discardBlocked={busy ? t('git.busy') : undefined}
@@ -387,7 +410,7 @@ export function GitReview({ sessionId, repo, busy, initialPath, initialScope = '
                         className="btn-primary"
                         disabled={unsent === 0 || busy}
                         title={busy ? t('git.busy') : undefined}
-                        onClick={() => void send()}
+                        onClick={send}
                     >
                         <Send size={13} aria-hidden="true" /> {t('git.review.send')}
                     </button>

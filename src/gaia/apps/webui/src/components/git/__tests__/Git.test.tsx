@@ -51,7 +51,7 @@ const REPO: GitRepoStatus = {
     github: 'acme/widgets',
     gh: true,
     operation: null,
-    worktree: { linked: false, main_root: 'C:\\code\\widgets', managed: false },
+    worktree: { linked: false, main_root: 'C:\\code\\widgets', managed: false, ignored: [] },
     last_commit: { sha: 'abc1234', subject: 'Add tax', at: 1 },
     files: [file('src/pricing.py', { from_chat: true }), file('notes.txt', { change: 'untracked', additions: 2, deletions: 0 })],
     more: 0,
@@ -107,7 +107,7 @@ const readOf = (pr: PullRequest | null, over: Partial<PullRequestRead> = {}): Pu
 
 function seed(repo: Partial<GitRepoStatus> = {}, pr: PullRequest | null | undefined = undefined, read: Partial<PullRequestRead> = {}) {
     const full = { ...REPO, ...repo };
-    api.getGitStatus.mockResolvedValue({ available: true, reason: null, repos: [full], untrusted: [] });
+    api.getGitStatus.mockResolvedValue({ available: true, reason: null, repos: [full], untrusted: [], failed: [] });
     api.getPullRequest.mockResolvedValue(readOf(pr ?? null, read));
     api.getGitSummary.mockResolvedValue({ sessions: {} });
     return full;
@@ -216,7 +216,7 @@ describe('GitChip', () => {
     });
 
     it('is not drawn for a chat outside a git repository', async () => {
-        api.getGitStatus.mockResolvedValue({ available: true, reason: null, repos: [], untrusted: [] });
+        api.getGitStatus.mockResolvedValue({ available: true, reason: null, repos: [], untrusted: [], failed: [] });
         const { container } = render(<GitChip sessionId={SID} busy={false} />);
         await waitFor(() => expect(api.getGitStatus).toHaveBeenCalled());
         expect(container.querySelector('button, section, [data-section]')).toBeNull();
@@ -436,7 +436,7 @@ describe('GitSection', () => {
 
     it('with several repositories, a step names the one it is for', async () => {
         const other = { ...REPO, root: 'C:\\code\\docs', name: 'docs' };
-        api.getGitStatus.mockResolvedValue({ available: true, reason: null, repos: [REPO, other], untrusted: [] });
+        api.getGitStatus.mockResolvedValue({ available: true, reason: null, repos: [REPO, other], untrusted: [], failed: [] });
         api.getPullRequest.mockResolvedValue(readOf(null));
         api.getGitSummary.mockResolvedValue({ sessions: {} });
         renderGit();
@@ -493,26 +493,93 @@ describe('GitSection', () => {
     });
 
     it('removes only a worktree GAIA made, from the More menu, after a confirm', async () => {
-        seed({ worktree: { linked: true, main_root: 'C:\\code\\widgets', managed: false } });
+        seed({ worktree: { linked: true, main_root: 'C:\\code\\widgets', managed: false, ignored: [] } });
         const { unmount } = renderGit();
         await screen.findByLabelText('Worktree');
         openMore();
         expect(screen.queryByRole('button', { name: /Remove worktree/ })).toBeNull();
         unmount();
         useGitStore.getState().reset();
-        seed({ worktree: { linked: true, main_root: 'C:\\code\\widgets', managed: true } });
+        seed({ worktree: { linked: true, main_root: 'C:\\code\\widgets', managed: true, ignored: [] } });
         renderGit();
         await screen.findByLabelText('Worktree');
         openMore();
         fireEvent.click(screen.getByRole('button', { name: /Remove worktree/ }));
-        expect(screen.getByRole('dialog', { name: 'Remove this worktree?' })).toHaveTextContent('and its commits stay');
+        expect(screen.getByRole('dialog', { name: 'Remove this worktree?' })).toHaveTextContent(`Deletes this folder: ${REPO.root}`);
         expect(api.removeWorktree).not.toHaveBeenCalled();
+    });
+
+    it('names the ignored files a worktree takes with it, and sends exactly the ones it named', async () => {
+        const ignored = ['.env', 'a.log', 'b.log', 'c.log', 'd.log', 'e.log', 'node_modules/'];
+        seed({ worktree: { linked: true, main_root: 'C:\\code\\widgets', managed: true, ignored } });
+        api.removeWorktree.mockResolvedValue({ branch: REPO.branch, repo: 'C:\\code\\widgets' });
+        renderGit();
+        await screen.findByLabelText('Worktree');
+        openMore();
+        fireEvent.click(screen.getByRole('button', { name: /Remove worktree/ }));
+        const dialog = screen.getByRole('dialog', { name: 'Remove this worktree?' });
+        expect(dialog).toHaveTextContent('which git ignores');
+        expect(dialog).toHaveTextContent('.env');
+        // Every one of them: agreeing deletes them all.
+        expect(within(dialog).getAllByRole('listitem')).toHaveLength(ignored.length);
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Remove worktree' }));
+        await waitFor(() => expect(api.removeWorktree).toHaveBeenCalledWith(SID, REPO.root, ignored));
+    });
+
+    it('moves focus into a dialog opened from the menu, and back to the menu\'s button', async () => {
+        seed({ worktree: { linked: true, main_root: 'C:\\code\\widgets', managed: true, ignored: [] } });
+        renderGit();
+        await screen.findByLabelText('Worktree');
+        openMore();
+        fireEvent.click(screen.getByRole('button', { name: /Remove worktree/ }));
+        const dialog = screen.getByRole('dialog', { name: 'Remove this worktree?' });
+        expect(dialog).toContainElement(document.activeElement as HTMLElement);
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+        expect(screen.getByRole('button', { name: 'More git actions' })).toHaveFocus();
+    });
+
+    it('counts the files past the display limit when it commits everything', async () => {
+        seed({ more: 40, totals: { ...REPO.totals, files: 42 } });
+        renderGit();
+        expect(await screen.findByRole('button', { name: 'Commit 42 files' })).toBeInTheDocument();
+    });
+
+    it('sends a double click once', async () => {
+        seed();
+        renderGit();
+        const commit = await screen.findByRole('button', { name: 'Commit 2 files' });
+        const sent = await sentWhile(async () => {
+            act(() => { commit.click(); commit.click(); });
+            await act(async () => {});
+        });
+        expect(sent).toHaveLength(1);
+    });
+
+    it('sends the way out of a conflict once on a double click', async () => {
+        seed({ operation: 'merge', totals: { ...REPO.totals, conflicted: 1 } });
+        renderGit();
+        const resolve = await screen.findByRole('button', { name: 'Resolve conflicts' });
+        const sent = await sentWhile(async () => {
+            act(() => { resolve.click(); resolve.click(); });
+            await act(async () => {});
+        });
+        expect(sent).toHaveLength(1);
+    });
+
+    it('names a repository git could not read beside the ones it could', async () => {
+        seed();
+        api.getGitStatus.mockResolvedValue({
+            available: true, reason: null, repos: [REPO], untrusted: [], failed: [{ root: 'C:\\code\\gears', name: 'gears', error: 'bad object HEAD' }],
+        });
+        renderGit();
+        expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't read the git state: gears: bad object HEAD");
+        expect(screen.getByRole('button', { name: 'Commit 2 files' })).toBeInTheDocument();
     });
 });
 
 describe('a chat outside any repository', () => {
     it('shows no chip and no Git section, for a folder that is not a repository or no folder at all', async () => {
-        api.getGitStatus.mockResolvedValue({ available: true, reason: null, repos: [], untrusted: [] });
+        api.getGitStatus.mockResolvedValue({ available: true, reason: null, repos: [], untrusted: [], failed: [] });
         api.getGitSummary.mockResolvedValue({ sessions: {} });
         const { container } = renderGit();
         await waitFor(() => expect(api.getGitStatus).toHaveBeenCalled());
@@ -572,7 +639,7 @@ describe('while GAIA works', () => {
         await settle();
         expect(api.getGitStatus).toHaveBeenCalledTimes(1);
 
-        api.getGitStatus.mockResolvedValue({ available: true, reason: null, repos: [{ ...REPO, branch: 'fix/x' }], untrusted: [] });
+        api.getGitStatus.mockResolvedValue({ available: true, reason: null, repos: [{ ...REPO, branch: 'fix/x' }], untrusted: [], failed: [] });
         steps([shell(1, 'git switch -c fix/x')]);
         steps([shell(1, 'git switch -c fix/x'), edit(2)]);
         // Debounced: nothing yet, then one read for both.
@@ -609,7 +676,7 @@ describe('while GAIA works', () => {
 
 describe('a repository whose git config runs a program', () => {
     it('is not read until the user trusts it', async () => {
-        api.getGitStatus.mockResolvedValue({ available: true, reason: null, repos: [], untrusted: [{ root: 'C:\\code\\lfs', name: 'lfs' }] });
+        api.getGitStatus.mockResolvedValue({ available: true, reason: null, repos: [], untrusted: [{ root: 'C:\\code\\lfs', name: 'lfs' }], failed: [] });
         api.getGitSummary.mockResolvedValue({ sessions: {} });
         api.trustRepo.mockResolvedValue({ root: 'C:\\code\\lfs' });
         renderGit();
@@ -617,7 +684,7 @@ describe('a repository whose git config runs a program', () => {
         expect(prompt).toHaveTextContent('runs a program from its git config');
         expect(screen.queryByRole('button', { name: /Commit/ })).toBeNull();
         expect(api.trustRepo).not.toHaveBeenCalled();
-        api.getGitStatus.mockResolvedValue({ available: true, reason: null, repos: [REPO], untrusted: [] });
+        api.getGitStatus.mockResolvedValue({ available: true, reason: null, repos: [REPO], untrusted: [], failed: [] });
         fireEvent.click(within(prompt).getByRole('button', { name: 'Trust this repository' }));
         await waitFor(() => expect(api.trustRepo).toHaveBeenCalledWith(SID, 'C:\\code\\lfs'));
         expect(await screen.findByRole('list', { name: 'Uncommitted files' })).toBeInTheDocument();
@@ -788,9 +855,77 @@ describe('pull request card', () => {
 });
 
 describe('Auto-fix', () => {
+    const CHECKS = (key: string) => ({ autofix: { ...OFF, enabled: true, next: { kind: 'checks' as const, keys: [key] } } });
+    const KEY = `${SID}\n${REPO.root}\n${REPO.branch}`;
+
+    it('does not act on what was read before a reply ended', async () => {
+        seed({}, PR, CHECKS('old:unit'));
+        useChatStore.setState({ runningSessionIds: [SID] });
+        api.claimAutoFix.mockImplementation(async (_sid, _root, keys) => ({ claimed: true, rounds: 1, keys }));
+        const { rerender } = render(<GitChip sessionId={SID} busy />);
+        await waitFor(() => expect(useGitStore.getState().prs[KEY]?.read).toBeTruthy());
+        // The reply fixed that check; GitHub's next answer has another one failing.
+        let answer: ((read: PullRequestRead) => void) | undefined;
+        api.getPullRequest.mockImplementation(() => new Promise((done) => { answer = done; }));
+        const sent = await sentWhile(async () => {
+            useChatStore.setState({ runningSessionIds: [] });
+            rerender(<GitChip sessionId={SID} busy={false} />);
+            await act(async () => {});
+            expect(api.claimAutoFix).not.toHaveBeenCalled();
+            await act(async () => { answer?.(readOf(PR, CHECKS('new:unit'))); });
+            await waitFor(() => expect(api.claimAutoFix).toHaveBeenCalledTimes(1));
+        });
+        expect(api.claimAutoFix.mock.calls[0][2]).toEqual(['new:unit']);
+        expect(sent).toHaveLength(1);
+    });
+
+    it('does not act on the old read when the one after a reply fails', async () => {
+        seed({}, PR, CHECKS('old:unit'));
+        const { rerender } = render(<GitChip sessionId={SID} busy />);
+        await waitFor(() => expect(useGitStore.getState().prs[KEY]?.read).toBeTruthy());
+        api.getPullRequest.mockRejectedValue(new Error('HTTP 502'));
+        rerender(<GitChip sessionId={SID} busy={false} />);
+        await waitFor(() => expect(useGitStore.getState().prs[KEY]?.error).toBe('HTTP 502'));
+        expect(api.claimAutoFix).not.toHaveBeenCalled();
+    });
+
+    it('sends a comment again once it was handled and then reopened', async () => {
+        const read = (next: AutoFixState['next']) => readOf(CLEAN_PR, { feedback: FEEDBACK, autofix: { ...OFF, enabled: true, next } });
+        const again = { kind: 'comments' as const, keys: ['c1'] };
+        seed();
+        api.getPullRequest.mockResolvedValue(read(again));
+        api.claimAutoFix.mockResolvedValue({ claimed: true, rounds: 1, keys: ['c1'] });
+        const reread = () => act(() => useGitStore.getState().loadPr(SID, REPO, true));
+        const sent = await sentWhile(async () => {
+            renderGit();
+            await waitFor(() => expect(api.claimAutoFix).toHaveBeenCalledTimes(1));
+            await act(async () => {});
+            api.getPullRequest.mockResolvedValue(read(null));
+            await reread();
+            api.getPullRequest.mockResolvedValue(read(again));
+            await reread();
+            await waitFor(() => expect(api.claimAutoFix).toHaveBeenCalledTimes(2));
+        });
+        expect(sent).toHaveLength(2);
+    });
+
+    it('keeps reading while checks still run, even after one has failed', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+            seed({}, PR);
+            renderGit();
+            await screen.findByRole('switch', { name: 'Auto-fix' });
+            const before = api.getPullRequest.mock.calls.length;
+            await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+            expect(api.getPullRequest.mock.calls.length).toBeGreaterThan(before);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('turns on only after a confirm that says what GAIA will do by itself', async () => {
         seed({}, CLEAN_PR);
-        api.setAutoFix.mockResolvedValue({ enabled: true });
+        api.turnAutoFixOn.mockResolvedValue({ enabled: true });
         renderGit();
         fireEvent.click(await screen.findByRole('switch', { name: 'Auto-fix' }));
         const dialog = screen.getByRole('dialog', { name: 'Turn on Auto-fix?' });
@@ -798,22 +933,23 @@ describe('Auto-fix', () => {
         expect(dialog).toHaveTextContent('never forced');
         expect(dialog).toHaveTextContent('within its permissions');
         expect(dialog).toHaveTextContent('stops after 6 rounds.');
-        expect(api.setAutoFix).not.toHaveBeenCalled();
+        expect(dialog).toHaveTextContent('acme/widgets#42');
+        expect(api.turnAutoFixOn).not.toHaveBeenCalled();
         api.getPullRequest.mockResolvedValue(readOf(CLEAN_PR, { autofix: { ...OFF, enabled: true } }));
         fireEvent.click(within(dialog).getByRole('button', { name: 'Turn on Auto-fix' }));
-        await waitFor(() => expect(api.setAutoFix).toHaveBeenCalledWith(SID, REPO.root, true));
+        await waitFor(() => expect(api.turnAutoFixOn).toHaveBeenCalledWith(SID, REPO.root, expect.objectContaining({ repo: 'acme/widgets', number: 42 })));
         expect(await screen.findByRole('switch', { name: 'Auto-fix' })).toHaveAttribute('aria-checked', 'true');
         expect(screen.getByText('Watching')).toBeInTheDocument();
     });
 
     it('turns off at once', async () => {
         seed({}, CLEAN_PR, { autofix: { ...OFF, enabled: true } });
-        api.setAutoFix.mockResolvedValue({ enabled: false });
+        api.turnAutoFixOff.mockResolvedValue({ enabled: false });
         renderGit();
         const toggle = await screen.findByRole('switch', { name: 'Auto-fix' });
         await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'true'));
         fireEvent.click(toggle);
-        await waitFor(() => expect(api.setAutoFix).toHaveBeenCalledWith(SID, REPO.root, false));
+        await waitFor(() => expect(api.turnAutoFixOff).toHaveBeenCalledWith(SID, REPO.root));
         expect(screen.queryByRole('dialog')).toBeNull();
     });
 
@@ -850,7 +986,7 @@ describe('Auto-fix', () => {
     it('runs for every repository of the chat, one round at a time', async () => {
         const second = { ...REPO, root: 'C:\\code\\gears', name: 'gears' };
         seed();
-        api.getGitStatus.mockResolvedValue({ available: true, reason: null, repos: [REPO, second], untrusted: [] });
+        api.getGitStatus.mockResolvedValue({ available: true, reason: null, repos: [REPO, second], untrusted: [], failed: [] });
         api.getPullRequest.mockImplementation(async (_sid, root) => readOf(PR, { autofix: { ...OFF, enabled: true, next: { kind: 'checks', keys: [`${root}:unit`] } } }));
         let release: (() => void) | undefined;
         api.claimAutoFix.mockImplementation((_sid, _root, keys) => new Promise((done) => { release = () => done({ claimed: true, rounds: 1, keys }); }));
@@ -911,7 +1047,7 @@ describe('Auto-fix', () => {
         api.claimAutoFix.mockResolvedValue({ claimed: true, rounds: 2, keys: ['abc1234:unit'] });
         const sent = await sentWhile(async () => {
             const { rerender } = renderGit();
-            await waitFor(() => expect(api.claimAutoFix).toHaveBeenCalledWith(SID, REPO.root, ['abc1234:unit'], true));
+            await waitFor(() => expect(api.claimAutoFix).toHaveBeenCalledWith(SID, REPO.root, ['abc1234:unit'], expect.objectContaining({ repo: 'acme/widgets', number: 42 })));
             expect(await screen.findByText('Fixing checks · round 2/6')).toBeInTheDocument();
             // Read again with the same work waiting: it is not sent twice.
             await act(async () => { await useGitStore.getState().loadPr(SID, REPO); });
@@ -956,7 +1092,7 @@ describe('Auto-fix', () => {
         api.claimAutoFix.mockResolvedValue({ claimed: true, rounds: 1, keys: ['c1'] });
         const sent = await sentWhile(async () => {
             renderGit();
-            await waitFor(() => expect(api.claimAutoFix).toHaveBeenCalledWith(SID, REPO.root, ['c1', 'c2'], true));
+            await waitFor(() => expect(api.claimAutoFix).toHaveBeenCalledWith(SID, REPO.root, ['c1', 'c2'], expect.objectContaining({ repo: 'acme/widgets', number: 42 })));
             await waitFor(() => expect(screen.getByText(/round 1\/6/)).toBeInTheDocument());
         });
         expect(sent).toHaveLength(1);
@@ -1304,6 +1440,91 @@ describe('review', () => {
         expect(screen.queryByRole('dialog')).toBeNull();
     });
 
+    const openReview = async () => {
+        seed();
+        api.getGitFileDiff.mockResolvedValue({ path: 'src/pricing.py', unified: DIFF, binary: false, truncated: false });
+        api.getGitDiffFiles.mockResolvedValue({ root: REPO.root, scope: 'branch', base: 'origin/main', files: [file('src/pricing.py')], more: 0 });
+        renderGit();
+        fireEvent.click(await screen.findByRole('button', { name: 'Review' }));
+        return screen.getByRole('dialog', { name: 'Review changes' });
+    };
+    const typeOn = async (dialog: HTMLElement, line: number, text: string) => {
+        fireEvent.click((await within(dialog).findAllByRole('button', { name: `Comment on line ${line}` }))[0]);
+        fireEvent.change(within(dialog).getByPlaceholderText('What should change here?'), { target: { value: text } });
+    };
+
+    it('counts, guards and sends a comment that was typed but not added', async () => {
+        const dialog = await openReview();
+        await typeOn(dialog, 12, 'Half a thought');
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+        expect(within(dialog).getByRole('alert')).toHaveTextContent('Close and lose 1 comment');
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Keep reviewing' }));
+        const sent = await sentWhile(() => { fireEvent.click(within(dialog).getByRole('button', { name: 'Send comments to GAIA' })); });
+        expect(sent[0]).toContain('Half a thought');
+    });
+
+    it('keeps a comment being typed when its file folds, another line is picked or the tab changes', async () => {
+        const dialog = await openReview();
+        await typeOn(dialog, 12, 'First');
+        await typeOn(dialog, 10, 'Second');
+        expect(within(dialog).getByText('First')).toBeInTheDocument();
+        const head = dialog.querySelector('[data-path="src/pricing.py"] .git-review-file-head') as HTMLElement;
+        fireEvent.click(head);
+        fireEvent.click(head);
+        expect(within(dialog).getByText('Second')).toBeInTheDocument();
+        await typeOn(dialog, 11, 'Third');
+        fireEvent.click(within(dialog).getByRole('radio', { name: 'Whole branch' }));
+        await waitFor(() => expect(within(dialog).queryByText('First')).toBeNull());
+        expect(within(dialog).queryByText('Third')).toBeNull();
+        expect(within(dialog).getByText('3 comments')).toBeInTheDocument();
+        // Back again: a comment typed on the branch's lines stays with the branch.
+        await typeOn(dialog, 12, 'On the branch');
+        fireEvent.click(within(dialog).getByRole('radio', { name: 'Uncommitted' }));
+        expect(await within(dialog).findByText('Third')).toBeInTheDocument();
+        expect(within(dialog).queryByText('On the branch')).toBeNull();
+        expect(within(dialog).queryByPlaceholderText('What should change here?')).toBeNull();
+        expect(within(dialog).getByText('4 comments')).toBeInTheDocument();
+    });
+
+    it('stays open, comment and all, when git cannot read the repository for a moment', async () => {
+        const dialog = await openReview();
+        await typeOn(dialog, 12, 'Half a thought');
+        api.getGitStatus.mockResolvedValue({
+            available: true, reason: null, repos: [], untrusted: [], failed: [{ root: REPO.root, name: 'widgets', error: 'index file corrupt' }],
+        });
+        await act(() => useGitStore.getState().loadStatus(SID));
+        expect(within(dialog).getByRole('textbox')).toHaveValue('Half a thought');
+        expect(screen.getByText(/index file corrupt/)).toBeInTheDocument();
+    });
+
+    it('sends the comments once on a double click', async () => {
+        const dialog = await openReview();
+        await typeOn(dialog, 12, 'Once');
+        const send = within(dialog).getByRole('button', { name: 'Send comments to GAIA' });
+        const sent = await sentWhile(async () => {
+            act(() => { send.click(); send.click(); });
+            await act(async () => {});
+        });
+        expect(sent).toHaveLength(1);
+    });
+
+    it('drops a comment that was cancelled', async () => {
+        const dialog = await openReview();
+        await typeOn(dialog, 12, 'Never mind');
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+        expect(within(dialog).getByRole('button', { name: 'Send comments to GAIA' })).toBeDisabled();
+    });
+
+    it('takes focus when it opens, puts it on Keep before a discard, and gives it back', async () => {
+        const dialog = await openReview();
+        expect(dialog).toContainElement(document.activeElement as HTMLElement);
+        fireEvent.click((await within(dialog).findAllByRole('button', { name: 'Discard these lines' }))[0]);
+        const keep = within(dialog).getByRole('button', { name: 'Keep' });
+        expect(keep).toHaveFocus();
+        fireEvent.click(keep);
+        expect(within(dialog).getByRole('button', { name: 'Discard these lines' })).toHaveFocus();
+    });
+
     it('sends the comments of both tabs, each under the changes it is about', async () => {
         seed();
         api.getGitFileDiff.mockResolvedValue({ path: 'src/pricing.py', unified: DIFF, binary: false, truncated: false });
@@ -1402,14 +1623,14 @@ describe('parseUnified', () => {
 
 describe('GitRowLine', () => {
     it("names a chat's branch and its pull request for the chat list", () => {
-        render(<GitRowLine head={{ root: 'r', name: 'widgets', branch: 'feature/tax', detached: false, linked: true, pr: { number: 42, state: 'merged', checks: 'pass', conflicts: false, url: 'u' } }} />);
+        render(<GitRowLine head={{ root: 'r', name: 'widgets', main_root: 'r', branch: 'feature/tax', detached: false, linked: true, pr: { number: 42, state: 'merged', checks: 'pass', conflicts: false, url: 'u' } }} />);
         expect(screen.getByText('feature/tax')).toBeInTheDocument();
         expect(screen.getByText('#42')).toBeInTheDocument();
         expect(screen.getByTitle('widgets on branch feature/tax, Pull request #42 Merged')).toBeInTheDocument();
     });
 
     it('earns its line only when it says something: a work branch, a worktree or a pull request', () => {
-        const head = { root: 'r', name: 'widgets', branch: 'main', detached: false, linked: false, pr: null };
+        const head = { root: 'r', name: 'widgets', main_root: 'r', branch: 'main', detached: false, linked: false, pr: null };
         expect(headIsWorthALine(head)).toBe(false);
         expect(headIsWorthALine({ ...head, branch: 'fix/x' })).toBe(true);
         expect(headIsWorthALine({ ...head, linked: true })).toBe(true);

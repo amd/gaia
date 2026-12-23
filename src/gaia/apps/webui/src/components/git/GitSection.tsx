@@ -8,7 +8,7 @@
  * Detail that isn't needed at a glance lives in bubbles and the More menu.
  */
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
     AlertTriangle, ArrowDown, ArrowUp, ChevronRight, CircleCheck, ExternalLink, FileDiff as FileDiffIcon, FolderGit2, GitBranch, GitBranchPlus,
     GitCommit, GitPullRequest, ListChecks, Loader2, MessageSquare, MessageSquareX, MoreHorizontal, RefreshCw, Send, ShieldAlert, Sparkles, Trash2,
@@ -33,7 +33,7 @@ import { GitReview } from './GitReview';
 import {
     CHANGE_NAME, CHECK_NAME, CheckIcon, DiffBar, DiffStat, FileGlyph, PR_STATE_NAME, PathLabel, PrMarks, PrStateIcon,
     addressFeedbackPrompt, canHavePr, commitPrompt, createPrPrompt, fixChecksPrompt, fixConflictsPrompt, newBranchPrompt,
-    pullPrompt, pushPrompt, resolveOperationPrompt, useHandoff, usePrSeen,
+    pullPrompt, pushPrompt, resolveOperationPrompt, useHandoff, useSingleFlight, usePrSeen,
 } from './gitShared';
 import type { MessageKey } from '../../i18n/registry';
 import type { AutoFixKind, CheckState, DiffScope, GitFile, GitRepoStatus, PrFeedback, PrUnavailable, PullRequest, PullRequestRead } from '../../types/git';
@@ -86,11 +86,12 @@ export function GitSection({ sessionId, busy }: GitSectionProps) {
     const open = useSessionPanelStore((s) => s.sections.git);
     const repos = status?.repos ?? [];
     const untrusted = status?.untrusted ?? [];
+    const failed = status?.failed ?? [];
     const repo = repos.find((r) => r.root === picked) ?? primaryRepo(status);
     const seen = usePrSeen(sessionId, repo);
 
     // Git shows only for a chat known to work in a repository; a failed first read is only logged.
-    if (!repo && untrusted.length === 0) return null;
+    if (!repo && untrusted.length === 0 && failed.length === 0) return null;
     return (
         <PanelSection
             id="git"
@@ -111,6 +112,7 @@ export function GitSection({ sessionId, busy }: GitSectionProps) {
             ) : null}
         >
             {error && <p className="sp-error" role="alert" dir="auto">{t('git.error', { error })}</p>}
+            {failed.map((f) => <p key={f.root} className="sp-error" role="alert" dir="auto" title={visibleName(f.root)}>{t('git.error', { error: `${visibleName(f.name)}: ${f.error}` })}</p>)}
             {untrusted.map((u) => <TrustRepo key={u.root} sessionId={sessionId} root={u.root} name={u.name} busy={busy} />)}
             {repos.length > 1 && repo && (
                 <RadioGroup className="sp-segmented git-repos" aria-label={t('git.repoPicker')}>
@@ -231,8 +233,9 @@ function RepoView({ sessionId, repo, busy, sole }: { sessionId: string; repo: Gi
     if (selected.length > 0) {
         steps.push({
             id: 'commit',
-            label: t.plural('git.action.commit', selected.length),
-            note: repo.on_base || repo.detached ? t('git.note.commitBranch', { branch: repo.branch }) : t('git.note.commit'),
+            // The list stops at its display limit; a commit of everything does not.
+            label: t.plural('git.action.commit', selected.length + (everything ? repo.more : 0)),
+            note: repo.on_base || repo.detached ? t('git.note.commitBranch') : t('git.note.commit'),
             icon: <GitCommit size={13} aria-hidden="true" />,
             run: () => hand('commit', commitPrompt(repo, selected, everything, sole)),
             needsCleanTree: true,
@@ -306,13 +309,22 @@ function RepoView({ sessionId, repo, busy, sole }: { sessionId: string; repo: Gi
         : steps.find((s) => s.id !== 'branch' || repo.detached) ?? null;
     const onCard = !!primary && prSteps.includes(primary);
 
-    const runStep = (step: Step) => {
+    const once = useSingleFlight();
+    const runStep = (step: Pick<Step, 'run'>) => once(async () => {
         setMenu(false);
         setDone(null);
         setActionError(null);
-        Promise.resolve()
-            .then(() => step.run())
-            .catch((err) => setActionError(err instanceof Error ? err.message : String(err)));
+        try {
+            await step.run();
+        } catch (err) {
+            setActionError(err instanceof Error ? err.message : String(err));
+        }
+    });
+    /** A dialog opened from the menu gives focus back to the menu's button: its own row is gone by then. */
+    const fromMenu = (open: () => void) => {
+        menuAnchor.current?.focus();
+        setMenu(false);
+        open();
     };
 
     const stepButton = (step: Step) => (
@@ -358,7 +370,7 @@ function RepoView({ sessionId, repo, busy, sole }: { sessionId: string; repo: Gi
                 {more.map((item) => {
                     if (item === 'review') {
                         return (
-                            <button key="review" type="button" className="popover-item" onClick={() => { setMenu(false); setReview({ scope: 'branch' }); }}>
+                            <button key="review" type="button" className="popover-item" onClick={() => fromMenu(() => setReview({ scope: 'branch' }))}>
                                 <FileDiffIcon size={14} aria-hidden="true" />
                                 <span className="popover-item-body">
                                     <span className="popover-item-title">{t('git.reviewBranch')}</span>
@@ -369,13 +381,16 @@ function RepoView({ sessionId, repo, busy, sole }: { sessionId: string; repo: Gi
                     }
                     if (item === 'worktree') {
                         return (
-                            <button key="worktree" type="button" className="popover-item is-danger" disabled={locked} onClick={() => { setMenu(false); setDialog('removeWorktree'); }}>
-                                <Trash2 size={14} aria-hidden="true" />
-                                <span className="popover-item-body">
-                                    <span className="popover-item-title">{t('git.dlg.wt.run')}</span>
-                                    <span className="popover-item-note">{t('git.note.worktree')}</span>
-                                </span>
-                            </button>
+                            <Fragment key="worktree">
+                                {more.length > 1 && <div className="popover-divider" />}
+                                <button type="button" className="popover-item is-danger" disabled={locked} onClick={() => fromMenu(() => setDialog('removeWorktree'))}>
+                                    <Trash2 size={14} aria-hidden="true" />
+                                    <span className="popover-item-body">
+                                        <span className="popover-item-title">{t('git.dlg.wt.run')}</span>
+                                        <span className="popover-item-note">{t('git.note.worktree')}</span>
+                                    </span>
+                                </button>
+                            </Fragment>
                         );
                     }
                     return (
@@ -412,7 +427,7 @@ function RepoView({ sessionId, repo, busy, sole }: { sessionId: string; repo: Gi
                     <span className="sp-warn-text"><AlertTriangle size={12} aria-hidden="true" /> {t('git.operation', { op: repo.operation })}</span>
                     {repo.totals.conflicted > 0 && (
                         <span className="sp-actions-row">
-                            <button type="button" className="sp-action" disabled={busy} title={busy ? t('git.busy') : undefined} onClick={() => { setActionError(null); hand('operation', resolveOperationPrompt(repo, sole)).catch((err: Error) => setActionError(err.message)); }}>
+                            <button type="button" className="sp-action" disabled={busy} title={busy ? t('git.busy') : undefined} onClick={() => runStep({ run: () => hand('operation', resolveOperationPrompt(repo, sole)) })}>
                                 <Wrench size={12} aria-hidden="true" /> {t('git.askResolve')}
                             </button>
                         </span>
@@ -888,7 +903,7 @@ function AutoFixRow({ sessionId, repo, read }: { sessionId: string; repo: GitRep
         // Off here first, so a claim already in flight sends nothing.
         setEnabled(key, false);
         try {
-            await gitApi.setAutoFix(sessionId, repo.root, false);
+            await gitApi.turnAutoFixOff(sessionId, repo.root);
             void loadPr(sessionId, repo, true);
         } catch (err) {
             setEnabled(key, true);
@@ -935,10 +950,11 @@ function AutoFixRow({ sessionId, repo, read }: { sessionId: string; repo: GitRep
             )}
             {run?.error && <p className="sp-error" role="alert" dir="auto">{t('git.autofix.claimError', { error: run.error })}</p>}
             {error && <p className="sp-error" role="alert" dir="auto">{error}</p>}
-            {confirming && (
+            {confirming && read.pr && (
                 <AutoFixDialog
                     sessionId={sessionId}
                     repo={repo}
+                    pr={read.pr}
                     limit={af.limit}
                     onClose={() => setConfirming(false)}
                     onDone={() => {

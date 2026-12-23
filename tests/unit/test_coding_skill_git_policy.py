@@ -11,6 +11,7 @@ from gaia.skills.binaries import (
     REFUSE,
     classify_invocation,
 )
+from gaia.skills.format import parse_skill_file
 
 SKILL = Path(__file__).resolve().parents[2] / "hub" / "skills" / "coding" / "SKILL.md"
 
@@ -85,8 +86,13 @@ def _classify(argv: tuple[str, ...]) -> str:
     return classify_invocation(BINARY_POLICIES["git"], ["git", *argv]).outcome
 
 
+def test_coding_skill_loads():
+    # A bare colon in the description is invalid YAML, and drops the whole skill.
+    assert "commit, new branch" in parse_skill_file(SKILL).description
+
+
 def test_coding_skill_bumps_for_the_changed_signed_skill():
-    assert "version: 0.2.5" in SKILL.read_text(encoding="utf-8")
+    assert "version: 0.2.6" in SKILL.read_text(encoding="utf-8")
 
 
 def test_coding_skill_documents_every_refused_git_command():

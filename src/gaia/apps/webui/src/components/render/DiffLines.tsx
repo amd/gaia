@@ -8,7 +8,7 @@
  * GAIA.
  */
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { MessageSquarePlus, Undo2, X } from 'lucide-react';
 import { visibleName } from '../CalendarApproval';
 import { useT } from '../../i18n/useT';
@@ -99,6 +99,8 @@ interface DiffLinesProps {
     /** Notes by `lineKey`; set with `onComment` to make lines commentable. */
     comments?: Record<string, string>;
     onComment?: (line: DiffLine, text: string | null) => void;
+    /** The comment being written and not saved yet, as it changes; null once there is none. */
+    onDraft?: (draft: { line: DiffLine; text: string } | null) => void;
     /** Set to offer "Discard these lines" on each hunk; resolves once they are gone. */
     onDiscardHunk?: (hunk: number) => Promise<void>;
     /** Reads the diff again, offered when a discard was refused because the file moved on. */
@@ -107,7 +109,7 @@ interface DiffLinesProps {
     discardBlocked?: string;
 }
 
-export function DiffLines({ unified, comments, onComment, onDiscardHunk, onReload, discardBlocked }: DiffLinesProps) {
+export function DiffLines({ unified, comments, onComment, onDraft, onDiscardHunk, onReload, discardBlocked }: DiffLinesProps) {
     const t = useT();
     const [editing, setEditing] = useState<string | null>(null);
     const [draft, setDraft] = useState('');
@@ -119,8 +121,18 @@ export function DiffLines({ unified, comments, onComment, onDiscardHunk, onReloa
     const keepDraft = () => {
         const line = editing ? lines.find((l) => l.kind !== 'hunk' && lineKey(l) === editing) : undefined;
         if (line && draft.trim()) onComment?.(line, draft.trim());
-        setEditing(null);
+        endEdit();
     };
+    const endEdit = () => {
+        setEditing(null);
+        onDraft?.(null);
+    };
+    // Folded away or switched off screen mid-comment: what was typed stays as a comment.
+    const leave = useRef<() => void>(() => {});
+    leave.current = () => { if (editing) keepDraft(); };
+    useEffect(() => () => leave.current(), []);
+    /** The hunk whose confirm was just turned down; its button takes the focus back. */
+    const turnedDown = useRef<number | null>(null);
     const reload = async () => {
         keepDraft();
         setDiscarding(true);
@@ -146,12 +158,15 @@ export function DiffLines({ unified, comments, onComment, onDiscardHunk, onReloa
 
     const open = (line: DiffLine) => {
         const key = lineKey(line);
+        if (editing === key) return;
+        // Another line's half-written comment is kept, not dropped for this one.
+        if (editing) keepDraft();
         setDraft(comments?.[key] ?? '');
         setEditing(key);
     };
     const save = (line: DiffLine) => {
         onComment?.(line, draft.trim() || null);
-        setEditing(null);
+        endEdit();
     };
 
     return (
@@ -170,6 +185,7 @@ export function DiffLines({ unified, comments, onComment, onDiscardHunk, onReloa
                                 <button
                                     type="button"
                                     className="diff-discard-btn"
+                                    autoFocus={turnedDown.current === line.hunk}
                                     disabled={!!discardBlocked}
                                     title={discardBlocked ?? t('git.hunk.discard')}
                                     onClick={() => { setDiscardError(null); setConfirming(line.hunk as number); }}
@@ -183,7 +199,7 @@ export function DiffLines({ unified, comments, onComment, onDiscardHunk, onReloa
                                     {discardError && onReload
                                         ? <button type="button" className="sp-action" disabled={discarding} onClick={() => void reload()}>{t('git.pr.refresh')}</button>
                                         : <button type="button" className="sp-action is-danger" disabled={discarding} onClick={() => void discard(line.hunk as number)}>{t('git.hunk.run')}</button>}
-                                    <button type="button" className="sp-action" disabled={discarding} onClick={() => setConfirming(null)}>{t('git.hunk.keep')}</button>
+                                    <button type="button" className="sp-action" autoFocus disabled={discarding} onClick={() => { turnedDown.current = line.hunk as number; setConfirming(null); }}>{t('git.hunk.keep')}</button>
                                 </span>
                             )}
                         </div>
@@ -220,15 +236,15 @@ export function DiffLines({ unified, comments, onComment, onDiscardHunk, onReloa
                                     value={draft}
                                     placeholder={t('diff.commentPlaceholder')}
                                     aria-label={t('diff.commentOn', { line: where })}
-                                    onChange={(e) => setDraft(e.target.value)}
+                                    onChange={(e) => { setDraft(e.target.value); onDraft?.({ line, text: e.target.value }); }}
                                     onKeyDown={(e) => {
                                         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save(line); }
-                                        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setEditing(null); }
+                                        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); endEdit(); }
                                     }}
                                 />
                                 <span className="diff-note-actions">
                                     <button type="button" className="sp-action" onClick={() => save(line)}>{t('diff.commentSave')}</button>
-                                    <button type="button" className="sp-action" onClick={() => setEditing(null)}>{t('sp.cancel')}</button>
+                                    <button type="button" className="sp-action" onClick={endEdit}>{t('sp.cancel')}</button>
                                 </span>
                             </div>
                         )}

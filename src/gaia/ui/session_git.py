@@ -16,6 +16,7 @@ from typing import Any, List, Optional, Tuple
 from gaia.agents.base import file_snapshots
 from gaia.automations.checks import program_on_path
 from gaia.logger import get_logger
+from gaia.utils.process_tree import kill_tree, popen_kwargs
 
 from .database import ChatDatabase
 
@@ -47,6 +48,22 @@ def _git_exe() -> str:
     return exe
 
 
+def _shown(argv: List[str]) -> str:
+    """The command as a person would name it: ``git worktree add``."""
+    words = [Path(argv[0]).stem]
+    rest = iter(argv[1:])
+    for arg in rest:
+        if arg == "-c":
+            next(rest, None)  # a setting GAIA passed, not the command
+        elif not arg.startswith("-"):
+            words.append(arg)
+        elif len(words) > 1:
+            break
+        if len(words) == 3:
+            break
+    return " ".join(words)
+
+
 _TEXT = {"text": True, "encoding": "utf-8", "errors": "replace"}
 
 
@@ -56,6 +73,7 @@ def _exec(
     stdin: Optional[Any] = None,
     literal: bool = True,
     raw: bool = False,
+    timeout: float = _TIMEOUT_S,
 ) -> "subprocess.CompletedProcess":
     """Run *argv* and hand back its exit code and output, whatever they are.
 
@@ -77,23 +95,31 @@ def _exec(
     else:
         env.pop("GIT_LITERAL_PATHSPECS", None)
     try:
-        return subprocess.run(
+        # Not a `with`: leaving one waits for whatever still holds git's output.
+        proc = subprocess.Popen(  # pylint: disable=consider-using-with
             argv,
             cwd=cwd,
             env=env,
-            input=stdin,
-            stdin=subprocess.DEVNULL if stdin is None else None,
-            capture_output=True,
+            stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            **popen_kwargs(),
             **({} if raw else _TEXT),
-            timeout=_TIMEOUT_S,
-            check=False,
         )
-    except subprocess.TimeoutExpired as e:
-        raise GitActionError(
-            f"`{' '.join(argv[:3])}` took longer than {_TIMEOUT_S} s and was stopped."
-        ) from e
     except OSError as e:
         raise GitActionError(f"Could not run {argv[0]}: {e}") from e
+    try:
+        out, err = proc.communicate(stdin, timeout=timeout)
+    except subprocess.TimeoutExpired as e:
+        # git's own children too: one left running keeps writing files.
+        kill_tree(proc)
+        raise GitActionError(
+            f"`{_shown(argv)}` took longer than {timeout} s and was stopped."
+        ) from e
+    except BaseException:
+        kill_tree(proc)
+        raise
+    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
 
 def _run(
@@ -102,11 +128,12 @@ def _run(
     stdin: Optional[str] = None,
     ok_codes: Tuple[int, ...] = (0,),
     literal: bool = True,
+    timeout: float = _TIMEOUT_S,
 ) -> str:
-    proc = _exec(argv, cwd, stdin=stdin, literal=literal)
+    proc = _exec(argv, cwd, stdin=stdin, literal=literal, timeout=timeout)
     if proc.returncode not in ok_codes:
         detail = (proc.stderr or proc.stdout).strip()
-        raise GitActionError(f"`{' '.join(argv[:3])}` failed: {detail[:800]}")
+        raise GitActionError(f"`{_shown(argv)}` failed: {detail[:800]}")
     # Leading space is meaningful: `git status --porcelain` starts lines with it.
     return proc.stdout.rstrip()
 

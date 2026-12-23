@@ -1175,26 +1175,31 @@ Deleting a chat deletes its copies.
   <Accordion title="GET /api/sessions/{session_id}/git/status">
     Every git repository the chat works in: the repositories of its folders,
     then those of files it changed. `{"available": true, "reason": null,
-    "repos": [...], "untrusted": [{"root", "name"}]}`; `available` is false
+    "repos": [...], "untrusted": [{"root", "name"}], "failed": [{"root",
+    "name", "error"}]}`; `available` is false
     with `reason: "git_missing"` when git is not installed. A repository whose
     own git config sets anything that can start a program (a filter, an
     external diff, a signing program, an alias) is listed under `untrusted`,
-    and no git command runs in it until `git/trust` is called. Each repository
+    and no git command runs in it until `git/trust` is called. One git cannot read is listed under
+    `failed` with the reason, beside the others. Each repository
     in `repos` has `root`, `name`, `branch` (the
     short commit when `detached`), `initial` (no commit yet), `published` (the
     branch's copy on a remote, or null), `ahead`/`behind` against it, `base`
     (`{"ref", "branch", "ahead", "behind"}` for the main branch), `on_base`,
     `remotes` (`[{"name", "slug"}]`, `slug` set for GitHub), `push_remote`,
     `github`, `gh`, `operation` (`"merge"`, `"rebase"`, ... or null),
-    `worktree` (`{"linked", "main_root", "managed"}`), `last_commit`, `files`,
+    `worktree` (`{"linked", "main_root", "managed", "ignored"}`; `ignored` names the
+    files git ignores in a worktree GAIA created), `last_commit`, `files`,
     `more` (files past the first 300), `totals` and `pr_seen` (the last pull
     request read for the branch).
 
     Each file has `path`, `old_path` (renames), `change` (`modified`, `added`,
     `deleted`, `renamed`, `untracked`, `conflicted`), `staged`, `unstaged`,
-    `additions`, `deletions` (null for binary files) and `from_chat`. The read
+    `additions`, `deletions` (null for binary files), `from_chat` and
+    `submodule`. The read
     takes no index lock and never runs a repository's `core.fsmonitor`
-    command or its hooks.
+    command or its hooks. A submodule counts as changed when it is on another
+    commit, not when files inside it are edited.
   </Accordion>
 
   <Accordion title="GET /api/sessions/{session_id}/git/diff">
@@ -1251,13 +1256,15 @@ Deleting a chat deletes its copies.
     review thread, its comments as `login: text` lines). Hidden comments,
     empty ones, resolved threads and anything the pull request's author wrote
     last are left out. `trusted` is true for the repository's owner, members
-    and collaborators. Bots are listed but never trusted, since a workflow can
+    and collaborators, and for the signed-in `gh` user's own comments. Bots are listed but never trusted, since a workflow can
     quote text anyone wrote. A thread is trusted only when every comment in it is, and
     its `id` is `<thread id>:<last comment id>`, so a new reply makes a handled
-    thread unhandled again. Each `body` is cut at 2,000 characters.
+    thread unhandled again. Each `body` is at most 2,000
+    characters; a longer thread drops its oldest comments first.
 
     `autofix` is `{"enabled", "next", "paused", "rounds", "limit"}`, kept per
-    chat, repository and branch. While enabled, `next` names the one thing to
+    chat, repository and branch, for the one pull request it was turned on
+    for. While enabled, `next` names the one thing to
     fix: `{"kind": "conflicts" | "checks" | "comments", "keys": [...]}`, in
     that order. Conflicts and failed checks count once per head commit
     (`conflicts:<sha>`, `checks:<sha>`); failed checks wait until no check is
@@ -1272,14 +1279,18 @@ Deleting a chat deletes its copies.
   </Accordion>
 
   <Accordion title="POST /api/sessions/{session_id}/git/autofix">
-    **Request:** `{"root": "...", "enabled": true, "confirmed": true}`
+    **Request:** `{"root": "...", "enabled": true, "confirmed": true,
+    "repo": "owner/name", "number": 42}`
 
     Turns Auto-fix on or off for the branch checked out in `root`. Turning it
-    on is a standing rule, so it needs `confirmed`. Its rounds start over and
+    on is a standing rule, so it needs `confirmed`, the `repo`
+    and `number` of the pull request the user was shown, and a request from the
+    PC running GAIA (**403** otherwise); it then works on that pull request
+    only. Its rounds start over and
     a check or conflict that still fails is tried again; comments GAIA was
-    already sent stay handled. Turning it off needs no confirmation. It only
+    already sent stay handled. Turning it off needs only `root` and `enabled`. It only
     saves a setting, so it works while a turn is running. Returns
-    `{"enabled"}`. **400** without confirmation, off a branch, or for a
+    `{"enabled"}`. **400** without confirmation or a pull request, off a branch, or for a
     repository the chat does not work in or has not trusted.
   </Accordion>
 
@@ -1289,8 +1300,9 @@ Deleting a chat deletes its copies.
     Marks the keys from `autofix.next`, or feedback `id`s, as handled, so
     they are not offered again. The user's own click (`auto: false`) works
     whether or not Auto-fix is on and uses no round. A claim Auto-fix makes
-    (`auto: true`) uses one round when it marks anything new, and marks
-    nothing while Auto-fix is off or at its limit: the server holds both,
+    (`auto: true`, with the pull request's `repo` and `number`) uses one round
+    when it marks anything new, and marks nothing while Auto-fix is off, at its
+    limit or on for another pull request: the server holds both,
     whatever a window last read. Returns `{"claimed", "keys", "rounds"}`:
     `keys` are the ones this call newly marked handled, in the order sent,
     and `claimed` is their count; send a prompt only when `keys` is not
@@ -1313,7 +1325,7 @@ Deleting a chat deletes its copies.
     Puts one hunk of an uncommitted file back as it is in the last commit;
     cannot be undone. `expected` is the hunk as the user saw it, so a file
     that changed since is refused. Returns `{"root", "path", "hunks_left"}`.
-    **400** without confirmation, for a new, staged or conflicted file, for a
+    **400** without confirmation, for a new, staged or conflicted file, a submodule, a
     hunk that no longer matches, or while a merge or rebase is in progress;
     **409** while a turn is running.
 
@@ -1322,22 +1334,24 @@ Deleting a chat deletes its copies.
   </Accordion>
 
   <Accordion title="POST /api/sessions/{session_id}/git/worktree/remove">
-    **Request:** `{"root": "...", "confirmed": true}`
+    **Request:** `{"root": "...", "confirmed": true, "ignored": [".env"]}`
 
-    Removes a worktree GAIA created for a chat. Refused for any other
-    worktree and while it has uncommitted files; the branch and its commits
-    are kept.
+    Removes a worktree GAIA created for a chat; the branch and its commits
+    are kept. `ignored` is what the user was told is deleted with it, from
+    `worktree.ignored`. **400** for any other worktree, while it has
+    uncommitted files or ignored files missing from `ignored`, or when its last
+    commit is on no branch or tag.
   </Accordion>
 
   <Accordion title="POST /api/git/inspect">
-    Takes `{"path": "..."}` and returns `{"repo": {"root", "name", "branch",
-    "detached", "linked"} | null}`. Reads `.git` directly and never starts
+    Takes `{"path": "..."}` and returns `{"repo": {"root", "name", "main_root",
+    "branch", "detached", "linked"} | null}`. Reads `.git` directly and never starts
     git or goes to the network.
   </Accordion>
 
   <Accordion title="POST /api/git/summary">
     Takes `{"session_ids": [...]}` and returns `{"sessions": {id: {"root",
-    "name", "branch", "detached", "linked", "pr"}}}` for chats whose first
+    "name", "main_root", "branch", "detached", "linked", "pr"}}}` for chats whose first
     folder is in a repository. Reads `.git` directly and never starts git or
     goes to the network.
 

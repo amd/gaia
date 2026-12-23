@@ -186,7 +186,8 @@ Each chat has a panel on the right that shows what the latest answer used, where
 | **Environment** | Where the chat runs and what it may touch: folders, permissions, internet, phone access |
 | **This answer** | Sources, files and data destinations of the latest turn |
 | **Outputs** | Everything the chat produced |
-| **Changes** | Files the chat changed, with review, undo and commit |
+| **Git** | The repository the chat works in: branch, uncommitted files, pull request and the next step |
+| **Changes** | Files the chat changed, with review and undo |
 | **Skills** | Skills the chat used |
 | **Details** | **Context & performance**, **Agent info** and **Session** |
 
@@ -209,14 +210,15 @@ the cursor stays in the message box. Once you close it, it stays closed until
 you open it again.
 
 The panel reads when it opens, when you expand a section, and when an answer
-finishes. It never checks on a timer, and a closed panel reads nothing.
+finishes. Only a pull request is checked on a timer, while its checks run or
+Auto-fix is on, and that goes on with the panel closed.
 
 </Accordion>
 
 <Accordion title="Section order and how the panel is laid out">
 
 It leads with **Environment**: where the chat runs and what it may touch, one
-line each. **This answer**, **Outputs**, **Changes** and **Skills** follow, and
+line each. **Git**, **This answer**, **Outputs**, **Changes** and **Skills** follow, and
 each appears only once it has something to show, so a new chat is a short
 panel. How the chat ran, **Context & performance**, **Agent info** and
 **Session**, sits last under **Details**; those sections start collapsed.
@@ -238,7 +240,7 @@ panel is open eases in, so you can see what is new:
 | The chat… | Chip | What the panel adds |
 |---|---|---|
 | only talks | **Chat** | Nothing: just where it runs and what it may touch |
-| changed code or project files, loaded the coding skill, or ran a developer tool such as `git` or `npm` | **Coding** | Once it has changed files: the repository and branch with the uncommitted count, and **Changes** moves up under Environment. Before that, the chip alone |
+| changed code or project files, loaded the coding skill, or ran a developer tool such as `git` or `npm` | **Coding** | Once it has changed files, **Changes** moves up under Environment. Before that, the chip alone |
 | ran shell commands | **Commands** | A **Commands** section: each command newest first, marked as run, failed, stopped, running or not run, with how long each took; the heading counts how many are running, finished and failed; a command takes you to the turn that ran it |
 | holds documents | **Documents** | A **Documents** section: each file, whether it is still being indexed or failed, how many passages it was split into, and how many the latest answer used |
 | is run by a schedule | **Scheduled** | A **Schedule** section: when it runs, the next run, the run count, the last failure, and **Pause** and **Run now** |
@@ -385,7 +387,9 @@ so a branch switch or a commit shows as it happens.
 - **GAIA does the git work.** Every button hands a step to GAIA; none asks
   you to do git work yourself. The main button follows the branch:
   **Commit**, then **Push** (or **Publish branch** the first time), then
-  **Create pull request**. Once a pull request exists, the main button is
+  **Create pull request**. With nothing to commit, **Pull**
+  leads when the branch is only behind its remote copy, and **New branch** when
+  no branch is checked out. Once a pull request exists, the main button is
   GAIA's next fix for it (see below), then **Commit** or **Push** when there
   is work to send; with nothing left there is no button, and the pull
   request's title links to GitHub. Pressing a button sends GAIA a short
@@ -394,8 +398,9 @@ so a branch switch or a commit shows as it happens.
   the commit message in the repository's style, leaves out files that look
   like secrets, and creates the pull request from the repository's template
   with GitHub's `gh` tool. Each command still follows the chat's permission
-  setting. On the main branch GAIA makes a new branch first. It never
-  force-pushes, and a pull only fast-forwards. **⋯** holds the other steps
+  setting. **Commit** on the main branch makes a new
+  branch first; **Push** sends the branch you are on. GAIA is told never to
+  force-push, and to pull only by fast-forward. **⋯** holds the other steps
   that apply (new branch, and push, pull or remove worktree only when they
   make sense), each saying what it will do; with no main button it sits at
   the end of the branch line.
@@ -404,8 +409,9 @@ so a branch switch or a commit shows as it happens.
   main branch). Hover a line and press the comment button to leave a note (on a touch
   screen every line shows its button);
   **Send comments to GAIA** sends the notes from both views as one message,
-  each with its file, line and code. **Discard these lines**, on a block of uncommitted
-  changes, puts it back as it was at the last commit after you confirm. It
+  each with its file, line and code. A note you typed but did not add is sent
+  too, and closing with notes unsent asks first. **Discard these lines**, on a
+  block of uncommitted changes in a file that is not new or staged, puts it back as it was at the last commit after you confirm. It
   can't be undone, and if the file changed since you opened the review,
   nothing is discarded; **Refresh** shows its lines as they are now and keeps
   your comments. Comments on discarded lines go with them.
@@ -416,7 +422,8 @@ so a branch switch or a commit shows as it happens.
   Hover the title for its base branch, size and when it was last read. One
   button offers the most urgent fix: **Resolve conflicts**, then **Fix
   checks**, then **Address comments**; the others are under **⋯**.
-  GAIA shows you the result before anything is committed or pushed.
+  GAIA shows you the result before it commits or pushes; for conflicts it
+  finishes the merge, then tells you what it chose before it pushes.
 - **Review comments:** one line, "2 review comments", opens the comments not
   handled yet, with who wrote them and the file and line, and a link to each
   on GitHub. Handled ones fold away; **Reopen** makes them unhandled again,
@@ -426,8 +433,9 @@ so a branch switch or a commit shows as it happens.
 - **Auto-fix:** a switch on the pull request. Turn it on, confirm, and while
   the chat is open GAIA watches the pull request and by itself fixes failing
   checks, resolves conflicts with the base branch and addresses review
-  comments from maintainers, then commits and pushes to the branch
-  (never forced). Comments from bots and workflows are left for you to send
+  comments from maintainers, then commits and pushes to the branch. It works
+  only on the pull request named when you confirm, and only the PC running
+  GAIA can turn it on. Comments from bots and workflows are left for you to send
   with **Address comments**. Each command still follows the chat's permission setting.
   The switch says what it is doing, such as "Fixing checks · round 2/6",
   and it stops after a set number of rounds, saying "Stopped after 6
@@ -436,7 +444,8 @@ so a branch switch or a commit shows as it happens.
   new round starts, and a round already running finishes. It shows only on an open or draft pull request.
 - GAIA reads the pull request with `gh` when you open the chat, when a reply
   ends, when one of GAIA's commands pushes or runs `gh pr`, and when you
-  return to the window; every 30 seconds while checks run, and every minute
+  return to the window; every 30 seconds while checks run and the window is
+  in view, and every minute
   while Auto-fix is on. Without `gh`, without a sign-in, or with the chat's
   internet off, the section says which and what to do, where a pull request
   exists or could be created.
@@ -448,8 +457,9 @@ so a branch switch or a commit shows as it happens.
   press **Trust this repository**, and asks again if those options change.
   Only the PC running GAIA can trust one, never a phone.
 
-In the chat list, chats that work in the same repository sit together under
-its name. A chat on a work branch, in a worktree or with a pull request shows
+In the chat list, chats used in the last 7 days that work in the same
+repository sit together under its name; two repositories of the same name also
+show their folder. Older chats are listed by date. A chat on a work branch, in a worktree or with a pull request shows
 that under its title. A status such as **Needs your OK** or **Ready** takes that line
 while it lasts, and the branch moves to the tooltip, where a main branch always is.
 
@@ -460,8 +470,9 @@ branch in its own folder next to the repository
 (`<repository>.worktrees/<branch>`), so GAIA works there instead of in the
 checkout you have open. Started from a subfolder, the chat works in the
 same subfolder of the worktree. **Remove worktree** (under **⋯** in the Git
-section) deletes that folder once it has no uncommitted files; the branch and
-its commits stay.
+section) deletes that folder once it has no uncommitted files, and names any
+files git ignores there, such as `.env`, since they are deleted with it. The
+branch and its commits stay.
 
 </Accordion>
 
@@ -575,7 +586,8 @@ that later change. Undo the later turn first to keep it. To undo every turn at o
 **Undo all** in the session panel's Changes section.
 
 Undo needs Full-featured. Fast and light (`gaiacpp`, the default agent) doesn't record file
-changes yet, so its answers show no Undo or Review changes buttons. For the
+changes yet, so its answers show no Undo or View changes buttons, and the Git section has no
+sparks or **Only this chat's**. For the
 same kind of reason, **Context & performance** says that Fast
 and light doesn't report what fills its context, unless its requests were
 counted, by Lemonade for a local model or by the provider for an online one:
