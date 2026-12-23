@@ -2,7 +2,7 @@
 name: automations
 description: Reminders, alerts, triggers, summaries and the heartbeat — work GAIA does on its own and reports later. "Remind me at 5pm", "alert me if main breaks", "tell me when a good weather window opens", "summarize my inbox every morning", "check in every 30 minutes", "what are you watching?", "pause that", "stop those updates". Use whenever the user wants something done later, repeatedly, or only when something changes, or wants to see or change what is set up.
 license: MIT
-version: 2.0.0
+version: 2.1.0
 metadata:
   gaia:
     security_tier: community
@@ -18,9 +18,9 @@ metadata:
 
 GAIA can act without being asked again, through `gaia automation` run with
 `run_shell_command`. Listing never asks; every change shows the user the exact
-command and waits for them to approve it. Results reach the user through
-Discord today, so if `add` says nothing delivers it yet, tell them to connect
-Discord under Settings → Connectors → Messaging in the GAIA app.
+command and waits for them to approve it. Results arrive in the GAIA desktop
+app, and in the user's Discord DM once Discord is connected; tell them where,
+in the words `add` prints.
 
 ## Pick the kind by when GAIA should speak
 
@@ -55,8 +55,8 @@ use an alert when it takes reading the web, mail or files and judging.
 Run each as its own `run_shell_command` call, with double quotes only. Refer to
 an automation by its name (or the id from `list`). `list` shows GitHub watches
 too, each with the command that changes or removes it. A `waiting:` row is not
-an automation: it is a message that already ran and reaches Discord when the
-bridge is back. Removing its automation drops it; to drop only the message,
+an automation: it is a message that came due and waits for the app or Discord
+to open. Removing its automation drops it; to drop only the message,
 `gaia automation remove "waiting:<id>"`.
 
 For a watch, pin down which GitHub accounts are the user's own: their activity

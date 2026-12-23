@@ -160,7 +160,15 @@
 .notification-item.unread {
   background: var(--bg-secondary);
 }
-.notification-item.unread .notification-message {
+.notification-item.unread /* Nowhere else to read it in full, so a long summary scrolls instead of being cut. */
+.notification-automation-text {
+  max-height: 260px;
+  overflow-y: auto;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.notification-message {
   font-weight: 500;
 }
 
@@ -190,6 +198,9 @@
 .notification-item.notif-type-info {
   border-inline-start-color: var(--accent-blue);
 }
+.notification-item.notif-type-automation {
+  border-inline-start-color: var(--accent-blue);
+}
 .notification-item.notif-type-error {
   border-inline-start-color: var(--danger);
 }
@@ -208,6 +219,9 @@
   color: var(--accent-green);
 }
 .notif-type-info .notification-icon {
+  color: var(--accent-blue);
+}
+.notif-type-automation .notification-icon {
   color: var(--accent-blue);
 }
 .notif-type-error .notification-icon {

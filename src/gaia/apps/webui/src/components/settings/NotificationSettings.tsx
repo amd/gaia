@@ -15,6 +15,7 @@ const EVENTS: Array<{ id: AlertEvent; label: MessageKey }> = [
     { id: 'needs_approval', label: 'settings.alerts.approval' },
     { id: 'question', label: 'settings.alerts.question' },
     { id: 'finished', label: 'settings.alerts.finished' },
+    { id: 'automation', label: 'settings.alerts.automation' },
 ];
 
 const MODES: Array<{ value: AlertMode; label: MessageKey }> = [
@@ -47,7 +48,7 @@ export function NotificationSettings() {
     return (
         <div className="settings-pane">
             <h2 className="settings-pane-title">{t('settings.section.notifications')}</h2>
-            <p className="settings-pane-lede">{t('settings.alerts.lede')}</p>
+            <p className="settings-pane-lede">{t('settings.alerts.ledeAutomations')}</p>
             <section className="settings-card" aria-label={t('settings.alerts.when')}>
                 {EVENTS.map((e) => (
                     <div className="setting-row" key={e.id}>

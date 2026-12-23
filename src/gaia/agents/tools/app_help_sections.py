@@ -433,7 +433,7 @@ SECTIONS = (
     (
         "agent_ui",
         "What you can do › Connect and extend › Discord and automations",
-        "Message GAIA from Discord on your phone and it answers from your PC. Ask for a reminder or an alert and it arrives as a DM.\n\n**Good for:** asking your PC a question from the couch or the train. · Discord",
+        "Message GAIA from Discord on your phone and it answers from your PC. Ask for a reminder or an alert and it arrives in the app, and as a DM once Discord is connected.\n\n**Good for:** asking your PC a question from the couch or the train. · Discord",
     ),
     (
         "agent_ui",
@@ -1168,12 +1168,12 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Notifications",
-        "**Settings → Notifications** picks, for each event (needs your approval, has a question, finished), a **Banner**, a **Badge** only, or **Off**.",
+        "**Settings → Notifications** picks, for each event (needs your approval, has a question, finished, a reminder or other automation), a **Banner**, a **Badge** only, or **Off**.",
     ),
     (
         "agent_ui",
         "Models, control and privacy › Notifications › Sounds, sleep and scheduled tasks",
-        "Each event can also play a sound and flash the taskbar when GAIA isn't focused. Alerts fire whether or not the\nnotification panel is open, and never for the chat you're looking at. In the\ndesktop app it also keeps the PC from idle-sleeping while a chat is working; on\nbattery it lets the PC sleep below the level you choose (20% by default).\n\nScheduled tasks raise notifications too; see Scheduled tasks.",
+        "Each event can also play a sound and flash the taskbar when GAIA isn't focused. Alerts fire whether or not the\nnotification panel is open, and never for the chat you're looking at. In the\ndesktop app it also keeps the PC from idle-sleeping while a chat is working; on\nbattery it lets the PC sleep below the level you choose (20% by default).\n\nWhen several automations came due while the app was closed, you get one banner for all of them. Turning\nthem off only stops the alert: the message is still in its chat or in **Notifications**.\n\nScheduled tasks raise notifications too; see Scheduled tasks.",
     ),
     (
         "agent_ui",
@@ -1198,7 +1198,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Connect and extend",
-        "Connectors give GAIA access to your accounts, and skills teach it new jobs. Scheduled tasks run a prompt on a timer and answer inside the app; automations run on their own and message you on Discord.",
+        "Connectors give GAIA access to your accounts, and skills teach it new jobs. Scheduled tasks run a prompt on a timer and answer inside the app; automations run on their own and message you in the app, and on Discord once it is connected.",
     ),
     (
         "agent_ui",
@@ -1278,7 +1278,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Connect and extend › Automations",
-        "Automations are reminders, summaries, alerts and triggers that GAIA runs on its own and sends to your Discord DM. Ask GAIA in chat to add one or change it, and manage them in **Settings → Abilities → Automations**. They need Discord connected first. See Automations.",
+        'Automations are reminders, summaries, alerts and triggers that GAIA runs on its own. Ask GAIA in chat to add one or change it ("remind me at 5pm to call Sam"), and manage them in **Settings → Abilities → Automations**. See Automations.\n\nEach one arrives as a card in the chat where you asked for it, with the time it was due, or in **Notifications** if that chat is gone. One that came due while the app was closed shows when you open it, marked **Late**. Once Discord is connected you get it there too.',
     ),
     (
         "agent_ui",
