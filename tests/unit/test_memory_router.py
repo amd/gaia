@@ -2051,6 +2051,13 @@ class TestStreamInferencePlatformReporting:
                 patch("gaia.agents.base.discovery._LINUX_DESKTOP_DIRS", ())
             )
             stack.enter_context(patch("gaia.agents.base.discovery.winreg", None))
+            stack.enter_context(
+                patch.object(
+                    memory_router_mod,
+                    "local_chat_model",
+                    return_value="Gemma-4-E4B-it-GGUF",
+                )
+            )
             for extra in extra_patches:
                 stack.enter_context(extra)
             return client.get("/api/memory/stream-inference")
