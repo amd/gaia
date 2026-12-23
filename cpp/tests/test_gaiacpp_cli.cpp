@@ -32,6 +32,7 @@
 #include "gaia/process.h"
 #include "gaia/types.h"
 #include "support/mock_llm_server.h"
+#include "support/file_age.h"
 #include "support/mock_mcp_tools_server.h"
 #include "support/wait_until.h"
 
@@ -2621,6 +2622,30 @@ TEST_F(GaiacppCli, AStdioSessionKeepsItsFirstTurnPastFortyMessages) {
     EXPECT_NE(bodies.back().find("question-101"), std::string::npos)
         << "the first turn was dropped from a conversation of about 2.4K tokens";
     EXPECT_EQ(r.stdout_output.find("no longer sent to the model"), std::string::npos) << "nothing was dropped";
+}
+
+// The run usually ends while old scratch folders are still being cleared.
+TEST_F(GaiacppCli, ARunThatEndsDuringTheScratchCleanUpExitsCleanly) {
+    const fs::path temp = dir_ / "temp";
+    for (int i = 0; i < 400; ++i) {
+        const fs::path stale = temp / ("gaia-scratch-stale" + std::to_string(i));
+        fs::create_directories(stale);
+        std::ofstream(stale / "tool-result.txt") << "x";
+        for (const fs::path& p : {stale / "tool-result.txt", stale}) testsupport::setAge(p, 48);
+    }
+    const fs::path fresh = temp / "gaia-scratch-fresh";
+    fs::create_directories(fresh);
+    const std::map<std::string, std::string> env = {
+        {"TEMP", temp.string()}, {"TMP", temp.string()}, {"TMPDIR", temp.string()}};
+    for (int i = 0; i < 3; ++i) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+        const gaia::ProcessResult r = run(mock, "", "", env);
+        ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+        EXPECT_EQ(json::parse(r.stdout_output)["result"], "ok");
+        EXPECT_EQ(r.stderr_output.find("scratch folder"), std::string::npos) << r.stderr_output;
+    }
+    EXPECT_TRUE(fs::exists(fresh));
 }
 
 TEST_F(GaiacppCli, PrintModeAcceptsDashPrefixedPromptsAndEndOfOptions) {
