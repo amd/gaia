@@ -732,7 +732,9 @@ void GaiaAgent::registerTools() {
                 if (steersShellPrograms(name)) return false;
             }
             std::vector<std::vector<std::string>> segments;
-            if (!splitShellCommand(dropQuietRedirects(command, posix), posix, segments)) return false;
+            std::string plain = dropQuietRedirects(command, posix);
+            if (posix) plain = echoedExitStatusAsNumber(plain);
+            if (!splitShellCommand(plain, posix, segments)) return false;
             return view->readsStayInside(segments, session.cwd(), posix);
         };
         // Such a read runs without a card, and its `cd` to an attached file's folder isn't refused.
@@ -7108,9 +7110,11 @@ bool runsScriptProgram(const std::string& text) {
 
 // Whether a file's write time says it was written at or after `began`.
 bool writtenSince(fs::file_time_type written, fs::file_time_type began) {
+    if (written >= began) return true;
     // A drive can keep write times in steps (two seconds on FAT32), so a new file can look older than it is.
+    // Only a time on a whole second can come from such a drive.
     constexpr std::chrono::seconds kCoarsestStep{2};
-    return written + kCoarsestStep >= began;
+    return written == std::chrono::floor<std::chrono::seconds>(written) && written + kCoarsestStep >= began;
 }
 }  // namespace
 
