@@ -1321,7 +1321,7 @@ class GaiaConfig:
                     raise GaiaConfigError(
                         "gaia config: harness_parts takes JSON, for example "
                         "'{\"web\": false}'. Or choose parts in the Agent UI "
-                        "under Settings › Features, or with /features in the TUI."
+                        "under Settings › Abilities, or with /features in the TUI."
                     ) from e
             setattr(self, key, self._check_harness(None, raw, "gaia config")[key])
             return
@@ -1337,12 +1337,12 @@ class GaiaConfig:
         if key == "context_sizes":
             raise GaiaConfigError(
                 "context_sizes is set per model: choose a context size in the "
-                "Agent UI under Settings › Agent, or edit config.json by hand."
+                "Agent UI under Settings › Models, or edit config.json by hand."
             )
         if key == "thinking_levels":
             raise GaiaConfigError(
                 "thinking_levels is set per model: choose a thinking level in the "
-                "Agent UI under Settings › Agent, or edit config.json by hand."
+                "Agent UI under Settings › Models, or edit config.json by hand."
             )
         setattr(self, key, self._coerce(key, value))
 

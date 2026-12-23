@@ -634,6 +634,8 @@ export function RunModeChip() {
             >
                 <Icon size={13} aria-hidden="true" />
                 <span className="composer-chip-label" dir="auto">{label}</span>
+                {/* The title names it for a screen reader. */}
+                {chipModel && !queued && <bdi dir="ltr" className="composer-chip-detail is-model" aria-hidden="true">{displayModelName(chipModel)}</bdi>}
                 {queued && (
                     <span className="composer-chip-next">
                         <ArrowRight size={11} className="composer-chip-next-arrow" aria-hidden="true" />
@@ -655,6 +657,7 @@ export function RunModeChip() {
                 title={t('runMode.customize')}
             >
                 <SlidersHorizontal size={13} aria-hidden="true" />
+                <span className="run-mode-customize-word">{t('runMode.customizeWord')}</span>
             </button>
             <Popover open={open} onClose={close} anchor={anchor} label={t('runMode.menuLabel')} align="end" className="model-menu run-mode-menu">
                 {turnRunning && (

@@ -10,8 +10,8 @@
     color: var(--text-muted);
 }
 
-/* Never shrinks; a narrow composer hides it whole (Composer.css) before the model name is cut. */
-.composer-row .spend-meter-wrap {
+/* Never shrinks; the row under the box wraps instead. */
+.composer-status .spend-meter-wrap {
     flex-shrink: 0;
     min-width: auto;
 }

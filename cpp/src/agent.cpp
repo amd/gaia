@@ -785,8 +785,10 @@ constexpr size_t kMaxStreamedToolCallsPerReply = 2 * kMaxToolCallsPerReply;
 
 /// The whole reply limit went by with no answer. Sent again, the request would end the same way.
 struct ReplyLimitReached : std::runtime_error {
-    ReplyLimitReached(const std::string& what, bool reasoned) : std::runtime_error(what), reasoned(reasoned) {}
+    ReplyLimitReached(const std::string& what, bool reasoned, UsageStats usage)
+        : std::runtime_error(what), reasoned(reasoned), usage(std::move(usage)) {}
     bool reasoned;  // the reasoning used the whole limit
+    UsageStats usage;
 };
 
 /// A model call kept failing and the time limit leaves no room for another try: the turn stops
@@ -1140,8 +1142,18 @@ bool runsOnNpu(const std::string& modelId, const std::string& recipe) {
 
 void Agent::reportContext(const UsageStats& call, const std::vector<Message>& messages,
                           const std::string& systemPrompt, const AgentConfig& cfg) {
-    if (!contextCallback_ || call.serverPromptTokens <= 0) return;
-    contextCallback_(measuredContextUsage(call, messages, systemPrompt, cfg.contextSize, cfg.maxTokens, cfg.modelId));
+    if (!contextCallback_) return;
+    if (call.serverPromptTokens > 0) {
+        contextCallback_(
+            measuredContextUsage(call, messages, systemPrompt, cfg.contextSize, cfg.maxTokens, cfg.modelId));
+        return;
+    }
+    if (call.promptTokens <= 0 || call.estimated) return;
+    // A local server's usage can leave out its cached tokens, and its real window isn't known.
+    const bool hosted = runsOnHostedProvider(cfg) || !resolveCloudProvider(cfg).empty();
+    if (!hosted && cloudServerName(cfg.baseUrl).empty()) return;
+    contextCallback_(measuredContextUsage(call, messages, systemPrompt, turnWindow(cfg, hosted), cfg.maxTokens,
+                                          cfg.modelId, ContextCount::Provider));
 }
 
 Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std::string& sysPrompt,
@@ -1382,6 +1394,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         const auto stoppedUsage = [&](UsageStats sent) {
             if (sent.totalTokens > 0 || sent.promptTokens > 0) return sent;
             UsageStats about;
+            about.estimated = true;
             about.promptTokens = static_cast<int>(requestBody.dump().size() / 4);
             about.completionTokens = static_cast<int>(reasonedBytes / 4);
             about.totalTokens = about.promptTokens + about.completionTokens;
@@ -1512,7 +1525,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                 " tokens before giving an answer" +
                 (summary.reasoned ? " (its reasoning used the whole limit)" : "") + ". " + raiseLimit(cfg) +
                 " or ask for a shorter answer.",
-                summary.reasoned);
+                summary.reasoned, summary.usage);
         }
         if (summary.reasoned && !cfg.useNativeToolCalls()) {
             throw UnreadableLlmReply("Empty reply: " + reasoningOnlyHint(cfg));
@@ -1804,6 +1817,13 @@ size_t dropOldReasoning(std::vector<Message>& messages, size_t keep) {
     return freed;
 }
 
+// True when a reply cut off for length stopped because the window was full, not at its own limit.
+bool filledTheWindow(const UsageStats& usage, const AgentConfig& cfg, long window) {
+    const long used = static_cast<long>(usage.promptTokens) + usage.completionTokens;
+    return window > 0 && usage.promptTokens > 0 && usage.completionTokens < cfg.replyTokenLimit() &&
+           used >= window - window / 50;
+}
+
 // Shorten the model's own long replies, oldest first, keeping the newest message whole.
 size_t trimLongReplies(std::vector<Message>& messages) {
     constexpr size_t kKeepHead = 600, kKeepTail = 300, kLong = 1500;
@@ -2009,10 +2029,53 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
     // The reasoning taken out of the history to see whether it was what the server refused.
     std::vector<std::pair<size_t, std::string>> withheld;
     bool triedWithout = false;
+    // Free more each time: the reasoning sent back with earlier replies (the newest kept, then none),
+    // which the model can work out again; then older tool output, then all of it, then long replies.
+    const auto freeRoom = [&] {
+        while (shrinkStage < 6) {
+            const int stage = shrinkStage++;
+            const size_t freed = stage < 2   ? dropOldReasoning(messages, stage == 0 ? 1 : 0)
+                                 : stage < 5 ? elideOldToolOutputs(messages, static_cast<size_t>(4 - stage), originals)
+                                             : trimLongReplies(messages);
+            if (freed == 0) continue;
+            console_->printWarning(stage < 2 ? "Context window full; dropped the reasoning sent back with "
+                                               "earlier replies, retrying."
+                                             : "Context window full; shortened earlier tool output and "
+                                               "replies, retrying.");
+            return true;
+        }
+        return false;
+    };
+    // A hosted model is measured against its provider's window.
+    const auto windowFull = [&](const UsageStats& usage) {
+        return filledTheWindow(usage, cfg, turnWindow(cfg, runsOnHostedProvider(cfg)));
+    };
+    const auto countDiscarded = [&](const UsageStats& usage) {
+        const long long spent = static_cast<long long>((std::max)(usage.promptTokens, 0)) +
+                                (std::max)(usage.completionTokens, 0);
+        budget_.addTokens(spent);
+        if (paidBy_) paidBy_->addTokens(spent);
+    };
     for (;;) {
         const auto attemptStarted = std::chrono::steady_clock::now();
         try {
             LlmResult r = callLlm(messages, sysPrompt, cfg, allowTools, thinkingOverride);
+            // Asking again with the history as it is would leave the reply no more room than this one had.
+            // Text someone watched arrive stands; so does a call that came through whole.
+            const bool wholeCall = std::any_of(r.toolCalls.begin(), r.toolCalls.end(), [](const auto& call) {
+                try {
+                    call.parsedArgs();
+                    return true;
+                } catch (const std::exception&) {
+                    return false;
+                }
+            });
+            if (r.finishReason == "length" && !wholeCall && (cfg.headless || r.content.empty()) &&
+                windowFull(r.usage) && freeRoom()) {
+                countDiscarded(r.usage);
+                lastReasoning_.clear();
+                continue;
+            }
             if (!withheld.empty()) {
                 // Answered without it: the reasoning was what the server refused.
                 withheld.clear();
@@ -2049,6 +2112,12 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 cut.cutOffReport = e.what();
                 cut.usage = spent->usage;
                 return cut;
+            }
+            if (const auto* limit = dynamic_cast<const ReplyLimitReached*>(&e);
+                limit && windowFull(limit->usage) && freeRoom()) {
+                countDiscarded(limit->usage);
+                lastReasoning_.clear();
+                continue;
             }
             // A streamed reply that thought to the reply limit: unattended, it is asked again like a
             // non-streamed one; with someone watching, the loop asks once more with thinking off, then
@@ -2105,24 +2174,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             }
             withheld.clear();
             if (isContextOverflow(e)) {
-                // Free more each time: older tool output, then all of it, then long replies.
-                bool freed = false;
-                // First the reasoning sent back with earlier replies (the newest kept, then none):
-                // the model can work it out again; then tool output and long replies, as before.
-                int stage = -1;
-                while (!freed && shrinkStage < 6) {
-                    stage = shrinkStage++;
-                    freed = (stage < 2   ? dropOldReasoning(messages, stage == 0 ? 1 : 0)
-                             : stage < 5 ? elideOldToolOutputs(messages, static_cast<size_t>(4 - stage), originals)
-                                         : trimLongReplies(messages)) > 0;
-                }
-                if (freed) {
-                    console_->printWarning(stage < 2 ? "Context window full; dropped the reasoning sent back with "
-                                                       "earlier replies, retrying."
-                                                     : "Context window full; shortened earlier tool output and "
-                                                       "replies, retrying.");
-                    continue;
-                }
+                if (freeRoom()) continue;
                 throw std::runtime_error(
                     "The conversation no longer fits the model's context window, even after "
                     "shortening earlier tool output. Start a new chat, ask about fewer or "
@@ -3089,6 +3141,14 @@ json withinTimeLimit(const std::string& tool, const json& args,
 
 std::string Agent::askModelPlain(const std::vector<Message>& messages, const std::string& systemPrompt) {
     return callLlm(messages, systemPrompt, config(), /*allowTools=*/false, /*thinkingOverride=*/false).content;
+}
+
+std::vector<std::pair<std::string, json>> Agent::stepCallsLeft() const {
+    std::vector<std::pair<std::string, json>> left;
+    for (size_t i = step_.at + 1; step_.calls && i < step_.calls->size(); ++i) {
+        left.emplace_back((*step_.calls)[i].name, (*step_.args)[i]);
+    }
+    return left;
 }
 
 json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, const std::string& callId) {
@@ -5514,8 +5574,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             bool batchHadRealToolSuccess = false;
             loopCycleCap = std::max(loopCycleCap, std::min(static_cast<int>(llmResult.toolCalls.size()),
                                                            kMaxBatchLoopPeriod));
+            struct StepScope {
+                StepCalls& step;
+                ~StepScope() { step.calls = nullptr; }
+            } stepScope{step_};
+            step_ = {&llmResult.toolCalls, &decodedArgs, 0, step_.serial + 1};
             for (size_t i = 0; i < llmResult.toolCalls.size(); ++i) {
                 const auto& tc = llmResult.toolCalls[i];
+                step_.at = i;
                 if (cancelRequested()) break;
 
                 const json& toolArgs = decodedArgs[i];

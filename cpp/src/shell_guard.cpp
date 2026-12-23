@@ -1563,7 +1563,10 @@ private:
         for (size_t start = code.find_first_not_of(kBreaks); start != std::string::npos && checked < 256;) {
             const size_t end = code.find_first_of(kBreaks, start);
             const std::string token = code.substr(start, end == std::string::npos ? end : end - start);
+            const char before = start > 0 ? code[start - 1] : '\0';
             start = end == std::string::npos ? end : code.find_first_not_of(kBreaks, end);
+            // (a+b)/n or xs[i]/n divides, so a lone word after ) or ] names no place.
+            if ((before == ')' || before == ']') && token.find('/', 1) == std::string::npos) continue;
             // `..` alone is a range in several languages, so only a path that climbs counts.
             const bool climbs = token.rfind("../", 0) == 0 || token.find("/../") != std::string::npos ||
                                 (token.size() > 3 && token.compare(token.size() - 3, 3, "/..") == 0);

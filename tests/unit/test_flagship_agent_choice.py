@@ -200,7 +200,7 @@ def test_a_chosen_gaiacpp_that_is_missing_fails_and_says_how_to_switch_back(
         _flagship_manager().build_spawn_command(port=45123)
     text = str(e.value)
     assert "gaiacpp" in text and str(no_gaiacpp) in text
-    assert "Settings › Agent" in text
+    assert "Settings › Models" in text
 
 
 def test_a_gaiacpp_that_cannot_report_its_version_is_not_started(fake_gaiacpp):

@@ -188,6 +188,25 @@ def next_slot(slot: float, every: int) -> float:
     return wall.timestamp()
 
 
+def on_allowed_day(slot: float, every: int, days: str) -> float:
+    """The first slot from *slot* on that falls on one of *days*.
+
+    A repeat that never lands on one (weekly from a Saturday, mon-fri) moves
+    day by day instead, so it still runs."""
+
+    def allowed(at: float) -> bool:
+        return day_allowed(days, datetime.fromtimestamp(at).astimezone())
+
+    week = 7 * 86400
+    for step, tries in ((every, max(7, week // every + 1)), (86400, 7)):
+        at = slot
+        for _ in range(tries):
+            if allowed(at):
+                return at
+            at = next_slot(at, step)
+    return slot  # Only hand-edited days match nothing; take_due skips those.
+
+
 def format_interval(seconds: int) -> str:
     for word, size in (("week", 7 * 86400), ("day", 86400), ("hour", 3600)):
         if seconds % size == 0:

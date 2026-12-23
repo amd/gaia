@@ -8,6 +8,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
 
+### Changed
+
+- **One question for several files outside the chat's folders.** `gaiacpp` asks
+  once for the new files of one step (`write_files`, listed in `args.files`), and
+  "always" covers new files in that folder for the chat. Reading several files is
+  one `allow_path_access` with `args.paths`. The optional `changes_scope` is a
+  second standing answer, given with the decision `always_changes`. A host that
+  matched on `file_write` for these prompts should match `write_files` too.
+
 ### Fixed
 
 - **A reply cut off part-way keeps its text.** When the model server stops while
@@ -22,6 +31,9 @@ Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
   each reply's reasoning back with it on a Loom model, on later turns too, since
   Loom reuses a chat only when the next request continues it exactly. The
   reasoning stays in memory and is not in `model_messages`.
+- **The context meter works with online models on `gaiacpp`.** It now sends
+  `context_usage` and `final.context` after each call to one, from the provider's
+  own token count, with the new `measured.source: "provider"`.
 - **A cloud provider that times out or can't be reached is named too, and asked
   again where that helps.** The same `failure: "reply_cut"` sentence says the
   provider took too long, couldn't be reached, that the PC looks offline, or that

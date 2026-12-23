@@ -457,11 +457,15 @@ def test_user_and_assistant_messages_are_untouched():
 @pytest.mark.parametrize(
     "model_id, expected",
     [
-        ("fireworks.kimi-k2p7-code", True),
+        ("fireworks.kimi-k3", True),
+        ("fireworks.accounts/fireworks/routers/kimi-k3-fast", True),
+        ("fireworks.minimax-m3", True),
+        ("fireworks.nemotron-3-ultra-nvfp4", True),
+        ("fireworks.qwen3p8-max", True),
         ("fireworks.glm-5p3-flash", True),
         ("fireworks.glm-5p3", True),
         ("fireworks.deepseek-v4p1-flash", False),
-        ("fireworks.deepseek-v4-pro-0813", False),
+        ("fireworks.hy4-flash", False),
         ("fireworks.some-new-model", False),
     ],
 )
@@ -480,7 +484,7 @@ def test_auto_is_on_for_a_local_model():
 
 def test_agent_resolves_auto_from_its_model():
     assert _make_agent(
-        "fireworks.kimi-k2p7-code", context_eviction="auto"
+        "fireworks.minimax-m3", context_eviction="auto"
     ).context_eviction_enabled
     assert not _make_agent(
         "fireworks.deepseek-v4p1-flash", context_eviction="auto"

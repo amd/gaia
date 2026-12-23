@@ -10,7 +10,7 @@ import { AgentChoice } from '../setup/AgentChoice';
 import { ModelInUse } from './ModelInUse';
 import type { ProviderModel } from '../../types';
 
-/** Settings › Agent: which agent program runs, and how it uses the model in use. */
+/** Settings › Models: which agent program runs, and how it uses the model in use. */
 export function AgentSettings() {
     const t = useT();
     const active = useModelStore((s) => s.active);

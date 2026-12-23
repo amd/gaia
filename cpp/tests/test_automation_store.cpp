@@ -299,6 +299,32 @@ TEST(AutomationStoreTest, CrudLifecycleSchemaAndOutboxDrop) {
     EXPECT_TRUE(store.list().empty());
 }
 
+TEST(AutomationStoreTest, TheNextRunFallsOnOneOfItsDays) {
+    TempDir dir;
+    AutomationStore store((dir.path / "automations.json").u8string());
+    const double friday = localEpoch(2026, 11, 6, 14, 0);
+    AutomationStore::CreateRequest req;
+    req.name = "Morning brief";
+    req.prompt = "Sum up the news";
+    req.every = "1d";
+    req.at = "8am";
+    req.days = "mon-fri";
+    EXPECT_DOUBLE_EQ(store.create(req, friday).nextAt, localEpoch(2026, 11, 9, 8, 0)) << "Monday, not Saturday";
+
+    AutomationStore::EditRequest edit;
+    edit.ref = "Morning brief";
+    edit.days = "wed";
+    EXPECT_DOUBLE_EQ(store.edit(edit, friday).nextAt, localEpoch(2026, 11, 11, 8, 0));
+
+    const std::string weekdays = AutomationStore::parseDays("mon-fri");
+    const double lateFriday = localEpoch(2026, 11, 6, 23, 30);
+    EXPECT_DOUBLE_EQ(AutomationStore::onAllowedDay(lateFriday + 3600, 3600, weekdays), localEpoch(2026, 11, 9, 0, 30));
+    // Weekly from a Saturday never reaches a weekday by its own step.
+    EXPECT_DOUBLE_EQ(AutomationStore::onAllowedDay(localEpoch(2026, 11, 7, 8, 0), 7 * 86400, weekdays),
+                     localEpoch(2026, 11, 9, 8, 0));
+    EXPECT_DOUBLE_EQ(AutomationStore::onAllowedDay(lateFriday, 3600, ""), lateFriday);
+}
+
 TEST(AutomationStoreTest, ApprovalLineNamesTheAutomationNotItsId) {
     TempDir dir;
     AutomationStore store((dir.path / "automations" / "automations.json").u8string());

@@ -505,6 +505,45 @@ TEST(AgentResilience, ContextOverflowElidesOldOutputAndRetries) {
     EXPECT_EQ(stubs, 1) << "all but the two newest outputs are elided";
 }
 
+// A reply that stopped because the window was full is asked for again with older output out of the
+// way; one that used its own limit is not the window's doing, so the history stays as it is.
+TEST(AgentResilience, AReplyCutOffByAFullWindowIsAskedAgainWithRoomMade) {
+    const auto cutOff = [](int prompt, int completion) {
+        json r = json::parse(answer("Half of the ans"));
+        r["choices"][0]["finish_reason"] = "length";
+        r["usage"] = {{"prompt_tokens", prompt}, {"completion_tokens", completion},
+                      {"total_tokens", prompt + completion}};
+        return r.dump();
+    };
+    for (const bool full : {true, false}) {
+        bench::MockLlmServer mock;
+        for (const char* id : {"c1", "c2", "c3"}) mock.pushResponse(call(id, "big", "{}"));
+        mock.pushResponse(full ? cutOff(31000, 1768) : cutOff(9000, 4096));
+        for (int i = 0; i < 3; ++i) mock.pushResponse(answer("The whole answer."));  // checks may ask again
+        AgentConfig cfg = cfgFor(mock);
+        cfg.maxToolResultChars = 3000;
+        cfg.contextSize = 32768;
+        cfg.maxTokens = 4096;
+        cfg.headless = true;
+        cfg.contextEviction = "off";
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("go");
+        const auto bodies = mock.receivedBodies();
+        ASSERT_GE(bodies.size(), 4u);
+        if (full) {
+            EXPECT_EQ(r["result"], "The whole answer.");
+            ASSERT_GE(bodies.size(), 5u);
+            EXPECT_NE(bodies[4].find("removed to fit the context window"), std::string::npos);
+            EXPECT_EQ(bodies[4].find("Half of the ans"), std::string::npos) << "the cut-off reply is not kept";
+        } else {
+            for (const auto& body : bodies) {
+                EXPECT_EQ(body.find("removed to fit the context window"), std::string::npos);
+            }
+        }
+    }
+}
+
 TEST(AgentResilience, LlamaServersFullSharedWindowIsShortenedNotSentAgainAsIs) {
     // llama-server's own wording when the slots of a --kv-unified window have used it up.
     const std::string full =
@@ -3334,6 +3373,39 @@ std::string reasoningThen(size_t reasoningBytes, const std::string& answer) {
 }
 }  // namespace
 
+// A streamed reply that filled the window with reasoning alone gets room too, unless the model is
+// hosted: its provider's window is far larger than the local setting it is measured against here.
+TEST(AgentResilience, AStreamedThinkThatFilledTheWindowIsAskedAgainWithRoomMade) {
+    for (const bool hosted : {false, true}) {
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        for (const char* id : {"c1", "c2", "c3"}) {
+            mock.pushSseStream(sse({delta({{"tool_calls", json::array({{{"index", 0}, {"id", id}, {"type", "function"},
+                                                                       {"function", {{"name", "big"}, {"arguments", "{}"}}}}})}},
+                                          "tool_calls")}));
+        }
+        mock.pushSseStream(sse({delta({{"reasoning_content", "Let me think."}}, "length"),
+                                {{"choices", json::array()},
+                                 {"usage", {{"prompt_tokens", 31000}, {"completion_tokens", 1768}, {"total_tokens", 32768}}}}}));
+        for (int i = 0; i < 3; ++i) mock.pushSseStream(sse({delta({{"content", "Done."}}, "stop")}));
+        AgentConfig cfg = cfgFor(mock);
+        if (hosted) cfg.modelId = "fireworks.big";
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        cfg.streaming = true;
+        cfg.maxToolResultChars = 3000;
+        cfg.contextSize = 32768;
+        cfg.maxTokens = 4096;
+        cfg.contextEviction = "off";
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("go");
+        const auto bodies = mock.receivedBodies();
+        ASSERT_GE(bodies.size(), 5u) << r.dump();
+        EXPECT_EQ(r["result"], "Done.") << r.dump();
+        EXPECT_EQ(bodies[4].find("removed to fit the context window") != std::string::npos, !hosted);
+    }
+}
+
 TEST(AgentReasoningBudget, AThinkPastTheBudgetIsStoppedAndTheModelAskedToAct) {
     bench::MockLlmServer mock;
     mock.enableSseStreaming(true);
@@ -3353,6 +3425,30 @@ TEST(AgentReasoningBudget, AThinkPastTheBudgetIsStoppedAndTheModelAskedToAct) {
     EXPECT_NE(nudge.find("Your reasoning ran past 1000 tokens"), std::string::npos) << nudge;
     EXPECT_NE(nudge.find("one tool call"), std::string::npos) << nudge;
     EXPECT_LT(nudge.size(), 250u) << "the ask rides along with every later step: " << nudge;
+}
+
+TEST(AgentReasoningBudget, AStoppedThinkWithNoCountIsNotReportedAsTheProvidersCount) {
+    bench::MockLlmServer mock;
+    mock.setModelsList(R"({"data":[{"id":"venice.deep","recipe":"cloud","max_context_window":200000}]})");
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(reasoningThen(400 * 1024, "LEAKED"));
+    const json counted = {{"choices", json::array()},
+                          {"usage", {{"prompt_tokens", 58}, {"completion_tokens", 2}, {"total_tokens", 60}}}};
+    std::string acted = reasoningThen(0, "Acted.");
+    acted.insert(acted.rfind("data: [DONE]"), "data: " + counted.dump() + "\n\n");
+    mock.pushSseStream(acted);
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = "venice.deep";
+    cfg.streaming = true;
+    cfg.reasoningBudget = 1000;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    std::vector<json> reports;
+    agent.setContextCallback([&reports](const json& usage) { reports.push_back(usage); });
+    json r = agent.processQuery("go");
+    ASSERT_EQ(r["result"], "Acted.") << r.dump();
+    ASSERT_EQ(reports.size(), 1u) << "only the counted reply is reported";
+    EXPECT_EQ(reports[0]["measured"]["prompt_tokens"], 58) << reports[0].dump();
 }
 
 TEST(AgentReasoningBudget, AThinkUnderTheBudgetOrNoBudgetIsLeftAlone) {

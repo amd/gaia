@@ -76,6 +76,7 @@ import { cleanToolCallContent } from '../utils/toolCallContent';
 export { cleanToolCallContent, escapeBareNumberLines } from '../utils/toolCallContent';
 import './MessageBubble.css';
 import { visibleName, markStrayDirection } from './CalendarApproval';
+import { pageLabel } from './settings/settingsGroups';
 
 interface MessageBubbleProps {
     message: Message;
@@ -678,7 +679,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                     ) : !(stopState && cleanedContent.trim() === SERVER_CANCELLED_TEXT) && (
                         <RenderedContent content={serverDownContent !== cleanedContent ? serverDownContent : failedTurn ? serverMessageText(t, cleanedContent) : cleanedContent} sessionId={message.session_id} showCursor={isStreaming && !!cleanedContent && !agentStepsActive} isStreaming={isStreaming} writtenFiles={writtenFiles} skills={userSkills} keepIndent={message.role === 'user'} />
                     )}
-                    {message.role === 'assistant' && <DocumentCards files={writtenFiles} live={!!isStreaming} />}
+                    {message.role === 'assistant' && <DocumentCards files={writtenFiles} live={!!isStreaming} message={message.id} latest={latest} />}
                     {!editing && userParts && <ImageThumbs images={userParts.images} />}
                     {pendingDrop && !isStreaming && (
                         <div className="msg-drop-confirm" role="alertdialog" aria-labelledby={`${userBodyId}-drop`}>
@@ -751,7 +752,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             }}
                         >
                             <Settings size={12} aria-hidden="true" />
-                            {t.compose((say) => say('failedTurn.openSettings', { tab: say(`settings.section.${section}`) }))}
+                            {t.compose((say) => say('failedTurn.openSettings', { tab: say(pageLabel(section)) }))}
                         </button>
                     ))}
                     {/* The agent itself stopped: its own log says why, not the model server's. */}
@@ -897,12 +898,17 @@ function inlineCodePath(children: React.ReactNode): string | null {
     return WIN_PATH_ONLY_RE.test(text) ? text : null;
 }
 
+/** The path with a line break allowed after each folder, so a long one wraps between names. */
+function breakableAtFolders(text: string): React.ReactNode {
+    return text.split(/(?<=[\\/])/).map((part, i) => <React.Fragment key={i}>{i > 0 && <wbr />}{part}</React.Fragment>);
+}
+
 function FilePathLink({ path, label }: { path: string; label?: string }) {
     const t = useT();
     return (
         <PathLink path={path} className="file-path-link" dir="ltr" title={t('msg.openInExplorer', { path: visibleName(path) })} t={t}>
             <FolderOpen size={12} className="file-path-icon" />
-            {visibleName(label ?? path)}
+            {breakableAtFolders(visibleName(label ?? path))}
         </PathLink>
     );
 }
@@ -1205,7 +1211,13 @@ const MARKDOWN_COMPONENTS: Components = {
         return <h4 className="md-h4" dir="auto"><Linkified>{children}</Linkified></h4>;
     },
     h4({ children }) {
-        return <h5 className="md-h4" dir="auto"><Linkified>{children}</Linkified></h5>;
+        return <h5 className="md-h5" dir="auto"><Linkified>{children}</Linkified></h5>;
+    },
+    h5({ children }) {
+        return <h6 className="md-h5" dir="auto"><Linkified>{children}</Linkified></h6>;
+    },
+    h6({ children }) {
+        return <h6 className="md-h5" dir="auto"><Linkified>{children}</Linkified></h6>;
     },
     // Lists
     ul({ children }) {
@@ -1227,8 +1239,8 @@ const MARKDOWN_COMPONENTS: Components = {
     },
     // Table cells set no dir: the table's dir="auto" skips any cell that has its own.
     // The markdown's own alignment arrives as `style`, a numbers column as `className`.
-    td({ children, className, style }) {
-        return <td className={className} style={style}><Linkified>{children}</Linkified></td>;
+    td({ children, className, style, node }) {
+        return <td className={className} style={style} data-short={node?.properties?.dataShort as string | undefined}><Linkified>{children}</Linkified></td>;
     },
     th({ children, className, style }) {
         return <th className={className} style={style}><Linkified>{children}</Linkified></th>;

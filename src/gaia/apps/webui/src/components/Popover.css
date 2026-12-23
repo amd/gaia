@@ -23,7 +23,7 @@
     padding: 6px 8px 4px;
     color: var(--text-muted);
     font-size: var(--fs-caption);
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .popover-item {
@@ -99,3 +99,7 @@ html[dir='rtl'] .popover-item-title.is-model {
 .popover-message.is-error {
     color: var(--danger);
 }
+
+.more-menu:not([hidden]) { position: relative; display: inline-flex; }
+.more-menu .popover-item { align-items: center; }
+.more-menu .popover-item > svg { flex-shrink: 0; width: 15px; height: 15px; color: var(--text-muted); }

@@ -38,7 +38,7 @@
 .log-viewer-title {
     flex: 1;
     font-size: 16px;
-    font-weight: 500;
+    font-weight: var(--fw-title);
 }
 
 .log-viewer-close {

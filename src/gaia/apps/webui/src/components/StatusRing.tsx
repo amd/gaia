@@ -5,7 +5,8 @@ import { memo } from 'react';
 
 /**
  * How a chat, a stage or a step stands. Each has its own shape as well as its
- * colour, so the ring reads the same in grey.
+ * colour, so the ring reads the same in grey. `working` is for setup alone: a
+ * chat or job at work shows GAIA's eyes instead (StatusEyes.tsx).
  */
 export type RingStatus = 'working' | 'current' | 'queued' | 'needs' | 'ready' | 'failed' | 'stopped' | 'idle';
 
@@ -51,12 +52,7 @@ export const StatusRing = memo(function StatusRing({ status, size = 16 }: { stat
     );
 });
 
-/** A status in its colour, e.g. "Working", with a slow sweep of light while work goes on. */
+/** A status in its colour, e.g. "Working". */
 export const StatusWord = memo(function StatusWord({ status, word }: { status: RingStatus; word: string }) {
-    return (
-        <span className={`status-word is-${status}`}>
-            {word}
-            {status === 'working' && <span className="status-sweep" data-word={word} aria-hidden="true" />}
-        </span>
-    );
+    return <span className={`status-word is-${status}`}>{word}</span>;
 });

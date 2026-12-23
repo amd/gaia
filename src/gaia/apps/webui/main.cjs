@@ -1063,9 +1063,9 @@ async function loadApp() {
              * src/styles/index.css, so the dark theme's role values are
              * mirrored here. Keep them in step with that file. */
             :root {
-              --bg-primary: #1D2024;
-              --text-primary: #F0F1F3;
-              --text-secondary: #ABB1B9;
+              --bg-primary: #20201E;
+              --text-primary: #F3F1EE;
+              --text-secondary: #B2B0AE;
             }
             body {
               font-family: -apple-system, BlinkMacSystemFont, sans-serif;

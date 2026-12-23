@@ -29,7 +29,7 @@
 .engine-title {
     color: var(--text-primary);
     font-size: 27px;
-    font-weight: 600;
+    font-weight: var(--fw-title);
     letter-spacing: -0.01em;
     line-height: 1.2;
     text-wrap: balance;

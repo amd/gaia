@@ -109,7 +109,7 @@ json searchTools(const ToolRegistry& registry, const std::map<std::string, std::
                 {"skills", json::array()},
                 {"message",
                  "Nothing matches. Tell the user this is not available. Asked for a new skill: say you "
-                 "can't find or install skills, and they add one in Settings > Skills > Add skills."}};
+                 "can't find or install skills, and they add one in Settings > Abilities > Skills > Add skills."}};
     }
 
     json toolNames = json::array();

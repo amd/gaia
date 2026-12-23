@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** Settings > Automations lists what GAIA runs on its own and pauses, resumes or removes it. */
+/** Settings > Abilities > Automations lists what GAIA runs on its own and pauses, resumes or removes it. */
 
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';

@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { AlertCircle, Clock, CornerDownRight, Image as ImageIcon, RotateCw, X } from 'lucide-react';
+import { AlertCircle, Clock, CornerDownRight, Image as ImageIcon, Pencil, RotateCw, X } from 'lucide-react';
 import type { QueueError, QueuedMessage } from '../utils/messageQueue';
 import type { MessageKey } from '../i18n/registry';
 import { useT, type Translate } from '../i18n/useT';
@@ -17,6 +17,8 @@ const STATE_LABEL: Record<'sending' | 'delivered' | 'queued', MessageKey> = {
 interface QueuedMessagesProps {
     items: QueuedMessage[];
     onRemove: (id: number) => void;
+    /** Take a waiting message out of the line and back into the message box. */
+    onEdit?: (id: number) => void;
     /** Hand a queued message to the running reply instead; absent when no reply can take one. */
     onSteer?: (id: number) => void;
     /** Put a message that failed to send back in line. */
@@ -42,7 +44,7 @@ export function notSentText(error: QueueError | undefined, t: Translate): string
 }
 
 /** Messages typed while GAIA answers, above the composer, oldest first. */
-export function QueuedMessages({ items, onRemove, onSteer, onRetry, replying = true, busyRetry = false }: QueuedMessagesProps) {
+export function QueuedMessages({ items, onRemove, onEdit, onSteer, onRetry, replying = true, busyRetry = false }: QueuedMessagesProps) {
     const t = useT();
     // A message going out right now already shows in the chat.
     const shown = items.filter((m) => m.state !== 'starting');
@@ -91,6 +93,17 @@ export function QueuedMessages({ items, onRemove, onSteer, onRetry, replying = t
                             title={t('queue.steerTitle')}
                         >
                             {t('queue.steer')}
+                        </button>
+                    )}
+                    {onEdit && (item.state === 'queued' || item.state === 'failed') && (
+                        <button
+                            type="button"
+                            className="queued-message-steer"
+                            onClick={() => onEdit(item.id)}
+                            aria-label={t('queue.editAria', { text: label })}
+                            title={t('queue.editTitle')}
+                        >
+                            <Pencil size={11} aria-hidden="true" /> {t('queue.edit')}
                         </button>
                     )}
                     {(item.state === 'queued' || item.state === 'failed') && (

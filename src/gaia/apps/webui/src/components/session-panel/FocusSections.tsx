@@ -29,6 +29,7 @@ import { sameFile, type ChatDocument, type CommandState, type FocusFacet, type F
 import type { Message, Schedule } from '../../types';
 import type { MessageKey, MessageRef } from '../../i18n/registry';
 import { dateLocale, translator, useT } from '../../i18n/useT';
+import { StatusEyes } from '../StatusEyes';
 
 const ICON = 14;
 
@@ -107,7 +108,7 @@ export function PlanSection({ plan }: { plan: LivePlan | null }) {
                     return (
                         <li key={`${i}-${step}`} className={`sp-row-line sp-plan-step is-${state}`} aria-current={state === 'running' ? 'step' : undefined}>
                             <span className="sp-row-icon" role="img" title={label} aria-label={label}>
-                                <StatusRing status={PLAN_RING[state]} size={ICON} />
+                                {state === 'running' ? <StatusEyes act="tool" /> : <StatusRing status={PLAN_RING[state]} size={ICON} />}
                             </span>
                             <span className="sp-plan-text"><bdi>{step}</bdi></span>
                         </li>
@@ -170,7 +171,7 @@ function ScheduleRow({ schedule, working, onWorking, onSettled }: ScheduleRowPro
     return (
         <li className="sp-row">
             <div className="sp-row-line">
-                <span className="sp-row-icon" aria-hidden="true"><CalendarClock size={ICON} /></span>
+                <span className="sp-row-icon" aria-hidden="true">{schedule.running ? <StatusEyes act="tool" /> : <CalendarClock size={ICON} />}</span>
                 <span className="sp-row-label" title={schedule.prompt}><bdi>{schedule.name}</bdi></span>
                 <span className="sp-row-end">
                     <button
@@ -191,7 +192,7 @@ function ScheduleRow({ schedule, working, onWorking, onSettled }: ScheduleRowPro
                         aria-label={t('schedules.card.runNow')}
                         title={t('schedules.card.runNowTitle')}
                     >
-                        {schedule.running ? <Loader2 size={13} className="spin" /> : <Zap size={13} />}
+                        <Zap size={13} />
                     </button>
                 </span>
             </div>
@@ -300,7 +301,7 @@ export function DocumentsSection({ documents, messages }: { documents: ChatDocum
                         <li key={entry.path} className="sp-row">
                             <div className="sp-row-line">
                                 <span className="sp-row-icon" aria-hidden="true">
-                                    {indexing ? <Loader2 size={ICON} className="spin" /> : <FileText size={ICON} />}
+                                    {indexing ? <StatusEyes act="read" /> : <FileText size={ICON} />}
                                 </span>
                                 <span className="sp-row-label" dir="ltr" title={entry.path}>{name}</span>
                                 <span className="sp-row-end">
