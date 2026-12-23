@@ -1275,10 +1275,8 @@ private:
                 }
             }
             browserSummary = origin.empty() ? "Read the page in GAIA Browser" : "Read " + origin + " in GAIA Browser";
-        } else if (tool == "browser_click") {
-            browserSummary = "Click " + visible(args.value("ref", ""), Shown::Name) + " in GAIA Browser";
-        } else if (tool == "browser_type") {
-            browserSummary = "Type into " + visible(args.value("ref", ""), Shown::Name) + " in GAIA Browser";
+        } else if ((tool == "browser_click" || tool == "browser_type") && s.agent && s.agent->browserPane()) {
+            browserSummary = s.agent->browserPane()->actSummary(tool, args);
         } else if (tool == "browser_upload") {
             std::string names;
             if (args.contains("paths") && args["paths"].is_array()) {

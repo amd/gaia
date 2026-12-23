@@ -873,6 +873,13 @@ void GaiaAgent::registerTools() {
                                    const ToolInfo& tool, const json& args) -> std::optional<json> {
         outsideFile_.reset();
         if (auto refusal = switchRefusal(tool, args)) return refusal;
+        if (browserPane_ &&
+            (tool.name == "browser_click" || tool.name == "browser_type" || tool.name == "browser_upload")) {
+            // Checked before the card: a yes could not make it work.
+            if (const std::string why = browserPane_->windowRefusal(); !why.empty()) {
+                return json{{"status", "error"}, {"error", why}, {"executed", false}};
+            }
+        }
         if (tool.name == "review_skill_suggestion" && args.is_object() && args.contains("id") &&
             args["id"].is_string()) {
             // A card from an earlier ask is not this ask's card.
@@ -9735,6 +9742,24 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
 
         appendUserInteractedNote();
         emitBrowseTrace(actionSucceeded, lastFeedback);
+
+        if (!actionSucceeded && !actionRef.empty()) {
+            if (const std::string why = browserPane_->windowRefusal(); !why.empty()) {
+                return {
+                    {"status", "ok"},
+                    {"done", false},
+                    {"window_needed", true},
+                    {"browsing_stopped", true},
+                    {"note", why},
+                    {"steps_taken", stepsTaken},
+                    {"summary", why},
+                    {"urls", collectedUrls},
+                    {"notes", notes},
+                    {"final_url", lastUrl},
+                    {"final_title", lastTitle},
+                };
+            }
+        }
 
         if (approvalNeeded) {
             return {

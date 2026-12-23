@@ -376,6 +376,8 @@ export interface TabsReply {
   tabs: TabSummary[];
   /** null while the user looks at a private tab, or the chat has no tabs. */
   activeTabId: TabId | null;
+  /** Set after a page missed a click because the app window was hidden: clicks and typing fail until the user opens it. */
+  windowNeeded?: true;
 }
 
 /** The only keys the agent may press; anything else is refused before it reaches the page. */
@@ -594,6 +596,7 @@ export type BridgeErrorCode =
   | "user_active"
   | "private_tab"
   | "not_actionable"
+  | "window_hidden"
   | "dialog_open"
   | "dev_server_failed"
   | "port_in_use"
