@@ -1479,6 +1479,8 @@ extern "C" void onSignal(int) {
 extern "C" void onStopGraceOver(int) { std::_Exit(143); }
 #endif
 
+void writeStepLog(gaia::GaiaAgent& agent, std::ofstream& log);
+
 // Tools only: the calling program brings its own model, so none is contacted.
 int runMcp(const Cli& cli) {
     // stdout is the transport; anything else printed goes to stderr.
@@ -1489,6 +1491,7 @@ int runMcp(const Cli& cli) {
     cfg.silentMode = true;
     gaia::GaiaAgent::Options options = unattended(agentOptions(cli, settings));
     options.uncheckedNeedsFullAccess = true;
+    std::ofstream stepLog;  // before the agent, which writes to it
     gaia::GaiaAgent agent(cfg, options);
     pinConfig(agent, cfg);
     agent.setToolConfirmCallback([skip = cli.skipPermissions](const std::string& tool, const gaia::json&) {
@@ -1504,6 +1507,7 @@ int runMcp(const Cli& cli) {
     if (cli.preApproveTools && !cli.skipPermissions) agent.setPreApproval([] { return true; });
     if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
     applyLaunchConfig(agent, cli, settings);
+    writeStepLog(agent, stepLog);
     gaia::McpStdioServer server(agent, "gaiacpp", GAIACPP_VERSION, std::cin, transport);
     server.run();
     return 0;
@@ -2156,8 +2160,10 @@ int runServe(const Cli& cli) {
     const Settings settings = buildSettings(cli);
     gaia::AgentConfig cfg = settings.cfg;
     cfg.silentMode = true;
+    std::ofstream stepLog;  // before the agent, which writes to it
     gaia::GaiaAgent agent(cfg, unattended(agentOptions(cli, settings)));
     pinConfig(agent, cfg);
+    writeStepLog(agent, stepLog);
     agent.setOutputHandler(std::make_unique<gaia::CleanConsole>());
     // No person at the keyboard: the client that started the server owns safety.
     agent.setToolConfirmCallback([](const std::string&, const gaia::json&) {
@@ -2216,8 +2222,10 @@ int runInteractive(const Cli& cli) {
     checkModelOnDisk(cli, settings);
     gaia::GaiaAgent::Options options = cli.skipPermissions ? unattended(agentOptions(cli, settings)) : agentOptions(cli, settings);
     options.operatorApproved = cli.skipPermissions;
+    std::ofstream stepLog;  // before the agent, which writes to it
     gaia::GaiaAgent agent(settings.cfg, options);
     pinConfig(agent, settings.cfg);
+    writeStepLog(agent, stepLog);
     if (cli.skipPermissions) {
         agent.setToolConfirmCallback([](const std::string&, const gaia::json&) {
             return gaia::ToolConfirmResult::ALLOW_ONCE;
