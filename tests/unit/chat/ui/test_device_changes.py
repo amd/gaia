@@ -204,3 +204,38 @@ def test_a_device_never_opens_pairing_or_allows_a_device(paired):
         clients["phone"].post("/api/devices/routes/tailnet", headers=ui).status_code
         == 403
     )
+
+
+def _removed(app):
+    rows = app.state.db._conn.execute(
+        "SELECT device_id, removed_at FROM device_changes"
+    ).fetchall()
+    return {row[0]: row[1] for row in rows}
+
+
+def test_an_unreadable_paired_list_starts_no_retention_clock(paired, tmp_path):
+    app, clock, clients, phone, tablet = paired
+    record_device_change(_as(app, "device", phone), "pairingClosed")
+    record_device_change(_as(app, "device", tablet), "pairingClosed")
+
+    access = app.state.devices
+    access._store.close()
+    access._store = None
+    for extra in ("paired.db-wal", "paired.db-shm"):
+        (tmp_path / "devices" / extra).unlink(missing_ok=True)
+    (tmp_path / "devices" / "paired.db").write_bytes(b"not a database " * 100)
+
+    assert clients["pc"].get("/api/devices").json() == {"devices": []}
+    assert clients["pc"].get(f"/api/devices/{phone}/changes").status_code == 200
+    record_device_change(_as(app, "device", phone), "pairingClosed")
+    assert _removed(app) == {phone: None, tablet: None}
+
+
+def test_an_unpaired_device_still_gets_its_retention_clock(paired):
+    app, clock, clients, phone, tablet = paired
+    record_device_change(_as(app, "device", phone), "pairingClosed")
+    record_device_change(_as(app, "device", tablet), "pairingClosed")
+
+    assert app.state.devices._store.revoke(tablet)
+    clients["pc"].get("/api/devices")
+    assert _removed(app) == {phone: None, tablet: clock.now}

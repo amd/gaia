@@ -467,6 +467,15 @@ class DeviceAccess:
     def devices(self) -> List[Device]:
         """The paired devices; none, with the reason in the status, while the
         listener is off and the table can't be read."""
+        return self._read_devices() or []
+
+    def paired_ids(self) -> Optional[List[str]]:
+        """The paired devices' ids; None when the table can't be read, which is
+        not the same as nothing being paired."""
+        devices = self._read_devices()
+        return None if devices is None else [d.id for d in devices]
+
+    def _read_devices(self) -> Optional[List[Device]]:
         try:
             store = self._existing_store()
             return store.devices() if store else []
@@ -474,7 +483,7 @@ class DeviceAccess:
             if self.listening:
                 raise
             self._failed(e if isinstance(e, ListenerError) else self.unreadable(e))
-            return []
+            return None
 
     def now(self) -> float:
         return self._clock()
