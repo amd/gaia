@@ -9,7 +9,7 @@
 // run with UPDATE_NO_POP_IN_BASELINE=1 to rewrite it.
 
 import { readdirSync, readFileSync, statSync, writeFileSync } from 'fs';
-import { join, relative, resolve } from 'path';
+import { join, relative, resolve, sep } from 'path';
 import { describe, expect, it } from 'vitest';
 
 const ROOT = resolve(__dirname, '../..'); // src/
@@ -60,7 +60,7 @@ export function scanSource(code: string, file: string): Offender[] {
 }
 
 function scanAll(): Offender[] {
-    return sourceFiles(ROOT).flatMap((path) => scanSource(readFileSync(path, 'utf8'), relative(ROOT, path)));
+    return sourceFiles(ROOT).flatMap((path) => scanSource(readFileSync(path, 'utf8'), relative(ROOT, path).split(sep).join('/')));
 }
 
 function perFile(offenders: Offender[]): Record<string, number> {

@@ -174,7 +174,7 @@ export function scanSource(code: string, file = 'x.tsx', skipped: Skipped = {}):
     const lineAt = (offset: number) => code.slice(0, offset).split('\n').length;
     const skip = (rule: string) => { skipped[rule] = (skipped[rule] ?? 0) + 1; };
     const marked = new Set<number>();
-    code.split('\n').forEach((text, i) => {
+    code.split(/\r?\n/).forEach((text, i) => {
         const m = ENGLISH_MARKER.exec(text);
         if (!m) return;
         if (!m[1].trim()) throw new Error(`${file}:${i + 1}: "// english:" needs a reason`);
