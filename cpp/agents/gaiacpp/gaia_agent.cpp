@@ -1639,7 +1639,7 @@ std::string GaiaAgent::shortSystemPrompt() const {
     if (offers("query_documents")) out += "- Search PDF, Word, Excel and PowerPoint files with query_documents (index_document first).\n";
     if (writes) {
         out += R"(- Work asked for as a file is done only when a tool has written it; check it afterwards. Don't delete, overwrite or reset anything the user didn't ask you to.
-- Never edit system files or settings, or run sudo, runas or another elevation command: say so and give the user the command.
+- Never edit system files or settings, or run sudo, runas or another elevation command: say so and, unless it was refused as unsafe, give the user the command.
 )";
     }
     if (shell) out += "- Compute from data with a program, not in your head.\n";
@@ -1794,7 +1794,11 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "without pretending an image was created.")
                 : std::string()) +
            // It sends the user to GAIA's apps, so it goes with the tool that answers about them.
-           (!offers("app_help") ? std::string() : unavailableFeaturesPrompt(cfg.modelId, cfg.compactFeatures(), !options_.imageModel.empty(),
+           (!offers("app_help") ? (offers("bash_execute") ? std::string("\n\nAsked for something no tool here does, such as sending an "
+                                                                        "email or transcribing audio, say so in a sentence and stop: "
+                                                                        "don't work around it with the shell.")
+                                                          : std::string())
+                                : unavailableFeaturesPrompt(cfg.modelId, cfg.compactFeatures(), !options_.imageModel.empty(),
                                      tools().hasTool("transcribe_audio") && tools().isEnabled("transcribe_audio"),
                                      hasMailTool())) +
            (tools().hasTool("create_automation") && tools().isEnabled("create_automation")
