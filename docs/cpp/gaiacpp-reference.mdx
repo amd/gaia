@@ -351,7 +351,7 @@ A flag beats the variable. The library's `Agent` constructor applies `GAIA_BASE_
 
 | Key | Type | What it does |
 |---|---|---|
-| `mcpServers` (or `servers`) | object | One entry per server; the key is the server's name, and its tools appear as `mcp_<name>_<tool>` |
+| `mcpServers` (or `servers`) | object | One entry per server; the key is the server's name, and its tools appear as `mcp_<name>_<tool>`. A dot, space or other character models don't accept becomes `_` (`led.set` is `mcp_board_led_set`), and a name over 64 characters or not in plain English letters ends in a short code. Use that name in `--allowed-tools` |
 | `command`, `args` | string, array of strings | Starts a stdio server. Each argument reaches it exactly as written |
 | `env` | object | Extra environment for a stdio server: strings, numbers or booleans |
 | `type` | `"stdio"`, `"http"` | Transport. A `url` alone means `http` (Streamable HTTP); an entry with both `command` and `url` must say which |

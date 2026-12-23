@@ -396,6 +396,7 @@ struct Start {
     NativeToolCalls nativeTools = NativeToolCalls::Always;
     std::string launchEffort;
     int unsetWindow = 0;
+    bool asLaunched = false;  // the model settings main.cpp gives --stdio
 };
 
 class GaiacppStdio : public ::testing::Test {
@@ -434,6 +435,7 @@ protected:
         c.maxSteps = 6;
         c.llmRetries = 0;
         c.nativeToolCalls = s.nativeTools;
+        if (s.asLaunched) applyStdioModel(c, s.model, s.nativeTools);
         GaiaAgent::Options o;
         o.skills = false;
         o.webTools = s.webTools;
@@ -1094,6 +1096,43 @@ TEST_F(GaiacppStdio, AnUnparseableJsonLineIsAnErrorNotAPrompt) {
     EXPECT_EQ(asked["answer"], "asked");
 }
 
+TEST_F(GaiacppStdio, AModelOnlyTheServerCallsToolCallingStreamsItsAnswer) {
+    mock_.setModelsList(R"({"data":[{"id":"mock-model","labels":["chat","tool-calling"]}]})");
+    mock_.enableSseStreaming(true);
+    mock_.pushSseStream(sse({"Paris ", "is the ", "capital."}));
+    Start s;
+    s.nativeTools = NativeToolCalls::Auto;
+    s.asLaunched = true;
+    start(s);
+    ask("What is the capital of France?");
+    const json final = waitTerminal(1);
+    ASSERT_TRUE(final.is_object());
+    EXPECT_EQ(final["answer"], "Paris is the capital.");
+    const json body = json::parse(mock_.receivedBodies().back());
+    EXPECT_TRUE(body.contains("tools"));
+    EXPECT_EQ(body.value("stream", false), true);
+    std::string streamed;
+    for (const auto& e : events()) {
+        if (e["type"] == "token") streamed += e["delta"].get<std::string>();
+    }
+    EXPECT_EQ(streamed, "Paris is the capital.");
+}
+
+TEST_F(GaiacppStdio, AModelThatCallsToolsInTextIsStillNotStreamed) {
+    mock_.setModelsList(R"({"data":[{"id":"mock-model","labels":["chat"]}]})");
+    mock_.pushResponse(answer(R"({"thought":"t","answer":"Paris."})"));
+    Start s;
+    s.nativeTools = NativeToolCalls::Auto;
+    s.asLaunched = true;
+    start(s);
+    ask("What is the capital of France?");
+    const json final = waitTerminal(1);
+    ASSERT_TRUE(final.is_object());
+    EXPECT_EQ(final["answer"], "Paris.");
+    EXPECT_FALSE(json::parse(mock_.receivedBodies().back()).value("stream", false));
+    for (const auto& e : events()) EXPECT_NE(e["type"], "token") << e.dump();
+}
+
 // ---- approvals ----
 
 // #11300: a terminal can't show a reminder, so its card says where it arrives, before approval.
@@ -1103,6 +1142,11 @@ TEST_F(GaiacppStdio, AnAutomationATerminalCannotShowSaysWhereItArrives) {
     mock_.pushResponse(answer("Set."));
     mock_.pushResponse(toolCall("create_automation", call));
     mock_.pushResponse(answer("Set again."));
+    mock_.pushResponse(toolCall("create_automation", call));
+    mock_.pushResponse(answer("Saved."));
+    const fs::path appData = work_ / "chat" / "gaia_chat.db";
+    fs::create_directories(appData.parent_path());
+    std::ofstream(appData) << "";
     start();
     ask("remind me in 2 minutes to stretch");
     const json prompt = waitFor("needs_confirmation");
@@ -1120,6 +1164,16 @@ TEST_F(GaiacppStdio, AnAutomationATerminalCannotShowSaysWhereItArrives) {
     EXPECT_EQ(paired.value("summary", "").find(warning), std::string::npos) << paired.dump();
     decide("allow", paired["confirm_id"]);
     ASSERT_TRUE(waitTerminal(2).is_object());
+
+    fs::remove(work_ / "discord" / "bridge.json");
+    fs::remove(appData);
+    ask("once more");
+    const json nowhere = waitFor("needs_confirmation", 3);
+    ASSERT_TRUE(nowhere.is_object());
+    EXPECT_NE(nowhere.value("summary", "").find("Nothing here can deliver this yet"), std::string::npos)
+        << nowhere.dump();
+    decide("deny", nowhere["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(3).is_object());
 }
 
 TEST_F(GaiacppStdio, AllowRunsTheToolOnce) {

@@ -646,6 +646,8 @@ export const enMessages = {
     'chatError.unknown': 'Something went wrong while GAIA was answering. Try again; if it keeps happening, report it with the link below.',
     'chatError.unexpected': 'Unexpected error?',
     'chatError.report': 'Report it on GitHub',
+    'diskFull.message': 'The disk is full ({drive}), so GAIA couldn\'t save this; free some space on it and you can carry on.',
+    'diskFull.answerNotSaved': 'The disk is full ({drive}), so GAIA couldn\'t save this answer; copy it if you need it, then free some space and you can carry on.',
     'chatError.gaiaStopped': 'GAIA stopped before it finished this answer. Once GAIA is running again, press Try again.',
     'chatError.liveViewLost': 'Lost the live view of this answer: the connection to GAIA dropped {n} times. The answer may still finish. Reopen this chat in a minute to see it.',
     'msg.cutOff.interrupted': 'This answer was interrupted when GAIA closed.',
