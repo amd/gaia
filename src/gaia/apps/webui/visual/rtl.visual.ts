@@ -12510,8 +12510,9 @@ for (const [locale, count] of [['en', '8 images'], ['de', '8 Bilder'], ['ar', 'Ø
             await head.press('Enter');
             await expect(page.locator('.doc-card .doc-page-picture')).toHaveCount(7);
             await expect(page.locator('.doc-card.is-gone')).toBeDisabled();
-            const drawn = await page.locator('.doc-card .doc-page-picture').evaluateAll((all) => all.filter((img) => !(img as HTMLImageElement).naturalWidth).length);
-            expect(drawn, 'pictures that did not load').toBe(0);
+            // The pictures load lazily, a moment after their cards; one that fails is taken off its card.
+            const drawn = () => page.locator('.doc-card .doc-page-picture').evaluateAll((all) => all.filter((img) => (img as HTMLImageElement).naturalWidth > 0).length);
+            await expect.poll(drawn, 'pictures that loaded').toBe(7);
             expect(await gridProblems(page)).toEqual([]);
             await shot(page, `picture-group-open-${where}-${locale}`);
             expect(await groupAudit(page)).toEqual([]);
