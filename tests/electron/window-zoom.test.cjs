@@ -49,6 +49,11 @@ function fakeWindow() {
       url = next;
       contents.emit(fails ? "did-fail-load" : "did-navigate");
     },
+    /** What history.replaceState does: a new address on the page already shown. */
+    swapAddress(next) {
+      url = next;
+      contents.emit("did-navigate-in-page", {}, next, true);
+    },
     press(key) {
       const input = { type: "keyDown", key, control: true, meta: false, shift: false, alt: false };
       contents.emit("before-input-event", { preventDefault() {} }, input);
@@ -94,6 +99,23 @@ describe("the zoom last used", () => {
     contents.press("-");
     contents.load(PAGE + 5002);
     expect(contents.getZoomLevel()).toBe(-0.5);
+  });
+
+  test("stays, and is still saved, when a restarted backend's port is swapped into the address", () => {
+    const { contents } = start(5001);
+    contents.press("=");
+    contents.press("=");
+    contents.swapAddress(PAGE + 5002);
+    expect(contents.getZoomLevel()).toBe(1);
+    contents.press("=");
+    expect(start(5003).contents.getZoomLevel()).toBe(1.5);
+  });
+
+  test("opening a chat doesn't undo a zoom set from the macOS View menu", () => {
+    const { contents } = start(5001);
+    contents.setZoomLevel(1);
+    contents.swapAddress(`${PAGE}5001#chat`);
+    expect(contents.getZoomLevel()).toBe(1);
   });
 
   test.each(["close", "blur"])("set from the macOS View menu is saved on %s", (event) => {

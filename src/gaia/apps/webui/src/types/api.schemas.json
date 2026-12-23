@@ -2297,6 +2297,17 @@
         ],
         "title": "Page Elements"
       },
+      "replace_from": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Replace From"
+      },
       "session_id": {
         "title": "Session Id",
         "type": "string"
@@ -10768,6 +10779,11 @@
         ],
         "title": "Library Notices"
       },
+      "no_answer": {
+        "default": false,
+        "title": "No Answer",
+        "type": "boolean"
+      },
       "page_elements": {
         "anyOf": [
           {
@@ -10795,6 +10811,17 @@
           }
         ],
         "title": "Rag Sources"
+      },
+      "retry_of": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Retry Of"
       },
       "retryable": {
         "anyOf": [

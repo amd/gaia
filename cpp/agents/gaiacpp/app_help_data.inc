@@ -691,7 +691,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "What you can do \342\200\272 Ask and get answers \342\200\272 Keep typing while it works",
-     "Thought of something else\? Send it. Messages queue up and go out in order, or join the reply already running. Changed your mind\? **Edit** takes one back.\n"
+     "Thought of something else\? Send it. Messages queue up and go out in order, or join the reply already running. Changed your mind\? **Edit** takes one back. It works while GAIA is starting, too.\n"
          "\n"
          "**Good for:** long tasks, where waiting for each answer breaks your flow. \302\267 Type while GAIA works",
      "",
@@ -1077,7 +1077,17 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Type while GAIA works",
-     "You can keep typing while a reply runs. Press Enter and your message waits in a queue above the message box, then goes out when the reply ends. Press **Edit** on a queued message to change it before it goes, or **Add to this reply** to add a detail to the work already running.",
+     "You can keep typing while a reply runs. Press Enter and your message waits in a queue above the message box, then goes out when the reply ends. Press **Edit** on a queued message to change it before it goes, or **Add to this reply** to add a detail to the work already running. You can also type as soon as the window opens: a message sent while GAIA is still starting waits the same way.",
+     "",
+     ""},
+    {"agent_ui",
+     "Chatting with GAIA \342\200\272 Type while GAIA works \342\200\272 Typing while GAIA starts",
+     "The message box works from the moment it appears, in a new chat or an open one.\n"
+         "Press Enter while GAIA is still starting and the message waits above the box,\n"
+         "marked **Sends when GAIA is ready.** It goes out once, by itself. **Edit** takes\n"
+         "it back into the box and **Remove** drops it. It is still there if the window\n"
+         "reloads or GAIA restarts while it waits. If GAIA can't start, the message stays\n"
+         "and the bar at the top says why. The **+** menu turns on once GAIA is ready.",
      "",
      ""},
     {"agent_ui",
@@ -1107,7 +1117,8 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Type while GAIA works \342\200\272 Stopped answers: Continue and Try again",
      "A stopped answer keeps what it wrote so far. **Continue** asks GAIA to carry on\n"
-         "from there, and **Try again** asks the question afresh.\n"
+         "from there, and **Try again** asks the question afresh. The stopped answer goes away only\n"
+         "once the new one is finished.\n"
          "\n"
          "If the model server stops while GAIA is answering, the reply also keeps what it\n"
          "wrote, with a line under it saying the model server stopped. Send your message\n"
@@ -1125,16 +1136,23 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Edit a message or try again",
-     "Hover a sent message and choose **Edit message**, change it and press Enter: GAIA answers the edited message. **Try again** on the latest answer asks the same question again.",
+     "Hover a sent message and choose **Edit message**, change it and press Enter: GAIA answers the edited message. **Try again** on the latest answer asks the same question again. The answer you had stays until the new one is finished.",
      "",
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Edit a message or try again \342\200\272 Edit shortcuts and what gets replaced",
      "To fix a sent message, hover it and choose **Edit message**, or press the up\n"
          "arrow in an empty message box to open your last one. Change the text and press\n"
-         "Enter: GAIA answers the edited message, and the turns after it are replaced.\n"
-         "Escape leaves the message as it was. **Try again** on the latest answer asks\n"
-         "the same question again with the same model.",
+         "Enter: once GAIA has answered the edited message, that answer replaces the old\n"
+         "one and the turns after it. Escape leaves the message as it was. **Try again** on\n"
+         "the latest answer asks the same question again with the same model.\n"
+         "\n"
+         "If the new answer never finishes, nothing is lost: your spending limit was\n"
+         "reached, the provider or your connection failed, you pressed Stop, or GAIA\n"
+         "closed. The earlier answer and the turns after it come back, with their file\n"
+         "changes still undoable, and the failed try is shown under them with the reason\n"
+         "and \"Your earlier answer is still above.\" Press **Try again** there to ask once\n"
+         "more. An answer you stop partway is kept too, below the earlier one.",
      "",
      ""},
     {"agent_ui",
@@ -3147,7 +3165,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Close, quit and restart \342\200\272 What happens to work in progress, by case",
-     "A command the reply ran may have started work that keeps going without GAIA, such as a job running in the background. Such a reply says so and offers **Continue** beside Try again. Continue keeps the reply and asks GAIA to pick up from what it already did: GAIA reads the commands it ran and the end of what each printed, so it can check on that job instead of starting a second one. Try again deletes the reply and asks the question from the start.",
+     "A command the reply ran may have started work that keeps going without GAIA, such as a job running in the background. Such a reply says so and offers **Continue** beside Try again. Continue keeps the reply and asks GAIA to pick up from what it already did: GAIA reads the commands it ran and the end of what each printed, so it can check on that job instead of starting a second one. Try again asks the question from the start, and the new answer replaces the reply once it is finished.",
      "",
      ""},
     {"agent_ui",
@@ -3285,6 +3303,13 @@ constexpr SectionEntry kSections[] = {
          "  **Delete**, **Place order** or **Create account**, you get an **Allow once**\n"
          "  prompt, even on a page on this PC. Pressing Enter or Space, or typing and\n"
          "  pressing Enter, asks the same way on a page that shows such a button.\n"
+         "- **The prompt names what GAIA will press.** It reads like *Click the button\n"
+         "  \"Open the gate\" on http://localhost:5173*. The words in quotes are the page's\n"
+         "  own name for the button, so check the site after them. If GAIA can't tell\n"
+         "  what it would press, or the page has changed since it looked, the prompt says so.\n"
+         "- **The GAIA window has to be open for clicks.** If GAIA started in the tray and\n"
+         "  you never opened its window, pages don't get its clicks or typing. GAIA stops\n"
+         "  after the first one and asks you to open the window.\n"
          "- **Dev servers GAIA started need no approval.** A server GAIA started for\n"
          "  this chat is read straight away, so previewing what it built just works.\n"
          "- **Any other site asks first, `localhost` included,** with **Allow once**,\n"
@@ -3294,8 +3319,12 @@ constexpr SectionEntry kSections[] = {
          "  page moves to another site while GAIA is reading it,\n"
          "  the move is stopped, and if it moves on its own later, you still see it but\n"
          "  GAIA is told only where it went.\n"
-         "- **Frames from another site ask for that site.** GAIA can read, click and\n"
-         "  type inside frames, including ones from another site, but a frame doesn't\n"
+         "- **Frames from another site ask for that site.** GAIA can read, click and",
+     "",
+     ""},
+    {"agent_ui",
+     "The desktop app \342\200\272 Browser pane \342\200\272 GAIA uses the pane \342\200\272 When GAIA asks first",
+     "  type inside frames, including ones from another site, but a frame doesn't\n"
          "  inherit the page's approval: before reading or acting in a frame from a\n"
          "  site other than the page's own or the chat's dev servers, GAIA asks for that\n"
          "  site, with the same **Allow once**, **Always allow** and **Deny**. Until\n"
@@ -5776,9 +5805,9 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"tui",
      "Terminal UI \342\200\272 Which agent program answers \342\200\272 When the saved gaiacpp can't start",
-     "A `gaiacpp` the Agent UI downloaded has a record of its checksum next to it\n"
-         "(`gaiacpp.install.json`), and the terminal UI checks the file against it before\n"
-         "every run. If the file no longer matches, or the record is damaged, GAIA does\n"
+     "A `gaiacpp` that the Agent UI, the one-line installer or the npm package put in\n"
+         "place has a record of its checksum next to it (`gaiacpp.install.json`), and the\n"
+         "terminal UI checks the file against it before every run. If the file no longer matches, or the record is damaged, GAIA does\n"
          "not run it: a saved choice opens the same screen, offering the download again or\n"
          "Full-featured, and a flag or variable stops the launch and names the file. It\n"
          "does not run another copy or the other program instead. A `flagship_agent`\n"

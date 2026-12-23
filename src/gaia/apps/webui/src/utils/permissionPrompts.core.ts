@@ -130,6 +130,8 @@ const FILE_CHANGE_SCOPE = 'changes to files in ';
 /** A chat's grants that also open a folder outside its own (`is_chat_only_scope` in native_tools.py). */
 const NEW_FILES_SCOPE = 'new files in ';
 const READING_SCOPE = 'reading files in ';
+/** A site grant in GAIA Browser: gaiacpp's key for it, or its words in `grantLabel` (cpp/src/approval_text.cpp). */
+const BROWSER_SCOPE = /^(?:browser_site:site:|Use GAIA Browser on )(.+)$/;
 const BASH_EXACT_SCOPE = 'bash_execute:exact:';
 const BASH_CMD_SCOPE = 'bash_execute:cmd:';
 
@@ -169,6 +171,8 @@ export function alwaysScopeRef(
   for (const [start, key] of [[NEW_FILES_SCOPE, 'prompt.always.newFiles'], [READING_SCOPE, 'prompt.always.reading']] as const) {
     if (n.alwaysScope?.startsWith(start)) return ref(key, { folder: formatName(n.alwaysScope.slice(start.length)) });
   }
+  const site = n.alwaysScope && BROWSER_SCOPE.exec(n.alwaysScope)?.[1];
+  if (site) return ref('prompt.always.browser', { site: formatName(site) });
   const found = toolActionKey(n);
   const prefix = `${n.tool} `;
   if (!found?.isAction || !n.alwaysScope?.startsWith(prefix)) return null;

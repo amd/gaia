@@ -1013,6 +1013,7 @@ export interface ChatRequest {
     | [PageElement, PageElement, PageElement, PageElement, PageElement, PageElement, PageElement]
     | [PageElement, PageElement, PageElement, PageElement, PageElement, PageElement, PageElement, PageElement]
     | null;
+  replace_from?: number | null;
   session_id: string;
   stream?: boolean;
 }
@@ -3033,8 +3034,10 @@ export interface MessageResponse {
   failure?: string | null;
   id: number;
   library_notices?: string[] | null;
+  no_answer?: boolean;
   page_elements?: PageElement[] | null;
   rag_sources?: SourceInfo[] | null;
+  retry_of?: number | null;
   retryable?: boolean | null;
   role: string;
   session_id: string;

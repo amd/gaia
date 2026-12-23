@@ -3018,6 +3018,25 @@ for (const [locale, reading] of [['ar', 'جارٍ قراءة طلبك'], ['en', 
     });
 }
 
+for (const locale of ['ar', 'en'] as const) {
+    test(`a message sent while GAIA starts waits above the box (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await p.route('**/api/system/status', (route) => route.fulfill({
+                json: { ...SYSTEM_STATUS, init_state: 'initializing', init_tasks: SYSTEM_STATUS.init_tasks.map((task) => ({ ...task, status: 'running' })) },
+            }));
+        });
+        const box = page.getByRole('textbox').first();
+        await expect(box).toBeEnabled();
+        await box.fill('Summarize the minutes');
+        await box.press('Enter');
+        await expect(page.locator('.queued-message')).toHaveCount(1);
+        await expect(box).toHaveValue('');
+        await shot(page, `queued-while-starting-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.queued-message-state')).toEqual([]);
+    });
+}
+
 for (const locale of ['ar', 'en']) for (const [width, height] of [[800, 500], [390, 844]]) {
     test(`the queued-message strip and its buttons stay inside the message area at ${width}x${height} (${locale})`, async ({ page }) => {
         await page.setViewportSize({ width, height });

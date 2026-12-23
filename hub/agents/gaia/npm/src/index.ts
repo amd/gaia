@@ -1,15 +1,15 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 /**
- * @amd-gaia/gaia — binary fetcher + process lifecycle for the GAIA flagship
- * agent sidecar and the GAIA terminal UI.
+ * @amd-gaia/gaia — binary fetcher + process lifecycle for the GAIA agent
+ * programs and the GAIA terminal UI.
  *
  * The CLI (`npx @amd-gaia/gaia`) is the normal way in. These exports are for
  * integrators who want the pieces:
  *
  *   import { fetchAll, startSidecar, shutdown } from "@amd-gaia/gaia";
  *
- *   const { sidecar, tui } = await fetchAll();          // both, SHA-256 verified
+ *   const { sidecar, tui } = await fetchAll();          // the Python agent + TUI, verified
  *   const proc = await startSidecar({ binaryPath: sidecar.binaryPath });
  *   const res  = await fetch(`${proc.baseUrl}/v1/gaia/query`, { ... });
  *   await shutdown(proc);
@@ -20,6 +20,8 @@ export {
   SIDECAR_AGENT_ID,
   fetchAll,
   fetchBinary,
+  fetchForRun,
+  fetchGaiacpp,
   verifySha256,
   fileSha256,
   binaryExists,
@@ -31,7 +33,10 @@ export type {
   FetchResult,
   FetchAllOptions,
   FetchAllResult,
+  FetchForRunResult,
 } from "./fetch.js";
+
+export { GAIACPP_RECORD_NAME, gaiacppDir } from "./gaiacpp.js";
 
 export {
   AGENT_ID,
@@ -92,6 +97,7 @@ export type {
 
 export {
   BinaryNotFoundError,
+  ConfigError,
   GaiaError,
   HealthTimeoutError,
   HttpError,

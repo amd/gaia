@@ -18,6 +18,8 @@ import * as api from '../../services/api';
 vi.mock('../../services/api');
 
 const mockedApi = vi.mocked(api);
+/** The question the last send asked the server to replace, if any. */
+const replacedFrom = () => (mockedApi.sendMessageStream.mock.lastCall?.[2] as api.SendExtras | undefined)?.replaceFrom;
 
 const SESSION: Session = {
     id: 'session-1', title: 'Canals', created_at: '2026-06-10T00:00:00Z', updated_at: '2026-06-10T00:00:00Z',
@@ -46,12 +48,6 @@ beforeEach(() => {
     mockedApi.getPermissions.mockResolvedValue({ session_id: 'session', mode: 'ask', grants: [] });
     mockedApi.listDocuments.mockResolvedValue({ documents: [], total: 0, total_size_bytes: 0, total_chunks: 0 });
     mockedApi.getSystemStatus.mockResolvedValue(READY);
-    mockedApi.deleteMessagesFrom.mockImplementation(async (_sid, id) => {
-        const at = server.findIndex((m) => m.id === id);
-        const count = server.length - at;
-        server = server.slice(0, at);
-        return { deleted: true, count };
-    });
     mockedApi.sendMessageStream.mockImplementation((_sid, text) => {
         sends.push(text as string);
         return new AbortController();
@@ -88,8 +84,8 @@ describe('editing a sent message', () => {
         });
 
         await waitFor(() => expect(sends).toEqual(['How long is the Panama canal?']));
-        expect(mockedApi.deleteMessagesFrom).toHaveBeenCalledWith(SESSION.id, 3);
-        expect(server.map((m) => m.id)).toEqual([1, 2]);
+        expect(replacedFrom()).toBe(3);
+        expect(server.map((m) => m.id)).toEqual([1, 2, 3, 4]);
     });
 
     it('puts the message back on Escape, sending nothing', async () => {
@@ -148,13 +144,13 @@ describe('editing a message with an attachment', () => {
 });
 
 describe('resending an earlier message', () => {
-    it('says how many later messages go away, and deletes nothing until confirmed', async () => {
+    it('says how many later messages go away, and sends nothing until confirmed', async () => {
         await show();
         fireEvent.click(screen.getAllByRole('button', { name: 'Resend message' })[0]);
 
         const ask = screen.getByRole('alertdialog');
         expect(ask.textContent).toContain('This also deletes the 2 later messages in this chat.');
-        expect(mockedApi.deleteMessagesFrom).not.toHaveBeenCalled();
+        expect(replacedFrom()).toBeUndefined();
         fireEvent.click(within(ask).getByRole('button', { name: 'Cancel' }));
         expect(screen.queryByRole('alertdialog')).toBeNull();
         expect(screen.getByText('About 82 km.')).toBeTruthy();
@@ -165,7 +161,7 @@ describe('resending an earlier message', () => {
             fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Delete and send' }));
         });
         await waitFor(() => expect(sends).toEqual(['Name a canal.']));
-        expect(mockedApi.deleteMessagesFrom).toHaveBeenCalledWith(SESSION.id, 1);
+        expect(replacedFrom()).toBe(1);
     });
 
     it('asks the same before sending an edit of an earlier message', async () => {
@@ -180,7 +176,7 @@ describe('resending an earlier message', () => {
         expect(screen.getAllByRole('button', { name: 'Cancel' })).toHaveLength(1);
         expect(document.querySelectorAll('.msg-edit .msg-edit-actions')).toHaveLength(0);
         expect(editor().value).toBe('Name a long canal.');
-        expect(mockedApi.deleteMessagesFrom).not.toHaveBeenCalled();
+        expect(replacedFrom()).toBeUndefined();
         expect(sends).toEqual([]);
 
         await act(async () => {
@@ -221,7 +217,7 @@ describe('an edit is never lost', () => {
 
         await waitFor(() => expect(mockedApi.getSystemStatus).toHaveBeenCalled());
         expect(sends).toEqual([]);
-        expect(mockedApi.deleteMessagesFrom).not.toHaveBeenCalled();
+        expect(replacedFrom()).toBeUndefined();
         expect(editor().value).toBe('How long is the Panama canal?');
     });
 
@@ -258,7 +254,7 @@ describe('Try again on an answer', () => {
         });
 
         await waitFor(() => expect(sends).toEqual(['How long is the Panama canl?']));
-        expect(mockedApi.deleteMessagesFrom).toHaveBeenCalledWith(SESSION.id, 3);
+        expect(replacedFrom()).toBe(3);
     });
 
     it('asks again even while the answer still has its temporary id', async () => {
@@ -270,6 +266,6 @@ describe('Try again on an answer', () => {
         });
 
         await waitFor(() => expect(sends).toEqual(['How long is the Panama canl?']));
-        expect(mockedApi.deleteMessagesFrom).toHaveBeenCalledWith(SESSION.id, 3);
+        expect(replacedFrom()).toBe(3);
     });
 });
