@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -33,6 +34,41 @@ GAIA_API std::string resolveWriteTarget(const std::string& path);
 /// Whether a folder of this name is where a Python virtual environment keeps its
 /// interpreter: `bin`, or on Windows `Scripts` (any case).
 GAIA_API bool isVenvScriptsFolder(const std::string& name);
+
+/// Why `command`, run in `cwd` ("" = the current folder), would take in a credential file
+/// many files at a time; "" when it wouldn't. Refuses a wildcard that matches a credential
+/// file and a search down a folder that holds one (grep -r, rg, find -exec), as well as one
+/// too large to check or aimed at a folder written as a shell expansion ($HOME, ${X},
+/// $(pwd), %USERPROFILE%). No approval lifts this refusal.
+GAIA_API std::string shellFolderWideCredentialRefusal(const std::string& command, const std::string& cwd);
+
+/// Private, user-owned scratch directory (`gaia-scratch-<12-hex>`) inside the
+/// OS temp directory, stable for `(current user, anchor)`. Created with 0700
+/// permissions on POSIX and verified not to be a symlink and to be owned by
+/// the current user; if the deterministic path is untrusted or unusable, falls
+/// back to a fresh unique private directory in temp. Returns "" only if no
+/// private directory can be created at all.
+GAIA_API std::string stableScratchDir(const std::string& anchor);
+
+/// stableScratchDir() for @p anchor, counted as held by one more agent in this
+/// process: chats sharing a project share the folder, so it is removed only
+/// when the last of them lets go (releaseScratchDir). The first call in a
+/// process also removes this user's scratch folders untouched for a day.
+GAIA_API std::string acquireScratchDir(const std::string& anchor);
+
+/// Gives back one hold on @p dir; when no agent in this process holds it any
+/// more, deletes it and returns true. Never deletes a folder not named
+/// `gaia-scratch-*`.
+GAIA_API bool releaseScratchDir(const std::string& dir);
+
+/// Re-creates @p dir as a private folder if something deleted it (another
+/// GAIA process on the same project, a temp cleaner); true when it had to.
+/// Throws std::runtime_error when it can't be re-created.
+GAIA_API bool ensureScratchDir(const std::string& dir);
+
+/// Removes this user's `gaia-scratch-*` folders in temp that nothing changed
+/// for @p staleAfter and this process doesn't hold; how many went.
+GAIA_API int sweepStaleScratchDirs(std::chrono::seconds staleAfter);
 
 class GAIA_API Workspace {
 public:
@@ -105,6 +141,9 @@ public:
 
     /// The refusal for a place a shell command names, with `why` added. Public for the shell guard.
     std::string outsideRefusal(const std::string& word, const std::string& why = "") const;
+
+    /// Why nothing can run here, when GAIA_ALLOWED_PATHS left this workspace no folder; "" when it has one.
+    std::string noFolderRefusal() const;
 
     /// "" when the path is allowed, else the refusal the model should read.
     std::string checkPath(const std::string& path) const;

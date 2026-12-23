@@ -5,7 +5,7 @@
 
 import { pluralKey, ref, type MessageKey, type Param, type Say } from '../i18n/registry';
 import { tEn, type Translate } from '../i18n/translator';
-import type { InferenceStats, Message } from '../types';
+import type { InferenceStats } from '../types';
 import type { TurnEnding } from './turnEnding.core';
 import { same, spokenDuration, type Mark, type Variant } from './spokenDuration.core';
 
@@ -126,5 +126,4 @@ export function exactStats(
     return lines;
 }
 
-/** Time from each question to the answer after it, by the answer's message id, less any wait on the user. */
 export { answerLatencies as latencyByMessage } from './answerLatency';

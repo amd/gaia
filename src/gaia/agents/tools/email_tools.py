@@ -1140,8 +1140,9 @@ class EmailToolsMixin:
             For "what's waiting on me?". Qualifies only when the latest
             message asks the user directly for a reply, decision or meeting
             time AND the user already wrote in that thread. Cold outreach,
-            newsletters and automated mail never qualify; an empty list is a
-            real answer: no ongoing conversation is waiting.
+            newsletters and automated mail never qualify. An empty list does
+            not mean nobody is waiting: it skips new threads, so check
+            list_inbox.
 
             Scans the `active` mailbox only. `scan_truncated`: older mail was
             not scanned — say so.
@@ -1185,13 +1186,23 @@ class EmailToolsMixin:
                     "scan_truncated": result["scan_truncated"],
                     "suspicious_count": flagged,
                 }
+                notes = []
+                if not items:
+                    notes.append(
+                        "Only threads the user already wrote in were checked. "
+                        "A first ask from someone the user has not replied to "
+                        "is not covered: scan the inbox with list_inbox for "
+                        "direct asks before saying nobody is waiting."
+                    )
                 if result["threads_unchecked"]:
                     payload["threads_unchecked"] = result["threads_unchecked"]
-                    payload["note"] = (
+                    notes.append(
                         f"{len(result['threads_unchecked'])} conversation(s) "
                         "were too long to read whole and were not checked. "
                         "Tell the user the list may be incomplete."
                     )
+                if notes:
+                    payload["note"] = " ".join(notes)
                 if flagged:
                     payload["suspicious_guidance"] = SUSPICIOUS_GUIDANCE
                 return json.dumps(payload, indent=2)

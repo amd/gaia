@@ -176,7 +176,8 @@ describe("the window opens before anything slow", () => {
 
   test("a failed install is shown even after a start in the tray", () => {
     const body = functionBody("showInstallFailure");
-    expect(body).toContain("win.show()");
+    expect(body).toContain("bringWindowUp()");
+    expect(functionBody("bringWindowUp")).toContain("win.show()");
     expect(body).toContain("_fatalHandler(err)");
   });
 });

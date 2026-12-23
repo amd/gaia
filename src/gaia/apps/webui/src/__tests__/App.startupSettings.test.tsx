@@ -18,7 +18,6 @@ vi.mock('../components/SetupScreen', () => ({
     ),
 }));
 
-import { DURATION, EXIT_MARGIN } from '../components/motion/spec';
 import App from '../App';
 import * as api from '../services/api';
 import { useChatStore } from '../stores/chatStore';
@@ -63,6 +62,7 @@ beforeEach(() => {
     mocked.listProviderModels.mockResolvedValue({ models: [] } as never);
     mocked.checkSetup.mockResolvedValue(READY);
     mocked.requestWarmUp.mockResolvedValue({ state: 'ready' });
+    mocked.getWarmUp.mockResolvedValue({ state: 'ready' });
     mocked.getStartScreen.mockResolvedValue({ cards: [], working_folder: { path: '/w', name: 'w', gaia_folder: false, choosable: true } });
     mocked.getSystemStatus.mockResolvedValue({ lemonade_running: true, model_loaded: 'x', initialized: true } as never);
     mocked.listAgents.mockReset().mockResolvedValue({ agents: [GAIA_AGENT], total: 1 });
@@ -112,13 +112,12 @@ describe('settings read before the backend listens', () => {
         mocked.getActiveModel.mockRejectedValueOnce(NOT_LISTENING()).mockRejectedValueOnce(NOT_LISTENING());
         render(<App />);
         await advance(0);
-        // The composer's right-hand chip is the run mode's.
-        const chip = () => [...document.querySelectorAll('.composer-chip-label')].pop()?.closest('button');
+        const chip = () => document.querySelector('.run-mode-chip-wrap .composer-chip');
         expect(chip()?.textContent).toBe('Mode');
 
         await advance(3_100);
         expect(mocked.getActiveModel).toHaveBeenCalledTimes(3);
-        expect(chip()?.textContent).toBe('Local');
+        expect(chip()?.textContent).toMatch(/^Local.*Qwen 3\.6/);
         expect(chip()?.getAttribute('title')).toMatch(/Qwen 3\.6/);
     });
 
@@ -193,8 +192,6 @@ describe('the GAIA agent is not installed', () => {
 
         await advance(2_000);
         expect(mocked.listAgents).toHaveBeenCalledTimes(2);
-        await advance(0);
-        await advance(DURATION.fast + EXIT_MARGIN);
         expect(screen.queryByText(/GAIA agent isn't installed/)).not.toBeInTheDocument();
         expect(screen.queryByText(/Installing the GAIA agent/)).not.toBeInTheDocument();
     });
@@ -275,7 +272,6 @@ describe('the GAIA agent is not installed', () => {
         await act(async () => { window.dispatchEvent(new Event('focus')); });
         await advance(0);
         expect(mocked.listAgents).toHaveBeenCalledTimes(2);
-        await advance(DURATION.fast + EXIT_MARGIN);
         expect(screen.queryByText(/GAIA agent isn't installed/)).not.toBeInTheDocument();
     });
 

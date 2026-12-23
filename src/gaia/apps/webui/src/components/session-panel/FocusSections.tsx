@@ -11,7 +11,7 @@
 
 import { useState } from 'react';
 import {
-    Ban, CalendarClock, Check, Circle, Code2, FileText, Globe, ListChecks, Loader2, Mail, MessageSquare, Pause, Play, Square, Terminal,
+    Ban, CalendarClock, Check, Code2, FileText, Globe, ListChecks, Loader2, Mail, MessageSquare, Pause, Play, Square, Terminal,
     X,
     Zap,
     type LucideIcon,
@@ -20,15 +20,16 @@ import { useChatStore } from '../../stores/chatStore';
 import { useScheduleStore } from '../../stores/scheduleStore';
 import { useSessionPanelStore } from '../../stores/sessionPanelStore';
 import { describeSchedule, formatNextRun } from '../../utils/scheduleText';
-import type { PlanItemStatus } from '../AgentActivity';
+import { PLAN_RING, type PlanItemStatus } from '../AgentActivity';
+import { StatusRing } from '../StatusRing';
 import { visibleText } from '../CalendarApproval';
 import { PanelSection } from './PanelSection';
-import { commandsSummary, planProgress } from '../../utils/sessionPanelSummary.core';
 import { useAppear } from './appear';
 import { sameFile, type ChatDocument, type CommandState, type FocusFacet, type FocusKind, type LivePlan, type RanCommand } from './sessionFocus';
 import type { Message, Schedule } from '../../types';
-import type { MessageKey } from '../../i18n/registry';
+import type { MessageKey, MessageRef } from '../../i18n/registry';
 import { dateLocale, translator, useT } from '../../i18n/useT';
+import { StatusEyes } from '../StatusEyes';
 
 const ICON = 14;
 
@@ -74,19 +75,20 @@ function FocusChip({ facet, onGo }: { facet: FocusFacet; onGo: (id: NonNullable<
     );
 }
 
-const PLAN_STATE: Record<PlanItemStatus, { label: MessageKey; Icon: LucideIcon }> = {
-    done: { label: 'activity.planStatus.done', Icon: Check },
-    running: { label: 'activity.planStatus.running', Icon: Loader2 },
-    failed: { label: 'activity.planStatus.failed', Icon: X },
-    stopped: { label: 'activity.planStatus.stopped', Icon: Ban },
-    pending: { label: 'activity.planStatus.pending', Icon: Circle },
+const PLAN_LABEL: Record<PlanItemStatus, MessageKey> = {
+    done: 'activity.planStatus.done',
+    running: 'activity.planStatus.running',
+    failed: 'activity.planStatus.failed',
+    stopped: 'activity.planStatus.stopped',
+    pending: 'activity.planStatus.pending',
 };
 
 /** The plan a turn is working through, ticking over as it runs and kept as it ended until the next message. */
 export function PlanSection({ plan }: { plan: LivePlan | null }) {
     const t = useT();
     if (!plan) return null;
-    const { done, total } = planProgress(plan);
+    const total = plan.steps.length;
+    const done = plan.statuses.filter((s) => s === 'done').length;
     return (
         <PanelSection id="plan" title={t('plan.title')} summary={t('plan.progress', { done, total })}>
             <div
@@ -102,15 +104,11 @@ export function PlanSection({ plan }: { plan: LivePlan | null }) {
             <ol className={`sp-list sp-plan${plan.finished ? '' : ' is-live'}`} aria-label={t('plan.listLabel')}>
                 {plan.steps.map((step, i) => {
                     const state = plan.statuses[i] ?? 'pending';
-                    const { label, Icon } = PLAN_STATE[state];
+                    const label = t(PLAN_LABEL[state]);
                     return (
                         <li key={`${i}-${step}`} className={`sp-row-line sp-plan-step is-${state}`} aria-current={state === 'running' ? 'step' : undefined}>
-                            <span className="sp-row-icon" title={t(label)}>
-                                <Icon
-                                    size={ICON}
-                                    className={state === 'running' ? 'spin' : state === 'done' ? 'plan-icon-done' : undefined}
-                                    aria-label={t(label)}
-                                />
+                            <span className="sp-row-icon" role="img" title={label} aria-label={label}>
+                                {state === 'running' ? <StatusEyes act="tool" /> : <StatusRing status={PLAN_RING[state]} size={ICON} />}
                             </span>
                             <span className="sp-plan-text"><bdi>{step}</bdi></span>
                         </li>
@@ -126,7 +124,7 @@ export function ScheduleSection({ schedules }: { schedules: Schedule[] }) {
     const t = useT();
     const setShowSchedules = useChatStore((s) => s.setShowSchedules);
     // The store keeps one error for every screen. This panel shows only how its own last action ended.
-    const [error, setError] = useState<string | null>(null);
+    const [error, setError] = useState<string | MessageRef | null>(null);
     // One action at a time across the rows: the store has a single error, so two at once could hide a failure.
     const [working, setWorking] = useState(false);
     if (schedules.length === 0) return null;
@@ -135,7 +133,7 @@ export function ScheduleSection({ schedules }: { schedules: Schedule[] }) {
             <ul className="sp-list" aria-label={t('sched.listLabel')}>
                 {schedules.map((schedule) => <ScheduleRow key={schedule.id} schedule={schedule} working={working} onWorking={setWorking} onSettled={setError} />)}
             </ul>
-            {error && <span className="sp-error" role="alert">{error}</span>}
+            {error && <span className="sp-error" role="alert">{typeof error === 'string' ? error : t(error.ref, error.params)}</span>}
             <button type="button" className="link-btn sp-more" onClick={() => setShowSchedules(true)}>
                 {t('sched.manage')}
             </button>
@@ -148,7 +146,7 @@ interface ScheduleRowProps {
     /** An action from this panel is in flight, on this row or another. */
     working: boolean;
     onWorking: (working: boolean) => void;
-    onSettled: (error: string | null) => void;
+    onSettled: (error: string | MessageRef | null) => void;
 }
 
 function ScheduleRow({ schedule, working, onWorking, onSettled }: ScheduleRowProps) {
@@ -162,8 +160,7 @@ function ScheduleRow({ schedule, working, onWorking, onSettled }: ScheduleRowPro
         // The store sets its error when an action fails and clears it when one works, so this is that action's outcome.
         void op.finally(() => {
             onWorking(false);
-            const error = useScheduleStore.getState().actionError;
-            onSettled(error === null || typeof error === 'string' ? error : t(error.ref, error.params));
+            onSettled(useScheduleStore.getState().actionError);
         });
     };
 
@@ -174,7 +171,7 @@ function ScheduleRow({ schedule, working, onWorking, onSettled }: ScheduleRowPro
     return (
         <li className="sp-row">
             <div className="sp-row-line">
-                <span className="sp-row-icon" aria-hidden="true"><CalendarClock size={ICON} /></span>
+                <span className="sp-row-icon" aria-hidden="true">{schedule.running ? <StatusEyes act="tool" /> : <CalendarClock size={ICON} />}</span>
                 <span className="sp-row-label" title={schedule.prompt}><bdi>{schedule.name}</bdi></span>
                 <span className="sp-row-end">
                     <button
@@ -195,7 +192,7 @@ function ScheduleRow({ schedule, working, onWorking, onSettled }: ScheduleRowPro
                         aria-label={t('schedules.card.runNow')}
                         title={t('schedules.card.runNowTitle')}
                     >
-                        {schedule.running ? <Loader2 size={13} className="spin" /> : <Zap size={13} />}
+                        <Zap size={13} />
                     </button>
                 </span>
             </div>
@@ -235,12 +232,12 @@ export function CommandsSection({ commands, onJumpToMessage }: CommandsSectionPr
     if (commands.length === 0) return null;
     const newestFirst = [...commands].reverse();
     const shown = all ? newestFirst : newestFirst.slice(0, COMMANDS_SHOWN);
-    const count = commandsSummary(commands);
+    const failed = commands.filter((c) => c.state === 'failed').length;
     return (
         <PanelSection
             id="commands"
             title={t('cmd.title')}
-            summary={count.kind === 'failed' ? t.plural('cmd.failedCount', count.n, { n: count.n }) : <bdi dir="ltr">{count.n}</bdi>}
+            summary={failed > 0 ? t.plural('cmd.failedCount', failed, { n: failed }) : <bdi dir="ltr">{commands.length}</bdi>}
         >
             <ul className="sp-list" aria-label={t('cmd.listLabel')}>
                 {shown.map((c) => {
@@ -304,7 +301,7 @@ export function DocumentsSection({ documents, messages }: { documents: ChatDocum
                         <li key={entry.path} className="sp-row">
                             <div className="sp-row-line">
                                 <span className="sp-row-icon" aria-hidden="true">
-                                    {indexing ? <Loader2 size={ICON} className="spin" /> : <FileText size={ICON} />}
+                                    {indexing ? <StatusEyes act="read" /> : <FileText size={ICON} />}
                                 </span>
                                 <span className="sp-row-label" dir="ltr" title={entry.path}>{name}</span>
                                 <span className="sp-row-end">

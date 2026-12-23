@@ -1,6 +1,6 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Settings › Features end to end on the Python side: API, daemon, model server, agent."""
+"""Settings › Abilities end to end on the Python side: API, daemon, model server, agent."""
 
 import json
 
@@ -211,9 +211,12 @@ def test_the_compact_model_server_uses_the_measured_flags():
     assert hm.COMPACT_LLAMACPP_ARGS in lc._GAIA_SAVED_CHAT_ARGS
 
 
-def test_the_compact_server_passes_gaiacpp_no_window():
-    # gaiacpp's own window is already 32K; a flag would also cap cloud models.
-    assert hm.gaiacpp_flags(hm.resolve("full", {"full_model_server": False})) == ()
+def test_the_compact_server_reaches_gaiacpp_as_a_flag():
+    # Only the flag carries an automatic Light or Balanced choice to gaiacpp.
+    assert hm.gaiacpp_flags(hm.resolve("full", {"full_model_server": False})) == (
+        "--no-full-model-server",
+    )
+    assert "--no-full-model-server" in hm.gaiacpp_flags(hm.resolve("balanced", {}))
 
 
 def test_an_npu_model_keeps_its_window_on_the_compact_server(monkeypatch):
@@ -342,7 +345,7 @@ def test_documents_are_refused_while_the_library_is_off(client, tmp_path):
     r = client.post("/api/documents/upload-path", json={"filepath": str(doc)})
     assert r.status_code == 409
     assert r.json()["detail"]["status"] == "features_documents_off"
-    assert "Settings › Features" in r.json()["detail"]["message"]
+    assert "Settings › Abilities" in r.json()["detail"]["message"]
 
 
 def test_every_route_that_indexes_is_guarded():

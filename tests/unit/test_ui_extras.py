@@ -3,12 +3,11 @@
 
 """Regression test for issue #845.
 
-The Agent UI boot path (gaia.ui.server._import_modules) eagerly imports
-numpy, and gaia.rag.sdk lazily imports
+gaia.utils.vector_index needs numpy, and gaia.rag.sdk lazily imports
 pypdf / pypdfium2. After AppImage install — which only
 resolves setup.py[ui] — those modules were missing and RAG broke
 silently. This test asserts the [ui] extra in setup.py declares every
-distribution required by the boot path.
+distribution those features need.
 
 This is a packaging assertion, not a runtime import test, so it works
 in the CI unit-tests venv that does not actually install [ui].

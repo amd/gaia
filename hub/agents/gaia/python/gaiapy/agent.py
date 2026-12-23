@@ -140,38 +140,117 @@ _URL = re.compile(r"https?://[^\s<>\"'`]+", re.IGNORECASE)
 #: Tools that read a web address; any of them this turn is enough.
 _FETCHES = frozenset(
     {"fetch_page", "fetch_webpage", "download_file", "open_url", "browse_page"}
+    | {"browser_open", "browser_login"}
 )
+#: The request says what not to do; any of these holds back a call GAIA would make.
+_SAYS_NO = re.compile(
+    r"\b(?:not|never(?! mind)|cannot|dont|avoid|skip|instead of|rather than"
+    r"|no (?:need|\w+ing)|(?:without|stop) \w+ing)\b|n't\b",
+    re.IGNORECASE,
+)
+#: "I can't open it", "it won't load": why the user is asking, not a refusal.
+_USER_CANNOT = re.compile(
+    r"\b(?:i|we) (?:can't|cannot|can not|couldn't|don't (?:understand|know|get|see))\b"
+    r"|\b(?:it|page|site|link) (?:won't|doesn't|didn't|isn't|will not) "
+    r"(?:load|open|work)(?:ing)?\b",
+    re.IGNORECASE,
+)
+#: The question is about the address itself, not the page behind it.
+_ABOUT_ADDRESS = re.compile(
+    r"\b(?:urls?|uri|address|domain|host|hostname|port|phish\w*|scam\w*|spam\w*|safe"
+    r"|suspicious|malicious|malware|legit\w*|fake|trust\w*)\b",
+    re.IGNORECASE,
+)
+#: The address is material for some other job: saving it, cloning it, coding with it.
+_OTHER_USE = re.compile(
+    r"\b(?:remember|remind|save|bookmark|add|clone|install|download|block|send"
+    r"|publish|upload|push|script|code|curl|command|function|transcribe|video"
+    r"|podcast|recording|name for|how (?:do|can|to|would|did|should)"
+    r"|should (?:i|we) (?:name|call|title|label|put|keep|store|file|cite)"
+    r"|(?:get|got|getting|gives?|gave|throws?|returns?|this|an) (?:\w+ )?error"
+    r"|(?:share|post)(?= (?:it|this|that|to|with|<))"
+    r"|(?:did|have|can|could|do|may|must) (?:i|we)|(?:did|have) you)\b",
+    re.IGNORECASE,
+)
+#: "read <url>", "summarize the page at <url>": a command to read, where <@> is the address.
+_READ_PAGE = re.compile(
+    r"(?:^|[.!?,;:—–]\s*|\b(?:please|and|then|now|just|also|(?:can|could|would|will) you)"
+    r"\s+)(?:read|fetch|summari[sz]e|check|look at|see|review|skim|translate|compare"
+    r"|explain)\b(?:(?!\b(?:and|then|to|if|whether|against)\b)[^.!?;]){0,60}<@>",
+    re.IGNORECASE,
+)
+#: A question the page would answer, or a digest or report drawn from it.
+_PAGE_QUESTION = re.compile(
+    r"\b(?:whats?|which|who|whose|where|when(?:'s| (?:is|are|was|will|does|do|did))"
+    r"|how (?:much|many|long|often|old|far|late|early)"
+    r"|tell me|summari[sz]e|compare|anything new)\b"
+    r"|<@>.*\b(?:say|mention|list|cover|include|contain|explain)\b"
+    r"|\b(?:digest|summary|overview|gist|brief|report(?! (?:an?|the|this|it)\b))\b"
+    r".*\b(?:of|from|for|using)\b.*<@>",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _url_asked_about(request: str, used: List[str]) -> str:
+    """The address whose page *request* asks about and no call in *used* (tool
+    arguments, as text) already handled, or "". Unclear requests get ""."""
+    from gaia.agents.base.memory import _is_material, _own_words, _straight_apostrophes
+
+    request = _straight_apostrophes(request)
+    words = _URL.sub(" ", request)
+    if _SAYS_NO.search(_USER_CANNOT.sub(" ", words)) or _ABOUT_ADDRESS.search(words):
+        return ""
+    # A link inside pasted text is not one the user asked to have read.
+    own = _own_words(request)
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", request)]
+    text = " ".join(p for p in paragraphs if p in own or not _URL.sub("", p).strip())
+    for found in _URL.finditer(text):
+        url = found.group(0).rstrip(".,;:!?)'\"")
+        name = re.sub(r"^https?://(?:www\.)?", "", url.lower()).rstrip("/")
+        if _is_material(text, found.start()) or any(name in u.lower() for u in used):
+            continue
+        # The sentence around it; a question and the source named after it stay together.
+        before = re.split(r"[.!]\s", text[: found.start()])[-1]
+        after = re.split(r"[.!](?:\s|$)", text[found.start() + len(url) :])[0]
+        sentence = f"{_URL.sub('<>', before)}<@>{_URL.sub('<>', after)}"
+        command = _READ_PAGE.search(sentence)
+        if command and not _OTHER_USE.search(
+            _URL.sub("<>", text[: found.start() - len(before)])
+            + sentence[: command.start()]
+        ):
+            return url
+        if _PAGE_QUESTION.search(sentence) and not _OTHER_USE.search(sentence):
+            return url
+    return ""
+
+
 #: Simple arithmetic in a request, worked out exactly: a 2B model answered
 #: 17 × 23 = 411 and 15% of 240 = 120.
 _NUM = r"(-?\d+(?:,\d{3})*(?:\.\d+)?)"
-#: (pattern, compute, ambiguous). An ambiguous sign also writes dates, ratios and
-#: sizes ("9/11", "50/50", "1920 x 1080"), so it counts only in a bare request.
 _ARITHMETIC = (
-    (re.compile(_NUM + r"\s*%\s*of\s*" + _NUM, re.I), lambda a, b: a * b / 100, False),
+    (re.compile(_NUM + r"\s*%\s*of\s*" + _NUM, re.I), lambda a, b: a * b / 100),
     (
-        re.compile(_NUM + r"\s*(?:[×*]|times|multiplied by)\s*" + _NUM, re.I),
+        re.compile(_NUM + r"\s*(?:[x×*]|times|multiplied by)\s*" + _NUM, re.I),
         lambda a, b: a * b,
-        False,
     ),
-    (re.compile(_NUM + r"\s*x\s*" + _NUM, re.I), lambda a, b: a * b, True),
-    (
-        re.compile(_NUM + r"\s*(?:÷|divided by)\s*" + _NUM, re.I),
-        lambda a, b: a / b,
-        False,
-    ),
-    (re.compile(_NUM + r"\s*/\s*" + _NUM), lambda a, b: a / b, True),
-    (re.compile(_NUM + r"\s*(?:\+|plus)\s*" + _NUM, re.I), lambda a, b: a + b, False),
+    (re.compile(_NUM + r"\s*(?:[/÷]|divided by)\s*" + _NUM, re.I), lambda a, b: a / b),
+    (re.compile(_NUM + r"\s*(?:\+|plus)\s*" + _NUM, re.I), lambda a, b: a + b),
 )
+#: Written like a sum, asked about as a name: "What is 24/7?".
+_NAMED_NUMBERS = re.compile(r"^(?:24\s*[/x]\s*7|9/11|7/11|50/50|80/20|20/20)$", re.I)
 #: Only a request that asks for a result: "3 - 5 days" is a range, not a sum.
 _ASKS_TO_COMPUTE = re.compile(
     r"\?|=|\b(?:what(?:'s| is)|calculate|compute|how (?:much|many)|work out)\b", re.I
 )
 #: Another operation or operand next to the one found: "2 + 3 + 4", "10 + 5 * 2".
 _MORE_MATH = re.compile(r"[-+*/×÷x^%]\s*\d|\d\s*[-+*/×÷x^%]|\b(?:plus|minus|times)\b")
-#: Words a bare request may hold besides its one calculation.
+#: The only words a request may hold besides its calculation; any other makes the
+#: numbers part of something else ("24*7 support", "the 80 + 20 rule").
 _BARE_REQUEST_WORDS = frozenset(
-    "what what's is calculate compute work out please the result answer of "
-    "equals how much as a decimal".split()
+    "what what's whats is calculate compute work out please the result answer of "
+    "equals equal how much many as a decimal hi hey hello so and then now ok okay "
+    "quick check question can could you me tell give with just only number exactly "
+    "does do final thanks fine".split()
 )
 _ANSWER_NUMBER = re.compile(r"-?\d+(?:,\d{3})*(?:\.\d+)?")
 
@@ -198,17 +277,18 @@ def _wrong_arithmetic(request: str, answer: str) -> str:
     if not answer or len(request) > 200 or not _ASKS_TO_COMPUTE.search(request):
         return ""
     found = [
-        (match, compute, ambiguous)
-        for pattern, compute, ambiguous in _ARITHMETIC
+        (match, compute)
+        for pattern, compute in _ARITHMETIC
         for match in pattern.finditer(request)
     ]
     if len(found) != 1:
         return ""
-    match, compute, ambiguous = found[0]
+    match, compute = found[0]
     rest = request[: match.start()] + " " + request[match.end() :]
     if _MORE_MATH.search(rest):
         return ""
-    if ambiguous and set(re.findall(r"[a-z']+", rest.lower())) - _BARE_REQUEST_WORDS:
+    words = set(re.findall(r"[^\W\d_]+(?:'[a-z]+)?", rest.lower().replace("’", "'")))
+    if words - _BARE_REQUEST_WORDS or _NAMED_NUMBERS.match(match.group(0)):
         return ""
     a, b = (float(g.replace(",", "")) for g in match.groups())
     try:
@@ -230,6 +310,10 @@ _NAMED_SKILL = re.compile(
     r"([a-z0-9][a-z0-9-]*[a-z0-9])\s+skill\b",
     re.IGNORECASE,
 )
+#: Before the skill's name in its sentence: a question about it, or a condition.
+_SKILL_NOT_ASKED = re.compile(
+    r"\b(?:how|why|if|whether|did|should|what happens)\b", re.IGNORECASE
+)
 _SMALL_TALK_TOO_LONG = (
     "This is small talk: answer in two or three sentences, with no list or headings."
 )
@@ -242,6 +326,75 @@ _SMALL_TALK = re.compile(
 )
 #: Longest reply to small talk, in words, before it reads as a lecture.
 _SMALL_TALK_WORDS = 60
+
+
+#: Added to the turn's context when the user asks for personal advice: a small
+#: model skips this rule in the system prompt and answers in a few thin lines.
+ADVICE_NOTE = (
+    "The user is asking for advice. Unless they want short answers, give a full, "
+    "considered answer, not a short one. Fit it to the people and occasion exactly "
+    "as described. Offer a few specific options under short headings, each with why "
+    "it suits them, and the practical points people forget (a typical amount, "
+    "etiquette, what to check first). Finish with the one you would pick and a "
+    "question that would let you narrow it."
+)
+#: Wording that asks what to buy, give, say or choose. gaiacpp matches the same
+#: pattern (``asksForAdvice``); ``advice_requests.json`` pins the two together.
+_ADVICE_REQUEST = re.compile(
+    r"\b(?:recommend(?:ation)?s?|suggest(?:ion)?s?|advice|advise|"
+    r"(?:gift|present|birthday|party|date|dinner|name)\s+ideas?|ideas?\s+for|"
+    r"what\s+(?:should|could|can|do)\s+(?:i|we)\s+"
+    r"(?:get|buy|give|bring|say|write|wear|cook|make|serve|do\s+(?:for|about))|"
+    r"should\s+(?:i|we)\b[^.?!]*\bor|what\s+(?:gift|present)|"
+    r"help\s+me\s+(?:choose|decide|pick)|"
+    r"how\s+much\s+(?:should|do)\s+(?:i|we)\s+(?:tip|give|spend)|should\s+(?:i|we)\s+tip|"
+    r"what\s+would\s+you\s+(?:pick|choose|get|buy|give))\b",
+    re.IGNORECASE,
+)
+#: A path, a link or a word for the agent's own work: that request is a task.
+_ADVICE_ABOUT_WORK = re.compile(
+    r"[\\`]|://|\w\.[A-Za-z]{2,5}\b|/\w+/|(?:^|\s)[~.]*/\w|"
+    r"\b(?:files?|folders?|director(?:y|ies)|repo\w*|code|scripts?|functions?|class|"
+    r"bugs?|errors?|tests?|commit\w*|branch\w*|database|sql|server|logs?|csv|pdf|"
+    r"spreadsheets?|workbook|deck|slides?|documents?|docs?|reports?|emails?|inbox|"
+    r"skills?|tools?|settings?|models?|gaia|pc|machine|computer|apps?|programs?|regex\w*|"
+    r"api|librar(?:y|ies)|framework|python|javascript|typescript|postgres\w*|sqlite|"
+    r"mysql|tabs|spaces|summar\w*|translat\w*|sentences?|paragraphs?|notes)\b",
+    re.IGNORECASE,
+)
+#: Longest request, in words, read as a question rather than a brief.
+_ADVICE_REQUEST_WORDS = 80
+# The model reads "unless they want short answers" past the note's other asks, so a short ask gets none.
+_WANTS_IT_SHORT = re.compile(
+    r"\b(?:keep\s+it\s+(?:short|brief)|short\s+(?:answer|version|list)|briefly|"
+    r"in\s+brief|quick\s+(?:answer|list|ideas?|suggestions?)|tl;?dr|"
+    r"one[-\s](?:line|word|sentence)|in\s+(?:a|one)\s+(?:word|sentence|line)|"
+    r"concise(?:ly)?|be\s+brief|just\s+(?:one|a\s+name|the\s+name))\b",
+    re.IGNORECASE,
+)
+
+
+#: A saved preference for short answers; gaiacpp's ``prefersShortAnswers`` matches alike.
+_SHORT_ANSWERS = re.compile(
+    r"\b(?:short(?:er)?|brief(?:ly)?|concise|terse|succinct|to\s+the\s+point|"
+    r"(?:one|two|three|a\s+few|[1-3])\s+sentences?)\b",
+    re.IGNORECASE,
+)
+
+
+def prefers_short_answers(preference: str) -> bool:
+    """True when a saved preference asks for short answers."""
+    return bool(_SHORT_ANSWERS.search(preference))
+
+
+def asks_for_advice(request: str) -> bool:
+    """True when the request asks what to buy, give, say or choose in the user's life."""
+    return (
+        len(request.split()) <= _ADVICE_REQUEST_WORDS
+        and bool(_ADVICE_REQUEST.search(request))
+        and not _ADVICE_ABOUT_WORK.search(request)
+        and not _WANTS_IT_SHORT.search(request)
+    )
 
 
 def _too_long_for_small_talk(request: str, answer: str) -> bool:
@@ -737,7 +890,7 @@ class GaiaAgent(
             # Built on the cheap model; each turn's route switches as needed.
             resolved.model_id = router.settings.cheap_model
         super().__init__(config=resolved)
-        #: The Settings › Features parts this agent was built with.
+        #: The Settings › Abilities parts this agent was built with.
         self.features = features
         self.features_withheld: List[str] = self._withhold_features_off(features)
         #: Picks each turn's model when the session runs on ``hybrid``.
@@ -879,7 +1032,7 @@ class GaiaAgent(
         return REPOSITORY_WORK_PROMPT
 
     def _withhold_features_off(self, setup) -> List[str]:
-        """Withhold the tools of Settings › Features parts that are off; return their names.
+        """Withhold the tools of Settings › Abilities parts that are off; return their names.
 
         Only patterns naming a tool this agent has: a compact model's tier may
         already have left some out.
@@ -989,8 +1142,11 @@ class GaiaAgent(
         turn did not load, or "". Small models said "loaded" and called nothing."""
         if "load_skill" in called or "load_skill" not in self._tools_registry:
             return ""
-        named = _NAMED_SKILL.search(request or "")
-        if not named:
+        request = (request or "").replace("’", "'")
+        named = _NAMED_SKILL.search(request)
+        if not named or _SAYS_NO.search(request):
+            return ""
+        if _SKILL_NOT_ASKED.search(re.split(r"[.?!\n]", request[: named.start()])[-1]):
             return ""
         name = named.group(1).lower()
         if name in self.loaded_skills:
@@ -999,15 +1155,15 @@ class GaiaAgent(
         return name if name in installed else ""
 
     def _url_not_fetched(self, request: str, called) -> str:
-        """A web address the user gave that nothing fetched this turn, or "".
+        """A web address whose page the user asked about and nothing read, or "".
 
         A small model answered "what are the ferry times on <url>?" from memory,
         said it had no web access, or fetched a shortened address.
         """
         if called & _FETCHES or "fetch_page" not in self._tools_registry:
             return ""
-        found = _URL.search(request or "")
-        return found.group(0).rstrip(".,;:!?)'\"") if found else ""
+        used = [str(r.get("args") or "") for r in self._turn_tool_executions]
+        return _url_asked_about(request or "", used)
 
     def _unread_documents(self, request: str, called) -> List[str]:
         """Documents this session holds that a question went unanswered from.
@@ -1642,6 +1798,13 @@ class GaiaAgent(
         auto, refused = self._autoload_skills(matches.auto_load, user_input)
         self._turn_skill_lines = (user_input, auto, refused + matches.suggest)
 
+    def _saved_preference_wants_short(self) -> bool:
+        # A saved "keep it short" sits in the system prompt, which the note beside the question would outweigh.
+        if self._memory_off():
+            return False
+        saved = self._memory_store.get_by_category("preference", limit=50)
+        return any(prefers_short_answers(row["content"]) for row in saved)
+
     def get_memory_dynamic_context(self) -> str:
         """Per-turn context, plus the skills loaded for or fitting this request.
 
@@ -1664,6 +1827,11 @@ class GaiaAgent(
         parts = (
             super().get_memory_dynamic_context(),
             getattr(self, "_research_brief", None),
+            (
+                ADVICE_NOTE
+                if asks_for_advice(query) and not self._saved_preference_wants_short()
+                else None
+            ),
             render_autoloaded(auto),
             render_suggestion(suggested, after_autoload=bool(auto)),
         )

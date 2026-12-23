@@ -289,6 +289,28 @@ class TestCanonicalEventShapes:
         relay.relay_query(handler, proxy, query="q", context=[])
         assert handler.events[0] == {"type": "status", "message": "Thinking..."}
 
+    def test_turns_leaving_the_models_view_are_relayed_as_history_cut(self):
+        handler = _FakeHandler()
+        notice = "Summarized 3 earlier turns so this conversation can keep going."
+        proxy = _ScriptedProxy(
+            _events(
+                {
+                    "type": "status",
+                    "message": notice,
+                    "history_cut": {"turns": 3, "tokens": 5200},
+                },
+                {"type": "final", "answer": "done"},
+            )
+        )
+        relay.relay_query(handler, proxy, query="q", context=[])
+        assert handler.events[0] == {
+            "type": "status",
+            "status": "history_cut",
+            "message": notice,
+            "turns": 3,
+            "tokens": 5200,
+        }
+
     def test_token_with_truthy_delta_emits_chunk(self):
         handler = _FakeHandler()
         proxy = _ScriptedProxy(

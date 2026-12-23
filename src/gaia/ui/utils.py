@@ -33,10 +33,12 @@ from gaia.config import (
 )
 from gaia.home import DOCUMENT_COPIES_SUBDIR
 from gaia.llm import lemonade_embedded
+from gaia.ui.event_narration import UNASKED_NOTICES, unasked_mode
 from gaia.utils.hashing import sha256_file
 from gaia.utils.image_formats import IMAGE_EXTENSIONS
 from gaia.utils.user_folders import documents_dir
 
+from .chat_icons import icon_of
 from .models import (
     DocumentResponse,
     FileEntry,
@@ -177,10 +179,14 @@ def session_to_response(
     session: dict, effective_model: Optional[str] = None
 ) -> SessionResponse:
     """Convert database session dict to response model."""
+    icon = icon_of(session)
     return SessionResponse(
         id=session["id"],
         title=session["title"],
         title_is_custom=bool(session.get("title_is_custom", 0)),
+        icon=icon.name,
+        icon_hue=icon.hue,
+        icon_is_custom=icon.chosen,
         created_at=session["created_at"],
         updated_at=session["updated_at"],
         model=session["model"],
@@ -201,6 +207,46 @@ def session_to_response(
     )
 
 
+def mark_running_call_auto_approved(steps: list, auto_approved: dict) -> bool:
+    """Mark the call still running as one that ran without asking.
+
+    False when no call is running or the mode is unknown; the caller then keeps
+    the status line as its own row, so nothing is lost.
+    """
+    mode = auto_approved.get("mode") or "full_access"
+    if mode not in UNASKED_NOTICES:
+        logger.warning("Unknown auto-approval mode %r; showing it as a row", mode)
+        return False
+    for step in reversed(steps):
+        if step.get("type") != "tool":
+            continue
+        if "result" in step or "success" in step:
+            return False
+        step["autoApproved"] = mode
+        return True
+    return False
+
+
+def fold_auto_approved_rows(steps: list) -> list:
+    """Turn the rows older turns saved for unasked calls into a mark on the call before each."""
+    folded: list = []
+    call = None
+    for step in steps:
+        is_dict = isinstance(step, dict)
+        mode = (
+            unasked_mode(str(step.get("label") or ""))
+            if is_dict and step.get("type") == "status"
+            else None
+        )
+        if mode and call is not None:
+            call["autoApproved"] = mode
+            continue
+        if is_dict and step.get("type") == "tool":
+            call = step
+        folded.append(step)
+    return folded
+
+
 def _steps_to_response(msg: dict, step_model) -> Optional[list]:
     """A message's persisted steps; one unreadable step never hides the rest."""
     raw_steps = msg["agent_steps"]
@@ -211,7 +257,7 @@ def _steps_to_response(msg: dict, step_model) -> Optional[list]:
             logger.error("Message %s has unreadable agent_steps: %s", msg.get("id"), e)
             return None
     steps = []
-    for raw in raw_steps:
+    for raw in fold_auto_approved_rows(raw_steps):
         try:
             steps.append(step_model(**raw))
         except (TypeError, ValueError) as e:
@@ -303,6 +349,7 @@ def message_to_response(msg: dict) -> MessageResponse:
         agent_program=msg.get("agent_program"),
         failure=msg.get("failure"),
         retryable=(None if msg.get("retryable") is None else bool(msg["retryable"])),
+        automation=msg.get("automation"),
     )
 
 
@@ -688,7 +735,8 @@ def format_size(size_bytes: int) -> str:
     units = ["B", "KB", "MB", "GB", "TB"]
     i = 0
     size = float(size_bytes)
-    while size >= 1024 and i < len(units) - 1:
+    # Compare the rounded value, so 1048575 B reads 1.0 MB, not 1024.0 KB.
+    while round(size, 1) >= 1024 and i < len(units) - 1:
         size /= 1024
         i += 1
     return f"{size:.1f} {units[i]}"

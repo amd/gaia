@@ -56,7 +56,7 @@ describe('the model server log on a failed turn', () => {
         expect(screen.getByRole('button', { name: 'Model server log' })).toBeInTheDocument();
     });
 
-    it('is offered under the answer an agent saves when the model call failed', () => {
+    it('is offered under a failure answer the server flagged, whatever its opening says', () => {
         place.mockReturnValue({ remote: false, label: 'Local', description: null });
         // A headline the agent chose, so nothing in the text says it failed.
         const content = "GAIA's AI engine couldn't start, so this request is unfinished. Lemond exited.\n\nNothing had run yet.";

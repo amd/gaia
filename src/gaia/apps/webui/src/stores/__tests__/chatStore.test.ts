@@ -55,41 +55,37 @@ describe('chatStore streaming state', () => {
 
 describe('chatStore sidebar destinations', () => {
     beforeEach(() => {
-        useChatStore.setState({ showMemoryDashboard: false, showSchedules: false, showSkills: false, showDocLibrary: false, currentSessionId: null });
+        useChatStore.setState({ showMemoryDashboard: false, showSchedules: false, showDocLibrary: false, currentSessionId: null });
     });
 
     const open = {
         memory: () => useChatStore.getState().setShowMemoryDashboard(true),
         schedules: () => useChatStore.getState().setShowSchedules(true),
         documents: () => useChatStore.getState().setShowDocLibrary(true),
-        skills: () => useChatStore.getState().setShowSkills(true),
     };
     const shown = () => {
         const s = useChatStore.getState();
-        return { memory: s.showMemoryDashboard, schedules: s.showSchedules, documents: s.showDocLibrary, skills: s.showSkills };
+        return { memory: s.showMemoryDashboard, schedules: s.showSchedules, documents: s.showDocLibrary };
     };
 
     it.each([
         ['memory', 'documents'], ['schedules', 'documents'],
         ['documents', 'memory'], ['documents', 'schedules'],
-        ['skills', 'memory'], ['skills', 'schedules'], ['skills', 'documents'], ['memory', 'skills'], ['documents', 'skills'],
     ] as const)('opening %s closes %s', (next, previous) => {
         open[previous]();
         open[next]();
-        expect(shown()).toEqual({ memory: false, schedules: false, documents: false, skills: false, [next]: true });
+        expect(shown()).toEqual({ memory: false, schedules: false, documents: false, [next]: true });
     });
 
     it.each([
         ['memory', () => useChatStore.getState().setShowMemoryDashboard(true)],
         ['schedules', () => useChatStore.getState().setShowSchedules(true)],
-        ['skills', () => useChatStore.getState().setShowSkills(true)],
     ])('selecting a chat leaves the %s view', (_name, open) => {
         open();
         useChatStore.getState().setCurrentSession('session-1');
         const s = useChatStore.getState();
         expect(s.showMemoryDashboard).toBe(false);
         expect(s.showSchedules).toBe(false);
-        expect(s.showSkills).toBe(false);
         expect(s.currentSessionId).toBe('session-1');
     });
 

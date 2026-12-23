@@ -4,7 +4,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Menu, X } from 'lucide-react';
 import { Sidebar } from './components/Sidebar';
-import { Presence, Swap } from './components/motion';
 import { ChatView } from './components/ChatView';
 import { NewChat } from './components/NewChat';
 import { ModelNeededDialog } from './components/ModelNeededDialog';
@@ -18,9 +17,10 @@ import { SettingsDialog } from './components/settings/SettingsDialog';
 import { buildPersonalizePrompt, PERSONALIZE_EVENT, type PersonalizeRequest } from './utils/connectorPersonalize';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ConnectionBanner } from './components/ConnectionBanner';
+import { Presence, Swap } from './components/motion';
+import { UndoBar } from './components/UndoBar';
 import { UpdateIndicator } from './components/UpdateIndicator';
 import { DownloadChip } from './components/setup/DownloadChip';
-import { UndoBar } from './components/UndoBar';
 import { NotificationCenter } from './components/NotificationCenter';
 import { FlagshipAgentNotice } from './components/FlagshipAgentNotice';
 import { HarnessNotice } from './components/HarnessNotice';
@@ -52,18 +52,18 @@ import { getSessionHash } from './utils/format';
 import { lastSessionTarget, readUrlTarget, rememberLastSession, resolveUrlNavTarget } from './utils/sessionNav';
 import { NEW_CHAT_DRAFT_KEY, chatDraftKey, clearSavedDraft, readSavedDraft, writeSavedDraft } from './utils/savedDraft';
 import { getApiBase } from './utils/apiBase';
+import { isDesktopApp, isMacPlatform } from './utils/platform';
 import { NEW_CHAT_TITLE } from './utils/constants';
 import { requestErrorParam } from './utils/requestErrors';
-import { isDesktopApp, isMacPlatform } from './utils/platform';
 import { followBackendLifecycle, resyncBackend, useBackendStore } from './stores/backendStore';
 import { cleanupAbandonedDraft, isAbandonedDraft } from './utils/sessionCleanup';
 import { FLAGSHIP_AGENT_ID, FlagshipMissing, hasFlagshipAgent, isFlagshipMissingError } from './utils/newTask';
 import { runWhileVisible } from './utils/visibleInterval';
 import { RETRY_INITIAL_MS, retryUntilOk, type Retrier } from './utils/retry';
 import { shouldShowStartupScreen } from './utils/startupGate';
+import { DamagedFileScreen } from './components/DamagedFileScreen';
 import { StartupFailed, StartupWaiting } from './components/StartupScreen';
 import { getT, useT } from './i18n/useT';
-import { LiveAnnouncer, useAnnounce } from './components/LiveAnnouncer';
 import { MOBILE_MAX_PX } from './utils/constants';
 import { startAgentTerminal } from './terminal/terminalActions';
 import type { SetupCheck, StartCard } from './types';
@@ -71,7 +71,6 @@ import type { SetupCheck, StartCard } from './types';
 // Heavy, occasional screens load on first use.
 const MemoryDashboard = lazy(() => import('./components/MemoryDashboard').then((m) => ({ default: m.MemoryDashboard })));
 const UsageDashboard = lazy(() => import('./components/UsageDashboard').then((m) => ({ default: m.UsageDashboard })));
-const SkillsPage = lazy(() => import('./components/SkillsPage').then((m) => ({ default: m.SkillsPage })));
 const ScheduleManager = lazy(() => import('./components/ScheduleManager').then((m) => ({ default: m.ScheduleManager })));
 const DocumentLibrary = lazy(() => import('./components/DocumentLibrary').then((m) => ({ default: m.DocumentLibrary })));
 const FileBrowser = lazy(() => import('./components/FileBrowser').then((m) => ({ default: m.FileBrowser })));
@@ -88,7 +87,7 @@ type SetupGate =
     | { state: 'serverDown'; modelListUnread?: boolean }
     | { state: 'addingLocal' }
     /** `upgradeFailed`: the check answered, but updating GAIA's own model server failed. */
-    | { state: 'unknown'; error: string; upgradeFailed?: boolean; modelUnread?: boolean }
+    | { state: 'unknown'; error: string; upgradeFailed?: boolean }
     /** GAIA's backend never answered at launch, or the desktop app gave up starting it. */
     | { state: 'backendDown'; error: string };
 
@@ -116,7 +115,11 @@ class BackendNotStarted extends Error {
 }
 
 /** The model in use could not be read, so a setup check can't be trusted to say "not set up". */
-class ModelUnread extends Error {}
+class ModelUnread extends Error {
+    constructor(reason: string) {
+        super(getT().bare('setup.unknown.modelUnread', { error: reason }));
+    }
+}
 
 async function waitForEmbeddedUpgrade(): Promise<void> {
     const deadline = Date.now() + UPGRADE_WAIT_MS;
@@ -164,7 +167,6 @@ function App() {
     const showMemoryDashboard = useChatStore((s) => s.showMemoryDashboard);
     const showUsageDashboard = useChatStore((s) => s.showUsageDashboard);
     const showSchedules = useChatStore((s) => s.showSchedules);
-    const showSkills = useChatStore((s) => s.showSkills);
     const sidebarOpen = useChatStore((s) => s.sidebarOpen);
     const sidebarCollapsed = useChatStore((s) => s.sidebarCollapsed);
     const setSidebarOpen = useChatStore((s) => s.setSidebarOpen);
@@ -179,7 +181,6 @@ function App() {
     const syncSystemTheme = useChatStore((s) => s.syncSystemTheme);
     const restoreNotice = useModelStore((s) => s.restoreNotice);
     const dismissRestoreNotice = useModelStore((s) => s.dismissRestoreNotice);
-    useAnnounce(restoreNotice?.ok ? t('model.restore.done') : null);
     const showNotificationPanel = useNotificationStore((s) => s.showPanel);
     const initialized = useChatStore((s) => s.systemStatus?.initialized === true);
     const mainUiShownRef = useRef(false);
@@ -297,7 +298,7 @@ function App() {
                 return;
             }
             log.system.warn('Setup check could not be answered', err);
-            setSetup({ state: 'unknown', error, modelUnread: err instanceof ModelUnread });
+            setSetup({ state: 'unknown', error });
         }
     }, []);
 
@@ -474,18 +475,31 @@ function App() {
 
     useEffect(() => runWhileVisible(statusPoller.start), [statusPoller]);
     // The desktop app restarts a crashed backend on a new port; re-check once it's back.
-    useEffect(() => followBackendLifecycle(() => { void checkSystemStatus(); }), [checkSystemStatus]);
+    useEffect(() => followBackendLifecycle(() => {
+        void checkSystemStatus();
+        void useDeviceStore.getState().refreshIfUnknown();
+    }), [checkSystemStatus]);
 
     // ── Chats ───────────────────────────────────────────────────────────
     const sessionFingerprint = useRef('');
+    /** The ids the server listed last time; a chat created here since is not yet among them. */
+    const listedIds = useRef<Set<string>>(new Set());
     useEffect(() => {
         const load = (initial: boolean) =>
             api.listSessions()
                 .then((data) => {
                     const list = data.sessions || [];
+                    // Never wipe a populated list on a transient empty reply.
+                    if (!initial && list.length === 0 && useChatStore.getState().sessions.length > 0) return;
+                    // The open chat was listed and is now gone: deleted elsewhere, and the event stream missed it.
+                    const openId = useChatStore.getState().currentSessionId;
+                    if (openId && listedIds.current.has(openId) && !list.some((s) => s.id === openId)) {
+                        useChatStore.getState().closeDeletedSession(openId);
+                    }
+                    listedIds.current = new Set(list.map((s) => s.id));
                     // Includes the model and inference location, so a model change reaches the indicators.
                     const fp = list
-                        .map((s) => `${s.id}|${s.updated_at}|${s.title}|${s.inference_remote}|${s.inference_provider}|${s.inference_description}|${s.effective_model}|${s.unread}|${s.pinned}|${s.last_run_status}|${s.kind}`)
+                        .map((s) => `${s.id}|${s.updated_at}|${s.title}|${s.icon}|${s.icon_hue}|${s.icon_is_custom}|${s.inference_remote}|${s.inference_provider}|${s.inference_description}|${s.effective_model}|${s.unread}|${s.pinned}|${s.last_run_status}|${s.kind}`)
                         .join('\n');
                     if (fp === sessionFingerprint.current) return;
                     sessionFingerprint.current = fp;
@@ -571,6 +585,10 @@ function App() {
 
     // Whether paired devices exist for this window: their section and indicator show only on the PC with pairing on.
     useEffect(() => { void useDeviceStore.getState().refresh(); }, []);
+    // The first read can run before the backend answers; ask again once setup finds it.
+    useEffect(() => {
+        if (setup.state === 'ready') void useDeviceStore.getState().refreshIfUnknown();
+    }, [setup.state]);
 
     // Another client (MCP bridge) can ask this window to show a chat.
     useEffect(() => {
@@ -591,6 +609,10 @@ function App() {
                     return;
                 }
                 if (handleDeviceEvent(data)) return;
+                if (data.type === 'session_deleted' && data.session_id) {
+                    useChatStore.getState().closeDeletedSession(data.session_id);
+                    return;
+                }
                 if (data.type === 'set_active_session' && data.session_id
                     && data.session_id !== useChatStore.getState().currentSessionId) {
                     setCurrentSession(data.session_id);
@@ -686,10 +708,10 @@ function App() {
         setMessages([]);
         setDraftText('');
         if (modeError) {
-            const failedKey = internetUnset
+            const key = internetUnset
                 ? (session.private ? 'newChat.internetFailed' : 'newChat.internetFailedKept')
                 : (session.private ? 'newChat.modeFailed' : 'newChat.modeFailedKept');
-            setCreateError(getT()(failedKey, { error: requestErrorParam(modeError) }));
+            setCreateError(getT()(key, { error: requestErrorParam(modeError) }));
             return false;
         }
         store.resetDraftPermissionMode();
@@ -727,7 +749,6 @@ function App() {
         store.setShowMemoryDashboard(false);
         store.setShowUsageDashboard(false);
         store.setShowSchedules(false);
-        store.setShowSkills(false);
         choseNewChatRef.current = true;
         setHeldForAgent(false);
         setCurrentSession(null);
@@ -752,7 +773,6 @@ function App() {
         store.setShowMemoryDashboard(false);
         store.setShowUsageDashboard(false);
         store.setShowSchedules(false);
-        store.setShowSkills(false);
         setShowNotificationPanel(false);
         openChatFromTray(id);
     }, [openChatFromTray]);
@@ -927,6 +947,7 @@ function App() {
     useMobileAccessRequests((on) => { void (on ? openMobileAccess() : stopMobileAccess()); });
     useEffect(() => { announceMobileAccess(tunnelActive); }, [tunnelActive]);
 
+    const damagedFile = useBackendStore((s) => s.lifecycle?.damagedFile ?? null);
     const isMobile = useMediaQuery(`(max-width: ${MOBILE_MAX_PX}px)`);
 
     // A transient status loss must not replace a UI that was already shown.
@@ -936,6 +957,15 @@ function App() {
         mainUiShownRef.current,
     );
     if (!showStartup && setup.state !== 'needed' && setup.state !== 'backendDown') mainUiShownRef.current = true;
+
+    // Nothing answers until it is repaired, whatever else was on screen.
+    if (damagedFile) {
+        return (
+            <div className="app">
+                <DamagedFileScreen file={damagedFile} onOpen={() => void useBackendStore.getState().openAfterRepair()} />
+            </div>
+        );
+    }
 
     // Nothing works without the API token; the status poll clears this once the browser signs in.
     if (signInRequired) {
@@ -996,25 +1026,21 @@ function App() {
     }
 
     // Beside a chat or a new chat, in the desktop app only.
-    const paneApi = !showMemoryDashboard && !showUsageDashboard && !showSchedules && !showSkills ? browserPaneApi() : undefined;
+    const paneApi = !showMemoryDashboard && !showUsageDashboard && !showSchedules ? browserPaneApi() : undefined;
     const main = showMemoryDashboard ? (
         <Suspense fallback={<Loading />}><MemoryDashboard /></Suspense>
     ) : showUsageDashboard ? (
         <Suspense fallback={<Loading />}><UsageDashboard /></Suspense>
-    ) : showSkills ? (
-        <Suspense fallback={<Loading />}><SkillsPage onUseSkill={useSkill} /></Suspense>
     ) : currentSessionId ? (
         <ChatView key={currentSessionId} sessionId={currentSessionId} />
     ) : (
         <NewChat key={`${newChatSeed}:${draftText}`} onSend={startChat} initialText={draftText} focusRequest={newChatFocus} clearAttachmentsRequest={newChatAttachmentsReset} agentMissing={flagshipMissing} agentRefused={heldForAgent} />
     );
-
     // A page switch cross-fades; switching between chats (or to New chat) is the same page and keeps its own transition.
-    const mainPage = showMemoryDashboard ? 'memory' : showUsageDashboard ? 'usage' : showSkills ? 'skills' : 'chat';
+    const mainPage = showMemoryDashboard ? 'memory' : showUsageDashboard ? 'usage' : 'chat';
 
     return (
         <div className="app">
-            <LiveAnnouncer />
             {!sidebarOpen && (
                 <button className="sidebar-toggle" onClick={() => setSidebarOpen(true)} aria-label={t('sidebar.open')}>
                     <Menu size={18} />
@@ -1060,10 +1086,7 @@ function App() {
                     </>
                 ) : (
                     <div className="app-notice is-warning" role="status">
-                        <span>
-                            {t('setup.unknown.failedNoReason')}{setup.modelUnread && ` ${t('setup.unknown.modelUnread')}`}
-                            <bdi dir="ltr" className="app-notice-reason">{setup.error}</bdi>
-                        </span>
+                        <span>{t('setup.unknown.failed', { error: setup.error })}</span>
                         <button type="button" className="link-btn" onClick={() => void checkSetup()}>{t('setup.unknown.retry')}</button>
                     </div>
                 )}
@@ -1077,7 +1100,7 @@ function App() {
                 <WhatsNew ready={setup.state === 'ready'} />
                 {/* A restore that worked is passing news: a toast, so the page doesn't shift twice. */}
                 {restoreNotice?.ok && (
-                    <div className="toast app-restore-toast">{t('model.restore.done')}</div>
+                    <div className="toast app-restore-toast" role="status">{t('model.restore.done')}</div>
                 )}
                 <Presence show={!!restoreNotice && !restoreNotice.ok} kind="height">
                 {restoreNotice && !restoreNotice.ok ? (
@@ -1094,7 +1117,7 @@ function App() {
                 </Presence>
                 {/* Leaving the crashed area, or New chat again, clears the crash. */}
                 <ErrorBoundary
-                    resetKey={showMemoryDashboard ? 'memory' : showUsageDashboard ? 'usage' : showSkills ? 'skills' : (currentSessionId ?? `new-${newChatFocus}`)}
+                    resetKey={showMemoryDashboard ? 'memory' : showUsageDashboard ? 'usage' : (currentSessionId ?? `new-${newChatFocus}`)}
                     area="main"
                 >
                     <Swap keyed={mainPage} className="main-swap">{main}</Swap>
@@ -1102,7 +1125,7 @@ function App() {
             </div>
             <UndoBar />
             {paneApi && <BrowserPane api={paneApi} />}
-            {!showMemoryDashboard && !showSchedules && !showSkills && <ArtifactPane />}
+            {!showMemoryDashboard && !showSchedules && <ArtifactPane />}
 
             {showSchedules && <Suspense fallback={null}><ScheduleManager /></Suspense>}
             {showDocLibrary && <Suspense fallback={null}><DocumentLibrary /></Suspense>}
@@ -1122,7 +1145,7 @@ function App() {
                     />
                 </Suspense>
             )}
-            {settingsSection && <SettingsDialog />}
+            {settingsSection && <SettingsDialog onUseSkill={useSkill} />}
             <ModelNeededDialog />
             <LogsDialog />
             {showShortcuts && <ShortcutsDialog onClose={() => setShowShortcuts(false)} />}

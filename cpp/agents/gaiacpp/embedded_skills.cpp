@@ -131,12 +131,15 @@ std::string materializeEmbeddedSkills(const std::string& cacheRoot) {
     return unpackSkillFiles(files, count, embeddedSkillsDigest(), cacheRoot);
 }
 
-std::vector<SkillRoot> gaiacppSkillRoots() {
+std::vector<SkillRoot> gaiacppSkillRoots(bool configuredSetOnly) {
     std::vector<SkillRoot> roots = SkillLibrary::defaultRoots();
     if (!hasEmbeddedSkills()) return roots;
 
     const std::string home = gaiaHome();
-    const std::string hint = " Run with --no-skills to work without skills.";
+    const std::string hint =
+        configuredSetOnly ? " The configured skill set may name one of them. To start without it, remove "
+                            "--skill-manifest / --skill-set, or \"skillManifest\" / \"skillSet\" from the settings file."
+                          : " Run with --no-skills to work without skills.";
     if (home.empty()) {
         throw std::runtime_error("GAIA's built-in skills have nowhere to be unpacked: neither GAIA_HOME nor "
                                  "the home folder is set." +

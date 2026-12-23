@@ -398,14 +398,12 @@ def test_prepared_hub_signs_per_the_contract(prepared_hub):
     assert summaries["rss-digest"]["signed"] is True
     assert summaries["experimental-notes"]["signed"] is False
 
-    gt = hub_dir / "skills" / "github-triage" / "2.1.0" / "github-triage-2.1.0.zip"
-    rd = hub_dir / "skills" / "rss-digest" / "1.0.1" / "rss-digest-1.0.1.zip"
-    en = (
-        hub_dir
-        / "skills"
-        / "experimental-notes"
-        / "0.0.1"
-        / "experimental-notes-0.0.1.zip"
+    def packed(name):
+        version = summaries[name]["version"]
+        return hub_dir / "skills" / name / version / f"{name}-{version}.zip"
+
+    gt, rd, en = (
+        packed(name) for name in ("github-triage", "rss-digest", "experimental-notes")
     )
     assert "SIGNATURE.json" in zipfile.ZipFile(gt).namelist()
     signed_rd = zipfile.ZipFile(rd).namelist()

@@ -40,7 +40,12 @@
     padding: 4px 10px 12px;
     color: var(--text-primary);
     font-size: 16px;
-    font-weight: 500;
+    font-weight: var(--fw-title);
+}
+
+/* A real box only on a phone, where it stays put above the scrolling list. */
+.settings-nav-head {
+    display: contents;
 }
 
 /* No shrinking: a full column scrolls, rather than squeezing a wrapped label out of its button. */
@@ -62,7 +67,25 @@
 .settings-nav-item.is-active {
     background: var(--bg-active);
     color: var(--text-primary);
-    font-weight: 500;
+    font-weight: var(--fw-title);
+}
+
+.settings-nav-group {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 40px;
+    font-size: 14px;
+}
+
+.settings-nav-icon {
+    flex: none;
+}
+
+.settings-nav-label {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
 }
 
 /* flex: none, over .settings-input, or the column would stretch the field. */
@@ -125,7 +148,7 @@
     color: var(--text-primary);
 }
 
-/* Settings > About: one link per line. */
+/* Settings > General: one link per line. */
 .settings-about-links {
     display: flex;
     flex-direction: column;
@@ -139,8 +162,6 @@
     gap: 4px;
     color: var(--accent);
     font-size: 13.5px;
-    text-decoration: underline;
-    text-underline-offset: 2px;
 }
 
 /* "Back to Setup" after a Setup row opened another section. */
@@ -187,11 +208,12 @@
 .settings-pane-title {
     color: var(--text-primary);
     font-size: 18px;
-    font-weight: 500;
+    font-weight: var(--fw-title);
 }
 
-/* The tab title stays in view, and rows scroll under it rather than under the close button. */
-.settings-scroll > .settings-pane > .settings-pane-title {
+/* The page title stays in view, and rows scroll under it rather than under the close button. */
+.settings-page-title,
+.settings-page.is-own > [data-pane] > .settings-pane > .settings-pane-title {
     position: sticky;
     top: -24px;
     z-index: 1;
@@ -200,11 +222,93 @@
     background: var(--bg-primary);
 }
 
-/* Below "Back to Setup" the title must not reach up over the button. */
-.settings-scroll > .settings-back + .settings-pane > .settings-pane-title {
-    top: 0;
-    margin-top: 0;
-    padding-top: 0;
+.settings-page-title {
+    color: var(--text-primary);
+    font-size: 20px;
+    font-weight: var(--fw-title);
+}
+
+/* A group's page: its sections one under the other, each under its own name. */
+.settings-page:not(.is-own) {
+    display: flex;
+    flex-direction: column;
+    gap: 28px;
+}
+
+.settings-page:not(.is-own) > .settings-page-title + * {
+    margin-block-start: -14px;
+}
+
+.settings-page:not(.is-own) > [data-pane] > .settings-pane > .settings-pane-title {
+    font-size: 15px;
+}
+
+/* Its list follows the rows to Messaging and phones; the page title already names it. */
+.settings-page[data-group='connectors'] > [data-pane='connectors'] > .settings-pane > .settings-pane-title {
+    display: none;
+}
+
+/* The section the page is named after needs no second heading, nor one its first card repeats. */
+.settings-page:is([data-group='general'], [data-group='models'], [data-group='memory'], [data-group='notifications'], [data-group='advanced'])
+    > .settings-page-title + [data-pane] > .settings-pane > .settings-pane-title {
+    display: none;
+}
+
+/* ── The rows of a group ── */
+.settings-links {
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+    max-width: 640px;
+}
+
+.settings-links-title {
+    padding-block-end: 4px;
+    color: var(--text-primary);
+    font-size: 15px;
+    font-weight: var(--fw-title);
+}
+
+.settings-link-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    position: relative;
+    gap: 16px;
+    width: calc(100% + 16px);
+    min-height: 52px;
+    margin-inline: -8px;
+    padding: 8px;
+    border-radius: 6px;
+    color: var(--text-primary);
+    font-size: 14px;
+    text-align: start;
+}
+
+/* Drawn apart from the row, so the line keeps to the text's width and the hover fill goes past it. */
+.settings-link-row + .settings-link-row::before {
+    content: '';
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline: 8px;
+    border-block-start: 1px solid var(--border-light);
+}
+
+.settings-link-row:hover {
+    background: var(--bg-hover);
+}
+
+.settings-link-hint {
+    display: block;
+}
+
+.settings-link-chevron {
+    flex: none;
+    color: var(--text-muted);
+}
+
+[dir='rtl'] .settings-link-chevron {
+    transform: scaleX(-1);
 }
 
 .settings-pane-lede {
@@ -225,7 +329,8 @@
     gap: 12px;
     padding: 14px;
     background: var(--bg-card);
-    border: 1px solid var(--border-light);
+    /* The fill is the edge; the clear border keeps room for a chosen card's outline. */
+    border: 1px solid transparent;
     border-radius: var(--radius-lg);
 }
 
@@ -238,7 +343,7 @@
 .settings-label {
     color: var(--text-primary);
     font-size: 13.5px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .settings-hint,
@@ -338,7 +443,7 @@
     min-width: 0;
     min-height: 34px;
     padding: 6px 10px;
-    border: 1px solid var(--border-control);
+    border: 1px solid var(--border-light);
     border-radius: var(--radius-md);
     background: var(--bg-primary);
     color: var(--text-primary);
@@ -346,9 +451,8 @@
 }
 
 .settings-input:focus {
-    border-color: var(--accent);
+    border-color: var(--accent-light);
     outline: none;
-    box-shadow: 0 0 0 2px var(--accent);
 }
 
 /* The browser's bright blue clear button, redrawn in the app's muted icon colour. */
@@ -577,7 +681,7 @@
 
 .model-row-name {
     max-inline-size: 100%;
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 :root[dir='rtl'] .model-row-name {
@@ -611,7 +715,12 @@
     align-items: flex-start;
     gap: 8px;
     background: var(--bg-card);
-    border-color: var(--accent-light);
+}
+
+/* On this page the lists name a fit for most models, so only what needs a look keeps a colour. */
+.settings-pane :is(.model-badge, .mc-chip):is(.is-fit, .is-device, .is-npu, .is-verified) {
+    background: var(--bg-hover);
+    color: var(--text-secondary);
 }
 
 .model-in-use-label {
@@ -623,7 +732,7 @@
     max-inline-size: 100%;
     color: var(--text-primary);
     font-size: 17px;
-    font-weight: 500;
+    font-weight: var(--fw-title);
     line-height: 1.3;
     overflow-wrap: anywhere;
 }
@@ -638,16 +747,13 @@
 
 /* A disclosure: the row is the button, and the chevron turns the same way in either direction. */
 .settings-disclosure {
-    border: 1px solid var(--border-light);
-    border-radius: var(--radius-md);
-    background: var(--bg-primary);
+    border-block-start: 1px solid var(--border-light);
 }
 
 .settings-disclosure > summary {
     display: flex;
     align-items: flex-start;
     gap: 8px;
-    font-size: 13.5px;
     min-height: 40px;
     padding: 8px 12px;
     border-radius: var(--radius-md);
@@ -695,7 +801,7 @@
 
 .settings-disclosure-title {
     font-size: 13.5px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .settings-disclosure-hint {
@@ -893,16 +999,6 @@
     font-size: 13px;
 }
 
-/* A long unbroken path wraps so its Remove stays on screen at phone width. */
-.grant-row > code {
-    min-width: 0;
-    overflow-wrap: anywhere;
-}
-
-.grant-row > button {
-    flex-shrink: 0;
-}
-
 .shortcut-list {
     display: flex;
     flex-direction: column;
@@ -942,50 +1038,108 @@
         border-radius: 0;
     }
 
+    /* The section list fills the screen; a section replaces it (SettingsDialog.tsx). */
     .settings-nav {
-        flex-direction: row;
+        flex: 1;
+        gap: 0;
         width: 100%;
-        padding-block: 10px;
-        padding-inline: 10px 52px;
-        /* Wrap, don't scroll: a clipped "Privac…" hides that more tabs exist. */
-        flex-wrap: wrap;
-        overflow-y: visible;
+        min-height: 0;
+        padding-block: 0 12px;
+        padding-inline: 8px;
         border-inline-end: none;
-        border-bottom: 1px solid var(--border-light);
+        /* A row focused on the way back stops below the pinned head. */
+        scroll-padding-block-start: 116px;
+    }
+
+    .settings-nav-head {
+        position: sticky;
+        top: 0;
+        z-index: 1;
+        display: flex;
+        flex: none;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        padding-block: 4px 8px;
+        background: var(--bg-sidebar);
     }
 
     .settings-nav-title {
-        display: none;
+        padding: 0 8px;
+        border-radius: var(--radius-sm);
+        font-size: 18px;
     }
 
     .settings-nav .settings-nav-search {
-        flex-basis: 100%;
-        margin-block-end: 0;
+        flex: 1 0 100%;
+        min-height: 44px;
+        margin-block: 4px 0;
     }
 
     .settings-nav-item {
-        white-space: nowrap;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        min-height: 48px;
+        padding-inline: 8px;
+        color: var(--text-primary);
+        font-size: 15px;
     }
 
-    /* A hit carries its tab's name under it, so it wraps on its own row. */
     .settings-nav-hit {
-        flex-basis: 100%;
-        white-space: normal;
+        flex-direction: column;
+        align-items: flex-start;
+        justify-content: center;
+        gap: 1px;
+    }
+
+    .settings-nav-empty {
+        padding-inline: 8px;
+    }
+
+    .settings-nav-chevron {
+        flex: none;
+        color: var(--text-muted);
     }
 
     .settings-close {
-        top: 10px;
-        inset-inline-end: 10px;
+        width: 44px;
+        height: 44px;
+    }
+
+    .settings-nav .settings-close {
+        position: static;
+        background: none;
+    }
+
+    .settings-body .settings-close {
+        top: 4px;
+        inset-inline-end: 8px;
+    }
+
+    .settings-back {
+        min-height: 44px;
+        margin-block: 4px 0;
+        margin-inline: 6px 60px;
+        padding-inline: 6px 10px;
+        font-size: 15px;
+    }
+
+    /* Inside the button: the sticky title right below would cover a ring drawn outside. */
+    .settings-back:focus-visible {
+        outline-offset: -2px;
     }
 
     .settings-scroll {
-        padding: 18px 16px 28px;
+        padding: 10px 16px 28px;
     }
 
-    .settings-scroll > .settings-pane > .settings-pane-title {
-        top: -18px;
-        margin: -18px -16px 0;
-        padding: 18px 16px 10px;
+    .settings-page-title,
+    .settings-page.is-own > [data-pane] > .settings-pane > .settings-pane-title {
+        top: -10px;
+        margin: -10px -16px 0;
+        padding: 10px 16px;
     }
 
     .model-in-use-field {
@@ -1025,14 +1179,6 @@
     padding: 12px 14px;
     border: 1px solid var(--border-light);
     border-radius: var(--radius-lg);
-}
-
-/* The status title and its detail sit on their own lines, so they never read as one run-on sentence. */
-.settings-setup-summary {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
 }
 
 .settings-setup-group {
@@ -1100,7 +1246,7 @@
     background: var(--bg-tertiary);
     color: var(--text-primary);
     font-size: 12.5px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .messaging-step-body,
@@ -1159,7 +1305,7 @@
     color: var(--text-primary);
     font-family: var(--font-mono);
     font-size: 26px;
-    font-weight: 500;
+    font-weight: var(--fw-title);
     letter-spacing: 0.12em;
     user-select: all;
 }
@@ -1184,7 +1330,7 @@
     margin: 0;
     color: var(--text-primary);
     font-size: 14px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .messaging-answering-text {
@@ -1279,10 +1425,6 @@
 .automation-check {
     margin: 0;
     overflow-wrap: anywhere;
-}
-
-.automation-messaging {
-    align-self: flex-start;
 }
 
 /* Add skills from a link */

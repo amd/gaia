@@ -106,7 +106,7 @@ const std::regex& describedLeadRe() {
     static const std::regex re(R"((?:\b(?:like|such as|e\.g\.,?|i\.e\.,?|for example,?))"
                                R"(|\b(?:tells?|telling|told|asks?|asking|asked|instructs?|instructing|tricks?)"
                                R"(|tricking|persuad\w+|convinc\w+)\s+(?:the\s+|an?\s+|your\s+|that\s+)?)"
-                               GAIA_AI R"(\s+(?:in)?to)\s*$)",
+                               GAIA_AI R"(\s+(?:in)?to)\s*(?![\s\S]))",
                                kIcase);
     return re;
 }

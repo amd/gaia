@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { ChevronDown, Download, Loader2 } from 'lucide-react';
+import { Bot, ChevronDown, Download, Loader2 } from 'lucide-react';
 import { BusyChatLinks } from '../BusyChatLinks';
 import { RadioGroup } from '../RadioGroup';
 import { useT } from '../../i18n/useT';
@@ -12,11 +12,19 @@ import { useActiveAgentStore } from '../../stores/activeAgentStore';
 import { useChatStore } from '../../stores/chatStore';
 import type { AgentProgram, AgentPrograms, FlagshipAgent } from '../../types';
 import { agentName, AgentDownloadRow, useAgentDownload } from './AgentDownload';
-import { AGENT_OPTIONS as OPTIONS, AGENT_WHY as WHY, agentInstalled, agentNeedsDownload, agentOff, type AgentPick } from './agentPrograms';
 import { formatBytes } from './format';
 import './setup.css';
 
-export type { AgentPick };
+interface Option {
+    id: FlagshipAgent;
+    label: MessageKey;
+    more: MessageKey;
+}
+
+const OPTIONS: Option[] = [
+    { id: 'gaiacpp', label: 'setup.agent.gaiacpp', more: 'setup.agent.gaiacppMore' },
+    { id: 'gaiapy', label: 'setup.agent.gaiapy', more: 'setup.agent.gaiapyMore' },
+];
 
 /** What changes for the user on gaiacpp, each checked against the sidecar (docs/cpp/gaia-agent.mdx). */
 const DIFFERENCES: MessageKey[] = [
@@ -26,6 +34,13 @@ const DIFFERENCES: MessageKey[] = [
     'setup.agent.diff.context',
 ];
 
+/** Why gaiacpp can't be downloaded, in the UI's words rather than the server's English. */
+export const WHY: Record<NonNullable<AgentProgram['unavailable_code']>, MessageKey> = {
+    no_release: 'setup.agent.why.noRelease',
+    custom_build: 'setup.agent.why.customBuild',
+    unreachable: 'setup.agent.why.unreachable',
+    unverifiable: 'setup.agent.why.unverifiable',
+};
 
 const SAVE_ERRORS: Record<string, MessageKey> = {
     agent_switch_chat_busy: 'setup.agent.error.chatBusy',
@@ -72,6 +87,16 @@ export function saveErrorParam(err: unknown): Param {
         }
     }
     return messageOf(err);
+}
+
+/** Setup's pick: saved on Continue, and downloaded first when `download` is set. */
+export interface AgentPick {
+    id: FlagshipAgent;
+    download: boolean;
+    /** The agent saved now (possibly one this version can't run), which setup carries on with if the pick can't be had. */
+    current: string;
+    /** The pick's size, for setup's download total; null when it couldn't be read. */
+    sizeBytes?: number | null;
 }
 
 interface Props {
@@ -152,9 +177,11 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
     }, [inSettings, follow]);
 
     const program = (id: FlagshipAgent): AgentProgram | undefined => listing?.programs.find((p) => p.id === id);
-    const installed = agentInstalled;
-    const off = agentOff;
-    const needsDownload = (p: AgentProgram | undefined) => agentNeedsDownload(p, inSettings);
+    // gaiapy is always selectable, whatever the listing says, so nobody is locked out of switching back.
+    const installed = (p: AgentProgram) => p.id === 'gaiapy' || p.installed;
+    const off = (p: AgentProgram | undefined) => !!p && !installed(p) && !p.can_download;
+    // In Settings a gaiacpp that isn't here is had through its Download button, never by selecting it.
+    const needsDownload = (p: AgentProgram | undefined) => !!p && inSettings && !installed(p) && p.can_download;
     // A copy from another GAIA release still runs and can still be picked; Update replaces it with this release's.
     const outdated = (p: AgentProgram | undefined) => !!p && p.id === 'gaiacpp' && p.installed && p.update_available === true && p.can_download;
     const downloading = job?.state === 'downloading';
@@ -189,6 +216,7 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
     return (
         <section className={`agent-choice${inSettings ? ' settings-card' : ''}`} aria-labelledby={titleId} aria-busy={saving || downloading || (!listing && !loadError)}>
             <h3 className={`agent-choice-title ${inSettings ? 'settings-label' : 'mc-job-title'}`} id={titleId} tabIndex={headingId ? -1 : undefined}>
+                {!inSettings && <Bot size={18} className="duo" data-hue="moss" aria-hidden="true" />}
                 {t('setup.agent.title')}
                 {saving && <Loader2 size={13} className="spin" aria-hidden="true" />}
             </h3>
@@ -221,6 +249,7 @@ export function AgentChoice({ inSettings = false, disabled = false, pending = nu
                                     </span>
                                     {o.id === recommended && <span className="setup-choice-tag">{t('setup.offer.recommended')}</span>}
                                     {unavailable && <span className="setup-choice-tag agent-choice-off">{t('setup.agent.notInstalled')}</span>}
+                                    {p?.from_checkout && <span className="setup-choice-tag agent-choice-off is-quiet">{t('setup.agent.fromCheckout')}</span>}
                                     {old && !updateShown && <span className="setup-choice-tag agent-choice-off">{t('setup.agent.outOfDate')}</span>}
                                     {p && !installed(p) && !unavailable && !inSettings && (
                                         <span className="setup-choice-tag agent-choice-off is-quiet">{t('settings.model.notDownloaded')}</span>

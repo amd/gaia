@@ -38,6 +38,7 @@ beforeEach(() => {
     });
     mocked.checkSetup.mockResolvedValue({ ready: true, steps: [] });
     mocked.requestWarmUp.mockResolvedValue({ state: 'ready' });
+    mocked.getWarmUp.mockResolvedValue({ state: 'ready' });
     mocked.getStartScreen.mockResolvedValue({ cards: [], working_folder: { path: '/w', name: 'w', gaia_folder: false, choosable: true } });
     mocked.getSetupPlan.mockRejectedValue(new Error('no plan'));
     mocked.getSystemStatus.mockResolvedValue({ lemonade_running: true, model_loaded: 'Gemma-4-E4B-it-GGUF' } as never);
@@ -93,8 +94,6 @@ describe('coming back from Memory while the turn still runs', () => {
         await startTurn();
 
         act(() => useChatStore.getState().setShowMemoryDashboard(true));
-        // The chat leaves once it has faded out; coming back mounts it fresh.
-        await waitFor(() => expect(screen.queryByRole('button', { name: 'Stop', hidden: true })).not.toBeInTheDocument());
         act(() => useChatStore.getState().setShowMemoryDashboard(false));
 
         await waitFor(() => expect(attaches).toHaveLength(2));

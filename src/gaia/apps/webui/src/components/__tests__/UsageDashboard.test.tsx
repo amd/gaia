@@ -5,7 +5,7 @@
 
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { UsageDashboard, formatTokens, localSavings, niceMax, runs } from '../UsageDashboard';
+import { UsageDashboard, localSavings, niceMax, runs, spacedLabels } from '../UsageDashboard';
 import { useChatStore } from '../../stores/chatStore';
 import type { UsageReport, UsageTokens } from '../../types';
 import { formatUsd } from '../../utils/format';
@@ -60,6 +60,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    localStorage.removeItem('gaia-usage-price-as');
     vi.unstubAllGlobals();
 });
 
@@ -67,7 +68,59 @@ function kpi(label: string): HTMLElement {
     return screen.getByText(label, { selector: '.usage-kpi-label' }).closest('.usage-kpi') as HTMLElement;
 }
 
+function priceAs(model: string) {
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: model } });
+}
+
+/** A period with this cloud work; no answers means only this PC worked. */
+function withCloud(answers: number, usd: number, unpriced = 0): UsageReport {
+    const cloud = { ...tokens(answers, answers * 20000, 0, answers * 300), usd, unpriced };
+    return { ...REPORT, totals: { ...REPORT.totals, cloud }, models: REPORT.models.filter((m) => m.local || answers > 0) };
+}
+
 describe('UsageDashboard', () => {
+    it.each([['only this PC worked', 0], ['a free cloud model answered', 1]])('shows no dollar sign anywhere while %s', async (_, answers) => {
+        report = withCloud(answers, 0);
+        const { container } = render(<UsageDashboard />);
+        await screen.findByText('Tokens per day');
+        expect(container.textContent).not.toContain('$');
+        expect(screen.queryByText('Cloud spend')).toBeNull();
+        expect(screen.queryByRole('columnheader', { name: 'Cost' })).toBeNull();
+        // Pricing stays one click away, and turning it on brings the figures back.
+        priceAs('kimi-k3');
+        expect(kpi('Saved by running local')).toHaveTextContent('$');
+        expect(kpi('Cloud spend')).toHaveTextContent('$0.00');
+        expect(screen.getByRole('columnheader', { name: 'Cost' })).toBeInTheDocument();
+        priceAs('');
+        expect(container.textContent).not.toContain('$');
+    });
+
+    it.each([['has a price', 0.0123, 0], ['has no known price', 0, 1]])('shows cloud spend once paid work %s', async (_, usd, unpriced) => {
+        report = withCloud(1, usd, unpriced);
+        render(<UsageDashboard />);
+        await screen.findByText('Tokens per day');
+        expect(kpi('Cloud spend')).toHaveTextContent('$');
+        expect(screen.getByRole('columnheader', { name: 'Cost' })).toBeInTheDocument();
+    });
+
+    it('puts no dollars on local work until you pick a price, and keeps the pick', async () => {
+        const { unmount } = render(<UsageDashboard />);
+        await screen.findByText('Tokens per day');
+        expect(screen.getByRole('combobox')).toHaveDisplayValue("Don't price local work");
+        expect(kpi('Run on this PC')).toHaveTextContent('61.2K');
+        expect(kpi('Run on this PC')).toHaveTextContent('75% of all tokens');
+        expect(screen.queryByText('Saved by running local')).toBeNull();
+        expect(screen.queryByText(/^saved \$/)).toBeNull();
+        expect(document.querySelector('.usage-math')).toBeNull();
+        priceAs('kimi-k3');
+        expect(kpi('Saved by running local')).toBeInTheDocument();
+        unmount();
+        render(<UsageDashboard />);
+        await screen.findByText('Tokens per day');
+        expect(screen.getByRole('combobox')).toHaveValue('kimi-k3');
+        expect(kpi('Saved by running local')).toBeInTheDocument();
+    });
+
     it('totals answers, tokens and cloud spend', async () => {
         render(<UsageDashboard />);
         await screen.findByText('Tokens per day');
@@ -75,7 +128,7 @@ describe('UsageDashboard', () => {
         expect(kpi('Answers')).toHaveTextContent('75% on this PC');
         // 60K + 1.2K local and 20K + 300 cloud.
         expect(kpi('Tokens')).toHaveTextContent('81.5K');
-        expect(kpi('Tokens')).toHaveTextContent('80.0K read · 1.5K written');
+        expect(kpi('Tokens')).toHaveTextContent('80K read · 1.5K written');
         expect(kpi('Cloud spend')).toHaveTextContent('$0.01');
         expect(kpi('Cloud spend')).toHaveTextContent(/1 cloud answer$/);
     });
@@ -91,24 +144,25 @@ describe('UsageDashboard', () => {
         expect(screen.getByText("2 answers didn't report their tokens and aren't counted.")).toBeInTheDocument();
     });
 
-    it('prices local work the way a cloud bill is, at the lowest listed price by default', async () => {
+    it('prices local work the way a cloud bill is, at the price you pick', async () => {
         render(<UsageDashboard />);
         await screen.findByText('Tokens per day');
+        priceAs('glm-5p3-flash');
         // 15K new × $0.15 + 45K reused × $0.03 + 1.2K written × $0.50, per million.
         const expected = (15000 * 0.15 + 45000 * 0.03 + 1200 * 0.5) / 1e6;
         expect(kpi('Saved by running local')).toHaveTextContent(formatUsd(expected));
         expect(kpi('Saved by running local')).toHaveTextContent('estimate at glm-5p3-flash price');
         const math = document.querySelector('.usage-math')!;
-        expect(math).toHaveTextContent('15.0K × $0.15/M = $0.0022');
+        expect(math).toHaveTextContent('15K × $0.15/M = $0.0022');
         expect(math).toHaveTextContent('saved$0.0042');
-        expect(math).toHaveTextContent('45.0K × $0.03/M = $0.0014');
+        expect(math).toHaveTextContent('45K × $0.03/M = $0.0014');
         expect(math).toHaveTextContent('1.2K × $0.50/M = $0.0006');
     });
 
     it('keeps each price pair in the dropdown as one left-to-right run, so Arabic does not flip it', async () => {
         render(<UsageDashboard />);
         await screen.findByText('Tokens per day');
-        const options = Array.from(document.querySelectorAll('.usage-price-pick option')).map((o) => o.textContent);
+        const options = Array.from(document.querySelectorAll('.usage-price-pick option')).map((o) => o.textContent).slice(1);
         expect(options[0]).toContain('\u2066$0.15 / $0.50\u2069');
         for (const text of options) expect(text).toMatch(/\u2066\$[\d.]+ \/ \$[\d.]+\u2069$/);
     });
@@ -117,6 +171,7 @@ describe('UsageDashboard', () => {
         report = { ...REPORT, totals: { ...REPORT.totals, local: tokens(3, 60000, 30000, 1200, 0, 20000) } };
         render(<UsageDashboard />);
         await screen.findByText('Tokens per day');
+        priceAs('glm-5p3-flash');
         // 10K new, 30K + 20K reused, 1.2K written.
         const expected = (10000 * 0.15 + 50000 * 0.03 + 1200 * 0.5) / 1e6;
         expect(kpi('Saved by running local')).toHaveTextContent(`≥ ${formatUsd(expected)}`);
@@ -206,10 +261,7 @@ describe('UsageDashboard', () => {
 });
 
 describe('usage formatting', () => {
-    it('words token counts and money', () => {
-        expect(formatTokens(812)).toBe('812');
-        expect(formatTokens(12400)).toBe('12.4K');
-        expect(formatTokens(3.1e6)).toBe('3.1M');
+    it('words money', () => {
         expect(formatUsd(0.0023)).toBe('$0.0023');
         expect(formatUsd(1.5)).toBe('$1.50');
     });
@@ -232,6 +284,12 @@ describe('usage formatting', () => {
         const all = ['d1', 'd2', 'd3', 'd4', 'd5', 'd6'];
         expect(runs(['d2', 'd3', 'd4', 'd6'], all)).toEqual([['d2', 'd3', 'd4'], ['d6']]);
         expect(runs([], all)).toEqual([]);
+    });
+
+    it('labels only the slower stretches whose labels have room', () => {
+        // Width 30: 100 fits, 110 would overlap it, 140 fits, 20 covers the unit, 410 runs off the chart.
+        expect(spacedLabels([20, 100, 110, 140, 410], 30, 60, 420)).toEqual([1, 3]);
+        expect(spacedLabels([], 30, 60, 420)).toEqual([]);
     });
 });
 

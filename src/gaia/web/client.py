@@ -39,6 +39,9 @@ log = get_logger(__name__)
 try:
     from bs4 import BeautifulSoup
 
+    # pylint: disable-next=ungrouped-imports
+    from gaia.utils.html_text import inline_text, page_text
+
     BS4_AVAILABLE = True
 except ImportError:
     BS4_AVAILABLE = False
@@ -477,7 +480,7 @@ def _assert_ip_allowed(ip_str: str, hostname: str) -> None:
         )
 
 
-# Tags to remove during text extraction
+# Tags to remove during text extraction. Not "form": it can hold the whole page.
 REMOVE_TAGS = [
     "script",
     "style",
@@ -488,14 +491,17 @@ REMOVE_TAGS = [
     "noscript",
     "iframe",
     "svg",
-    "form",
     "button",
     "input",
     "select",
+    "datalist",
     "textarea",
     "meta",
     "link",
 ]
+
+#: Site furniture marked by role rather than by tag.
+REMOVE_ROLES = ["navigation", "search"]
 
 
 class PinnedIPAdapter(HTTPAdapter):
@@ -1215,60 +1221,20 @@ class WebClient:
     def extract_text(self, soup: "BeautifulSoup", max_length: int | None = 5000) -> str:
         """Extract readable text from parsed HTML.
 
-        Removes script/style/nav/footer tags, preserves heading hierarchy,
-        paragraph breaks, and list structure. Collapses whitespace.
+        Leaves out scripts, navigation and form controls. Keeps headings,
+        paragraphs, lists, code as written, and table rows as ``a | b``.
         Set max_length=None when the caller archives the complete extraction.
         """
         # Remove unwanted tags
         for tag_name in REMOVE_TAGS:
             for tag in soup.find_all(tag_name):
                 tag.decompose()
+        for tag in soup.find_all(attrs={"role": REMOVE_ROLES}):
+            tag.decompose()
 
-        lines = []
-
-        for element in soup.find_all(
-            [
-                "h1",
-                "h2",
-                "h3",
-                "h4",
-                "h5",
-                "h6",
-                "p",
-                "li",
-                "td",
-                "th",
-                "pre",
-                "blockquote",
-            ]
-        ):
-            text = element.get_text(strip=True)
-            if not text:
-                continue
-
-            tag_name = element.name
-            if tag_name == "h1":
-                lines.append(f"\n{text}")
-                lines.append("=" * min(len(text), 60))
-            elif tag_name == "h2":
-                lines.append(f"\n{text}")
-                lines.append("-" * min(len(text), 60))
-            elif tag_name in ("h3", "h4", "h5", "h6"):
-                lines.append(f"\n### {text}")
-            elif tag_name == "li":
-                lines.append(f"  - {text}")
-            elif tag_name in ("td", "th"):
-                continue  # Tables handled separately
-            else:
-                lines.append(text)
-
-        # If structured extraction got too little, fall back to get_text
-        result = "\n".join(lines).strip()
+        result = page_text(soup)
         if len(result) < 100:
-            result = soup.get_text(separator="\n", strip=True)
-
-        # Collapse multiple blank lines
-        result = re.sub(r"\n{3,}", "\n\n", result)
+            result = page_text(soup, whole_page=True)
 
         # Truncate at word boundary
         if max_length is not None and len(result) > max_length:
@@ -1303,7 +1269,7 @@ class WebClient:
 
             headers = []
             for cell in header_row.find_all(["th", "td"]):
-                headers.append(cell.get_text(strip=True))
+                headers.append(inline_text(cell))
 
             if not headers:
                 continue
@@ -1326,7 +1292,7 @@ class WebClient:
                 row_dict = {}
                 for i, cell in enumerate(cells):
                     key = headers[i] if i < len(headers) else f"col_{i}"
-                    row_dict[key] = cell.get_text(strip=True)
+                    row_dict[key] = inline_text(cell)
                 if row_dict:
                     table_data.append(row_dict)
 
@@ -1334,9 +1300,7 @@ class WebClient:
                 # Try to get table caption/name
                 caption = table.find("caption")
                 table_name = (
-                    caption.get_text(strip=True)
-                    if caption
-                    else f"Table {table_idx + 1}"
+                    inline_text(caption) if caption else f"Table {table_idx + 1}"
                 )
 
                 results.append(
@@ -1358,7 +1322,7 @@ class WebClient:
 
         for a_tag in soup.find_all("a", href=True):
             href = a_tag["href"]
-            text = a_tag.get_text(strip=True)
+            text = inline_text(a_tag)
 
             # Skip empty, anchor-only, and javascript links
             if not href or href.startswith("#") or href.startswith("javascript:"):
@@ -1676,7 +1640,7 @@ class WebClient:
                     ["a", "td"], class_=["result-link", "result-snippet"]
                 )
                 snippet = (
-                    after.get_text(strip=True)
+                    inline_text(after)
                     if after is not None and after.name == "td"
                     else ""
                 )
@@ -1687,12 +1651,12 @@ class WebClient:
                 if not title_el:
                     continue
                 snippet_el = result_div.select_one(".result__snippet")
-                snippet = snippet_el.get_text(strip=True) if snippet_el else ""
+                snippet = inline_text(snippet_el) if snippet_el else ""
                 results.append((title_el, snippet))
 
         parsed = []
         for title_el, snippet in results:
-            title = title_el.get_text(strip=True)
+            title = inline_text(title_el)
             href = _unwrap_ddg_href(title_el.get("href", ""))
             if title and href:
                 parsed.append({"title": title, "url": href, "snippet": snippet})

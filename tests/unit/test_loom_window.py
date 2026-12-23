@@ -103,3 +103,30 @@ def test_the_contract_check_still_requires_ctx_size_from_llamacpp():
     payload = {"all_models_loaded": [_llamacpp_entry({"llamacpp_backend": "vulkan"})]}
     findings, _ = check_loaded_model_shape(payload)
     assert len(findings) == 1 and "ctx_size" in findings[0]
+
+
+def test_one_request_gets_its_parallel_share_of_the_window():
+    """``-np 4`` without a unified KV cache gives each slot a quarter of ctx_size."""
+    from gaia.llm.model_server_info import entry_request_window
+
+    split = _llamacpp_entry({"ctx_size": 131072})
+    split["parallel"] = {"requests": 4, "context_tokens": 32768, "kv": "per_request"}
+    assert entry_request_window(split) == 32768
+    # Reload decisions still compare the loaded ctx_size.
+    assert entry_ctx_size(split) == 131072
+    assert entry_request_window(_llamacpp_entry({"ctx_size": 65536})) == 65536
+    assert entry_request_window(_loom_entry(parallel={"context_tokens": 0})) == 1048576
+
+
+def test_your_own_server_budgets_one_requests_window():
+    client = LemonadeClient(host="localhost", port=13305)
+    entry = _llamacpp_entry({"ctx_size": 131072})
+    entry["parallel"] = {"requests": 4, "context_tokens": 32768}
+    status = LemonadeStatus(
+        url="http://localhost:13305", running=True, loaded_models=[entry]
+    )
+    with (
+        patch.object(LemonadeClient, "is_users_server", return_value=True),
+        patch.object(LemonadeClient, "get_status", return_value=status),
+    ):
+        assert client.users_server_window("Qwen4-35B-A3B-GGUF") == 32768

@@ -38,7 +38,7 @@
 .log-viewer-title {
     flex: 1;
     font-size: 16px;
-    font-weight: 500;
+    font-weight: var(--fw-title);
 }
 
 .log-viewer-close {
@@ -201,7 +201,7 @@
 .log-viewer-file select {
     max-inline-size: 100%;
     padding: 4px 8px;
-    border: 1px solid var(--border-control);
+    border: 1px solid var(--border-light);
     border-radius: var(--radius-sm);
     background: var(--bg-input);
     color: var(--text-primary);

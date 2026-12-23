@@ -6,6 +6,7 @@
 #include "tool_limits.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -68,18 +69,26 @@ ToolInfo BashTools::bashExecute(std::shared_ptr<ShellSession> session) {
     info.description =
         "Execute a shell command and return its output. "
         "The command runs in the detected shell (bash preferred, sh fallback). "
-        "The shell is persistent: a 'cd' or an exported variable stays in "
-        "effect for later commands, and the current directory is returned as "
-        "cwd. On Windows without a POSIX shell, commands run as a cmd.exe "
-        "script, so write a for-loop variable as %%i rather than %i. Very long "
-        "output keeps its start and its end, with a line between them saying how "
-        "much was left out. Use timeout_ms to control the deadline.";
+        "Commands start in the task folder, so relative paths need no 'cd' to it "
+        "first. A 'cd' or an exported variable stays in effect for later "
+        "commands; the current directory is returned as cwd, and a note says "
+        "when it is not the task folder. On Windows without a POSIX shell, "
+        "commands run as a cmd.exe script, so write a for-loop variable as %%i "
+        "rather than %i. Very long output keeps its start and its end, with a "
+        "line between them saying how much was left out. A command gets " +
+        std::to_string(DEFAULT_TIMEOUT_MS / 1000) +
+        " seconds unless timeout_ms asks for more, as a long build or test run needs. "
+        "Set description: what it's for, in plain words.";
     info.parameters = {
         {"command", ToolParamType::STRING, /*required=*/true,
          "The shell command to execute"},
         {"timeout_ms", ToolParamType::INTEGER, /*required=*/false,
-         "Timeout in milliseconds (default: 30000)"},
+         "Timeout in milliseconds (default: " + std::to_string(DEFAULT_TIMEOUT_MS) + ")"},
+        {"description", ToolParamType::STRING, /*required=*/false,
+         "What this is for, in 3-8 plain words in the user's language "
+         "(\"Listing files in src\"). Shown as the step's title; never changes what runs."},
     };
+    info.displayOnlyArgs = {"description"};
     info.callback = [session](const json& args) {
         return doBashExecute(session ? *session : defaultSession(), args);
     };
@@ -87,11 +96,37 @@ ToolInfo BashTools::bashExecute(std::shared_ptr<ShellSession> session) {
     info.grantScope = [](const json& args) {
         return shellCommandScope(args.value("command", ""), !detectShell().empty());
     };
-    info.needsConfirm = [](const json& args) {
-        return !isReadOnlyShellCommand(args.value("command", ""), !detectShell().empty());
+    info.needsConfirm = [session](const json& args) {
+        const ShellSession& shell = session ? *session : defaultSession();
+        return !isReadOnlyShellCommand(args.value("command", ""), !detectShell().empty(), shell.cwd());
     };
     return info;
 }
+
+namespace {
+std::string durationText(int ms) {
+    if (ms % 60000 == 0) return std::to_string(ms / 60000) + (ms == 60000 ? " minute" : " minutes");
+    if (ms % 1000 == 0) return std::to_string(ms / 1000) + " s";
+    return std::to_string(ms) + " ms";
+}
+
+// One folder however the shell spells it: on Windows Git Bash reports C:\x as /c/x, and case doesn't count.
+std::string comparableFolder(std::string p) {
+#ifdef _WIN32
+    if (p.size() >= 2 && p[0] == '/' && std::isalpha(static_cast<unsigned char>(p[1])) && (p.size() == 2 || p[2] == '/')) {
+        p = std::string(1, p[1]) + ":" + (p.size() == 2 ? "/" : p.substr(2));
+    }
+    std::replace(p.begin(), p.end(), '\\', '/');
+    for (char& c : p) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+#endif
+    while (p.size() > 1 && p.back() == '/' && !(p.size() == 3 && p[1] == ':')) p.pop_back();
+    return p;
+}
+
+bool sameFolder(const std::string& a, const std::string& b) { return comparableFolder(a) == comparableFolder(b); }
+}  // namespace
 
 json BashTools::doBashExecute(ShellSession& session, const json& args) {
     std::string command = args.value("command", "");
@@ -120,6 +155,18 @@ json BashTools::doBashExecute(ShellSession& session, const json& args) {
         const std::string answer = answerExit(command, result.exitCode);
         if (!answer.empty()) out["expected_exit"] = answer;
     }
+    std::string note;
+    if (result.timedOut) {
+        note = "The command was stopped at its time limit of " + durationText(timeoutMs) +
+               ". If it needs longer, run it again with a larger timeout_ms.";
+    }
+    if (!sameFolder(session.cwd(), session.startCwd())) {
+        note += std::string(note.empty() ? "" : " ") + "The shell is now in " + session.cwd() +
+                ", not the task folder " + session.startCwd() +
+                ", so later commands and relative paths start there. 'cd' back or call "
+                "reset_shell_session to return.";
+    }
+    if (!note.empty()) out["note"] = note;
     return out;
 }
 
@@ -288,7 +335,11 @@ bool onPath(const std::string& program) {
     for (std::string dir; std::getline(path, dir, ':');) {
         if (dir.empty()) continue;
         std::error_code ec;
-        if (std::filesystem::is_regular_file(std::filesystem::u8path(dir) / program, ec) && !ec) return true;
+        const std::filesystem::path candidate = std::filesystem::u8path(dir) / program;
+        // Apple's placeholder would open its installer, so it doesn't count as having the program.
+        if (std::filesystem::is_regular_file(candidate, ec) && !ec && !appleToolStub(candidate.u8string())) {
+            return true;
+        }
     }
     return false;
 }

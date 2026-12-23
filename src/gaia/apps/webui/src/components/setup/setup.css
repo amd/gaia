@@ -63,18 +63,15 @@
 .mc-list {
     display: flex;
     flex-direction: column;
-    gap: 6px;
     list-style: none;
 }
 
+/* Rows told apart by a line; the tick and a wash mark the chosen ones. */
 .mc-row {
-    border: 1px solid var(--border-light);
-    border-radius: var(--radius-lg);
-    background: var(--bg-card);
-    transition: background var(--duration-fast) var(--ease), border-color var(--duration-fast) var(--ease);
+    border-block-start: 1px solid var(--border-light);
+    transition: background var(--duration-fast) var(--ease);
 }
-.mc-row.is-ticked { background: var(--accent-dim); border-color: var(--accent-light); }
-.mc-row.has-warning:not(.is-ticked) { border-color: var(--border); }
+.mc-row.is-ticked { background: var(--accent-dim2); }
 
 .mc-row-top { display: flex; align-items: flex-start; gap: 8px; }
 
@@ -142,7 +139,7 @@
 .mc-name {
     color: var(--text-primary);
     font-size: 14px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     overflow-wrap: anywhere;
 }
 
@@ -168,7 +165,7 @@
     border-radius: var(--radius-full);
     color: var(--accent);
     font-size: 11.5px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     line-height: 1.5;
 }
 
@@ -218,7 +215,7 @@
     align-items: center;
     gap: 8px 12px;
 }
-.mc-default-label { color: var(--text-primary); font-size: 13px; font-weight: 500; }
+.mc-default-label { color: var(--text-primary); font-size: 13px; font-weight: var(--fw-text); }
 /* Scoped under .mc-default to win over .settings-input's flex: 1, which loads later. */
 .mc-default .mc-select { flex: 1 1 12rem; min-inline-size: 0; max-inline-size: 100%; }
 
@@ -255,7 +252,7 @@
 .mc-summary-stats { display: flex; flex-wrap: wrap; gap: 4px 20px; }
 .mc-stat { display: inline-flex; align-items: baseline; gap: 6px; font-size: 13px; }
 .mc-stat-label { display: inline-flex; align-items: center; gap: 4px; color: var(--text-secondary); }
-.mc-stat-value { color: var(--text-primary); font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.mc-stat-value { color: var(--text-primary); font-weight: var(--fw-title); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .mc-stat-path { overflow-wrap: anywhere; }
 
 .mc-disk {
@@ -298,23 +295,21 @@
 /* ── Download progress ──────────────────────────────────────────── */
 .dl { display: flex; flex-direction: column; gap: 12px; }
 .dl-overall { display: flex; flex-direction: column; gap: 6px; }
-.dl-overall-line { color: var(--text-primary); font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.dl-overall-line { color: var(--text-primary); font-size: 13px; font-weight: var(--fw-title); font-variant-numeric: tabular-nums; }
 
-.dl-list { display: flex; flex-direction: column; gap: 10px; list-style: none; }
+.dl-list { display: flex; flex-direction: column; list-style: none; }
 
 .dl-row {
     display: flex;
     flex-direction: column;
     gap: 5px;
-    padding: 10px 12px;
-    border: 1px solid var(--border-light);
-    border-radius: var(--radius-lg);
-    background: var(--bg-card);
-    transition: opacity var(--duration) var(--ease), border-color var(--duration) var(--ease);
+    padding-block: 12px;
+    border-block-start: 1px solid var(--border-light);
+    transition: opacity var(--duration) var(--ease);
 }
 
 .dl-row-head { display: flex; align-items: center; gap: 8px; min-inline-size: 0; }
-.dl-name { flex: 1; min-inline-size: 0; color: var(--text-primary); font-size: 13.5px; font-weight: 500; overflow-wrap: anywhere; }
+.dl-name { flex: 1; min-inline-size: 0; color: var(--text-primary); font-size: 13.5px; font-weight: var(--fw-text); overflow-wrap: anywhere; }
 .dl-state { color: var(--text-secondary); font-size: 12.5px; }
 .dl-pct { color: var(--text-primary); font-size: 12.5px; font-variant-numeric: tabular-nums; }
 
@@ -403,8 +398,8 @@
 .dl-row.is-ready .dl-name { color: var(--text-secondary); }
 @keyframes dlPop { from { transform: scale(0.8); } to { transform: scale(1); } }
 
-/* Failed: one short shake; the red outline stays. */
-.dl-row.is-failed { border-color: var(--danger); animation: dlShake var(--duration) var(--ease); }
+/* Failed: one short shake; the icon, bar and reason stay red. */
+.dl-row.is-failed { animation: dlShake var(--duration) var(--ease); }
 .dl-row.is-failed .dl-icon { color: var(--danger); }
 .dl-row.is-failed .dl-fill { background: var(--danger); }
 @keyframes dlShake {
@@ -429,6 +424,23 @@
     font-size: 12px;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+}
+
+.dl-pre {
+    position: relative;
+}
+
+.dl-pre pre {
+    padding-inline-end: 34px;
+}
+
+.dl-pre-copy {
+    position: absolute;
+    inset-block-start: 10px;
+    inset-inline-end: 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
 }
 
 .dl-controls { justify-content: space-between; }
@@ -479,7 +491,7 @@
     transition: background var(--duration-fast) var(--ease), border-color var(--duration-fast) var(--ease);
 }
 .gpu-preset:hover { background: var(--bg-hover); }
-.gpu-preset.is-active { border-color: var(--accent-light); background: var(--accent-dim); color: var(--accent); font-weight: 500; }
+.gpu-preset.is-active { border-color: var(--accent-light); background: var(--accent-dim); color: var(--accent); font-weight: var(--fw-title); }
 .gpu-preset:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .gpu-tag {
@@ -487,12 +499,12 @@
     padding: 1px 6px;
     border-radius: var(--radius-full);
     font-size: 11px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 .gpu-tag.is-recommended { background: var(--accent-dim); color: var(--accent); }
 .gpu-tag.is-max { border: 1px solid var(--accent-yellow); color: var(--text-secondary); }
 
-.gpu-unlock { color: var(--text-primary); font-size: 13.5px; font-weight: 500; }
+.gpu-unlock { color: var(--text-primary); font-size: 13.5px; font-weight: var(--fw-text); }
 .gpu-unlock.is-keep,
 .gpu-unlock.is-warn { display: flex; align-items: flex-start; gap: 6px; font-weight: 400; }
 .gpu-unlock > svg { flex: none; margin-block-start: 3px; }
@@ -547,7 +559,7 @@
     color: var(--text-primary);
     animation: confirmIn var(--duration) var(--ease);
 }
-.confirm-title { font-size: 16px; font-weight: 500; }
+.confirm-title { font-size: 16px; font-weight: var(--fw-title); }
 .confirm-body { display: flex; flex-direction: column; gap: 6px; color: var(--text-secondary); font-size: 13.5px; }
 .confirm-note { color: var(--text-muted); font-size: 12.5px; }
 .confirm-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-block-start: 4px; }
@@ -620,7 +632,7 @@
 
 /* ── Narrow windows and 200% zoom ──────────────────────────────── */
 @media (max-width: 480px) {
-    .setup { --setup-pad-block: 24px; padding: var(--setup-pad-block) 12px; }
+    .setup { --setup-pad-block: 16px; }
     /* On a phone a sticky footer with a disk warning would cover half the screen:
        it sits at the end of the list instead, compact. */
     .setup-models-footer { position: static; margin-inline: 0; padding-inline: 0; gap: 6px; }
@@ -655,8 +667,9 @@
 .mc-chip.is-verified { background: var(--accent-green-dim); color: var(--accent-green); }
 .mc-chip.is-untested { background: var(--accent-yellow-dim); color: var(--accent-yellow); }
 .mc-chip.is-untested-backend { background: var(--accent-orange-dim); color: var(--accent-orange); }
+.mc-chip.is-experimental { background: var(--accent-orange-dim); color: var(--accent-orange); }
 .mc-job { display: flex; flex-direction: column; gap: 8px; }
-.mc-job-title { color: var(--text-primary); font-size: 14px; font-weight: 500; }
+.mc-job-title { display: flex; align-items: center; gap: 8px; color: var(--text-primary); font-size: 14px; font-weight: var(--fw-title); }
 .mc-job-line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; color: var(--text-primary); font-size: 14px; }
 .mc-row.is-off { opacity: 0.7; }
 
@@ -674,10 +687,11 @@
     color: inherit;
 }
 .setup-checks-toggle > svg { flex: none; margin-block-start: calc((1lh - 13px) / 2); }
-.setup-checks-toggle svg:last-child { color: var(--text-secondary); transition: transform var(--duration-fast) var(--ease); }
-.setup-checks-toggle svg.is-open { transform: rotate(90deg); }
-[dir="rtl"] .setup-checks-toggle svg:last-child:not(.is-open) { transform: scaleX(-1); }
-.setup-checks-done .setup-rows { margin-block-start: 8px; }
+.setup-checks-toggle > svg:last-child { color: var(--text-secondary); transition: transform var(--duration-fast) var(--ease); }
+.setup-checks-toggle > svg.is-open { transform: rotate(90deg); }
+[dir="rtl"] .setup-checks-toggle > svg:last-child:not(.is-open) { transform: scaleX(-1); }
+.setup-checks-done.setup-card { padding: 0; background: none; }
+.setup-checks-done .setup-rows { margin-block-start: 4px; }
 
 .setup-backend {
     display: grid;
@@ -707,7 +721,7 @@
 .agent-choice-row > .setup-choice-tag { margin-inline-start: 0; }
 .agent-choice-what { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
 .agent-choice-name { color: var(--text-secondary); font-family: var(--font-mono); font-size: 12px; }
-.agent-choice-label { font-size: 14px; font-weight: 600; }
+.agent-choice-label { font-size: 14px; font-weight: var(--fw-title); }
 /* Only the name and label fade, so the "Not installed" tag stays readable. */
 .agent-choice .agent-choice-row.is-disabled { opacity: 1; }
 .agent-choice .agent-choice-row.is-disabled:hover { background: none; }
@@ -738,3 +752,50 @@
 .agent-choice .agent-choice-row.is-pending:hover { background: none; }
 /* Centred by margins, not a transform: the shared button styles reset transform when pressed or disabled. */
 .agent-choice-download { position: absolute; inset-inline-end: 8px; inset-block: 0; margin-block: auto; block-size: max-content; display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; font-size: 12.5px; }
+/* A log's toggle with its copy button beside it. */
+.setup-log-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+/* The connected provider's model choice. */
+.setup-model-pick {
+    max-inline-size: 360px;
+    margin-block-end: 12px;
+}
+
+/* ── Setup's own look; Settings keeps its boxes ────────────────── */
+.setup .mc { gap: 26px; }
+.setup .mc-list {
+    overflow: hidden;
+    border-radius: var(--radius-xl);
+    background: var(--bg-card);
+}
+.setup .mc-row:first-child { border: 0; }
+.setup .mc-row.is-ticked { background: var(--bg-selected); }
+.setup .mc-row-main { padding: 12px 16px; }
+.setup .mc-input { inset-inline-start: 16px; inset-block-start: 14px; }
+.setup .mc-more { padding-block-start: 0; border: 0; }
+
+.setup .dl { gap: 14px; }
+.setup .dl-overall { gap: 10px; }
+.setup .dl-overall-line { font-size: 14px; }
+.setup .setup-parts + .dl-list { border-block-start: 1px solid var(--border-light); margin-block-start: -14px; }
+.setup .dl-row { opacity: 1; }
+.setup .dl-row:first-child { border: 0; }
+.setup .dl-row-head { gap: 12px; }
+.setup .dl-row > :not(.dl-row-head) { margin-inline-start: 30px; }
+.setup .dl-fill { background: var(--status-working); }
+.setup .dl-row.is-failed .dl-fill { background: var(--status-failed); }
+.setup .dl-row.is-cancelled .dl-fill { background: var(--text-muted); }
+/* A finished or waiting row needs no bar on screen; its state is still read out. */
+.setup .dl-row:is(.is-ready, .is-unchecked, .is-queued) .dl-track { block-size: 1px; margin-block-start: -6px; opacity: 0; }
+.setup .dl-row:is(.is-ready, .is-unchecked, .is-queued) .dl-name { color: var(--text-secondary); }
+.setup .mc-text > .mc-warn { margin: 0; }
+.setup .setup-choice { border-radius: var(--radius-xl); }
+.setup .setup-choice.is-active { border-color: var(--border-control); background: var(--bg-selected); }
+@media (max-width: 520px) {
+    .setup .dl-state { margin-inline-start: 30px; }
+    .setup .dl-row-head { row-gap: 2px; }
+}

@@ -114,13 +114,6 @@
 }
 
 .element-chip .composer-icon-btn {
-    position: relative;
     width: 22px;
     height: 22px;
-}
-
-.element-chip .composer-icon-btn::before {
-    content: '';
-    position: absolute;
-    inset: -1px;
 }

@@ -1,11 +1,22 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+/** The resource strip's tiles from a usage sample, with no DOM or store, so the phone app can import it. */
+
 import type { Translate } from '../i18n/translator';
-import type { DeviceUsage, Message, NetworkUsage, ResourceUsage, TurnPerformance } from '../types';
-import { shortModelName } from './modelList.core';
-import { HARDWARE_KINDS, type TempUnit, type TileKind } from './resourceChoices.core';
+import type { DeviceUsage, NetworkUsage, ResourceUsage } from '../types';
 import { formatBinaryGbNumber } from './sizeUnits.core';
+
+export type TileKind =
+    | 'cpu' | 'gpu' | 'npu' | 'memory' | 'network' | 'power' | 'temp'
+    | 'speed' | 'first' | 'reading' | 'cost';
+
+/** This PC's stats, in the order the strip shows them. */
+export const HARDWARE_KINDS: readonly TileKind[] = ['cpu', 'gpu', 'npu', 'memory', 'network', 'power', 'temp'];
+/** The model's stats, shown on a row of their own after the hardware. */
+export const MODEL_KINDS: readonly TileKind[] = ['speed', 'first', 'reading', 'cost'];
+
+export type TempUnit = 'C' | 'F';
 
 /** Samples a graph holds; the backend keeps the same minute of history. */
 export const GRAPH_SLOTS = 60;
@@ -66,7 +77,7 @@ export function fillGaps(values: Array<number | null>): number[] {
     return out;
 }
 
-type Tone = 'cpu' | 'memory' | 'gpu' | 'npu' | 'network' | 'power' | 'temp' | 'local' | 'cloud';
+export type Tone = 'cpu' | 'memory' | 'gpu' | 'npu' | 'network' | 'power' | 'temp' | 'local' | 'cloud';
 
 export interface Tile {
     key: string;
@@ -75,15 +86,15 @@ export interface Tile {
     label: string;
     value: string;
     detail?: string;
-    /** The device's own name, for screen readers. */
+    /** The device's own name, for screen readers; sighted users get it in the tip. */
     name?: string;
-    /** What the desktop's hover tip says, one line per entry; the phone shows it on a tap. */
+    /** What the hover tip says, one line per entry. */
     tip: string[];
     history: number[];
     max?: number;
     dashed?: number[];
     slots?: number;
-    /** The PC is slowing down to cool off. */
+    /** Drawn in the warning colour: the PC is slowing down to cool off. */
     warn?: boolean;
     /** Measured right now, while the answer is written, rather than at its end. */
     live?: boolean;
@@ -110,11 +121,11 @@ function rate(bps: number): string {
 }
 
 /** A part that can't be read while CPU and memory still can: says so, with the reason in its tip. */
-function unavailable(t: Translate, kind: TileKind, label: string, reason: string): Tile {
+function unavailable(t: Translate, kind: TileKind, tone: Tone, label: string, reason: string): Tile {
     return {
-        key: `${kind}-unavailable`,
+        key: `${tone}-unavailable`,
         kind,
-        tone: kind as Tone,
+        tone,
         label,
         value: '',
         detail: t('resources.unavailable'),
@@ -195,8 +206,8 @@ export function buildTiles(t: Translate, usage: ResourceUsage, unit: TempUnit = 
             history: dev.history,
         });
     }
-    if (usage.devices_error) push(unavailable(t, 'gpu', t('resources.gpu'), usage.devices_error));
-    if (usage.npus_error) push(unavailable(t, 'npu', t('resources.npu'), usage.npus_error));
+    if (usage.devices_error) push(unavailable(t, 'gpu', 'gpu', t('resources.gpu'), usage.devices_error));
+    if (usage.npus_error) push(unavailable(t, 'npu', 'npu', t('resources.npu'), usage.npus_error));
     const networks = shownNetworks(usage.networks ?? []);
     for (const net of networks) {
         // One unit for both, the larger one's.
@@ -219,7 +230,7 @@ export function buildTiles(t: Translate, usage: ResourceUsage, unit: TempUnit = 
             max: rateScale([...net.recv_history, ...net.send_history]),
         });
     }
-    if (usage.networks_error) push(unavailable(t, 'network', t('resources.network'), usage.networks_error));
+    if (usage.networks_error) push(unavailable(t, 'network', 'network', t('resources.network'), usage.networks_error));
     if (usage.power) {
         const p = usage.power;
         const history = fillGaps(p.history);
@@ -236,7 +247,7 @@ export function buildTiles(t: Translate, usage: ResourceUsage, unit: TempUnit = 
             max: Math.max(50, ...history) * 1.1,
         });
     }
-    if (usage.power_error && !usage.power) push(unavailable(t, 'power', t('resources.power'), usage.power_error));
+    if (usage.power_error && !usage.power) push(unavailable(t, 'power', 'power', t('resources.power'), usage.power_error));
     if (usage.temperature) {
         const h = usage.temperature;
         const slowing = h.throttled === true;
@@ -261,199 +272,6 @@ export function buildTiles(t: Translate, usage: ResourceUsage, unit: TempUnit = 
             warn: slowing,
         });
     }
-    if (usage.temperature_error && !usage.temperature) push(unavailable(t, 'temp', t('resources.temp'), usage.temperature_error));
+    if (usage.temperature_error && !usage.temperature) push(unavailable(t, 'temp', 'temp', t('resources.temp'), usage.temperature_error));
     return HARDWARE_KINDS.flatMap((kind) => byKind[kind] ?? []);
-}
-
-/** The model stats a finished answer carries, and its locality. */
-export interface ModelStats {
-    local: boolean;
-    model: string | null;
-    speed: number | null;
-    first: number | null;
-    reading: number | null;
-    readingApprox: boolean;
-    reusedPercent: number | null;
-    chatUsd: number | null;
-    costFloor: boolean;
-    split: TurnPerformance['time'] | null;
-    loadSeconds: number | null;
-    history: Record<'speed' | 'first' | 'reading' | 'cost', number[]>;
-    /** Id of the answer these stats describe, so a new answer is noticed. */
-    lastId: number;
-}
-
-function numbers(values: Array<number | null | undefined>): number[] {
-    return values.filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
-}
-
-/** This chat's measured turns, read for the model tiles; null before any answer was measured. */
-export function modelStats(turns: readonly TurnPerformance[]): ModelStats | null {
-    if (turns.length === 0) return null;
-    const perf = turns[turns.length - 1];
-    const local = perf.cost.kind === 'local';
-    const same = turns.filter((p) => (p.cost.kind === 'local') === local).slice(-ANSWER_SLOTS);
-    const cloud = turns.filter((p) => p.cost.kind !== 'local');
-    let running = 0;
-    const costHistory = cloud.map((p) => (running += p.cost.usd ?? 0)).slice(-ANSWER_SLOTS);
-    const priced = cloud.filter((p) => p.cost.kind === 'estimate' && p.cost.usd != null);
-    const tokensIn = perf.tokens_in;
-    const loads = perf.loads.reduce((sum, l) => sum + (l.seconds || 0), 0);
-    return {
-        local,
-        model: perf.model,
-        speed: perf.generation_tokens_per_second,
-        first: perf.first_token_seconds,
-        reading: local ? perf.prefill_tokens_per_second : null,
-        readingApprox: perf.prefill_source === 'client',
-        reusedPercent: tokensIn && perf.tokens_cached != null ? Math.round((perf.tokens_cached / tokensIn) * 100) : null,
-        chatUsd: priced.length ? priced.reduce((sum, p) => sum + (p.cost.usd ?? 0), 0) : null,
-        // A cloud answer whose price or usage is unknown makes the total a floor.
-        costFloor: cloud.some((p) => p.cost.kind === 'unknown' || p.cost.kind === 'unreported'),
-        split: perf.time ?? null,
-        loadSeconds: loads > 0 ? loads : null,
-        history: {
-            speed: numbers(same.map((p) => p.generation_tokens_per_second)),
-            first: numbers(same.map((p) => p.first_token_seconds)),
-            reading: numbers(same.map((p) => p.prefill_tokens_per_second)),
-            cost: costHistory,
-        },
-        lastId: perf.message_id,
-    };
-}
-
-function usd(n: number): string {
-    return n > 0 && n < 0.01 ? `$${n.toFixed(4)}` : `$${n.toFixed(2)}`;
-}
-
-/** "0", "1.4", "12": one decimal under ten seconds, none for a whole zero. */
-function seconds(n: number): string {
-    if (n === 0) return '0';
-    return n < 10 ? n.toFixed(1) : Math.round(n).toString();
-}
-
-/**
- * The model's tiles: speed, first word, reading (local), cost (cloud).
- * *live* is the speed of the answer being written, in tokens per second, where one is measured.
- * *modelName* turns a model id into the name shown; the desktop passes the backend's own names.
- */
-export function buildModelTiles(t: Translate, stats: ModelStats | null, live: number | null = null, modelName: (id: string) => string = shortModelName): Tile[] {
-    const tiles: Tile[] = [];
-    // Only a model on this PC reports a live speed.
-    if (live != null) tiles.push(liveSpeedTile(t, stats, live));
-    if (!stats) return tiles;
-    const tone: Tone = stats.local ? 'local' : 'cloud';
-    const model = stats.model ? modelName(stats.model) : t('resources.theModel');
-    const updated = t('resources.tip.updated');
-    if (stats.chatUsd != null && !stats.local) {
-        tiles.push({
-            key: 'cost',
-            kind: 'cost',
-            tone,
-            label: t('resources.cost'),
-            value: `${stats.costFloor ? '≥ ' : ''}${usd(stats.chatUsd)}`,
-            tip: [t('resources.tip.cost', { model }), ...(stats.costFloor ? [t('resources.tip.costFloor')] : [])],
-            history: stats.history.cost,
-            max: Math.max(...stats.history.cost, 0.0001) * 1.15,
-            slots: ANSWER_SLOTS,
-        });
-    }
-    if (stats.speed != null && live == null) {
-        const split = stats.split;
-        // The whole wait, so time spent loading the model or starting up is never hidden.
-        const where = split && split.model_seconds != null
-            ? [t('resources.tip.split', { total: seconds(split.wall_seconds), model: seconds(split.model_seconds), tools: seconds(split.tool_seconds) })]
-            : [];
-        tiles.push({
-            key: 'speed',
-            kind: 'speed',
-            tone,
-            label: t('resources.speed'),
-            value: `${stats.speed.toFixed(1)} tok/s`,
-            tip: [t('resources.tip.speed', { model }), ...where, updated],
-            history: stats.history.speed,
-            max: Math.max(...stats.history.speed, 1) * 1.15,
-            slots: ANSWER_SLOTS,
-        });
-    }
-    if (stats.first != null) {
-        tiles.push({
-            key: 'first',
-            kind: 'first',
-            tone,
-            label: t('resources.first'),
-            value: `${seconds(stats.first)} s`,
-            tip: [
-                t('resources.tip.first'),
-                ...(stats.loadSeconds != null ? [t('resources.tip.load', { s: seconds(stats.loadSeconds) })] : []),
-                updated,
-            ],
-            history: stats.history.first,
-            max: Math.max(...stats.history.first, 1) * 1.15,
-            slots: ANSWER_SLOTS,
-        });
-    }
-    if (stats.reading != null) {
-        tiles.push({
-            key: 'reading',
-            kind: 'reading',
-            tone,
-            label: t('resources.readingSpeed'),
-            value: `${stats.readingApprox ? '≈ ' : ''}${Math.round(stats.reading)} tok/s`,
-            tip: [
-                t('resources.tip.reading'),
-                ...(stats.reusedPercent != null ? [t('resources.tip.reused', { pct: stats.reusedPercent })] : []),
-                ...(stats.readingApprox ? [t('resources.tip.readingApprox')] : []),
-                updated,
-            ],
-            history: stats.history.reading,
-            max: Math.max(...stats.history.reading, 1) * 1.15,
-            slots: ANSWER_SLOTS,
-        });
-    }
-    return tiles;
-}
-
-/** The Speed tile while an answer is written: its live rate, drawn after the chat's last answers. */
-function liveSpeedTile(t: Translate, stats: ModelStats | null, live: number): Tile {
-    // The graph is this PC's answers; a cloud chat's last ones are another model's.
-    const earlier = stats?.local ? stats.history.speed : [];
-    const history = [...earlier, live].slice(-ANSWER_SLOTS);
-    return {
-        key: 'speed',
-        kind: 'speed',
-        tone: 'local',
-        label: t('resources.speed'),
-        value: `${live.toFixed(1)} tok/s`,
-        tip: [t('resources.tip.speedLive')],
-        history,
-        max: Math.max(...history, 1) * 1.15,
-        slots: ANSWER_SLOTS,
-        live: true,
-    };
-}
-
-/** Hardware with sustained activity: busy for the last two samples, or slowing to cool. */
-export function activeHardware(usage: ResourceUsage): TileKind[] {
-    const busy = (history: number[], over: number) => history.length >= 2 && history.slice(-2).every((v) => v >= over);
-    const kinds = new Set<TileKind>();
-    for (const dev of usage.devices ?? []) {
-        if (busy(dev.history, dev.kind === 'npu' ? 15 : 20)) kinds.add(dev.kind);
-    }
-    for (const net of usage.networks ?? []) {
-        if (busy(net.recv_history, 1e6) || busy(net.send_history, 1e6)) kinds.add('network');
-    }
-    if (usage.temperature?.throttled) kinds.add('temp');
-    return [...kinds];
-}
-
-/** The model stats a finished answer has values for. */
-export function activeModelKinds(stats: ModelStats | null): TileKind[] {
-    if (!stats) return [];
-    return [
-        ...(stats.speed != null ? (['speed'] as const) : []),
-        ...(stats.first != null ? (['first'] as const) : []),
-        ...(stats.reading != null ? (['reading'] as const) : []),
-        ...(stats.chatUsd != null && !stats.local ? (['cost'] as const) : []),
-    ];
 }

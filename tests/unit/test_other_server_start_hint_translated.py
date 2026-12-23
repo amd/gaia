@@ -14,7 +14,7 @@ WEBUI = Path(__file__).resolve().parents[2] / "src/gaia/apps/webui/src"
 
 
 def test_the_app_matches_the_sentence_the_backend_sends():
-    notice = (WEBUI / "utils/startHint.core.ts").read_text(encoding="utf-8")
+    notice = (WEBUI / "components/settings/ErrorNotice.tsx").read_text(encoding="utf-8")
     assert f'"{OTHER_SERVER_START_HINT}"' in notice
 
 
@@ -30,7 +30,7 @@ def test_the_app_matches_the_sentence_naming_a_chosen_address():
 
     from gaia.llm.lemonade_launcher import chosen_server_start_hint
 
-    notice = (WEBUI / "utils/startHint.core.ts").read_text(encoding="utf-8")
+    notice = (WEBUI / "components/settings/ErrorNotice.tsx").read_text(encoding="utf-8")
     pattern = re.search(r"const CHOSEN_SERVER_AT = /(.+)/s;", notice).group(1)
     for url, address in (
         ("http://127.0.0.1:4328/api/v1", "127.0.0.1:4328"),

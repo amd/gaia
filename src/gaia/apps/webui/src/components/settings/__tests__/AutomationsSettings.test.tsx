@@ -1,14 +1,15 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** Settings > Automations lists what GAIA runs on its own and pauses, resumes or removes it. */
+/** Settings > Abilities > Automations lists what GAIA runs on its own and pauses, resumes or removes it. */
 
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AutomationsSettings, daysPhrase, everyPhrase } from '../AutomationsSettings';
 import { useActiveAgentStore } from '../../../stores/activeAgentStore';
 import { useChatStore } from '../../../stores/chatStore';
 import { translator } from '../../../i18n/useT';
+import { REMOVE_UNDO_MS } from '../../../utils/undo';
 import type { Automation } from '../../../services/automationsApi';
 
 const DIGEST: Automation = {
@@ -46,6 +47,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     useActiveAgentStore.setState({ current: null });
     useChatStore.setState({ locale: 'en', settingsSection: null });
@@ -53,7 +55,7 @@ afterEach(() => {
 
 describe('AutomationsSettings', () => {
     it('lists each automation with its kind and repeat', async () => {
-        routes = { 'GET /automations': () => ({ body: { automations: [DIGEST, BEAT, CI], delivers: true } }) };
+        routes = { 'GET /automations': () => ({ body: { automations: [DIGEST, BEAT, CI] } }) };
         render(<AutomationsSettings />);
         const digest = await screen.findByText('Inbox digest');
         const card = digest.closest('li')!;
@@ -65,13 +67,12 @@ describe('AutomationsSettings', () => {
         expect(within(beat).getByText('Every 30 minutes')).toBeTruthy();
         const ci = screen.getByText('Main CI').closest('li')!;
         expect(within(ci).getByText('Its check has failed 3 times in a row.')).toBeTruthy();
-        expect(screen.queryByText(/Nothing delivers these yet/)).toBeNull();
     });
 
     it('words an automation on weekdays as one phrase, not "Every day" beside "Days: Weekdays"', async () => {
         const next = new Date(2026, 11, 1, 8, 0).getTime() / 1000;
         const weekday = { ...DIGEST, name: 'Seattle weather', every_seconds: 86400, days: 'mon,tue,wed,thu,fri', quiet: '', next_at: next };
-        routes = { 'GET /automations': () => ({ body: { automations: [weekday], delivers: true } }) };
+        routes = { 'GET /automations': () => ({ body: { automations: [weekday] } }) };
         render(<AutomationsSettings />);
         const card = (await screen.findByText('Seattle weather')).closest('li')!;
         expect(within(card).getByText('Weekdays at 8:00 AM')).toBeTruthy();
@@ -79,24 +80,23 @@ describe('AutomationsSettings', () => {
         expect(card.textContent).not.toMatch(/Days:/);
     });
 
-    it('says how to add one when there are none', async () => {
-        routes = { 'GET /automations': () => ({ body: { automations: [], delivers: false } }) };
-        render(<AutomationsSettings />);
-        expect(await screen.findByText(/No automations yet/)).toBeTruthy();
-        expect(screen.queryByText(/Nothing delivers these yet/)).toBeNull();
-    });
-
-    it('points at Messaging when nothing would deliver them', async () => {
-        routes = { 'GET /automations': () => ({ body: { automations: [DIGEST], delivers: false } }) };
+    it('leads to Messaging, where Discord is connected', async () => {
+        routes = { 'GET /automations': () => ({ body: { automations: [DIGEST] } }) };
         render(<AutomationsSettings />);
         fireEvent.click(await screen.findByRole('button', { name: 'Open Messaging' }));
         expect(useChatStore.getState().settingsSection).toBe('messaging');
     });
 
+    it('says how to add one when there are none', async () => {
+        routes = { 'GET /automations': () => ({ body: { automations: [] } }) };
+        render(<AutomationsSettings />);
+        expect(await screen.findByText(/No automations yet/)).toBeTruthy();
+    });
+
     it('pauses with one click, no prompt, and shows the new state', async () => {
         let paused = false;
         routes = {
-            'GET /automations': () => ({ body: { automations: [{ ...DIGEST, paused }], delivers: true } }),
+            'GET /automations': () => ({ body: { automations: [{ ...DIGEST, paused }] } }),
             'POST /automations/a1b2c3d4/pause': () => { paused = true; return { body: { ...DIGEST, paused } }; },
         };
         render(<AutomationsSettings />);
@@ -110,7 +110,7 @@ describe('AutomationsSettings', () => {
 
     it('resumes a paused one', async () => {
         routes = {
-            'GET /automations': () => ({ body: { automations: [{ ...DIGEST, paused: true }], delivers: true } }),
+            'GET /automations': () => ({ body: { automations: [{ ...DIGEST, paused: true }] } }),
             'POST /automations/a1b2c3d4/resume': () => ({ body: DIGEST }),
         };
         render(<AutomationsSettings />);
@@ -118,36 +118,141 @@ describe('AutomationsSettings', () => {
         await waitFor(() => expect(calls.some((c) => c.key === 'POST /automations/a1b2c3d4/resume')).toBe(true));
     });
 
-    it('removes only after the confirmation, and cancel keeps it', async () => {
-        let items = [DIGEST];
+    it('hides the card at once on Remove with an Undo notice, and commits once when the window runs out', async () => {
+        let items: Automation[] = [DIGEST];
         routes = {
-            'GET /automations': () => ({ body: { automations: items, delivers: true } }),
+            'GET /automations': () => ({ body: { automations: items } }),
+            'DELETE /automations/a1b2c3d4': () => { items = []; return { body: DIGEST }; },
+        };
+        render(<AutomationsSettings />);
+        const removeButton = await screen.findByRole('button', { name: 'Remove' });
+        vi.useFakeTimers();
+        fireEvent.click(removeButton);
+
+        expect(screen.queryByRole('alertdialog')).toBeNull();
+        expect(screen.queryByText(/Remove “Inbox digest”/)).toBeNull();
+        expect(screen.queryByText(/GAIA stops running it/)).toBeNull();
+        expect(screen.queryByText('Inbox digest')).toBeNull();
+        expect(screen.queryByText(/No automations yet/)).toBeNull();
+        expect(screen.getByRole('status')).toHaveTextContent('Deleted "Inbox digest"');
+        expect(screen.getByRole('button', { name: /Undo/ })).toBeTruthy();
+        expect(calls.some((c) => c.key.startsWith('DELETE'))).toBe(false);
+
+        await act(async () => { await vi.advanceTimersByTimeAsync(REMOVE_UNDO_MS); });
+        vi.useRealTimers();
+
+        const deletes = calls.filter((c) => c.key === 'DELETE /automations/a1b2c3d4');
+        expect(deletes).toHaveLength(1);
+        expect(deletes[0].headers['x-gaia-ui']).toBe('1');
+        expect(await screen.findByText(/No automations yet/)).toBeTruthy();
+        expect(screen.queryByRole('status')).toBeNull();
+    });
+
+    it('brings the card back on Undo with no delete request, even after the window', async () => {
+        let items: Automation[] = [DIGEST];
+        routes = {
+            'GET /automations': () => ({ body: { automations: items } }),
+            'DELETE /automations/a1b2c3d4': () => { items = []; return { body: DIGEST }; },
+        };
+        render(<AutomationsSettings />);
+        const removeButton = await screen.findByRole('button', { name: 'Remove' });
+        vi.useFakeTimers();
+        fireEvent.click(removeButton);
+        expect(screen.queryByText('Inbox digest')).toBeNull();
+
+        fireEvent.click(screen.getByRole('button', { name: /Undo/ }));
+        expect(screen.getByText('Inbox digest')).toBeTruthy();
+        expect(screen.queryByRole('status')).toBeNull();
+
+        await act(async () => { await vi.advanceTimersByTimeAsync(REMOVE_UNDO_MS); });
+        vi.useRealTimers();
+
+        expect(screen.getByText('Inbox digest')).toBeTruthy();
+        expect(calls.some((c) => c.key.startsWith('DELETE'))).toBe(false);
+    });
+
+    it('commits the first delete at once when a second one starts, and Undo restores the second', async () => {
+        let items: Automation[] = [DIGEST, CI];
+        routes = {
+            'GET /automations': () => ({ body: { automations: items } }),
+            'DELETE /automations/a1b2c3d4': () => { items = items.filter((i) => i.id !== DIGEST.id); return { body: DIGEST }; },
+            'DELETE /automations/c1c1c1c1': () => { items = items.filter((i) => i.id !== CI.id); return { body: CI }; },
+        };
+        render(<AutomationsSettings />);
+        const digestCard = (await screen.findByText('Inbox digest')).closest('li')!;
+        vi.useFakeTimers();
+        fireEvent.click(within(digestCard).getByRole('button', { name: 'Remove' }));
+        expect(screen.queryByText('Inbox digest')).toBeNull();
+
+        const ciCard = screen.getByText('Main CI').closest('li')!;
+        fireEvent.click(within(ciCard).getByRole('button', { name: 'Remove' }));
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+        expect(calls.filter((c) => c.key === 'DELETE /automations/a1b2c3d4')).toHaveLength(1);
+        expect(calls.some((c) => c.key === 'DELETE /automations/c1c1c1c1')).toBe(false);
+        expect(screen.getByRole('status')).toHaveTextContent('Deleted "Main CI"');
+        vi.useRealTimers();
+        await waitFor(() => expect(screen.queryByText('Inbox digest')).toBeNull());
+        vi.useFakeTimers();
+
+        fireEvent.click(screen.getByRole('button', { name: /Undo/ }));
+        expect(screen.getByText('Main CI')).toBeTruthy();
+
+        await act(async () => { await vi.advanceTimersByTimeAsync(REMOVE_UNDO_MS); });
+        vi.useRealTimers();
+
+        expect(screen.getByText('Main CI')).toBeTruthy();
+        expect(calls.some((c) => c.key === 'DELETE /automations/c1c1c1c1')).toBe(false);
+        expect(calls.filter((c) => c.key === 'DELETE /automations/a1b2c3d4')).toHaveLength(1);
+    });
+
+    it('commits on pagehide exactly once, so a reload cannot lose the delete', async () => {
+        let items: Automation[] = [DIGEST];
+        routes = {
+            'GET /automations': () => ({ body: { automations: items } }),
             'DELETE /automations/a1b2c3d4': () => { items = []; return { body: DIGEST }; },
         };
         render(<AutomationsSettings />);
         fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
-        const sheet = screen.getByRole('alertdialog');
-        fireEvent.click(within(sheet).getByRole('button', { name: 'Cancel' }));
         expect(calls.some((c) => c.key.startsWith('DELETE'))).toBe(false);
 
-        fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
-        fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove' }));
+        fireEvent(window, new Event('pagehide'));
+        fireEvent(window, new Event('pagehide'));
+
+        await waitFor(() => expect(calls.filter((c) => c.key === 'DELETE /automations/a1b2c3d4')).toHaveLength(1));
         expect(await screen.findByText(/No automations yet/)).toBeTruthy();
+        expect(calls.filter((c) => c.key === 'DELETE /automations/a1b2c3d4').length).toBe(1);
     });
 
-    it('keeps the chat hint in the remove dialog on both agents', async () => {
-        useActiveAgentStore.setState({ current: 'gaiacpp' });
-        routes = { 'GET /automations': () => ({ body: { automations: [DIGEST], delivers: true } }) };
+    it('shows the card again with the backend reason when the committed delete fails', async () => {
+        routes = {
+            'GET /automations': () => ({ body: { automations: [DIGEST] } }),
+            'DELETE /automations/a1b2c3d4': () => ({ status: 500, body: { detail: 'automations.json is not writable' } }),
+        };
         render(<AutomationsSettings />);
-        fireEvent.click(await screen.findByRole('button', { name: 'Remove' }));
-        const sheet = screen.getByRole('alertdialog');
-        expect(sheet.textContent).toMatch(/ask GAIA in chat/);
-        expect(sheet.textContent).not.toMatch(/switch to Full-featured/);
+        const removeButton = await screen.findByRole('button', { name: 'Remove' });
+        vi.useFakeTimers();
+        fireEvent.click(removeButton);
+
+        await act(async () => { await vi.advanceTimersByTimeAsync(REMOVE_UNDO_MS); });
+        vi.useRealTimers();
+
+        expect(await screen.findByText('Inbox digest')).toBeTruthy();
+        expect(await screen.findByRole('alert')).toHaveTextContent('automations.json is not writable');
+        expect(calls.filter((c) => c.key === 'DELETE /automations/a1b2c3d4')).toHaveLength(1);
+    });
+
+    it('keeps the ask in chat hint in the pane intro on gaiacpp', async () => {
+        useActiveAgentStore.setState({ current: 'gaiacpp' });
+        routes = { 'GET /automations': () => ({ body: { automations: [DIGEST] } }) };
+        render(<AutomationsSettings />);
+        expect(await screen.findByText(/To add one or change what it does, ask GAIA in chat/)).toBeTruthy();
+        expect(screen.queryByText(/switch to Full-featured/)).toBeNull();
     });
 
     it('shows the backend reason when a change fails', async () => {
         routes = {
-            'GET /automations': () => ({ body: { automations: [DIGEST], delivers: true } }),
+            'GET /automations': () => ({ body: { automations: [DIGEST] } }),
             'POST /automations/a1b2c3d4/pause': () => ({ status: 404, body: { detail: 'No automation is called a1b2c3d4.' } }),
         };
         render(<AutomationsSettings />);
@@ -159,14 +264,14 @@ describe('AutomationsSettings', () => {
         routes = { 'GET /automations': () => ({ status: 500, body: { detail: 'automations.json is not usable' } }) };
         render(<AutomationsSettings />);
         expect(await screen.findByText(/automations.json is not usable/)).toBeTruthy();
-        routes = { 'GET /automations': () => ({ body: { automations: [DIGEST], delivers: true } }) };
+        routes = { 'GET /automations': () => ({ body: { automations: [DIGEST] } }) };
         fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
         expect(await screen.findByText('Inbox digest')).toBeTruthy();
     });
 
     it('shows the chat-creation hints with no unavailable notice on gaiacpp', async () => {
         useActiveAgentStore.setState({ current: 'gaiacpp' });
-        routes = { 'GET /automations': () => ({ body: { automations: [], delivers: false } }) };
+        routes = { 'GET /automations': () => ({ body: { automations: [] } }) };
         render(<AutomationsSettings />);
         expect(await screen.findByText(/Ask GAIA in chat/)).toBeTruthy();
         expect(screen.queryByRole('note')).toBeNull();
@@ -175,7 +280,7 @@ describe('AutomationsSettings', () => {
     it('renders the Arabic chat-creation hints with no unavailable notice on gaiacpp', async () => {
         useActiveAgentStore.setState({ current: 'gaiacpp' });
         useChatStore.setState({ locale: 'ar' });
-        routes = { 'GET /automations': () => ({ body: { automations: [], delivers: false } }) };
+        routes = { 'GET /automations': () => ({ body: { automations: [] } }) };
         render(<AutomationsSettings />);
         expect(await screen.findByText(/اطلب من GAIA في المحادثة/)).toBeTruthy();
         expect(screen.queryByRole('note')).toBeNull();
@@ -186,7 +291,7 @@ describe('AutomationsSettings under overlapping requests', () => {
     it('keeps a row disabled until its own change finishes', async () => {
         let finishDigest: (r: Reply) => void = () => {};
         routes = {
-            'GET /automations': () => ({ body: { automations: [DIGEST, CI], delivers: true } }),
+            'GET /automations': () => ({ body: { automations: [DIGEST, CI] } }),
             'POST /automations/a1b2c3d4/pause': () => new Promise<Reply>((resolve) => { finishDigest = resolve; }),
             'POST /automations/c1c1c1c1/pause': () => ({ body: { ...CI, paused: true } }),
         };
@@ -212,19 +317,12 @@ describe('AutomationsSettings under overlapping requests', () => {
         fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
         fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
         await waitFor(() => expect(replies.length).toBe(3));
-        replies[2]({ body: { automations: [DIGEST], delivers: true } });
+        replies[2]({ body: { automations: [DIGEST] } });
         expect(await screen.findByText('Inbox digest')).toBeTruthy();
-        replies[1]({ body: { automations: [], delivers: true } });
+        replies[1]({ body: { automations: [] } });
         await new Promise((r) => setTimeout(r, 20));
         expect(screen.getByText('Inbox digest')).toBeTruthy();
         expect(screen.queryByText(/No automations yet/)).toBeNull();
-    });
-
-    it('says it could not check Discord instead of claiming nothing delivers', async () => {
-        routes = { 'GET /automations': () => ({ body: { automations: [DIGEST], delivers: null } }) };
-        render(<AutomationsSettings />);
-        expect(await screen.findByText(/couldn’t check whether Discord is connected/)).toBeTruthy();
-        expect(screen.queryByText(/Nothing delivers these yet/)).toBeNull();
     });
 });
 

@@ -41,6 +41,10 @@ inline constexpr const char* LEMONADE_COMPACT_LLAMACPP_ARGS =
 inline constexpr const char* LEMONADE_GPU_TOKEN_EMBD_ARGS =
     "--override-tensor token_embd=Vulkan0";
 
+/// Load chat models on the compact model server (one slot) for the rest of the
+/// process, whatever the GAIA config says. gaiacpp --no-full-model-server does so.
+GAIA_API void setFullModelServerOff(bool off);
+
 // ---- Config ----
 
 /// Configuration for LemonadeClient.
@@ -85,7 +89,6 @@ struct GAIA_API LemonadeStatus {
     /// The models in memory: /health's all_models_loaded entries, each with its
     /// model_name (else its checkpoint) repeated as "id". Downloaded models are listModels().
     std::vector<json> loadedModels;
-    json healthData;
     std::string error;  // why the server could not be reached (empty when it answered)
 };
 
@@ -132,6 +135,13 @@ GAIA_API int hostedWindowFor(int listed, int cap);
 /// Mirrors Python _model_ids_match.
 GAIA_API bool modelIdsMatch(const std::string& a, const std::string& b);
 
+/// A streamed reply began more tool calls than maxToolCallsPerReply() allows, so the rest of
+/// it was not read. Nothing from it may run: the calls past the limit are cut off part-way.
+struct GAIA_API ToolCallFlood : std::runtime_error {
+    ToolCallFlood(const std::string& what, size_t limit) : std::runtime_error(what), limit(limit) {}
+    size_t limit;  // the cap that was passed
+};
+
 /// HTTP client for the Lemonade inference server.
 ///
 /// Mirrors the subset of Python LemonadeClient used by the C++ Agent:
@@ -143,9 +153,8 @@ GAIA_API bool modelIdsMatch(const std::string& a, const std::string& b);
 ///   - getModelDetails()        → GET /models/{id}
 ///   - unloadModel()            → POST /unload
 ///   - checkModelLoaded()       → whether /health lists the model as in memory
-///   - getStats()               → GET /stats
 ///   - getSystemInfo()          → GET /system-info
-///   - setParams()              → POST /params
+///   - getHardwareInfo()        → /system-info, or the hardware it reported last
 ///   - loadModel()              → POST /load {"model_name":…, "ctx_size":…}
 ///   - ensureModelLoaded()      → load only when necessary
 ///   - chatCompletions()        → POST /chat/completions, returns raw response body
@@ -193,6 +202,20 @@ public:
     /// `total_slots` in /props on a bare llama.cpp server. Mirrors Python slot_count().
     ModelCapacity modelCapacity(const std::string& modelId);
 
+    /// Slots requests are pinned to, as Python's CONVERSATION_SLOT and SIDE_SLOT.
+    static constexpr int kConversationSlot = 0;
+    static constexpr int kSideSlot = 1;
+
+    /// The llama.cpp slot a chat's turns are pinned to (`id_slot`), so title, memory and summary
+    /// calls on kSideSlot never overwrite its prompt cache: kConversationSlot for a llama.cpp model
+    /// Lemonade loaded with more than one slot, else -1 (send none). Read once per model.
+    int conversationSlot(const std::string& modelId);
+
+    /// kSideSlot when modelId's turns are pinned and /health says it is loaded with more than one
+    /// slot right now, else -1 (send none). Read on every call, as Python does: a reload can drop
+    /// to one slot, and llama.cpp holds a request pinned to a missing slot indefinitely.
+    int sideSlot(const std::string& modelId);
+
     /// GET /props beside /v1 on a bare llama.cpp server. Null for a Lemonade URL, which has no /props.
     /// @throws HttpError or json::parse_error when the server cannot answer.
     json serverProps();
@@ -223,17 +246,21 @@ public:
     /// Mirrors Python check_model_loaded().
     bool checkModelLoaded(const std::string& modelId);
 
-    /// Get inference statistics from the server.
-    /// Mirrors Python get_stats().
-    json getStats();
-
     /// Get system hardware information.
     /// @param verbose  Include detailed hardware info
     /// Mirrors Python get_system_info().
     json getSystemInfo(bool verbose = false);
 
-    /// Set server-side parameters.
-    json setParams(const json& params);
+    /// This PC's devices, memory and default llama.cpp backend, within seconds.
+    /// Like getSystemInfo(), but when Lemonade does not answer (it can take a
+    /// minute with no internet) this returns the hardware it last reported, kept
+    /// while the PC's memory and GPUs are unchanged. Use it for anything a chat
+    /// waits on; use getSystemInfo() for install, disk or cloud state.
+    /// @param firstWaitSec  Caps the wait when nothing was reported before.
+    /// @throws HttpError as getSystemInfo() does, except for a server that took the
+    ///         request and has not answered; then, with nothing kept, std::runtime_error.
+    /// Mirrors Python get_hardware_info().
+    json getHardwareInfo(std::optional<double> firstWaitSec = std::nullopt);
 
     /// Download a model with a streamed POST /pull, calling `onProgress` for each
     /// progress event. A built-in model is pulled by name alone; `checkpoint` /
@@ -380,6 +407,12 @@ public:
     }
     size_t maxReplyBytes() const { return maxReplyBytes_; }
 
+    /// Most tool calls one streamed reply may begin; 0 (the default) means no cap. A reply that
+    /// starts one more is cut off at once and chatCompletionsStreaming throws ToolCallFlood,
+    /// instead of reading a looping model to its token limit.
+    void setMaxToolCallsPerReply(size_t calls) { maxToolCalls_ = calls; }
+    size_t maxToolCallsPerReply() const { return maxToolCalls_; }
+
     /// Polled on every streamed chunk; returning true ends the stream early.
     void setAbortCheck(std::function<bool()> check) {
         abortCheck_ = check;
@@ -417,12 +450,17 @@ private:
     bool usersServer_ = false;
     std::string loadedRecipe_;
     std::string recipeModel_;
+    std::string slotModel_;
+    int slotForModel_ = -1;
     int unloadSettleTimeoutMs_ = 120000;
     int unloadSettlePollMs_ = 200;
     bool debug_ = false;
     bool hasApiKey_ = false;
     std::string apiKeyHeaderName_;  // the header setApiKey last set, removed on the next call
+    std::string apiKeyHeaderValue_;
+    bool urlSignIn_ = true;
     size_t maxReplyBytes_ = LEMONADE_MAX_REPLY_BYTES;
+    size_t maxToolCalls_ = 0;
     std::function<bool()> abortCheck_;
     StreamCallback reasoningCallback_;
     std::function<void(const ToolCall&)> toolCallCallback_;

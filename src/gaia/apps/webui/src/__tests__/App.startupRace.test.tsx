@@ -66,6 +66,7 @@ beforeEach(() => {
     mocked.getActiveRuns.mockImplementation(whenUp({ session_ids: [], queued: [], awaiting_user: {} }));
     mocked.getTunnelStatus.mockImplementation(whenUp({ active: false } as never));
     mocked.requestWarmUp.mockImplementation(whenUp({ state: 'ready' as const }));
+    mocked.getWarmUp.mockImplementation(whenUp({ state: 'ready' as const }));
 
     useModelStore.setState({ active: null, error: null, restoreNotice: null });
     useBackendStore.setState({ lifecycle: null, restartError: null, restart: realRestart });
@@ -132,7 +133,7 @@ describe('startup before the backend listens', () => {
         );
         render(<App />);
         await advance(500);
-        expect(text()).toMatch(/Could not check whether GAIA is set up\.[\s\S]*Server error/);
+        expect(text()).toMatch(/Could not check whether GAIA is set up: Server error/);
     });
 
     it('says how long it has been waiting once the start runs past 10 s', async () => {

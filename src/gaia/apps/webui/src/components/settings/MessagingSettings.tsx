@@ -3,7 +3,6 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Check, Copy, ExternalLink, Loader2 } from 'lucide-react';
-import { keepTogether } from '../../i18n/registry';
 import { useT } from '../../i18n/useT';
 import { ApiError } from '../../services/api';
 import {
@@ -19,7 +18,6 @@ import {
 } from '../../services/messagingApi';
 import { setVisibleInterval } from '../../utils/visibleInterval';
 import { ConfirmSheet } from '../setup/ConfirmSheet';
-import { useAnnounce } from '../LiveAnnouncer';
 
 const POLL_MS = 3000;
 /** States the bridge can leave by itself (a crash included), so the card watches them. */
@@ -31,15 +29,15 @@ const SHOW_DETAIL = new Set(['error', 'credentials_unavailable']);
 
 /** Button names exactly as Discord shows them, so the user can find what they read. */
 const PORTAL = {
-    newApp: keepTogether('New Application'),
-    create: keepTogether('Create'),
-    bot: keepTogether('Bot'),
-    reset: keepTogether('Reset Token'),
-    copy: keepTogether('Copy'),
-    publicBot: keepTogether('Public Bot'),
-    message: keepTogether('Message'),
-    createOwn: keepTogether('Create My Own'),
-    forFriends: keepTogether('For me and my friends'),
+    newApp: 'New Application',
+    create: 'Create',
+    bot: 'Bot',
+    reset: 'Reset Token',
+    copy: 'Copy',
+    publicBot: 'Public Bot',
+    message: 'Message',
+    createOwn: 'Create My Own',
+    forFriends: 'For me and my friends',
 };
 
 type Action = 'connect' | 'start' | 'takeOver' | 'stop' | 'restart' | 'forget' | 'pair' | 'disconnect';
@@ -75,7 +73,7 @@ function Step({ n, title, children }: { n: number; title: string; children: Reac
     );
 }
 
-/** Settings > Messaging: connect a Discord bot that the agent on this PC answers through. */
+/** Settings > Connectors > Messaging: connect a Discord bot that the agent on this PC answers through. */
 export function MessagingSettings() {
     const t = useT();
     const [status, setStatus] = useState<DiscordStatus | null>(null);
@@ -89,7 +87,6 @@ export function MessagingSettings() {
     const [copied, setCopied] = useState<{ code: string; ok: boolean } | null>(null);
     const [confirmDisconnect, setConfirmDisconnect] = useState(false);
     const wasPairing = useRef(false);
-    useAnnounce(justPaired ? t('settings.messaging.paired') : null);
 
     const show = useCallback((next: DiscordStatus) => {
         if (wasPairing.current && next.paired && next.state === 'connected') setJustPaired(true);
@@ -326,7 +323,7 @@ export function MessagingSettings() {
 
                 {answering && (
                     <>
-                        {justPaired && <p className="settings-ok">{t('settings.messaging.paired')}</p>}
+                        {justPaired && <p className="settings-ok" role="status">{t('settings.messaging.paired')}</p>}
                         <p className="messaging-answering">
                             <span className="settings-key-status settings-ok" />
                             <span className="messaging-answering-text">

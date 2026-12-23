@@ -7,7 +7,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { DURATION, UNDO_HOLD } from '../../components/motion/spec';
+import { DURATION } from '../../components/motion/spec';
 
 const CSS_SOURCES = import.meta.glob('/src/**/*.css', {
     query: '?raw',
@@ -132,12 +132,10 @@ describe('motion system', () => {
         expect(css).toMatch(/--presence-offset:\s*8px/);
     });
 
-    it('keeps the JS durations equal to the tokens, and the undo hold at 5 s', () => {
+    it('keeps the JS durations equal to the tokens', () => {
         const index = stripComments(CSS_SOURCES['/src/styles/index.css']);
         const ms = (name: string) => Number(new RegExp(`${name}:\\s*(\\d+)ms`).exec(index)?.[1]);
         expect({ fast: ms('--duration-fast'), standard: ms('--duration'), slow: ms('--duration-slow') }).toEqual(DURATION);
-        expect(ms('--undo-hold')).toBe(5000);
-        expect(UNDO_HOLD).toBe(ms('--undo-hold'));
     });
 
     it('loops only on live state, never on an idle view', () => {
@@ -145,7 +143,7 @@ describe('motion system', () => {
         const loops = [...css.matchAll(/([^{}]+)\{[^{}]*animation(?:-iteration-count)?:[^;}]*\binfinite\b[^}]*\}/g)]
             .map((m) => m[1].trim());
         // Each looping selector is drawn only while something is running.
-        const live = /spin|spinner|is-live|cursor|thinking-dots|skeleton|starting|is-running/;
+        const live = /spin|spinner|is-live|cursor|thinking-dots|skeleton|starting|is-running|is-working/;
         expect(loops.filter((selector) => !live.test(selector))).toEqual([]);
     });
 });

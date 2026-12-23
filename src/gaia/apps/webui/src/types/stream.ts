@@ -3,7 +3,7 @@
 
 /** Events streamed over SSE during a chat turn. */
 
-import type { Document, InferenceStats, MCPServerStatus, McpOutput, TurnSummary } from './index';
+import type { AutoApprovalMode, StageStatus, Document, InferenceStats, MCPServerStatus, McpOutput, TurnSummary } from './index';
 
 /** Extended SSE event types for agent communication. */
 export type StreamEventType =
@@ -28,7 +28,6 @@ export type StreamEventType =
     | 'needs_input' // Mid-run question (#2595) — answerable; the run blocks until POST /chat/user-input
     | 'policy_alert' // Governance policy blocked a tool
     | 'mcp_status'   // MCP server connection status update
-    | 'agent_created' // New agent created — triggers agent list refresh
     | 'followup_taken'    // The running turn took a message sent mid-turn
     | 'followup_returned' // The turn ended without taking these mid-turn messages
     | 'followup_unavailable' // The running turn can't take a message mid-turn
@@ -53,7 +52,7 @@ export interface StreamEvent {
     /** On `done`: a model failure ended this run. */
     failed?: boolean;
     /** On a failed `done`: a cause the UI offers a fix for. */
-    failure?: 'model_server_down' | string;
+    failure?: 'model_server_down' | 'reply_cut' | string;
     /** On a failed `done`: `gaiacpp` when the turn ran on the native agent. */
     agent_program?: string;
     /** On a failed `done`: whether asking again could succeed, when classified. */
@@ -62,6 +61,8 @@ export interface StreamEvent {
     text?: string;
     /** On `draft`: the file the text is for, when the tool names one. */
     target?: string;
+    /** On `draft`: true when the write adds to the end of the file, so `text` is only the new part. */
+    append?: boolean;
     /** On `followup_returned`: messages the turn ended without taking. */
     texts?: string[];
     // Agent-specific fields
@@ -73,10 +74,8 @@ export interface StreamEvent {
     params?: Record<string, string>;
     /** Model phase on a status event: reading, loading_tools, loading_model, reasoning, tool_call, … */
     phase?: string;
-    /** On a `confirm_timeout` phase: how long the approval was waited on, in seconds. */
-    timeout_s?: number;
-    /** On a `queued` phase: this turn's place in line for the model. */
-    queue_position?: number;
+    /** On a `command_output` phase: the last lines the running command printed. */
+    lines?: string[];
     /** On a `reasoning` phase: words of reasoning streamed so far. */
     words?: number;
     /** On `speed`: tokens written after the first, and milliseconds since it. */
@@ -98,6 +97,8 @@ export interface StreamEvent {
     /** Drop the answer text streamed since the last tool. On `thinking`: it was this reasoning.
      *  On `status`: the reply was cut off (the model server stopped) and starts over. */
     retracts_answer?: boolean;
+    /** On `status`: a gated call ran without asking; its step gets a mark, not a row. */
+    auto_approved?: { action?: string; mode?: AutoApprovalMode };
     step?: number;
     total?: number;
     tool?: string;
@@ -113,8 +114,12 @@ export interface StreamEvent {
     /** One plain line per plan step, parallel to `steps` (for plan events). */
     step_narrations?: string[];
     current_step?: number;
+    /** On a `plan` from update_plan: each stage's state, parallel to `steps`. */
+    stage_statuses?: StageStatus[];
     /** What a tool call does, in plain words (for tool_start and tool_args). */
     narration?: string;
+    /** The narration is the model's own words for the step (tool_start, tool_args): shown as written. */
+    model_title?: boolean;
     /** The skill a turn runs on (skill_use). */
     skill?: string;
     /** How that skill came to be loaded (skill_use): 'model', 'user' (typed /name), 'auto' or 'loaded'. */
@@ -148,14 +153,14 @@ export interface StreamEvent {
         duration_seconds?: number;
         truncated?: boolean;
     };
-    /** Agent ID of the newly created agent (for agent_created events). */
-    agent_id?: string;
     /** Confirmation ID (for permission_request events). */
     confirm_id?: string;
     /** What "always allow" would grant for this call; absent means it is not offered. */
     always_scope?: string;
     /** `always_scope` in plain words, e.g. "editing notes.txt" (for permission_request events). */
     always_label?: string;
+    /** The wider "changes to files in <folder>" the same prompt also offers. */
+    changes_scope?: string;
     /** The tool in plain words, e.g. "writing file" (for permission_request events). */
     tool_label?: string;
     /** A re-run of a call the user declined: what the card asks (#9855). */

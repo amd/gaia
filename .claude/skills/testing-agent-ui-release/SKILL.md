@@ -178,10 +178,11 @@ exits non-zero when the answer lacks it.
 **Cover states, not just the happy path.** For each screen, check:
 
 - empty, running, failed, stopped mid-answer, long content, and a modal over a banner
-- English first, light and dark; then an Arabic pass, at lower priority
+- English first, light and dark; then a lower-priority pass in the other languages
+  (German, Spanish, Portuguese, Arabic), none ranked above the rest
 - a restart: quit from the tray, relaunch on the same `--home`
 
-Arabic layout rules are in the `reviewing-agent-ui` skill.
+What to check in each language is in the `reviewing-agent-ui` skill.
 
 **When access is denied:** dev builds and the taskbar have been denied before. Fall
 back, and say so in the report:
@@ -283,10 +284,10 @@ findings into issues:
 ## 7. Fix in parallel
 
 **Check for auto-fix PRs first.** Filing with the `bug` label starts the repo's auto-fix
-workflow, which opens a draft PR per issue on an `autofix/issue-<N>` branch within
+workflow, which opens a PR per issue on an `autofix/issue-<N>` branch within
 minutes: `gh pr list -R amd/gaia --head autofix/issue-<N>`. Before starting
-fixes, decide per issue: leave it to the auto-fix draft and retest that branch, or fix it
-yourself and comment on the draft with your retested branch. Never open a second PR
+fixes, decide per issue: leave it to the auto-fix PR and retest that branch, or fix it
+yourself and comment on that PR with your retested branch. Never open a second PR
 without saying so on the first.
 
 Start **one session per issue** (`start_session`), in its own worktree, with

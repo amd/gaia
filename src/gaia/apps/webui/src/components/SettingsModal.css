@@ -11,40 +11,39 @@
 
 .settings-section h4 {
     font-size: var(--fs-label);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     color: var(--text-secondary);
     margin-bottom: 14px;
 }
 
-.status-grid { display: flex; flex-direction: column; gap: 8px; }
+.status-grid { display: flex; flex-direction: column; }
 .status-grid > button { align-self: flex-start; }
 
 .status-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 10px 14px;
-    border-radius: var(--radius-md);
-    background: var(--bg-secondary);
-    border: 1px solid var(--border-light);
-    transition: border-color var(--duration) var(--ease);
+    padding: 10px 0;
     gap: 8px;
 }
-.status-row:hover {
-    border-color: var(--border);
-}
+/* Rows of one card are told apart by a line, not by a box each. */
+.status-row + .status-row { border-top: 1px solid var(--border-light); }
 .status-row--has-hint { align-items: flex-start; }
 .status-label { font-size: 13px; font-family: var(--font-sans); flex-shrink: 0; padding-top: 1px; }
 .status-value-wrap { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; min-width: 0; text-align: end; overflow-wrap: anywhere; }
-.status-value { font-size: 13px; font-weight: 500; font-family: var(--font-sans);
+.status-value { font-size: 13px; font-weight: var(--fw-title); font-family: var(--font-sans);
     font-variant-numeric: tabular-nums;
 }
+.status-value.is-pending { color: var(--text-muted); }
+.settings-more.is-pending { visibility: hidden; }
 .status-value.ok { color: var(--accent-green); }
 .status-value.warn { color: var(--accent-yellow); }
 /* Model names can be very long; clip them and keep the full name in the tooltip. */
 .model-server-value { min-width: 0; overflow: hidden; text-overflow: clip; animation: fade-cut-inline both; animation-timeline: scroll(self inline); white-space: nowrap; color: var(--text-primary); }
 .model-server-backend { margin-top: 12px; }
+.model-server-experimental { display: flex; align-items: flex-start; gap: 6px; margin-top: 8px; color: var(--accent-orange); }
+.model-server-experimental svg { flex-shrink: 0; margin-block-start: 2px; }
 .experimental-backends { margin-block: 12px; }
 .status-hint {
     font-size: 11px;
@@ -126,7 +125,7 @@
     font-size: 13px;
     font-family: var(--font-mono);
     background: var(--bg-secondary);
-    border: 1px solid var(--border-control);
+    border: 1px solid var(--border-light);
     border-radius: var(--radius-md);
     color: var(--text-primary);
     outline: none;
@@ -134,8 +133,6 @@
 }
 .model-input:focus {
     border-color: var(--accent);
-    outline: none;
-    box-shadow: 0 0 0 2px var(--accent);
 }
 .model-input::placeholder {
     color: var(--text-muted);
@@ -180,7 +177,7 @@
 .model-warning-content strong {
     display: block;
     font-size: 13px;
-    font-weight: 500;
+    font-weight: var(--fw-title);
     font-family: var(--font-sans);
     margin-bottom: 4px;
 }
@@ -250,7 +247,7 @@
 .model-action-row--load     { border-color: color-mix(in srgb, var(--accent-yellow) 25%, transparent);  background: color-mix(in srgb, var(--accent-yellow) 5%, transparent); }
 
 .model-action-info { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
-.model-action-label { font-size: 13px; font-weight: 500; font-family: var(--font-sans); color: var(--text-primary); }
+.model-action-label { font-size: 13px; font-weight: var(--fw-text); font-family: var(--font-sans); color: var(--text-primary); }
 .model-action-desc  { font-size: 12px; color: var(--text-secondary); font-family: var(--font-sans); }
 
 

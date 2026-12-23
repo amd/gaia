@@ -8,9 +8,10 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { item, type QueuedMessage } from '@webui/utils/messageQueue';
 
-import type { Message, StreamEvent } from '@/api/client.types';
+import type { Message, StreamEvent, SystemStatus } from '@/api/client.types';
+import { GaiaApiError } from '@/api/errors';
 import { createFakeClient } from '@/api/fake';
-import { GaiaClientProvider } from '@/data';
+import { GaiaClientProvider, queryKeys } from '@/data';
 import { useComposerQueueStore } from '@/features/composer/composerQueue';
 import { translator } from '@/i18n/useT';
 import { useChatStreamStore } from '@/state/chatStreams';
@@ -57,6 +58,7 @@ async function mount(client: ReturnType<typeof createFakeClient>) {
         </QueryClientProvider>
     );
     await render(<ChatScreen sessionId={CHAT} />, { wrapper: wrap });
+    return queryClient;
 }
 
 async function sendText(text: string) {
@@ -95,6 +97,53 @@ describe('ChatScreen', () => {
         expect(await screen.findByText(t('msg.stopped'))).toBeTruthy();
         await fireEvent.press(screen.getByTestId('continue'));
         await waitFor(() => expect(client.sent.map((s) => s.message)).toEqual(['Tell a story', t('msg.continuePrompt')]));
+    });
+
+    describe('when reading the chat again fails', () => {
+        const serverError = () => Promise.reject(new GaiaApiError(500, 'disk is full'));
+
+        async function openChat() {
+            const client = createFakeClient({
+                sessions: [SESSION],
+                messages: { [CHAT]: [message(1, 'user', 'Remember the milk')] },
+                status: { lemonade_running: true } as SystemStatus,
+            });
+            const queryClient = await mount(client);
+            await screen.findByText('Remember the milk');
+            await waitFor(() => expect(queryClient.getQueryData(queryKeys.session(CHAT))).toBeTruthy());
+            return { client, queryClient };
+        }
+
+        it.each(['getMessages', 'getSession'] as const)('keeps the messages, says so, and Try again reads it again (%s)', async (read) => {
+            const { client, queryClient } = await openChat();
+            const works = client[read];
+            Object.assign(client, { [read]: serverError });
+            await act(async () => void (await queryClient.invalidateQueries()));
+            expect(await screen.findByText(t('mobileApp.chat.refreshFailed'))).toBeTruthy();
+            expect(screen.getByText(/disk is full/)).toBeTruthy();
+            expect(screen.getByText('Remember the milk')).toBeTruthy();
+
+            Object.assign(client, { [read]: works });
+            await fireEvent.press(screen.getByText(t('msg.tryAgain')));
+            await waitFor(() => expect(screen.queryByText(t('mobileApp.chat.refreshFailed'))).toBeNull());
+            expect(screen.getByText('Remember the milk')).toBeTruthy();
+        });
+
+        it('leaves the news to the connection banner when the status check fails too', async () => {
+            const { client, queryClient } = await openChat();
+            Object.assign(client, { getMessages: serverError, getSystemStatus: serverError });
+            await act(async () => void (await queryClient.invalidateQueries()));
+            await waitFor(() => expect(screen.queryByText(t('mobileApp.chat.refreshFailed'))).toBeNull());
+            expect(screen.getByText('Remember the milk')).toBeTruthy();
+        });
+
+        it('shows the error screen when nothing was read yet', async () => {
+            const client = createFakeClient({ sessions: [SESSION], messages: { [CHAT]: [] } });
+            Object.assign(client, { getMessages: serverError });
+            await mount(client);
+            expect(await screen.findByText(/disk is full/)).toBeTruthy();
+            expect(screen.queryByText(t('mobileApp.chat.refreshFailed'))).toBeNull();
+        });
     });
 
     it('shows a failed turn as its classified text', async () => {

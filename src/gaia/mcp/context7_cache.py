@@ -85,6 +85,16 @@ class Context7Cache:
 
         return None
 
+    def count_library_ids(self) -> int:
+        """Count unexpired library names with a resolved ID."""
+        with file_lock(self._lock_target):
+            cache = self._load_json(self.library_ids_file)
+        return sum(
+            1
+            for entry in cache.values()
+            if self._is_valid(entry, self.TTL_LIBRARY_ID) and entry.get("value")
+        )
+
     def set_library_id(self, library_name: str, library_id: Optional[str]):
         """Cache library ID resolution.
 
@@ -216,7 +226,7 @@ class Context7RateLimiter:
     Protects against Context7 rate limiting by:
     - Limiting requests to 30/hour (0.5/minute refill)
     - Opening circuit breaker after 5 consecutive failures
-    - Reopening circuit after 5 minute cooldown
+    - Closing the circuit after 5 minute cooldown
     """
 
     def __init__(self, state_file: Optional[Path] = None):
@@ -350,9 +360,9 @@ class Context7RateLimiter:
         Returns:
             Dict with status information
         """
-        with file_lock(self.state_file):
-            self.state = self._load_state()
-        self._refill_tokens()
+        # Apply the same refill and cooldown transitions as a request,
+        # without taking a token or persisting the preview.
+        self.can_make_request()
         return {
             "tokens_available": round(self.state.tokens, 1),
             "max_tokens": self.state.MAX_TOKENS,

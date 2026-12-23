@@ -6,11 +6,13 @@ import { Loader2 } from 'lucide-react';
 import { ApiError, downloadModel } from '../../services/api';
 import * as api from '../../services/imageApi';
 import { useChatStore } from '../../stores/chatStore';
-import { displayModelName, useLocalModelNames } from '../../stores/modelStore';
+import { displayModelName, useModelNames } from '../../stores/modelStore';
 import { VisionSetting } from './VisionSetting';
 import { useT } from '../../i18n/useT';
-import { stepChoices } from '../../utils/imageSettings.core';
 import { setVisibleInterval } from '../../utils/visibleInterval';
+
+/** Step counts offered beside a model's own; capped by the server's maximum. */
+const STEP_CHOICES = [4, 8, 12, 20, 30, 50];
 
 /** How often the pane re-reads the models while one downloads. */
 const DOWNLOAD_POLL_MS = 2000;
@@ -26,7 +28,7 @@ function errorText(err: unknown): string {
 export function ImageSettings() {
     const t = useT();
     const openSettings = useChatStore((s) => s.openSettings);
-    useLocalModelNames();
+    useModelNames();
     const [settings, setSettings] = useState<api.ImageSettings | null>(null);
     const [loadError, setLoadError] = useState<{ unreachable: boolean; detail: string } | null>(null);
     const [saveError, setSaveError] = useState<string | null>(null);
@@ -94,7 +96,11 @@ export function ImageSettings() {
     const progress = current?.download_progress;
     const downloading = progress?.state === 'starting' || progress?.state === 'downloading';
     const failed = progress?.state === 'error' ? progress.message || t.bare('images.settings.downloadFailedUnknown') : null;
-    const steps = current ? stepChoices(current, settings) : [];
+    const steps = current
+        ? [...new Set([...STEP_CHOICES, current.default_steps, ...(settings.steps ? [settings.steps] : [])])]
+            .filter((n) => n <= settings.max_steps)
+            .sort((a, b) => a - b)
+        : [];
 
     return (
         <div className="settings-pane">
@@ -144,7 +150,6 @@ export function ImageSettings() {
                                         ? t('images.settings.downloading', { model: current.id, percent: ltr(`${Math.round(progress?.percent ?? 0)}%`) })
                                         : t('images.settings.notDownloaded', { model: current.id, size: ltr(`${current.size_gb ?? '?'} GB`) })}
                                 </span>
-                                {!downloading && <span className="model-action-desc">{t('images.settings.downloadHint')}</span>}
                             </div>
                             <button
                                 type="button"

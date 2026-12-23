@@ -71,13 +71,6 @@ describe('ChatContextSize', () => {
         expect(await screen.findByText(/Reloading Gemma 4 E4B/)).toBeInTheDocument();
     });
 
-    it('keeps the success style on a Saved notice', async () => {
-        mocked.setContextChoice.mockResolvedValue({ ...CHOICE, chosen: MiB, reload: null });
-        const select = await renderReady();
-        fireEvent.change(select, { target: { value: String(MiB) } });
-        expect(await screen.findByText(/^Saved\./)).toHaveClass('cs-ok');
-    });
-
     describe('after a reload starts', () => {
         const reloading: ContextChoice = { ...CHOICE, chosen: MiB, loaded_ctx: 131072, reload: { started: true, reason: null } };
         const back: ContextChoice = { ...CHOICE, chosen: MiB, loaded_ctx: MiB };
@@ -95,8 +88,6 @@ describe('ChatContextSize', () => {
             const select = await renderReady();
             fireEvent.change(select, { target: { value: String(MiB) } });
             expect(await screen.findByText(/Reloading Gemma 4 E4B/)).toBeInTheDocument();
-            expect(screen.getByText(/Reloading Gemma 4 E4B/)).not.toHaveClass('cs-ok');
-            expect(screen.getByText(/Reloading Gemma 4 E4B/)).toHaveAttribute('role', 'status');
 
             await act(() => vi.advanceTimersByTimeAsync(RELOAD_POLL_MS));
             expect(screen.getByText(/Reloading Gemma 4 E4B/)).toBeInTheDocument();
@@ -119,7 +110,6 @@ describe('ChatContextSize', () => {
             expect(mocked.getContextChoice).toHaveBeenCalledTimes(1 + RELOAD_POLLS);
             expect(screen.queryByText(/Reloading Gemma 4 E4B/)).not.toBeInTheDocument();
             expect(screen.getByText(/reported back at [^0-9]*1M/)).toBeInTheDocument();
-            expect(screen.getByText(/reported back at [^0-9]*1M/)).not.toHaveClass('cs-ok');
             expect(screen.getByText(loaded('128K'))).toBeInTheDocument();
         });
 

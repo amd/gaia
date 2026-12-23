@@ -977,10 +977,7 @@ describe('Chat App Integration', () => {
     });
 
     it('should have ARIA labels on session actions', () => {
-      expectTranslated(sidebarContent, "? t.plural('row.confirmDeleteUnsentAria', unsent, { title: shownTitle })", 'row.confirmDeleteUnsentAria.one', 'Confirm delete {title} and its {n} unsent message');
-      expect(EN_MESSAGES['row.confirmDeleteUnsentAria.other']).toBe('Confirm delete {title} and its {n} unsent messages');
-      expectTranslated(sidebarContent, ": t('row.confirmDeleteAria', { title: shownTitle }))", 'row.confirmDeleteAria', 'Confirm delete {title}');
-      expectTranslated(sidebarContent, ": t('row.deleteAria', { title: shownTitle })}", 'row.deleteAria', 'Delete {title}');
+      expectTranslated(sidebarContent, "aria-label={t('row.deleteAria', { title: shownTitle })}", 'row.deleteAria', 'Delete {title}');
       expectTranslated(sidebarContent, '<nav className="sb-list" id="sb-chat-list" aria-label={t(\'sidebar.recent\')}>', 'sidebar.recent', 'Recent chats');
     });
 
@@ -988,15 +985,17 @@ describe('Chat App Integration', () => {
       expect(sidebarContent).toContain('aria-current');
     });
 
-    it('should have delete confirmation flow', () => {
-      // First click arms the row, second click deletes.
-      expect(sidebarContent).toContain('onClick={() => (confirm ? onDelete(session.id) : setConfirm(true))}');
-      expectTranslated(sidebarContent, "t('row.deleteConfirm')", 'row.deleteConfirm', 'Delete?');
+    it('should start a pending delete on one click and offer Undo', () => {
+      // One click hides the row and waits on Undo; no second click deletes.
+      expect(sidebarContent).toContain('onClick={() => onDelete(session.id)}');
+      expectTranslated(sidebarContent, "t('sidebar.chatDeleted')", 'sidebar.chatDeleted', 'Chat deleted');
+      expect(sidebarContent).toContain('CHAT_DELETE_UNDO_MS');
     });
 
-    it('should auto-cancel delete confirmation after timeout', () => {
+    it('should commit the pending delete after the Undo timeout', () => {
       expect(sidebarContent).toContain('setTimeout');
-      expect(sidebarContent).toContain('3000');
+      expect(sidebarContent).toContain('CHAT_DELETE_UNDO_MS');
+      expect(fs.readFileSync(path.join(CHAT_APP_PATH, 'src/utils/undo.ts'), 'utf8')).toContain('export const CHAT_DELETE_UNDO_MS = 10000;');
     });
 
     it('should auto-close sidebar on mobile after selection', () => {
@@ -1022,8 +1021,9 @@ describe('Chat App Integration', () => {
       sidebarCss = fs.readFileSync(cssPath, 'utf8');
     });
 
-    it('should have delete confirmation style', () => {
-      expect(sidebarCss).toContain('.sb-row-delete.is-confirm');
+    it('should have the deleted-chat Undo toast style', () => {
+      expect(sidebarCss).toContain('.sb-delete-toast');
+      expect(sidebarCss).not.toContain('.sb-row-delete.is-confirm');
     });
 
     it('should have focus-visible style on session items', () => {
@@ -1426,11 +1426,11 @@ describe('Chat App Integration', () => {
       expect(dialogCss).toContain('.settings-body {');
     });
 
-    it('should go full-screen with a horizontal nav on mobile', () => {
+    it('should go full-screen on mobile, with the section list filling it', () => {
       const mobile = dialogCss.slice(dialogCss.indexOf('@media (max-width: 768px)'));
       expect(dialogCss).toContain('@media (max-width: 768px)');
       expect(mobile).toMatch(/\.settings-dialog\s*\{[^}]*flex-direction:\s*column/);
-      expect(mobile).toMatch(/\.settings-nav\s*\{[^}]*flex-direction:\s*row/);
+      expect(mobile).toMatch(/\.settings-nav\s*\{[^}]*flex:\s*1;[^}]*width:\s*100%/);
     });
 
     it('should have danger zone styles', () => {
@@ -1453,8 +1453,9 @@ describe('Chat App Integration', () => {
       expect(docContent).toContain('aria-modal="true"');
     });
 
-    it('should have aria-label on file path input', () => {
-      expectTranslated(docContent, "aria-label={t('docs.pathAria')}", 'docs.pathAria', 'File path to add');
+    it('should label the file path input with a visible label', () => {
+      expectTranslated(docContent, "htmlFor={pathInputId}>{t('docs.pathLabel')}</label>", 'docs.pathLabel', 'Add a file or folder by path');
+      expect(docContent).toContain('id={pathInputId}');
     });
 
     it('should have aria-label on close button', () => {

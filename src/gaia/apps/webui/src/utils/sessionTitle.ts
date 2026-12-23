@@ -20,7 +20,10 @@ export function isPlaceholderTitle(title: string | null | undefined): boolean {
  */
 export function shownTitle(t: Translate, session: Pick<Session, 'title' | 'kind'> | null | undefined): string {
     const title = markStrayDirection(session?.title ?? '');
-    if (session?.kind !== 'scheduled') return title;
+    if (session?.kind !== 'scheduled') {
+        // The server stores its own placeholder ("New Chat"); show ours, in the chosen language.
+        return title && isPlaceholderTitle(session?.title) ? t('sidebar.newChat') : title;
+    }
     if (title === tEn('chat.title.goals')) return t('chat.title.goals');
     const schedule = tEn('chat.title.schedule', { name: '' });
     if (title.startsWith(schedule) && title.length > schedule.length) {

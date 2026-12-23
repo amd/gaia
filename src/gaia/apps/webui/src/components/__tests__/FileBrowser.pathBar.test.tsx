@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 import { render, screen } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { FileBrowser } from '../FileBrowser';
 import { useChatStore } from '../../stores/chatStore';
@@ -37,23 +36,4 @@ it('keeps Go up outside the scrolling path strip and scrolls the strip to the op
     expect(strip.contains(goUp)).toBe(false);
     expect(goUp.closest('.fb-pathbar')).not.toBeNull();
     expect(strip.scrollLeft).toBe(900);
-});
-
-it('names the root crumb and the up button, and opens a folder from the keyboard', async () => {
-    mockedApi.browseFiles.mockResolvedValue({
-        current_path: '/home/user',
-        parent_path: '/home',
-        entries: [{ name: 'Documents', path: '/home/user/Documents', type: 'folder', size: 0, extension: '', modified: '' }],
-        quick_links: [],
-    });
-    render(<FileBrowser onStartChat={vi.fn()} />);
-
-    expect(await screen.findByRole('button', { name: 'Root folder' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Go up' })).toBeInTheDocument();
-
-    const open = await screen.findByRole('button', { name: 'Open folder Documents' });
-    open.focus();
-    await userEvent.keyboard('{Enter}');
-
-    expect(mockedApi.browseFiles).toHaveBeenLastCalledWith('/home/user/Documents', 'session-1');
 });

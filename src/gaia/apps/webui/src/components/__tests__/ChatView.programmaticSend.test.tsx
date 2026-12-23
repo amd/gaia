@@ -132,6 +132,6 @@ describe('ChatView programmatic sends (#6950)', () => {
 
         await waitFor(() => expect(sent).toEqual([`${DRAFT}\n\n[notes.pdf](/api/files/uploads/notes.pdf)`]));
         expect(screen.getByLabelText('Message')).toHaveValue('');
-        await waitFor(() => expect(screen.queryByLabelText('Remove notes.pdf')).toBeNull());
+        expect(screen.queryByLabelText('Remove notes.pdf')).toBeNull();
     });
 });

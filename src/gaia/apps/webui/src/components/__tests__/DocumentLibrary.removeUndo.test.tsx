@@ -9,8 +9,6 @@ import * as api from '../../services/api';
 import type { Document } from '../../types';
 import { stripIsolates } from '../../i18n/registry';
 
-import { announce } from '../../test/announcerMock';
-vi.mock('../../components/LiveAnnouncer', () => import('../../test/announcerMock'));
 vi.mock('../../services/api');
 
 const mockedApi = vi.mocked(api);
@@ -28,8 +26,6 @@ const NOTES: Document = {
 };
 
 beforeEach(() => {
-
-    announce.mockClear();
     vi.clearAllMocks();
     mockedApi.listDocuments.mockResolvedValue({ documents: [NOTES], total: 1, total_size_bytes: 7270, total_chunks: 7 });
     mockedApi.deleteDocument.mockResolvedValue(undefined as never);
@@ -54,7 +50,7 @@ describe('removing a document', () => {
 
         fireEvent.click(screen.getByRole('button', { name: 'Remove garden-notes.txt' }));
 
-        expect(announce).toHaveBeenCalledWith('Removed garden-notes.txt from your library. The file on your PC is untouched.');
+        expect(screen.getByRole('status')).toHaveTextContent('Removed garden-notes.txt from your library. The file on your PC is untouched.');
         expect(screen.queryByText('garden-notes.txt')).toBeNull();
         expect(mockedApi.deleteDocument).not.toHaveBeenCalled();
 
@@ -64,9 +60,10 @@ describe('removing a document', () => {
         await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
     });
 
-    it('keeps the count line while Undo shows, without the removed file', async () => {
+    it('keeps the failed-file count line while Undo shows, without the removed file', async () => {
         const second: Document = { ...NOTES, id: 'd2', filename: 'budget-memo.txt' };
-        mockedApi.listDocuments.mockResolvedValue({ documents: [NOTES, second], total: 2, total_size_bytes: 14540, total_chunks: 14 });
+        const broken: Document = { ...NOTES, id: 'd3', filename: 'broken.pdf', indexing_status: 'failed', error_kind: 'corrupted' };
+        mockedApi.listDocuments.mockResolvedValue({ documents: [NOTES, second, broken], total: 3, total_size_bytes: 14540, total_chunks: 14 });
         const { container } = render(<DocumentLibrary />);
         await screen.findByText('garden-notes.txt');
         expect(stripIsolates(container.querySelector('.doc-stats')?.textContent ?? '')).toContain('2 documents');
@@ -75,6 +72,13 @@ describe('removing a document', () => {
 
         expect(screen.getByRole('button', { name: /Undo/ })).toBeInTheDocument();
         expect(stripIsolates(container.querySelector('.doc-stats')?.textContent ?? '')).toContain('1 document');
+    });
+
+    it('shows no count line when every document is readable', async () => {
+        const { container } = render(<DocumentLibrary />);
+        await screen.findByText('garden-notes.txt');
+
+        expect(container.querySelector('.doc-stats')).toBeNull();
     });
 
     it('replaces the last add\'s line rather than stacking under it', async () => {

@@ -5,10 +5,9 @@ import { useState } from 'react';
 import { useT } from '../../i18n/useT';
 import { UnsupportedCard } from './UnsupportedCard';
 import { resolveMediaSrc } from './mediaSrc';
-import { formatDuration, isAudioPayload } from '../../utils/renderCards.core';
+import { formatClock } from './guide/durations';
+import { isAudioPayload } from '../../utils/renderCards.core';
 import { visibleName } from '../CalendarApproval';
-
-export { formatDuration } from '../../utils/renderCards.core';
 
 export function AudioCard({ data }: { data: unknown }) {
     const t = useT();
@@ -29,7 +28,7 @@ export function AudioCard({ data }: { data: unknown }) {
                     <span className="render-audio__meta">
                         {fileName && visibleName(fileName)}
                         {fileName && data.duration_seconds !== undefined && ' · '}
-                        {data.duration_seconds !== undefined && <bdi dir="ltr">{formatDuration(data.duration_seconds)}</bdi>}
+                        {data.duration_seconds !== undefined && <bdi dir="ltr">{formatClock(Math.round(data.duration_seconds))}</bdi>}
                     </span>
                 )}
                 {data.saved_to && (

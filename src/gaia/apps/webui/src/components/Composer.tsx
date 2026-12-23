@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { ArrowUp, FileAudio, FileText, FileVideo, Plus, Square, X } from 'lucide-react';
+import { ArrowUp, BookOpen, FileAudio, FileText, FileVideo, Loader2, Paperclip, Square, X } from 'lucide-react';
 import type { UseAttachments } from '../hooks/useAttachments';
 import { ElementChips, useElementChipsBlock } from './browser-pane/ElementChip';
 import { useT } from '../i18n/useT';
@@ -10,13 +10,17 @@ import { middleTruncate } from '../utils/format';
 import { isVideoFile } from '../utils/mediaFiles';
 import { isEditLastKey } from '../utils/editLast';
 import { MAX_MESSAGE_CHARS } from '../utils/messageLimits';
+import { AddMenu, type AddItem } from './AddMenu';
+import { useSmoothGrow } from '../hooks/useSmoothGrow';
 import { useSkillCommands } from '../hooks/useSkillCommands';
 import { SKILL_MENU_ID, SkillCommandMenu, skillOptionId } from './SkillCommandMenu';
 import { SkillTip, useCloseOnScroll, type TipAnchor } from './SkillMention';
 import { useInstalledSkills } from '../utils/installedSkills';
 import { findSkillCommand, namesASkill } from '../utils/skillCommand';
+import { mergeWithBuiltinCommands } from '../utils/builtinCommands';
+import { browserPaneApi } from '../stores/browserPaneStore';
 import type { Attachment } from '../types';
-import { AnimatedRows, Presence } from './motion';
+import { Presence } from './motion';
 import './Composer.css';
 
 function attachmentIcon(attachment: Attachment) {
@@ -42,10 +46,17 @@ interface ComposerProps {
     placeholder?: string;
     autoFocus?: boolean;
     inputRef?: RefObject<HTMLTextAreaElement | null>;
-    /** Small inline controls on the left of the bottom row (permission mode). */
-    leftControls?: ReactNode;
-    /** Small inline controls before the send button (model). */
-    rightControls?: ReactNode;
+    /** A send is waiting on a check, so the message hasn't left the box yet. */
+    preparing?: boolean;
+    /** More rows for the plus menu, after its files and skills: what the screen can add, then what it can switch. */
+    addItems?: AddItem[];
+    addSwitches?: AddItem[];
+    /** What is on for this message or chat, beside the plus. */
+    chips?: ReactNode;
+    /** How GAIA answers, under the box: permission, model, size, context, cost. */
+    status?: ReactNode;
+    /** A box in the middle of the page: `around` holds what moves with it as it grows. */
+    centredIn?: RefObject<HTMLElement | null>;
     /** Up-arrow in an empty box: open the last sent message for editing. */
     onEditLast?: () => void;
 }
@@ -65,12 +76,14 @@ export { MAX_MESSAGE_CHARS };
 
 export function Composer({
     value, onChange, onSubmit, onStop, streaming = false, stopping = false, queueWhileStreaming = false, answering = false, disabledReason, attachments,
-    placeholder, autoFocus, inputRef, leftControls, rightControls, onEditLast,
+    placeholder, autoFocus, inputRef, preparing = false, addItems, addSwitches, chips, status, centredIn, onEditLast,
 }: ComposerProps) {
     const t = useT();
     const ownRef = useRef<HTMLTextAreaElement | null>(null);
     const textareaRef = inputRef ?? ownRef;
     const fileRef = useRef<HTMLInputElement>(null);
+    const boxRef = useRef<HTMLDivElement>(null);
+    useSmoothGrow(boxRef, centredIn ? 0.5 : 1, centredIn);
     const [largePaste, setLargePaste] = useState<LargePaste | null>(null);
     const disabled = !!disabledReason;
     const hasContent = value.trim().length > 0 || attachments.hasUploaded;
@@ -81,7 +94,7 @@ export function Composer({
     // A refused file would silently vanish on send, so it must be removed first.
     const refused = attachments.attachments.filter((a) => a.error);
     const refusedNames = refused.map((a) => a.name).join(', ');
-    const canSend = !disabled && (!streaming || queueWhileStreaming) && !attachments.uploading && hasContent && !tooLong && !refusedNames && !chipsBlock;
+    const canSend = !disabled && !preparing && (!streaming || queueWhileStreaming) && !attachments.uploading && hasContent && !tooLong && !refusedNames && !chipsBlock;
     const offerPaste = largePaste !== null
         && value.slice(largePaste.start, largePaste.start + largePaste.text.length) === largePaste.text;
 
@@ -127,10 +140,23 @@ export function Composer({
         textareaRef.current?.focus();
     }, [onChange, textareaRef, value, skillMenu.word]);
 
-    // The skill that runs on send, marked in the text like Claude Code marks it.
-    const skills = useInstalledSkills(namesASkill(value));
-    const command = useMemo(() => (skills ? findSkillCommand(value, skills) : null), [value, skills]);
-    const commandSkill = command ? skills?.get(command.name) : undefined;
+    const openSkills = useCallback(() => {
+        const at = textareaRef.current?.selectionStart ?? value.length;
+        const slash = at === 0 || /\s/.test(value[at - 1]) ? '/' : ' /';
+        placeCaret.current = at + slash.length;
+        onChange(value.slice(0, at) + slash + value.slice(at));
+    }, [onChange, textareaRef, value]);
+    const focusBox = useCallback(() => textareaRef.current?.focus(), [textareaRef]);
+
+    // The skill or built-in command that runs on send, marked in the text.
+    const hasSlash = namesASkill(value);
+    const skills = useInstalledSkills(hasSlash);
+    const allCommands = useMemo(
+        () => (hasSlash ? mergeWithBuiltinCommands(skills, !!browserPaneApi(), (key) => t(key)) : null),
+        [hasSlash, skills, t],
+    );
+    const command = useMemo(() => (allCommands ? findSkillCommand(value, allCommands) : null), [value, allCommands]);
+    const commandSkill = command ? allCommands?.get(command.name) : undefined;
     const mirrorRef = useRef<HTMLDivElement>(null);
     const [tipAt, setTipAt] = useState<TipAnchor | null>(null);
     const hideTip = useCallback(() => setTipAt(null), []);
@@ -226,28 +252,36 @@ export function Composer({
         attachments.addFiles(Array.from(e.dataTransfer.files));
     }, [attachments]);
 
+    const attach: AddItem = {
+        key: 'files', Icon: Paperclip, label: t('composer.attach'), note: t('composer.attachNote'), leaves: true,
+        onPick: () => fileRef.current?.click(),
+    };
+    const useSkill: AddItem = {
+        key: 'skill', Icon: BookOpen, label: t('composer.useSkill'), note: t('composer.useSkillNote'), onPick: openSkills,
+    };
+    // One button in one place: it sends, queues, answers or stops, and its word says which.
+    const queues = streaming && queueWhileStreaming && hasContent;
+    const stopWord = stopping ? t('composer.stopping') : t('composer.stop');
+    // The second click of a double-click on Send lands on what is Stop by then.
+    const stop = (e: React.MouseEvent) => { if (e.detail <= 1) onStop?.(); };
+
     return (
+        <div className="composer-stack">
         <div
+            ref={boxRef}
             className={`composer${disabled ? ' composer-disabled' : ''}`}
             onDrop={handleDrop}
             onDragOver={(e) => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); }}
         >
             <ElementChips />
-            <AnimatedRows
-                as="ul"
-                rowAs="li"
-                kind="fade"
-                className="composer-attachments"
-                containerProps={{ 'aria-label': t('composer.attached') }}
-                items={attachments.attachments}
-                getKey={(a) => a.id}
-                rowClassName={(a) => `composer-attachment${a.error ? ' has-error' : ''}${a.isMedia ? ' is-media' : ''}${a.isImage && a.url ? ' is-image' : ''}`}
-                render={(a) => {
-                    const Icon = attachmentIcon(a);
-                    return (
-                        <>
+            {attachments.attachments.length > 0 && (
+                <ul className="composer-attachments" aria-label={t('composer.attached')}>
+                    {attachments.attachments.map((a) => {
+                        const Icon = attachmentIcon(a);
+                        return (
+                        <li key={a.id} title={a.isImage && a.url ? a.name : undefined} className={`composer-attachment${a.error ? ' has-error' : ''}${a.isMedia ? ' is-media' : ''}${a.isImage && a.url ? ' is-image' : ''}`}>
                             {a.isImage && a.url
-                                ? <img src={a.url} alt="" title={a.name} className="composer-attachment-thumb" />
+                                ? <img src={a.url} alt="" className="composer-attachment-thumb" />
                                 : <Icon size={14} aria-hidden="true" />}
                             <span className="composer-attachment-name" title={a.name} dir="ltr">{middleTruncate(a.name)}</span>
                             {a.uploading && (
@@ -267,10 +301,11 @@ export function Composer({
                             >
                                 <X size={12} />
                             </button>
-                        </>
-                    );
-                }}
-            />
+                        </li>
+                        );
+                    })}
+                </ul>
+            )}
             {offerPaste && (
                 <div className="composer-paste-offer">
                     <span>{t('composer.pasteLines', { n: largePaste.lines })}</span>
@@ -326,32 +361,39 @@ export function Composer({
             </Presence>
             <div className="composer-row">
                 <div className="composer-row-left">
-                    <button
-                        type="button"
-                        className="composer-icon-btn"
-                        onClick={() => fileRef.current?.click()}
-                        disabled={disabled}
-                        aria-label={t('composer.attach')}
-                        title={t('composer.attach')}
-                    >
-                        <Plus size={16} />
-                    </button>
+                    <AddMenu groups={[[attach, ...(addItems ?? []), useSkill], addSwitches ?? []]} disabled={disabled} onPicked={focusBox} />
                     <input
                         ref={fileRef}
                         type="file"
                         multiple
                         hidden
+                        aria-label={t('composer.attach')}
                         onChange={(e) => {
                             if (e.target.files) attachments.addFiles(Array.from(e.target.files));
                             e.target.value = '';
+                            focusBox();
                         }}
                     />
-                    {leftControls}
+                    {chips}
                 </div>
                 <div className="composer-row-right">
-                    {rightControls}
-                    {streaming && queueWhileStreaming && hasContent && (
+                    {queues && (
                         <button
+                            type="button"
+                            className="composer-stop-too"
+                            onClick={stop}
+                            disabled={stopping}
+                            aria-label={t('composer.stop')}
+                            title={stopping ? t('composer.stopping') : t.hint(t('composer.stop'), 'Esc')}
+                        >
+                            <Square size={10} fill="currentColor" aria-hidden="true" />
+                            <span>{stopWord}</span>
+                        </button>
+                    )}
+                    {/* Same key in every state: the button stays put, and keeps its focus. */}
+                    {queues ? (
+                        <button
+                            key="main"
                             type="button"
                             className="composer-send"
                             onClick={onSubmit}
@@ -359,34 +401,41 @@ export function Composer({
                             aria-label={answering ? t('composer.sendAnswer') : t('composer.queue')}
                             title={answering ? t('composer.sendAnswerTitle') : (chipsBlock ?? t('composer.queueTitle'))}
                         >
-                            <ArrowUp size={16} />
+                            <ArrowUp size={16} aria-hidden="true" />
+                            <span className="composer-send-word">{answering ? t('composer.answerWord') : t('composer.queueWord')}</span>
                         </button>
-                    )}
-                    {streaming ? (
+                    ) : streaming ? (
                         <button
+                            key="main"
                             type="button"
                             className="composer-send is-stop"
-                            onClick={onStop}
+                            onClick={stop}
                             disabled={stopping}
                             aria-label={t('composer.stop')}
                             title={stopping ? t('composer.stopping') : t.hint(t('composer.stop'), 'Esc')}
                         >
-                            <Square size={12} fill="currentColor" />
+                            <Square size={11} fill="currentColor" aria-hidden="true" />
+                            <span className="composer-send-word">{stopWord}</span>
                         </button>
                     ) : (
                         <button
+                            key="main"
                             type="button"
                             className="composer-send"
                             onClick={onSubmit}
                             disabled={!canSend}
+                            aria-busy={preparing || undefined}
                             aria-label={t('composer.send')}
                             title={chipsBlock ?? t.hint(t('composer.send'), 'Enter')}
                         >
-                            <ArrowUp size={16} />
+                            {preparing ? <Loader2 size={15} className="spin" aria-hidden="true" /> : <ArrowUp size={16} aria-hidden="true" />}
+                            <span className="composer-send-word">{preparing ? t('composer.sending') : t('composer.send')}</span>
                         </button>
                     )}
                 </div>
             </div>
+        </div>
+        {status && <div className="composer-status">{status}</div>}
         </div>
     );
 }

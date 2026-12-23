@@ -28,8 +28,9 @@ namespace gaia {
 GAIA_API std::optional<std::string> readKeyringSecret(const std::string& service,
                                                       const std::string& username);
 
-/// Resolve a "<service>:<username>" reference as written by `gaia connectors`.
-/// Throws std::runtime_error when it is malformed or holds no secret.
+/// Resolve a "gaia.connections:<connector>:<KEY>" reference as written by
+/// `gaia connectors`. Throws std::runtime_error when it is malformed, names any
+/// other service, or holds no secret.
 GAIA_API std::string resolveKeyringReference(const std::string& reference);
 
 /// A secret GAIA's Python runtime saved under `slot` in service gaia.connections

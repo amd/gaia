@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Cloud, Cpu, HelpCircle, Loader2, RotateCw, ScrollText, Settings } from 'lucide-react';
+import { HelpCircle, Loader2, RotateCw, ScrollText, Settings } from 'lucide-react';
 import { Popover } from './Popover';
 import * as api from '../services/api';
 import { useChatStore } from '../stores/chatStore';
 import { useLogsStore } from '../stores/logsStore';
-import { useModelStore, useInferencePlace, displayModelName, sameModelId } from '../stores/modelStore';
-import { ctxLabel } from './modelMeta';
+import { useModelStore, useInferencePlace, displayModelName, sameModelId, UNKNOWN_PLACE_TITLE } from '../stores/modelStore';
+import { MODE_ICONS, ctxLabel } from './modelMeta';
 import { LocalStatusError } from './LocalStatusError';
 import { useT, type Translate } from '../i18n/useT';
 import { ref, type MessageKey } from '../i18n/registry';
@@ -103,11 +103,11 @@ export function ModelStatusPill() {
         : !systemStatus.lemonade_running
             ? 'stopped'
             : sameModelId(systemStatus.model_loaded, active?.model) ? 'loaded' : 'idle';
-    const Icon = place?.remote ? Cloud : place ? Cpu : HelpCircle;
+    const Icon = place ? MODE_ICONS[place.gateway ? 'gateway' : place.remote ? 'cloud' : 'local'] : HelpCircle;
     const name = active?.model ? displayModelName(active.model) : null;
     const text = [place?.label, name].filter(Boolean).join(' · ') || t('modelStatus.fallbackName');
     const title = !place
-        ? t('modelStatus.unknownPlace')
+        ? UNKNOWN_PLACE_TITLE
         : place.description ?? (place.remote ? t('modelStatus.sentTo', { name: place.label }) : t('modelStatus.runsHere'));
 
     const s = status;

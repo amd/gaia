@@ -332,9 +332,15 @@ def test_a_timed_out_request_is_cancelled_on_the_server(tmp_path):
     try:
         with pytest.raises(TimeoutError):
             transport.send_request("slow")
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline and "cancelled" not in log.read_text():
+        # A server slower to start than the request's timeout has no log yet; it
+        # still reads both lines from the pipe once it is up.
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if _written(log) and "cancelled" in log.read_text():
+                break
             time.sleep(0.05)
+        else:
+            pytest.fail("the server never read the cancellation")
     finally:
         transport.disconnect()
 

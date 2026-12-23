@@ -238,7 +238,6 @@ export const SYSTEM_STATUS = {
     expected_model_loaded: true, download_progress: null, init_state: 'ready',
     init_tasks: [
         { name: 'Checking LLM server', step: 'check_server', status: 'done' },
-        { name: 'Loading ML libraries', step: 'load_libraries', status: 'done' },
         { name: 'Loading AI model', step: 'load_model', status: 'done' },
     ],
     warm_up: { state: 'done', elapsed_seconds: 2.0, prompt_tokens: 1800, cached_tokens: 1800, error: null },
@@ -294,7 +293,7 @@ export async function withAgentPrograms(page: Page, { gaiacpp = 'installed', dow
         : gaiacpp === 'downloadable' ? { ...AGENT_PROGRAMS.programs[1], installed: false, can_download: true }
             // A copy an older installer left on PATH, under a newer app.
             : gaiacpp === 'outdated' ? { ...AGENT_PROGRAMS.programs[1], can_download: true, update_available: true, version: '0.27.0-rc.8', release_version: '0.27.0-rc.10' }
-            : { ...AGENT_PROGRAMS.programs[1], installed: false, size_bytes: null, unavailable_reason: 'this GAIA release has no gaiacpp to download. Use the Python agent, or update GAIA.', unavailable_code: 'no_release' };
+            : { ...AGENT_PROGRAMS.programs[1], installed: false, size_bytes: null, unavailable_reason: 'this GAIA release has no gaiacpp to download. Use the Full-featured agent, or update GAIA.', unavailable_code: 'no_release' };
     const py = gaiapy === 'installed' ? AGENT_PROGRAMS.programs[0] : { ...AGENT_PROGRAMS.programs[0], installed: false, size_bytes: 153_000_000 };
     const listing = { ...AGENT_PROGRAMS, current, running, programs: [py, cpp], download };
     await page.route((url) => url.pathname.startsWith('/api/agent-programs'), async (route) => {
@@ -355,7 +354,7 @@ export const AUTO_LIGHT_16GB = harness('light', {}, {
     auto: true, auto_reason: 'ram', recommended: 'light', recommended_reason: 'ram', ram_gb: 15.6, chat_model: 'Qwen3.5 4B', image_reading_available: true,
 });
 
-/** Settings > Features answering *view*; PUT answers *put* (a status and body). */
+/** Settings > Abilities answering *view*; PUT answers *put* (a status and body). */
 export async function withHarness(page: Page, view: Record<string, unknown>, put: { status: number; json: unknown } = { status: 200, json: view }): Promise<void> {
     await page.route((url) => url.pathname === '/api/harness', (route) =>
         route.request().method() === 'PUT' ? route.fulfill(put) : route.fulfill({ json: view }));
@@ -372,7 +371,7 @@ export const CHAT_CONTEXT_FIT = {
     overhead_measured: true, summaries: { available: true, blocker: null },
 };
 
-/** Settings › Image creation's Reading images: a chat model that reads images, and another reader picked. */
+/** Settings › Models › Image creation's Reading images: a chat model that reads images, and another reader picked. */
 const VISION_PLAN = {
     profile: 'gaia',
     lemonade: { mode: 'gaia', url: 'http://127.0.0.1:13305/api/v1', reachable: true },
@@ -382,6 +381,15 @@ const VISION_PLAN = {
         { id: 'Gemma-4-E4B-it-GGUF', name: 'Gemma 4 E4B (Multimodal)', roles: ['chat', 'vision'], downloaded: true, reads_images: true },
         { id: 'Qwen3-VL-4B-Instruct-GGUF', name: 'Qwen3 VL 4B Instruct', roles: ['vision'], downloaded: true, reads_images: true },
     ],
+};
+
+export const CONTEXT_CAP = {
+    max_context_tokens: null, min: 8192, max: 16777216, options: [32768, 65536, 131072, 262144, 524288, 1048576], note: null,
+};
+
+export const MODEL_THINKING = {
+    model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B (Multimodal)', chosen: null, stale: null,
+    options: ['low', 'high', 'xhigh'],
 };
 
 const ROUTES: Record<string, unknown> = {
@@ -407,7 +415,7 @@ const ROUTES: Record<string, unknown> = {
     },
     'GET /run-modes': runModes('local'),
     'GET /providers/active': { provider: 'local', model: 'Gemma-4-E4B-it-GGUF', label: 'Gemma-4-E4B-it-GGUF · local', remote: false, is_default: true, restore: { status: 'none', message: null } },
-    'GET /providers/local/models': { models: [{ id: 'Gemma-4-E4B-it-GGUF', name: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B', downloaded: true, loaded: true, size_gb: 4.9 }] },
+    'GET /providers/local/models': { models: [{ id: 'Gemma-4-E4B-it-GGUF', name: 'Gemma-4-E4B-it-GGUF', downloaded: true, loaded: true, size_gb: 4.9 }] },
     'GET /onboarding/start': { cards: [], working_folder: { path: '/home/you/projects/gaia', name: 'gaia', gaia_folder: false } },
     [`GET /sessions/${ANSWER_SESSION}/environment`]: {
         session_id: ANSWER_SESSION,
@@ -424,6 +432,9 @@ const ROUTES: Record<string, unknown> = {
     [`GET /chat/performance/${ANSWER_SESSION}`]: CHAT_PERFORMANCE,
     [`GET /chat/context-fit/${ANSWER_SESSION}`]: CHAT_CONTEXT_FIT,
     'GET /providers/local/context': MODEL_CONTEXT,
+    'GET /providers/local/thinking': MODEL_THINKING,
+    'GET /providers/context-cap': CONTEXT_CAP,
+    'GET /gpu-memory': { applies: false },
     // A model on this PC: the composer shows no spending.
     [`GET /spending/chat/${ANSWER_SESSION}`]: {
         paid: false, model: 'Gemma-4-E4B-it-GGUF', price_source: 'list price',
@@ -447,9 +458,13 @@ const ROUTES: Record<string, unknown> = {
     'GET /tunnel/status': { active: false, url: null, token: null, startedAt: null, error: null },
     'GET /mcp/status': { servers: [] },
     'GET /schedules': SCHEDULES,
-    'GET /automations': { automations: [], delivers: true },
+    'GET /automations': { automations: [] },
+    'GET /automations/deliveries': { deliveries: [] },
     'GET /goals/health': { error: null },
+    'GET /memory/health': { damaged: false, path: null, reason: null },
     'GET /documents': DOCUMENTS,
+    // The Documents dialog asks which folders are still being added when it opens.
+    'GET /documents/index-jobs': { jobs: [] },
     // Installed, so no screen shows the "GAIA agent isn't installed" notice unless its test asks.
     'GET /agents': { agents: [{ id: 'gaia', name: 'GAIA', description: '', source: 'installed', conversation_starters: [], models: [] }], total: 1 },
     'GET /connectors': { connectors: [] },
@@ -542,6 +557,18 @@ export async function mockApi(page: Page): Promise<string[]> {
     return unhandled;
 }
 
+/** Another chat's own endpoints, answered as the answer chat's are, with `messages` as its messages. */
+export async function answersLike(page: Page, sessionId: string, messages: unknown): Promise<void> {
+    await page.route((url) => url.pathname.includes(sessionId), (route: Route) => {
+        const url = new URL(route.request().url());
+        const path = url.pathname.replace(/^\/api/, '').split(sessionId).join(ANSWER_SESSION);
+        const key = `${route.request().method()} ${path}`;
+        if (key === `GET /sessions/${ANSWER_SESSION}/messages`) return route.fulfill({ json: messages });
+        if (key in ROUTES) return route.fulfill({ json: ROUTES[key] });
+        return route.fallback();
+    });
+}
+
 /** No flagship agent installed, so the app shows its "GAIA agent isn't installed" notice. */
 export async function withoutFlagship(page: Page): Promise<void> {
     await page.route('**/api/agents', (route) => route.fulfill({ json: { agents: [], total: 0 } }));
@@ -593,15 +620,6 @@ const FIREWORKS_MODELS = [
     { id: 'fireworks.other-model', context_length: 65536, downloaded: true, labels: [], rank: null, note: null, evidence: null, price: null },
 ];
 
-export const CONTEXT_CAP = {
-    max_context_tokens: null, min: 8192, max: 16777216, options: [32768, 65536, 131072, 262144, 524288, 1048576], note: null,
-};
-
-export const MODEL_THINKING = {
-    model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B (Multimodal)', chosen: null, stale: null,
-    options: ['low', 'high', 'xhigh'],
-};
-
 export const FAILED_LINK_CHECK = {
     ok: false, url: 'https://huggingface.co/unsloth/flint-GGUF',
     checks: [
@@ -612,7 +630,7 @@ export const FAILED_LINK_CHECK = {
     warnings: ['This repository has no license file.'], variants: [],
 };
 
-/** Settings > Model with `models` on the Local tab; every other answer stays as in ROUTES. */
+/** Settings > Models > Model provider with `models` on the Local tab; every other answer stays as in ROUTES. */
 /** What serves everything but chat; Cloud says why each stays on this PC. */
 function runModeCapabilities(cloud: boolean): unknown[] {
     const NAMES: Record<string, string> = {
@@ -747,7 +765,7 @@ const connector = (id: string, display_name: string, type: string, over: Record<
     default_scopes: [], available_scopes: [], mcp_env_keys: [], oauth_setup_fields: [], supports_device_code: false, ...over,
 });
 
-export const CONNECTORS = [
+const CONNECTORS = [
     connector('google', 'Google', 'oauth_pkce', {
         configured: true, account_id: 'someone.with.a.long.address@example.com',
         description: 'Connect GAIA to your Google account for Gmail, Calendar, Drive, and more.',
@@ -774,8 +792,8 @@ export async function withConnectors(
     extra: Record<string, unknown> = {},
 ): Promise<void> {
     const answers: Record<string, unknown> = {
-        'GET /connectors': { connectors },
         ...extra,
+        'GET /connectors': { connectors },
         'GET /connectors/agent-mcps': {
             agent_mcps: [{ agent_id: 'reports', agent_name: 'Reports', server_name: 'warehouse', command: 'uvx', args: ['warehouse-mcp', '--read-only'], disabled: false, config_path: 'C:\\Users\\you\\.gaia\\agents\\reports\\mcp_servers.json' }],
         },
@@ -804,7 +822,7 @@ const DISCORD_BOT = {
     bot_profile_url: 'https://discord.com/users/1300000000000000002',
 };
 
-/** Settings > Messaging, one answer per Discord bridge state. */
+/** Settings > Connectors > Messaging, one answer per Discord bridge state. */
 export const DISCORD_STATES: Record<string, Record<string, unknown>> = {
     none: DISCORD_BASE,
     pairing: { ...DISCORD_BASE, ...DISCORD_BOT, state: 'pairing', pairing_code: 'K7QX4M9P', pairing_expires_at: 1e10, detail: 'DM the code to the bot to pair it with your Discord account.' },
@@ -822,7 +840,7 @@ const AT_ISO = (minutesAgo: number) => new Date(NOW.getTime() - minutesAgo * 60_
 const IPAD = { id: 'dev-ipad', name: "Someone's iPad Pro with a rather long name", platform: 'ipados', status: 'allowed', created_at: AT_ISO(9000), last_seen_at: AT_ISO(1500), expires_at: null };
 const PHONE = { id: 'dev-phone', name: 'هاتف سارة', platform: 'ios', status: 'pending', created_at: AT_ISO(1), last_seen_at: null, expires_at: new Date(NOW.getTime() + 9 * 60_000).toISOString() };
 
-/** Settings > Phones and tablets, one answer per state the pane shows. */
+/** Settings > Connectors > Phones and tablets, one answer per state the pane shows. */
 export const DEVICE_STATES: Record<string, { status: Record<string, unknown>; devices: unknown[] }> = {
     off: { status: { ...DEVICE_STATUS_BASE, listening: false }, devices: [] },
     empty: { status: DEVICE_STATUS_BASE, devices: [] },
@@ -864,7 +882,7 @@ const AUTOMATION = {
     prompt: '', say: '', check: '', quiet: '', days: '', failures: 0,
 };
 
-/** Settings > Automations: one of each kind, a paused one and a failing check. */
+/** Settings > Abilities > Automations: one of each kind, a paused one and a failing check. */
 export const AUTOMATIONS = [
     { ...AUTOMATION, id: 'a1b2c3d4', name: 'Inbox digest', kind: 'summary', every_seconds: 86400, next_at: AT + 61200, prompt: 'Summarize what landed in my inbox overnight and flag anything that needs a reply today.', days: 'mon,tue,wed,thu,fri' },
     { ...AUTOMATION, id: 'e5f6a7b8', name: 'Heartbeat', kind: 'alert', heartbeat: true, every_seconds: 1800, next_at: AT + 1200, prompt: 'Check my calendar, my inbox and CI on main. Only message me if something needs me.', quiet: '22:00-07:00' },
@@ -874,8 +892,8 @@ export const AUTOMATIONS = [
     { ...AUTOMATION, id: 'b4b4b4b4', name: 'Mount Rainier weekend weather window for a two-day climb', kind: 'alert', paused: true, every_seconds: 21600, next_at: AT + 3600, prompt: 'Tell me when a two-day window opens with low wind and no storms.' },
 ];
 
-export async function withAutomations(page: Page, automations: unknown[], delivers: boolean | null = true): Promise<void> {
-    await page.route('**/api/automations', (route) => route.fulfill({ json: { automations, delivers } }));
+export async function withAutomations(page: Page, automations: unknown[]): Promise<void> {
+    await page.route('**/api/automations', (route) => route.fulfill({ json: { automations } }));
 }
 
 /** The desktop app's backend as services/backend-supervisor.cjs reports it; no apiBase, so requests stay mocked. */
@@ -911,7 +929,7 @@ export async function withDesktopBridges(
             }),
             gaiaUpdater: {
                 getStatus: readError ? async () => { throw new Error(readError); } : same, check: same, onStatusChange: () => () => {}, listReleases: async () => [], installVersion: same,
-                resumeUpdates: same, markSetupWorked: same, setUpdateMode: same, skipUpdate: same, setIncludePrereleases: same, downloadUpdate: same, restart: same,
+                resumeUpdates: same, setUpdateMode: same, skipUpdate: same, setIncludePrereleases: same, downloadUpdate: same, restart: same,
             },
         });
     }, { state: update, host, running: BACKEND_RUNNING, readError: statusReadError ?? null });

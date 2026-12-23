@@ -38,7 +38,7 @@
     background: var(--accent-green);
     color: var(--text-inverse);
     font-size: 11px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     cursor: pointer;
     transition: opacity var(--duration-fast) var(--ease);
 }
@@ -46,25 +46,19 @@
     opacity: 0.88;
 }
 
-/* A 24px target drawn as 20px: the padding takes the tap, the margin keeps the row's spacing. */
 .connector-retry-banner__dismiss {
     flex-shrink: 0;
-    box-sizing: border-box;
-    width: 24px;
-    height: 24px;
-    margin: -2px;
-    padding: 2px;
+    width: 20px;
+    height: 20px;
     line-height: 1;
     border: none;
     background: transparent;
-    background-clip: content-box;
     color: var(--text-muted);
     font-size: 16px;
     cursor: pointer;
-    border-radius: calc(var(--radius-sm) + 2px);
+    border-radius: var(--radius-sm);
 }
-
 .connector-retry-banner__dismiss:hover {
     color: var(--text-primary);
-    background-color: var(--bg-hover);
+    background: var(--bg-hover);
 }

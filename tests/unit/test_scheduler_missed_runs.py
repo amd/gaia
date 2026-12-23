@@ -141,6 +141,8 @@ async def test_a_pc_that_sleeps_through_a_run_reports_it_on_waking(db, monkeypat
     clock = {"now": datetime(2026, 10, 18, 8, 0, tzinfo=timezone.utc)}
     monkeypatch.setattr(scheduler_module, "_utcnow", lambda: clock["now"])
     monkeypatch.setattr(scheduler_module, "WAKE_CHECK_SECONDS", 0.02)
+    # Counting starts before the frozen clock, not before today's date.
+    db.set_setting(MISSED_SINCE, (clock["now"] - timedelta(days=60)).isoformat())
     config = parse_schedule_input("daily at 9am")
     config.timezone = "UTC"
     _row(

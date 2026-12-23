@@ -6,12 +6,10 @@ import { createPortal } from 'react-dom';
 import { Loader2, X } from 'lucide-react';
 import * as api from '../services/api';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
-import { useDialogFocus } from '../hooks/useDialogFocus';
 import { useFocusTrap } from '../hooks/useFocusTrap';
-import type { FileDiff, TurnChanges } from '../types/changes';
-import { requestErrorParam } from '../utils/requestErrors';
-import { isolate, type MessageKey, type Param } from '../i18n/registry';
 import { useT, type Translate } from '../i18n/useT';
+import type { MessageKey } from '../i18n/types';
+import type { FileDiff, TurnChanges } from '../types/changes';
 import { DiffCard } from './render/DiffCard';
 
 const CHANGE_LABEL: Record<FileDiff['change'], MessageKey> = {
@@ -21,7 +19,7 @@ const CHANGE_LABEL: Record<FileDiff['change'], MessageKey> = {
 };
 
 function note(file: FileDiff, t: Translate): string | undefined {
-    const sizes = { before: isolate(String(file.before_size), 'ltr'), after: isolate(String(file.after_size), 'ltr') };
+    const sizes = { before: file.before_size, after: file.after_size };
     if (file.too_large) return t('changes.tooLarge', sizes);
     if (file.binary) return t('changes.binary', sizes);
     if (file.truncated) return t('changes.truncated');
@@ -36,17 +34,16 @@ export function ChangesReview({ sessionId, turn, onClose }: {
 }) {
     const t = useT();
     const [files, setFiles] = useState<FileDiff[] | null>(null);
-    const [error, setError] = useState<Param | null>(null);
+    const [error, setError] = useState<string | null>(null);
     useEscapeToClose(true, onClose);
     const dialogRef = useRef<HTMLDivElement>(null);
     useFocusTrap(dialogRef, true);
-    useDialogFocus(dialogRef, true);
 
     useEffect(() => {
         let live = true;
         api.getTurnDiff(sessionId, turn.turn_id).then(
             (res) => { if (live) setFiles(res.files); },
-            (err: unknown) => { if (live) setError(requestErrorParam(err)); },
+            (err: unknown) => { if (live) setError(err instanceof Error ? err.message : String(err)); },
         );
         return () => { live = false; };
     }, [sessionId, turn.turn_id]);
@@ -63,12 +60,7 @@ export function ChangesReview({ sessionId, turn, onClose }: {
                     </button>
                 </div>
                 <div className="modal-body changes-review-body">
-                    {error && (
-                        <div className="settings-error" role="alert">
-                            <p>{t('mobileApp.changes.loadFailedNoReason')}</p>
-                            {typeof error === 'object' ? <p>{t(error.ref, error.params)}</p> : <p dir="ltr">{error}</p>}
-                        </div>
-                    )}
+                    {error && <p className="settings-error" role="alert">{t('changes.loadFailed', { error })}</p>}
                     {!files && !error && (
                         <p className="changes-review-loading"><Loader2 size={13} className="spin" /> {t('changes.loading')}</p>
                     )}

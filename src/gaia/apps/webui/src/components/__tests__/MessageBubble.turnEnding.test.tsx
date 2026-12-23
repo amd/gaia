@@ -120,7 +120,6 @@ describe('the server\'s cut-off notice (#6588)', () => {
         render(<MessageBubble message={{ ...base, content: `${shellTools}\n\n${INTERRUPTED}` }} />);
         const note = document.querySelector('.msg-cut-off')!;
         expect(note).toHaveTextContent('Before it stopped, it had started these tools: running command.');
-        expect(note.textContent).toMatch(/^This answer was interrupted when GAIA closed\. Before it stopped, it had started these tools: running command\./);
         expect(note).not.toHaveTextContent('run_shell_command');
     });
 

@@ -175,6 +175,15 @@ async def test_oauth_pkce_disconnect_clears_activations(
     # connector before writing (#915).
     register_ephemeral_spec(spec)
 
+    from gaia.connectors.store import save_connection
+
+    save_connection(
+        provider=spec.oauth_provider_ref or spec.id,
+        account_email="alice@example.com",
+        refresh_token="rt",
+        scopes=["scope.read"],
+        client_id_hash="h",
+    )
     grant_agent(spec.id, "agent-A", ["scope.read"])
     activate_agent(spec.id, "agent-A")
     activate_agent(spec.id, "agent-B")

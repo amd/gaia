@@ -23,6 +23,12 @@ def test_gaia_daemon_home_still_wins(tmp_path, monkeypatch):
     assert paths.host_dir() == tmp_path / "daemon"
 
 
+def test_a_blank_gaia_daemon_home_is_unset(tmp_path, monkeypatch):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+    monkeypatch.setenv("GAIA_DAEMON_HOME", "   ")
+    assert paths.host_dir() == tmp_path / "host"
+
+
 def test_without_either_it_is_the_users_gaia_dir(monkeypatch):
     monkeypatch.delenv("GAIA_DAEMON_HOME", raising=False)
     monkeypatch.delenv("GAIA_HOME", raising=False)

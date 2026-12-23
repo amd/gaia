@@ -18,19 +18,19 @@
       }
     },
     "jest": {
-      "commit": "9cf0581129633db08638b637a80076bc80a5e3f2",
-      "run_id": 49083501833,
+      "commit": "b38070e69679877ff50cc452d8bf5b023da1e0b5",
+      "run_id": 50620260131,
       "areas": {
         "webui/electron": {
-          "percent": 68.91,
-          "lines": 5220,
-          "covered": 3597
+          "percent": 70.2,
+          "lines": 5251,
+          "covered": 3686
         }
       }
     },
     "python": {
-      "commit": "5ec903064787144719c4947bccaf8973beb32679",
-      "run_id": 49132190139,
+      "commit": "136a45d56d97fe3eebfda15fa50fc5e4abb9b76a",
+      "run_id": 50526593019,
       "areas": {
         "hub/agents/gaia/python": {
           "percent": 58.09,
@@ -38,9 +38,9 @@
           "covered": 4933
         },
         "src/gaia/agents": {
-          "percent": 91.65,
-          "lines": 51047,
-          "covered": 46785
+          "percent": 91.79,
+          "lines": 52024,
+          "covered": 47754
         },
         "src/gaia/installer": {
           "percent": 91.46,
@@ -48,35 +48,35 @@
           "covered": 3738
         },
         "src/gaia/llm": {
-          "percent": 91.84,
-          "lines": 14907,
-          "covered": 13690
+          "percent": 92.01,
+          "lines": 15610,
+          "covered": 14362
         },
         "src/gaia/other": {
-          "percent": 85.36,
-          "lines": 71976,
-          "covered": 61440
+          "percent": 85.82,
+          "lines": 73509,
+          "covered": 63082
         },
         "src/gaia/rag": {
-          "percent": 89.93,
-          "lines": 3596,
-          "covered": 3234
+          "percent": 90.19,
+          "lines": 3719,
+          "covered": 3354
         },
         "src/gaia/ui": {
-          "percent": 92.33,
-          "lines": 29601,
-          "covered": 27332
+          "percent": 92.72,
+          "lines": 29905,
+          "covered": 27728
         }
       }
     },
     "vitest": {
-      "commit": "e8d84e80bcdcbcc944c07aaea9db6b368aca64b3",
-      "run_id": 49069185611,
+      "commit": "73cade311385ae85e0d4e6d8b1d39b71b2e68934",
+      "run_id": 50639042341,
       "areas": {
         "webui/renderer": {
-          "percent": 90.87,
-          "lines": 23311,
-          "covered": 21183
+          "percent": 91.28,
+          "lines": 24874,
+          "covered": 22704
         }
       }
     }

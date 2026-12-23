@@ -3,7 +3,7 @@
 
 /** A message typed while GAIA answers is shown, offered to the running reply, and otherwise answered next. */
 
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatView, QUEUE_BUSY_WAIT_MS } from '../ChatView';
 import { useChatStore } from '../../stores/chatStore';
@@ -120,7 +120,7 @@ describe('messages typed during a reply', () => {
         expect(streams).toHaveLength(3);
         const answers = useChatStore.getState().messages.filter((m) => m.role === 'assistant').map((m) => m.content);
         expect(answers).toEqual(['ONE', 'TWO', 'THREE']);
-        await waitFor(() => expect(screen.queryByLabelText('Messages waiting to send')).toBeNull());
+        expect(screen.queryByLabelText('Messages waiting to send')).toBeNull();
     });
 
     it('go to the running reply only when the user asks, and show once it reads them', async () => {
@@ -141,7 +141,7 @@ describe('messages typed during a reply', () => {
             current().onAgentEvent({ type: 'followup_taken', text: 'also check the totals' } as StreamEvent);
         });
         expect(userBubbles()).toEqual(['first question', 'also check the totals']);
-        await waitFor(() => expect(screen.queryByLabelText('Messages waiting to send')).toBeNull());
+        expect(screen.queryByLabelText('Messages waiting to send')).toBeNull();
         expect(streams).toHaveLength(1);
     });
 
@@ -154,7 +154,7 @@ describe('messages typed during a reply', () => {
             fireEvent.click(screen.getByText('Add to this reply'));
         });
         expect(screen.getByText("Can't add to this reply; it will send when the reply ends.")).toBeTruthy();
-        await waitFor(() => expect(screen.queryByText('Queued. Sends when this reply ends.')).toBeNull());
+        expect(screen.queryByText('Queued. Sends when this reply ends.')).toBeNull();
 
         await act(async () => {
             current().onDone({ type: 'done', content: 'answer one', message_id: 2 } as StreamEvent);
@@ -170,7 +170,7 @@ describe('messages typed during a reply', () => {
         await type('second');
 
         expect(screen.getByText('Queued. Sends when this reply ends.')).toBeTruthy();
-        await waitFor(() => expect(screen.queryByText('Add to this reply')).toBeNull());
+        expect(screen.queryByText('Add to this reply')).toBeNull();
 
         // The next reply starts fresh and may take them.
         await act(async () => {
@@ -195,6 +195,34 @@ describe('messages typed during a reply', () => {
         expect(mockedApi.sendMessageStream.mock.calls[1][1]).toBe('late addition');
     });
 
+    it('go back into the box to be edited, ahead of what is typed there', async () => {
+        await startTurn();
+        await type('second');
+        await type('third');
+        fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'half a thought' } });
+        await act(async () => {
+            fireEvent.click(screen.getByRole('button', { name: 'Edit queued message: second' }));
+        });
+        expect(screen.getByLabelText('Message')).toHaveProperty('value', 'second\n\nhalf a thought');
+        expect(screen.getByLabelText('Message')).toHaveFocus();
+        expect(screen.queryByRole('button', { name: 'Edit queued message: second' })).toBeNull();
+        expect(screen.getByRole('button', { name: 'Edit queued message: third' })).toBeInTheDocument();
+
+        await act(async () => {
+            current().onDone({ type: 'done', content: 'answer one', message_id: 2 } as StreamEvent);
+        });
+        expect(mockedApi.sendMessageStream.mock.calls[1][1]).toBe('third');
+    });
+
+    it('come back for editing, last first, on the up arrow in an empty box', async () => {
+        await startTurn();
+        await type('second');
+        await type('third');
+        await act(async () => { fireEvent.keyDown(screen.getByLabelText('Message'), { key: 'ArrowUp' }); });
+        expect(screen.getByLabelText('Message')).toHaveProperty('value', 'third');
+        expect(screen.getByRole('button', { name: 'Edit queued message: second' })).toBeInTheDocument();
+    });
+
     it('go back into the composer when the user stops the reply', async () => {
         await startTurn();
         await type('never mind this');
@@ -207,7 +235,7 @@ describe('messages typed during a reply', () => {
         });
         expect(streams).toHaveLength(1);
         expect(screen.getByLabelText('Message')).toHaveProperty('value', 'never mind this');
-        await waitFor(() => expect(screen.queryByLabelText('Messages waiting to send')).toBeNull());
+        expect(screen.queryByLabelText('Messages waiting to send')).toBeNull();
     });
 
     it('wait and try again when the chat is still busy, instead of turning into an error', async () => {

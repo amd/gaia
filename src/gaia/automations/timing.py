@@ -166,12 +166,45 @@ def in_quiet_hours(quiet: str, local: datetime) -> bool:
     return minute >= start or minute < end
 
 
+def quiet_end(quiet: str, local: datetime) -> datetime:
+    """When the *quiet* hours that hold *local* end; *local* itself outside them."""
+    if not in_quiet_hours(quiet, local):
+        return local
+    _, end = parse_quiet(quiet)
+    if end == 23 * 60 + 59:
+        end = 24 * 60
+    midnight = local.replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0)
+    ends = midnight + timedelta(minutes=end)
+    if ends <= local.replace(tzinfo=None):
+        ends += timedelta(days=1)
+    return _local(ends)
+
+
 def next_slot(slot: float, every: int) -> float:
     """*slot* plus *every* seconds; whole days are counted on the local clock."""
     if every % 86400:
         return slot + every
     wall = datetime.fromtimestamp(slot) + timedelta(days=every // 86400)
     return wall.timestamp()
+
+
+def on_allowed_day(slot: float, every: int, days: str) -> float:
+    """The first slot from *slot* on that falls on one of *days*.
+
+    A repeat that never lands on one (weekly from a Saturday, mon-fri) moves
+    day by day instead, so it still runs."""
+
+    def allowed(at: float) -> bool:
+        return day_allowed(days, datetime.fromtimestamp(at).astimezone())
+
+    week = 7 * 86400
+    for step, tries in ((every, max(7, week // every + 1)), (86400, 7)):
+        at = slot
+        for _ in range(tries):
+            if allowed(at):
+                return at
+            at = next_slot(at, step)
+    return slot  # Only hand-edited days match nothing; take_due skips those.
 
 
 def format_interval(seconds: int) -> str:

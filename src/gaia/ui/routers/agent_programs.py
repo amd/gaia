@@ -20,6 +20,7 @@ from fastapi.concurrency import run_in_threadpool
 from gaia.daemon.sidecars import fetch, gaiacpp_fetch
 from gaia.daemon.sidecars import platform as plat
 from gaia.daemon.sidecars.errors import (
+    KIND_CUSTOM_BUILD,
     KIND_NO_RELEASE,
     IntegrityError,
     PlatformError,
@@ -78,10 +79,12 @@ def _measure() -> None:
         values[fetch.NATIVE_FLAGSHIP] = gaiacpp_fetch.download_info().size
         reasons[fetch.NATIVE_FLAGSHIP] = None
     except PlatformError as e:
-        logger.warning("agent programs: gaiacpp cannot be downloaded: %s", e)
+        # A build from source has no download: expected, so not a warning.
+        log = logger.info if e.kind == KIND_CUSTOM_BUILD else logger.warning
+        log("agent programs: gaiacpp cannot be downloaded: %s", e)
         values[fetch.NATIVE_FLAGSHIP] = None
         reasons[fetch.NATIVE_FLAGSHIP] = str(e)
-        code = KIND_NO_RELEASE if e.kind == KIND_NO_RELEASE else None
+        code = e.kind if e.kind in (KIND_NO_RELEASE, KIND_CUSTOM_BUILD) else None
     except IntegrityError as e:
         logger.warning("agent programs: gaiacpp cannot be verified: %s", e)
         values[fetch.NATIVE_FLAGSHIP] = None
@@ -227,6 +230,7 @@ def _listing() -> Dict[str, Any]:
                 "unavailable_code": None,
                 "version": None,
                 "release_version": None,
+                "from_checkout": False,
             },
             {
                 "id": fetch.NATIVE_FLAGSHIP,
@@ -246,6 +250,8 @@ def _listing() -> Dict[str, Any]:
                     _installed_version(native_path) if native_path is not None else None
                 ),
                 "release_version": gaiacpp_fetch.release_version(),
+                "from_checkout": native_path is not None
+                and native_path in fetch.checkout_native_flagships(),
             },
         ],
         "download": _job_view(),

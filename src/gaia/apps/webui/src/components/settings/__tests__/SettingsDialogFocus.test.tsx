@@ -14,6 +14,8 @@ vi.mock('../GeneralSettings', () => ({
     GeneralSettings: () => <button type="button">Last in pane</button>,
 }));
 
+vi.mock('../AboutSettings', () => ({ AboutSettings: () => null }));
+
 beforeEach(() => {
     useChatStore.setState({ settingsSection: 'general' });
 });
@@ -23,7 +25,7 @@ describe('SettingsDialog focus', () => {
         const user = userEvent.setup();
         render(
             <>
-                <SettingsDialog />
+                <SettingsDialog onUseSkill={vi.fn()} />
                 <div role="separator" tabIndex={0} aria-label="Resize sidebar" />
             </>,
         );

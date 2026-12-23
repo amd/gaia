@@ -139,7 +139,7 @@ describe('chat actions that fail say so', () => {
             fireEvent.drop(container.querySelector('.task-view')!, { dataTransfer: { files: [new File(['x'], 'report.pdf')] } });
         });
         const alert = await screen.findByRole('alert');
-        expect(alert).toHaveTextContent("Couldn't add report.pdf to your documents: The document library is turned off under Settings › Features.");
+        expect(alert).toHaveTextContent("Couldn't add report.pdf to your documents: The document library is turned off under Settings › Abilities › Features.");
         expect(alert).not.toHaveTextContent('Server sentence');
         expect(ensureModel).not.toHaveBeenCalled();
     });
@@ -162,7 +162,7 @@ describe('chat actions that fail say so', () => {
 
         rename('Trip plan');
         await waitFor(() => expect(useChatStore.getState().sessions[0].title).toBe('Trip plan'));
-        await waitFor(() => expect(screen.queryByText(/Couldn't rename/)).not.toBeInTheDocument());
+        expect(screen.queryByText(/Couldn't rename/)).not.toBeInTheDocument();
     });
 
     it('a private-mode toggle that works clears an earlier failure', async () => {
@@ -177,7 +177,7 @@ describe('chat actions that fail say so', () => {
 
         fireEvent.click(screen.getByRole('button', { name: 'Turn on private chat' }));
         await waitFor(() => expect(useChatStore.getState().sessions[0].private).toBe(true));
-        await waitFor(() => expect(screen.queryByText(/Couldn't change private mode/)).not.toBeInTheDocument());
+        expect(screen.queryByText(/Couldn't change private mode/)).not.toBeInTheDocument();
     });
 
     it('a rename that works shows no error', async () => {

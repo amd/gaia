@@ -85,7 +85,7 @@ describe('SettingsDialog with a broken section', () => {
         render(
             <>
                 <p>open chat</p>
-                <SettingsDialog />
+                <SettingsDialog onUseSkill={vi.fn()} />
             </>,
         );
         expect(screen.getByRole('alert')).toHaveTextContent('Something went wrong');
@@ -94,7 +94,8 @@ describe('SettingsDialog with a broken section', () => {
             '[ErrorBoundary] settings.general failed to render:', expect.any(Error), expect.any(String),
         );
 
-        fireEvent.click(screen.getByRole('button', { name: 'Agent & model' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Models' }));
+        fireEvent.click(screen.getByRole('button', { name: /^Model provider/ }));
         expect(screen.getByText('model pane')).toBeInTheDocument();
         expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });

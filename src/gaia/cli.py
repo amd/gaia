@@ -46,7 +46,6 @@ from gaia.mcp.ports import (
     TELEGRAM_HEALTH_PORT,
     TUI_MCP_PORT,
 )
-from gaia.perf_analysis import run_perf_visualization
 from gaia.ports import (
     AGENT_UI_PORT,
     API_SERVER_PORT,
@@ -482,6 +481,75 @@ def resolve_effective_device(
     return effective_device
 
 
+def device_chat_model(device: str) -> str:
+    """The chat model a run on *device* loads when no ``--model`` was passed.
+
+    GPU and CPU run this PC's chat model (``default_model``, the pick
+    ``gaia init`` saved). The NPU runs that pick when it is an NPU model, else
+    the NPU default. A saved NPU pick asked to run on llama.cpp runs its GPU
+    twin, or Gemma when it has none.
+    """
+    from gaia.agents.registry import DEFAULT_DEVICE_CONFIGS
+    from gaia.llm.lemonade_client import NPU_TWINS, runs_on_npu
+
+    model = resolve_local_chat_model()
+    if device == "npu":
+        if runs_on_npu(model):
+            return model
+        return next(dc.model for dc in DEFAULT_DEVICE_CONFIGS if dc.device == "npu")
+    if runs_on_npu(model):
+        gpu_twins = {npu: gpu for gpu, npu in NPU_TWINS.items()}
+        return gpu_twins.get(model, DEFAULT_MODEL_NAME)
+    return model
+
+
+def check_cpu_device_offered() -> None:
+    """Refuse ``--device cpu`` unless llama.cpp's CPU backend is what loads.
+
+    CPU isn't a backend GAIA has tested, so it is offered only once the user
+    chose it (``llamacpp_backend cpu``, set behind ``experimental_backends``).
+    Without that the model would load on the GPU while the run claimed CPU.
+    """
+    from gaia.config import GaiaConfig, GaiaConfigError
+
+    try:
+        config = GaiaConfig.load()
+    except GaiaConfigError as e:
+        print(f"❌ {e}", file=sys.stderr)
+        sys.exit(1)
+    if config.llamacpp_backend == "cpu":
+        return
+    steps = "`gaia config set llamacpp_backend cpu`"
+    if not config.experimental_backends:
+        steps = "`gaia config set experimental_backends true`, then " + steps
+    print(
+        "❌ --device cpu runs llama.cpp on the CPU, a backend GAIA hasn't tested, "
+        "so it is off. Run without --device to use this PC's chat model, or "
+        "--device npu on a Ryzen AI PC. To try the CPU anyway, run "
+        f"{steps} (see https://amd-gaia.ai/docs/guides/npu#device-selection).",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+
+def resolve_device_run(device: str, device_was_explicit: bool, log) -> tuple:
+    """``(device, model)`` a ``--device`` run lands on, after a hardware probe.
+
+    An explicit NPU that isn't there exits (``resolve_effective_device``); an
+    unreachable Lemonade skips the probe, and the load reports it instead.
+    """
+    try:
+        devices = LemonadeClient(verbose=False).get_system_info().get("devices", {})
+        device = resolve_effective_device(device, device_was_explicit, devices)
+    except LemonadeClientError as probe_err:
+        # A reachable but broken server (4xx/5xx, 401) must not let an
+        # explicit --device through unchecked.
+        if not _probe_error_is_unreachable(probe_err):
+            raise
+        log.debug("Device probe skipped (Lemonade not reachable yet): %s", probe_err)
+    return device, device_chat_model(device)
+
+
 def _gaia_cli_client_params(kwargs: dict) -> dict:
     """Keep only the kwargs that ``GaiaCliClient.__init__`` accepts.
 
@@ -516,41 +584,21 @@ async def async_main(action, **kwargs):
         "prompt": "minimal",  # Basic prompts use minimal profile
         "chat": "chat",
         "talk": "talk",
-        "stats": "minimal",
     }
 
-    # `gaia prompt --device npu` must run the NPU twin, not the GPU default
-    # (#3827): map an explicit --device to its device config's model the same
-    # way `gaia chat` does. An explicit --device fails loudly when the
-    # hardware isn't available, per the NPU guide's fallback behaviour; an
+    if action in ("prompt", "chat") and kwargs.get("device") == "cpu":
+        check_cpu_device_offered()
+
+    # An explicit --device fails loudly when the hardware isn't there, and an
     # explicit --model always wins.
     if (
         action == "prompt"
         and kwargs.get("device") is not None
         and kwargs.get("model") is None
     ):
-        from gaia.agents.registry import DEFAULT_DEVICE_CONFIGS
-
-        try:
-            _prompt_devices = (
-                LemonadeClient(verbose=False).get_system_info().get("devices", {})
-            )
-            kwargs["device"] = resolve_effective_device(
-                kwargs["device"], True, _prompt_devices
-            )
-        except LemonadeClientError as _prompt_probe_err:
-            # Only an unreachable server skips the check; init below surfaces
-            # it. Any other server error is real and must not be hidden.
-            if not _probe_error_is_unreachable(_prompt_probe_err):
-                raise
-            log.debug(
-                "Device probe skipped (Lemonade not reachable yet): %s",
-                _prompt_probe_err,
-            )
-        for _dc in DEFAULT_DEVICE_CONFIGS:
-            if _dc.device == kwargs["device"]:
-                kwargs["model"] = _dc.model
-                break
+        kwargs["device"], kwargs["model"] = resolve_device_run(
+            kwargs["device"], True, log
+        )
 
     # Initialize Lemonade with agent-specific profile
     lemonade_base_url = kwargs.get("base_url")  # May be None if not specified
@@ -635,31 +683,10 @@ async def async_main(action, **kwargs):
                     print(f"❌ {_cfg_err}", file=sys.stderr)
                     sys.exit(1)
 
-            # Check device availability when Lemonade is reachable
             if not explicit_model:
-                from gaia.agents.registry import DEFAULT_DEVICE_CONFIGS
-
-                try:
-                    _dev_client = LemonadeClient(verbose=False)
-                    _sysinfo = _dev_client.get_system_info()
-                    _devices = _sysinfo.get("devices", {})
-
-                    effective_device = resolve_effective_device(
-                        effective_device, device_was_explicit, _devices
-                    )
-                except LemonadeClientError as _probe_err:
-                    # A reachable but broken server (4xx/5xx, 401) must not let
-                    # an explicit --device through unchecked.
-                    if not _probe_error_is_unreachable(_probe_err):
-                        raise
-                    log.debug(
-                        "Device probe: Lemonade not reachable yet (%s)", _probe_err
-                    )
-
-                for dc in DEFAULT_DEVICE_CONFIGS:
-                    if dc.device == effective_device:
-                        explicit_model = dc.model
-                        break
+                effective_device, explicit_model = resolve_device_run(
+                    effective_device, device_was_explicit, log
+                )
 
             # Always announce which device the agent will run on.
             device_labels = {"cpu": "CPU", "gpu": "GPU", "npu": "NPU (Ryzen AI)"}
@@ -808,7 +835,21 @@ async def async_main(action, **kwargs):
         log.info("Voice chat session ended.")
         return
     elif action == "stats":
-        stats = client.get_stats()
+        try:
+            stats = client.get_stats()
+        except (LemonadeClientError, ConnectionError) as e:
+            down = isinstance(e, ConnectionError) or _probe_error_is_unreachable(e)
+            hint = (
+                " It isn't running; stats cover its last request, so start a chat first."
+                if down
+                else ""
+            )
+            print(
+                f"❌ Error: Couldn't read stats from the LLM server.{hint}\n"
+                f"   Details: {_cli_wording(e)}",
+                file=sys.stderr,
+            )
+            return 1
         if stats:
             return {"stats": stats}
         print("No stats yet — run `gaia prompt` or `gaia chat` first.")
@@ -1004,6 +1045,16 @@ def _launch_agent_ui(
     _ensure_webui_built(log=log)
 
     from gaia.config import UnsafeGaiaHomeError
+    from gaia.home_repair import (
+        exit_damaged,
+        find_damaged_chats,
+        find_damaged_settings,
+    )
+
+    # Before anything opens them: a damaged page may only fail later, in one chat.
+    damaged = find_damaged_settings() or find_damaged_chats(read_rows=False)
+    if damaged:
+        exit_damaged(damaged)
 
     try:
         from gaia.ui.server import (
@@ -1062,6 +1113,10 @@ def _launch_agent_ui(
         raise
     except SystemExit as e:
         log.error(f"Agent UI server exiting with code {e.code}", exc_info=True)
+        # uvicorn exits without the cause when a startup hook fails.
+        damaged = find_damaged_chats()
+        if damaged:
+            exit_damaged(damaged)
         raise
     except UnsafeGaiaHomeError as e:
         # The user's misconfiguration to fix: print the remedy, not a traceback.
@@ -1093,6 +1148,9 @@ def _launch_agent_ui(
         sys.exit(1)
     except Exception as e:
         log.exception(f"Agent UI server failed: {e}")
+        damaged = find_damaged_chats()
+        if damaged:
+            exit_damaged(damaged)
         print(f"Error: {e}")
         sys.exit(1)
 
@@ -1378,10 +1436,17 @@ def build_parser():
     parser.add_argument(
         "--output-format",
         dest="print_output_format",
-        choices=["text", "json"],
+        choices=["text", "json", "stream-json"],
         default=None,
         help="With -p: text (default) prints the answer; json prints one result object "
-        "with steps, tool calls and tokens",
+        "with steps, tool calls and tokens; stream-json prints one JSON line per step, "
+        "then the final record",
+    )
+    parser.add_argument(
+        "--quiet",
+        dest="print_quiet",
+        action="store_true",
+        help="With -p: no step trace on stderr, only the answer or record",
     )
     parser.add_argument(
         "--verbose",
@@ -1403,9 +1468,8 @@ def build_parser():
         default=None,
         metavar="SECONDS",
         help="With -p: wall-clock seconds the turn may take (default: no limit). "
-        "The Python agent is told when time is running short and wraps up "
-        "before the limit, so an answer is still printed; gaiacpp stops the "
-        "turn at the limit with status incomplete",
+        "The agent is told when time is running short and wraps up before "
+        "the limit, so an answer is still printed",
     )
     parser.add_argument(
         "--attempts",
@@ -1696,7 +1760,8 @@ def build_parser():
         "--device",
         choices=["cpu", "gpu", "npu"],
         default=None,
-        help="Inference device: cpu, gpu (default), or npu (Ryzen AI)",
+        help="Inference device: gpu (default) or npu (Ryzen AI). cpu is "
+        "untested: it needs `gaia config set llamacpp_backend cpu`.",
     )
 
     chat_parser = subparsers.add_parser(
@@ -1733,8 +1798,9 @@ def build_parser():
         "--device",
         choices=["cpu", "gpu", "npu"],
         default=None,
-        help="Inference device: cpu, gpu (default), or npu (Ryzen AI). "
-        "Selects the model and backend for this agent session.",
+        help="Inference device: gpu (default) or npu (Ryzen AI). Runs this "
+        "PC's chat model, or its NPU build. cpu is untested: it needs "
+        "`gaia config set llamacpp_backend cpu`.",
     )
 
     # RAG configuration
@@ -3999,6 +4065,11 @@ afterwards (or `swebench <run_dir>` does, later).
 
     project_trust_cli.add_subparser(subparsers)
 
+    # gaia repair {chats|settings}: what the desktop app's repair button runs.
+    from gaia import repair_cli
+
+    repair_cli.add_subparser(subparsers)
+
     # Local models added from a Hugging Face link (shared with the Agent UI and TUI).
     from gaia.llm import custom_models_cli
 
@@ -5231,13 +5302,34 @@ def _init_model_choices(args, profile: str):
         if not args.json:
             for warning in setup_plan.extra_model_fit_warnings(args.download_model):
                 print(f"[!] {warning}", file=sys.stderr)
-        if args.use_model:
-            setup_plan.choose_chat_model(args.use_model, args.acknowledge_no_fit)
         if not args.plan:
             return None
+        if args.use_model:
+            refused = _init_use_model(args)
+            if refused is not None:
+                return refused
         plan = setup_plan.build_plan(
             profile, args.skip_chat_model, extra_models=args.download_model
         )
+    except setup_plan.SetupPlanError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(plan))
+    else:
+        _print_init_plan(plan)
+    return 0
+
+
+def _init_use_model(args):
+    """Save `gaia init --use-model`'s chat model. Needs the model server running.
+
+    Returns the exit code to stop with, or None once it is saved.
+    """
+    from gaia.ui import setup_plan
+
+    try:
+        setup_plan.choose_chat_model(args.use_model, args.acknowledge_no_fit)
     except setup_plan.NeedsAcknowledgement as e:
         if args.json:
             print(json.dumps({"needs_acknowledgement": e.detail}))
@@ -5248,14 +5340,18 @@ def _init_model_choices(args, profile: str):
                 file=sys.stderr,
             )
         return INIT_NEEDS_ACK_EXIT
+    except setup_plan.ServerNotRunning:
+        print(
+            "Error: the model server is not running, so GAIA can't check this "
+            f"PC's memory for {args.use_model}. Start it with "
+            "`gaia init --server-only`, then run this again.",
+            file=sys.stderr,
+        )
+        return 2
     except setup_plan.SetupPlanError as e:
         print(f"Error: {e}", file=sys.stderr)
         return 2
-    if args.json:
-        print(json.dumps(plan))
-    else:
-        _print_init_plan(plan)
-    return 0
+    return None
 
 
 def main(argv=None):
@@ -5315,6 +5411,7 @@ def main(argv=None):
     print_only = {
         "--model": args.print_model is not None,
         "--output-format": args.print_output_format is not None,
+        "--quiet": args.print_quiet,
         "--verbose": args.print_verbose,
         "--max-steps": args.print_max_steps is not None,
         "--time-limit": args.print_time_limit is not None,
@@ -5376,14 +5473,8 @@ def main(argv=None):
             if args.print_attempts > MAX_ATTEMPTS:
                 parser.error(f"--attempts takes 1 to {MAX_ATTEMPTS}.")
         if harness != "gaiapy":
-            from gaia.harness_cli import (
-                conflicting_print_flags,
-                names_other_model_server,
-            )
+            from gaia.harness_cli import names_other_model_server
 
-            conflict = conflicting_print_flags(args)
-            if conflict:
-                parser.error(conflict)
             args.print_other_server = names_other_model_server(args)
         # Hardware, health and embedder clients read the server from the environment.
         if args.base_url:
@@ -5439,6 +5530,7 @@ def main(argv=None):
                 no_web=args.print_no_web,
                 no_skills=args.print_no_skills,
                 yes=args.print_yes,
+                quiet=args.print_quiet,
             )
         )
 
@@ -5505,6 +5597,12 @@ def main(argv=None):
         try:
             _cfg = GaiaConfig.load(getattr(args, "config", None))
         except GaiaConfigError as e:
+            if getattr(args, "ui", False):
+                from gaia.home_repair import exit_damaged, find_damaged_settings
+
+                damaged = find_damaged_settings()
+                if damaged:
+                    exit_damaged(damaged)
             print(f"❌ {e}", file=sys.stderr)
             sys.exit(1)
         # builtin_default=None: leave args.model unset when no config default so
@@ -5632,7 +5730,9 @@ def main(argv=None):
             import contextlib
             import signal
 
-            pid_path = os.path.expanduser("~/.gaia/telegram.pid")
+            from gaia.home import gaia_home
+
+            pid_path = str(gaia_home() / "telegram.pid")
             if not os.path.exists(pid_path):
                 print("Telegram adapter is not running (no PID file).")
                 return
@@ -5719,9 +5819,10 @@ def main(argv=None):
                 # is not a URLError - see AbstractHTTPHandler.do_open.
                 pass
 
+            from gaia.home import gaia_home
             from gaia.messaging.telegram import is_adapter_process
 
-            pid_path = os.path.expanduser("~/.gaia/telegram.pid")
+            pid_path = str(gaia_home() / "telegram.pid")
             pid = None
             if os.path.exists(pid_path):
                 try:
@@ -6654,6 +6755,11 @@ Let me know your answer!
         rc = project_trust_cli.handle(args)
         sys.exit(rc)
 
+    if args.action == "repair":
+        from gaia import repair_cli
+
+        sys.exit(repair_cli.handle(args))
+
     # Handle Diagnostics command
     if args.action == "diagnostics":
         handle_diagnostics_command(args)
@@ -6686,8 +6792,12 @@ Let me know your answer!
                     file=sys.stderr,
                 )
                 sys.exit(2)
+            from gaia.home_repair import exit_damaged, find_damaged_settings
             from gaia.installer.init_command import run_agent_refresh
 
+            damaged = find_damaged_settings()
+            if damaged:
+                exit_damaged(damaged)
             log_manager.configure_agent_console(debug=getattr(args, "verbose", False))
             sys.exit(run_agent_refresh())
 
@@ -6712,7 +6822,8 @@ Let me know your answer!
         ]
         if check_only and not args.check:
             print(
-                f"Error: {', '.join(check_only)} only apply with --check. "
+                f"Error: {', '.join(check_only)} only "
+                f"{'applies' if len(check_only) == 1 else 'apply'} with --check. "
                 "Run `gaia init --check " + " ".join(check_only) + "`.",
                 file=sys.stderr,
             )
@@ -6803,6 +6914,7 @@ Let me know your answer!
             keep_trying=args.keep_trying,
             extra_models=args.download_model,
             server_only=getattr(args, "server_only", False),
+            choose_model=(lambda: _init_use_model(args)) if args.use_model else None,
         )
         sys.exit(exit_code)
 
@@ -7039,7 +7151,6 @@ def _gaia_chat_relay(kwargs: dict) -> int:
             ("--watch", "watch"),
             ("--use-claude", "use_claude"),
             ("--list-tools", "list_tools"),
-            ("--device", "device"),
         )
         if kwargs.get(key)
     ]
@@ -7053,9 +7164,14 @@ def _gaia_chat_relay(kwargs: dict) -> int:
         )
         return 1
 
+    model = kwargs.get("model")
+    if kwargs.get("device") and not model:
+        device, model = resolve_device_run(kwargs["device"], True, get_logger(__name__))
+        print(f"🖥️  Device: {device.upper()}  |  Model: {model}", file=sys.stderr)
+
     cwd = os.getcwd()
     turn = dict(
-        model=kwargs.get("model"),
+        model=model,
         max_steps=kwargs.get("max_steps"),
         verbose=bool(kwargs.get("debug")),
         trace=bool(kwargs.get("trace")),
@@ -7211,6 +7327,8 @@ def handle_api_command(args):
 
 def handle_perf_vis_command(args):
     """Generate llama.cpp performance plots from one or more log files."""
+    from gaia.perf_analysis import run_perf_visualization
+
     try:
         exit_code = run_perf_visualization(args.log_paths, show=args.show)
     except Exception as exc:
@@ -7283,10 +7401,10 @@ def handle_config_command(args):
         _set_run_mode(args.value, config_file)
         return
 
-    if action == "set" and args.key == "run_profiles":
+    if action == "set" and args.key in ("run_profiles", "remote_profiles"):
         print(
-            "❌ run_profiles holds each run mode's chat model. Change it in the "
-            "Agent UI under Settings › Run mode, or edit config.json by hand.",
+            f"❌ {args.key} holds each run mode's chat model. Change it in the "
+            "Agent UI under Settings › Models › Model provider, or edit config.json by hand.",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -7629,15 +7747,20 @@ def _resolve_gateway_token(args, *, prompt: str) -> str:
 
     import getpass
 
+    from gaia.utils.terminal import stdin_is_interactive
+
+    no_terminal = (
+        "\n❌ gaia gateway needs a terminal to ask for the token. Pass "
+        "--token-stdin and pipe it in, or set GAIA_GATEWAY_TOKEN."
+    )
+    # On Windows getpass blocks on the console instead of raising EOFError.
+    if not stdin_is_interactive():
+        print(no_terminal, file=sys.stderr)
+        sys.exit(1)
     try:
         return getpass.getpass(prompt)
     except EOFError:
-        # No terminal to type into: a script, a CI step, stdin closed.
-        print(
-            "\n❌ gaia gateway needs a terminal to ask for the token. Pass "
-            "--token-stdin and pipe it in, or set GAIA_GATEWAY_TOKEN.",
-            file=sys.stderr,
-        )
+        print(no_terminal, file=sys.stderr)
         sys.exit(1)
 
 
@@ -10045,7 +10168,7 @@ def _handle_daemon_stop_agent(args):
 
 
 def _handle_daemon_stop(exit_on_lemonade_error: bool = True):
-    from gaia.daemon import client
+    from gaia.daemon import client, singleton
     from gaia.daemon.errors import DaemonError
     from gaia.daemon.instance import (
         pid_alive,
@@ -10054,6 +10177,10 @@ def _handle_daemon_stop(exit_on_lemonade_error: bool = True):
         terminate_instance,
     )
 
+    problem = singleton.split_home_problem()
+    if problem is not None:
+        print(f"❌ Not stopping anything: {problem}")
+        sys.exit(1)
     inst = read_instance()
     if inst is None:
         print("GAIA daemon: not running")

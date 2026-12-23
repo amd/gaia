@@ -1,13 +1,13 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** How a thing arrives or leaves: faded, slid by a few pixels while fading, or its height grown or collapsed while fading. Same names as the phone's. */
+/** How a thing arrives or leaves: faded, slid by a few pixels while fading, or its height grown or collapsed while fading. */
 export type PresenceKind = 'fade' | 'slideUp' | 'slideDown' | 'height';
 
 /** The token durations in ms (--duration-fast, --duration, --duration-slow in styles/index.css; motion.test.ts pins them). */
 export const DURATION = { fast: 120, standard: 200, slow: 320 } as const;
 
-/** How long a removal stays undoable, in ms (--undo-hold in styles/index.css; motion.test.ts pins it). */
+/** How long a removal stays undoable, in ms. */
 export const UNDO_HOLD = 5000;
 
 /** The distance a slide covers, in pixels (--presence-offset in motion.css). */

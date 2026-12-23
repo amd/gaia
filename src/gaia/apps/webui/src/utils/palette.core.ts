@@ -9,20 +9,21 @@ export type PaletteId =
 
 export interface PaletteInfo {
     id: PaletteId;
+    name: string;
     /** Canvas and accent in light, accent in dark: enough to recognize it in a picker. */
     swatch: [string, string, string];
 }
 
 export const PALETTES: PaletteInfo[] = [
-    { id: 'default', swatch: ['#FAF9F7', '#B08D57', '#D4B47E'] },
-    { id: 'stone', swatch: ['#FAFAF9', '#2B2B29', '#E4E4E0'] },
-    { id: 'marble', swatch: ['#F8FAFC', '#1F5FA8', '#5B9BE6'] },
-    { id: 'glacier', swatch: ['#F7FAFA', '#2C6E78', '#5FB4BF'] },
-    { id: 'forest', swatch: ['#F8F9F7', '#3A6B48', '#7DBA8C'] },
-    { id: 'sage', swatch: ['#F9F9F7', '#5E7A63', '#9BB5A0'] },
-    { id: 'basalt', swatch: ['#F8F8F6', '#6B7A2E', '#B4C36A'] },
-    { id: 'gold', swatch: ['#F7F7F8', '#D9A300', '#F2C230'] },
-    { id: 'dusk', swatch: ['#F9F9FB', '#4F5A9C', '#97A1E0'] },
+    { id: 'default', name: 'Slate', swatch: ['#F2F1EE', '#B08D57', '#D9B77C'] },
+    { id: 'stone', name: 'Stone and ink', swatch: ['#FAFAF9', '#2B2B29', '#E4E4E0'] },
+    { id: 'marble', name: 'Blue marble', swatch: ['#F8FAFC', '#1F5FA8', '#5B9BE6'] },
+    { id: 'glacier', name: 'Glacier', swatch: ['#F7FAFA', '#2C6E78', '#5FB4BF'] },
+    { id: 'forest', name: 'Forest floor', swatch: ['#F8F9F7', '#3A6B48', '#7DBA8C'] },
+    { id: 'sage', name: 'Sage and mist', swatch: ['#F9F9F7', '#5E7A63', '#9BB5A0'] },
+    { id: 'basalt', name: 'Basalt and lichen', swatch: ['#F8F8F6', '#6B7A2E', '#B4C36A'] },
+    { id: 'gold', name: 'Graphite and gold', swatch: ['#F7F7F8', '#D9A300', '#F2C230'] },
+    { id: 'dusk', name: 'Dusk', swatch: ['#F9F9FB', '#4F5A9C', '#97A1E0'] },
 ];
 
 export const PALETTE_IDS = new Set<string>([...PALETTES.map((p) => p.id), 'custom']);
@@ -52,58 +53,64 @@ export function contrast(a: string, b: string): number {
     return (hi + 0.05) / (lo + 0.05);
 }
 /** Move `fg` toward `toward` until it clears `target` against every background. */
-function ensure(fg: string, bgs: string[], target: number, toward: string, step = 0.02): string {
+function ensure(fg: string, bgs: string[], target: number, toward: string): string {
     let out = fg;
-    for (let t = step; Math.min(...bgs.map((b) => contrast(out, b))) < target && t <= 1; t += step) out = mix(fg, toward, t);
+    for (let t = 0.02; Math.min(...bgs.map((b) => contrast(out, b))) < target && t <= 1; t += 0.02) out = mix(fg, toward, t);
     return out;
 }
 const rgba = (h: string, a: number) => { const [r, g, b] = rgb(h); return `rgba(${r}, ${g}, ${b}, ${a})`; };
 
-/** Status washes from index.css (success, warning, info, danger), as [color, alpha]. */
-const STATUS_WASHES = {
-    light: [['#296D32', 0.08], ['#845600', 0.08], ['#1A5DBA', 0.08], ['#B4292E', 0.08]],
-    dark: [['#5CC96E', 0.14], ['#E5B567', 0.14], ['#6FB4FF', 0.14], ['#F2787C', 0.14]],
-} as const;
+/** The mix of `base` toward `toward` that sits `ratio`:1 from `base`. */
+function step(base: string, ratio: number, toward: string): string {
+    let lo = 0, hi = 1;
+    for (let i = 0; i < 40; i++) {
+        const mid = (lo + hi) / 2;
+        if (contrast(base, mix(base, toward, mid)) < ratio) lo = mid; else hi = mid;
+    }
+    return mix(base, toward, hi);
+}
 
-/** The tokens palettes.css sets, derived from two colors with text held to 4.5:1. */
+/** The luminance a dark page is lifted to, so black leaves room for a darker sidebar. */
+const DARK_PAGE_LUM = 0.0135;
+
+/**
+ * The tokens palettes.css sets, derived from two colors: the same three layers
+ * (ground, raised, selected) as scripts/gen_palettes.py, with text held to 4.5:1.
+ */
 export function deriveCustomTokens(c: CustomColors, theme: Theme): Record<string, string> {
     const dark = theme === 'dark';
     const far = dark ? '#FFFFFF' : '#000000';
-    const bg = dark ? mix('#151515', c.base, 0.1) : mix('#FAFAFA', c.base, 0.06);
-    const side = dark ? mix('#111111', c.base, 0.1) : mix('#F1F1F1', c.base, 0.1);
     const text = dark ? mix('#ECECEC', c.base, 0.06) : mix('#1B1B1B', c.base, 0.12);
-    const card = dark ? mix(bg, text, 0.06) : '#FFFFFF';
-    const hover = mix(bg, text, dark ? 0.09 : 0.06);
-    const active = mix(bg, text, dark ? 0.14 : 0.1);
-    const tertiary = mix(bg, text, dark ? 0.11 : 0.07);
-    const secondary = mix(bg, side, 0.5);
-    const recessed = dark ? mix(bg, '#000000', 0.15) : mix(bg, side, 0.8);
-    const surfaces = [bg, side, card, hover, secondary, tertiary, recessed, active];
+    const tint = dark ? text : mix('#5E5E5E', c.base, 0.18);
+    // As dark as every other palette's page, whichever tint was picked: from black toward it.
+    const bg = !dark ? step('#FFFFFF', 1.13, tint) : step('#000000', (DARK_PAGE_LUM + 0.05) / 0.05, mix('#555555', c.base, 0.3));
+    const side = dark ? step(bg, 1.13, '#000000') : step(bg, 1.13, tint);
+    const card = dark ? step(bg, 1.25, text) : '#FFFFFF';
+    const [secondary, tertiary, hover, active] = (dark ? [1.12, 1.34, 1.42, 1.56] : [1.05, 1.1, 1.08, 1.18]).map((r) => step(bg, r, tint));
+    const selected = dark ? active : '#FFFFFF';
+    const recessed = step(bg, 1.06, dark ? '#000000' : tint);
+    const surfaces = [bg, side, card, hover, secondary, tertiary, recessed, active, selected];
+    const muted = ensure(dark ? mix('#A3A3A3', c.base, 0.12) : mix('#5E5E5E', c.base, 0.18), surfaces, 4.6, far);
+    const border = ensure(step(dark ? bg : side, dark ? 1.55 : 1.35, text), [bg], 1.52, far);
+    const control = ensure(mix(bg, text, 0.4), [bg, card, side], 3.05, far);
     // A dark accent on a dark canvas, or a pale one on a light canvas, is lifted until it reads.
     const solid = ensure(c.accent, [bg], 3, far);
-    // Notices and the selected row paint a wash over the canvas or a card.
-    const washes = [bg, card].flatMap((under) =>
-        [...STATUS_WASHES[dark ? 'dark' : 'light'], [solid, 0.16] as const].map(([w, a]) => mix(under, w, a)));
-    const muted = ensure(
-        ensure(dark ? mix('#A3A3A3', c.base, 0.12) : mix('#5E5E5E', c.base, 0.18), surfaces, 4.6, far),
-        washes, 4.5, text, 0.005);
-    const border = ensure(mix(bg, text, dark ? 0.24 : 0.26), [bg, card, side], 1.6, far);
-    const borderControl = ensure(border, [bg, card], 3, text, 0.005);
-    const accentText = ensure(solid, [bg, card, side], 4.6, far);
+    const accentText = ensure(solid, [bg, card, side, selected], 4.6, far);
     const fill = mix(card, solid, dark ? 0.22 : 0.14);
     const fillHover = mix(card, solid, dark ? 0.3 : 0.22);
     return {
         '--bg-primary': bg, '--bg-secondary': secondary, '--bg-tertiary': tertiary,
         '--bg-sidebar': side, '--bg-input': card, '--bg-card': card, '--bg-hover': hover,
-        '--bg-active': active, '--bg-user-msg': card, '--bg-recessed': recessed,
+        '--bg-active': active, '--bg-selected': selected, '--bg-user-msg': card, '--bg-recessed': recessed,
         '--text-primary': text, '--text-secondary': muted, '--text-muted': muted,
-        '--border': border, '--border-light': border, '--border-recessed': border, '--border-control': borderControl,
+        '--border': border, '--border-light': step(card, 1.55, text), '--border-recessed': step(recessed, 1.55, text),
+        '--border-control': control,
         '--accent': accentText, '--accent-light': mix(solid, '#FFFFFF', 0.18), '--accent-solid': solid,
         '--accent-dim': rgba(solid, 0.16), '--accent-dim2': rgba(solid, 0.08),
         '--accent-selection': rgba(solid, 0.26), '--accent-ring': rgba(solid, 0.38),
         '--accent-fill': fill, '--accent-fill-text': ensure(accentText, [fill, fillHover], 4.6, far),
         '--accent-fill-hover': fillHover,
-        '--tint-subtle': rgba(text, 0.03), '--tint-hover': rgba(text, dark ? 0.06 : 0.05),
+        '--tint-subtle': rgba(text, 0.03), '--tint-hover': rgba(text, dark ? 0.07 : 0.05),
         ...(dark ? { '--text-inverse': bg, '--switch-knob': text } : {}),
     };
 }

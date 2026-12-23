@@ -115,7 +115,7 @@ def tier_override() -> Tuple[str, bool]:
     if saved not in TIERS:
         raise ValueError(
             f"{TIER_CONFIG_KEY} in ~/.gaia/config.json is {saved!r}, not a feature "
-            f"tier; set it to one of {sorted(TIERS)} in Settings › Developer, or "
+            f"tier; set it to one of {sorted(TIERS)} in Settings › Advanced, or "
             "remove it to follow the model."
         )
     return saved, False
@@ -164,6 +164,38 @@ def platform_withheld_prompt() -> str:
         "or turn text into spoken audio (MP3/WAV) → reply with that and stop. Never "
         "make speech another way: no shell commands (`say`, ffmpeg), scripts, other "
         "tools, installs or downloads.\n"
+    )
+
+
+#: How the model names each feature to the user when it is asked for one it lacks.
+FEATURE_LABELS: Dict[str, str] = {
+    "scratchpad": "scratchpad tables",
+    "email": "email (reading the inbox, replying or sending)",
+    "calendar": "the calendar",
+    "image_generation": "creating pictures",
+    "skill_hub": "finding or installing new skills from the skill library",
+}
+
+
+def withheld_features_prompt(features: ModelFeatures) -> str:
+    """The system-prompt block naming the features a model is not offered; empty when none.
+
+    Without it a small model asked for a missing feature improvises with the shell or
+    connector setup instead of telling the user a larger model is needed.
+    """
+    missing = [
+        FEATURE_LABELS[f.name]
+        for f in fields(features)
+        if not getattr(features, f.name)
+    ]
+    if not missing:
+        return ""
+    return (
+        "\n**NOT ON THIS MODEL:** The model in use isn't offered "
+        f"{', '.join(missing)}. Asked for one → say this model can't do it and that "
+        "a larger model can (the user picks one in the model list), then stop. Never "
+        "work around it with the shell, scripts or connector setup, and never make up "
+        "a result.\n"
     )
 
 

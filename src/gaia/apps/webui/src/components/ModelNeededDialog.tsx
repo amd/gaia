@@ -5,7 +5,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Loader2 } from 'lucide-react';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
-import { useDialogFocus } from '../hooks/useDialogFocus';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useT } from '../i18n/useT';
 import * as api from '../services/api';
@@ -66,7 +65,6 @@ export function ModelNeededDialog() {
 
     useEscapeToClose(!!need, close);
     useFocusTrap(panel, !!need);
-    useDialogFocus(panel, !!need);
 
     const download = useCallback(async (acknowledgeLowDisk: boolean) => {
         if (!need?.model) return;

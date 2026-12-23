@@ -6,7 +6,6 @@ import { useChatStore } from '../stores/chatStore';
 import { useNotificationStore } from '../stores/notificationStore';
 import { buildTrayActivity, type TrayActivityInput } from '../utils/trayActivity';
 import { log } from '../utils/logger';
-import { getT } from '../i18n/useT';
 import type { TrayCommand } from '../types/agent';
 
 interface TrayBridgeOptions {
@@ -46,7 +45,6 @@ export function useTrayBridge(actions: TrayBridgeOptions): void {
                 liveStatus: chat.liveStatus,
                 livePhase: chat.livePhase,
                 notifications: useNotificationStore.getState().notifications,
-                untitledChat: getT()('docs.untitledChat'),
                 setupRunning: actionsRef.current.setupRunning,
             };
             // Streamed text changes the store every frame; skip when nothing the tray reads moved.

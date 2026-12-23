@@ -9,13 +9,13 @@
  */
 
 import { create } from 'zustand';
-import { documentName, isDocumentPath, samePath, WRITES_FILES } from '../utils/documentPath.core';
 import { log } from '../utils/logger';
 import * as documents from '../services/artifactApi';
 import type { StreamEvent } from '../types';
 import { denial } from '../utils/toolEvents';
 import { isPaneOpen, useBrowserPaneStore, CHAT_MIN_WIDTH } from './browserPaneStore';
 import { onSessionRemoved, useChatStore } from './chatStore';
+import { groupKey, useDocumentGroupStore } from './documentGroupStore';
 import { useSessionPanelStore } from './sessionPanelStore';
 
 export const DOC_MIN_WIDTH = 360;
@@ -30,7 +30,24 @@ const WIDTH_KEY = 'gaia.documentPane.width';
 /** Chats whose tabs are remembered, most recently used first. */
 export const REMEMBERED_CHATS = 100;
 
-export { documentName, isDocumentPath, samePath };
+const DOCUMENT_SUFFIX = /\.(md|markdown|mdx|txt)$/i;
+/** A tool whose result may have put a document on disk. */
+const WRITES_FILES = /write|edit|append|replace|create|update|save/i;
+
+/** Whether the pane shows *path*: the backend's document types, by suffix. */
+export function isDocumentPath(path: string | null | undefined): path is string {
+    return !!path && DOCUMENT_SUFFIX.test(path);
+}
+
+export function documentName(path: string): string {
+    return path.split(/[\\/]/).pop() || path;
+}
+
+/** Windows paths differ only by case and slash; everything else is exact. */
+export function samePath(a: string, b: string): boolean {
+    if (a === b) return true;
+    return /^[A-Za-z]:[\\/]/.test(a) && a.replace(/\\/g, '/').toLowerCase() === b.replace(/\\/g, '/').toLowerCase();
+}
 
 export interface ChatDocuments {
     tabs: string[];
@@ -47,6 +64,8 @@ export interface LiveDocument {
     text: string;
     /** `stopped`: the turn ended or the call failed before the file was written. `declined`: the user said no to the write. */
     status: 'writing' | 'stopped' | 'declined';
+    /** True when the write adds to the end of the file, so `text` is only the new part. */
+    append?: boolean;
 }
 
 /** A document the running turn has touched, for the cards under its answer. */
@@ -257,11 +276,14 @@ export function isDocumentPaneOpen(chat: string | null): boolean {
 
 function setTurnDocument(chat: string, path: string, status: TurnDocument['status']): void {
     const cur = useArtifactStore.getState().turn[chat] ?? [];
-    const others = cur.filter((d) => !samePath(d.path, path));
     const known = cur.find((d) => samePath(d.path, path));
     // A document already on disk stays ready however a later call on it ends.
     const next = known?.status === 'ready' && status !== 'writing' ? known : { path: known?.path ?? path, status };
-    useArtifactStore.setState((s) => ({ turn: { ...s.turn, [chat]: [...others, next] } }));
+    // A draft arrives several times a second and usually changes nothing here.
+    if (known?.status === next.status) return;
+    // One written again keeps its place, so the cards never swap under the pointer.
+    const docs = known ? cur.map((d) => (d === known ? next : d)) : [...cur, next];
+    useArtifactStore.setState((s) => ({ turn: { ...s.turn, [chat]: docs } }));
 }
 
 const lastTool: Record<string, string | undefined> = {};
@@ -300,7 +322,18 @@ export function followDocumentEvent(chat: string, event: StreamEvent, replay = f
     if (event.type === 'draft') {
         if (isDocumentPath(event.target) && typeof event.text === 'string' && event.text.trim()) {
             const path = event.target;
-            useArtifactStore.setState((s) => ({ live: { ...s.live, [chat]: { path, text: event.text as string, status: 'writing' } } }));
+            useArtifactStore.setState((s) => ({
+                live: {
+                    ...s.live,
+                    [chat]: {
+                        path,
+                        text: event.text as string,
+                        status: 'writing',
+                        // Only when appending: a plain write keeps the old shape.
+                        ...(event.append === true ? { append: true } : {}),
+                    },
+                },
+            }));
             setTurnDocument(chat, path, 'writing');
             if (!replay) useArtifactStore.getState().autoShow(chat, path);
         }
@@ -333,6 +366,7 @@ export function followDocumentEvent(chat: string, event: StreamEvent, replay = f
  */
 export function beginDocumentTurn(chat: string): void {
     lastTool[chat] = undefined;
+    useDocumentGroupStore.getState().setOpen(groupKey(chat, null), false);
     useArtifactStore.setState((s) => ({ live: { ...s.live, [chat]: undefined }, turn: { ...s.turn, [chat]: undefined }, flush: s.flush + 1 }));
 }
 

@@ -299,6 +299,32 @@ TEST(AutomationStoreTest, CrudLifecycleSchemaAndOutboxDrop) {
     EXPECT_TRUE(store.list().empty());
 }
 
+TEST(AutomationStoreTest, TheNextRunFallsOnOneOfItsDays) {
+    TempDir dir;
+    AutomationStore store((dir.path / "automations.json").u8string());
+    const double friday = localEpoch(2026, 11, 6, 14, 0);
+    AutomationStore::CreateRequest req;
+    req.name = "Morning brief";
+    req.prompt = "Sum up the news";
+    req.every = "1d";
+    req.at = "8am";
+    req.days = "mon-fri";
+    EXPECT_DOUBLE_EQ(store.create(req, friday).nextAt, localEpoch(2026, 11, 9, 8, 0)) << "Monday, not Saturday";
+
+    AutomationStore::EditRequest edit;
+    edit.ref = "Morning brief";
+    edit.days = "wed";
+    EXPECT_DOUBLE_EQ(store.edit(edit, friday).nextAt, localEpoch(2026, 11, 11, 8, 0));
+
+    const std::string weekdays = AutomationStore::parseDays("mon-fri");
+    const double lateFriday = localEpoch(2026, 11, 6, 23, 30);
+    EXPECT_DOUBLE_EQ(AutomationStore::onAllowedDay(lateFriday + 3600, 3600, weekdays), localEpoch(2026, 11, 9, 0, 30));
+    // Weekly from a Saturday never reaches a weekday by its own step.
+    EXPECT_DOUBLE_EQ(AutomationStore::onAllowedDay(localEpoch(2026, 11, 7, 8, 0), 7 * 86400, weekdays),
+                     localEpoch(2026, 11, 9, 8, 0));
+    EXPECT_DOUBLE_EQ(AutomationStore::onAllowedDay(lateFriday, 3600, ""), lateFriday);
+}
+
 TEST(AutomationStoreTest, ApprovalLineNamesTheAutomationNotItsId) {
     TempDir dir;
     AutomationStore store((dir.path / "automations" / "automations.json").u8string());
@@ -401,7 +427,7 @@ TEST(AutomationStoreTest, GaiaAgentRegistersAndRunsAutomationTools) {
     ASSERT_EQ(created.value("status", ""), "success") << created.dump();
     EXPECT_EQ(confirmCalls, 1);
     // The reply names where the user will find it in the app.
-    EXPECT_NE(created.value("message", "").find("under Scheduled in the GAIA app's sidebar"), std::string::npos)
+    EXPECT_NE(created.value("message", "").find("under Scheduled in the Agent UI"), std::string::npos)
         << created.dump();
 
     // Second call must ask again even after ALWAYS_ALLOW was returned above.
@@ -444,8 +470,10 @@ TEST(AutomationStoreTest, GaiaAgentRegistersAndRunsAutomationTools) {
     json misspelled = agent.toolRegistry().executeTool("edit_automation", json{{"ref", "Call Sam"}, {"colour", "x"}});
     EXPECT_EQ(misspelled.value("status", ""), "error") << "the schema is still checked: " << misspelled.dump();
 
-    // Before approval: nothing delivers an automation until Discord is paired.
-    EXPECT_NE(agent.automationDeliveryWarning("create_automation").find("only through Discord"), std::string::npos);
+    // A terminal can't show it, so the card says where it will: the desktop app, unless Discord is paired too.
+    EXPECT_EQ(agent.automationDeliveryWarning("create_automation"), kDesktopAppOnlyNote);
+    EXPECT_NE(created.value("message", "").find("It arrives in the GAIA desktop app."), std::string::npos)
+        << created.dump();
     EXPECT_EQ(agent.automationDeliveryWarning("list_automations"), "");
     fs::create_directories(dir.path / "discord");
     std::ofstream(dir.path / "discord" / "bridge.json") << R"({"owner_id": "1234"})";

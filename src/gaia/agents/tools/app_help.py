@@ -48,23 +48,45 @@ TUI_DOCS = "https://amd-gaia.ai/docs/guides/tui"
 SETTINGS_TABS: Dict[str, str] = {
     "general": "General",
     "setup": "Setup",
-    "mode": "Run mode",
-    "model": "Agent & model",
+    "agent": "Agent",
+    "model": "Model provider",
     "features": "Features",
     "images": "Image creation",
     "permissions": "Permissions",
+    "skills": "Skills",
     "connectors": "Connectors",
     "messaging": "Messaging",
     "devices": "Phones and tablets",
     "automations": "Automations",
     "memory": "Memory",
     "privacy": "Privacy",
+    "browser": "Browser",
     "notifications": "Notifications",
     "voice": "Read aloud",
     "advanced": "Advanced",
     "developer": "Developer",
     "about": "About",
 }
+
+#: The Settings menu: each group's label and the tabs in it, the one it opens on first
+#: (``settingsGroups.ts``).
+SETTINGS_GROUPS: Dict[str, Tuple[str, ...]] = {
+    "General": ("general", "about"),
+    "Models": ("agent", "model", "images", "voice", "setup"),
+    "Abilities": ("features", "skills", "automations", "browser"),
+    "Connectors": ("connectors", "messaging", "devices"),
+    "Memory": ("memory",),
+    "Notifications": ("notifications",),
+    "Safety and privacy": ("permissions", "privacy"),
+    "Advanced": ("advanced", "developer"),
+}
+
+
+def _path_to(section: str) -> str:
+    """How to reach a tab from the menu, as "Settings › Group › Tab"."""
+    group = next(name for name, tabs in SETTINGS_GROUPS.items() if section in tabs)
+    label = SETTINGS_TABS[section]
+    return f"Settings › {label}" if label == group else f"Settings › {group} › {label}"
 
 
 @dataclass(frozen=True)
@@ -90,15 +112,11 @@ class Control:
 
 
 def _tab(section: str, *keywords: str) -> Place:
-    return Place(
-        f"Settings › {SETTINGS_TABS[section]}", keywords, f"settings.section.{section}"
-    )
+    return Place(_path_to(section), keywords, f"settings.section.{section}")
 
 
 def _within(section: str, setting: str, label_key: str, *keywords: str) -> Place:
-    return Place(
-        f"Settings › {SETTINGS_TABS[section]} › {setting}", keywords, label_key
-    )
+    return Place(f"{_path_to(section)} › {setting}", keywords, label_key)
 
 
 #: Every place a card may open. The first match wins a tie, so a place for one
@@ -164,22 +182,26 @@ PLACES: Dict[str, Place] = {
     ),
     "settings.general": _tab("general", "shortcut", "color", "palette", "tray"),
     "settings.setup": _tab("setup", "setup again", "run setup"),
-    "settings.mode": _tab(
-        "mode",
+    "settings.agent": _tab(
+        "agent", "context size", "thinking level", "gaiacpp", "agent program"
+    ),
+    "settings.model": _tab(
+        "model",
+        "model provider",
         "run mode",
         "where gaia runs",
         "switch to cloud",
         "switch to local",
         "local or cloud",
-    ),
-    "settings.model": _tab(
-        "model", "model", "context size", "gaiacpp", "agent program"
+        "gateway",
+        "model",
     ),
     "settings.features": _tab(
         "features", "features", "light mode", "lightweight", "use less memory"
     ),
     "settings.images": _tab("images", "image creation", "image size", "picture"),
     "settings.permissions": _tab("permissions", "permission"),
+    "settings.skills": _tab("skills", "skill"),
     "settings.connectors": _tab(
         "connectors",
         "connector",
@@ -195,6 +217,9 @@ PLACES: Dict[str, Place] = {
     "settings.devices": _tab("devices", "pair a phone", "paired device", "tablet"),
     "settings.automations": _tab("automations", "automation", "reminder", "alert"),
     "settings.memory": _tab("memory"),
+    "settings.browser": _tab(
+        "browser", "browser logins", "browsing history", "browser settings"
+    ),
     "settings.privacy": _tab("privacy", "privacy", "delete all chats", "undo history"),
     "settings.notifications": _tab(
         "notifications", "notification", "banner", "badge", "keep awake"
@@ -217,11 +242,6 @@ PLACES: Dict[str, Place] = {
         "Scheduled",
         ("schedule", "scheduled task", "every morning"),
         "sidebar.schedules",
-    ),
-    "page.skills": Place(
-        "Skills",
-        ("skill", "skills page", "installed skills"),
-        "settings.section.skills",
     ),
 }
 
@@ -301,6 +321,7 @@ _STOP = frozenset(
 )
 _SETTINGS_MENTION = re.compile(
     r"Settings\*{0,2}\s*(?:→|›|>)\s*\*{0,2}([A-Z][A-Za-z& ]+)"
+    r"(?:\s*(?:→|›|>)\s*([A-Z][A-Za-z& ]+))?"
 )
 
 
@@ -370,7 +391,8 @@ def search(
     *prefer* names places the topic is about: their tab's name joins the search
     words, and the guide's own section on that tab ranks first.
     """
-    tabs = {tab_of(pid) for pid in prefer}
+    # In order, so the query is the same on every run (and in gaiacpp's port).
+    tabs = list(dict.fromkeys(tab_of(pid) for pid in prefer))
     # A topic that names a tab by another word ("Gmail") is also about the tab.
     labels = " ".join(SETTINGS_TABS.get(tab.partition(".")[2], "") for tab in tabs)
     query = list(dict.fromkeys(_tokens(f"{topic} {labels}")))
@@ -392,7 +414,7 @@ def search(
             score += weight * seen * 2.2 / (seen + long)
             if word in section.title_words:
                 score += weight * 1.5
-        if tabs.intersection(section.title_places):
+        if any(tab in section.title_places for tab in tabs):
             score = score * 1.5 + 2 * max(idf.values(), default=1.0)
         if score > 0:
             scored.append((score, section))
@@ -429,16 +451,24 @@ def tab_of(place: str) -> str:
 
 
 def _tabs_named(text: str) -> Tuple[str, ...]:
-    """Settings tabs *text* names as "Settings › Tab", in order."""
-    # Longest first, so "Agent & model" is not read as a tab named "Agent".
+    """Settings tabs *text* names as "Settings › Group › Tab" or "Settings › Tab", in order."""
+    # Longest first, so a label that starts another is never read as it.
     labels = sorted(SETTINGS_TABS.items(), key=lambda pair: -len(pair[1]))
     found = []
-    for mention in _SETTINGS_MENTION.findall(text):
-        for tab, label in labels:
-            # A tab with no place yet has no button to offer.
-            if mention.startswith(label) and f"settings.{tab}" in PLACES:
-                found.append(f"settings.{tab}")
-                break
+    for first, second in _SETTINGS_MENTION.findall(text):
+        group = SETTINGS_GROUPS.get(first.strip(), ())
+        # A group alone, or with a setting rather than a tab after it, is its first tab.
+        tab = (
+            next(
+                (t for t, label in labels if t in group and second.startswith(label)),
+                "",
+            )
+            or next((t for t, label in labels if first.startswith(label)), "")
+            or next(iter(group), "")
+        )
+        # A tab with no place yet has no button to offer.
+        if f"settings.{tab}" in PLACES:
+            found.append(f"settings.{tab}")
     return tuple(dict.fromkeys(found))
 
 

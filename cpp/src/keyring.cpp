@@ -285,16 +285,21 @@ std::string resolveKeyringReference(const std::string& reference) {
     const size_t colon = reference.find(':');
     if (colon == std::string::npos || colon == 0 || colon + 1 >= reference.size()) {
         throw std::runtime_error("Keyring reference '" + reference +
-                                 "' must look like <service>:<name>, e.g. "
+                                 "' must look like gaia.connections:<connector>:<KEY>, e.g. "
                                  "gaia.connections:mcp-github:GITHUB_PERSONAL_ACCESS_TOKEN.");
     }
     const std::string service = reference.substr(0, colon);
     const std::string username = reference.substr(colon + 1);
+    // Any other service would hand another app's secret to the MCP server.
+    if (service != kService) {
+        throw std::runtime_error("Keyring reference '" + reference + "' points outside GAIA's own secrets. Only " +
+                                 kService + " is allowed.");
+    }
     std::optional<std::string> secret = readKeyringSecret(service, username);
     if (!secret || secret->empty()) {
         throw std::runtime_error("The OS keyring has no secret for " + reference +
-                                 ". Reconnect the connector (gaia connectors), or set the value "
-                                 "with ${ENV_VAR} in mcp.json.");
+                                 ". Run `gaia connectors configure " +
+                                 username.substr(0, username.find(':')) + "` to save it again.");
     }
     return *secret;
 }

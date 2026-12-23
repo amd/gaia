@@ -81,6 +81,10 @@ def stub_lemonade(monkeypatch):
         monkeypatch.setattr(
             httpx, "AsyncClient", lambda *a, **k: _FakeAsyncClient(routes)
         )
+        monkeypatch.setattr(
+            "gaia.llm.lemonade_client.LemonadeClient.get_system_info",
+            lambda self, **_: routes.get("/system-info", {}),
+        )
 
     return _apply
 

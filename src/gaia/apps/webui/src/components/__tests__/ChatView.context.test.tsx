@@ -3,7 +3,7 @@
 
 /** The context meter shows once the window is past half full, tracks each turn, and names turns before they leave view. */
 
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatView } from '../ChatView';
 import { useChatStore } from '../../stores/chatStore';
@@ -73,16 +73,15 @@ beforeEach(() => {
 });
 
 const meter = () => screen.getByRole('button', { name: /^Context \d+% full/ });
-const noMeter = () => expect(screen.queryByRole('button', { name: /^Context \d+% full/ })).toBeNull();
 
 describe('context meter', () => {
-    it('appears when a turn pulls a long document past half the window', async () => {
+    it('fills when a turn pulls in a long document', async () => {
         mockedApi.getContextUsage
             .mockResolvedValueOnce({ available: true, ...usage() })
             .mockResolvedValueOnce({ available: true, ...usage({ documents: 14000, used: 20000 }) });
         render(<ChatView sessionId={SESSION.id} />);
         await act(async () => {});
-        noMeter();
+        expect(meter().textContent).not.toContain('61%');
 
         await act(async () => {
             fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'summarise report.pdf' } });
@@ -145,7 +144,7 @@ describe('context meter', () => {
         expect(warning.textContent).toContain('list the owners');
 
         fireEvent.click(within(warning).getByRole('button', { name: 'Dismiss' }));
-        await waitFor(() => expect(document.querySelector('.context-warning')).toBeNull());
+        expect(document.querySelector('.context-warning')).toBeNull();
     });
 
     it('shows no meter, not a dash, when there is nothing to measure', async () => {

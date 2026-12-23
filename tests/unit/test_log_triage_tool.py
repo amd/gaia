@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import os
 import random
 from datetime import datetime, timezone
 from pathlib import Path
@@ -94,6 +95,7 @@ def _steady(path: Path, hours: float = 6, per_min: int = 2, extra=()) -> Path:
         ("2025-03-04 05:00:00 -0500 x", "iso", "2025-03-04 10:00:00", True),
         ("2025/03/04 10:00:00 [error]", "iso", "2025-03-04 10:00:00", False),
         ("20250304T100000Z x", "compact", "2025-03-04 10:00:00", True),
+        ("081109 203518 143 INFO x", "yymmdd", "2008-11-09 20:35:18", False),
         ("04/Mar/2025:12:00:00 +0200", "clf", "2025-03-04 10:00:00", True),
         ("04-Mar-2025 10:00:00.250 x", "dmy", "2025-03-04 10:00:00.250", False),
         (
@@ -124,6 +126,7 @@ def test_syslog_takes_the_year_it_is_given():
 def test_impossible_dates_and_out_of_range_epochs_do_not_parse():
     assert engine.parsing.parse_timestamp("2025-13-40 10:00:00 x") is None
     assert engine.parsing.parse_timestamp("1234567 x") is None
+    assert engine.parsing.parse_timestamp("123456 789012 x") is None
     assert engine.parsing.parse_timestamp_value(5) is None
     assert engine.parsing.parse_timestamp_value(1741082400000).epoch == pytest.approx(
         1741082400
@@ -252,6 +255,132 @@ def test_json_lines_with_nested_fields(tmp_path):
     tpl = next(iter(res.an.tpls.values()))
     assert tpl.sev == 3 and "web-1" in tpl.hosts
     assert {"t0", "t4"} <= set(tpl.ents)
+
+
+def test_hdfs_lines_are_timestamped_and_the_pid_is_not_a_level(tmp_path):
+    lines = [
+        f"081109 2035{10 + i} {pid} {level} dfs.DataNode$DataXceiver: "
+        f"Receiving block blk_-16089996879198629{i}"
+        for i, (pid, level) in enumerate(
+            [(143, "INFO"), (35, "INFO"), (147, "WARN"), (60, "INFO"), (143, "INFO")]
+        )
+    ]
+    res, f = _formats(tmp_path, "hdfs.log", lines)
+    assert f.format == "timestamped" and f.no_timestamp == 0
+    out = res.compact()
+    assert out["checks"]["files_without_timestamps"] == []
+    assert out["coverage"]["first"] == "2008-11-09 20:35:10"
+    assert out["levels"] == {"INFO": 4, "WARN": 1}
+
+
+def test_hdfs_negative_block_ids_are_entities_of_the_same_kind():
+    found = engine.parsing.auto_entities(
+        "Receiving block blk_-1608999687919862906 and blk_38865049064139660"
+    )
+    assert found == [
+        ("blk_-1608999687919862906", "blk_N"),
+        ("blk_38865049064139660", "blk_N"),
+    ]
+    assert engine.parsing.kind_regex("blk_N") == r"(blk_-?\d+)"
+    assert engine.parsing.kind_regex("job_N") == r"(job_\d+)"
+    # Only HDFS block ids are signed; a negative offset is not an id.
+    assert engine.parsing.auto_entities("seek offset_-12 failed") == []
+
+
+def _bgl(t: float, node: str, comp: str, level: str, msg: str, label: str = "-"):
+    dt = datetime.fromtimestamp(t, tz=timezone.utc)
+    return (
+        f"{label} {int(t)} {dt:%Y.%m.%d} {node} {dt:%Y-%m-%d-%H.%M.%S.%f} {node} "
+        f"RAS {comp} {level} {msg}"
+    )
+
+
+def test_bluegene_ras_lines_take_level_and_node_from_their_columns(tmp_path):
+    t = T0 + 0.25
+    lines = [
+        _bgl(
+            t + i,
+            f"R02-M1-N{i:X}-C:J12-U11",
+            "KERNEL",
+            "INFO",
+            "instruction cache parity error corrected",
+        )
+        for i in range(12)
+    ] + [_bgl(t + 20, "NULL", "MMCS", "ERROR", "idoproxydb hit ASSERT condition")]
+    # Not every line is of type RAS.
+    lines.append(
+        _bgl(
+            t + 21,
+            "UNKNOWN_LOCATION",
+            "DISCOVERY",
+            "WARNING",
+            "Node card VPD check: missing",
+        ).replace(" RAS ", " NULL ")
+    )
+    res, f = _formats(tmp_path, "bgl.log", lines)
+    assert f.format == "bgl" and f.no_timestamp == 0
+    out = res.compact()
+    # "error corrected" is INFO by its level column, not ERROR by keyword.
+    assert out["levels"] == {"INFO": 12, "ERROR": 1, "WARNING": 1}
+    assert out["coverage"]["first"] == "2025-03-04 00:00:00.250Z"
+    # One template across nodes; the node is the host, a missing node is not.
+    by_key = {t.key: t for t in res.an.tpls.values()}
+    parity = by_key["KERNEL: instruction cache parity error corrected"]
+    assert parity.count == 12 and len(parity.hosts) == 12
+    assert set(by_key["MMCS: idoproxydb hit ASSERT condition"].hosts) == {"bgl"}
+
+
+def test_a_fatal_across_many_nodes_outranks_a_bigger_flood_of_noise(tmp_path):
+    lines = [
+        (
+            T0 + k * 20,
+            _bgl(
+                T0 + k * 20,
+                f"R0{k % 8}-M0-N{k % 16:X}-C:J02-U01",
+                "KERNEL",
+                "INFO",
+                "instruction cache parity error corrected",
+            ),
+        )
+        for k in range(6 * 180)
+    ]
+    flood = T0 + 2 * 3600
+    lines += [
+        (
+            flood + k * 0.6,
+            _bgl(
+                flood + k * 0.6,
+                "NULL",
+                "MMCS",
+                "ERROR",
+                "idoproxydb hit ASSERT condition: ASSERT expression=0",
+            ),
+        )
+        for k in range(6000)
+    ]
+    fatal = T0 + 4 * 3600
+    lines += [
+        (
+            fatal + k * 0.2,
+            _bgl(
+                fatal + k * 0.2,
+                f"R23-M1-N{k % 16:X}-C:J{2 + k // 16:02d}-U01",
+                "KERNEL",
+                "FATAL",
+                "rts: kernel terminated for reason 1004",
+                label="KERNTERM",
+            ),
+        )
+        for k in range(256)
+    ]
+    lines.sort()
+    res, _ = _formats(tmp_path, "bgl.log", [ln for _, ln in lines])
+    bursts = res.compact()["bursts"]
+    assert len(bursts) == 2
+    assert bursts[0]["severity"] == "FATAL" and bursts[0]["hosts"] > 1
+    assert bursts[0]["lines"] < bursts[1]["lines"] and bursts[1]["severity"] == "ERROR"
+    assert "rts: kernel terminated" in bursts[0]["templates"][0]["template"]
+    assert ", worst FATAL 2025-03-04 04:00:00" in res.compact()["headline"]
 
 
 def test_syslog_rfc5424_and_rfc3164(tmp_path):
@@ -593,6 +722,23 @@ def test_glob_filters_a_folder(tmp_path):
         [str(tmp_path)], engine.analysis.TriageOptions(glob="*.log")
     )
     assert [f.name for f in res.an.files] == ["a.log"]
+
+
+def test_glob_filters_a_folder_given_as_a_relative_path(tmp_path, monkeypatch):
+    (tmp_path / "logs" / "sub").mkdir(parents=True)
+    _steady(tmp_path / "logs" / "a.log", hours=1)
+    _steady(tmp_path / "logs" / "sub" / "c.log", hours=1)
+    _steady(tmp_path / "logs" / "b.txt", hours=1)
+    monkeypatch.chdir(tmp_path)
+    for folder in ("logs", "./logs", "logs/", "LOGS" if os.name == "nt" else "logs"):
+        res = engine.report.triage(
+            [folder], engine.analysis.TriageOptions(glob="*.log")
+        )
+        assert sorted(f.name for f in res.an.files) == ["a.log", "c.log"], folder
+    res = engine.report.triage(
+        ["logs"], engine.analysis.TriageOptions(glob="sub/*.log")
+    )
+    assert [f.name for f in res.an.files] == ["c.log"]
 
 
 def _per_host_folders(root: Path, sub: str = "") -> None:
@@ -1020,9 +1166,29 @@ def test_without_an_output_path_next_step_names_the_way_to_the_file(tmp_path):
     out = _call(paths=[str(tmp_path / "a.log")])
     assert "output" not in out
     step = out["next_step"]
+    # The list instruction leads even when the list is plausible and unwritten.
+    assert step.startswith("30 of ")
     assert "entities.list is the complete list" in step
     assert "output_path='<new file>.csv'" in step
     assert "Do not rebuild the list with your own script" in step
+    assert "read_file" in step, "the context step is still there"
+    assert "Do not rebuild it with your own script" in out["entities"]["use"]
+
+
+def test_a_list_too_long_to_show_points_at_the_file_not_the_sample(tmp_path):
+    t = T0 + 3 * 3600
+    extra = [
+        (
+            t + k * 0.1,
+            f"{_iso(t + k * 0.1)} app-01 FATAL raid array degraded on sess-{k:03d}a",
+        )
+        for k in range(200)
+    ]
+    _steady(tmp_path / "a.log", extra=extra)
+    ent = _call(paths=[str(tmp_path / "a.log")])["entities"]
+    assert ent["flagged"] == 200 and "list" not in ent and ent["sample"]
+    assert "This is a sample: call again with output_path" in ent["use"]
+    assert "deliver it, or filter it" not in ent["use"]
 
 
 def test_the_tool_description_carries_the_list_rules():

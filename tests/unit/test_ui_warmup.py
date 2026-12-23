@@ -167,6 +167,21 @@ def test_a_failure_is_reported_and_retried_next_time(monkeypatch):
     assert warnings and "Warm-up (a) failed" in warnings[0]
     assert warmer.request("b") is True
     warmer.wait(5)
+    assert warmer.snapshot()["error_cause"] is None
+
+
+def test_a_model_server_that_stopped_mid_load_is_named_for_the_ui():
+    from gaia.ui._chat_helpers import ModelServerStoppedError
+
+    def boom():
+        raise ModelServerStoppedError("The model server stopped while loading m.")
+
+    warmer = warmup.PrefixWarmer(boom)
+    warmer.request("model pick")
+    warmer.wait(5)
+    snap = warmer.snapshot()
+    assert snap["state"] == warmup.FAILED
+    assert snap["error_cause"] == "model_server_down"
 
 
 def test_nothing_to_warm_is_skipped():
@@ -385,7 +400,7 @@ class _Lemonade:
             raise self.error
         return {"data": [{"id": "Qwen4-35B-A3B-GGUF", "recipe": self.recipe}]}
 
-    def get_system_info(self, timeout=None):
+    def get_hardware_info(self, first_wait=None):
         return {"recipes": {"llamacpp": {"default_backend": self.default_backend}}}
 
 

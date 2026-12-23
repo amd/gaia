@@ -147,14 +147,6 @@ export function visibleText(value: string, multiline: boolean): string {
     return visibleWith(KEPT_AS_WRITTEN, value, multiline);
 }
 
-/** Bidi isolates the translator wraps around each half and param; they cannot reverse a name. */
-const TRANSLATION_ISOLATE = /([\u2066-\u2069])/;
-
-/** A notification line marked like the approval card, its translation isolates kept. */
-export function noticeText(text: string): string {
-    return text.split(TRANSLATION_ISOLATE).map((part, i) => (i % 2 ? part : visibleText(part, true))).join('');
-}
-
 const KEPT_IN_NAMES: ReadonlySet<string> = new Set();
 const KEPT_IN_COMMANDS: ReadonlySet<string> = new Set(['\u0009', '\u000A']);
 const codeOf = (char: string) => `[U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}]`;
@@ -211,7 +203,6 @@ export function markStrayDirection(text: string): string {
 }
 
 /** `HIDDEN_NOTE` plus what `calendar_tools.py` adds to it; a Python test keeps them equal. */
-// english: must equal the backend's note, which the approval card compares against
 const UNSEEN_NOTE = "This text holds characters that don't show. Those " +
     'appear as [U+XXXX]; ideograph variant marks are kept as written. They are saved as written.';
 
@@ -284,9 +275,6 @@ function bareDate(value: string): Date | null {
     return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null;
 }
 
-/** The value as shown (`text`), for callers that render one field themselves. */
-export const calendarText = text;
-
 export interface CalendarWhen {
     /** The range in the UI's language; empty when `raw` is all there is. */
     text: string;
@@ -316,8 +304,8 @@ export function calendarWhen(start: string, end: string, locale: string): Calend
     return { text: shown, allDay: false };
 }
 
-/** ``dir: 'ltr'`` marks a value that reads left to right in any language, such as an address. */
-export type CalendarFactValue = { kind: 'text'; text: string; dir?: 'ltr' } | { kind: 'when'; when: CalendarWhen };
+/** `ltr` marks an address, which reads left to right in any language. */
+export type CalendarFactValue = { kind: 'text'; text: string; ltr?: boolean } | { kind: 'when'; when: CalendarWhen };
 
 export interface CalendarFacts {
     rows: Array<{ label: string; value: CalendarFactValue }>;
@@ -340,7 +328,7 @@ export function calendarFacts(tool: string, args: Record<string, unknown>, t: Tr
         rows.push({ label, value: { kind: 'when', when: calendarWhen(text(start), text(end), t.locale) } });
     const account = () => {
         const shown = text(args.calendar_account);
-        if (shown) rows.push({ label: t('permission.calendar.account'), value: { kind: 'text', text: shown, dir: 'ltr' } });
+        if (shown) rows.push({ label: t('permission.calendar.account'), value: { kind: 'text', text: shown, ltr: true } });
     };
 
     if (tool === 'calendar/create_calendar_event') {

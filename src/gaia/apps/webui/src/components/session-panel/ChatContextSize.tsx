@@ -249,7 +249,7 @@ export function ChatContextSize({ sessionId, busy }: { sessionId: string; busy: 
                     })}
                 </p>
             )}
-            {choice.notice && <p className={choice.noticeTone === 'ok' ? 'cp-note cs-ok' : 'cp-note'} role="status">{choice.notice}</p>}
+            {choice.notice && <p className="cp-note cs-ok" role="status">{choice.notice}</p>}
             {(failure || choice.error) && <p className="cp-error" role="alert">{failure ?? choice.error}</p>}
         </div>
     );

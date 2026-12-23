@@ -12,9 +12,6 @@ vi.mock('../services/memoryApi');
 vi.mock('../components/MemoryDashboard', () => ({
     MemoryDashboard: () => <div data-testid="memory-page">Memory</div>,
 }));
-vi.mock('../components/SkillsPage', () => ({
-    SkillsPage: () => <div data-testid="skills-page">Skills</div>,
-}));
 
 
 import App from '../App';
@@ -71,7 +68,7 @@ beforeEach(() => {
     useModelStore.setState({ active: null, error: null, restoreNotice: null });
     useChatStore.setState({
         sessions: [], currentSessionId: null, messages: [], agents: [], pendingPrompt: null,
-        draftPermissionMode: 'ask', defaultPermissionMode: 'ask', showMemoryDashboard: false, showSchedules: false, showSkills: false, settingsSection: null,
+        draftPermissionMode: 'ask', defaultPermissionMode: 'ask', showMemoryDashboard: false, showSchedules: false, settingsSection: null,
         draftDocumentIds: [], draftPrivate: false, locale: 'en',
     });
 });
@@ -105,21 +102,5 @@ describe('main-area page switch', () => {
         expect(screen.getByTestId('memory-page').closest('[aria-hidden="true"]')).not.toBeNull();
         expect(await screen.findByLabelText('Message')).toBeInTheDocument();
         await waitFor(() => expect(screen.queryByTestId('memory-page')).not.toBeInTheDocument(), { timeout: EXIT_MS + 1000 });
-    });
-
-    it('cross-fades into the Skills page and back out when it closes', async () => {
-        render(<App />);
-        const box = await screen.findByLabelText('Message');
-        await waitFor(() => expect(box).toBeEnabled());
-
-        act(() => useChatStore.getState().setShowSkills(true));
-        expect(screen.getByLabelText('Message').closest('[aria-hidden="true"]')).not.toBeNull();
-        expect(await screen.findByTestId('skills-page')).toBeInTheDocument();
-        await waitFor(() => expect(screen.queryByLabelText('Message')).not.toBeInTheDocument(), { timeout: EXIT_MS + 1000 });
-
-        act(() => useChatStore.getState().setShowSkills(false));
-        expect(screen.getByTestId('skills-page').closest('[aria-hidden="true"]')).not.toBeNull();
-        expect(await screen.findByLabelText('Message')).toBeInTheDocument();
-        await waitFor(() => expect(screen.queryByTestId('skills-page')).not.toBeInTheDocument(), { timeout: EXIT_MS + 1000 });
     });
 });

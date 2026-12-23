@@ -1385,3 +1385,60 @@ def test_a_cleared_chat_can_be_summarized_again(twelve):
     view = hc.compact_turns(agent, twelve, BUDGET)
     assert opens_with_summary(view)
     assert hc.SummaryStore("session:abc").path.exists()
+
+
+def test_notes_of_the_length_asked_for_keep_their_newest_line(monkeypatch):
+    """Where a token is three bytes, the count used when the tokenizer is missing."""
+    monkeypatch.setattr(
+        turn_metrics,
+        "_TOKENIZER",
+        SimpleNamespace(name="test:bytes", count=lambda t: (len(t.encode()) + 2) // 3),
+    )
+    agent = make_agent()
+    _, notes = hc._summarize(agent, None, chat(2, size=50), 512)
+    prompt = agent.chat.calls[0]["messages"][0]["content"]
+    words = int(re.search(r"at most (\d+) words", prompt).group(1))
+    written = "\n".join(["meadow"] * (words - 1) + ["B-14"])
+    assert hc._fit_notes(written, 512 - int(512 * hc.REQUESTS_SHARE)) == written
+
+
+def test_notes_too_long_lose_their_longest_lines_not_their_newest():
+    filler = [
+        f"- The user sent log excerpt {i} (lines 0 to 82), asked GAIA not to analyse "
+        "it and to use no tools; GAIA replied that it was noted."
+        for i in range(1, 13)
+    ]
+    notes = "\n".join(["- Vault code: 7-4-1-9", *filler, "- Parking spot: B-14"])
+    fitted = hc._fit_notes(notes, 150)
+    assert turn_metrics.count_tokens(fitted) <= 150
+    lines = fitted.splitlines()
+    assert lines[0] == "- Vault code: 7-4-1-9"
+    assert lines[-2:] == ["- Parking spot: B-14", "- (notes cut to fit)"]
+    assert fitted.count("log excerpt") < len(filler)
+
+
+def test_one_long_paragraph_of_notes_is_shortened_not_dropped():
+    fitted = hc._fit_notes("The code is 4719. " + "word " * 900, 308)
+    assert fitted.startswith("The code is 4719. word")
+    assert turn_metrics.count_tokens(fitted) <= 308
+
+
+def test_the_newest_note_is_kept_even_when_it_is_the_longest():
+    facts = [f"- Fact {i}: the file number {i} was read" for i in range(1, 31)]
+    newest = "- The user said the launch moved to 14 March 2027 at the Austin office"
+    fitted = hc._fit_notes("\n".join([*facts, newest]), 150)
+    assert turn_metrics.count_tokens(fitted) <= 150
+    assert newest in fitted
+
+
+@pytest.mark.parametrize(
+    "text", ["日" * 900, "日" * 900 + "\n" + "日" * 900, "4719 " * 900]
+)
+def test_dense_notes_stay_within_the_limit(monkeypatch, text):
+    monkeypatch.setattr(
+        turn_metrics,
+        "_TOKENIZER",
+        SimpleNamespace(name="test:chars", count=lambda t: len(t)),
+    )
+    fitted = hc._fit_notes(text, 308)
+    assert 150 < turn_metrics.count_tokens(fitted) <= 308

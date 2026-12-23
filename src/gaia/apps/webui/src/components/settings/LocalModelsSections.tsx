@@ -7,15 +7,14 @@ import { createPortal } from 'react-dom';
 import { Loader2 } from 'lucide-react';
 import * as api from '../../services/api';
 import { useT } from '../../i18n/useT';
-import { useAnnounce } from '../LiveAnnouncer';
 import { scopedStatus, useSetupDownloads } from '../../stores/setupDownloadsStore';
 import { useModelStore } from '../../stores/modelStore';
 import type { GpuMemoryStatus, SetupCatalogEntry, SetupModelProgress, SetupPlan } from '../../types';
 import { ConfirmSheet } from '../setup/ConfirmSheet';
 import { DownloadProgress, downloadsActive } from '../setup/DownloadProgress';
-import { driveName, formatSize } from '../setup/format';
+import { formatSize } from '../setup/format';
 import { GpuMemoryPanel } from '../setup/GpuMemoryPanel';
-import { ModelChecklist, SelectionSummary, tooBigText } from '../setup/ModelChecklist';
+import { driveName, ModelChecklist, SelectionSummary, tooBigText } from '../setup/ModelChecklist';
 import {
     catalogOf, chooseChat, initialSelection, isVision, pendingDownloads, shortfall, skipChanges, toggle, tooBig,
     type Selection, onlyTight } from '../setup/selection';
@@ -38,7 +37,7 @@ type Sheet =
     | { kind: 'server'; detail: { message: string } };
 
 /**
- * Settings > Model, for models on this PC: the setup checklist with live state
+ * Settings > Models > Model provider, for models on this PC: the setup checklist with live state
  * (Apply downloads what is ticked and missing; nothing is deleted except by an
  * explicit Remove), the GPU memory split on an integrated GPU, and the
  * downloads in progress, shown in `downloadsSlot` when the page gives one
@@ -52,7 +51,6 @@ export function LocalModelsSections({ downloadsSlot }: { downloadsSlot?: HTMLEle
     const [sheet, setSheet] = useState<Sheet | null>(null);
     const [busy, setBusy] = useState(false);
     const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
-    useAnnounce(notice?.ok ? notice.text : null);
     const [noFitAcked, setNoFitAcked] = useState(false);
     const [gpu, setGpu] = useState<GpuMemoryStatus | null>(null);
     const [gpuError, setGpuError] = useState<string | null>(null);
@@ -275,7 +273,7 @@ export function LocalModelsSections({ downloadsSlot }: { downloadsSlot?: HTMLEle
                             </div>
                         </>
                     )}
-                    {notice?.ok && <p className="settings-ok">{notice.text}</p>}
+                    {notice?.ok && <p className="settings-ok" role="status">{notice.text}</p>}
                     {notice && !notice.ok && <ErrorNotice message={notice.text} />}
                 </section>
             </SettingsDisclosure>
@@ -313,9 +311,7 @@ export function LocalModelsSections({ downloadsSlot }: { downloadsSlot?: HTMLEle
                     onConfirm={() => { setSheet(null); setNoFitAcked(true); void apply(true, false); }}
                     onCancel={() => setSheet(null)}
                 >
-                    {onlyTight(sheet.models)
-                        ? <p>{t('setup.confirm.tightBody')}</p>
-                        : sheet.models.map((e) => <p key={e.id}><bdi>{e.name}</bdi>: {tooBigText(e, t)}</p>)}
+                    {sheet.models.map((e) => <p key={e.id}><bdi>{e.name}</bdi>: {tooBigText(e, t)}</p>)}
                 </ConfirmSheet>
             )}
             {sheet?.kind === 'low_disk' && (

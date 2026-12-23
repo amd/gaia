@@ -514,7 +514,26 @@ func TestAResavedKeyIsRefetched(t *testing.T) {
 	}
 }
 
-// Python expands ~ in GAIA_CONFIG_DIR and ~ and $VARs in GAIA_HOME, so the TUI
+// GAIA_CONFIG_FILE with a ~ or a variable must reach the file Python and C++ read.
+func TestConfigFileExpandsAndBlankIsUnset(t *testing.T) {
+	home := filepath.Join("fake", "home")
+	homeDir := func() (string, error) { return home, nil }
+	for raw, want := range map[string]string{
+		"~/mine.json":            filepath.Join(home, "mine.json"),
+		"  ~/$SUB/mine.json  ":   filepath.Join(home, "work", "mine.json"),
+		"${SUB}/mine.json":       filepath.Join("work", "mine.json"),
+		"~/$UNSET_VAR/mine.json": filepath.Join(home, "$UNSET_VAR", "mine.json"),
+		"   ":                    filepath.Join(home, ".gaia", "config.json"),
+	} {
+		env := map[string]string{"GAIA_CONFIG_FILE": raw, "SUB": "work"}
+		got := ConfigPathFrom(func(k string) string { return env[k] }, homeDir)
+		if filepath.Clean(got) != want {
+			t.Errorf("GAIA_CONFIG_FILE=%q: ConfigPathFrom = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+// Python expands ~ and $VARs in GAIA_CONFIG_DIR and GAIA_HOME, so the TUI
 // must land on the same folder or its config and gateway files split from Python's.
 func TestConfigDirExpandsLikePython(t *testing.T) {
 	home := filepath.Join("fake", "home")
@@ -530,6 +549,7 @@ func TestConfigDirExpandsLikePython(t *testing.T) {
 		{"undefined var GAIA_HOME kept", map[string]string{"GAIA_HOME": "~/$UNSET_VAR/g"}, filepath.Join(home, "$UNSET_VAR", "g")},
 		{"tilde inside var not re-expanded", map[string]string{"GAIA_HOME": "$TILDE_VAR/g", "TILDE_VAR": "~/sub"}, filepath.Join("~", "sub", "g")},
 		{"tilde GAIA_CONFIG_DIR wins", map[string]string{"GAIA_CONFIG_DIR": "~/cfg", "GAIA_HOME": "/other"}, filepath.Join(home, "cfg")},
+		{"var GAIA_CONFIG_DIR", map[string]string{"GAIA_CONFIG_DIR": "~/$SUB", "SUB": "cfg"}, filepath.Join(home, "cfg")},
 		{"default", map[string]string{}, filepath.Join(home, ".gaia")},
 	}
 	for _, tc := range cases {

@@ -11,10 +11,7 @@ import * as api from '../../../services/api';
 import { usePermissionModeEvents } from '../../../utils/permissionModeEvents';
 import type { Session, SessionPermissions } from '../../../types';
 
-import { announce } from '../../../test/announcerMock';
-
 vi.mock('../../../services/api');
-vi.mock('../../../components/LiveAnnouncer', () => import('../../../test/announcerMock'));
 
 const mockedApi = vi.mocked(api);
 
@@ -39,7 +36,6 @@ afterEach(() => { resetUndo(); vi.useRealTimers(); });
 
 beforeEach(() => {
     resetUndo();
-    announce.mockClear();
     vi.clearAllMocks();
     useChatStore.setState({ sessions: [CHAT] });
     mockedApi.listAllPermissions.mockResolvedValue({ default_mode: 'ask', sessions: ROWS });
@@ -72,24 +68,12 @@ describe('PermissionsSettings', () => {
         await waitFor(() => expect(mockedApi.revokeGrants).toHaveBeenCalledExactlyOnceWith('chat-1'));
     });
 
-    it('announces a revoke-all once it is final, and a single revoke not at all', async () => {
-        render(<PermissionsSettings />);
-        fireEvent.click(await screen.findByRole('button', { name: 'Revoke git status' }));
-        act(() => flushUndo());
-        await waitFor(() => expect(mockedApi.listAllPermissions).toHaveBeenCalledTimes(2));
-        expect(announce).not.toHaveBeenCalled();
-        fireEvent.click(await screen.findByRole('button', { name: 'Revoke all in this chat' }));
-        act(() => flushUndo());
-        await waitFor(() => expect(announce).toHaveBeenCalledExactlyOnceWith("Removed this chat's extra permissions."));
-    });
-
-    it('announces nothing when revoke-all fails', async () => {
+    it('puts the grants back when revoke-all fails', async () => {
         mockedApi.revokeGrants.mockRejectedValue(new Error('Chat is gone'));
         render(<PermissionsSettings />);
         fireEvent.click(await screen.findByRole('button', { name: 'Revoke all in this chat' }));
         act(() => flushUndo());
         expect(await screen.findByRole('alert')).toHaveTextContent('Chat is gone');
-        expect(announce).not.toHaveBeenCalled();
         expect(screen.getByText('git status')).toBeInTheDocument();
     });
 

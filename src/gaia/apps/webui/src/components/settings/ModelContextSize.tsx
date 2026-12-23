@@ -3,7 +3,6 @@
 
 import { ChevronDown, Loader2 } from 'lucide-react';
 import { useT } from '../../i18n/useT';
-import { useAnnounce } from '../LiveAnnouncer';
 import { ctxLabel, formatWindow } from '../modelMeta';
 import { isServerDown } from './ErrorNotice';
 import { AUTOMATIC, useContextChoice } from './useContextChoice';
@@ -11,8 +10,7 @@ import { AUTOMATIC, useContextChoice } from './useContextChoice';
 /** Context size for one local model: Automatic, or a size up to the most that fits this PC. */
 export function ModelContextSize({ model }: { model: string }) {
     const t = useT();
-    const { view, error, busy, notice, noticeTone, apply } = useContextChoice(model);
-    useAnnounce(notice);
+    const { view, error, busy, notice, apply } = useContextChoice(model);
 
     if (error && !view) {
         if (isServerDown(error)) return <p className="settings-hint">{t('settings.ctx.serverDown')}</p>;
@@ -52,7 +50,7 @@ export function ModelContextSize({ model }: { model: string }) {
             )}
             {loadedDiffers && <span className="settings-hint">{t('settings.ctx.loadedAt', { size: formatWindow(view.loaded_ctx ?? 0) })}</span>}
             {busy && <span className="settings-hint"><Loader2 size={13} className="spin" /> {t('settings.ctx.applying')}</span>}
-            {notice && <p className={noticeTone === 'ok' ? 'settings-ok' : 'settings-hint'}>{notice}</p>}
+            {notice && <p className="settings-ok" role="status">{notice}</p>}
             {error && <p className="settings-error" role="alert">{error}</p>}
         </>
     );

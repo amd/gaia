@@ -347,3 +347,8 @@ async def test_compact_refuses_where_summaries_cannot_run(db, client, monkeypatc
     assert err.value.status_code == 409
     assert "Fast and light" in err.value.detail
     assert client.calls == []
+
+
+def test_a_model_listed_under_its_user_name_counts_as_loaded():
+    assert context_fit._is_loaded(FakeClient(), f"user.{MODEL}")
+    assert not context_fit._is_loaded(FakeClient(), "another-model")

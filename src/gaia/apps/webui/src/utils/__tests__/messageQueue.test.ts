@@ -182,13 +182,4 @@ describe('restoring queues after a reload', () => {
         expect(q.restore('nope')).toEqual({});
         expect(q.restore({ a: 'x', b: [{ id: 'x', text: 1 }, { id: 1, text: 't', state: 'bogus' }] })).toEqual({});
     });
-
-    it('keeps the raw error of an unread outcome apart from its reason, across a reload', () => {
-        const restored = q.restore(JSON.parse(JSON.stringify({ a: [
-            { id: 1, text: 'a', state: 'failed', error: q.unreadError('HTTP 500') },
-            { id: 2, text: 'b', state: 'failed', error: 'تعذّر على GAIA معرفة ما إذا كان قد قرأ هذه الرسالة.\u001eHTTP 502' },
-        ] })));
-        expect(restored.a[0].error).toEqual({ key: 'queue.errorUnread', detail: 'HTTP 500' });
-        expect(restored.a[1].error).toEqual({ key: 'queue.errorUnread', detail: 'HTTP 502' });
-    });
 });

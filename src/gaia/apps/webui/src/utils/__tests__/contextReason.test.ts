@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { stripIsolates } from '../../i18n/registry';
 import { tEn, translator } from '../../i18n/useT';
-import { contextReason } from '../contextReason.core';
+import { contextReason } from '../contextReason';
 
 const NATIVE = "Not available yet: gaiacpp doesn't report what fills its context.";
 const FAILED = "GAIA couldn't measure this chat's context: tokenizer exploded";

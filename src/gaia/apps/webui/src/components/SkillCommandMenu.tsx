@@ -4,12 +4,20 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { SkillCommands } from '../hooks/useSkillCommands';
 import { useT } from '../i18n/useT';
-import { firstSentence } from '../utils/skillCommands.core';
+import { builtinCommandDef } from '../utils/builtinCommands';
+import { GaiaBrowserIcon } from './browser-pane/GaiaBrowserIcon';
 
 export const SKILL_MENU_ID = 'composer-skill-menu';
 
 export function skillOptionId(index: number): string {
     return `${SKILL_MENU_ID}-${index}`;
+}
+
+/** A skill description's first sentence: they are written for models and run long. */
+function firstSentence(text: string): string {
+    const flat = text.replace(/\s+/g, ' ').trim();
+    const end = flat.indexOf('. ');
+    return end >= 0 ? flat.slice(0, end + 1) : flat;
 }
 
 const MAX_HEIGHT = 320;
@@ -108,7 +116,12 @@ export function SkillCommandMenu({ menu, onPick }: SkillCommandMenuProps) {
                         onMouseEnter={() => menu.select(i)}
                         onClick={() => onPick(skill.name)}
                     >
-                        <span className="skill-menu-name" dir="ltr">/{skill.name}</span>
+                        <span className="skill-menu-name" dir="ltr">
+                            {builtinCommandDef(skill.name)?.icon === 'gaia-browser' && (
+                                <GaiaBrowserIcon size={14} className="skill-menu-icon" />
+                            )}
+                            /{skill.name}
+                        </span>
                         <span className="skill-menu-desc" dir="auto">{firstSentence(skill.description)}</span>
                     </li>
                 ))}

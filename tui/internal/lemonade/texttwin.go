@@ -27,7 +27,7 @@ var ErrTwinNeedsDownload = errors.New("its weights are not downloaded")
 
 // TwinRemedy is how image reading is turned back on from outside a chat.
 const TwinRemedy = "Check Lemonade is running, or turn image reading back on with " +
-	"`gaia config set harness_parts '{\"image_reading\": true}'` or in the app under Settings › Features"
+	"`gaia config set harness_parts '{\"image_reading\": true}'` or in the app under Settings › Abilities"
 
 // EnsureTextTwin registers model with Lemonade when it is a text-only twin
 // (catalog/harness_modes.json) the server does not list yet: Lemonade answers

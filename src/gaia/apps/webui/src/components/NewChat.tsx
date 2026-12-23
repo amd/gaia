@@ -7,15 +7,16 @@ import { AgentChip } from './AgentChip';
 import { AgentRecovery } from './AgentRecovery';
 import { BrowserPaneToggle } from './browser-pane/BrowserPane';
 import { Composer } from './Composer';
-import { FolderChip } from './FolderChip';
-import { InternetChip } from './InternetChip';
+import { useDraftFolder } from './FolderChip';
+import { InternetChip, useDraftInternetItem } from './InternetChip';
 import { RunModeChip } from './RunModeChip';
 import { NpuBackdrop } from './NpuBackdrop';
 import { PermissionModeChip } from './PermissionModeChip';
-import { PrivateChip } from './PrivateChip';
-import { readSkillsForResearch, researchNeedsSkills, ResearchChip, useResearchMode, withResearch } from './ResearchChip';
+import { DraftMemoryChip, PrivateChip, useDraftPrivateItem } from './PrivateChip';
+import { readSkillsForResearch, researchNeedsSkills, ResearchChip, useResearchItem, useResearchMode, withResearch } from './ResearchChip';
+import { hasGaiaBrowserCommand } from '../utils/builtinCommands';
+import { browserPaneApi, useBrowserPaneStore } from '../stores/browserPaneStore';
 import { TryChips } from './TryChips';
-import { withStarter } from './tryChips.core';
 import { useAttachments } from '../hooks/useAttachments';
 import { useWarmUp, type WarmUpProgress } from '../hooks/useWarmUp';
 import * as api from '../services/api';
@@ -30,9 +31,10 @@ import { FlagshipMissing } from '../utils/newTask';
 import { durationMs, prefersReducedMotion } from '../utils/motion';
 import { deviceLabel } from '../utils/modelLabels';
 import type { AgentProblem, StartScreen } from '../types';
+import { StartEyes } from './StartEyes';
 import './NewChat.css';
 import { useSavedDraft } from '../hooks/useSavedDraft';
-import { NEW_CHAT_DRAFT_KEY } from '../utils/savedDraft';
+import { NEW_CHAT_DRAFT_KEY, writeSavedDraft } from '../utils/savedDraft';
 import { ref, type MessageKey } from '../i18n/registry';
 import { tEn, useT, type Translate } from '../i18n/useT';
 import { visibleName } from './CalendarApproval';
@@ -305,7 +307,10 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
         } catch (err) {
             // Nothing was sent, so every message goes back in the box.
             const held = heldRef.current.splice(0);
-            setText([draft || message, ...held].join('\n\n'));
+            const unsent = [draft || message, ...held].join('\n\n');
+            setText(unsent);
+            // Left meanwhile: the next New chat box reads it from the saved draft.
+            if (!live.current) writeSavedDraft(NEW_CHAT_DRAFT_KEY, unsent);
             if (err instanceof FlagshipMissing) setAgentRefused(true);
             else setError(requestErrorText(err));
         } finally {
@@ -322,6 +327,9 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
             return;
         }
         const typed = text.trim();
+        if (browserPaneApi() && hasGaiaBrowserCommand(typed)) {
+            useBrowserPaneStore.getState().setOpen(true);
+        }
         if (readingSkillsRef.current) return;
         if (researchNeedsSkills(typed, null)) {
             readingSkillsRef.current = true;
@@ -373,21 +381,27 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
         if (!easing) throw new Error('Motion token --ease is not set; check styles/index.css.');
         el.animate(
             [{ transform: `translateY(${before.top - top}px)` }, { transform: 'none' }],
-            { duration: durationMs('--duration-spring'), easing },
+            { duration: durationMs('--duration-slow'), easing },
         );
     });
 
     const lastExample = useRef('');
     const fillPrompt = useCallback((prompt: string) => {
         const prev = lastExample.current;
+        const draft = (prev && text.endsWith(prev) ? text.slice(0, -prev.length) : text).trimEnd();
         lastExample.current = prompt;
-        setText(withStarter(text, prev, prompt));
+        setText(draft ? `${draft}\n\n${prompt}` : prompt);
         inputRef.current?.focus();
     }, [text, setText]);
 
     const downloading = download?.state === 'starting' || download?.state === 'downloading';
     const activity = sending ? 'sending' : downloading ? 'download' : starting || warming !== null ? 'loading' : 'idle';
-    const folder = start?.working_folder;
+    const draftPrivate = useChatStore((s) => s.draftPrivate);
+    const setDraftPrivate = useChatStore((s) => s.setDraftPrivate);
+    const folder = useDraftFolder(start?.working_folder, starting || sending);
+    const research = useResearchItem(null, sending);
+    const internet = useDraftInternetItem(sending);
+    const privacy = useDraftPrivateItem(sending);
 
     return (
         <main className={`new-chat${docked ? ' is-docked' : ''}`} aria-label={t('newChat.label')}>
@@ -403,7 +417,10 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
                 <BrowserPaneToggle />
             </div>
             <div className="new-chat-inner" ref={innerRef}>
-                <h1 className="new-chat-greeting" aria-hidden={docked}>{greeting(new Date(), t)}</h1>
+                <h1 className="new-chat-greeting" aria-hidden={docked}>
+                    {!docked && <StartEyes text={text} />}
+                    {greeting(new Date(), t)}
+                </h1>
                 {setupError && !remote && <SetupFailed error={setupError} />}
                 {agentProblem && <AgentRecovery problem={agentProblem} onRetry={() => loadStart()} kept={keptForAgent} />}
                 <div ref={composerRef}>
@@ -416,15 +433,22 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
                         autoFocus
                         inputRef={inputRef}
                         placeholder={researchMode ? t('composer.researchPlaceholder') : undefined}
-                        leftControls={<><PermissionModeChip sessionId={null} /><PrivateChip disabled={sending} /><InternetChip disabled={sending} /><ResearchChip sessionId={null} disabled={sending} compact /></>}
-                        rightControls={<RunModeChip />}
+                        centredIn={innerRef}
+                        addItems={folder.item ? [folder.item] : undefined}
+                        addSwitches={[research, internet, privacy]}
+                        chips={(
+                            <>
+                                {folder.chips}
+                                <ResearchChip sessionId={null} disabled={sending} />
+                                <InternetChip disabled={sending} />
+                                <PrivateChip on={draftPrivate} onOff={() => setDraftPrivate(false)} disabled={sending} />
+                            </>
+                        )}
+                        status={<><PermissionModeChip sessionId={null} /><RunModeChip /><AgentChip /><DraftMemoryChip memory={privacy.memory} disabled={sending} /></>}
                     />
                 </div>
-                <div className="new-chat-meta">
-                    {folder && <FolderChip folder={folder} disabled={starting || sending} />}
-                    {/* Under the model chip: the box's own row has no room left beside it. */}
-                    <AgentChip />
-                </div>
+                {folder.error && <p className="new-chat-error" role="alert">{folder.error}</p>}
+                {folder.picker}
                 <LibraryDocuments />
                 {warming !== null && !starting && warming.seconds >= WARM_UP_SHOWN_AFTER_S && (
                     <p className="new-chat-warmup" role="status">{warmUpLine(warming, t)}</p>

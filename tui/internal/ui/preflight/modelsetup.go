@@ -31,7 +31,7 @@ var newSetupAPI = func() setupapi.API { return setupapi.NewDaemon() }
 var setupMotion = modelsetup.EnvMotion
 
 func (l localRunner) ModelSetup() (setupapi.API, bool) {
-	cloud := l.opts.ClaudeMode || lemonade.IsCloudID(l.opts.Model) || lemonade.IsCloudProvider(l.opts.ChatProvider)
+	cloud := l.opts.ClaudeMode || isCloudChatID(l.opts.Model) || lemonade.IsCloudProvider(l.opts.ChatProvider)
 	return newSetupAPI(), cloud
 }
 

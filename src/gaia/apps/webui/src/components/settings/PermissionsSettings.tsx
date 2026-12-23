@@ -6,7 +6,6 @@ import { ChevronDown } from 'lucide-react';
 import * as api from '../../services/api';
 import { useChatStore } from '../../stores/chatStore';
 import { useT } from '../../i18n/useT';
-import { announce } from '../LiveAnnouncer';
 import { holdUndo } from '../../stores/undoStore';
 import type { DefaultPermissionMode, PermissionMode, SessionPermissions } from '../../types';
 import type { SavedGrant } from '../../services/chatTurnApi';
@@ -74,7 +73,6 @@ export function PermissionsSettings() {
         ids: string[],
         message: { key: MessageKey; params?: Record<string, string | number> },
         run: (keepalive: boolean) => Promise<unknown>,
-        done?: () => void,
     ) => {
         const unhide = () => setHidden((h) => h.filter((x) => !ids.includes(x)));
         setHidden((h) => [...h, ...ids]);
@@ -83,7 +81,7 @@ export function PermissionsSettings() {
             onUndo: unhide,
             onCommit: async (reason) => {
                 try {
-                    if (await act(() => run(reason === 'hidden'))) done?.();
+                    await act(() => run(reason === 'hidden'));
                 } finally {
                     unhide();
                 }
@@ -96,9 +94,8 @@ export function PermissionsSettings() {
             grants.map((g) => `c:${sessionId}:${g.key}`),
             { key: 'undo.grantsRemoved' },
             (keepalive) => (keepalive ? api.revokeGrants(sessionId, undefined, { keepalive }) : api.revokeGrants(sessionId)),
-            () => announce(t('settings.permissions.revokedAll')),
         );
-    }, [removeWithUndo, t]);
+    }, [removeWithUndo]);
 
     const saveDefault = useCallback(async (mode: DefaultPermissionMode) => {
         setConfirming(false);

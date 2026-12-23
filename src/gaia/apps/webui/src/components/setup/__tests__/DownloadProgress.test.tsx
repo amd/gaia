@@ -89,7 +89,7 @@ describe('DownloadProgress', () => {
         ], { state: 'failed' })} names={NAMES} onRetry={vi.fn()} onResume={vi.fn()} />);
         expect(within(rowOf('Qwen3.6-35B-A3B')).getByText('Checking')).toBeInTheDocument();
         expect(within(rowOf('Gemma-4-E4B-it')).getByText('Failed')).toBeInTheDocument();
-        expect(within(rowOf('embeddinggemma-300m')).getByText('Canceled')).toBeInTheDocument();
+        expect(within(rowOf('embeddinggemma-300m')).getByText('Cancelled')).toBeInTheDocument();
         expect(within(rowOf('embeddinggemma-300m')).getByText('100 MB kept. Resume continues from there.')).toBeInTheDocument();
     });
 
@@ -102,7 +102,7 @@ describe('DownloadProgress', () => {
         ];
         const { rerender } = render(<DownloadProgress status={runStatus(rows)} names={NAMES} />);
         const row = rowOf('embeddinggemma-300m');
-        expect(within(row).getByText('Downloaded. GAIA checks that it loads once the others finish.')).toBeInTheDocument();
+        expect(within(row).getByText('Downloaded', { selector: '.dl-detail bdi' })).toBeInTheDocument();
         expect(row).not.toHaveClass('is-live');
         const checking = runStatus([rows[0]], { state: 'verifying' });
         rerender(<DownloadProgress status={checking} names={NAMES} />);
@@ -339,8 +339,8 @@ describe('a run that stopped before its load check', () => {
             onRetry={onRetry}
         />);
         const qwen = rowOf('Qwen3.6-35B-A3B');
-        expect(within(qwen).getByText('Downloaded')).toBeInTheDocument();
-        expect(within(qwen).getByText('Downloaded and kept. GAIA checks that it loads when you finish setup.')).toBeInTheDocument();
+        expect(within(qwen).getByText('Downloaded', { selector: '.dl-state' })).toBeInTheDocument();
+        expect(within(qwen).getByText('Downloaded', { selector: '.dl-detail bdi' })).toBeInTheDocument();
         expect(within(qwen).queryByRole('button')).not.toBeInTheDocument();
         expect(screen.getByText(/Failed: 1/)).toBeInTheDocument();
         expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1);
@@ -429,6 +429,28 @@ describe('a model that failed its test with nothing wrong with the file', () => 
         expect(headline).not.toHaveTextContent("Close some apps");
         fireEvent.click(within(row).getByRole('button', { name: 'Retry' }));
         expect(onRetry).toHaveBeenCalledExactlyOnceWith(GEMMA.id, 'memory_in_use');
+    });
+
+    it('says the file is fine and names graphics memory when the model server failed the test', () => {
+        render(<DownloadProgress
+            status={runStatus([progress({
+                id: QWEN.id,
+                roles: ['chat'],
+                state: 'failed',
+                bytes_done: 23.3e9,
+                bytes_total: 23.3e9,
+                error_kind: 'stuck',
+                cause: 'server_crashed',
+                error: 'The model server stopped during the test',
+                can_retry: true,
+            })], { state: 'ready' })}
+            names={NAMES}
+            onRetry={vi.fn()}
+        />);
+        const headline = rowOf(QWEN.name).querySelector('.dl-error')!;
+        expect(headline).toHaveTextContent('its file is fine');
+        expect(headline).toHaveTextContent('graphics memory');
+        expect(headline).toHaveTextContent('Nothing is downloaded again.');
     });
 
     it('counts a row being tested again as still moving', () => {

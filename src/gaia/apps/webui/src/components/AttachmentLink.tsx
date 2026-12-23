@@ -5,7 +5,6 @@ import { Children, useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
-import { useDialogFocus } from '../hooks/useDialogFocus';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 import { useT } from '../i18n/useT';
 import { UI_HEADER } from '../services/api';
@@ -36,7 +35,7 @@ function AttachmentPreview({ href, name, onClose }: { href: string; name: string
 
     useEscapeToClose(true, onClose);
     useFocusTrap(panel, true);
-    useDialogFocus(panel, true, () => closeButton.current);
+    useEffect(() => { closeButton.current?.focus(); }, []);
 
     // Read through the app: the backend refuses a plain browser window, which has no app token.
     useEffect(() => {

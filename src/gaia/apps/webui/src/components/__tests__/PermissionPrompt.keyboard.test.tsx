@@ -5,6 +5,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PermissionPrompt, formatCountdown } from '../PermissionPrompt';
 import { useNotificationStore } from '../../stores/notificationStore';
+import { stripIsolates } from '../../i18n/registry';
 
 const originalRespond = useNotificationStore.getState().respondToPermission;
 const respond = vi.fn().mockResolvedValue(undefined);
@@ -17,6 +18,12 @@ function raise(timeoutSeconds?: number, expiresAt?: number) {
         tool: 'write_file', toolArgs: { file_path: 'C:\\Users\\me\\notes.txt' },
         timeoutSeconds, expiresAt,
     });
+}
+
+/** The card's countdown as read, or null when it shows none. */
+function timer(): string | null {
+    const el = screen.queryByTitle('Denied automatically when the time runs out');
+    return el && stripIsolates(el.textContent ?? '');
 }
 
 function focusedComposer(): HTMLTextAreaElement {
@@ -82,11 +89,10 @@ describe('PermissionPrompt countdown', () => {
         vi.useFakeTimers();
         raise(600);
         render(<PermissionPrompt sessionId="s" />);
-        expect(screen.getByText('10:00')).toBeInTheDocument();
-        expect(document.querySelector('.perm-card-timer')).toHaveTextContent('10:00 left');
+        expect(timer()).toBe('10:00 left');
 
         act(() => { vi.advanceTimersByTime(599_000); });
-        expect(screen.getByText('1s')).toBeInTheDocument();
+        expect(timer()).toBe('1s left');
 
         act(() => { vi.advanceTimersByTime(1_000); });
         expect(screen.getByText('Timed out with no answer. Nothing ran.')).toBeInTheDocument();
@@ -104,7 +110,7 @@ describe('PermissionPrompt countdown', () => {
             vi.advanceTimersByTime(1_000);
         });
 
-        expect(screen.getByText('4:59')).toBeInTheDocument();
+        expect(timer()).toBe('4:59 left');
     });
 
     it('keeps counting from the original deadline when the prompt comes back after a reload', () => {
@@ -112,8 +118,24 @@ describe('PermissionPrompt countdown', () => {
         raise(600, Date.now() + 90_000);
         render(<PermissionPrompt sessionId="s" />);
 
-        expect(screen.getByText('1:30')).toBeInTheDocument();
-        expect(screen.queryByText('10:00')).not.toBeInTheDocument();
+        expect(timer()).toBe('1:30 left');
+    });
+
+    it('counts each prompt down from when it appeared, worded so it cannot pass for a clock time', () => {
+        vi.useFakeTimers();
+        raise(600);
+        const { unmount } = render(<PermissionPrompt sessionId="s" />);
+        act(() => { vi.advanceTimersByTime(20_000); });
+        expect(timer()).toBe('9:40 left');
+        unmount();
+        useNotificationStore.setState({ notifications: [] });
+
+        vi.setSystemTime(Date.now() + 8 * 60_000);
+        raise(600);
+        render(<PermissionPrompt sessionId="s" />);
+        expect(timer()).toBe('10:00 left');
+        act(() => { vi.advanceTimersByTime(5_000); });
+        expect(timer()).toBe('9:55 left');
     });
 
     it('shows no countdown when the backend sent no timeout', () => {
