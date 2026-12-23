@@ -116,6 +116,9 @@ TEST(SearchToolsTest, TheGaiaAgentOffersIt) {
     o.memoryPath = ":memory:";
     GaiaAgent agent(c, o);
     ASSERT_TRUE(agent.tools().hasTool("search_tools"));
+    // Without the pointer the model reads PC settings with a shell command, which asks for approval.
+    EXPECT_FALSE(agent.toolRegistry().isListed("get_system_info"));
+    EXPECT_NE(agent.toolRegistry().findTool("call_tool")->description.find("get_system_info"), std::string::npos);
     json out = agent.toolRegistry().executeTool("search_tools", json{{"query", "read a file"}});
     ASSERT_EQ(out["status"], "success");
     bool found = false;

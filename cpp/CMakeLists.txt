@@ -575,6 +575,7 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/cli_setup.cpp
         agents/gaiacpp/daemon_watch.cpp
         agents/gaiacpp/gaia_setup.cpp
+        agents/gaiacpp/pc_settings.cpp
         agents/gaiacpp/result_schema.cpp
         agents/gaiacpp/embedded_skills.cpp
     )
@@ -764,6 +765,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_wait_condition.cpp
         agents/gaiacpp/cli_setup.cpp
         tests/test_cli_setup.cpp
+        agents/gaiacpp/pc_settings.cpp
         agents/gaiacpp/result_schema.cpp
         tests/test_result_schema.cpp
         tests/test_console.cpp

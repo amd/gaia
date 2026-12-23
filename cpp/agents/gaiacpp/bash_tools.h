@@ -80,6 +80,7 @@ public:
     /// or memory do I have?" needs no shell command and no folder.
     /// Args: {} (no args)
     /// Policy: ALLOW (read-only, names no file)
+    /// With `section`, pcSettings() or installedPrograms() instead (pc_settings.h).
     /// Returns: {"status": "success", "os", "cpu_model"?, "gpu_devices", "npu_devices", "cpu_count", "cpu_percent", "memory_total_gb",
     ///           "memory_available_gb", "memory_used_pct", "disk_total_gb", "disk_free_gb",
     ///           "disk_used_pct"}, with "note" naming any figure this machine would not give.
