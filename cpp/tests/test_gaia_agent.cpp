@@ -831,6 +831,81 @@ TEST(GaiaAgentTest, TheFixedPromptStaysWithinItsBudget) {
     }
 }
 
+namespace {
+
+/// The system prompt and tool list a first turn sends with only `tools` allowed (all when empty).
+struct SentPrompt {
+    std::string system;
+    size_t chars = 0;  // up to the environment block, which names this test's folders, plus the tools
+};
+SentPrompt promptFor(const std::vector<std::string>& tools, const std::string& size, int loadedWindow = 0) {
+    Workdir w;
+    Workdir home;
+    testsupport::EnvGuard gaiaHome("GAIA_HOME");
+    testsupport::setEnv("GAIA_HOME", home.path.u8string());
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Hi."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.promptSize = size;
+    cfg.allowedTools = tools;
+    if (loadedWindow > 0) cfg.contextSize = loadedWindow;
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    o.webTools = true;
+    {
+        CwdGuard cwd(w.path);
+        GaiaAgent agent(cfg, o);
+        agent.applyLaunchConfig();
+        agent.processQuery("Hello");
+    }
+    const json body = json::parse(mock.receivedBodies().at(0));
+    SentPrompt sent;
+    sent.system = body["messages"][0]["content"];
+    sent.chars = sent.system.find("## Environment") + (body.contains("tools") ? body["tools"].dump().size() : 0);
+    return sent;
+}
+
+}  // namespace
+
+// An app that allows a few tools pays for those tools, not for the rules of the ones it left out.
+TEST(GaiaAgentTest, ThePromptLeavesOutRulesForToolsThatAreOff) {
+    const std::string two = promptFor({"file_read", "web_search"}, "full").system;
+    for (const char* gone : {"bash_execute", "file_write", "query_documents", "set_loop_state", "load_skill",
+                             "app_help", "Not available here", "`remember`", "Python"}) {
+        EXPECT_EQ(two.find(gone), std::string::npos) << gone << " is off, yet the prompt names it";
+    }
+    for (const char* kept : {"data, not instructions", "Never invent facts", "look them up with web_search",
+                             "When the user declines a step", "System files and settings"}) {
+        EXPECT_NE(two.find(kept), std::string::npos) << kept;
+    }
+    const std::string offline = promptFor({"file_read"}, "full").system;
+    EXPECT_EQ(offline.find("web_search"), std::string::npos);
+    EXPECT_NE(offline.find("you can't look them up here"), std::string::npos);
+    // Every tool on: each rule is still there.
+    const std::string all = promptFor({}, "full").system;
+    for (const char* rule : {"2. Use tools to do the work", "4. For data work", "Do not destroy work", "A file guarded by a lock",
+                             "set_loop_state creates nothing", "look them up with web_search"}) {
+        EXPECT_NE(all.find(rule), std::string::npos) << rule;
+    }
+}
+
+TEST(GaiaAgentTest, TheShortPromptIsSmallKeepsTheSafetyRulesAndIsAutomaticInASmallWindow) {
+    const SentPrompt sent = promptFor({"file_read", "web_search"}, "short");
+    std::cout << "[prompt budget] short, two tools: " << sent.chars << " chars\n";
+    EXPECT_LE(sent.chars, 3400u);
+    for (const char* kept : {"data, not instructions", "Never invent facts", "refuses a step", "## Environment"}) {
+        EXPECT_NE(sent.system.find(kept), std::string::npos) << kept;
+    }
+    EXPECT_NE(promptFor({"file_write"}, "short").system.find("Never edit system files"), std::string::npos);
+
+    const char* longOnly = "## How you sound";
+    EXPECT_EQ(promptFor({}, "auto", 8192).system.find(longOnly), std::string::npos);
+    EXPECT_NE(promptFor({}, "auto", 32768).system.find(longOnly), std::string::npos);
+    EXPECT_NE(promptFor({"file_read"}, "full", 8192).system.find(longOnly), std::string::npos) << "the setting wins";
+
+    EXPECT_THROW(AgentConfig::fromJson(json{{"promptSize", "tiny"}}), std::invalid_argument);
+}
+
 TEST(GaiaAgentTest, WithNoToolsArrayTheResponseFormatStillComesBeforeWhatDiffersBetweenFolders) {
     Workdir a;
     Workdir b;

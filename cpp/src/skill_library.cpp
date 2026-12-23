@@ -705,10 +705,11 @@ std::string SkillLibrary::cannotOffer(const Skill& skill) const {
     return "it needs " + names + ", and this agent has none of them";
 }
 
-std::string SkillLibrary::renderPrompt() const {
+std::string SkillLibrary::renderPrompt(bool catalog) const {
     std::ostringstream out;
     bool any = false;
     for (const auto& [name, skill] : skills_) {
+        if (!catalog) break;
         const bool listed = std::any_of(roots_.begin(), roots_.end(), [&](const SkillRoot& r) {
             return r.label == skill.root && r.listed;
         });

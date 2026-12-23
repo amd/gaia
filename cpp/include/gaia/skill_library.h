@@ -118,7 +118,8 @@ public:
     /// The system-prompt catalog ("==== SKILLS ====" + one line per listed
     /// skill), or "" when there are none. Bodies of skills loaded through the
     /// SkillLoader seam follow it.
-    std::string renderPrompt() const;
+    /// `catalog` false leaves out the skills nobody loaded: with no load_skill, none can be.
+    std::string renderPrompt(bool catalog = true) const;
 
     /// Full instructions for `name`, parsed from disk. Throws SkillError when
     /// no such skill exists, it no longer parses, or skill-lock.json refuses it:

@@ -313,6 +313,10 @@ protected:
     void registerTools() override;
     std::string getSystemPrompt() const override;
     std::string toolCallRule() const override;
+    /// The prompt for a small window or a host with its own style (AgentConfig::shortPrompt).
+    std::string shortSystemPrompt() const;
+    bool listsToolNames(const AgentConfig& cfg) const override { return !cfg.compactFeatures() && !cfg.shortPrompt(); }
+    bool offers(const std::string& tool) const { return tools().hasTool(tool) && tools().isEnabled(tool); }
     std::string getSystemPromptTail() const override { return systemContext(); }
 
     /// Sends an answer back once when it says a file was saved that doesn't exist.

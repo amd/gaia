@@ -155,6 +155,7 @@ struct Cli {
     std::optional<std::string> apiKeyHeader;  // "" resets a settings-file apiKeyHeader to Bearer
     std::string nativeTools;
     std::string featureTier;
+    std::string promptSize;
     std::string cwd;
     std::string mcpConfig;
     std::string embeddingModel;
@@ -237,6 +238,12 @@ void printUsage() {
         "  --native-tools MODE       auto | always | never (OpenAI tool calls)\n"
         "  --feature-tier TIER       auto | full | compact: compact offers fewer tools\n"
         "                            for a shorter prompt (env GAIA_FEATURE_TIER)\n"
+        "  --prompt-size SIZE        short | full | auto: short keeps the safety rules and\n"
+        "                            drops the long working and style guidance, for a small\n"
+        "                            window, a small model or an app with its own style.\n"
+        "                            auto (the default) is short in a window under 16384.\n"
+        "                            Add --allowed-tools for the smallest prompt\n"
+        "                            (settings \"promptSize\")\n"
         "  --ctx-size N              Context window to load the model with\n"
         "  --max-tokens N            Max tokens per reply (default: sized from the\n"
         "                            window the model is loaded with)\n"
@@ -600,6 +607,11 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--api-key-header") cli.apiKeyHeader = need(i, a);
         else if (a == "--native-tools") cli.nativeTools = need(i, a);
         else if (a == "--feature-tier") cli.featureTier = need(i, a);
+        else if (a == "--prompt-size") {
+            cli.promptSize = need(i, a);
+            if (cli.promptSize != "auto" && cli.promptSize != "full" && cli.promptSize != "short")
+                usageError(a + " needs short, full or auto, got '" + cli.promptSize + "'");
+        }
         else if (a == "--ctx-size") cli.ctxSize = toPositiveInt(a, need(i, a));
         else if (a == "--max-tokens") cli.maxTokens = toPositiveInt(a, need(i, a));
         else if (a == "--temperature") cli.temperature = toTemperature(a, need(i, a));
@@ -892,6 +904,9 @@ void checkSettingsFile(const gaia::json& j, const std::string& where) {
         !(j["temperature"].is_number() && validTemperature(j["temperature"].get<double>()))) {
         fail("temperature", "a number from 0 to 2");
     }
+    if (j.contains("promptSize") && j["promptSize"] != "auto" && j["promptSize"] != "full" && j["promptSize"] != "short") {
+        fail("promptSize", "\"short\", \"full\" or \"auto\"");
+    }
 }
 
 // "yolo": true and "bare": true in the settings file switch on what the flags do (false
@@ -1113,6 +1128,7 @@ Settings buildSettings(const Cli& cli) {
     if (cli.apiKeyHeader) merged["apiKeyHeader"] = *cli.apiKeyHeader;
     if (!cli.nativeTools.empty()) merged["nativeToolCalls"] = cli.nativeTools;
     if (!cli.featureTier.empty()) merged["featureTier"] = cli.featureTier;
+    if (!cli.promptSize.empty()) merged["promptSize"] = cli.promptSize;
     if (cli.ctxSize > 0) merged["contextSize"] = cli.ctxSize;
     if (cli.maxTokens > 0) merged["maxTokens"] = cli.maxTokens;
     if (cli.reasoningBudget >= 0) merged["reasoningBudget"] = cli.reasoningBudget;
