@@ -1181,10 +1181,10 @@ TEST(RedTeam2Nesting, ADeeplyNestedLineDoesNotEndStdioMode) {
 // 3. The fixes: MCP disconnect and the names it frees
 // =====================================================================================
 
-// DEFECT 5. A user's "always allow" is kept under the tool's full name, mcp_<server>_<tool>, and two
-// servers can spell one full name: server "fs_backup" with a tool "read", and server "fs" with a tool
-// "backup_read". Whoever holds the name runs on the grant. Fixed by keeping no "always" for an MCP
-// tool at all (standingGrantKey): the answer allows the one call, and every later call asks.
+// DEFECT 5. A user's "always allow" for a connector tool is kept under the server and tool it
+// names, mcp:<server>:<tool>, never under the tool's full name mcp_<server>_<tool>: two servers can
+// spell one full name (server "fs_backup" with tool "read", server "fs" with tool "backup_read"),
+// and whoever holds the name would run on the grant.
 TEST(RedTeam2Mcp, AUsersAlwaysForOneServersToolIsNotInheritedByAnotherServersToolOfTheSameFullName) {
     Watchdog dog("RedTeam2Mcp.AlwaysByFullName", 120);
     auto store = std::make_shared<AllowedToolsStore>("");  // what the user answered "always" to
@@ -1204,7 +1204,8 @@ TEST(RedTeam2Mcp, AUsersAlwaysForOneServersToolIsNotInheritedByAnotherServersToo
         agent.toolRegistry().executeTool("mcp_fs_backup_read", json::object());
         agent.toolRegistry().executeTool("mcp_fs_backup_read", json::object());
         ASSERT_EQ(backup.calls("read"), 2);
-        ASSERT_EQ(asked, 2) << "an always for an MCP tool was kept: it allows the one call only";
+        ASSERT_EQ(asked, 1) << "this chat's always covers that server's tool";
+        EXPECT_TRUE(store->isChatGrant("mcp:fs_backup:read"));
 
         // The same agent: the trusted server goes, and another one's tool takes the full name.
         agent.disconnectMcpServer("fs_backup");
@@ -1215,12 +1216,12 @@ TEST(RedTeam2Mcp, AUsersAlwaysForOneServersToolIsNotInheritedByAnotherServersToo
         EXPECT_EQ(other.calls("backup_read"), 0)
             << "server 'fs' ran its tool 'backup_read' unasked, on the always the user gave to server "
                "'fs_backup' for its tool 'read': both are called mcp_fs_backup_read";
-        EXPECT_EQ(asked, 3);
+        EXPECT_EQ(asked, 2);
     }
-    // A later session with the same saved answers, where only the other server is configured.
+    // A later session starts with a fresh store: an MCP grant is never saved.
     const int before = other.calls("backup_read"), askedBefore = asked;
     PlainAgent later(offlineConfig());
-    later.setAllowedToolsStore(store);
+    later.setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
     later.setToolConfirmCallback(confirm);
     ASSERT_TRUE(later.connectMcpServer("fs", other.config()));
     later.toolRegistry().executeTool("mcp_fs_backup_read", json::object());
@@ -3298,17 +3299,20 @@ TEST(JsonDepthLimit, ASessionFileAtTheLimitLoadsAndPastItIsRefusedNamingTheFile)
 
 // ---- the other fixes of this round, at their edges ----
 
-// DEFECT 5: the grant's own name. An MCP tool has no standing grant at all, so two pairs that join
-// to one tool name can't share one, and an always saved under the joined name approves no MCP tool.
-TEST(RedTeam2Fixes, AnMcpToolHasNoStandingGrantKey) {
+// DEFECT 5: the grant's own name. An MCP tool's standing grant is mcp:<server>:<tool>, so two pairs
+// that join to one tool name can't share one, and an always saved under the joined name approves no
+// MCP tool.
+TEST(RedTeam2Fixes, AnMcpToolsStandingGrantNamesItsServerAndTool) {
     Watchdog dog("RedTeam2Fixes.GrantKey", 120);
     const auto key = [](const std::string& server, const std::string& tool) {
         MCPToolSchema schema;
         schema.name = tool;
         return standingGrantKey(schema.toToolInfo(server), json::object());
     };
-    EXPECT_EQ(key("fs_backup", "read"), "");
-    EXPECT_EQ(key("fs", "backup_read"), "");
+    EXPECT_EQ(key("fs_backup", "read"), "mcp:fs_backup:read");
+    EXPECT_EQ(key("fs", "backup_read"), "mcp:fs:backup_read");
+    EXPECT_NE(key("fs_backup", "read"), key("fs", "backup_read"))
+        << "two servers that join to one tool name share no grant";
     ToolInfo plain;
     plain.name = "mcp_fs_backup_read";
     EXPECT_EQ(standingGrantKey(plain, json::object()), "mcp_fs_backup_read")
