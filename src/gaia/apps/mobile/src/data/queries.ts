@@ -149,6 +149,11 @@ export function clearBackendStalled(queryClient: QueryClient): void {
     statusHealthFor(queryClient).unstall();
 }
 
+/** The paired PC changed: the new one starts with a clean slow/lost record. */
+export function resetBackendHealth(queryClient: QueryClient): void {
+    statusHealthFor(queryClient).reset();
+}
+
 const statusHealthByClient = new WeakMap<QueryClient, StatusHealthTracker>();
 
 /** One tracker per query client, so every screen reading the status sees the same streak. */

@@ -4,7 +4,7 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { dropAllTurns } from '@/data';
+import { dropAllTurns, resetBackendHealth } from '@/data';
 import { useChatAlertBannerStore } from '@/state/chatAlertBanner';
 import { resetChatRuns } from '@/state/chatRuns';
 import { pcOf, useConnectionStore, type ConnectionConfig } from '@/state/connection';
@@ -42,6 +42,7 @@ export function useDropPcDataOnChange(): void {
             useConnectionStore.subscribe((state, prev) => {
                 if (pcOf(state.connection) === pcOf(prev.connection)) return;
                 queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== 'pairing' });
+                resetBackendHealth(queryClient);
                 dropAllTurns();
                 resetChatRuns();
                 useChatAlertBannerStore.getState().dismiss();

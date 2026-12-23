@@ -44,7 +44,7 @@ function stillWaits(result: PairingStatus | RedeemResult): result is Extract<Pai
 
 export interface PairingFlowProps {
     initialStep?: PairingStep;
-    /** A pasted code, checked on first render for the error a refused one shows. */
+    /** Dev scenes only (ignored in a release build): a pasted code, checked on first render for the error a refused one shows. */
     initialText?: string;
     /** Called once a PC has allowed this phone, after the connection is set. */
     onPaired?: () => void;
@@ -57,7 +57,7 @@ export interface PairingFlowProps {
 }
 
 /** First launch: welcome, how to pair, paste a link or code, wait for Allow, and the two ways it can fail. */
-export function PairingFlow({ initialStep = 'welcome', initialText, onPaired, onScan, onExit, backActive = true }: PairingFlowProps) {
+export function PairingFlow({ initialStep = 'welcome', initialText: sceneText, onPaired, onScan, onExit, backActive = true }: PairingFlowProps) {
     const t = useT();
     const setConnection = useConnectionStore((s) => s.setConnection);
     const removedFrom = useConnectionStore((s) => s.removedFrom);
@@ -65,6 +65,7 @@ export function PairingFlow({ initialStep = 'welcome', initialText, onPaired, on
     const noPcInUse = useConnectionStore((s) => s.connection === null);
     const browseWithoutPc = useConnectionStore((s) => s.browseWithoutPc);
     const [view, setView] = useState<View>(forgottenPc ? 'how' : initialStep);
+    const initialText = __DEV__ ? sceneText : undefined;
     const [text, setText] = useState(initialText ?? '');
     const [error, setError] = useState<{ text: string; detail?: string } | null>(() => {
         if (initialText === undefined) return null;
@@ -97,6 +98,7 @@ export function PairingFlow({ initialStep = 'welcome', initialText, onPaired, on
                     break;
                 case 'paired':
                     setConnection(result.pc.connection);
+                    setText('');
                     // A drawer keeps this screen mounted, for the next PC to pair.
                     setView(initialStep);
                     onPaired?.();
@@ -286,6 +288,7 @@ export function PairingFlow({ initialStep = 'welcome', initialText, onPaired, on
                     setBusy(false);
                 }
                 setError(null);
+                if (view.at === 'confirm') setText('');
                 setView(view.at === 'confirm' ? view.back : view.confirm);
             } else if (view.at === 'waiting') {
                 cancel();
@@ -325,7 +328,10 @@ export function PairingFlow({ initialStep = 'welcome', initialText, onPaired, on
                 footer={
                     <>
                         <Button variant="primary" label={t('mobileApp.pairing.confirm.pair')} onPress={() => void pair(confirm)} busy={busy} full testID="pairing-confirm" />
-                        <Button variant="secondary" label={t('mobileApp.pairing.confirm.cancel')} onPress={() => setView(back)} disabled={busy} full />
+                        <Button variant="secondary" label={t('mobileApp.pairing.confirm.cancel')} onPress={() => {
+                            setText('');
+                            setView(back);
+                        }} disabled={busy} full />
                     </>
                 }
             >
@@ -452,6 +458,8 @@ export function PairingFlow({ initialStep = 'welcome', initialText, onPaired, on
                 multiline
                 maxLines={4}
                 returnKeyType="done"
+                literal
+                secret
                 disabled={busy}
                 testID="pairing-input"
             />

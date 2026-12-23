@@ -70,6 +70,13 @@ export function createStatusHealth(now: () => number = Date.now) {
         unstall(): void {
             set({ ...health, stalled: false });
         },
+        /** A different PC: nothing the last one did (a slow streak, an outage, a stall) says anything about it. */
+        reset(): void {
+            streak = 0;
+            since = null;
+            afterOutage = false;
+            set(CLEAR);
+        },
         get: (): StatusHealth => health,
         subscribe(listener: () => void): () => void {
             listeners.add(listener);

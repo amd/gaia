@@ -123,9 +123,10 @@ describeAndroid('PairingGate on Android', () => {
         await openConfirm();
 
         expect(await pressBack()).toBe(true);
-        expect(screen.getByTestId('pairing-input')).toBeTruthy();
+        expect(screen.getByTestId('pairing-input').props.value).toBe('');
         expect(cancel).not.toHaveBeenCalled();
 
+        await fireEvent.changeText(screen.getByTestId('pairing-input'), INVITE);
         await fireEvent.press(screen.getByText('Pair'));
         await fireEvent.press(await screen.findByTestId('pairing-confirm'));
         await screen.findByText('Waiting for your PC');

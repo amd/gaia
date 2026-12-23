@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react-native';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import type { ReactNode } from 'react';
 import { BackHandler, Platform, StyleSheet } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -170,6 +170,40 @@ describeNative('PairingFlow', () => {
         if (Platform.OS === 'ios') await fireEvent.press(await screen.findByTestId('local-network-continue'));
         expect(await screen.findByText(t('mobileApp.pairing.pinMismatch.first'))).toBeTruthy();
         expect(screen.queryByText(t('mobileApp.pairing.pinMismatch'))).toBeNull();
+    });
+
+    it('keeps the pasted code out of autocorrect, spellcheck and keyboard learning', async () => {
+        setPairingService(createFakePairingService());
+        await render(<PairingFlow initialStep="manual" />, { wrapper: wrap });
+        const input = await screen.findByTestId('pairing-input');
+        expect(input.props.autoCorrect).toBe(false);
+        expect(input.props.spellCheck).toBe(false);
+        expect(input.props.autoCapitalize).toBe('none');
+        expect(input.props.autoComplete).toBe('off');
+        expect(input.props.importantForAutofill).toBe('no');
+        expect(input.props.textContentType).toBe('none');
+    });
+
+    it('forgets the pasted code when the person backs out of the confirm step', async () => {
+        setPairingService(createFakePairingService());
+        await render(<PairingFlow initialStep="manual" />, { wrapper: wrap });
+        await fireEvent.changeText(await screen.findByTestId('pairing-input'), INVITE);
+        await fireEvent.press(screen.getByText(t('mobileApp.pairing.manual.submit')));
+        await fireEvent.press(await screen.findByText(t('mobileApp.pairing.confirm.cancel')));
+        expect((await screen.findByTestId('pairing-input')).props.value).toBe('');
+    });
+
+    it('forgets the pasted code once pairing succeeds', async () => {
+        const service = createFakePairingService();
+        service.redeem = async () => ({ state: 'paired', pc: { id: 'a', name: 'Office PC', connection: { baseUrl: 'https://192.168.1.20:4243', pcId: 'a' } } });
+        setPairingService(service);
+        await render(<PairingFlow initialStep="manual" />, { wrapper: wrap });
+        await fireEvent.changeText(await screen.findByTestId('pairing-input'), INVITE);
+        await fireEvent.press(screen.getByText(t('mobileApp.pairing.manual.submit')));
+        await fireEvent.press(await screen.findByTestId('pairing-confirm'));
+        if (Platform.OS === 'ios') await fireEvent.press(await screen.findByTestId('local-network-continue'));
+        await waitFor(() => expect(useConnectionStore.getState().connection?.pcId).toBe('a'));
+        expect((await screen.findByTestId('pairing-input')).props.value).toBe('');
     });
 
     describe('while it waits for Allow', () => {
