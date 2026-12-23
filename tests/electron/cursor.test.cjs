@@ -201,8 +201,21 @@ describe("AgentCursor", () => {
       getBoundingClientRect: () => ({ left: 100, top: 60, width: 80, height: 32 }),
     };
 
+    const timers = new Map();
+    let nextTimerId = 1;
+    const flushTimers = () => {
+      const pending = [...timers.values()];
+      timers.clear();
+      pending.forEach((fn) => fn());
+    };
     const sandbox = {
       globalThis: {},
+      setTimeout: (fn) => {
+        const id = nextTimerId++;
+        timers.set(id, fn);
+        return id;
+      },
+      clearTimeout: (id) => timers.delete(id),
       window: { innerWidth: 1024, innerHeight: 768 },
       document: {
         createElement: (tag) => (tag === "gaia-agent-cursor" ? host : refuseHtml(makeEl(tag))),
@@ -270,6 +283,25 @@ describe("AgentCursor", () => {
     expect(dotEl.classList.has("thinking")).toBe(true);
     expect(pillEl.classList.has("thinking")).toBe(true);
     expect(eyesEl.style.maskPosition).toBeTruthy();
+    expect(host.style.display).toBe("block");
+
+    // A normal hide fades out, then leaves rendering so the looping animations stop painting.
+    api.hide();
+    expect(cursorEl.classList.has("visible")).toBe(false);
+    expect(host.style.display).toBe("block");
+    flushTimers();
+    expect(host.style.display).toBe("none");
+
+    // Showing again during the fade cancels the pending hide.
+    api.move({ x: 140, y: 76, label: "Clicking" });
+    api.hide();
+    api.move({ x: 150, y: 80, label: "Clicking" });
+    expect(timers.size).toBe(0);
+    flushTimers();
+    expect(host.style.display).toBe("block");
+    api.hide();
+    api.setStatus({ label: "Thinking...", thinking: true });
+    expect(timers.size).toBe(0);
     expect(host.style.display).toBe("block");
 
     api.destroy();

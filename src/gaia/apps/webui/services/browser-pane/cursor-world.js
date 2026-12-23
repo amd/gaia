@@ -375,6 +375,16 @@
   let eyesAnim = null;
   let eyesStartedAt = 0;
   let eyesFrame = 0;
+  let fadeOutTimer = null;
+  // Outlasts the cursor's 180ms and the ring's 220ms opacity transitions.
+  const FADE_OUT_MS = 260;
+
+  function cancelFadeOut() {
+    if (fadeOutTimer !== null) {
+      clearTimeout(fadeOutTimer);
+      fadeOutTimer = null;
+    }
+  }
 
   function setEyesCell(cell) {
     if (!eyesEl) return;
@@ -474,6 +484,7 @@
     const durationMs = opts && typeof opts.durationMs === "number" ? opts.durationMs : 0;
 
     cancelGlide();
+    cancelFadeOut();
     host.style.display = "block";
     labelEl.textContent = label;
     if (dotEl) dotEl.classList.toggle("thinking", thinking);
@@ -614,11 +625,21 @@
     ring.classList.remove("visible");
     ripple.classList.remove("active");
     if (rippleInner) rippleInner.classList.remove("active");
-    if (immediate) host.style.display = "none";
+    cancelFadeOut();
+    // Looping animations keep Chromium painting at opacity 0, so leave rendering once faded.
+    if (immediate || typeof setTimeout !== "function") {
+      host.style.display = "none";
+    } else {
+      fadeOutTimer = setTimeout(() => {
+        fadeOutTimer = null;
+        if (!shown) host.style.display = "none";
+      }, FADE_OUT_MS);
+    }
     return true;
   }
 
   function setVisible(visible) {
+    cancelFadeOut();
     host.style.display = visible ? "block" : "none";
     return true;
   }
@@ -627,6 +648,7 @@
     const label = (opts && typeof opts.label === "string" && opts.label) || "GAIA";
     const thinking = Boolean(opts && opts.thinking);
     const eyes = (opts && typeof opts.eyes === "string" && opts.eyes) || (thinking ? "think" : "read");
+    cancelFadeOut();
     host.style.display = "block";
     labelEl.textContent = label;
     if (dotEl) dotEl.classList.toggle("thinking", thinking);
@@ -649,6 +671,7 @@
 
   function destroy() {
     cancelGlide();
+    cancelFadeOut();
     stopEyesTimer();
     shown = false;
     host.remove();
