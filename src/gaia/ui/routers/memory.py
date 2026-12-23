@@ -20,6 +20,10 @@ from gaia.agents.base.inferred_insights import (
     normalize_confidence,
     parse_inferred_insights,
 )
+
+# Category sets come from the data layer. The dashboard may write the
+# chat-turn categories plus `profile`; `system` and `permission` are never typed
+# or approved in the UI. Only the eval-only admin seed takes the full set.
 from gaia.agents.base.memory_store import (
     USER_REVIEWED_CATEGORIES as _DASHBOARD_CATEGORIES,
 )
@@ -30,10 +34,6 @@ from gaia.agents.base.memory_store import (
     check_memory_content,
     is_about_user,
 )
-
-# Category sets come from the data layer. The dashboard may write the
-# chat-turn categories plus `profile`; `system` and `permission` are never typed
-# or approved in the UI. Only the eval-only admin seed takes the full set.
 from gaia.llm.local_model import (
     LocalModelError,
     LocalModelNotDownloadedError,
