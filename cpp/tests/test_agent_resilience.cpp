@@ -505,6 +505,45 @@ TEST(AgentResilience, ContextOverflowElidesOldOutputAndRetries) {
     EXPECT_EQ(stubs, 1) << "all but the two newest outputs are elided";
 }
 
+// A reply that stopped because the window was full is asked for again with older output out of the
+// way; one that used its own limit is not the window's doing, so the history stays as it is.
+TEST(AgentResilience, AReplyCutOffByAFullWindowIsAskedAgainWithRoomMade) {
+    const auto cutOff = [](int prompt, int completion) {
+        json r = json::parse(answer("Half of the ans"));
+        r["choices"][0]["finish_reason"] = "length";
+        r["usage"] = {{"prompt_tokens", prompt}, {"completion_tokens", completion},
+                      {"total_tokens", prompt + completion}};
+        return r.dump();
+    };
+    for (const bool full : {true, false}) {
+        bench::MockLlmServer mock;
+        for (const char* id : {"c1", "c2", "c3"}) mock.pushResponse(call(id, "big", "{}"));
+        mock.pushResponse(full ? cutOff(31000, 1768) : cutOff(9000, 4096));
+        for (int i = 0; i < 3; ++i) mock.pushResponse(answer("The whole answer."));  // checks may ask again
+        AgentConfig cfg = cfgFor(mock);
+        cfg.maxToolResultChars = 3000;
+        cfg.contextSize = 32768;
+        cfg.maxTokens = 4096;
+        cfg.headless = true;
+        cfg.contextEviction = "off";
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("go");
+        const auto bodies = mock.receivedBodies();
+        ASSERT_GE(bodies.size(), 4u);
+        if (full) {
+            EXPECT_EQ(r["result"], "The whole answer.");
+            ASSERT_GE(bodies.size(), 5u);
+            EXPECT_NE(bodies[4].find("removed to fit the context window"), std::string::npos);
+            EXPECT_EQ(bodies[4].find("Half of the ans"), std::string::npos) << "the cut-off reply is not kept";
+        } else {
+            for (const auto& body : bodies) {
+                EXPECT_EQ(body.find("removed to fit the context window"), std::string::npos);
+            }
+        }
+    }
+}
+
 TEST(AgentResilience, LlamaServersFullSharedWindowIsShortenedNotSentAgainAsIs) {
     // llama-server's own wording when the slots of a --kv-unified window have used it up.
     const std::string full =
