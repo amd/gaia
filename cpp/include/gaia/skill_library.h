@@ -119,7 +119,8 @@ public:
     /// skill), or "" when there are none. Bodies of skills loaded through the
     /// SkillLoader seam follow it.
     /// `catalog` false leaves out the skills nobody loaded: with no load_skill, none can be.
-    std::string renderPrompt(bool catalog = true) const;
+    /// `brief` gives each of those one sentence, for a prompt that must stay short.
+    std::string renderPrompt(bool catalog = true, bool brief = false) const;
 
     /// Full instructions for `name`, parsed from disk. Throws SkillError when
     /// no such skill exists, it no longer parses, or skill-lock.json refuses it:

@@ -693,6 +693,12 @@ private:
     // run resets (registerTools). The per-turn tier gate reads this list so
     // switching a held-back tool on never lists it mid-run.
     std::vector<std::string> heldBackTools_;
+    /// Of those, the ones held back only because the prompt is short.
+    std::set<std::string> smallWindowHeldBack_;
+    /// Holds back all but a small core of tools while the prompt is short, and lists them again when it
+    /// isn't. Changes nothing while the prompt's size stays the same, so the sent list does too.
+    void fitToolListToPromptSize();
+    bool promptIsShort_ = false;
     bool startingSetPicked_ = false;
     static std::string guardTargetKey(const std::filesystem::path& path);
     void noteGuardedRefusal(const std::string& target, const std::filesystem::path& lock);

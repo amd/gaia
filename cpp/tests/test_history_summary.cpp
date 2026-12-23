@@ -691,6 +691,51 @@ TEST(HistoryFolding, AWindowTheInstructionsNearlyFillKeepsAnsweringShortMessages
     EXPECT_EQ(rig.warnings.size(), 1u) << "the user is told once";
 }
 
+// gaiacpp's short prompt and core tools, about 4,300 tokens, in an 8K window.
+TEST(HistoryFolding, AnEightKWindowKeepsAnEarlyFactThroughALongChat) {
+    for (const size_t promptBytes : {size_t{5000}, size_t{17500}, size_t{22000}}) {
+        Rig rig;
+        useLongPrompt(rig, promptBytes, 8192);
+        loadedAt(rig, 8192);
+        rig.turn("My locker code is 4719.");
+        for (int i = 1; i <= 13; ++i) {
+            rig.turn(filler(i, 1200));
+            EXPECT_LE(lastTurnBytes(rig.mock) / 4, 8192u - 1024u) << promptBytes << ": turn " << i;
+            EXPECT_NE(firstUserOfLastTurn(rig.mock).find("My locker code is 4719."), std::string::npos)
+                << promptBytes << ": forgotten by turn " << i;
+        }
+        EXPECT_GE(summaryCalls(rig.mock), 1u) << promptBytes;
+        EXPECT_TRUE(rig.warnings.empty()) << promptBytes << ": " << rig.warnings.front();
+    }
+}
+
+// A model that reasons its whole reply away returns no notes.
+TEST(HistoryFolding, AFailedSummaryInASmallWindowStillQuotesWhatTheUserSaid) {
+    Rig rig;
+    useLongPrompt(rig, 17500, 8192);
+    loadedAt(rig, 8192);
+    rig.turn("My locker code is 4719.");
+    rig.turn(filler(1, 2500));
+    rig.mock.pushResponse(answer(""));
+    rig.turn(filler(2, 3700));
+    ASSERT_EQ(summaryCalls(rig.mock), 1u);
+    ASSERT_EQ(rig.warnings.size(), 1u);
+    EXPECT_NE(rig.warnings[0].find("Couldn't summarize"), std::string::npos);
+    const std::string first = firstUserOfLastTurn(rig.mock);
+    EXPECT_NE(first.find("\"My locker code is 4719.\""), std::string::npos) << first.substr(0, 900);
+    EXPECT_NE(first.find(hs::kHiddenTurnsNote), std::string::npos) << "and that the replies are gone";
+    for (int i = 3; i <= 6; ++i) rig.turn(filler(i, 2500));
+    EXPECT_NE(firstUserOfLastTurn(rig.mock).find("4719"), std::string::npos);
+}
+
+TEST(HistorySummaryText, ASmallBudgetGetsASmallSummary) {
+    EXPECT_EQ(hs::summaryCap(1024), 256);
+    EXPECT_EQ(hs::summaryCap(1600), 400);
+    EXPECT_EQ(hs::summaryCap(2048), 512) << "unchanged from here on";
+    EXPECT_EQ(hs::summaryCap(8192), 1024);
+    EXPECT_EQ(hs::summaryCap(100000), 2048);
+}
+
 TEST(HistoryFolding, ASummaryFromALargerWindowDoesNotFillASmallOne) {
     std::string notes;
     for (int i = 1; i <= 90; ++i) notes += "- Region " + std::to_string(i) + " was checked and its totals match the ledger\n";

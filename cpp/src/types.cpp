@@ -271,8 +271,6 @@ int AgentConfig::servedWindow() const {
 }
 
 bool AgentConfig::shortPrompt() const {
-    // The full prompt and its tools are about 11,500 tokens, so a smaller window has little left.
-    constexpr int kFullPromptWindow = 16384;
     return promptSize == "short" || (promptSize == "auto" && budgetWindow() < kFullPromptWindow);
 }
 

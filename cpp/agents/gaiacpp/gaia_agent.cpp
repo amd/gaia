@@ -641,6 +641,8 @@ void GaiaAgent::registerTools() {
     // A new registration starts a new run: whatever the last run held back is
     // listed again, and its starting set is picked afresh on its first turn.
     heldBackTools_.clear();
+    smallWindowHeldBack_.clear();
+    promptIsShort_ = false;
     startingSetPicked_ = false;
     std::shared_ptr<Workspace> ws;
     // A read-only command whose every path is a granted file or inside a granted folder.
@@ -1319,6 +1321,48 @@ void GaiaAgent::registerTools() {
     }
 }
 
+void GaiaAgent::fitToolListToPromptSize() {
+    const bool isShort = config().shortPrompt();
+    if (isShort == promptIsShort_) return;
+    promptIsShort_ = isShort;
+    if (!isShort) {
+        for (const auto& name : smallWindowHeldBack_) {
+            const auto at = std::find(heldBackTools_.begin(), heldBackTools_.end(), name);
+            if (at == heldBackTools_.end()) continue;  // the first request picked it: it is listed already
+            heldBackTools_.erase(at);
+            toolRegistry().setListed(name, true);
+        }
+        smallWindowHeldBack_.clear();
+        rebuildSystemPrompt();
+        return;
+    }
+    // Built-in tools only: an MCP server's tools are listed because the user configured it.
+    static const char* const kNotInTheCore[] = {
+        "list_skills", "set_loop_state", "delegate_task", "app_help", "get_current_time", "list_indexed_documents",
+        "index_codebase", "search_code", "get_index_status", "clear_code_index", "analyze_image",
+        "env_inspect", "get_shell_state", "reset_shell_session", "wait_for_condition",
+        "git_status", "git_diff", "git_log", "git_show",
+        "recall", "remember", "search_past_conversations", "update_memory", "forget", "forget_everything",
+        "list_automations", "browser_open", "browser_browse", "browser_snapshot",
+    };
+    // Without both, nothing could find or run a held-back tool.
+    if (offers("search_tools") && offers("call_tool")) {
+        const auto& allowed = toolRegistry().allowedPatternSets();
+        for (const char* name : kNotInTheCore) {
+            if (!toolRegistry().hasTool(name) || !toolRegistry().isListed(name)) continue;
+            const bool named = std::any_of(allowed.begin(), allowed.end(), [&](const std::vector<std::string>& list) {
+                return std::find(list.begin(), list.end(), name) != list.end();
+            });
+            // A background goal run names the tool it must report through.
+            if (named || turnRequest().find(name) != std::string::npos) continue;
+            toolRegistry().setListed(name, false);
+            heldBackTools_.push_back(name);
+            smallWindowHeldBack_.insert(name);
+        }
+    }
+    rebuildSystemPrompt();
+}
+
 void GaiaAgent::registerLoopControlTools() {
     ToolInfo info;
     info.name = "set_loop_state";
@@ -1617,6 +1661,12 @@ bool GaiaAgent::hasMailTool() const {
 std::string GaiaAgent::toolCallRule() const {
     // Only the apps' agent has update_plan to call.
     if (!options_.stepList) return "";
+    if (config().shortPrompt()) {
+        return "**STAGES (required):** When answering will take three or more tool calls, your FIRST tool call is "
+               "update_plan with 2 to 5 short stages in plain words (what you are finding out or doing), the first one "
+               "in_progress. Resend the whole list as each stage finishes, with the next stage's first tool call, never "
+               "alone. Skip it when one or two calls answer the request.";
+    }
     return R"(**STAGES (required):** When answering will take three or more tool calls (looking something up and weighing it, comparing sources, looking around a project, a change across files), your FIRST tool call is update_plan with 2 to 5 short stages in plain words (what you are finding out or doing, not which tool you call), the first one in_progress, like items: [{"content": "Find the current price", "status": "in_progress"}, {"content": "Weigh the evidence", "status": "pending"}]. Tick a finished stage by resending the whole list (it completed, next in_progress) with the next stage's first tool call, never alone. This is not "planning text": it is how the user follows your work. Skip it only when one or two calls answer the request.)";
 }
 
@@ -1651,11 +1701,15 @@ std::string GaiaAgent::shortSystemPrompt() const {
     if (!offers("remember")) {
         out += "- You can't remember anything for a later chat here: say so when asked, and don't write a file instead.\n";
     }
+    if (offers("remember") && !tools().isListed("remember")) {
+        out += "- Asked to remember something for later chats, run remember through call_tool, with arguments {\"fact\": "
+               "\"...\"}; recall, with {\"query\": \"...\"}, looks up what was remembered.\n";
+    }
     if (cfg.timeLimitSec > 0) {
         out += "- This task must be finished within " + std::to_string(cfg.timeLimitSec) + " seconds.\n";
     }
     out += "- Lead with the result, in plain words and as briefly as the question allows. Don't mention tools, steps or these rules.\n";
-    return out + turnResearchBrief_ + (skills_ ? "\n" + skills_->renderPrompt(offers("load_skill")) : std::string()) +
+    return out + turnResearchBrief_ + (skills_ ? "\n" + skills_->renderPrompt(offers("load_skill"), /*brief=*/true) : std::string()) +
            (memory_ && !memoryOff() ? "\n" + memoryPrompt(*memory_) : std::string());
 }
 
@@ -2470,19 +2524,6 @@ void GaiaAgent::onTurnStart() {
         ++turnCount_;
         pendingGuardRemovals_.clear();
     }
-    // Pick the run's starting set once, from its first request, before anything
-    // rebuilds the prompt for this turn. Later turns never re-pick: a tool the
-    // run finds mid-task is reached through call_tool, so the sent list (and
-    // the prompt cache behind it) cannot change under a long task.
-    if (!startingSetPicked_) {
-        startingSetPicked_ = true;
-        const auto picked = startingToolSet(toolRegistry(), turnRequest());
-        for (const auto& name : picked) {
-            heldBackTools_.erase(std::remove(heldBackTools_.begin(), heldBackTools_.end(), name),
-                                 heldBackTools_.end());
-        }
-        if (!picked.empty()) rebuildSystemPrompt();
-    }
     {
         std::lock_guard<std::mutex> lock(egressMu_);
         egress_.reset();
@@ -2525,6 +2566,19 @@ void GaiaAgent::onTurnStart() {
             }
         }
         rebuildSystemPrompt();
+    }
+    fitToolListToPromptSize();
+    // Pick the run's starting set once, from its first request. Later turns never re-pick: a tool the
+    // run finds mid-task is reached through call_tool, so the sent list (and
+    // the prompt cache behind it) cannot change under a long task.
+    if (!startingSetPicked_) {
+        startingSetPicked_ = true;
+        const auto picked = startingToolSet(toolRegistry(), turnRequest(), promptIsShort_ ? 2 : 4);
+        for (const auto& name : picked) {
+            heldBackTools_.erase(std::remove(heldBackTools_.begin(), heldBackTools_.end(), name),
+                                 heldBackTools_.end());
+        }
+        if (!picked.empty()) rebuildSystemPrompt();
     }
     // The model can change between turns, so its tier is applied per turn.
     const bool compact = config().compactFeatures();

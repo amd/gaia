@@ -53,6 +53,10 @@ namespace gaia {
 namespace {
 
 // Python's skill_catalog.CATALOG_HEADER; loaded skills follow it as "==== SKILL: <name> ..." blocks.
+constexpr const char* kBriefCatalogHeader =
+    "==== SKILLS ====\n"
+    "Installed skills: instructions for a kind of work, some with a CLI (such as gh) approved. Before work one of "
+    "these covers, call load_skill with its name and follow what it returns; never refuse such work without loading it.";
 constexpr const char* kCatalogHeader =
     "==== SKILLS ====\n"
     "Installed skills. Each carries instructions for a kind of work; some "
@@ -93,6 +97,25 @@ std::string catalogDescription(const std::string& d) {
     size_t cut = kCatalogDescriptionChars;
     while (cut > 0 && (static_cast<unsigned char>(one[cut]) & 0xC0) == 0x80) --cut;
     return one.substr(0, cut) + "…";
+}
+
+// The first sentence of a description, at most kBriefDescriptionBytes.
+std::string firstSentence(const std::string& d) {
+    constexpr size_t kBriefDescriptionBytes = 160;
+    std::string one = catalogDescription(d);
+    for (size_t dot = one.find(". "); dot != std::string::npos; dot = one.find(". ", dot + 1)) {
+        // "e.g. a file" goes on; "work. Use when" starts anew.
+        if (dot + 2 < one.size() && std::islower(static_cast<unsigned char>(one[dot + 2]))) continue;
+        one.resize(dot + 1);
+        break;
+    }
+    if (one.size() <= kBriefDescriptionBytes) return one;
+    size_t cut = one.rfind(' ', kBriefDescriptionBytes);
+    if (cut == std::string::npos || cut == 0) {
+        cut = kBriefDescriptionBytes;
+        while (cut > 0 && (static_cast<unsigned char>(one[cut]) & 0xC0) == 0x80) --cut;
+    }
+    return one.substr(0, cut) + "\xE2\x80\xA6";
 }
 
 // Unique per call, so concurrent installs never share a staging folder.
@@ -705,7 +728,7 @@ std::string SkillLibrary::cannotOffer(const Skill& skill) const {
     return "it needs " + names + ", and this agent has none of them";
 }
 
-std::string SkillLibrary::renderPrompt(bool catalog) const {
+std::string SkillLibrary::renderPrompt(bool catalog, bool brief) const {
     std::ostringstream out;
     bool any = false;
     for (const auto& [name, skill] : skills_) {
@@ -716,9 +739,10 @@ std::string SkillLibrary::renderPrompt(bool catalog) const {
         // A skill this setup can't load is left out, as gaiapy's catalogue does: listed, the model offers it.
         if (!listed || !unavailableReason(skill).empty()) continue;
         if (!cannotOffer(skill).empty()) continue;
-        if (!any) out << kCatalogHeader << "\n";
+        if (!any) out << (brief ? kBriefCatalogHeader : kCatalogHeader) << "\n";
         any = true;
-        out << "- " << name << ": " << catalogDescription(skill.description) << "\n";
+        out << "- " << name << ": " << (brief ? firstSentence(skill.description) : catalogDescription(skill.description))
+            << "\n";
     }
     std::lock_guard<std::mutex> lock(loadedMutex_);
     for (const auto& [name, skill] : loaded_) {

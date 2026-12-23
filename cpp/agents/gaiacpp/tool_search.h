@@ -41,6 +41,6 @@ ToolInfo callToolTool(ToolRegistry& registry);
 /// once, before the first call, and never changed mid-run on its own, so the
 /// sent list (and the prompt cache behind it) stays stable. Returns the names
 /// newly listed (the critical set is assumed already listed).
-std::vector<std::string> startingToolSet(ToolRegistry& registry, const std::string& firstRequest);
+std::vector<std::string> startingToolSet(ToolRegistry& registry, const std::string& firstRequest, size_t limit = 4);
 
 }  // namespace gaia

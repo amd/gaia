@@ -241,6 +241,7 @@ void printUsage() {
         "  --prompt-size SIZE        short | full | auto: short keeps the safety rules and\n"
         "                            drops the long working and style guidance, for a small\n"
         "                            window, a small model or an app with its own style.\n"
+        "                            Fewer tools are listed; call_tool reaches the rest.\n"
         "                            auto (the default) is short in a window under 16384.\n"
         "                            Add --allowed-tools for the smallest prompt\n"
         "                            (settings \"promptSize\")\n"

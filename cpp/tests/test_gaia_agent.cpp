@@ -906,6 +906,145 @@ TEST(GaiaAgentTest, TheShortPromptIsSmallKeepsTheSafetyRulesAndIsAutomaticInASma
     EXPECT_THROW(AgentConfig::fromJson(json{{"promptSize", "tiny"}}), std::invalid_argument);
 }
 
+namespace {
+/// The names of the tools the request at `i` offered.
+std::set<std::string> toolsSent(const bench::MockLlmServer& mock, size_t i) {
+    std::set<std::string> names;
+    const json body = json::parse(mock.receivedBodies().at(i));
+    for (const auto& t : body.value("tools", json::array())) names.insert(t["function"]["name"].get<std::string>());
+    return names;
+}
+/// The skill tools are offered only when a skill is installed.
+void addSkill(const Workdir& home) {
+    const fs::path dir = home.path / "skills" / "notes";
+    fs::create_directories(dir);
+    std::ofstream(dir / "SKILL.md") << "---\nname: notes\ndescription: Keep notes.\n---\n\nWrite them down.\n";
+}
+GaiaAgent::Options appOptions(const Workdir& w) {
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    o.webTools = true;
+    o.stepList = true;
+    return o;
+}
+}  // namespace
+
+// The full tool list alone is about 5,700 tokens, so in an 8K window every turn failed.
+TEST(GaiaAgentTest, ASmallWindowSendsACoreOfToolsAndTheRestStayReachable) {
+    Workdir w;
+    Workdir home;
+    addSkill(home);
+    testsupport::EnvGuard gaiaHome("GAIA_HOME");
+    testsupport::setEnv("GAIA_HOME", home.path.u8string());
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Hi."));
+    mock.pushResponse(toolCallResponse("call_tool", {{"name", "remember"}, {"arguments", {{"fact", "The user likes rowing."}}}}));
+    mock.pushResponse(answer("Saved."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.featureTier = "full";
+    cfg.contextSize = 8192;
+    json second;
+    {
+        CwdGuard cwd(w.path);
+        GaiaAgent agent(cfg, appOptions(w));
+        agent.processQuery("Hello");
+        second = agent.processQuery("Remember that I like rowing.");
+    }
+    EXPECT_EQ(second["result"], "Saved.") << second.dump();
+    const std::set<std::string> sent = toolsSent(mock, 0);
+    EXPECT_EQ(sent, (std::set<std::string>{"bash_execute", "call_tool", "file_edit", "file_read", "file_search", "file_write",
+                                           "index_document", "load_skill", "query_documents", "read_tool_output",
+                                           "search_tools", "update_plan", "web_fetch", "web_search"}));
+    EXPECT_EQ(toolsSent(mock, 1), sent) << "the list a server has cached never changes";
+    const std::string after = json::parse(mock.receivedBodies().at(2)).dump();
+    EXPECT_NE(after.find("\\\"status\\\":\\\"success\\\""), std::string::npos) << after;
+    const json body = json::parse(mock.receivedBodies()[0]);
+    const std::string system = body["messages"][0]["content"];
+    const size_t chars = system.find("## Environment") + body["tools"].dump().size();
+    std::cout << "[prompt budget] short, every tool: " << chars << " chars\n";
+    EXPECT_LE(chars, 12500u) << "an 8K window needs what is left for the chat and the reply";
+    EXPECT_NE(system.find("run remember through call_tool"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, ANormalWindowStillSendsEveryToolItDid) {
+    Workdir w;
+    Workdir home;
+    addSkill(home);
+    testsupport::EnvGuard gaiaHome("GAIA_HOME");
+    testsupport::setEnv("GAIA_HOME", home.path.u8string());
+    bench::MockLlmServer mock;
+    for (int i = 0; i < 3; ++i) mock.pushResponse(answer("Hi."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.featureTier = "full";
+    cfg.contextSize = AgentConfig::kFullPromptWindow;
+    CwdGuard cwd(w.path);
+    GaiaAgent agent(cfg, appOptions(w));
+    agent.processQuery("Hello");
+    const std::set<std::string> all = toolsSent(mock, 0);
+    for (const char* name : {"remember", "recall", "git_status", "delegate_task", "list_skills", "app_help"}) {
+        EXPECT_EQ(all.count(name), 1u) << name;
+    }
+    // The model is loaded again in another window: the prompt's size changes, and the tools with it.
+    cfg.contextSize = 8192;
+    agent.setConfig(cfg);
+    agent.processQuery("Hello again");
+    EXPECT_EQ(toolsSent(mock, 1).count("remember"), 0u);
+    cfg.contextSize = 32768;
+    agent.setConfig(cfg);
+    agent.processQuery("And again");
+    EXPECT_EQ(toolsSent(mock, 2), all);
+}
+
+TEST(GaiaAgentTest, ASmallWindowKeepsTheToolsTheCallerOrTheRequestNamed) {
+    Workdir w;
+    Workdir home;
+    testsupport::EnvGuard gaiaHome("GAIA_HOME");
+    testsupport::setEnv("GAIA_HOME", home.path.u8string());
+    const auto sentFor = [&](std::vector<std::string> allowed, const std::string& request) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("Hi."));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.featureTier = "full";
+        cfg.contextSize = 8192;
+        cfg.allowedTools = std::move(allowed);
+        CwdGuard cwd(w.path);
+        GaiaAgent agent(cfg, appOptions(w));
+        agent.applyLaunchConfig();
+        agent.processQuery(request);
+        return toolsSent(mock, 0);
+    };
+    const auto named = sentFor({"git_status", "git_*", "search_tools", "call_tool"}, "Hello");
+    EXPECT_EQ(named.count("git_status"), 1u) << "named outright";
+    EXPECT_EQ(named.count("git_log"), 0u) << "only matched by a glob, and search_tools finds it";
+    EXPECT_EQ(sentFor({"git_status", "git_log"}, "Hello").count("git_log"), 1u) << "nothing could find it held back";
+    EXPECT_EQ(sentFor({}, "When you stop, call set_loop_state() to signal your status.").count("set_loop_state"), 1u);
+}
+
+// The window of a model on the user's own server is known only once a turn has asked for it.
+TEST(GaiaAgentTest, AWindowLearnedAtTheFirstTurnShortensThatTurnsTools) {
+    Workdir w;
+    Workdir home;
+    testsupport::EnvGuard gaiaHome("GAIA_HOME");
+    testsupport::setEnv("GAIA_HOME", home.path.u8string());
+    bench::MockLlmServer mock;
+    AgentConfig cfg = cfgFor(mock);
+    cfg.featureTier = "full";
+    cfg.usersServer = true;
+    cfg.contextSize = 65536;
+    mock.setHealth(json{{"status", "ok"},
+                        {"all_models_loaded", json::array({{{"model_name", cfg.modelId}, {"recipe_options", {{"ctx_size", 8192}}}}})}}
+                       .dump());
+    mock.pushResponse(answer("Hi."));
+    CwdGuard cwd(w.path);
+    GaiaAgent::Options o = appOptions(w);
+    o.skills = false;
+    GaiaAgent agent(cfg, o);
+    agent.processQuery("Hello");
+    EXPECT_EQ(toolsSent(mock, 0).count("remember"), 0u);
+    const json body = json::parse(mock.receivedBodies().at(0));
+    EXPECT_EQ(body["messages"][0]["content"].get<std::string>().find("## How you sound"), std::string::npos);
+}
+
 TEST(GaiaAgentTest, WithNoToolsArrayTheResponseFormatStillComesBeforeWhatDiffersBetweenFolders) {
     Workdir a;
     Workdir b;

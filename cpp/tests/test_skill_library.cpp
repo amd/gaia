@@ -156,6 +156,18 @@ TEST(SkillLibraryTest, CatalogListsOnlyListedRootsAndNoBodies) {
     EXPECT_EQ(prompt.find("SECRET-BODY-TEXT"), std::string::npos) << "bodies load on demand";
 }
 
+TEST(SkillLibraryTest, ABriefCatalogGivesEachSkillOneSentence) {
+    TempTree t;
+    t.skill("user", "coding", "Work on a codebase, e.g. a script. Use when the user asks to fix a bug.", "Body.");
+    t.skill("user", "long", "Pull " + std::string(40, 'x') + " and " + std::string(150, 'y') + " from notes. Use it.", "Body.");
+    SkillLibrary lib({t.root("user", "user")});
+    const std::string prompt = lib.renderPrompt(true, /*brief=*/true);
+    EXPECT_NE(prompt.find("- coding: Work on a codebase, e.g. a script.\n"), std::string::npos) << prompt;
+    EXPECT_NE(prompt.find("- long: Pull " + std::string(40, 'x') + " and\xE2\x80\xA6\n"), std::string::npos) << prompt;
+    EXPECT_NE(prompt.find("call load_skill"), std::string::npos);
+    EXPECT_NE(lib.renderPrompt().find("Use when the user asks to fix a bug."), std::string::npos);
+}
+
 TEST(SkillLibraryTest, TheCatalogLeavesOutASkillWhoseToolIsWithheld) {
     TempTree t;
     const auto skill = [&](const std::string& name, const std::string& tool) {

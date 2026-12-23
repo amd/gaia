@@ -150,7 +150,7 @@ ToolInfo callToolTool(ToolRegistry& registry) {
     return info;
 }
 
-std::vector<std::string> startingToolSet(ToolRegistry& registry, const std::string& firstRequest) {
+std::vector<std::string> startingToolSet(ToolRegistry& registry, const std::string& firstRequest, size_t limit) {
     // One leading segment of a tool name, at least five letters, that a word in
     // the request starts with. Longer segments win, so "screenshot" matching
     // take_screenshot does not also pull in every "take_*" tool on noise alone.
@@ -185,7 +185,7 @@ std::vector<std::string> startingToolSet(ToolRegistry& registry, const std::stri
     });
     std::vector<std::string> picked;
     for (const auto& [name, width] : hits) {
-        if (picked.size() >= 4) break;
+        if (picked.size() >= limit) break;
         if (registry.setListed(name, true)) picked.push_back(name);
     }
     return picked;

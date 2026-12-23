@@ -664,6 +664,8 @@ struct AgentConfig {
     /// "auto", "full" or "short". The short prompt keeps the safety rules and drops the long working
     /// and style guidance. "auto" is short only when the window can't hold the full prompt.
     std::string promptSize = "auto";
+    /// A window under this can't hold the full prompt and its tools (about 11,500 tokens) and a chat too.
+    static constexpr int kFullPromptWindow = 16384;
     GAIA_API bool shortPrompt() const;
 
     /// Resolve featureTier against ``modelId``.
