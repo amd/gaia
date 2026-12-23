@@ -4114,6 +4114,22 @@ TEST(GaiaAgentTest, AScriptOnASmallCsvNotYetReadIsNamed) {
     fs::remove_all(dir);
 }
 
+TEST(GaiaAgentTest, ATableTheUserSavedJustBeforeAskingIsStillSentToFileRead) {
+    Workdir w;
+    const fs::path table = w.path / "sales.csv";
+    std::ofstream(table) << "region,revenue\nNorth,5\n";
+    const auto second = std::chrono::floor<std::chrono::seconds>(fs::file_time_type::clock::now());
+    const fs::file_time_type saved = second + std::chrono::milliseconds(500);
+    fs::last_write_time(table, saved);
+    if (fs::last_write_time(table) != saved) GTEST_SKIP() << "this build or drive keeps no fractions of a second";
+    const std::string sum = "awk -F, '{s+=$2} END {print s}' sales.csv";
+    EXPECT_EQ(GaiaAgent::unreadTable(sum, {}, {w.path.u8string()}, saved + std::chrono::milliseconds(20)), "sales.csv");
+    EXPECT_EQ(GaiaAgent::unreadTable(sum, {}, {w.path.u8string()}, saved), "") << "written this turn";
+    // A whole second may be a coarse drive's rounding of a later write.
+    fs::last_write_time(table, second);
+    EXPECT_EQ(GaiaAgent::unreadTable(sum, {}, {w.path.u8string()}, saved), "");
+}
+
 TEST(GaiaAgentTest, ATableWrittenThisTurnIsNotSentToFileRead) {
     const fs::path dir = fs::temp_directory_path() / testsupport::perProcess("gaia_unread_table_written");
     fs::remove_all(dir);
