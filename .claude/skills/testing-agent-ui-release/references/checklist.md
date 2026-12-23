@@ -54,8 +54,12 @@ whenever a person finds a bug the pass missed.
   The backend's port changes on each start, so anything the page stores by address is lost.
   Then put a word and a huge number in the saved value: the window still opens usable.
 - Start GAIA in the tray (sign-in start), never open the window, and ask it from another
-  surface to click something in GAIA Browser. The click must arrive; a page that was never
-  shown takes none.
+  surface to click something in GAIA Browser. The click lands, or GAIA asks you to open the
+  window after one try. Open it by starting the app again, not by forcing the window visible:
+  Electron doesn't notice that, and clicks keep failing. Keys typed over DevTools don't reach
+  a hidden window either, so set the message box's value and press Send from the page.
+- Read each permission card as someone who sees nothing else. It names the button, file or site,
+  never an internal id: rc13 asked to allow "Click g1e1".
 
 ## Model picker
 
@@ -106,6 +110,9 @@ whenever a person finds a bug the pass missed.
 
 ## Agent and files
 
+- Names and icons a model makes (chat titles, icons, summaries) on the smallest model too,
+  with the same 50 real questions as the last round. A prompt that asks for two things at once
+  improved the bigger models and made Qwen3.5 2B's names worse.
 - **Ask for the same thing many times over, and count.** One file works; eight in one
   folder once raised 17 permission questions and a ragged wall of eight cards. Try 8
   and 30 files (create, read, rename, delete), two folders, and some that already
@@ -212,6 +219,11 @@ whenever a person finds a bug the pass missed.
 
 ## Terminal app and servers
 
+- **Run every install command the docs advertise, on an empty profile, up to a first answer.**
+  Search the docs for `npx`, `pip install`, `install.ps1` and `install.sh`. `npx @amd-gaia/gaia`
+  fetched an agent GAIA no longer starts and an old terminal app, so new users got
+  "Could not start the GAIA agent" while its package tests passed. Also compare every version
+  such a package pins with the release being tested.
 - Run every command `/help` lists, and close each panel with Esc. `/connectors` and
   `/automations` can show the person's real account even from an isolated home (the
   sign-in store is shared), so keep those screens out of evidence.
