@@ -1104,7 +1104,12 @@ def _move_retired_choice(db: ChatDatabase) -> None:
     from gaia.config import GaiaConfig
     from gaia.llm.retired_models import FIREWORKS_PATH, RETIRED_MODELS, replacement
 
-    moved = GaiaConfig.move_retired_models()
+    try:
+        moved = GaiaConfig.move_retired_models()
+    except OSError as e:
+        # Every load of the config already reads the replacement.
+        logger.warning("Could not save the replacement for a retired model: %s", e)
+        moved = []
     for key in ("custom_model", PICKED_MODEL_SETTING):
         old = db.get_setting(key) or ""
         if replacement(old) != old:

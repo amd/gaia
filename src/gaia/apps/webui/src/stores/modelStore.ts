@@ -62,7 +62,8 @@ const RESTORE_RETRIES = 24;
 export const MODEL_RETRY_INITIAL_MS = 1_000;
 export const MODEL_RETRY_MAX_MS = 30_000;
 let restoreRetries = 0;
-let retiredMoveSeen = false;
+const RETIRED_MOVE_SEEN_KEY = 'gaia.retired-move-seen';
+let retiredMoveSeen = '';
 let restoreTimer: ReturnType<typeof setTimeout> | null = null;
 // The failure the user closed; rechecks that repeat it stay quiet until they pick a model.
 let dismissedRestore: string | null = null;
@@ -77,6 +78,29 @@ function clearRestoreRetry(): void {
     restoreTimer = null;
 }
 
+type RetiredMove = { from: string; to: string };
+const moveKey = ({ from, to }: RetiredMove) => `${from}>${to}`;
+
+/** Saved, so the notice stays closed after a reload and in a second window. */
+function rememberRetiredMove(move: RetiredMove): void {
+    retiredMoveSeen = moveKey(move);
+    try {
+        localStorage.setItem(RETIRED_MOVE_SEEN_KEY, retiredMoveSeen);
+    } catch (err) {
+        log.ui.warn('Could not remember that the retired model notice was closed', err);
+    }
+}
+
+function sawRetiredMove(move: RetiredMove): boolean {
+    if (retiredMoveSeen === moveKey(move)) return true;
+    try {
+        return localStorage.getItem(RETIRED_MOVE_SEEN_KEY) === moveKey(move);
+    } catch (err) {
+        log.ui.warn('Could not read whether the retired model notice was closed', err);
+        return false;
+    }
+}
+
 function clearFailRetry(): void {
     if (failRetryTimer) clearTimeout(failRetryTimer);
     failRetryTimer = null;
@@ -89,7 +113,7 @@ export function resetModelRetryForTests(): void {
     failRetryMs = MODEL_RETRY_INITIAL_MS;
     restoreRetries = 0;
     dismissedRestore = null;
-    retiredMoveSeen = false;
+    retiredMoveSeen = '';
     namesRequested = false;
     pickLoadWatch += 1;
 }
@@ -145,7 +169,11 @@ export const useModelStore = create<ModelState>((set, get) => ({
     error: null,
     restoreNotice: null,
     retiredMove: null,
-    dismissRetiredMove: () => { retiredMoveSeen = true; set({ retiredMove: null }); },
+    dismissRetiredMove: () => {
+        const move = get().retiredMove;
+        if (move) rememberRetiredMove(move);
+        set({ retiredMove: null });
+    },
     queued: null,
     queueError: null,
     names: {},
@@ -172,7 +200,7 @@ export const useModelStore = create<ModelState>((set, get) => ({
             set({
                 active,
                 error: null,
-                ...(r?.moved_from && r.moved_to && !retiredMoveSeen ? { retiredMove: { from: r.moved_from, to: r.moved_to } } : {}),
+                ...(r?.moved_from && r.moved_to && !sawRetiredMove({ from: r.moved_from, to: r.moved_to }) ? { retiredMove: { from: r.moved_from, to: r.moved_to } } : {}),
                 ...(r && r.status !== 'none' && r.message && !dismissed
                     ? { restoreNotice: { ok: r.status === 'restored', message: r.message, model: r.model, reason: r.reason, reasonCode: r.reason_code } }
                     : recovered ? { restoreNotice: null } : {}),

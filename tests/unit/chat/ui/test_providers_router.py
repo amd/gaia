@@ -991,6 +991,25 @@ def test_a_retired_model_moves_to_its_replacement_with_its_chats(
     assert db.get_session(other)["model"] == "fireworks.glm-5p3-flash"
 
 
+def test_a_retired_model_still_runs_when_its_move_cannot_be_saved(
+    client, lemonade, keys, db, monkeypatch
+):
+    from gaia.config import GaiaConfig
+
+    old, new = "fireworks.deepseek-v4p1-flash", "fireworks.deepseek-v4p1-flash-1214"
+    _write_config({"last_model": old})
+    lemonade.models = [{"id": m, "recipe": "cloud"} for m in (old, new)]
+
+    def read_only():
+        raise PermissionError("config.json is read-only")
+
+    monkeypatch.setattr(GaiaConfig, "move_retired_models", read_only)
+    resp = client.get("/api/providers/active")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["model"] == new
+    assert resp.json()["restore"]["status"] == "restored"
+
+
 def test_a_model_picked_elsewhere_is_restored_as_the_pick(client, lemonade, keys, db):
     """Not as a Custom model ID, which Settings would then show in that field."""
     from gaia.ui.routers.providers import PICKED_MODEL_SETTING, custom_model_override

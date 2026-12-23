@@ -20,6 +20,7 @@ const mocked = vi.mocked(api);
 const plain = (el: HTMLElement) => (el.textContent ?? '').replace(/[\u2066-\u2069]/g, '');
 
 beforeEach(() => {
+    localStorage.clear();
     resetModelRetryForTests();
     vi.stubGlobal('EventSource', class { close() { /* noop */ } addEventListener() { /* noop */ } });
     useModelStore.setState({ active: null, restoreNotice: null, retiredMove: null });
@@ -72,4 +73,9 @@ it('names both models, stays put, and does not come back once dismissed', async 
     await userEvent.click(notice.querySelector('.app-notice-close') as HTMLElement);
     await useModelStore.getState().refresh();
     expect(screen.queryAllByRole('status').some((el) => plain(el).includes('is retiring'))).toBe(false);
+
+    // A reload starts the page's own state over.
+    resetModelRetryForTests();
+    await useModelStore.getState().refresh();
+    expect(useModelStore.getState().retiredMove).toBeNull();
 });

@@ -206,7 +206,7 @@ agent benchmark, ranked and labelled with why
 `fireworks.deepseek-v4p1-flash-1214` — fastest;
 `fireworks.glm-5p3-flash` — fast and low-cost), whenever your account
 exposes them. AMD Gateway accepts your organization's HTTPS endpoint and
-authentication header, and selects DeepSeek V4.1 Flash 1214 when nothing is chosen.
+authentication header, and selects DeepSeek V4.1 Flash when nothing is chosen.
 
 **Local** lists every chat model Lemonade offers, not only downloaded ones.
 Models that fit this PC's memory and disk download in the panel when selected;
