@@ -56,12 +56,12 @@ the Agent UI; `GAIA_TUI_AGENT` and `--agent-program` are the terminal UI's own.
 The copy that is found is checked before it is run (`catalog.VerifyNative`,
 the counterpart of `verified_native_flagship`). When a `gaiacpp.install.json`
 sits beside a file named `gaiacpp` (`gaiacpp.exe` on Windows), which is what the
-Agent UI's download writes, the file's SHA-256 must equal the record's
-`sha256`. A mismatch, an unreadable record or one with no checksum is an error
+Agent UI's download, the one-line installer and the npm package write, the
+file's SHA-256 must equal the record's `sha256`. A mismatch, an unreadable record or one with no checksum is an error
 that names the file and the record; no other copy and no other program is run
-in its place. No record means no check: an installer's copy or a build of your
-own has none. A path given to `--agent-program` or `GAIA_TUI_AGENT` is checked
-the same way. `TestNativeNamesMatchTheBackend` fails when the record's file
+in its place. No record means no check: a setup or package's copy (`.exe`,
+`.pkg`, `.deb`, `.rpm`) or a build of your own has none. A path given to
+`--agent-program` or `GAIA_TUI_AGENT` is checked the same way. `TestNativeNamesMatchTheBackend` fails when the record's file
 name or the variable's name drifts from the Python side.
 
 A build in your checkout is **not** picked up by itself: starting `gaia-cli`

@@ -5757,9 +5757,9 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"tui",
      "Terminal UI \342\200\272 Which agent program answers \342\200\272 When the saved gaiacpp can't start",
-     "A `gaiacpp` the Agent UI downloaded has a record of its checksum next to it\n"
-         "(`gaiacpp.install.json`), and the terminal UI checks the file against it before\n"
-         "every run. If the file no longer matches, or the record is damaged, GAIA does\n"
+     "A `gaiacpp` that the Agent UI, the one-line installer or the npm package put in\n"
+         "place has a record of its checksum next to it (`gaiacpp.install.json`), and the\n"
+         "terminal UI checks the file against it before every run. If the file no longer matches, or the record is damaged, GAIA does\n"
          "not run it: a saved choice opens the same screen, offering the download again or\n"
          "Full-featured, and a flag or variable stops the launch and names the file. It\n"
          "does not run another copy or the other program instead. A `flagship_agent`\n"
