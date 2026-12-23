@@ -5719,6 +5719,8 @@ for (const locale of ['ar', 'en'] as const) {
         await page.locator('.session-panel .git-review-btn').click();
         const [heading, close] = [await page.locator('.git-review-header h3').boundingBox(), await page.locator('.git-review-header .btn-icon').boundingBox()];
         expect(heading!.x < close!.x ? heading!.x + heading!.width <= close!.x + 1 : close!.x + close!.width <= heading!.x + 1, 'the close button clears the title').toBe(true);
+        const [footer, send] = [await page.locator('.git-review-footer').boundingBox(), await page.locator('.git-review-footer .btn-primary').boundingBox()];
+        expect(send!.x >= footer!.x && send!.x + send!.width <= footer!.x + footer!.width, 'the send button stays inside the dialog').toBe(true);
         expect(await flagged()).toEqual([]);
         await shot(page, `git-phone-review-${locale}`);
     });

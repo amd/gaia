@@ -151,7 +151,7 @@
 
 .turn-card-head {
     padding: 10px 14px;
-    font-weight: 500;
+    font-weight: var(--fw-title);
     border-bottom: 1px solid var(--border-light);
 }
 
@@ -249,7 +249,7 @@
     border-radius: var(--radius-sm);
 }
 
-.turn-card-view { font-weight: 500; color: var(--text-primary); }
+.turn-card-view { font-weight: var(--fw-text); color: var(--text-primary); }
 .turn-card-view:hover,
 .turn-card-undo:hover:not(:disabled) { color: var(--text-primary); background: var(--bg-hover); }
 

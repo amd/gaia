@@ -300,7 +300,7 @@
     flex-shrink: 0;
     white-space: nowrap;
     font-size: var(--sp-fs-sm);
-    font-weight: 500;
+    font-weight: var(--fw-title);
     color: var(--text-secondary);
 }
 
@@ -538,7 +538,7 @@
 
 /* The whole title, however many lines it takes; its number and link stay together at the end. */
 .git-pr-text { min-width: 0; overflow-wrap: anywhere; }
-.git-pr-name { font-weight: 500; }
+.git-pr-name { font-weight: var(--fw-title); }
 .git-pr-ref { white-space: nowrap; }
 .git-pr-ref .git-ext { vertical-align: -1px; }
 
@@ -565,7 +565,7 @@
     align-items: center;
     gap: 3px;
     font-size: var(--sp-fs-sm);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     white-space: nowrap;
 }
 
@@ -660,7 +660,7 @@ details[open] > summary > .git-fold { transform: rotate(90deg); }
     font-size: var(--sp-fs-sm);
 }
 
-.git-fb-author { flex-shrink: 0; font-weight: 500; }
+.git-fb-author { flex-shrink: 0; font-weight: var(--fw-text); }
 
 .git-fb-where {
     min-width: 0;
@@ -786,7 +786,7 @@ details[open] > summary > .git-fold { transform: rotate(90deg); }
     white-space: nowrap;
     font-family: var(--font-mono);
     font-size: 12px;
-    font-weight: 400;
+    font-weight: var(--fw-text);
     color: var(--text-secondary);
 }
 
@@ -894,7 +894,7 @@ details[open] > summary > .git-fold { transform: rotate(90deg); }
     animation: fade-cut-inline both;
     animation-timeline: scroll(self inline);
     white-space: nowrap;
-    font-weight: 500;
+    font-weight: var(--fw-title);
 }
 
 .git-review-file-head .git-stat { margin-inline-start: auto; }
@@ -934,11 +934,13 @@ details[open] > summary > .git-fold { transform: rotate(90deg); }
 @media (max-width: 760px) {
     .git-review-main { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
     .git-review-files { max-height: 132px; border-inline-end: 0; border-bottom: 1px solid var(--border-light); }
-    /* The title keeps its line and the close button; what is compared takes the next one. */
+    /* The title keeps its line and the close button; a repository name too long for it, then what is compared, go under it. */
     .git-review-header { flex-wrap: wrap; row-gap: 4px; }
-    .git-review-header h3 { white-space: nowrap; }
+    .git-review-header h3 { flex-wrap: wrap; row-gap: 2px; white-space: nowrap; }
     .git-review-header > .sp-segmented { order: 1; }
     .git-review-header h3 { flex: 1 0 calc(100% - 60px); }
+    .git-review-footer { flex-wrap: wrap; }
+    .git-review-footer .btn-primary { max-width: 100%; margin-inline-start: auto; }
 }
 
 /* ── Chat list ───────────────────────────────────────────────────────── */
