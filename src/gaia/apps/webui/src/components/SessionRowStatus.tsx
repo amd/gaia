@@ -14,9 +14,9 @@ import type { Translate } from '../i18n/translator';
 import { useT } from '../i18n/useT';
 import type { AwaitingUser } from '../types';
 import { placeInLine } from '../utils/chatAlerts';
+import { runStart } from '../utils/runActivity';
 import { runAskText, runStepView, runTime, toolStepView, withoutGloss, type RunStepView } from '../utils/runStep';
 import type { RowStatus } from '../utils/sessionGrouping';
-import { setVisibleInterval } from '../utils/visibleInterval';
 import { StatusEyes } from './StatusEyes';
 import { StatusRing, StatusWord, type RingStatus } from './StatusRing';
 
@@ -100,7 +100,9 @@ function Elapsed({ since }: { since: number }) {
     useEffect(() => {
         const update = () => setText(runTime(Date.now() - since, t));
         update();
-        return setVisibleInterval(update, 1_000);
+        // Not setVisibleInterval: Windows can call a window hidden while its text is still on screen.
+        const timer = setInterval(update, 1_000);
+        return () => clearInterval(timer);
     }, [since, t]);
     return <><Dot /><span className="sb-row-elapsed"><bdi>{text}</bdi></span></>;
 }
@@ -108,7 +110,7 @@ function Elapsed({ since }: { since: number }) {
 function RunningLine({ id, open, wordOnly }: { id: string; open: boolean; wordOnly: boolean }) {
     const t = useT();
     const { word, detail } = useRunStep(id, open);
-    const since = useChatStore((s) => s.activityBySession[id]?.startedAt);
+    const since = useChatStore((s) => runStart(s.turnStarts[id], s.activityBySession[id]?.startedAt));
     return (
         <>
             <StatusWord status="working" word={word} />
