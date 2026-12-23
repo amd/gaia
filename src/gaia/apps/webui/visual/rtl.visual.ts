@@ -12,7 +12,7 @@
 
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
-import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, CHAT_PERFORMANCE, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, answersLike, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
+import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, CHAT_PERFORMANCE, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, USAGE_REPORT, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, answersLike, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
 import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, GROUP_DOCUMENTS, WRAPPED_DOCUMENT_TEXT, declineDraft, holdOnDraft, withDocument, withDocumentGroup } from './document-scenes';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, agentRow, expectSnugTags, scene, withSetup } from './setup-scenes';
 import { CHAT_ICONS, type ChatIconName } from '../src/utils/chatIcons';
@@ -3654,17 +3654,44 @@ for (const [locale, theme] of [['en', 'light'], ['ar', 'light'], ['en', 'dark']]
         await expect(panel.locator('.usage-chart')).toHaveCount(2);
         await expect(panel.locator('.usage-slower')).toHaveCount(1);
         await expect(panel.locator('.usage-table tbody tr')).toHaveCount(2);
+        await expect(panel.locator('.usage-math')).toHaveCount(0);
+        await panel.locator('.usage-price-pick select').selectOption('kimi-k3');
         // The savings line items add up to the total they show.
         await expect(panel.locator('.usage-math-total dd')).not.toHaveText('');
         expect(await audit(page)).toEqual([]);
         // Each price pair in the dropdown is its own left-to-right run, or Arabic shows "0.50$ / 0.15$".
-        for (const text of await panel.locator('.usage-price-pick option').allTextContents()) expect(text).toMatch(/\u2066\$[\d.]+ \/ \$[\d.]+\u2069$/);
+        for (const text of (await panel.locator('.usage-price-pick option').allTextContents()).slice(1)) expect(text).toMatch(/\u2066\$[\d.]+ \/ \$[\d.]+\u2069$/);
         // Units on the charts stay as written, like names in <bdi>.
         if (locale === 'ar') expect(await untranslated(page, '.usage-page', 'bdi, .usage-unit')).toEqual([]);
         await page.screenshot({ path: `visual/test-results/usage-${locale}-${theme}.png` });
         await panel.locator('.usage-body').evaluate((el) => el.scrollTo(0, el.scrollHeight));
         expect(await audit(page)).toEqual([]);
         await page.screenshot({ path: `visual/test-results/usage-${locale}-${theme}-end.png` });
+    });
+}
+
+for (const [locale, theme, width] of [['en', 'light', 1440], ['en', 'dark', 1440], ['ar', 'light', 1440], ['de', 'light', 390]] as const) {
+    test(`usage shows no dollars when only this PC worked (${locale}, ${theme}, ${width}px)`, async ({ page }) => {
+        await page.setViewportSize({ width, height: 844 });
+        const none = { answers: 0, tokens_in: 0, tokens_cached: 0, tokens_reuse_unknown: 0, tokens_out: 0, uncounted: 0 };
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => p.route('**/api/usage**', (route) => route.fulfill({ json: {
+            ...USAGE_REPORT, by_day: USAGE_REPORT.by_day.map((d) => ({ ...d, cloud: none })),
+            totals: { ...USAGE_REPORT.totals, cloud: { ...none, usd: 0, unpriced: 0 } }, models: USAGE_REPORT.models.filter((m) => m.local),
+        } })).then(() => undefined), theme);
+        if (width < 768) await page.locator('.sidebar-toggle').click();
+        await page.locator('.sb-nav-item').filter({ hasText: locale === 'ar' ? 'الاستخدام' : locale === 'de' ? 'Nutzung' : 'Usage' }).click();
+        const panel = page.locator('.usage-page');
+        await expect(panel.locator('.usage-kpi')).toHaveCount(3);
+        expect(await panel.textContent()).not.toContain('$');
+        await expect(panel.locator('.usage-price-pick select')).toBeVisible();
+        // Both charts have the whole row: neither may stretch its labels past the other's.
+        const labels = await panel.locator('.usage-chart').evaluateAll((all) => all.map((svg) =>
+            parseFloat(getComputedStyle(svg.querySelector('text')!).fontSize) * svg.getBoundingClientRect().width / (svg as SVGSVGElement).viewBox.baseVal.width));
+        expect(Math.max(...labels), 'chart labels blown up').toBeLessThanOrEqual(Math.min(...labels) * 1.25);
+        expect((await audit(page)).filter((x) => x.includes('usage') || x.includes('scrolls sideways'))).toEqual([]);
+        await shot(page, `usage-local-only-${locale}-${theme}-${width}`);
+        await panel.locator('.usage-body').evaluate((el) => el.scrollTo(0, el.scrollHeight));
+        await shot(page, `usage-local-only-${locale}-${theme}-${width}-end`);
     });
 }
 
@@ -3736,7 +3763,7 @@ test('usage panel in a small window keeps chart labels readable and amounts insi
     const panel = page.locator('.usage-page');
     await expect(panel.locator('.usage-kpi')).toHaveCount(4);
     // The chart is a scaled drawing: judge the size its labels end up on screen.
-    const shownPx = await panel.locator('.usage-chart.is-wide').evaluate((svg) => {
+    const shownPx = await panel.locator('.usage-chart.is-wide').first().evaluate((svg) => {
         const scale = svg.getBoundingClientRect().width / 720;
         return parseFloat(getComputedStyle(svg.querySelector('text')!).fontSize) * scale;
     });

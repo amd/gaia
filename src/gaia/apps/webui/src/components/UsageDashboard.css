@@ -49,7 +49,8 @@
 }
 
 .usage-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
-@container (max-width: 680px) { .usage-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.usage-kpis.is-unpriced { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@container (max-width: 680px) { .usage-kpis, .usage-kpis.is-unpriced { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .usage-kpi {
     display: grid;
     gap: 2px;
@@ -77,7 +78,7 @@
 @media (max-width: 860px) { .usage-two { grid-template-columns: 1fr; } }
 
 /* Time runs left to right on a chart in every language, so its labels keep their anchors. */
-.usage-chart { display: block; width: 100%; height: auto; direction: ltr; }
+.usage-chart { display: block; width: 100%; height: auto; overflow: visible; direction: ltr; }
 .usage-chart text { fill: var(--text-muted); font-size: 8.5px; font-family: var(--font-sans); }
 .usage-chart.is-wide text { font-size: 8px; }
 .usage-axis { stroke: var(--border); stroke-width: 1; }

@@ -72,7 +72,37 @@ function priceAs(model: string) {
     fireEvent.change(screen.getByRole('combobox'), { target: { value: model } });
 }
 
+/** A period with this cloud work; no answers means only this PC worked. */
+function withCloud(answers: number, usd: number, unpriced = 0): UsageReport {
+    const cloud = { ...tokens(answers, answers * 20000, 0, answers * 300), usd, unpriced };
+    return { ...REPORT, totals: { ...REPORT.totals, cloud }, models: REPORT.models.filter((m) => m.local || answers > 0) };
+}
+
 describe('UsageDashboard', () => {
+    it.each([['only this PC worked', 0], ['a free cloud model answered', 1]])('shows no dollar sign anywhere while %s', async (_, answers) => {
+        report = withCloud(answers, 0);
+        const { container } = render(<UsageDashboard />);
+        await screen.findByText('Tokens per day');
+        expect(container.textContent).not.toContain('$');
+        expect(screen.queryByText('Cloud spend')).toBeNull();
+        expect(screen.queryByRole('columnheader', { name: 'Cost' })).toBeNull();
+        // Pricing stays one click away, and turning it on brings the figures back.
+        priceAs('kimi-k3');
+        expect(kpi('Saved by running local')).toHaveTextContent('$');
+        expect(kpi('Cloud spend')).toHaveTextContent('$0.00');
+        expect(screen.getByRole('columnheader', { name: 'Cost' })).toBeInTheDocument();
+        priceAs('');
+        expect(container.textContent).not.toContain('$');
+    });
+
+    it.each([['has a price', 0.0123, 0], ['has no known price', 0, 1]])('shows cloud spend once paid work %s', async (_, usd, unpriced) => {
+        report = withCloud(1, usd, unpriced);
+        render(<UsageDashboard />);
+        await screen.findByText('Tokens per day');
+        expect(kpi('Cloud spend')).toHaveTextContent('$');
+        expect(screen.getByRole('columnheader', { name: 'Cost' })).toBeInTheDocument();
+    });
+
     it('puts no dollars on local work until you pick a price, and keeps the pick', async () => {
         const { unmount } = render(<UsageDashboard />);
         await screen.findByText('Tokens per day');

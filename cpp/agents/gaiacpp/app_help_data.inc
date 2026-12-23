@@ -2466,7 +2466,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 See your usage over time",
-     "**Usage** in the sidebar shows how many answers, how many tokens and how much cloud spend you've had over the last 7, 30 or 90 days, and how much running on this PC saved. It stays on this PC.",
+     "**Usage** in the sidebar shows how many answers and tokens you've had over the last 7, 30 or 90 days, and what any paid cloud work cost. It stays on this PC.",
      "",
      ""},
     {"agent_ui",
@@ -2474,9 +2474,10 @@ constexpr SectionEntry kSections[] = {
      "**Usage** in the sidebar shows what the models on this PC and in the cloud\n"
          "have answered over the last 7, 30 or 90 days. It stays on this PC.\n"
          "\n"
-         "- **Answers**, **Tokens**, **Cloud spend** and the tokens **Run on this PC** at\n"
-         "  the top. Cloud spend is priced the same way as\n"
-         "  the monthly total.\n"
+         "- **Answers**, **Tokens** and the tokens **Run on this PC** at the top.\n"
+         "- **Cloud spend**, once the period has paid cloud work, priced the same way as\n"
+         "  the monthly total. Until then the page shows no\n"
+         "  dollar figures, unless you choose to price local work.\n"
          "- **Tokens per day**, split between this PC and the cloud.\n"
          "- **Where answer time went**: the average answer's seconds spent loading the\n"
          "  model, in the model, running tools, and in GAIA itself. Time spent waiting\n"
@@ -2486,7 +2487,7 @@ constexpr SectionEntry kSections[] = {
          "  chat grows, and answers too short to time are left out. A day more than 15% slower than the two weeks before it is\n"
          "  marked **Slower**, which can point to a busy or hot PC.\n"
          "- A table of each model: where it runs, its answers, tokens, speed, wait for\n"
-         "  the first word, and its cost, or its saving once you price local work.",
+         "  the first word, and, when the page shows prices, its cost or saving.",
      "",
      ""},
     {"agent_ui",
