@@ -3,8 +3,8 @@
 
 /**
  * One file an answer wrote, over its name: a document as a small page with its
- * first lines, a picture as itself, anything else as an icon for its type. A
- * document opens in the pane beside the chat; the grid opens the rest.
+ * first lines, a picture as itself, anything else as an icon for its type. It
+ * opens in the pane beside the chat; a right click has the file's other actions.
  */
 
 import { memo, useEffect, useId, useMemo, useState, type RefObject } from 'react';
@@ -82,11 +82,9 @@ interface PageProps {
     path: string;
     text: string | null | undefined;
     picture?: string;
-    /** The picture could not be drawn. */
-    onBroken?: (picture: string) => void;
 }
 
-export const Page = memo(function Page({ path, text, picture, onBroken }: PageProps) {
+export const Page = memo(function Page({ path, text, picture }: PageProps) {
     const blocks = useMemo(() => (text ? previewBlocks(text, !/\.txt$/i.test(path)) : []), [path, text]);
     const [broken, setBroken] = useState<string | null>(null);
     const kind = fileKind(path);
@@ -102,7 +100,7 @@ export const Page = memo(function Page({ path, text, picture, onBroken }: PagePr
                     loading="lazy"
                     decoding="async"
                     draggable={false}
-                    onError={() => { setBroken(picture); onBroken?.(picture); }}
+                    onError={() => setBroken(picture)}
                 />
             ) : blocks.length > 0 ? (
                 <span className="doc-page-body">
@@ -171,23 +169,16 @@ interface DocumentCardProps {
     doc: ShownDocument;
     /** In a group, whose header already says these are documents to open. */
     quiet?: boolean;
-    /** Open a file the pane doesn't show: its picture full size, or its menu. */
-    onOpen: (doc: ShownDocument, card: HTMLElement) => void;
-    onBroken: (picture: string) => void;
-    /** Its picture opens full size. */
-    viewable: boolean;
-    /** Its menu is open. */
-    menuOpen: boolean;
+    onMenu: (doc: ShownDocument, card: HTMLElement) => void;
 }
 
-export function DocumentCard({ chat, doc, quiet = false, onOpen, onBroken, viewable, menuOpen }: DocumentCardProps) {
+export function DocumentCard({ chat, doc, quiet = false, onMenu }: DocumentCardProps) {
     const t = useT();
     const metaId = useId();
     const document = isDocumentPath(doc.path);
     const shown = doc.current && doc.status === 'ready';
     const facts = !document && doc.status === 'ready';
     const meta = facts || !quiet || shown || doc.status !== 'ready';
-    const menu = !document && !viewable;
     return (
         <button
             type="button"
@@ -195,14 +186,13 @@ export function DocumentCard({ chat, doc, quiet = false, onOpen, onBroken, viewa
             // A draft that never reached the disk has nothing to open; the pane still says what became of a document.
             disabled={doc.status === 'stopped' || doc.status === 'declined' || (!document && doc.status !== 'ready')}
             aria-current={doc.current ? 'true' : undefined}
-            aria-haspopup={menu ? 'menu' : undefined}
-            aria-expanded={menu ? menuOpen : undefined}
-            aria-label={menu ? doc.name : t('docPane.card.open', { name: doc.name })}
+            aria-label={t('docPane.card.open', { name: doc.name })}
             aria-describedby={meta ? metaId : undefined}
             title={visibleName(doc.path)}
-            onClick={(e) => (document ? useArtifactStore.getState().show(chat, doc.path) : onOpen(doc, e.currentTarget))}
+            onClick={() => useArtifactStore.getState().show(chat, doc.path)}
+            onContextMenu={(e) => { e.preventDefault(); if (doc.status === 'ready') onMenu(doc, e.currentTarget); }}
         >
-            <Page path={doc.path} text={doc.text} picture={doc.picture} onBroken={onBroken} />
+            <Page path={doc.path} text={doc.text} picture={doc.picture} />
             <span className="doc-card-label">
                 <span className="doc-card-name" dir="ltr">{doc.name}</span>
                 {meta && (

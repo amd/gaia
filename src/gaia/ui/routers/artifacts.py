@@ -1,13 +1,15 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 """The document pane's endpoints: list, read, save and watch a chat's documents,
-and serve the pictures it made for the cards under an answer."""
+serve the pictures it made, and preview any other file an answer names."""
 
 from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any, Dict, List, Optional
+from functools import partial
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
@@ -16,11 +18,11 @@ from pydantic import BaseModel, Field
 from gaia.agents.base import file_snapshots
 from gaia.logger import get_logger
 
-from .. import artifacts
+from .. import artifacts, file_preview
 from ..database import ChatDatabase
 from ..dependencies import get_db, get_document_locks, require_session
 from ..run_manager import run_manager
-from ..security import require_local_pc
+from ..security import from_local_pc, require_local_pc
 from ..utils import harden_served_file
 
 logger = get_logger(__name__)
@@ -85,6 +87,47 @@ class ArtifactPreview(BaseModel):
 
 class ArtifactPreviews(BaseModel):
     items: List[ArtifactPreview]
+
+
+class PreviewInfo(BaseModel):
+    path: str
+    name: str
+    size: int
+    modified: float
+    version: str = Field(..., description="Changes whenever the file does.")
+    viewer: Literal[
+        "image",
+        "pdf",
+        "markdown",
+        "text",
+        "json",
+        "table",
+        "html",
+        "audio",
+        "video",
+        "document",
+        "empty",
+        "none",
+    ] = Field(..., description="How to show it; 'none' has no preview.")
+    openable: bool = Field(..., description="Its own app may open it.")
+
+
+class PreviewTable(BaseModel):
+    name: str = Field(..., description="The sheet's name; empty for a CSV.")
+    rows: List[List[str]]
+    more_rows: bool
+    more_columns: bool
+
+
+class PreviewContent(BaseModel):
+    format: Literal["text", "slides", "tables", "pages"]
+    text: str = Field("", description="Slides are separated by a form feed.")
+    tables: List[PreviewTable] = Field(default_factory=list)
+    pages: List[Tuple[float, float]] = Field(
+        default_factory=list, description="A PDF's page sizes, in points."
+    )
+    page_count: int = 0
+    truncated: bool = Field(False, description="Only the start of the file is here.")
 
 
 class ArtifactSave(BaseModel):
@@ -176,6 +219,111 @@ async def preview_artifacts(
     return {"items": items}
 
 
+async def _previewed(
+    request: Request, db: ChatDatabase, session_id: str, path: str
+) -> Path:
+    """*path*, once this chat may show it to whoever is asking."""
+    require_session(db, session_id)
+    return await _run(
+        partial(file_preview.locate, on_pc=from_local_pc(request)),
+        db,
+        session_id,
+        path,
+        failure="Could not open this file",
+    )
+
+
+@router.get("/api/sessions/{session_id}/artifacts/preview", response_model=PreviewInfo)
+async def preview_file(
+    session_id: str, path: str, request: Request, db: ChatDatabase = Depends(get_db)
+):
+    """What one file is and how to show it, for the pane beside the chat."""
+    resolved = await _previewed(request, db, session_id, path)
+    return await _run(
+        file_preview.describe, resolved, failure="Could not open this file"
+    )
+
+
+@router.get(
+    "/api/sessions/{session_id}/artifacts/preview/content",
+    response_model=PreviewContent,
+)
+async def preview_content(
+    session_id: str, path: str, request: Request, db: ChatDatabase = Depends(get_db)
+):
+    """The start of a file as text, its tables, or a PDF's page sizes."""
+    resolved = await _previewed(request, db, session_id, path)
+    return await _run(
+        file_preview.read_content, resolved, failure="Could not read this file"
+    )
+
+
+@router.get(
+    "/api/sessions/{session_id}/artifacts/preview/page",
+    response_class=Response,
+    responses={200: {"content": {"image/png": {}}, "description": "The page."}},
+)
+async def preview_page(
+    session_id: str,
+    path: str,
+    page: int,
+    request: Request,
+    width: int = 1200,
+    db: ChatDatabase = Depends(get_db),
+):
+    """One page of a PDF as a picture, so nothing inside the PDF ever runs."""
+    resolved = await _previewed(request, db, session_id, path)
+    data = await _run(
+        file_preview.render_page,
+        resolved,
+        page,
+        width,
+        failure="Could not draw this page",
+    )
+    return _untrusted(Response(data, media_type="image/png"), path)
+
+
+@router.get(
+    "/api/sessions/{session_id}/artifacts/preview/media",
+    response_class=Response,
+    responses={
+        200: {"content": {"audio/*": {}, "video/*": {}}, "description": "The file."},
+        206: {"description": "The part of it the Range header asked for."},
+    },
+)
+async def preview_media(
+    session_id: str, path: str, request: Request, db: ChatDatabase = Depends(get_db)
+):
+    """A sound or video for an ``<audio>`` or ``<video>``, in the parts it asks for."""
+    resolved = await _previewed(request, db, session_id, path)
+    stream, size, media_type = await _run(
+        file_preview.open_media, resolved, failure="Could not open this file"
+    )
+    headers = {"Accept-Ranges": "bytes"}
+    try:
+        part = file_preview.parse_range(request.headers.get("range"), size)
+    except artifacts.ArtifactError as e:
+        stream.close()
+        raise HTTPException(
+            status_code=e.status,
+            detail={"message": e.detail, "status": e.code},
+            headers={"Content-Range": f"bytes */{size}"},
+        ) from e
+    start, end = part or (0, size - 1)
+    if part:
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+    headers["Content-Length"] = str(end - start + 1)
+    return _untrusted(
+        StreamingResponse(
+            file_preview.read_span(stream, start, end),
+            status_code=206 if part else 200,
+            media_type=media_type,
+            headers=headers,
+        ),
+        path,
+    )
+
+
 #: On top of the sandbox: opened on its own, a picture may load nothing at all.
 _IMAGE_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:"
 
@@ -185,17 +333,20 @@ _IMAGE_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src da
     response_class=Response,
     responses={200: {"content": {"image/*": {}}, "description": "The picture."}},
 )
-async def read_image(session_id: str, path: str, db: ChatDatabase = Depends(get_db)):
-    """One of the pictures this chat made, for an ``<img>`` in the page."""
-    require_session(db, session_id)
+async def read_image(
+    session_id: str, path: str, request: Request, db: ChatDatabase = Depends(get_db)
+):
+    """One of the pictures this chat made or may show, for an ``<img>``."""
+    resolved = await _previewed(request, db, session_id, path)
     data, media_type = await _run(
-        artifacts.read_image,
-        db,
-        session_id,
-        path,
-        failure="Could not open this picture",
+        artifacts.read_image, resolved, failure="Could not open this picture"
     )
-    response = harden_served_file(Response(data, media_type=media_type), path)
+    return _untrusted(Response(data, media_type=media_type), path)
+
+
+def _untrusted(response: Response, path: str) -> Response:
+    """*response* so that, opened on its own, it can run and load nothing."""
+    response = harden_served_file(response, path)
     response.headers["Content-Security-Policy"] = _IMAGE_CSP
     # Another program may change or delete the file at any time.
     response.headers["Cache-Control"] = "private, no-cache"
@@ -267,6 +418,21 @@ async def watch_artifact(
         artifacts.locate, db, session_id, path, failure="Could not open this document"
     )
 
+    return _watch(resolved, artifacts.state_of, request)
+
+
+@router.get("/api/sessions/{session_id}/artifacts/preview/events")
+async def watch_preview(
+    session_id: str, path: str, request: Request, db: ChatDatabase = Depends(get_db)
+):
+    """SSE: the same events as ``/artifacts/events``, for a previewed file."""
+    resolved = await _previewed(request, db, session_id, path)
+    return _watch(resolved, file_preview.state_of, request)
+
+
+def _watch(
+    resolved: Path, state_of: Callable[[Path], Dict[str, Any]], request: Request
+) -> StreamingResponse:
     async def generate():
         stamp: Any = object()
         sent: Optional[Dict[str, Any]] = None
@@ -275,7 +441,7 @@ async def watch_artifact(
             now = artifacts.stamp_of(resolved)
             if now != stamp:
                 stamp = now
-                state = await asyncio.to_thread(artifacts.state_of, resolved)
+                state = await asyncio.to_thread(state_of, resolved)
                 if state != sent:
                     sent = state
                     idle = 0.0

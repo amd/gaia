@@ -22,7 +22,7 @@ describe('MessageBubble inline code wrapping', () => {
     });
 
     it('is one box however many lines it takes, so no edge is ever cut open', () => {
-        const css = rule(':is(.inline-code, .file-path-link, .flow-note :not(pre) > code)');
+        const css = rule(':is(.inline-code, .file-path-chip, .flow-note :not(pre) > code)');
         expect(css).toMatch(/display:\s*inline-block/);
         expect(css).toMatch(/max-width:\s*calc\(100%/);
     });

@@ -13,7 +13,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
 import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, CHAT_PERFORMANCE, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, USAGE_REPORT, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, answersLike, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
-import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, GROUP_DOCUMENTS, GROUP_ICONS, GROUP_MIXED, WRAPPED_DOCUMENT_TEXT, declineDraft, holdOnDraft, withDocument, withDocumentGroup } from './document-scenes';
+import { ARABIC_DOCUMENT_TEXT, DOCUMENT_PATH, DOCUMENT_TEXT, GROUP_DOCUMENTS, GROUP_ICONS, GROUP_MIXED, WRAPPED_DOCUMENT_TEXT, declineDraft, holdOnDraft, withDocument, withDocumentGroup, withFilePreviews } from './document-scenes';
 import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, agentRow, expectSnugTags, scene, withSetup } from './setup-scenes';
 import { CHAT_ICONS, type ChatIconName } from '../src/utils/chatIcons';
 import * as R from './reading-scenes';
@@ -214,7 +214,7 @@ const audit = async (page: Page): Promise<string[]> => {
                 const range = document.createRange();
                 range.selectNodeContents(el);
                 const gap = box.right - range.getBoundingClientRect().right;
-                if (gap > 24 && !el.closest('pre, code, input, textarea, .md-content, .doc-page')) {
+                if (gap > 24 && !el.closest('pre, code, input, textarea, .md-content, .doc-page, .fv-text')) {
                     problems.push(`Latin text sits ${Math.round(gap)}px off the right edge: ${label(el)}`);
                 }
             }
@@ -2413,7 +2413,7 @@ for (const [name, answer] of [['mixed', R.MIXED], ['tables', R.TABLES], ['code',
             expect(await audit(page)).toEqual([]);
 
             // A path or code word is one box, never one per line.
-            const split = await content.locator('.inline-code, .file-path-link').evaluateAll((chips) =>
+            const split = await content.locator('.inline-code, .file-path-chip').evaluateAll((chips) =>
                 chips.filter((c) => c.getClientRects().length > 1).map((c) => c.textContent));
             expect(split, 'a chip broke into several boxes').toEqual([]);
 
@@ -4485,6 +4485,7 @@ for (const locale of ['ar', 'en']) {
     test(`a path that can't be opened says why beside it (${locale})`, async ({ page }) => {
         await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
             await p.route('**/api/files/open', (route) => route.fulfill({ status: 404, json: { detail: 'File not found' } }));
+            await p.route('**/artifacts/preview?*', (route) => route.fulfill({ status: 404, json: { detail: { message: 'x', status: 'not_in_chat' } } }));
         });
         await page.locator('.file-path-link').first().click();
         await expect(page.locator('.path-link-error')).toContainText('action-items.md');
@@ -12577,7 +12578,7 @@ for (const locale of ['en', 'ar'] as const) {
 
 for (const [locale, count] of [['en', '8 images'], ['de', '8 Bilder'], ['ar', 'الصور: 8']] as const) {
     for (const [where, width, height] of [['desktop', 1440, 900], ['phone', 390, 844]] as const) {
-        test(`eight pictures fold into one group and open as pictures (${locale}, ${where})`, async ({ page }) => {
+        test(`eight pictures fold into one group and unfold as pictures (${locale}, ${where})`, async ({ page }) => {
             await page.setViewportSize({ width, height });
             await open(page, `#${ANSWER_SESSION}`, locale, async (p) => { await withDocumentGroup(p, GROUP_ICONS, ['fog.svg']); });
             const head = page.locator('.doc-group-head');
@@ -12596,12 +12597,9 @@ for (const [locale, count] of [['en', '8 images'], ['de', '8 Bilder'], ['ar', '�
             await shot(page, `picture-group-open-${where}-${locale}`);
             expect(await groupAudit(page)).toEqual([]);
             if (locale === 'ar') expect(await untranslated(page, '.doc-group', '.doc-page, .doc-card-name')).toEqual([]);
-            await page.locator('.doc-card').first().click();
-            await expect(page.getByRole('dialog').locator('.image-viewer-img')).toBeVisible();
-            await shot(page, `picture-viewer-${where}-${locale}`);
         });
 
-        test(`every kind of file has its card, and one the app can't show offers its actions (${locale}, ${where})`, async ({ page }) => {
+        test(`every kind of file has its card, and a right click has its actions (${locale}, ${where})`, async ({ page }) => {
             await page.setViewportSize({ width, height });
             await open(page, `#${ANSWER_SESSION}`, locale, async (p) => { await withDocumentGroup(p, GROUP_MIXED); });
             await page.locator('.doc-group-head').press('Enter');
@@ -12611,9 +12609,9 @@ for (const [locale, count] of [['en', '8 images'], ['de', '8 Bilder'], ['ar', '�
             // A scroll closes the menu, so the card is brought into view before it is pressed.
             await page.locator('.doc-card').first().scrollIntoViewIfNeeded();
             await page.waitForTimeout(400);
-            await page.locator('.doc-card').first().click();
+            await page.locator('.doc-card').first().click({ button: 'right' });
             const menu = page.locator('.floating-menu');
-            await expect(menu.getByRole('menuitem')).toHaveCount(2);
+            await expect(menu.getByRole('menuitem')).toHaveCount(3);
             await expect(menu.getByRole('menuitem').first()).toBeFocused();
             const box = (await menu.boundingBox())!;
             expect(box.x >= 0 && box.x + box.width <= width && box.y >= 0 && box.y + box.height <= height, 'the menu is inside the window').toBe(true);
@@ -12668,8 +12666,100 @@ for (const theme of ['light', 'dark'] as const) test(`pictures and file icons re
     expect(new Set(icons.map((i) => i.colour)).size, 'five families, and an unknown type stays neutral').toBe(6);
     expect(await gridProblems(page)).toEqual([]);
     expect(await groupAudit(page)).toEqual([]);
-    await page.locator('.doc-card .doc-page-picture').click();
-    await shot(page, `picture-viewer-${theme}-en`);
+});
+
+const PREVIEWED = [
+    ['visitors-2027.csv', '.fv-table'], ['budget.xlsx', '.fv-sheets'], ['tide_table.py', '.tok-keyword'], ['approach.html', '.fv-frame'],
+    ['board-letter.docx', '.fv-text'], ['spring-briefing.pptx', '.fv-slide'], ['berth-plan.pdf', '.fv-pdf-page'], ['charts.zip', '.dp-empty'], ['broken.docx', '.dp-empty'],
+] as const;
+
+for (const [locale, theme] of [['en', 'light'], ['en', 'dark'], ['de', 'light'], ['ar', 'light']] as const) {
+    test(`a file named in an answer's table opens beside the chat, and the rest are a step away (${locale}, ${theme})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => withFilePreviews(p), theme);
+        const names = page.locator('.md-table .file-name-link');
+        await expect(names).toHaveCount(8);
+        await names.first().click();
+        const pane = page.locator('.document-pane.is-docked');
+        await expect(pane.locator('.fv-picture')).toBeVisible();
+        await expect(pane).toBeFocused();
+        const [chat, side] = await Promise.all([page.locator('.main-content').boundingBox(), pane.boundingBox()]);
+        if (locale === 'ar') expect(side!.x + side!.width).toBeLessThanOrEqual(chat!.x + 1);
+        else expect(chat!.x + chat!.width).toBeLessThanOrEqual(side!.x + 1);
+        await shot(page, `file-preview-picture-${theme}-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.document-pane', '.dp-tab-name')).toEqual([]);
+        // Each arrow points away from the count between them, in either direction.
+        const mirrored = await pane.locator('.dp-steps svg').evaluateAll((all) => all.map((svg) => {
+            const { scale, transform } = getComputedStyle(svg);
+            return Math.sign(new DOMMatrix(transform).a * (scale === 'none' ? 1 : parseFloat(scale)));
+        }));
+        expect(mirrored).toEqual(locale === 'ar' ? [-1, -1] : [1, 1]);
+        // The arrow key on the side the text runs to is "next".
+        await page.keyboard.press(locale === 'ar' ? 'ArrowLeft' : 'ArrowRight');
+        await expect(pane.locator('.dp-tab-name')).toHaveText('cloud.svg');
+        await expect(pane.locator('.dp-tab')).toHaveCount(1);
+        await page.keyboard.press('Escape');
+        await expect(pane).toHaveCount(0);
+        await expect(names.first()).toBeFocused();
+    });
+
+    test(`each type of file has its preview (${locale}, ${theme})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => withFilePreviews(p, PREVIEWED.map(([name]) => name)), theme);
+        const pane = page.locator('.document-pane.is-docked');
+        for (const [name, view] of PREVIEWED) {
+            await page.locator('.md-table .file-name-link', { hasText: name }).click();
+            await expect(pane.locator('.dp-tab-name')).toHaveText(name);
+            await expect(pane.locator(view).first()).toBeVisible();
+            if (name === 'approach.html') await expect(page.frameLocator('.fv-frame').locator('h1')).toHaveText('Harbour approach');
+            await shot(page, `file-preview-${name.replace('.', '-')}-${theme}-${locale}`);
+            expect(await audit(page), name).toEqual([]);
+            if (locale === 'ar') expect((await untranslated(page, '.document-pane', '.dp-tab-name, .fv-table, .fv-sheets, .fv-code, .fv-text')).filter((text) => text !== 'PDF'), name).toEqual([]);
+        }
+    });
+}
+
+const HANDBOOK = [
+    '---', 'title: Berth handbook', 'owner: Harbour office', '---', '', '# Berth handbook', '', 'Jump to [fees](#fees).', '',
+    '![The harbour](sun.svg)', '', '![A chart](https://example.com/chart.png)', '',
+    `| ${Array.from({ length: 14 }, (_, i) => `Column ${i + 1}`).join(' | ')} |`, `|${' --- |'.repeat(14)}`, `|${' Slipway |'.repeat(14)}`, '',
+    '- [x] Pontoons checked', '- [ ] Dredging booked', '', '```python', 'def fee(metres: float) -> float:', '    return metres * 2.5  # per night', '```', '',
+    '<details><summary>Older fees</summary><p>98.00</p></details>', '', '<script>document.title = "SCRIPT RAN"</script>', '',
+    ...Array.from({ length: 30 }, (_, i) => `Paragraph ${i + 1}.\n`), '## Fees', '', '> Paid on arrival.', '',
+].join('\n');
+
+for (const [locale, theme] of [['en', 'light'], ['en', 'dark'], ['ar', 'light']] as const) {
+    test(`a Markdown file reads like an answer (${locale}, ${theme})`, async ({ page }) => {
+        const outside: string[] = [];
+        page.on('request', (request) => { if (request.url().includes('example.com')) outside.push(request.url()); });
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => { await withDocumentGroup(p, [['berths.md', HANDBOOK], GROUP_ICONS[0]]); }, theme);
+        await page.locator('.doc-card').first().click();
+        const pane = page.locator('.document-pane.is-docked');
+        await expect(pane.getByRole('heading', { name: 'Berth handbook' })).toBeVisible();
+        await expect(pane.locator('.md-fields')).not.toHaveAttribute('open');
+        await expect(pane.locator('.tok-keyword').first()).toBeVisible();
+        await expect.poll(() => pane.locator('.md-image').first().evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+        await shot(page, `markdown-file-${theme}-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        const scroller = pane.locator('.dp-scroll');
+        expect(await scroller.evaluate((el) => el.scrollWidth - el.clientWidth), 'a wide table scrolls the whole page').toBeLessThanOrEqual(1);
+        await pane.locator('a[href="#fees"]').click();
+        await expect(pane.getByRole('heading', { name: 'Fees' })).toBeInViewport();
+        expect(outside).toEqual([]);
+        expect(await page.title()).not.toBe('SCRIPT RAN');
+    });
+}
+
+test('a file preview fits a phone-sized window, over the chat', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page, `#${ANSWER_SESSION}`, 'en', (p) => withFilePreviews(p));
+    await page.locator('.md-table .file-name-link').first().click();
+    await expect(page.locator('.document-pane.is-overlay .fv-picture')).toBeVisible();
+    await shot(page, 'file-preview-phone');
+    // The closed sidebar waits off screen, so only the pane is judged.
+    expect((await audit(page)).filter((found) => /class="(dp-|fv-|document-pane|btn-icon-sm)/.test(found))).toEqual([]);
+    const [menu, tab] = await Promise.all([page.locator('.sidebar-toggle').boundingBox(), page.locator('.dp-tab-name').boundingBox()]);
+    expect(tab!.x, 'the menu button covers the file name').toBeGreaterThanOrEqual(menu!.x + menu!.width);
+    expect((await page.locator('.dp-bar').boundingBox())!.height, 'the buttons wrap to a second line').toBeLessThan(60);
 });
 
 test('fifty documents scroll inside the group instead of filling the chat', async ({ page }) => {

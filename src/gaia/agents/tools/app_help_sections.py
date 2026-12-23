@@ -357,6 +357,11 @@ SECTIONS = (
     ),
     (
         "agent_ui",
+        "What you can do › Work with your files › Preview a file beside the chat",
+        "Select a file's name in an answer and it opens on the right: pictures, PDFs, code, spreadsheets, Word and PowerPoint text, web pages, audio and video. Step through the rest of the answer's files with the arrows.\n\n**Try:** *\"Draw eight small SVG weather icons.\"* · Preview a file",
+    ),
+    (
+        "agent_ui",
         "What you can do › Work with your files › Watch a document being written",
         "When GAIA writes a document, it opens in a pane beside the chat and fills in as it's written. You can edit it right there.\n\n**Good for:** drafts you want to shape as they appear. · The document pane",
     ),
@@ -753,7 +758,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Ask about a document › Limits, indexing progress and links to pages",
-        'A chat searches at most 100 documents, or 10,000 passages (about nine long\nbooks), at once. Attach more and the bar above the chat says so, naming the\nlimit the chat reached: the document count, or the passages a few long\ndocuments fill. The first ones attached are searched, and asking about any\nother attached file by name loads it for that question.\n\nWhile a large document indexes, its row in the library shows how far it has\ngot: "Reading page 37 of 229" for a PDF, then "Embedding 412 of 1,180", each\nwith a percent. Formats without a page count show a moving bar and the count\nso far.\n\nWhen an answer names a document from your library, the name is a link that\nopens the document. For a PDF, each page it cites ("pages 175 and 205",\n"الصفحتان 6–7") opens that page; other formats open at the start. In the\ndesktop app they open in your web browser.\nWhen two documents share a name, each link shows the folder that tells them\napart (`2023/report.pdf`), and a bare shared name stays plain text rather than\nopening the wrong one.',
+        'A chat searches at most 100 documents, or 10,000 passages (about nine long\nbooks), at once. Attach more and the bar above the chat says so, naming the\nlimit the chat reached: the document count, or the passages a few long\ndocuments fill. The first ones attached are searched, and asking about any\nother attached file by name loads it for that question.\n\nWhile a large document indexes, its row in the library shows how far it has\ngot: "Reading page 37 of 229" for a PDF, then "Embedding 412 of 1,180", each\nwith a percent. Formats without a page count show a moving bar and the count\nso far.\n\nWhen an answer names a document from your library, the name is a link that\nopens the document. For a PDF, each page it cites ("pages 175 and 205",\n"الصفحتان 6–7") opens that page; other formats open at the start. The document\nopens beside the chat; Ctrl+click (Cmd+click\non a Mac) opens it in your web browser instead.\nWhen two documents share a name, each link shows the folder that tells them\napart (`2023/report.pdf`), and a bare shared name stays plain text rather than\nopening the wrong one.',
     ),
     (
         "agent_ui",
@@ -833,7 +838,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › The session panel › Outputs",
-        "**Outputs** appears once the chat has produced something. It lists\neverything, newest first: files created\nor changed, exports (PDF, Word, Excel, CSV and similar), images, generated\nmusic and sound effects, documents indexed, scheduled tasks and memories\nsaved. Each shows when it was made and\n**Go to turn** scrolls to the answer that made it. Files have **Open** and\n**Show in folder**, with the same rule as above for scripts and web pages.\nItems an undo removed show as **Undone**.",
+        "**Outputs** appears once the chat has produced something. It lists\neverything, newest first: files created\nor changed, exports (PDF, Word, Excel, CSV and similar), images, generated\nmusic and sound effects, documents indexed, scheduled tasks and memories\nsaved. Each shows when it was made and\n**Go to turn** scrolls to the answer that made it. Files have **Open here**,\nwhich previews them beside the chat, **Open** and\n**Show in folder**, with the same rule as above for scripts and web pages.\nItems an undo removed show as **Undone**.",
     ),
     (
         "agent_ui",
@@ -844,6 +849,36 @@ SECTIONS = (
         "agent_ui",
         "Documents, files and history › The session panel › Session and Context & performance",
         "**Session** gives the chat ID with a copy button, when the chat started, its\nagent, and the GAIA and Lemonade versions, for a bug report or a log search.\n\n**Context & performance** shows the model's window beside its title once the chat is measured. It opens\nwith **Context size**, described in\nChange the context size from the chat,\nthen the breakdown described in\nSee how full the context is.",
+    ),
+    (
+        "agent_ui",
+        "Documents, files and history › Preview a file beside the chat",
+        "Select a file's name in an answer, in the text, a table or a list, and the file opens in a pane on the right, next to the chat. When the answer made several files, **‹ 1 of 8 ›** at the top steps through them.",
+    ),
+    (
+        "agent_ui",
+        "Documents, files and history › Preview a file beside the chat › Which files have a preview",
+        "| File | What you see |\n| --- | --- |\n| Pictures: SVG, PNG, JPG, GIF, WebP, BMP, ICO, AVIF | The picture; **View full size** fills the window |\n| PDF | Its pages. To select text or fill in a form, use **Open** |\n| Markdown | Formatted like GAIA's answers, with **Edit** when this chat wrote it, else **Source** |\n| Text | As it is, with **Edit** when this chat wrote it |\n| Code, logs, JSON and other text | The text with line numbers and colours; JSON on one line is laid out |\n| CSV, TSV, Excel | A table, a sheet at a time |\n| Word, PowerPoint | The words only. Use **Open** to see the layout and pictures |\n| Web pages (HTML) | The page, with scripts and internet access off; **Source** shows its code |\n| Audio and video | A player, for the formats the app can play |\n| Anything else | **No preview for this type of file**, with **Show in folder** and, where it's safe, **Open** |",
+    ),
+    (
+        "agent_ui",
+        "Documents, files and history › Preview a file beside the chat › Markdown files",
+        "- A Markdown file looks the way GAIA's answers do: headings, lists, tables,\n  code with colours and **Copy**, and formulas. **Edit** or **Source** shows its text.\n- Fields at the top of the file (front matter) are folded under **Document details**.\n- Links to headings jump there. Links to other files, and pictures kept beside the\n  file, open here too, when the chat may show them.\n- A picture on a website is a link, not loaded, so nobody learns you opened the file.\n- HTML in the file keeps its layout, but scripts, styles, forms and frames are left out.",
+    ),
+    (
+        "agent_ui",
+        "Documents, files and history › Preview a file beside the chat › Buttons and keys",
+        "- **Copy path**, **Open** and **Show in folder** are at the top of the pane.\n  Scripts, web pages, SVG, video and a few other types have no **Open**, because\n  their own app could run code in them or isn't known to be safe.\n- The folder icon in front of a file name in an answer shows the file in its folder.\n- Left and right arrows step through the answer's files. Esc closes the pane and\n  puts you back where you were. Inside a web page preview, click the pane's top\n  bar first.\n- Drag the pane's edge to resize it.",
+    ),
+    (
+        "agent_ui",
+        "Documents, files and history › Preview a file beside the chat › Large, changed, missing and damaged files",
+        "- **Large files show their start,** and say so: the first 512 KB of text or code,\n  2 MB of a web page, 500 rows and 50 columns of a table, and 500 pages of a PDF.\n- **The preview follows the file.** When GAIA or another app changes it, the pane\n  shows the new version. If it is moved or deleted, the pane says so.\n- **A picture too large to show** (over 20 MB, 2 MB for an SVG, or 50 megapixels),\n  a damaged file, one with a password, or a PDF or Office file that takes too much\n  time or memory to read says what is wrong instead.",
+    ),
+    (
+        "agent_ui",
+        "Documents, files and history › Preview a file beside the chat › Which files can be previewed, and what a file can do",
+        "A chat previews the files it wrote, the documents its answers used, and files in\nthe folders you gave it. Selecting the name of any other file shows it in its folder, as\nbefore. Files in credentials and system folders, at network addresses such as\n`\\\\server\\share`, or reached through a link that leads out of those folders are refused.\n\nA previewed file can't act. Scripts never run, and nothing in it can reach the\ninternet, GAIA or your other files.\n\nOver mobile access, only files the chat wrote or its answers used are shown.",
     ),
     (
         "agent_ui",
@@ -858,7 +893,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › The document pane › Files under an answer: pictures, workbooks and everything else",
-        "Every file an answer creates or changes gets a card under it. Selecting a card\ndoes what suits the file:\n\n| File | Its card shows | Selecting it |\n| --- | --- | --- |\n| Markdown and text | Its first lines | Opens it in the document pane |\n| Pictures: SVG, PNG, JPG, GIF, WebP | The picture and its size | Opens it full size; the arrow keys step through the answer's other pictures |\n| Spreadsheets, Word, PowerPoint, PDF, data, audio | An icon for the type, and its size | Offers **Open** and **Show in folder** |\n| Code, web pages, video, archives and other types | An icon for the type, and its size | Offers **Show in folder**, and **Open** for the few types that can't run code |\n\n- **A file that was deleted** since then says **No longer on disk**.\n- **A picture too large to show** (over 20 MB, 2 MB for an SVG, or 50 megapixels)\n  gets the icon and **Show in folder** instead.\n- **A file made by a command or script** GAIA ran may have no card. Ask GAIA where\n  it was saved.\n- **A picture or track GAIA generated** is already shown in the answer, so it\n  isn't repeated as a card.",
+        "Every file an answer creates or changes gets a card under it. Markdown and text\ncards show the first lines, pictures show themselves, and other types show an icon\nand their size. Selecting a card\nopens the file beside the chat. Right-click it\nfor **Show in folder** and, for types that can't run code, **Open**.\n\n- **A file that was deleted** since then says **No longer on disk**.\n- **A picture too large to show** (over 20 MB, 2 MB for an SVG, or 50 megapixels)\n  gets the icon and **Show in folder** instead.\n- **A file made by a command or script** GAIA ran may have no card. Ask GAIA where\n  it was saved.\n- **A picture or track GAIA generated** is already shown in the answer, so it\n  isn't repeated as a card.",
     ),
     (
         "agent_ui",
@@ -868,7 +903,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › The document pane › Where the pane opens and which files it shows",
-        "The pane shares the right side with the session panel and the browser pane, so\nopening one closes the others. It opens on its own only for the chat you are\nlooking at, only on a window wide enough to keep the chat readable, and never\nafter you have closed it in that chat; the cursor stays in the message box. On\na narrow window, select its page under the answer to open the document on top of the chat.\n\nIt shows `.md`, `.markdown`, `.mdx` and `.txt` files that the chat itself\nwrote, up to 1 MB, wherever GAIA wrote them, including a folder you allowed with\nFull access or for this chat only. Taking that folder away from the chat later\ndoesn't hide what it already wrote there. Files the chat didn't change, and\nfiles in a credentials or system folder, aren't shown. Other files open in their own app from **Outputs**. A file\nthat isn't saved as UTF-8 can be read here but not edited. Editing works on the\nPC running GAIA, not over mobile access.",
+        "The pane shares the right side with the session panel and the browser pane, so\nopening one closes the others. It opens on its own only for the chat you are\nlooking at, only on a window wide enough to keep the chat readable, and never\nafter you have closed it in that chat; the cursor stays in the message box. On\na narrow window, select its page under the answer to open the document on top of the chat.\n\nYou can edit `.md`, `.markdown`, `.mdx` and `.txt` files that the chat itself\nwrote, up to 1 MB, wherever GAIA wrote them, including a folder you allowed with\nFull access or for this chat only. Taking that folder away from the chat later\ndoesn't hide what it already wrote there. Other files open in the same place to\nlook at, not to edit. A file\nthat isn't saved as UTF-8 can be read here but not edited. Editing works on the\nPC running GAIA, not over mobile access.",
     ),
     (
         "agent_ui",

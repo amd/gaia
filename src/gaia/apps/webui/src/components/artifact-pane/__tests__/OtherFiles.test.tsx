@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** Files the document pane doesn't show: their cards, how a group of them is named, and what selecting one does. */
+/** Files the document pane doesn't edit: their cards, how a group of them is named, and what selecting one does. */
 
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -116,21 +116,19 @@ describe('one file on its own', () => {
         expect(card('a.xlsx').disabled).toBe(true);
     });
 
-    it('falls back to the type icon when a picture cannot be drawn, and offers the file instead', async () => {
+    it('falls back to the type icon when a picture cannot be drawn', async () => {
         render(<DocumentCards files={ICONS.slice(0, 1)} message={2} />);
         await waitFor(() => expect(pictures()).toHaveLength(1));
         fireEvent.error(pictures()[0]);
         expect(pictures()).toHaveLength(0);
-        fireEvent.click(card('sun.svg'));
-        expect(screen.queryByRole('dialog')).toBeNull();
-        expect(screen.getByRole('menuitem', { name: 'Show in folder' })).toBeTruthy();
+        expect(card('sun.svg').querySelector('.doc-page svg')).toBeTruthy();
     });
 
     it('still offers the file when its preview could not be read', async () => {
         vi.mocked(documents.previewDocuments).mockRejectedValue(new Error('server down'));
         render(<DocumentCards files={ICONS.slice(0, 1)} message={2} />);
         await waitFor(() => expect(card('sun.svg').querySelector('.doc-page svg')).toBeTruthy());
-        fireEvent.click(card('sun.svg'));
+        fireEvent.contextMenu(card('sun.svg'));
         expect(screen.getByRole('menuitem', { name: 'Show in folder' })).toBeTruthy();
     });
 });
@@ -151,18 +149,10 @@ describe('an answer that also generated a picture', () => {
 });
 
 describe('selecting a file', () => {
-    it('opens a picture full size, steps through the others, and gives the focus back', async () => {
-        render(<DocumentCards files={[...ICONS.slice(0, 2), path('notes.md'), path('a.xlsx')]} message={2} />);
-        fireEvent.click(group()!);
-        await waitFor(() => expect(cards().flatMap((c) => pictures(c))).toHaveLength(2));
-        fireEvent.click(card('sun.svg'));
-        const viewer = screen.getByRole('dialog', { name: 'Image viewer' });
-        expect(said(viewer)).toContain('sun.svg · 1 of 2');
-        fireEvent.keyDown(document, { key: 'ArrowRight' });
-        expect(said(viewer)).toContain('cloud.svg · 2 of 2');
-        fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-        expect(screen.queryByRole('dialog')).toBeNull();
-        await waitFor(() => expect(document.activeElement).toBe(card('cloud.svg')));
+    it.each(['sun.svg', 'a.xlsx', 'a.zip', 'a.py'])('opens %s beside the chat', async (name) => {
+        render(<DocumentCards files={[path(name)]} message={2} />);
+        fireEvent.click(card(name));
+        expect(useArtifactStore.getState().chats[CHAT]).toMatchObject({ active: path(name), open: true });
     });
 
     it('opens a document in the pane, as before', async () => {
@@ -171,18 +161,16 @@ describe('selecting a file', () => {
         expect(useArtifactStore.getState().chats[CHAT]).toMatchObject({ active: path('notes.md'), open: true });
     });
 
-    it('offers Open and Show in folder for a workbook, through the app\'s own actions', async () => {
+    it('keeps Open and Show in folder a right click away, through the app\'s own actions', async () => {
         render(<DocumentCards files={[path('a.xlsx')]} message={2} />);
         await ready();
-        expect(card('a.xlsx').getAttribute('aria-haspopup')).toBe('menu');
-        fireEvent.click(card('a.xlsx'));
-        expect(card('a.xlsx').getAttribute('aria-expanded')).toBe('true');
+        fireEvent.contextMenu(card('a.xlsx'));
         const open = screen.getByRole('menuitem', { name: 'Open' });
-        expect(document.activeElement).toBe(open);
+        expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Open here' }));
         fireEvent.click(open);
         expect(api.openFileInApp).toHaveBeenCalledWith(path('a.xlsx'), CHAT);
         await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
-        fireEvent.click(card('a.xlsx'));
+        fireEvent.contextMenu(card('a.xlsx'));
         fireEvent.click(screen.getByRole('menuitem', { name: 'Show in folder' }));
         expect(api.openFileOrFolder).toHaveBeenCalledWith(path('a.xlsx'), true, CHAT);
     });
@@ -192,7 +180,7 @@ describe('selecting a file', () => {
         vi.mocked(documents.previewDocuments).mockReturnValue(new Promise((done) => { answer = done; }));
         render(<DocumentCards files={[path('a.xlsx')]} message={2} />);
         await ready();
-        fireEvent.click(card('a.xlsx'));
+        fireEvent.contextMenu(card('a.xlsx'));
         expect(screen.queryByRole('menuitem', { name: 'Open' })).toBeNull();
         await act(async () => answer({ items: [{ path: path('a.xlsx'), status: 'ok', text: '', size: 9, openable: true }] }));
         expect(screen.getByRole('menuitem', { name: 'Open' })).toBeTruthy();
@@ -201,15 +189,15 @@ describe('selecting a file', () => {
     it('never offers to open a script, only to show where it is', async () => {
         render(<DocumentCards files={[path('a.py')]} message={2} />);
         await ready();
-        fireEvent.click(card('a.py'));
-        expect(screen.getAllByRole('menuitem').map((i) => i.textContent?.trim())).toEqual(['Show in folder']);
+        fireEvent.contextMenu(card('a.py'));
+        expect(screen.getAllByRole('menuitem').map((i) => i.textContent?.trim())).toEqual(['Open here', 'Show in folder']);
     });
 
     it('says in the menu why a file could not be opened', async () => {
         vi.mocked(api.openFileInApp).mockRejectedValue(new Error('no app opens it'));
         render(<DocumentCards files={[path('a.xlsx')]} message={2} />);
         await ready();
-        fireEvent.click(card('a.xlsx'));
+        fireEvent.contextMenu(card('a.xlsx'));
         fireEvent.click(screen.getByRole('menuitem', { name: 'Open' }));
         await waitFor(() => expect(said(screen.getByRole('alert'))).toContain('Couldn\'t open a.xlsx'));
         fireEvent.keyDown(document, { key: 'Escape' });

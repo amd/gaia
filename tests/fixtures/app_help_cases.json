@@ -1301,9 +1301,9 @@
           },
           {
             "app": "GAIA desktop app",
-            "title": "The desktop app › Text size and zoom › How far it zooms, and what it leaves alone",
+            "title": "Documents, files and history › The document pane › When an answer makes three or more files",
             "where": [],
-            "text_bytes": 614
+            "text_bytes": 788
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. The user is in the desktop app and may have no terminal: give the way inside the app, never a command to type."
@@ -1357,9 +1357,9 @@
           },
           {
             "app": "GAIA desktop app",
-            "title": "The desktop app › Text size and zoom › How far it zooms, and what it leaves alone",
+            "title": "Documents, files and history › The document pane › When an answer makes three or more files",
             "where": [],
-            "text_bytes": 614
+            "text_bytes": 788
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."

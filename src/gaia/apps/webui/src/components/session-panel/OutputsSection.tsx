@@ -19,7 +19,7 @@ import type { OutputItem, OutputKind } from '../../types/sessionPanel';
 import { ref, type MessageKey, type Param, type Params } from '../../i18n/registry';
 import { dateLocale, tEn, useT, type Translate } from '../../i18n/useT';
 import { visibleName } from '../CalendarApproval';
-import { isDocumentPath, useArtifactStore } from '../../stores/artifactStore';
+import { useArtifactStore } from '../../stores/artifactStore';
 
 /** Rows shown before "Show more". */
 export const OUTPUTS_SHOWN = 5;
@@ -33,6 +33,9 @@ const KIND: Record<OutputKind, { label: MessageKey; Icon: typeof FileText }> = {
     memory: { label: 'out.kind.memory', Icon: Brain },
     schedule: { label: 'out.kind.schedule', Icon: CalendarClock },
 };
+
+/** Outputs that are a file the pane beside the chat can show. */
+const PREVIEWED: ReadonlySet<OutputKind> = new Set(['file', 'image', 'audio', 'document']);
 
 const CHANGE_LABEL = { created: 'out.change.created', edited: 'out.change.edited', deleted: 'out.change.deleted' } as const;
 
@@ -154,7 +157,7 @@ function OutputsList({ sessionId, items, onJumpToMessage }: { sessionId: string;
                                             <CornerDownRight size={11} aria-hidden="true" /> {t('sp.goToTurn')}
                                         </button>
                                     )}
-                                    {item.kind === 'file' && item.state === 'present' && isDocumentPath(item.path) && (
+                                    {PREVIEWED.has(item.kind) && item.state === 'present' && item.path && (
                                         <button type="button" className="sp-action" onClick={() => useArtifactStore.getState().show(sessionId, item.path as string)}>
                                             <PanelRight size={11} aria-hidden="true" /> {t('docPane.openHere')}
                                         </button>

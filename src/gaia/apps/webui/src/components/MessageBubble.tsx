@@ -36,7 +36,7 @@ import { log } from '../utils/logger';
 import { plainAnswerText } from '../utils/plainText';
 import { calendarDaysAgo } from '../utils/format';
 import { AnswerStats } from './AnswerStats';
-import { PathLink } from './PathLink';
+import { ActionText, PathLink, useReveal } from './PathLink';
 import { dropErrorsEchoedInAnswer, isErrorContent, isModelFailure, namesAgentLog } from '../utils/answerErrors.core';
 import { SERVER_CANCELLED_TEXT, splitCutOff, turnEnding } from '../utils/turnEnding.core';
 export { SERVER_CANCELLED_TEXT };
@@ -50,7 +50,12 @@ import { LiveEyes, MoodEyes } from './StepGlyph';
 import type { Message, AgentStep, RenderCardData, SkillInfo } from '../types';
 import { TurnChanges } from './TurnChanges';
 import { DocumentCards } from './artifact-pane/DocumentCards';
-import { samePath } from '../stores/artifactStore';
+import { samePath, useArtifactStore } from '../stores/artifactStore';
+import { documentImageUrl } from '../services/artifactApi';
+import { openBeside } from '../utils/openBeside';
+import { findWrittenFiles, writtenFileFor } from '../utils/writtenFiles';
+import { highlightAs } from '../utils/highlight';
+import { goToAnchor, rehypeHeadingAnchors, rehypeInertHtml, resolveLocalPath, splitFrontMatter, splitLongMarkdown } from '../utils/markdownFile';
 import { ReadAloudButton, ReadAloudError, ReadAloudNote } from './ReadAloudButton';
 import { TroubleshootingReport, namesFailureRecord, type ReportClasses } from './TroubleshootingReport';
 import { CODE_COLLAPSE_LINES, CODE_PREVIEW_LINES, ExpandToggle, countLines, isLongUserMessage, lineCount, messageExcerpt, sizeLabel } from './LongContent';
@@ -829,6 +834,8 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
     const streaming = useContext(StreamingContext);
     const bodyId = useId();
     const lines = countLines(code);
+    // Coloured once it has all arrived: a half-written string would recolour everything after it.
+    const tokens = useMemo(() => (streaming ? [{ text: code, kind: undefined }] : highlightAs(code, lang)), [streaming, code, lang]);
     // While streaming, cap as soon as the preview fills so the block never grows and then shrinks.
     const collapsible = lines > (streaming ? CODE_PREVIEW_LINES : CODE_COLLAPSE_LINES);
     const collapsed = collapsible && !expanded;
@@ -863,7 +870,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
                     )}
                 </div>
             </div>
-            <pre id={bodyId}><code>{code}</code></pre>
+            <pre id={bodyId}><code>{tokens.map(({ text, kind }, i) => (kind ? <span key={i} className={`tok-${kind}`}>{text}</span> : text))}</code></pre>
             {collapsible && (
                 <ExpandToggle
                     expanded={expanded}
@@ -884,21 +891,6 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
 /** Paths of the files this answer's turn wrote (`turn_summary.files`). */
 const WrittenFilesContext = createContext<readonly string[]>([]);
 
-/**
- * The written file an inline-code span names: its exact path, or a bare name
- * only one written file has. Two writes sharing a name stay plain code.
- */
-function writtenFileFor(files: readonly string[], children: React.ReactNode): string | null {
-    if (typeof children !== 'string' || files.length === 0) return null;
-    const text = children.trim();
-    if (!text) return null;
-    if (files.includes(text)) return text;
-    if (/[\\/]/.test(text)) return null;
-    const name = text.toLowerCase();
-    const matches = files.filter((f) => (f.split(/[\\/]/).pop() ?? '').toLowerCase() === name);
-    return matches.length === 1 ? matches[0] : null;
-}
-
 function inlineCodePath(children: React.ReactNode): string | null {
     if (typeof children !== 'string') return null;
     const text = children.trim();
@@ -910,13 +902,68 @@ function breakableAtFolders(text: string): React.ReactNode {
     return text.split(/(?<=[\\/])/).map((part, i) => <React.Fragment key={i}>{i > 0 && <wbr />}{part}</React.Fragment>);
 }
 
+/** Opens *path* beside the chat. A path this answer didn't write may be one the chat can't show: *instead* then runs. */
+function useOpenBeside(path: string, instead: () => void): () => void {
+    const chat = useContext(CitationChatContext);
+    const written = useContext(WrittenFilesContext);
+    return () => {
+        const own = written.find((f) => samePath(f, path));
+        if (chat && own) useArtifactStore.getState().show(chat, own);
+        else void openBeside(chat, path, instead);
+    };
+}
+
+/** A path as a chip: a file's name opens it beside the chat and its icon shows it in its folder; a folder has only the latter. */
 function FilePathLink({ path, label }: { path: string; label?: string }) {
     const t = useT();
+    const { reveal, error } = useReveal(path, t);
+    const open = useOpenBeside(path, reveal);
+    const where = t('msg.openInExplorer', { path: visibleName(path) });
+    const name = breakableAtFolders(visibleName(label ?? path));
+    if (!/\.[^.\\/\s]+$/.test(path)) {
+        return (
+            <PathLink path={path} className="file-path-chip file-path-link" dir="ltr" title={where} t={t}>
+                <FolderOpen size={12} className="file-path-icon" />
+                {name}
+            </PathLink>
+        );
+    }
     return (
-        <PathLink path={path} className="file-path-link" dir="ltr" title={t('msg.openInExplorer', { path: visibleName(path) })} t={t}>
-            <FolderOpen size={12} className="file-path-icon" />
-            {breakableAtFolders(visibleName(label ?? path))}
-        </PathLink>
+        <>
+            <span className="file-path-chip" dir="ltr">
+                <button type="button" className="file-path-reveal" onClick={reveal} aria-label={where} title={where}>
+                    <FolderOpen size={12} className="file-path-icon" />
+                </button>
+                <ActionText className="file-path-link" title={visibleName(path)} onAction={open}>{name}</ActionText>
+            </span>
+            {error}
+        </>
+    );
+}
+
+/** A written file's name in running text: a plain link, so a list of files stays easy to read. */
+function FileNameLink({ path, children }: { path: string; children: React.ReactNode }) {
+    const t = useT();
+    const { reveal, error } = useReveal(path, t);
+    const open = useOpenBeside(path, reveal);
+    return <><ActionText className="md-link file-name-link" title={visibleName(path)} onAction={open}>{children}</ActionText>{error}</>;
+}
+
+/** Text with the names of written files linked. */
+function WrittenNames({ text }: { text: string }) {
+    const files = useContext(WrittenFilesContext);
+    const found = useMemo(() => findWrittenFiles(files, text), [files, text]);
+    if (found.length === 0) return text;
+    let at = 0;
+    return (
+        <>
+            {found.map(({ start, end, path }) => {
+                const before = text.slice(at, start);
+                at = end;
+                return <React.Fragment key={start}>{before}<FileNameLink path={path}><bdi dir="ltr">{text.slice(start, end)}</bdi></FileNameLink></React.Fragment>;
+            })}
+            {text.slice(at)}
+        </>
     );
 }
 
@@ -927,18 +974,17 @@ function linkifyFilePaths(text: string): React.ReactNode {
 
     for (const { start, path } of findFilePaths(text)) {
         if (start > lastIndex) {
-            parts.push(text.slice(lastIndex, start));
+            parts.push(<WrittenNames key={`n${lastIndex}`} text={text.slice(lastIndex, start)} />);
         }
         parts.push(<FilePathLink key={start} path={path} />);
         lastIndex = start + path.length;
     }
 
-    // No paths found — return original text
-    if (parts.length === 0) return text;
+    if (parts.length === 0) return <WrittenNames text={text} />;
 
     // Add remaining text
     if (lastIndex < text.length) {
-        parts.push(text.slice(lastIndex));
+        parts.push(<WrittenNames key={`n${lastIndex}`} text={text.slice(lastIndex)} />);
     }
     return <>{parts}</>;
 }
@@ -948,12 +994,21 @@ const CitationContext = createContext<CitationIndex>(buildCitationIndex([]));
 /** The chat the answer belongs to, which a citation names to open its document. */
 const CitationChatContext = createContext<string | null>(null);
 
+/** A plain click opens a cited document beside the chat, at its page; with a modifier the link stays a link. */
+function openCited(e: React.MouseEvent<HTMLAnchorElement>, chat: string | null, doc: CitedDoc, page?: number): void {
+    if (!chat || !doc.path || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    const { href } = e.currentTarget;
+    void openBeside(chat, doc.path, () => window.open(href, '_blank', 'noopener,noreferrer'), page);
+}
+
 /** A cited library document; opens at `page` (the first page cited after it, when there is one). */
 function CitationLink({ doc, page, t }: { doc: CitedDoc; page?: number; t: Translate }) {
     const sessionId = useContext(CitationChatContext);
     return (
         <a
             className="citation-link"
+            onClick={(e) => openCited(e, sessionId, doc, page)}
             href={api.documentFileUrl(doc.id, sessionId, page)}
             target="_blank"
             rel="noopener noreferrer"
@@ -973,6 +1028,7 @@ function PageLink({ doc, page, label, t }: { doc: CitedDoc; page: number; label:
     return (
         <a
             className="citation-page"
+            onClick={(e) => openCited(e, sessionId, doc, page)}
             href={api.documentFileUrl(doc.id, sessionId, page)}
             target="_blank"
             rel="noopener noreferrer"
@@ -1142,6 +1198,83 @@ function RemoteImageLink({ href, children }: { href?: string; children?: React.R
     );
 }
 
+/** A link whose address is a path. It never navigates; it opens the file when this answer wrote it. */
+function FileLink({ target, children }: { target: string; children?: React.ReactNode }) {
+    const files = useContext(WrittenFilesContext);
+    const path = writtenFileFor(files, target) ?? writtenFileFor(files, children);
+    // A name in code would be a chip with its own click inside this one.
+    const only = React.Children.count(children) === 1 ? React.Children.toArray(children)[0] : null;
+    const text = React.isValidElement(only) && only.type === InlineCode ? (only.props as { children?: React.ReactNode }).children : children;
+    return path ? <FileNameLink path={path}>{text}</FileNameLink> : <a className="md-link">{children}</a>;
+}
+
+/** The Markdown file being shown, which its own links and pictures are relative to. */
+export interface MarkdownFile {
+    chat: string;
+    path: string;
+    /** Changes when the file does, so its pictures are read again. */
+    version?: string;
+}
+const MarkdownFileContext = createContext<MarkdownFile | null>(null);
+/** Draws the rest of a long file, for a link to a heading further down. */
+const DrawAllContext = createContext<() => void>(() => undefined);
+
+/** A link in a file: to a heading in it, to a file near it, or out to the web. */
+function LinkInFile({ href, children, node, ...props }: React.ComponentProps<'a'> & { node?: { properties?: Record<string, unknown> } }) {
+    const file = useContext(MarkdownFileContext);
+    const drawAll = useContext(DrawAllContext);
+    const target = node?.properties?.dataTarget;
+    if (href?.startsWith('#')) {
+        return <a className="md-link" href={href} onClick={(e) => { e.preventDefault(); if (goToAnchor(e.currentTarget, href)) return; flushSync(drawAll); goToAnchor(e.currentTarget, href); }}>{children}</a>;
+    }
+    if (href || typeof target !== 'string') return <WebLink href={href} {...props}>{children}</WebLink>;
+    const path = file && resolveLocalPath(file.path, target);
+    if (!path) return <span className="md-link-dead">{children}</span>;
+    return <ActionText className="md-link file-name-link" title={visibleName(path)} onAction={() => useArtifactStore.getState().show(file.chat, path)}>{children}</ActionText>;
+}
+
+/** A picture kept beside the file, read through the same check as a preview. */
+function PictureInFile({ src, alt, width, node }: React.ComponentProps<'img'> & { node?: { properties?: Record<string, unknown> } }) {
+    const t = useT();
+    const file = useContext(MarkdownFileContext);
+    const [stamp] = useState(() => Date.now());
+    const target = node?.properties?.dataTarget;
+    const path = file && !src && typeof target === 'string' ? resolveLocalPath(file.path, target) : null;
+    const from = src || (file && path ? documentImageUrl(file.chat, path, `${file.version ?? ''}${stamp}`) : '');
+    const [failed, setFailed] = useState('');
+    if (!from || failed === from) {
+        return <span className="md-image-missing" title={path ? visibleName(path) : undefined}><ImageIcon size={14} aria-hidden="true" />{alt || t('md.missingImage')}</span>;
+    }
+    return <img className="md-image" loading="lazy" decoding="async" src={from} alt={alt ?? ''} width={width} onError={() => setFailed(from)} />;
+}
+
+/** `safeUrlTransform`, keeping what a blanked link or picture named so it can be looked up. */
+const urlTransform: NonNullable<MarkdownOptions['urlTransform']> = (url, key, node) => {
+    const safe = safeUrlTransform(url, key);
+    if (!safe && url) node.properties.dataTarget = url;
+    if (!safe && url && key === 'href') {
+        try {
+            node.properties.dataFile = decodeURIComponent(url).replace(/^file:\/+(?=[A-Za-z]:)/i, '');
+        } catch {
+            node.properties.dataFile = url; // a stray "%" in a name, not an escape
+        }
+    }
+    return safe;
+};
+
+/** A link that opens in a new tab. */
+function WebLink({ href, className, children }: { href?: string; className?: string; children?: React.ReactNode }) {
+    if (isUploadUrl(href)) return <AttachmentLink href={href}>{children}</AttachmentLink>;
+    if (className?.split(' ').includes(REMOTE_IMAGE_CLASS)) return <RemoteImageLink href={href}>{children}</RemoteImageLink>;
+    return <a href={href} target="_blank" rel="noopener noreferrer" className="md-link">{children}</a>;
+}
+
+/** The name links use for a heading; only a file's headings have one. */
+function anchorOf(node?: { properties?: Record<string, unknown> }): string | undefined {
+    const name = node?.properties?.dataAnchor;
+    return typeof name === 'string' ? name : undefined;
+}
+
 // Module-level so each element type is stable: an inline object remounts every
 // CodeBlock on each render, which would reset its expand state mid-stream.
 const MARKDOWN_COMPONENTS: Components = {
@@ -1183,20 +1316,13 @@ const MARKDOWN_COMPONENTS: Components = {
             </div>
         );
     },
-    // Links open in new tab
-    a({ href, children, className }) {
-        if (isUploadUrl(href)) return <AttachmentLink href={href}>{children}</AttachmentLink>;
-        if (className?.split(' ').includes(REMOTE_IMAGE_CLASS)) return <RemoteImageLink href={href}>{children}</RemoteImageLink>;
-        return (
-            <a
-                href={href}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="md-link"
-            >
-                {children}
-            </a>
-        );
+    strong({ children }) {
+        return <strong><Linkified>{children}</Linkified></strong>;
+    },
+    a({ href, children, className, node }) {
+        const file = node?.properties?.dataFile;
+        if (!href && typeof file === 'string') return <FileLink target={file}>{children}</FileLink>;
+        return <WebLink href={href} className={className}>{children}</WebLink>;
     },
     // Only the app's own uploads reach here with a source; see safeUrlTransform.
     img({ src, alt }) {
@@ -1208,23 +1334,23 @@ const MARKDOWN_COMPONENTS: Components = {
         return <p className="md-p" dir="auto"><Linkified>{children}</Linkified></p>;
     },
     // Headers
-    h1({ children }) {
-        return <h2 className="md-h2" dir="auto"><Linkified>{children}</Linkified></h2>;
+    h1({ children, node }) {
+        return <h2 className="md-h2" dir="auto" data-anchor={anchorOf(node)}><Linkified>{children}</Linkified></h2>;
     },
-    h2({ children }) {
-        return <h3 className="md-h3" dir="auto"><Linkified>{children}</Linkified></h3>;
+    h2({ children, node }) {
+        return <h3 className="md-h3" dir="auto" data-anchor={anchorOf(node)}><Linkified>{children}</Linkified></h3>;
     },
-    h3({ children }) {
-        return <h4 className="md-h4" dir="auto"><Linkified>{children}</Linkified></h4>;
+    h3({ children, node }) {
+        return <h4 className="md-h4" dir="auto" data-anchor={anchorOf(node)}><Linkified>{children}</Linkified></h4>;
     },
-    h4({ children }) {
-        return <h5 className="md-h5" dir="auto"><Linkified>{children}</Linkified></h5>;
+    h4({ children, node }) {
+        return <h5 className="md-h5" dir="auto" data-anchor={anchorOf(node)}><Linkified>{children}</Linkified></h5>;
     },
-    h5({ children }) {
-        return <h6 className="md-h5" dir="auto"><Linkified>{children}</Linkified></h6>;
+    h5({ children, node }) {
+        return <h6 className="md-h5" dir="auto" data-anchor={anchorOf(node)}><Linkified>{children}</Linkified></h6>;
     },
-    h6({ children }) {
-        return <h6 className="md-h5" dir="auto"><Linkified>{children}</Linkified></h6>;
+    h6({ children, node }) {
+        return <h6 className="md-h5" dir="auto" data-anchor={anchorOf(node)}><Linkified>{children}</Linkified></h6>;
     },
     // Lists
     ul({ children }) {
@@ -1254,6 +1380,13 @@ const MARKDOWN_COMPONENTS: Components = {
     },
 };
 
+/** The chat's own rendering, plus what only a file has: its links, its pictures and named headings. */
+const FILE_MARKDOWN_COMPONENTS = {
+    ...MARKDOWN_COMPONENTS,
+    a: LinkInFile,
+    img: PictureInFile,
+} as Components;
+
 type PluggableList = NonNullable<MarkdownOptions['remarkPlugins']>;
 
 /** A user message's markdown, with the skill command that ran marked (remarkSkillCommand). */
@@ -1267,6 +1400,8 @@ const USER_MARKDOWN_COMPONENTS = {
 const NO_WRITTEN_FILES: readonly string[] = [];
 
 const REHYPE_PLUGINS: PluggableList = [rehypeRemoteImageLinks];
+// Raw HTML first, so its headings are named and its remote pictures become links too.
+const FILE_REHYPE_PLUGINS: PluggableList = [rehypeInertHtml, rehypeHeadingAnchors, rehypeRemoteImageLinks];
 
 // Single dollars are money ("$5 and $10"); normalizeMathDelimiters turns real maths into `$$`.
 const REMARK_MATH: [typeof remarkMath, { singleDollarTextMath: boolean }] = [remarkMath, { singleDollarTextMath: false }];
@@ -1293,7 +1428,21 @@ function parseMarkdown(options: MarkdownOptions, cacheKey: string | null): React
     return tree;
 }
 
-export function RenderedContent({ content, sessionId = null, showCursor, isStreaming = false, writtenFiles = NO_WRITTEN_FILES, skills = null, file = false, keepIndent = false }: {
+/** Calls *onNear* when the end of what is drawn comes within a screen or two of view. */
+function DrawMore({ onNear }: { onNear: () => void }) {
+    const ref = useRef<HTMLSpanElement>(null);
+    useEffect(() => {
+        const observer = new IntersectionObserver((seen) => { if (seen.some((s) => s.isIntersecting)) onNear(); }, {
+            root: ref.current!.closest('.dp-scroll'),
+            rootMargin: '1500px 0px',
+        });
+        observer.observe(ref.current!);
+        return () => observer.disconnect();
+    });
+    return <span ref={ref} className="md-more" aria-hidden="true" />;
+}
+
+export function RenderedContent({ content, sessionId = null, showCursor, isStreaming = false, writtenFiles = NO_WRITTEN_FILES, skills = null, file = null, keepIndent = false }: {
     content: string;
     /** The chat the content belongs to, so a file link it holds opens with that chat's grants. */
     sessionId?: string | null;
@@ -1302,29 +1451,36 @@ export function RenderedContent({ content, sessionId = null, showCursor, isStrea
     writtenFiles?: readonly string[];
     /** For what the user typed: marks the skill command that ran. */
     skills?: ReadonlyMap<string, SkillInfo> | null;
-    /** The content is a Markdown file, whose hard-wrapped lines are one paragraph. */
-    file?: boolean;
+    /** The Markdown file the content is, whose hard-wrapped lines are one paragraph. */
+    file?: MarkdownFile | null;
     /** The user's own text: lines keep the spaces they were typed with. */
     keepIndent?: boolean;
 }) {
     const documents = useChatStore((s) => s.documents);
     const citations = useMemo(() => buildCitationIndex(documents), [documents]);
-    const markdown = useMemo(() => normalizeMathDelimiters(content), [content]);
+    const t = useT();
+    const isFile = file !== null;
+    const { fields, body } = useMemo(() => (isFile ? splitFrontMatter(content, isStreaming) : { fields: '', body: content }), [isFile, content, isStreaming]);
+    const markdown = useMemo(() => normalizeMathDelimiters(body), [body]);
     const remarkPlugins = useMemo(() => {
-        const base = [remarkGfm, REMARK_MATH, remarkNumericColumns, remarkDunderNames, remarkWindowsPaths, ...(keepIndent ? [remarkKeepIndent] : []), file ? remarkDocumentBreaks : remarkSoftBreaks] as PluggableList;
+        const base = [remarkGfm, REMARK_MATH, remarkNumericColumns, remarkDunderNames, remarkWindowsPaths, ...(keepIndent ? [remarkKeepIndent] : []), isFile ? remarkDocumentBreaks : remarkSoftBreaks] as PluggableList;
         return skills ? [...base, [remarkSkillCommand, { skills }]] as PluggableList : base;
-    }, [skills, file, keepIndent]);
+    }, [skills, isFile, keepIndent]);
     // A streaming reply changes every frame and a skill map is per-chat, so neither is kept.
     // Upload links carry the API base, which moves when the desktop app restarts the backend on a new port.
-    const cacheKey = isStreaming || skills ? null : `${getApiBase()}\n${file ? 'f' : '-'}${keepIndent ? 'k' : '-'}${markdown}`;
-    const tree = useMemo(() => parseMarkdown({
+    const cached = isStreaming || skills ? null : `${getApiBase()}\n${isFile ? 'f' : '-'}${keepIndent ? 'k' : '-'}`;
+    // A whole long file at once would hold the window for seconds.
+    const pieces = useMemo(() => (isFile && !isStreaming && typeof IntersectionObserver !== 'undefined' ? splitLongMarkdown(markdown) : [markdown]), [isFile, isStreaming, markdown]);
+    const [drawn, setDrawn] = useState(1);
+    const trees = useMemo(() => pieces.slice(0, drawn).map((piece) => parseMarkdown({
         remarkPlugins,
         disallowedElements: DISALLOWED,
-        rehypePlugins: REHYPE_PLUGINS,
-        urlTransform: safeUrlTransform,
-        components: skills ? USER_MARKDOWN_COMPONENTS : MARKDOWN_COMPONENTS,
-        children: markdown,
-    }, cacheKey), [remarkPlugins, skills, markdown, cacheKey]);
+        rehypePlugins: isFile ? FILE_REHYPE_PLUGINS : REHYPE_PLUGINS,
+        urlTransform,
+        components: isFile ? FILE_MARKDOWN_COMPONENTS : skills ? USER_MARKDOWN_COMPONENTS : MARKDOWN_COMPONENTS,
+        children: piece,
+    }, cached === null ? null : cached + piece)), [remarkPlugins, isFile, skills, pieces, drawn, cached]);
+    const drawAll = useCallback(() => setDrawn(Infinity), []);
     if (!content && !showCursor) return null;
     if (!content && showCursor) return <span className="cursor" />;
 
@@ -1333,10 +1489,23 @@ export function RenderedContent({ content, sessionId = null, showCursor, isStrea
         <CitationContext.Provider value={citations}>
         <CitationChatContext.Provider value={sessionId}>
         <WrittenFilesContext.Provider value={writtenFiles}>
+        <MarkdownFileContext.Provider value={file}>
+        <DrawAllContext.Provider value={drawAll}>
         <div className="md-content">
-            {tree}
+            {fields && (
+                <details className="md-fields">
+                    <summary>{t('md.fields')}</summary>
+                    <pre dir="auto">{fields}</pre>
+                </details>
+            )}
+            {trees[0]}
             {showCursor && <span className="cursor" />}
         </div>
+        {/* A block each: the browser rechecks every sibling when one is added. */}
+        {trees.slice(1).map((tree, i) => <div key={i} className="md-content">{tree}</div>)}
+        {drawn < pieces.length && <DrawMore onNear={() => setDrawn((n) => n + 1)} />}
+        </DrawAllContext.Provider>
+        </MarkdownFileContext.Provider>
         </WrittenFilesContext.Provider>
         </CitationChatContext.Provider>
         </CitationContext.Provider>

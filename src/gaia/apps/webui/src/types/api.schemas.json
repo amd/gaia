@@ -12058,6 +12058,162 @@
     "title": "PreflightReport",
     "type": "object"
   },
+  "PreviewContent": {
+    "properties": {
+      "format": {
+        "enum": [
+          "text",
+          "slides",
+          "tables",
+          "pages"
+        ],
+        "title": "Format",
+        "type": "string"
+      },
+      "page_count": {
+        "default": 0,
+        "title": "Page Count",
+        "type": "integer"
+      },
+      "pages": {
+        "description": "A PDF's page sizes, in points.",
+        "items": {
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "number"
+            }
+          ],
+          "type": "array"
+        },
+        "title": "Pages",
+        "type": "array"
+      },
+      "tables": {
+        "items": {
+          "$ref": "#/components/schemas/PreviewTable"
+        },
+        "title": "Tables",
+        "type": "array"
+      },
+      "text": {
+        "default": "",
+        "description": "Slides are separated by a form feed.",
+        "title": "Text",
+        "type": "string"
+      },
+      "truncated": {
+        "default": false,
+        "description": "Only the start of the file is here.",
+        "title": "Truncated",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "format"
+    ],
+    "title": "PreviewContent",
+    "type": "object"
+  },
+  "PreviewInfo": {
+    "properties": {
+      "modified": {
+        "title": "Modified",
+        "type": "number"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "openable": {
+        "description": "Its own app may open it.",
+        "title": "Openable",
+        "type": "boolean"
+      },
+      "path": {
+        "title": "Path",
+        "type": "string"
+      },
+      "size": {
+        "title": "Size",
+        "type": "integer"
+      },
+      "version": {
+        "description": "Changes whenever the file does.",
+        "title": "Version",
+        "type": "string"
+      },
+      "viewer": {
+        "description": "How to show it; 'none' has no preview.",
+        "enum": [
+          "image",
+          "pdf",
+          "markdown",
+          "text",
+          "json",
+          "table",
+          "html",
+          "audio",
+          "video",
+          "document",
+          "empty",
+          "none"
+        ],
+        "title": "Viewer",
+        "type": "string"
+      }
+    },
+    "required": [
+      "path",
+      "name",
+      "size",
+      "modified",
+      "version",
+      "viewer",
+      "openable"
+    ],
+    "title": "PreviewInfo",
+    "type": "object"
+  },
+  "PreviewTable": {
+    "properties": {
+      "more_columns": {
+        "title": "More Columns",
+        "type": "boolean"
+      },
+      "more_rows": {
+        "title": "More Rows",
+        "type": "boolean"
+      },
+      "name": {
+        "description": "The sheet's name; empty for a CSV.",
+        "title": "Name",
+        "type": "string"
+      },
+      "rows": {
+        "items": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "title": "Rows",
+        "type": "array"
+      }
+    },
+    "required": [
+      "name",
+      "rows",
+      "more_rows",
+      "more_columns"
+    ],
+    "title": "PreviewTable",
+    "type": "object"
+  },
   "PriceCard": {
     "additionalProperties": true,
     "description": "List price in dollars per million tokens, with where it comes from.",

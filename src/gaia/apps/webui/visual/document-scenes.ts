@@ -129,7 +129,7 @@ export async function withDocument(page: Page, scene: DocumentScene = {}): Promi
             close() { this.readyState = 2; }
         }
         (window as unknown as { EventSource: unknown }).EventSource = new Proxy(Real, {
-            construct: (target, args: [string]) => (args[0].includes('/artifacts/events') ? new Watched(args[0]) : new target(args[0])),
+            construct: (target, args: [string]) => (/\/artifacts\/(preview\/)?events/.test(args[0]) ? new Watched(args[0]) : new target(args[0])),
         });
         (window as unknown as { __documentEvent: (event: unknown) => void }).__documentEvent = (event) => {
             for (const s of sources) if (s.readyState === 1) s.onmessage?.(new MessageEvent('message', { data: JSON.stringify(event) }));
@@ -277,6 +277,78 @@ export async function withDocumentGroup(
         return found ? route.fulfill({ contentType: 'image/svg+xml', body: found[1] }) : route.fulfill({ status: 404 });
     });
     await page.route('**/api/files/status', (route) => route.fulfill({ json: { files: paths.map((path) => ({ path, exists: true, mtime: null })) } }));
+}
+
+/** What the backend says of one file and what is in it, for the pane that only shows files. */
+export interface PreviewScene {
+    viewer: string;
+    size?: number;
+    openable?: boolean;
+    content?: Record<string, unknown>;
+    refusal?: string;
+}
+
+const PREVIEW_TEXT = { format: 'text', text: '', tables: [], pages: [], page_count: 0, truncated: false };
+
+export const PREVIEW_FILES: Readonly<Record<string, PreviewScene>> = {
+    ...Object.fromEntries(GROUP_ICONS.map(([name, text]) => [name, { viewer: 'image', size: text.length, openable: false }])),
+    'visitors-2027.csv': {
+        viewer: 'table', size: 48_230_000, content: {
+            format: 'tables', truncated: true, tables: [{
+                name: '', more_rows: true, more_columns: false,
+                rows: [['Month', 'Vessels', 'Notes'], ...Array.from({ length: 60 }, (_, i) => [`2027-${String((i % 12) + 1).padStart(2, '0')}`, String(74 + i * 3), i % 7 ? '' : 'Slipway closed for repairs, so fewer visitors than the year before'])],
+            }],
+        },
+    },
+    'budget.xlsx': {
+        viewer: 'table', size: 22_100, content: {
+            format: 'tables', tables: [
+                { name: 'Income', more_rows: false, more_columns: false, rows: [['Item', 'Q1', 'Q2'], ['Berths', '1200', '1350'], ['Fuel', '310', '298']] },
+                { name: 'Costs', more_rows: false, more_columns: false, rows: [['Item', 'Q1'], ['Dredging', '900']] },
+            ],
+        },
+    },
+    'tide_table.py': { viewer: 'text', size: 214, openable: false, content: { text: '"""Print the next high tide."""\n\nTIDES = {"Mon": 6.2, "Tue": 6.97}  # hours after midnight\n\ndef next_tide(day: str) -> float:\n    if day not in TIDES:\n        return 0\n    return TIDES[day]\n' } },
+    'approach.html': { viewer: 'html', size: 1_240, openable: false, content: { text: '<!doctype html><style>body{font:16px system-ui;padding:24px}h1{color:#0b6e69}</style><h1>Harbour approach</h1><p>Come in from the east.</p><script>document.body.textContent = "SCRIPT RAN"</script>' } },
+    'board-letter.docx': { viewer: 'document', size: 22_100, content: { text: 'Dear members,\n\nThe slipway opens again on 4 March.\n\nThe Board' } },
+    'spring-briefing.pptx': { viewer: 'document', size: 1_840_000, content: { format: 'slides', text: 'Spring briefing\nWhat changes in March\fBerths\n42 of 48 in use' } },
+    'berth-plan.pdf': { viewer: 'pdf', size: 310_500, content: { format: 'pages', pages: [[420, 300], [420, 300]], page_count: 2 } },
+    'foghorn.mp3': { viewer: 'audio', size: 640_000 },
+    'charts.zip': { viewer: 'none', size: 5_100_000, openable: false },
+    'broken.docx': { viewer: 'document', size: 12, refusal: 'damaged' },
+};
+
+/** The answer chat whose answer lists *names* in a table, with a preview of each. */
+export async function withFilePreviews(page: Page, names: readonly string[] = GROUP_ICONS.map(([name]) => name)): Promise<void> {
+    await withDocumentGroup(page, names.map((name) => [name, GROUP_ICONS.find(([icon]) => icon === name)?.[1] ?? 'x'] as const));
+    const base = `/api/sessions/${ANSWER_SESSION}/artifacts`;
+    const files = names.flatMap((name) => summary(groupPath(name)).files);
+    const rows = names.map((name) => `| ${name} | ${name.split('.')[0].replace(/[-_]/g, ' ')} |`).join('\n');
+    await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) =>
+        route.fulfill({
+            json: {
+                ...MESSAGES,
+                messages: MESSAGES.messages.map((m) => (m.role === 'assistant'
+                    ? { ...m, content: `Here is what I made:\n\n| File | What it is |\n| --- | --- |\n${rows}\n\nThe first one is \`${names[0]}\`.`, turn_summary: { ...summary(files[0].path), files } }
+                    : m)),
+            },
+        }),
+    );
+    const asked = (route: Route) => new URL(route.request().url()).searchParams.get('path')!.split('\\').pop()!;
+    await page.route((url) => url.pathname === `${base}/preview`, (route) => {
+        const name = asked(route);
+        const { viewer, size = 0, openable = true } = PREVIEW_FILES[name];
+        return route.fulfill({ json: { path: groupPath(name), name, size, modified: 1, version: 'v1', viewer, openable } });
+    });
+    await page.route((url) => url.pathname === `${base}/preview/content`, (route) => {
+        const { content, refusal } = PREVIEW_FILES[asked(route)];
+        return refusal
+            ? route.fulfill({ status: 415, json: { detail: { message: 'refused', status: refusal } } })
+            : route.fulfill({ json: { ...PREVIEW_TEXT, ...content } });
+    });
+    await page.route((url) => url.pathname === `${base}/preview/page`, (route) =>
+        route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 300"><path fill="none" stroke="#2f3b46" stroke-width="3" d="M30 40h360v220H30zM30 110h360M30 180h360M150 40v220M270 40v220"/></svg>' }));
+    await page.route((url) => url.pathname === `${base}/preview/media`, (route) => route.fulfill({ contentType: 'audio/mpeg', body: '' }));
 }
 
 /** A turn that writes *documents*, then streams its answer until the page closes. `__pauseStream` holds the text. */

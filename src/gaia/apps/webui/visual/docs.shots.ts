@@ -10,7 +10,7 @@ import { expect, test, type Page } from '@playwright/test';
 
 import { ANSWER_SESSION, NOW, mockApi, useLocale, useTheme } from './fixtures';
 import { SETUP_SCENES, withSetup } from './setup-scenes';
-import { withDocument } from './document-scenes';
+import { withDocument, withFilePreviews } from './document-scenes';
 
 const OUT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../../docs/images/agent-ui');
 
@@ -52,6 +52,16 @@ test('document pane', async ({ page }) => {
     await page.locator('.doc-card').click();
     await expect(page.locator('.document-pane').getByRole('heading', { name: 'Action items from Aug 28' })).toBeVisible();
     await shot(page, 'document-pane');
+});
+
+test('file preview', async ({ page }) => {
+    await open(page, `#${ANSWER_SESSION}`, withFilePreviews);
+    await page.locator('.md-table .file-name-link').first().click();
+    await expect(page.locator('.document-pane .fv-picture')).toBeVisible();
+    const pictures = page.locator('.fv-picture, .doc-stack .doc-page-picture');
+    await expect.poll(() => pictures.evaluateAll((all) => all.every((img) => (img as HTMLImageElement).naturalWidth > 0))).toBe(true);
+    await page.waitForTimeout(300); // decoded pictures reach the screen a frame or two later
+    await shot(page, 'file-preview');
 });
 
 const RECIPE = {

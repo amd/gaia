@@ -2,15 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * A deliverable the answer names ("Saved to `C:\...\answer.md`") opens like a
- * path in the user's own message. Code samples and non-paths stay plain code.
+ * A deliverable the answer names ("Saved to `C:\...\answer.md`") opens beside
+ * the chat, or in its folder when the chat can't show it. Code samples and non-paths stay plain code.
  */
 
-import { fireEvent, render } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MessageBubble } from '../MessageBubble';
 import type { Message } from '../../types';
 import * as api from '../../services/api';
+import { useArtifactStore } from '../../stores/artifactStore';
 
 vi.mock('../../services/api');
 const mockedApi = vi.mocked(api);
@@ -24,15 +25,19 @@ function renderAnswer(content: string) {
     return render(<MessageBubble message={message} />);
 }
 
+/** What the pane beside the chat was asked for. */
+const shown = () => useArtifactStore.getState().chats.s?.active ?? undefined;
 const links = () => Array.from(document.querySelectorAll('.file-path-link'));
 
 beforeEach(() => {
     vi.clearAllMocks();
+    window.localStorage.clear();
+    useArtifactStore.getState().reload();
     mockedApi.openFileOrFolder.mockResolvedValue({ status: 'ok', path: '' });
 });
 
 describe('answer file paths', () => {
-    it('makes a path in inline code an openable link', () => {
+    it('makes a path in inline code an openable link', async () => {
         renderAnswer(`Saved with both citations to \`${ANSWER_PATH}\` — the file reads back as:`);
 
         expect(links()).toHaveLength(1);
@@ -40,7 +45,7 @@ describe('answer file paths', () => {
         expect(document.querySelector('code.inline-code')).toBeNull();
 
         fireEvent.click(links()[0]);
-        expect(mockedApi.openFileOrFolder).toHaveBeenCalledWith(ANSWER_PATH);
+        await waitFor(() => expect(mockedApi.openFileOrFolder).toHaveBeenCalledWith(ANSWER_PATH));
     });
 
     it('accepts forward slashes and a trailing folder separator', () => {
@@ -97,7 +102,7 @@ describe('paths with spaces', () => {
         'C:\\My Old Docs\\_drafts\\plan.md',
         'C:\\Program Files (x86)\\Common Files\\GAIA\\gaia.exe',
         'C:\\My Old Docs\\_drafts\\my plan.md',
-    ])('links %s as one path, in the answer and the user\'s message', (path) => {
+    ])('links %s as one path, in the answer and the user\'s message', async (path) => {
         renderAnswer(`Saved to ${path} just now.`);
         expect(links().map((l) => l.textContent)).toEqual([path]);
         document.body.innerHTML = '';
@@ -107,7 +112,7 @@ describe('paths with spaces', () => {
         render(<MessageBubble message={message} />);
         expect(links().map((l) => l.textContent)).toEqual([path]);
         fireEvent.click(links()[0]);
-        expect(mockedApi.openFileOrFolder).toHaveBeenCalledWith(path);
+        await waitFor(() => expect(mockedApi.openFileOrFolder).toHaveBeenCalledWith(path));
     });
 
     it('links a path with several spaces inside Arabic prose', () => {
@@ -153,9 +158,10 @@ describe('files the turn wrote', () => {
 
         expect(links().map((l) => l.textContent)).toEqual(['recommendation.md', 'bom.xlsx']);
         fireEvent.click(links()[0]);
+        expect(shown()).toBe(REPORT);
         fireEvent.click(links()[1]);
-        expect(mockedApi.openFileOrFolder).toHaveBeenNthCalledWith(1, REPORT);
-        expect(mockedApi.openFileOrFolder).toHaveBeenNthCalledWith(2, BOM);
+        expect(shown()).toBe(BOM);
+        expect(mockedApi.openFileOrFolder).not.toHaveBeenCalled();
     });
 
     it('opens a POSIX path the turn wrote', () => {
@@ -163,13 +169,54 @@ describe('files the turn wrote', () => {
 
         expect(links().map((l) => l.textContent)).toEqual([BOM]);
         fireEvent.click(links()[0]);
-        expect(mockedApi.openFileOrFolder).toHaveBeenCalledWith(BOM);
+        expect(shown()).toBe(BOM);
+    });
+
+    it('still shows a file in its folder, from the icon before its name', () => {
+        renderWithWrites('Saved to `recommendation.md`.', [REPORT]);
+
+        fireEvent.click(screen.getByRole('button', { name: /Open in file explorer/ }));
+        expect(mockedApi.openFileOrFolder).toHaveBeenCalledWith(REPORT);
+        expect(shown()).toBeUndefined();
+    });
+
+    const ICONS = ['sun', 'cloud', 'rain'].map((n) => `C:\\Users\\me\\icons\\${n}.svg`);
+    const named = () => [...document.querySelectorAll<HTMLElement>('.file-name-link')];
+
+    it('links a plain name in a table cell, in bold, and in a sentence', () => {
+        renderWithWrites('| File | Shows |\n|---|---|\n| sun.svg | A sun |\n| **cloud.svg** | A cloud |\n\nI also drew rain.svg.', ICONS);
+
+        expect(named().map((l) => l.textContent)).toEqual(['sun.svg', 'cloud.svg', 'rain.svg']);
+        fireEvent.click(named()[1]);
+        expect(shown()).toBe(ICONS[1]);
+        fireEvent.keyDown(named()[2], { key: 'Enter' });
+        expect(shown()).toBe(ICONS[2]);
+    });
+
+    it.each([
+        ['its name', '[sun.svg](sun.svg)'],
+        ['a path', '[The sun](icons/sun.svg)'],
+        ['a full path', '[The sun](C:/Users/me/icons/sun.svg)'],
+        ['a file address', '[The sun](file:///C:/Users/me/icons/sun.svg)'],
+        ['code', '[`sun.svg`](sun.svg)'],
+    ])('opens a link made of %s, and never navigates', (_label, content) => {
+        renderWithWrites(content, ICONS);
+
+        expect(document.querySelector('a[href]')).toBeNull();
+        expect(document.querySelectorAll('.file-name-link, .file-path-link')).toHaveLength(1);
+        fireEvent.click(named()[0]);
+        expect(shown()).toBe(ICONS[0]);
+    });
+
+    it.each(['my-sun.svg', 'sun.svg.bak', 'other/sun.svg.old', 'https://example.com/sun.svg'])('leaves %s alone', (text) => {
+        renderWithWrites(`See ${text} here.`, ICONS);
+        expect(named()).toHaveLength(0);
     });
 
     it.each([
         ['a name two written files share', 'notes.md', ['C:\\a\\notes.md', 'C:\\b\\notes.md']],
         ['a name the turn did not write', 'other.md', [REPORT]],
-        ['a relative path to a written file', 'out/recommendation.md', [REPORT]],
+        ['a relative path to another file', 'in/recommendation.md', [REPORT]],
         ['a POSIX path the turn did not write', '/home/me/out/other.xlsx', [BOM]],
     ])('keeps %s as code', (_label, code, paths) => {
         renderWithWrites(`See \`${code}\`.`, paths);
@@ -180,7 +227,7 @@ describe('files the turn wrote', () => {
 });
 
 describe('answer file paths with hidden characters', () => {
-    it('shows a right-to-left override in a path chip as a code, and opens the real path', () => {
+    it('shows a right-to-left override in a path chip as a code, and opens the real path', async () => {
         const path = 'C:\\Users\\me\\documents\\invoice\u202Etxt.md';
         renderAnswer(`Saved to \`${path}\`.`);
 
@@ -189,6 +236,6 @@ describe('answer file paths with hidden characters', () => {
         expect(links()[0].getAttribute('title')).not.toContain('\u202E');
 
         fireEvent.click(links()[0]);
-        expect(mockedApi.openFileOrFolder).toHaveBeenCalledWith(path);
+        await waitFor(() => expect(mockedApi.openFileOrFolder).toHaveBeenCalledWith(path));
     });
 });

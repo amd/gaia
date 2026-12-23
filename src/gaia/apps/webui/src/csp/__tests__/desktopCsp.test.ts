@@ -50,6 +50,7 @@ describe('desktop window policy', () => {
     it('runs only its own scripts and the inline theme script', () => {
         expect(policy['script-src']).toEqual(["'self'", sha(THEME)]);
         expect(policy['object-src']).toEqual(["'none'"]);
+        expect(policy['frame-src']).toEqual(["'none'"]);
     });
 
     it('hashes a CRLF script as the browser parses it, with LF line ends', () => {

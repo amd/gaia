@@ -23,6 +23,8 @@ export interface CitedDoc {
     filename: string;
     /** The filename, or for one another document shares, its last folders too. */
     label: string;
+    /** Where it is on disk. */
+    path?: string;
 }
 
 export interface CitationIndex {
@@ -85,7 +87,7 @@ export function buildCitationIndex(docs: readonly LibraryDoc[]): CitationIndex {
     const byName = new Map<string, CitedDoc | null>();
     const byPath = new Map<string, CitedDoc>();
     for (const d of named) {
-        const cited: CitedDoc = { id: d.id, filename: d.filename, label: labels.get(d)! };
+        const cited: CitedDoc = { id: d.id, filename: d.filename, label: labels.get(d)!, ...(d.filepath ? { path: d.filepath } : {}) };
         const names = new Set([d.filename.toLowerCase()]);
         if (d.filepath) {
             names.add(baseName(d.filepath).toLowerCase());

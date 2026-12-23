@@ -2061,14 +2061,54 @@ agent at once, so they take effect on its next step.
   </Accordion>
 
   <Accordion title="GET /api/sessions/{session_id}/artifacts/image">
-    A picture the chat made, as its bytes: `.png`, `.jpg`, `.gif`, `.webp` or
-    `.svg`. Query: `path`, from `items` or `files` above. Show it only in an
+    A picture the chat may preview, as its bytes: `.png`, `.jpg`, `.gif`, `.webp`,
+    `.bmp`, `.ico`, `.avif` or `.svg`. Query: `path`. Show it only in an
     `<img>`; the response also carries a sandboxing policy, so an SVG opened on
     its own runs no script and loads nothing.
 
     Refusals carry `detail.status` as `artifacts/content` does: `too_large`
     (**413**, over 20 MB, 2 MB for an SVG, or 50 megapixels) and `not_image`
     (**415**, another type, or a file that isn't the picture its name says).
+  </Accordion>
+
+  <Accordion title="GET /api/sessions/{session_id}/artifacts/preview">
+    What one file is and how to show it. Query: `path`, absolute.
+
+    ```json
+    {"path": "C:\\work\\sun.svg", "name": "sun.svg", "size": 412,
+     "modified": 1760644872.4, "version": "…", "viewer": "image", "openable": false}
+    ```
+
+    `viewer` is `image`, `pdf`, `markdown`, `text`, `json`, `table`, `html`, `document`,
+    `audio`, `video`, `empty` or `none`. A chat may preview the files it wrote and
+    the documents its answers used; from the PC running GAIA, also files in the
+    folders the chat was given. Not reachable from a paired phone.
+
+    Refusals carry `detail.status`: `not_in_chat` or `gone` (**404**), `bad_path`,
+    `network`, `folder` or `symlink` (**400**), and `protected` or `outside` (**403**).
+  </Accordion>
+
+  <Accordion title="GET /api/sessions/{session_id}/artifacts/preview/content">
+    The start of a file as text, tables or page sizes. Query: `path`.
+
+    `format` is `text`, `slides` (`text` split by form feeds), `tables` (`tables`,
+    each with `name`, `rows`, `more_rows` and `more_columns`) or `pages` (`pages`,
+    each a width and height, and `page_count`). `truncated` says there is more.
+    HTML is returned as text: show it only in a sandboxed frame. Also refuses with
+    `damaged`, `password`, `not_text` and `too_large`.
+  </Accordion>
+
+  <Accordion title="GET /api/sessions/{session_id}/artifacts/preview/page">
+    One PDF page as a picture. Query: `path`, `page` (from 1) and `width` in pixels.
+  </Accordion>
+
+  <Accordion title="GET /api/sessions/{session_id}/artifacts/preview/media">
+    An audio or video file's bytes, with `Range` support. Query: `path`.
+  </Accordion>
+
+  <Accordion title="GET /api/sessions/{session_id}/artifacts/preview/events">
+    Server-sent events for one previewed file, in the shape of `artifacts/events`
+    below. Query: `path`.
   </Accordion>
 
   <Accordion title="PUT /api/sessions/{session_id}/artifacts/content">

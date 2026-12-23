@@ -12,6 +12,7 @@
 interface MdNode {
     type: string;
     value?: string;
+    url?: string;
     children?: MdNode[];
     position?: { start: { column: number } };
 }
@@ -50,13 +51,26 @@ function paragraphs(node: MdNode, out: MdNode[] = []): MdNode[] {
     return out;
 }
 
-/** A paragraph's lines as the reader sees them: text and inline code, split where its text has a newline. */
+/** What Markdown writes around a span, which took up room when the line was wrapped. */
+function marksOf(n: MdNode): [string, string] {
+    if (n.type === 'emphasis') return ['*', '*'];
+    if (n.type === 'strong') return ['**', '**'];
+    if (n.type === 'link') return ['[', `](${n.url ?? ''})`];
+    return ['', ''];
+}
+
+/** A paragraph's lines about as the file has them, split where its text has a newline. */
 function linesOf(node: MdNode): string[] {
     let plain = '';
     const walk = (n: MdNode) => {
         if (n.type === 'text') plain += n.value ?? '';
-        else if (n.type === 'inlineCode') plain += (n.value ?? '').replace(/\n/g, ' ');
-        else n.children?.forEach(walk);
+        else if (n.type === 'inlineCode') plain += `\`${(n.value ?? '').replace(/\n/g, ' ')}\``;
+        else {
+            const [before, after] = marksOf(n);
+            plain += before;
+            n.children?.forEach(walk);
+            plain += after;
+        }
     };
     walk(node);
     return plain.split('\n').map((line) => line.trim());
@@ -99,15 +113,19 @@ export function remarkDocumentBreaks() {
     return (tree: MdNode) => {
         // A bullet's or a quote's lines sit after its marker in the file, which the text leaves out.
         const all = paragraphs(tree).map((p) => ({ p, lines: linesOf(p), indent: (p.position?.start.column ?? 1) - 1 }));
-        const width = all
-            .flatMap(({ lines, indent }) => lines.map((l) => indent + l.length))
-            .filter((n) => n <= LONGEST_WRAPPED_LINE)
-            .reduce((a, b) => Math.max(a, b), 0);
+        // Only a line with another after it was wrapped, and a few of those run past the margin.
+        const lengths = all
+            .flatMap(({ lines, indent }) => lines.slice(0, -1).map((l) => indent + l.length))
+            .filter((n) => n >= NARROWEST_WRAP && n <= LONGEST_WRAPPED_LINE)
+            .sort((a, b) => a - b);
+        const width = lengths[Math.floor(lengths.length * 0.9)] ?? 0;
         for (const { p, lines, indent } of all) {
             const wrapped = lines.slice(0, -1).map((line, i) => (
-                width >= NARROWEST_WRAP && indent + line.length + 1 + lines[i + 1].split(/\s/, 1)[0].length > width
+                width > 0 && indent + line.length + 1 + lines[i + 1].split(/\s/, 1)[0].length > width
             ));
-            joinWrapped(p, wrapped, { n: 0 });
+            // One wrapped line among lines all long enough to be prose: the rest were wrapped too, a word early.
+            const prose = wrapped.includes(true) && lines.slice(0, -1).every((line) => indent + line.length >= NARROWEST_WRAP);
+            joinWrapped(p, prose ? wrapped.map(() => true) : wrapped, { n: 0 });
         }
     };
 }

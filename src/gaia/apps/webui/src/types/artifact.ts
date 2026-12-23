@@ -65,6 +65,39 @@ export interface DocumentSaved {
     modified: number;
 }
 
+/** What a file is and how to show it, before any of it is read. */
+export interface FilePreview {
+    path: string;
+    name: string;
+    size: number;
+    modified: number;
+    /** Changes whenever the file does. */
+    version: string;
+    viewer: 'image' | 'pdf' | 'markdown' | 'text' | 'json' | 'table' | 'html' | 'audio' | 'video' | 'document' | 'empty' | 'none';
+    /** Its own app may open it: not a script, a program or a web page. */
+    openable: boolean;
+}
+
+export interface PreviewTable {
+    /** The sheet's name; empty for a CSV. */
+    name: string;
+    rows: string[][];
+    more_rows: boolean;
+    more_columns: boolean;
+}
+
+export interface PreviewContent {
+    format: 'text' | 'slides' | 'tables' | 'pages';
+    /** Slides are separated by a form feed. */
+    text: string;
+    tables: PreviewTable[];
+    /** A PDF's page sizes, in points. */
+    pages: Array<[number, number]>;
+    page_count: number;
+    /** Only the start of the file is here. */
+    truncated: boolean;
+}
+
 /** What the watcher pushes: the file's version now, or that it is gone. */
 export type DocumentEvent =
     | { type: 'changed'; version: string; size: number }

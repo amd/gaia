@@ -51,6 +51,19 @@ describe('remarkDocumentBreaks', () => {
         expect(shown(tree.children![2])).not.toContain('|');
     });
 
+    it('joins a whole wrapped paragraph, even a line that stopped a word early', () => {
+        const tree = doc(para(text(`${'a'.repeat(75)} word\n${'b'.repeat(62)}\nend of it`)));
+        remarkDocumentBreaks()(tree);
+        expect(shown(tree.children![0])).not.toContain('|');
+    });
+
+    it('is not misled by a long line that was never wrapped, or by one that ran over', () => {
+        const over = para(text(`${'y'.repeat(99)}\nend`));
+        const tree = doc(para(text('x'.repeat(110))), over, ...Array.from({ length: 12 }, () => para(text(WRAPPED))));
+        remarkDocumentBreaks()(tree);
+        for (const p of tree.children!.slice(2)) expect(shown(p)).not.toContain('|');
+    });
+
     it('counts a line through its bold and code, and joins inside them', () => {
         const tree = doc(para(
             text('The garden will provide individual plots, a communal '),
@@ -67,17 +80,17 @@ describe('remarkDocumentBreaks, in a bullet or a quote', () => {
     // 74 characters, then a 5-letter word: wrapped at 80 only once the "- " in front is counted.
     const bullet = `${'Review the volunteer schedule and confirm every shift before the next crew'.padEnd(74, 's')}\nmeets today`;
     const at = (column: number, ...children: Node[]): Node => ({ type: 'paragraph', children, position: { start: { column } } });
-    const margin = at(1, text(`${'m'.repeat(80)}\nend`));
+    const margin = () => at(1, text(`${'m'.repeat(80)}\nend`));
 
     it('counts the marker in front of the line', () => {
         expect(bullet.split('\n')[0]).toHaveLength(74);
-        const tree = doc(margin, { type: 'list', children: [{ type: 'listItem', children: [at(3, text(bullet))] }] });
+        const tree = doc(margin(), { type: 'list', children: [{ type: 'listItem', children: [at(3, text(bullet))] }] });
         remarkDocumentBreaks()(tree);
         expect(shown(tree.children![1].children![0].children![0])).not.toContain('|');
     });
 
     it('keeps the break when the same line starts at the margin', () => {
-        const tree = doc(margin, at(1, text(bullet)));
+        const tree = doc(margin(), at(1, text(bullet)));
         remarkDocumentBreaks()(tree);
         expect(shown(tree.children![1])).toContain('|');
     });

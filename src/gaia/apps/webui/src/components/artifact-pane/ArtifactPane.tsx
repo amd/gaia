@@ -2,16 +2,17 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * The document pane: a docked, resizable view of a document the chat wrote,
- * beside the chat. It fills in while GAIA writes the document, follows the
- * file on disk afterwards, and saves the user's edits, never over a version
- * of the file the user has not seen.
+ * The document pane: a docked, resizable view of a file the chat wrote or
+ * used, beside the chat. A Markdown or text document fills in while GAIA writes
+ * it, follows the file on disk afterwards, and saves the user's edits, never
+ * over a version of the file the user has not seen. Any other file is shown by
+ * `FileView`.
  */
 
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
-import { AlertTriangle, Check, Copy, FileText, FolderOpen, X } from 'lucide-react';
+import { AlertTriangle, Check, Copy, ExternalLink, FolderOpen, X } from 'lucide-react';
 import {
-    clampDocWidth, documentName, dropUnsavedDocument, keepUnsavedDocument, samePath, takeUnsavedDocument, useArtifactStore, useChatDocuments,
+    clampDocWidth, documentName, dropUnsavedDocument, isDocumentPath, keepUnsavedDocument, samePath, takeUnsavedDocument, useArtifactStore, useChatDocuments,
     DOC_DEFAULT_WIDTH, DOC_MAX_WIDTH, DOC_MIN_WIDTH, DOC_OVERLAY_QUERY, type LiveDocument,
 } from '../../stores/artifactStore';
 import { useChatStore } from '../../stores/chatStore';
@@ -21,48 +22,31 @@ import { ApiError } from '../../services/api';
 import { useSidewaysWheel } from '../../hooks/useSidewaysWheel';
 import { useDockedResize } from '../../hooks/useDockedResize';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
-import { useEscapeToClose } from '../../hooks/useEscapeToClose';
+import { openLayerCount, useEscapeToClose } from '../../hooks/useEscapeToClose';
 import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { useCopyFeedback } from '../../hooks/useCopyFeedback';
 import { requestErrorParam } from '../../utils/requestErrors';
+import { fileKind } from '../../utils/fileKind';
 import { mergeText } from '../../utils/mergeText';
 import { log } from '../../utils/logger';
-import { RenderedContent } from '../MessageBubble';
+import { ErrorBoundary } from '../ErrorBoundary';
+import { ImageViewer } from '../ImageViewer';
+import { RenderedContent, type MarkdownFile } from '../MessageBubble';
 import { visibleName } from '../CalendarApproval';
-import { useT, type Translate } from '../../i18n/useT';
-import type { MessageKey, Param } from '../../i18n/registry';
+import { useT } from '../../i18n/useT';
+import type { MessageKey } from '../../i18n/registry';
 import type { DocumentContent } from '../../types/artifact';
+import { lazyPage } from '../../utils/lazyPage';
 import { StatusEyes } from '../StatusEyes';
+import { FileSteps, stepFile, useAnswerFiles } from './FileSteps';
+import { KIND_ICON } from './DocumentCard';
+import { reasonOf, refusalText } from './refusals';
 import './ArtifactPane.css';
+
+const FileView = lazyPage(async () => (await import('./FileView')).default, { warm: false });
 
 /** How long after the last keystroke an edit is saved. */
 export const AUTOSAVE_MS = 800;
-
-/** Why a document can't be shown or saved, by the backend's `status`. */
-const REFUSALS: Record<string, MessageKey> = {
-    not_in_chat: 'docPane.error.notInChat',
-    gone: 'docPane.error.gone',
-    too_large: 'docPane.error.tooLarge',
-    not_text: 'docPane.error.notText',
-    protected: 'docPane.error.protected',
-    symlink: 'docPane.error.symlink',
-    outside: 'docPane.error.outside',
-    locked: 'docPane.error.locked',
-    unreadable: 'docPane.error.unreadable',
-    bad_path: 'docPane.error.badPath',
-    save_failed: 'docPane.error.saveFailed',
-    read_only_encoding: 'docPane.readOnly.encoding',
-    read_only_hard_link: 'docPane.readOnly.hard_link',
-};
-
-function refusalText(t: Translate, err: unknown): string {
-    const key = err instanceof ApiError && err.reason ? REFUSALS[err.reason] : undefined;
-    if (key) return t(key);
-    const reason: Param = requestErrorParam(err);
-    return t('docPane.error.other', { error: reason });
-}
-
-const reasonOf = (err: unknown): string | null => (err instanceof ApiError ? err.reason : null);
 
 type Loaded =
     | { state: 'loading' }
@@ -301,6 +285,9 @@ function useDocument(
     };
 }
 
+/** The pictures the backend serves, which the full-size viewer steps through. */
+const PICTURE = /\.(svg|png|jpe?g|gif|webp|bmp|ico|avif)$/i;
+
 type View = 'preview' | 'edit';
 
 function statusOf(doc: ReturnType<typeof useDocument>, writing: boolean, live: LiveDocument | undefined): { key: MessageKey; tone: 'live' | 'warn' | 'ok' | 'quiet' } | null {
@@ -318,15 +305,38 @@ function statusOf(doc: ReturnType<typeof useDocument>, writing: boolean, live: L
     return null;
 }
 
-function Body({ kind, text: latest, streaming }: { kind: 'markdown' | 'text'; text: string; streaming: boolean }) {
+function Body({ kind, text: latest, streaming, file }: { kind: 'markdown' | 'text'; text: string; streaming: boolean; file: MarkdownFile }) {
     // A draft arrives whole several times a second; rendering may lag a beat behind it.
     const deferred = useDeferredValue(latest);
     const text = streaming ? deferred : latest;
     if (kind === 'text') return <pre className="dp-plain" dir="auto">{text}{streaming && <span className="cursor" />}</pre>;
-    return <RenderedContent content={text} showCursor={streaming} isStreaming={streaming} file />;
+    return <RenderedContent content={text} sessionId={file.chat} showCursor={streaming} isStreaming={streaming} file={file} />;
 }
 
-function OpenDocument({ chat, path, overlay }: { chat: string; path: string; overlay: boolean }) {
+/** Reasons a document can't be edited here that don't stop it from being read. */
+const READ_INSTEAD = ['not_in_chat', 'too_large', 'not_text'];
+
+function OpenFile({ chat, path, overlay, files, onFullSize }: { chat: string; path: string; overlay: boolean; files: readonly string[]; onFullSize: () => void }) {
+    const [readInstead, setReadInstead] = useState<string | null>(null);
+    const page = useArtifactStore((s) => (s.page && samePath(s.page.path, path) ? s.page.page : undefined));
+    const writing = useArtifactStore((s) => !!s.turn[chat]?.some((d) => samePath(d.path, path)));
+    // A document the chat only used becomes its own once this turn writes it.
+    const edits = isDocumentPath(path) && (readInstead === null || (readInstead === 'not_in_chat' && writing));
+    return edits
+        ? <OpenDocument chat={chat} path={path} overlay={overlay} files={files} onReadInstead={setReadInstead} />
+        : <FileView chat={chat} path={path} files={files} page={page} onFullSize={onFullSize} />;
+}
+
+interface OpenDocumentProps {
+    chat: string;
+    path: string;
+    overlay: boolean;
+    files: readonly string[];
+    /** The document can only be read, for this reason. */
+    onReadInstead: (reason: string) => void;
+}
+
+function OpenDocument({ chat, path, overlay, files, onReadInstead }: OpenDocumentProps) {
     const t = useT();
     const live = useArtifactStore((s) => {
         const cur = s.live[chat];
@@ -389,10 +399,21 @@ function OpenDocument({ chat, path, overlay }: { chat: string; path: string; ove
         api.openFileOrFolder(path, true).catch((err) => setActionError(t('sp.couldntOpen', { name, error: requestErrorParam(err) })));
     };
 
+    const openInApp = () => {
+        setActionError(null);
+        api.openFileInApp(path, chat).catch((err) => setActionError(t('sp.couldntOpen', { name, error: requestErrorParam(err) })));
+    };
+
+    const failure = doc.loaded.state === 'failed' && !live ? reasonOf(doc.loaded.error) : null;
+    useEffect(() => {
+        if (failure !== null && READ_INSTEAD.includes(failure)) onReadInstead(failure);
+    }, [failure, onReadInstead]);
+
     const failed = doc.loaded.state === 'failed' && !writing && live?.status !== 'stopped' && live?.status !== 'declined';
     return (
         <>
             <div className="dp-bar">
+                <FileSteps chat={chat} path={path} files={files} />
                 {status && (
                     <span className={`dp-status is-${status.tone}`}>
                         {status.tone === 'live' && <StatusEyes act="tool" />}
@@ -426,6 +447,9 @@ function OpenDocument({ chat, path, overlay }: { chat: string; path: string; ove
                     title={t(copyState === 'copied' ? 'docPane.copied' : copyState === 'failed' ? 'docPane.copyFailed' : 'docPane.copy')}
                 >
                     {copyState === 'copied' ? <Check size={15} /> : <Copy size={15} />}
+                </button>
+                <button type="button" className="btn-icon-sm" onClick={openInApp} disabled={doc.loaded.state !== 'ready'} aria-label={t('filePreview.openInApp')} title={t('filePreview.openInApp')}>
+                    <ExternalLink size={15} />
                 </button>
                 <button type="button" className="btn-icon-sm" onClick={reveal} disabled={doc.loaded.state !== 'ready'} aria-label={t('sp.showInFolder')} title={t('sp.showInFolder')}>
                     <FolderOpen size={15} />
@@ -485,7 +509,7 @@ function OpenDocument({ chat, path, overlay }: { chat: string; path: string; ove
                     <p className="dp-empty">{t('docPane.emptyDocument')}</p>
                 ) : (
                     <div className="dp-page" dir="auto">
-                        <Body kind={kind} text={shown} streaming={writing} />
+                        <Body kind={kind} text={shown} streaming={writing} file={{ chat, path, version: doc.doc?.version }} />
                     </div>
                 )}
             </div>
@@ -530,7 +554,7 @@ export function ArtifactPane() {
     const close = useCallback(() => { if (chat) useArtifactStore.getState().close(chat); }, [chat]);
     useEscapeToClose(open && overlay, close);
     useFocusTrap(paneRef, open && overlay);
-    // An overlay takes focus when it opens, as a dialog does, and hands it back; a docked pane never takes it.
+    // An overlay takes focus when it opens, as a dialog does, and hands it back.
     useEffect(() => {
         if (!(open && overlay)) return;
         const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -539,6 +563,36 @@ export function ArtifactPane() {
     }, [open, overlay]);
 
     const docked = open && !overlay;
+    /** Set while a picture fills the window; kept here so stepping to the next one doesn't close it. */
+    const [full, setFull] = useState<{ chat: string; stamp: number } | null>(null);
+    const files = useAnswerFiles(chat ?? '', open ? docs.active : null);
+    const asked = useArtifactStore((s) => s.asked);
+    const seen = useRef(asked);
+    const openerRef = useRef<HTMLElement | null>(null);
+    // A file the user asked for takes the keyboard, so Esc closes it and the arrows step; one GAIA opens never does.
+    useEffect(() => {
+        if (seen.current === asked) return;
+        seen.current = asked;
+        const from = document.activeElement;
+        if (!docked || paneRef.current?.contains(from) || from?.closest('.dp-toggle')) return;
+        openerRef.current = from instanceof HTMLElement ? from : null;
+        paneRef.current?.focus({ preventScroll: true });
+    }, [asked, docked]);
+    const onKeyDown = (e: ReactKeyboardEvent<HTMLElement>) => {
+        if (e.defaultPrevented || !chat || docs.active === null) return;
+        if (e.key === 'Escape' && docked && openLayerCount() === 0) {
+            e.preventDefault();
+            close();
+            if (openerRef.current?.isConnected) openerRef.current.focus({ preventScroll: true });
+        } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey
+            && openLayerCount() === (overlay ? 1 : 0)
+            && !(e.target as Element).closest('input, textarea, audio, video, [role="separator"], .fv-source, .fv-table-wrap')) {
+            if (files.length < 2) return;
+            e.preventDefault();
+            // Arrows point the way the layout runs: in a right-to-left page, left is "next".
+            stepFile(chat, files, docs.active, (e.key === 'ArrowRight') !== (getComputedStyle(e.currentTarget).direction === 'rtl') ? 1 : -1);
+        }
+    };
     // Toasts and the update chip are fixed to the window; this keeps them clear of the pane.
     useEffect(() => {
         if (!docked) return;
@@ -565,6 +619,7 @@ export function ArtifactPane() {
     if (!chat) return null;
     if (!open || docs.active === null) return <Announcer chat={chat} />;
     const active = docs.active;
+    const pictures = files.includes(active) ? files.filter((p) => PICTURE.test(p)) : [active];
     return (
         <>
             {overlay && <div className="dp-backdrop" onClick={close} aria-hidden="true" />}
@@ -575,6 +630,8 @@ export function ArtifactPane() {
                 aria-label={t('docPane.label')}
                 role={overlay ? 'dialog' : 'complementary'}
                 aria-modal={overlay ? true : undefined}
+                tabIndex={-1}
+                onKeyDown={onKeyDown}
             >
                 {!overlay && <div className={`dp-resize${resize.dragging ? ' is-dragging' : ''}`} aria-label={t('docPane.resize')} {...resize.separatorProps} />}
                 <header className="dp-header">
@@ -582,6 +639,7 @@ export function ArtifactPane() {
                         {docs.tabs.map((path) => {
                             const selected = samePath(path, active);
                             const name = visibleName(documentName(path));
+                            const Icon = KIND_ICON[fileKind(path)];
                             return (
                                 <span key={path} className={`dp-tab${selected ? ' active' : ''}`}>
                                     <button
@@ -591,7 +649,7 @@ export function ArtifactPane() {
                                         title={visibleName(path)}
                                         onClick={() => useArtifactStore.getState().show(chat, path)}
                                     >
-                                        <FileText size={13} aria-hidden="true" />
+                                        <Icon size={13} aria-hidden="true" />
                                         <span dir="ltr">{name}</span>
                                     </button>
                                     {docs.tabs.length > 1 && (
@@ -607,9 +665,19 @@ export function ArtifactPane() {
                         <X size={16} />
                     </button>
                 </header>
-                <OpenDocument key={`${chat}:${active}`} chat={chat} path={active} overlay={overlay} />
+                <ErrorBoundary area="document-pane" resetKey={`${chat}:${active}`}>
+                    <OpenFile key={`${chat}:${active}`} chat={chat} path={active} overlay={overlay} files={files} onFullSize={() => setFull({ chat, stamp: Date.now() })} />
+                </ErrorBoundary>
                 <Announcer chat={chat} />
             </aside>
+            {full?.chat === chat && PICTURE.test(active) && (
+                <ImageViewer
+                    images={pictures.map((p) => ({ src: documents.documentImageUrl(chat, p, full.stamp), name: visibleName(documentName(p)), drawing: /\.svg$/i.test(p) }))}
+                    index={Math.max(0, pictures.indexOf(active))}
+                    onIndex={(i) => useArtifactStore.getState().show(chat, pictures[i])}
+                    onClose={() => setFull(null)}
+                />
+            )}
         </>
     );
 }

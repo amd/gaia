@@ -34,7 +34,7 @@ const DOCUMENT_SUFFIX = /\.(md|markdown|mdx|txt)$/i;
 /** A tool whose result may have put a document on disk. */
 const WRITES_FILES = /write|edit|append|replace|create|update|save/i;
 
-/** Whether the pane shows *path*: the backend's document types, by suffix. */
+/** Whether the pane edits *path*: the backend's document types, by suffix. It only shows any other. */
 export function isDocumentPath(path: string | null | undefined): path is string {
     return !!path && DOCUMENT_SUFFIX.test(path);
 }
@@ -142,8 +142,12 @@ interface ArtifactState {
     refresh: number;
     /** Bumped when unsaved text should reach the disk now: a message was just sent. */
     flush: number;
+    /** Bumped when the user asks for a file, so the pane can take the keyboard. */
+    asked: number;
+    /** The PDF page the last file was asked for at. */
+    page: { path: string; page: number } | null;
     /** Show *path* in the chat's pane because the user asked. */
-    show: (chat: string, path: string) => void;
+    show: (chat: string, path: string, page?: number) => void;
     /** Show *path* because GAIA is writing it; honours every reason not to. */
     autoShow: (chat: string, path: string) => void;
     /** The user closed the pane. */
@@ -181,9 +185,11 @@ export const useArtifactStore = create<ArtifactState>((set, get) => {
     const withTab = (chat: string, path: string, activate: boolean): ChatDocuments => {
         const cur = get().chats[chat] ?? EMPTY;
         const known = cur.tabs.find((p) => samePath(p, path));
+        // Files the pane only shows take turns in one tab, so eight icons are not eight tabs.
+        const spare = isDocumentPath(path) ? -1 : cur.tabs.findIndex((p) => !isDocumentPath(p));
         return {
             ...cur,
-            tabs: known ? cur.tabs : [...cur.tabs, path],
+            tabs: known ? cur.tabs : spare === -1 ? [...cur.tabs, path] : cur.tabs.map((p, i) => (i === spare ? path : p)),
             active: activate || cur.active === null ? known ?? path : cur.active,
         };
     };
@@ -199,7 +205,10 @@ export const useArtifactStore = create<ArtifactState>((set, get) => {
         turn: {},
         refresh: 0,
         flush: 0,
-        show: (chat, path) => {
+        asked: 0,
+        page: null,
+        show: (chat, path, page) => {
+            set({ asked: get().asked + 1, page: page ? { path, page } : null });
             if (narrowWindow()) {
                 save(chat, withTab(chat, path, true));
                 set({ overlayOpen: true });

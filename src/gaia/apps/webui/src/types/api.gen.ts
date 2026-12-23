@@ -266,6 +266,9 @@ export interface ApiSchemas {
   PolicyNotice: PolicyNotice;
   PowerUsage: PowerUsage;
   PreflightReport: PreflightReport;
+  PreviewContent: PreviewContent;
+  PreviewInfo: PreviewInfo;
+  PreviewTable: PreviewTable;
   PriceCard: PriceCard;
   PriceListEntry: PriceListEntry;
   PriceListResponse: PriceListResponse;
@@ -3390,6 +3393,62 @@ export interface PreflightReport {
   required_memory_gb?: number;
   tier?: string;
   warnings?: string[];
+}
+export interface PreviewContent {
+  format: "text" | "slides" | "tables" | "pages";
+  page_count?: number;
+  /**
+   * A PDF's page sizes, in points.
+   */
+  pages?: [unknown, unknown][];
+  tables?: PreviewTable[];
+  /**
+   * Slides are separated by a form feed.
+   */
+  text?: string;
+  /**
+   * Only the start of the file is here.
+   */
+  truncated?: boolean;
+}
+export interface PreviewTable {
+  more_columns: boolean;
+  more_rows: boolean;
+  /**
+   * The sheet's name; empty for a CSV.
+   */
+  name: string;
+  rows: string[][];
+}
+export interface PreviewInfo {
+  modified: number;
+  name: string;
+  /**
+   * Its own app may open it.
+   */
+  openable: boolean;
+  path: string;
+  size: number;
+  /**
+   * Changes whenever the file does.
+   */
+  version: string;
+  /**
+   * How to show it; 'none' has no preview.
+   */
+  viewer:
+    | "image"
+    | "pdf"
+    | "markdown"
+    | "text"
+    | "json"
+    | "table"
+    | "html"
+    | "audio"
+    | "video"
+    | "document"
+    | "empty"
+    | "none";
 }
 /**
  * List price in dollars per million tokens, with where it comes from.

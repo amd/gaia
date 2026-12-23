@@ -49,6 +49,8 @@ def content_security_policy(html: str) -> str:
             "worker-src 'self'",
             "manifest-src 'self'",
             "object-src 'none'",
+            # A previewed web page is an inline frame, which needs no source.
+            "frame-src 'none'",
             "base-uri 'self'",
             "form-action 'self'",
             "frame-ancestors 'none'",

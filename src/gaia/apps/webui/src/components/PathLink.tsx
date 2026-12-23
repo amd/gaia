@@ -18,10 +18,10 @@ interface PathLinkProps {
     children: ReactNode;
 }
 
-/** A path in running text: shows it in the file manager, or says beside it why it couldn't. */
-export function PathLink({ path, className, title, dir, t, children }: PathLinkProps) {
+/** Shows *path* in the file manager, and says why when it couldn't. */
+export function useReveal(path: string, t: Translate): { reveal: () => void; error: ReactNode } {
     const [error, setError] = useState<string | null>(null);
-    const open = () => {
+    const reveal = () => {
         setError(null);
         api.openFileOrFolder(path).catch((err) => {
             log.ui.error('Failed to open path', err);
@@ -29,20 +29,33 @@ export function PathLink({ path, className, title, dir, t, children }: PathLinkP
             setError(t('sp.couldntOpen', { name: visibleName(name), error: requestErrorParam(err) }));
         });
     };
+    return { reveal, error: error && <span className="path-link-error" role="alert">{error}</span> };
+}
+
+/** A path in running text: shows it in the file manager, or says beside it why it couldn't. */
+export function PathLink({ path, className, title, dir, t, children }: PathLinkProps) {
+    const { reveal, error } = useReveal(path, t);
     return (
         <>
-            <span
-                className={className}
-                dir={dir}
-                onClick={(e) => { e.preventDefault(); open(); }}
-                title={title}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } }}
-            >
-                {children}
-            </span>
-            {error && <span className="path-link-error" role="alert">{error}</span>}
+            <ActionText className={className} dir={dir} title={title} onAction={reveal}>{children}</ActionText>
+            {error}
         </>
+    );
+}
+
+/** Words that act like a button but wrap like text, which a `<button>` can't. */
+export function ActionText({ onAction, className, title, dir, children }: { onAction: () => void; className: string; title: string; dir?: 'ltr'; children: ReactNode }) {
+    return (
+        <span
+            className={className}
+            dir={dir}
+            onClick={(e) => { e.preventDefault(); onAction(); }}
+            title={title}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onAction(); } }}
+        >
+            {children}
+        </span>
     );
 }
