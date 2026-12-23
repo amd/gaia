@@ -15,20 +15,21 @@ import os
 import time
 from pathlib import Path
 
+from gaia.home import env_path
+
 HOME_ENV_VAR = "GAIA_DAEMON_HOME"
 
 
 def host_dir() -> Path:
     """Directory holding instance.json, the start lock, and the daemon log."""
-    override = os.environ.get(HOME_ENV_VAR)
+    override = env_path(os.environ.get(HOME_ENV_VAR))
     if override:
-        return Path(override)
+        return override
     # GAIA_HOME isolates the whole runtime; a daemon outside it would manage
-    # another home's Lemonade. Expand ~ and $VARS like config/Lemonade do, or
-    # an unexpanded value resolves relative to cwd instead of $HOME.
-    gaia_home = os.environ.get("GAIA_HOME", "").strip()
+    # another home's Lemonade.
+    gaia_home = env_path(os.environ.get("GAIA_HOME"))
     if gaia_home:
-        return Path(os.path.expandvars(os.path.expanduser(gaia_home))) / "host"
+        return gaia_home / "host"
     return Path.home() / ".gaia" / "host"
 
 
