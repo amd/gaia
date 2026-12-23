@@ -44,13 +44,14 @@ void readServerContext(const json& context, UsageStats& usage) {
 
 json measuredContextUsage(const UsageStats& call, const std::vector<Message>& messages,
                           const std::string& systemPrompt, int fallbackWindow, int replyReserve,
-                          const std::string& model, ContextCount count) {
+                          const std::string& model, ContextCount count, size_t toolSchemaBytes) {
     const bool provider = count == ContextCount::Provider;
     const int prompt = provider ? call.promptTokens : call.serverPromptTokens;
     const int serverWindow = provider ? 0 : call.serverWindow;
     if (prompt <= 0) return nullptr;
     long long system = aboutTokens(systemPrompt.size());
-    long long tools = 0;
+    long long definitions = aboutTokens(toolSchemaBytes);
+    long long tools = definitions;
     long long history = 0;
     int turns = 0;
     for (const auto& m : messages) {
@@ -78,6 +79,7 @@ json measuredContextUsage(const UsageStats& call, const std::vector<Message>& me
     if (estimated > total) {
         system = system * total / estimated;
         tools = tools * total / estimated;
+        definitions = definitions * total / estimated;
         history = history * total / estimated;
     }
     json measured = {{"source", provider ? "provider" : "lemonade"},
@@ -91,7 +93,7 @@ json measuredContextUsage(const UsageStats& call, const std::vector<Message>& me
             {"skills", 0},
             {"memory", 0},
             {"tools", tools},
-            {"tool_definitions", 0},
+            {"tool_definitions", definitions},
             {"documents", 0},
             {"history", history},
             {"query", 0},
