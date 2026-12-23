@@ -7088,8 +7088,6 @@ class LemonadeClient:
             ctx_size: Context size for the model (default: None, uses server default).
                      For chat/RAG applications, use 32768 or higher.
 
-        This method follows the approach in test_lemonade_server.py.
-
         Where ``gaia init`` installed GAIA's own server, the daemon starts that
         one instead and this client is re-pointed at the port it binds;
         ``log_level``, ``background`` and ``ctx_size`` do not apply to it.
