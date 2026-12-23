@@ -583,9 +583,7 @@ export const SETUP_SCENES: SetupScene[] = [
             const title = page.locator('#setup-title');
             await expect(title).toBeFocused();
             expect(await title.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe('none');
-            // Its focus mark spans the words, not the whole column.
-            const [titleWidth, columnWidth] = await title.evaluate((el) => [el.getBoundingClientRect().width, el.parentElement!.getBoundingClientRect().width]);
-            expect(titleWidth).toBeLessThan(columnWidth / 2);
+            expect(await title.evaluate((el) => getComputedStyle(el).boxShadow)).toBe('none');
         },
     },
     {

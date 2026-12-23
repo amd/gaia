@@ -14198,6 +14198,21 @@
         ],
         "title": "Effective Model"
       },
+      "icon": {
+        "default": "chat",
+        "title": "Icon",
+        "type": "string"
+      },
+      "icon_hue": {
+        "default": "neutral",
+        "title": "Icon Hue",
+        "type": "string"
+      },
+      "icon_is_custom": {
+        "default": false,
+        "title": "Icon Is Custom",
+        "type": "boolean"
+      },
       "id": {
         "title": "Id",
         "type": "string"
@@ -19868,6 +19883,30 @@
           }
         ],
         "title": "Document Ids"
+      },
+      "icon": {
+        "anyOf": [
+          {
+            "maxLength": 32,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Icon"
+      },
+      "icon_hue": {
+        "anyOf": [
+          {
+            "maxLength": 32,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Icon Hue"
       },
       "mail_provider": {
         "anyOf": [
