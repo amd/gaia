@@ -116,8 +116,8 @@ _PC_OR_DEVICE = [Depends(require_pc_or_allowed_device)]
 
 #: What a device sees in place of a PC-side failure, which can name PC paths.
 DEVICE_ACCESS_ERROR = (
-    "Something on the PC is stopping paired devices. Open Settings › Phones "
-    "and tablets on the PC to see what."
+    "Something on the PC is stopping paired devices. Open Settings › Connectors › "
+    "Phones and tablets on the PC to see what."
 )
 
 
@@ -396,7 +396,7 @@ def device_changes(
         raise HTTPException(
             status_code=403,
             detail="A paired device can see only its own changes. See every "
-            "device's on the PC, in Settings > Phones and tablets.",
+            "device's on the PC, in Settings › Connectors › Phones and tablets.",
         )
     access = _access(request)
     with _folder_checked(request):

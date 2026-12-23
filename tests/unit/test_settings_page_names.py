@@ -16,8 +16,9 @@ _LOCALES = _ROOT / _WEBUI / "src/i18n/locales"
 _SCAN = ["src", "cpp", "hub", "tui", "docs"]
 _SUFFIXES = {".py", ".ts", ".tsx", ".cpp", ".h", ".go", ".md", ".mdx", ".css"}
 # Written for the version they describe, or kept to read replies older versions saved.
+# The phone app has its own Settings list, with its own page names.
 _SKIP = re.compile(
-    r"docs/(releases|plans)/|CHANGELOG\.md$|/tests?/|__tests__/|_test\.go$"
+    r"docs/(releases|plans)/|CHANGELOG\.md$|/tests?/|__tests__/|_test\.go$|src/gaia/apps/mobile/"
     r"|app_help_sections\.py$|/visual/|utils/failedTurn\.ts$|/node_modules/"
 )
 
