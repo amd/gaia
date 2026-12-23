@@ -42,7 +42,7 @@ from gaia.llm import lemonade_client as _lemonade_client_mod
 from gaia.llm.hybrid import HybridConfigError, candidate_models, is_hybrid_model
 from gaia.llm.inference_location import InferenceLocation, resolve_inference_location
 from gaia.llm.local_model import cloud_provider_of as _ui_cloud_provider
-from gaia.llm.local_model import runs_on_this_pc as _runs_on_this_pc
+from gaia.llm.local_model import runs_on_this_pc as _runs_on_this_pc  # noqa: F401 - routers/chat.py reads it from here
 from gaia.llm.model_server_info import entry_ctx_size
 from gaia.llm.providers.lemonade import (
     MODEL_SERVER_DOWN,
