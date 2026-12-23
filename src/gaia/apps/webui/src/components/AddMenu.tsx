@@ -22,9 +22,10 @@ export interface AddItem {
 }
 
 /** What can go with a message, behind one plus; whatever is on shows as a chip beside it. */
-export function AddMenu({ groups, disabled, onPicked }: {
+export function AddMenu({ groups, disabled, disabledReason, onPicked }: {
     groups: AddItem[][];
     disabled?: boolean;
+    disabledReason?: string | null;
     /** After a choice that leaves the focus free. */
     onPicked: () => void;
 }) {
@@ -55,7 +56,7 @@ export function AddMenu({ groups, disabled, onPicked }: {
                 aria-haspopup="dialog"
                 aria-expanded={open}
                 aria-label={t('composer.add')}
-                title={t('composer.add')}
+                title={(disabled && disabledReason) || t('composer.add')}
             >
                 <Plus size={18} aria-hidden="true" />
             </button>

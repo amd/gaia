@@ -3,7 +3,7 @@
 
 import { Suspense, useEffect, useLayoutEffect, useRef, useCallback, useState, useMemo, type CSSProperties } from 'react';
 import { flushSync } from 'react-dom';
-import { Activity, Edit3, Download, EyeOff, Folder, Upload, ArrowDown, FolderSearch, Clock } from 'lucide-react';
+import { Activity, Edit3, Download, EyeOff, Folder, Upload, ArrowDown, FolderSearch } from 'lucide-react';
 import { TurnAnnouncer } from './TurnAnnouncer';
 import { MessageBubble, cleanToolCallContent } from './MessageBubble';
 import { toolRowText } from './AgentActivity';
@@ -24,9 +24,9 @@ import { ensureSearchModel } from '../utils/ensureSearchModel';
 import { useNotificationStore, selectSessionPermissionPrompt } from '../stores/notificationStore';
 import { policyAlertNotification, showPermissionRequest, toolResultUpdates } from '../utils/toolEvents';
 import * as api from '../services/api';
-import { isStarting } from '../services/statusPoll';
+import { isStarting, mayBeStarting } from '../services/statusPoll';
 import { refreshActiveRuns } from '../services/activeRuns';
-import { claimView, dispatchNext, idleByPoll, isBusyError, markActivity, requeueRefused, type QueuedSend, type SendOutcome } from '../services/queueDispatch';
+import { backendReady, claimView, dispatchNext, idleByPoll, isBusyError, markActivity, requeueRefused, type QueuedSend, type SendOutcome } from '../services/queueDispatch';
 import { log } from '../utils/logger';
 import { isMediaFile } from '../utils/mediaFiles';
 import { bugReportUrl } from './UnsupportedFeature';
@@ -82,7 +82,7 @@ import { isPlaceholderTitle, shownTitle } from '../utils/sessionTitle';
 import { laterTurns, lastSentMessage } from '../utils/editLast';
 import { addDroppedFiles, showAddedDocuments } from '../utils/chatDocuments';
 import { requestErrorParam } from '../utils/requestErrors';
-import { MAX_SESSION_TITLE_CHARS, RECONNECTING_PHASE, STARTING_REASON } from '../utils/constants';
+import { MAX_SESSION_TITLE_CHARS, RECONNECTING_PHASE } from '../utils/constants';
 import { scrollBehavior } from '../utils/motion';
 import { setVisibleInterval } from '../utils/visibleInterval';
 import { useChatDraft } from '../hooks/useSavedDraft';
@@ -158,7 +158,6 @@ export function ChatView({ sessionId }: ChatViewProps) {
         agentSteps, addAgentStep, updateLastAgentStep, appendThinkingContent, updateLastToolStep, clearAgentSteps,
         cards, appendCard, clearCards,
         setDocuments, setShowFileBrowser, isLoadingMessages, setLoadingMessages,
-        systemStatus,
     } = useChatStore();
 
     const addNotification = useNotificationStore((s) => s.addNotification);
@@ -397,7 +396,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
     }, [setDocuments]);
 
     const mountedRef = useRef(true);
-    const initializing = isStarting(systemStatus);
+    const initializing = useChatStore(mayBeStarting);
+    const gaiaReady = useChatStore(backendReady);
     useEffect(() => {
         mountedRef.current = true;
         return () => { mountedRef.current = false; };
@@ -683,7 +683,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         isNearBottomRef.current = true;
 
         // The store, not this render's copy: a resend re-reads the status just before it calls.
-        const isInitializing = isStarting(useChatStore.getState().systemStatus);
+        const isInitializing = mayBeStarting(useChatStore.getState());
         const notTaken = (outcome: SendOutcome) => { if (fromQueue) options?.onQueuedOutcome?.(outcome); };
         if (!reattach && retiredAgent) {
             log.chat.warn(`Send blocked: chat ${sessionId} belongs to the retired "${retiredAgent}" agent`);
@@ -697,12 +697,12 @@ export function ChatView({ sessionId }: ChatViewProps) {
         if (reattach) {
             // Don't double-attach if a stream is already live in this view.
             if (isStreaming && !reconnect) return false;
-        } else if (!fromQueue && (text || hasAttachments) && !isInitializing && (isStreaming || comparingRef.current || waiting)) {
+        } else if (!fromQueue && (text || hasAttachments) && (isInitializing || isStreaming || comparingRef.current || waiting)) {
             // Asked now: a queued send skips the check below, and the image would reach a turn that can't see it.
             if (hasImage && !modelKnownReady('vision') && !(await ensureModel('vision'))) return false;
             // Its own turn by default: a model handed a message mid-turn may finish without answering it.
             const queued = takeDraft();
-            setQueue((q) => messageQueue.enqueue(q, queued, 'queued'));
+            setQueue((q) => (options?.opening ? messageQueue.enqueueFirst(q, queued) : messageQueue.enqueue(q, queued, 'queued')));
             return true;
         } else if ((!text && !hasAttachments) || isStreaming || isInitializing) {
             notTaken({ kind: 'busy' });
@@ -1550,7 +1550,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 notify(t('chatError.resendStarting'));
                 return false;
             }
-            if (isStarting(useChatStore.getState().systemStatus)) {
+            if (mayBeStarting(useChatStore.getState())) {
                 // Read while a restarted backend booted, the status may be stale.
                 const limit = new AbortController();
                 const timer = setTimeout(() => limit.abort(), RESEND_STATUS_LIMIT_MS);
@@ -1654,11 +1654,27 @@ export function ChatView({ sessionId }: ChatViewProps) {
             return;
         }
         // The opening message goes first.
-        if (queue.length === 0 || queueHold || modelSwitching || isLoadingMessages || pendingPrompt || openingRef.current || retiredAgent || initializing) return;
+        if (queue.length === 0 || queueHold || modelSwitching || isLoadingMessages || pendingPrompt || openingRef.current || retiredAgent || !gaiaReady) return;
         // Only once this chat's turn is over: seen ending here, or reported idle by a poll since.
         if (!observedEndRef.current && !idleHere) return;
-        void dispatchNext(sessionId, sendQueued, () => mountedRef.current && !isStale() && !useChatStore.getState().isStreaming && !comparingRef.current);
-    }, [busy, queue, queueReturningToDraft, queueHold, modelSwitching, idleHere, isLoadingMessages, pendingPrompt, retiredAgent, initializing, sessionId, sendQueued, isStale, setQueue, setInput, sessionKnown, session?.private, t]);
+        const send = () => dispatchNext(sessionId, sendQueued, () => mountedRef.current && !isStale()
+            && !useChatStore.getState().isStreaming && !comparingRef.current && backendReady(useChatStore.getState()));
+        if (modelKnownReady('chat') || !messageQueue.nextToSend(queue)) {
+            void send();
+            return;
+        }
+        // Not checked when it was typed, as GAIA was still starting.
+        if (checkingModelRef.current) return;
+        checkingModelRef.current = true;
+        void ensureModel('chat').then((ready) => {
+            checkingModelRef.current = false;
+            if (ready) return send();
+            setQueue((q) => {
+                const next = messageQueue.nextToSend(q);
+                return next ? q.map((m) => (m === next ? { ...m, state: 'failed', error: messageQueue.NO_MODEL_ERROR } : m)) : q;
+            });
+        });
+    }, [busy, queue, queueReturningToDraft, queueHold, modelSwitching, idleHere, isLoadingMessages, pendingPrompt, retiredAgent, gaiaReady, sessionId, sendQueued, isStale, setQueue, setInput, sessionKnown, session?.private, t]);
 
     // The meter shows what the next message will carry, so re-measure after each reply.
     const wasBusyRef = useRef(false);
@@ -1906,9 +1922,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
 
     const composerBlocked = retiredAgent
         ? t('chat.retiredReadOnly', { agent: retiredAgent })
-        : isStarting(systemStatus)
-            ? STARTING_REASON
-            : null;
+        : null;
 
     return (
         <main
@@ -2017,7 +2031,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         </div>
                     )}
 
-                    {historyLoaded && rows.length === 0 && !isStreaming && !openingShown && !pendingPrompt && (
+                    {historyLoaded && rows.length === 0 && !isStreaming && !openingShown && !pendingPrompt && queue.length === 0 && (
                         <div className="chat-empty">
                             <h2 className="chat-empty-title">{t('chat.empty.title')}</h2>
                             {!retiredAgent && <p className="chat-empty-hint">{t('chat.empty.hint')}</p>}
@@ -2150,15 +2164,6 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     <PermissionPrompt sessionId={sessionId} />
                     <ContextWarning usage={contextUsage} sessionId={sessionId} />
                     <OfflineNotice sessionId={sessionId} />
-                    {pendingPrompt && initializing && (
-                        <ul className="queued-messages" aria-label={t('composer.heldLabel')} aria-live="polite">
-                            <li className="queued-message is-queued">
-                                <Clock size={12} aria-hidden="true" />
-                                <span className="queued-message-text" title={pendingPrompt.text}>{pendingPrompt.text}</span>
-                                <span className="queued-message-state">{t('composer.heldUntilStarted')}</span>
-                            </li>
-                        </ul>
-                    )}
                     <QueuedMessages
                         items={queue}
                         onRemove={(id) => setQueue((q) => messageQueue.remove(q, id))}
@@ -2167,6 +2172,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         onSteer={isStreaming && !queueReturningToDraft && !stopping && !followupsUnavailable ? handleSteer : undefined}
                         replying={isStreaming}
                         busyRetry={!!queueHold}
+                        starting={!gaiaReady}
                     />
                     <Composer
                         value={input}
@@ -2178,6 +2184,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         stopping={stopping}
                         queueWhileStreaming
                         disabledReason={composerBlocked}
+                        starting={initializing}
                         attachments={attach}
                         inputRef={inputRef}
                         preparing={preparing}

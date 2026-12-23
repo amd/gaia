@@ -9,7 +9,7 @@
 import { act } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from '../api';
-import { refreshActiveRuns } from '../activeRuns';
+import { refreshActiveRuns, startActiveRunsPoll } from '../activeRuns';
 import { useChatStore } from '../../stores/chatStore';
 import * as messageQueue from '../../utils/messageQueue';
 import type { QueuedMessage } from '../../utils/messageQueue';
@@ -69,6 +69,7 @@ beforeEach(() => {
         activeRunsAt: 0,
         currentSessionId: null,
         systemStatus: null,
+        backendConnected: true,
         sessions: [],
     });
     mockedApi.getActiveRuns.mockResolvedValue({ session_ids: [], queued: [], awaiting_user: {} });
@@ -113,6 +114,70 @@ describe('a chat left while it was answering', () => {
         expect(calls).toHaveLength(0);
         poll([], 5);
         expect(calls.map((c) => c.text)).toEqual(['restored']);
+    });
+
+    it('holds through a restart, then asks at once whether the chat is idle and sends (#6644)', async () => {
+        const { send, calls } = manualSender();
+        stop = startQueueDispatcher(send);
+        poll();
+        const stopPoll = startActiveRunsPoll();
+        await flush();
+        useChatStore.setState({ backendConnected: false });
+        useChatStore.getState().loseActiveRuns();
+        queue(A, ['one', 'queued']);
+        useChatStore.setState({ backendConnected: true, systemStatus: { init_state: 'initializing' } as never });
+        poll();
+        await flush();
+        expect(calls).toHaveLength(0);
+
+        useChatStore.getState().loseActiveRuns();
+        mockedApi.getActiveRuns.mockClear();
+        useChatStore.setState({ systemStatus: { init_state: 'ready' } as never });
+        await flush();
+        stopPoll();
+        expect(mockedApi.getActiveRuns).toHaveBeenCalled();
+        expect(calls.map((c) => c.text)).toEqual(['one']);
+    });
+
+    describe('a message read back from disk after a crash', () => {
+        const saved = (at: number) => useChatStore.setState({
+            messageQueues: messageQueue.restore({ [A]: [{ id: 1, text: 'hello', state: 'queued', at }] }),
+        });
+        const asked = (created_at: string) => mockedApi.getMessages.mockResolvedValue({
+            messages: [{ role: 'user', content: 'hello', created_at }], total: 1,
+        } as never);
+
+        it('is dropped, not sent twice, when the chat already has it', async () => {
+            const { send, calls } = manualSender();
+            saved(Date.parse('2026-12-23T10:00:00Z'));
+            asked('2026-12-23T10:00:05+00:00');
+            stop = startQueueDispatcher(send);
+            poll();
+            await flush();
+            expect(calls).toHaveLength(0);
+            expect(states(A)).toEqual([]);
+        });
+
+        it('is sent when only an earlier message has the same words', async () => {
+            const { send, calls } = manualSender();
+            saved(Date.parse('2026-12-23T10:00:00Z'));
+            asked('2026-12-23T09:00:00+00:00');
+            stop = startQueueDispatcher(send);
+            poll();
+            await flush();
+            expect(calls.map((c) => c.text)).toEqual(['hello']);
+        });
+
+        it('waits when the chat cannot be read', async () => {
+            const { send, calls } = manualSender();
+            saved(Date.now());
+            mockedApi.getMessages.mockRejectedValue(new TypeError('Failed to fetch'));
+            stop = startQueueDispatcher(send);
+            poll();
+            await flush();
+            expect(calls).toHaveLength(0);
+            expect(states(A)).toEqual([['hello', 'queued']]);
+        });
     });
 
     it('keeps two chats\' queues apart, each in its own order', async () => {

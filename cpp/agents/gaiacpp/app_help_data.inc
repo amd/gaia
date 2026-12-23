@@ -691,7 +691,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "What you can do \342\200\272 Ask and get answers \342\200\272 Keep typing while it works",
-     "Thought of something else\? Send it. Messages queue up and go out in order, or join the reply already running. Changed your mind\? **Edit** takes one back.\n"
+     "Thought of something else\? Send it. Messages queue up and go out in order, or join the reply already running. Changed your mind\? **Edit** takes one back. It works while GAIA is starting, too.\n"
          "\n"
          "**Good for:** long tasks, where waiting for each answer breaks your flow. \302\267 Type while GAIA works",
      "",
@@ -1077,7 +1077,17 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Type while GAIA works",
-     "You can keep typing while a reply runs. Press Enter and your message waits in a queue above the message box, then goes out when the reply ends. Press **Edit** on a queued message to change it before it goes, or **Add to this reply** to add a detail to the work already running.",
+     "You can keep typing while a reply runs. Press Enter and your message waits in a queue above the message box, then goes out when the reply ends. Press **Edit** on a queued message to change it before it goes, or **Add to this reply** to add a detail to the work already running. You can also type as soon as the window opens: a message sent while GAIA is still starting waits the same way.",
+     "",
+     ""},
+    {"agent_ui",
+     "Chatting with GAIA \342\200\272 Type while GAIA works \342\200\272 Typing while GAIA starts",
+     "The message box works from the moment it appears, in a new chat or an open one.\n"
+         "Press Enter while GAIA is still starting and the message waits above the box,\n"
+         "marked **Sends when GAIA is ready.** It goes out once, by itself. **Edit** takes\n"
+         "it back into the box and **Remove** drops it. It is still there if the window\n"
+         "reloads or GAIA restarts while it waits. If GAIA can't start, the message stays\n"
+         "and the bar at the top says why. The **+** menu turns on once GAIA is ready.",
      "",
      ""},
     {"agent_ui",

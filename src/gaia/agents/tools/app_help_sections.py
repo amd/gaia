@@ -323,7 +323,7 @@ SECTIONS = (
     (
         "agent_ui",
         "What you can do › Ask and get answers › Keep typing while it works",
-        "Thought of something else? Send it. Messages queue up and go out in order, or join the reply already running. Changed your mind? **Edit** takes one back.\n\n**Good for:** long tasks, where waiting for each answer breaks your flow. · Type while GAIA works",
+        "Thought of something else? Send it. Messages queue up and go out in order, or join the reply already running. Changed your mind? **Edit** takes one back. It works while GAIA is starting, too.\n\n**Good for:** long tasks, where waiting for each answer breaks your flow. · Type while GAIA works",
     ),
     (
         "agent_ui",
@@ -548,7 +548,12 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › Type while GAIA works",
-        "You can keep typing while a reply runs. Press Enter and your message waits in a queue above the message box, then goes out when the reply ends. Press **Edit** on a queued message to change it before it goes, or **Add to this reply** to add a detail to the work already running.",
+        "You can keep typing while a reply runs. Press Enter and your message waits in a queue above the message box, then goes out when the reply ends. Press **Edit** on a queued message to change it before it goes, or **Add to this reply** to add a detail to the work already running. You can also type as soon as the window opens: a message sent while GAIA is still starting waits the same way.",
+    ),
+    (
+        "agent_ui",
+        "Chatting with GAIA › Type while GAIA works › Typing while GAIA starts",
+        "The message box works from the moment it appears, in a new chat or an open one.\nPress Enter while GAIA is still starting and the message waits above the box,\nmarked **Sends when GAIA is ready.** It goes out once, by itself. **Edit** takes\nit back into the box and **Remove** drops it. It is still there if the window\nreloads or GAIA restarts while it waits. If GAIA can't start, the message stays\nand the bar at the top says why. The **+** menu turns on once GAIA is ready.",
     ),
     (
         "agent_ui",
