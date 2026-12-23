@@ -228,8 +228,16 @@ describe('createHttpClient requests', () => {
             { session_id: 's1', approved: true, always: true, everywhere: true, confirm_id: 'c1' },
         ],
         [
-            'confirmTool, a deny never carries every chat',
-            (c) => c.confirmTool({ session_id: 's1', approved: false, everywhere: true, confirm_id: 'c1' }),
+            'confirmTool, always allow changes in the folder',
+            (c) => c.confirmTool({ session_id: 's1', approved: true, always: true, changes: true, confirm_id: 'c1' }),
+            'POST',
+            '/api/chat/confirm-tool',
+            JSON_HEADERS,
+            { session_id: 's1', approved: true, always: true, changes: true, confirm_id: 'c1' },
+        ],
+        [
+            'confirmTool, a deny never carries every chat or folder changes',
+            (c) => c.confirmTool({ session_id: 's1', approved: false, everywhere: true, changes: true, confirm_id: 'c1' }),
             'POST',
             '/api/chat/confirm-tool',
             JSON_HEADERS,

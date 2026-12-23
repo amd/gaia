@@ -997,6 +997,7 @@ export function createHttpClient(config: HttpClientConfig): GaiaClient {
                 approved: request.approved,
                 always: request.always ?? false,
                 ...(request.always && request.everywhere ? { everywhere: true } : {}),
+                ...(request.always && request.changes ? { changes: true } : {}),
                 ...(request.confirm_id ? { confirm_id: request.confirm_id } : {}),
             };
             return postJson<ConfirmToolResult>(ENDPOINTS.chatConfirmTool, body, options?.signal);
