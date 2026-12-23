@@ -406,6 +406,31 @@ TEST(SkillLibraryTest, ASkillSaysWhichBuiltInToolsItNeedsAndThisAgentLacks) {
     EXPECT_EQ(plain["instructions"].get<std::string>().find("do not exist"), std::string::npos);
 }
 
+TEST(SkillLibraryTest, ListSkillsSaysWhichSkillsTheModelOpened) {
+    TempTree t;
+    t.skill("user", "coding", "Write and fix code.", "Always run the tests.");
+    t.skill("user", "notes", "Take notes.", "Keep them short.");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    const auto loaded = [](const json& listed) {
+        std::set<std::string> out;
+        for (const auto& s : listed["skills"]) {
+            if (s["loaded"].get<bool>()) out.insert(s["name"].get<std::string>());
+        }
+        return out;
+    };
+
+    const json before = reg.executeTool("list_skills", json::object());
+    EXPECT_TRUE(loaded(before).empty()) << before.dump();
+    EXPECT_FALSE(before.contains("note"));
+
+    ASSERT_EQ(reg.executeTool("load_skill", json{{"name", "coding"}})["status"], "success");
+    const json after = reg.executeTool("list_skills", json::object());
+    EXPECT_EQ(loaded(after), std::set<std::string>{"coding"}) << after.dump();
+    EXPECT_NE(after["note"].get<std::string>().find("load_skill"), std::string::npos);
+}
+
 TEST(SkillLibraryTest, LoaderSeamPutsBodyInPrompt) {
     TempTree t;
     t.skill("user", "coding", "Write and fix code.", "Always run the tests.");
