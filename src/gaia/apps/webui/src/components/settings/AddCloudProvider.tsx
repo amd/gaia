@@ -2,22 +2,15 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useState } from 'react';
-import { ChevronDown, Loader2 } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import * as providersApi from '../../services/providersApi';
+import { ApiError } from '../../services/apiErrors';
 import { useT } from '../../i18n/useT';
 import { ErrorNotice } from './ErrorNotice';
-
-/** Providers offered by name: only ones GAIA has run its agent benchmark on. */
-export const PROVIDER_PRESETS = [
-    { id: 'venice', name: 'Venice', baseUrl: 'https://api.venice.ai/api/v1' },
-] as const;
+import { ConfirmSheet } from '../setup/ConfirmSheet';
+import { CustomProviderFields, NO_CUSTOM_FIELDS, PROVIDER_PRESETS, addProviderBody, customReady, type CustomFields } from '../providers/customProvider';
 
 const OTHER = 'other';
-
-// Examples of what each field takes; the same in every language.
-const EXAMPLE_URL = 'https://api.example.com/v1';
-const DEFAULT_HEADER = 'Authorization';
-const DEFAULT_PREFIX = 'Bearer ';
 
 /**
  * Add a cloud provider: pick one GAIA knows, or any other OpenAI-compatible API
@@ -28,37 +21,31 @@ export function AddCloudProvider({ taken, onAdded }: { taken: readonly string[];
     const presets = PROVIDER_PRESETS.filter((p) => !taken.includes(p.id));
     const [choice, setChoice] = useState<string>(presets[0]?.id ?? OTHER);
     const preset = presets.find((p) => p.id === choice) ?? null;
-    const [name, setName] = useState('');
-    const [baseUrl, setBaseUrl] = useState('');
+    const [fields, setFields] = useState<CustomFields>(NO_CUSTOM_FIELDS);
     const [key, setKey] = useState('');
-    const [headerName, setHeaderName] = useState('');
-    const [headerPrefix, setHeaderPrefix] = useState('');
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    // The question before GAIA adds the provider to the user's own Lemonade Server.
+    const [serverAsk, setServerAsk] = useState<string | null>(null);
 
-    const add = useCallback(async () => {
+    const add = useCallback(async (allowServerChange = false) => {
         setBusy(true);
         setError(null);
+        setServerAsk(null);
         try {
-            const r = await providersApi.addProvider({
-                name: preset ? preset.name : name.trim(),
-                base_url: preset ? preset.baseUrl : baseUrl.trim(),
-                api_key: key.trim(),
-                // A custom header sends its prefix as typed, so an empty one means the bare key.
-                ...(preset ? {} : headerName.trim()
-                    ? { auth_header_name: headerName.trim(), auth_header_prefix: headerPrefix }
-                    : headerPrefix ? { auth_header_prefix: headerPrefix } : {}),
-            });
+            const r = await providersApi.addProvider(addProviderBody(preset, fields, key, allowServerChange));
             setKey('');
             onAdded(r.id, r.name);
         } catch (err) {
-            setError(err instanceof Error ? err.message : String(err));
+            if (err instanceof ApiError && err.reason === 'users_server_ask' && !allowServerChange) setServerAsk(err.detail);
+            else setError(err instanceof Error ? err.message : String(err));
         } finally {
             setBusy(false);
         }
-    }, [baseUrl, headerName, headerPrefix, key, name, onAdded, preset]);
+    }, [fields, key, onAdded, preset]);
 
-    const ready = !!key.trim() && (!!preset || (!!name.trim() && !!baseUrl.trim()));
+    const ready = customReady(preset, fields, key);
+    const name = preset ? preset.name : fields.name.trim();
 
     return (
         <form
@@ -84,33 +71,7 @@ export function AddCloudProvider({ taken, onAdded }: { taken: readonly string[];
                     {t('settings.providers.address')}: <bdi dir="ltr">{preset.baseUrl}</bdi>
                 </p>
             ) : (
-                <>
-                    <label className="settings-label" htmlFor="add-provider-name">{t('settings.providers.name')}</label>
-                    <input
-                        id="add-provider-name"
-                        className="settings-input"
-                        autoComplete="off"
-                        spellCheck={false}
-                        maxLength={40}
-                        value={name}
-                        readOnly={busy}
-                        onChange={(e) => setName(e.target.value)}
-                    />
-                    <label className="settings-label" htmlFor="add-provider-url">{t('settings.providers.baseUrl')}</label>
-                    <input
-                        id="add-provider-url"
-                        className="settings-input"
-                        type="url"
-                        inputMode="url"
-                        dir="ltr"
-                        autoComplete="off"
-                        spellCheck={false}
-                        value={baseUrl}
-                        readOnly={busy}
-                        onChange={(e) => setBaseUrl(e.target.value)}
-                        placeholder={EXAMPLE_URL}
-                    />
-                </>
+                <CustomProviderFields fields={fields} onChange={setFields} busy={busy} idPrefix="add-provider" />
             )}
             <label className="settings-label" htmlFor="add-provider-key">{t('settings.providers.key')}</label>
             <input
@@ -125,42 +86,23 @@ export function AddCloudProvider({ taken, onAdded }: { taken: readonly string[];
                 onChange={(e) => setKey(e.target.value)}
                 placeholder={t('settings.key.paste')}
             />
-            {!preset && (
-                <details className="settings-more">
-                    <summary><ChevronDown size={13} className="settings-disclosure-chevron" aria-hidden="true" /> {t('settings.providers.advanced')}</summary>
-                    <p className="settings-hint">{t('settings.providers.advancedHint')}</p>
-                    <div className="settings-grid">
-                        <input
-                            className="settings-input"
-                            dir="ltr"
-                            autoComplete="off"
-                            spellCheck={false}
-                            value={headerName}
-                            readOnly={busy}
-                            onChange={(e) => setHeaderName(e.target.value)}
-                            placeholder={DEFAULT_HEADER}
-                            aria-label={t('settings.providers.headerName')}
-                        />
-                        <input
-                            className="settings-input"
-                            dir="ltr"
-                            autoComplete="off"
-                            spellCheck={false}
-                            value={headerPrefix}
-                            readOnly={busy}
-                            onChange={(e) => setHeaderPrefix(e.target.value)}
-                            placeholder={DEFAULT_PREFIX}
-                            aria-label={t('settings.providers.headerPrefix')}
-                        />
-                    </div>
-                </details>
-            )}
             <div className="settings-row">
                 <button type="submit" className="btn-primary" disabled={busy || !ready}>
                     {busy ? <Loader2 size={13} className="spin" /> : null} {t('settings.providers.connect')}
                 </button>
             </div>
             {error && <ErrorNotice message={error} />}
+            {serverAsk && (
+                <ConfirmSheet
+                    title={t('settings.key.serverAskTitle', { name })}
+                    confirmLabel={t('settings.key.serverAskConfirm')}
+                    cancelLabel={t('settings.key.cancel')}
+                    onConfirm={() => void add(true)}
+                    onCancel={() => setServerAsk(null)}
+                >
+                    <p><bdi>{serverAsk}</bdi></p>
+                </ConfirmSheet>
+            )}
         </form>
     );
 }

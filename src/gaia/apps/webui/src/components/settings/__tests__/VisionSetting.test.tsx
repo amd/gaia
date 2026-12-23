@@ -38,15 +38,58 @@ describe('Reading images in Settings', () => {
         await waitFor(() => expect(mockedApi.chooseSetupVisionModel).toHaveBeenCalledWith(GEMMA.id));
     });
 
-    it('says a chat model Lemonade labels vision is untested for it, and offers no untested reader', async () => {
+    it('says a chat model Lemonade labels vision is untested, and offers no untested reader with untested backends off', async () => {
         const labelled = entry({ id: 'my-vision', name: 'My vision model', roles: ['chat'], planned: true, downloaded: true, vision_label: true, gaia_model: false });
         mockedApi.getSetupPlan.mockResolvedValue(plan([labelled, GEMMA_ON_DISK, { ...GPT_OSS, downloaded: true }]));
         render(<VisionSetting />);
         await screen.findByLabelText('Reading images');
         expect(screen.getByText(/hasn't been tested for reading images/)).toBeInTheDocument();
+        expect(screen.queryByRole('option', { name: /My vision model/ })).not.toBeInTheDocument();
+        expect(screen.queryByRole('option', { name: /gpt-oss 20B/ })).not.toBeInTheDocument();
+    });
+
+    it('lets the user pick a chat model Lemonade labels vision, tagged untested, with untested backends on', async () => {
+        const labelled = entry({ id: 'my-vision', name: 'My vision model', roles: ['chat'], planned: true, downloaded: true, vision_label: true, gaia_model: false });
+        const initial = plan([labelled, GEMMA_ON_DISK, { ...GPT_OSS, downloaded: true }], { experimental_backends: true });
+        mockedApi.getSetupPlan.mockResolvedValue(initial);
+        mockedApi.chooseSetupVisionModel.mockResolvedValue({ ...initial, vision_model: labelled.id });
+        render(<VisionSetting />);
+        const select = await screen.findByLabelText('Reading images');
+        expect(screen.getByText(/hasn't been tested for reading images/)).toBeInTheDocument();
+        expect(select).toHaveValue('');
         expect(screen.getByRole('option', { name: 'Chosen by GAIA' })).toBeInTheDocument();
-        expect(screen.queryByRole('option', { name: 'My vision model' })).not.toBeInTheDocument();
-        expect(screen.queryByRole('option', { name: 'gpt-oss 20B' })).not.toBeInTheDocument();
+        expect(screen.getByRole('option', { name: 'My vision model (Untested)' })).toBeInTheDocument();
+        expect(screen.queryByRole('option', { name: /gpt-oss 20B/ })).not.toBeInTheDocument();
+
+        fireEvent.change(select, { target: { value: labelled.id } });
+        await waitFor(() => expect(mockedApi.chooseSetupVisionModel).toHaveBeenCalledWith(labelled.id));
+        await waitFor(() => expect(select).toHaveValue(labelled.id));
+    });
+
+    it('offers another downloaded vision-labeled model as untested, with untested backends on', async () => {
+        const other = entry({ id: 'custom-vl', name: 'Custom VL', roles: ['chat'], downloaded: true, vision_label: true, gaia_model: false });
+        const p = plan([QWEN_CHAT, GEMMA_ON_DISK, other], { experimental_backends: true });
+        mockedApi.getSetupPlan.mockResolvedValue(p);
+        mockedApi.chooseSetupVisionModel.mockResolvedValue({ ...p, vision_model: other.id });
+        render(<VisionSetting />);
+        const select = await screen.findByLabelText('Reading images');
+        expect(screen.getByRole('option', { name: 'Custom VL (Untested)' })).toBeInTheDocument();
+        fireEvent.change(select, { target: { value: other.id } });
+        await waitFor(() => expect(mockedApi.chooseSetupVisionModel).toHaveBeenCalledWith(other.id));
+        await waitFor(() => expect(select).toHaveValue(other.id));
+    });
+
+    it('hides non-chat GPU vision models when chat runs on NPU, while keeping a vision-labeled NPU chat model pickable', async () => {
+        const npuChat = entry({ id: 'custom-npu-vlm-FLM', name: 'Custom NPU VLM', recipe: 'flm', roles: ['chat'], planned: true, downloaded: true, vision_label: true, gaia_model: false });
+        const p = plan([npuChat, GEMMA_ON_DISK], { experimental_backends: true });
+        mockedApi.getSetupPlan.mockResolvedValue(p);
+        mockedApi.chooseSetupVisionModel.mockResolvedValue({ ...p, vision_model: npuChat.id });
+        render(<VisionSetting />);
+        const select = await screen.findByLabelText('Reading images');
+        expect(screen.getByRole('option', { name: 'Custom NPU VLM (Untested)' })).toBeInTheDocument();
+        expect(screen.queryByRole('option', { name: /Gemma 4 E4B/ })).not.toBeInTheDocument();
+        fireEvent.change(select, { target: { value: npuChat.id } });
+        await waitFor(() => expect(mockedApi.chooseSetupVisionModel).toHaveBeenCalledWith(npuChat.id));
     });
 
     it('shows why saving failed', async () => {

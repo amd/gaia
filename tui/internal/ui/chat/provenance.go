@@ -195,12 +195,20 @@ func (m ChatModel) renderProvenance(p *provenance) []string {
 		return rows
 	}
 	rows = append(rows, "  "+deliverableLabelStyle.Render("Sources"))
+	texts := map[string]int{}
+	for _, src := range p.sources {
+		texts[sourceText(src)]++
+	}
 	for i, src := range p.sources {
 		if i == sourcesMax {
 			rows = append(rows, "    "+foldLineStyle.Render(fmt.Sprintf("… %d more", len(p.sources)-i)))
 			break
 		}
-		rows = append(rows, "    "+sourceLink(src, truncateRunes(sourceText(src), max(width-2, 4))))
+		text, room := sourceText(src), max(width-2, 4)
+		if texts[text] > 1 {
+			text = cutMiddle(fullAddress(src), room)
+		}
+		rows = append(rows, "    "+sourceLink(src, truncateRunes(text, room)))
 	}
 	return rows
 }
@@ -212,6 +220,27 @@ func sourceText(src string) string {
 		return shortURL(src)
 	}
 	return clean(filepath.Base(src))
+}
+
+// fullAddress is a page's address without its scheme, or a document's whole
+// path, for sources sourceText would print alike (youtube.com/watch?v=…).
+func fullAddress(src string) string {
+	if webHost(src) == "" {
+		return clean(src)
+	}
+	_, rest, _ := strings.Cut(clean(src), "://")
+	return strings.TrimPrefix(rest, "www.")
+}
+
+// cutMiddle shortens s to limit runes but keeps both ends: look-alike
+// addresses usually differ at the end, look-alike paths before the file name.
+func cutMiddle(s string, limit int) string {
+	r := []rune(s)
+	if len(r) <= limit {
+		return s
+	}
+	head := (limit - 1) / 3
+	return string(r[:head]) + "…" + string(r[len(r)-(limit-1-head):])
 }
 
 // sourceLink makes a source clickable in terminals that support OSC 8.

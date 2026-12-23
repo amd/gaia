@@ -173,10 +173,27 @@ class DeviceAccess:
         return self._waiting is not None and not self._waiting.done()
 
     def _open_store(self) -> DeviceStore:
+        """The table.
+
+        Raises:
+            ListenerError: The file is damaged or can't be read. It is left as is.
+        """
         if self._store is None:
             ensure_private_folder(self.folder)
-            self._store = DeviceStore(self.folder / TABLE_NAME, clock=self._clock)
+            try:
+                self._store = DeviceStore(self.folder / TABLE_NAME, clock=self._clock)
+            except sqlite3.Error as e:
+                raise self.unreadable(e) from e
         return self._store
+
+    @staticmethod
+    def unreadable(error: sqlite3.Error) -> ListenerError:
+        return ListenerError(
+            "start_failed",
+            f"GAIA can't use its list of paired devices ({error}). Restart GAIA to "
+            "try again. If that doesn't help, Reset pairing starts a new list, and "
+            "every phone and tablet has to pair again.",
+        )
 
     def _existing_store(self) -> Optional[DeviceStore]:
         """The table if the PC ever turned the listener on; never creates it."""
@@ -227,11 +244,15 @@ class DeviceAccess:
             raise self._failed(ListenerError("no_home_network", e.detail)) from e
         except ListenerError as e:
             raise self._failed(e) from e
+        try:
+            store.set_setting(_LISTENER_SETTING, "on")
+        except sqlite3.Error as e:
+            await listener.stop()
+            raise self._failed(self.unreadable(e)) from e
         self._listener, self._pin = listener, identity.pin
         waiting, self._waiting = self._waiting, None
         if waiting is not None and waiting is not asyncio.current_task():
             waiting.cancel()
-        store.set_setting(_LISTENER_SETTING, "on")
         self._housekeeping = asyncio.create_task(self._housekeep())
         await self._resume_routes(store)
 
@@ -316,10 +337,16 @@ class DeviceAccess:
             return
         try:
             store = self._existing_store()
+            if store is None or store.setting(_LISTENER_SETTING) != "on":
+                return
         except UnsafeDeviceFolderError as e:
             self._failed(ListenerError("unsafe_folder", str(e)))
             return
-        if store is None or store.setting(_LISTENER_SETTING) != "on":
+        except ListenerError as e:
+            self._failed(e)
+            return
+        except sqlite3.Error as e:
+            self._failed(self.unreadable(e))
             return
         try:
             await self.start()
@@ -438,8 +465,16 @@ class DeviceAccess:
         ] + self.routes.origins()
 
     def devices(self) -> List[Device]:
-        store = self._existing_store()
-        return store.devices() if store else []
+        """The paired devices; none, with the reason in the status, while the
+        listener is off and the table can't be read."""
+        try:
+            store = self._existing_store()
+            return store.devices() if store else []
+        except (ListenerError, sqlite3.Error) as e:
+            if self.listening:
+                raise
+            self._failed(e if isinstance(e, ListenerError) else self.unreadable(e))
+            return []
 
     def now(self) -> float:
         return self._clock()

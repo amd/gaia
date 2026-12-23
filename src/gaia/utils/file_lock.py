@@ -63,6 +63,10 @@ LOCK_TIMEOUT_SECONDS = 10.0
 #: LOCK_TIMEOUT_SECONDS and a waiter never gives up on a holder that is merely
 #: waiting out an antivirus scan.
 REPLACE_RETRY_SECONDS = 3.0
+#: How long a lock-free reader that may run on an event loop waits out a
+#: writer's rename, which takes milliseconds: a file that stays unreadable must
+#: not freeze the server on every read.
+READ_RENAME_SECONDS = 0.25
 _POLL_SECONDS = 0.02
 _NEXT_POLL_SECONDS = 0.001
 #: A waiter checking for dead queue entries holds a new entry's lock for an
@@ -780,16 +784,50 @@ def replace_retrying(src: Union[str, Path], target: Union[str, Path]) -> None:
             time.sleep(_POLL_SECONDS)
 
 
-def read_bytes_retrying(path: Union[str, Path]) -> bytes:
+def unlink_retrying(path: Union[str, Path]) -> None:
+    """Delete *path* if it exists, waiting out a brief hold the way
+    :func:`replace_retrying` does.
+
+    Windows refuses to delete a file another reader has open for a moment.
+    Retried every 20 ms for up to :data:`REPLACE_RETRY_SECONDS`; any other
+    error, or a hold that outlasts the budget, raises.
+    """
+    path = Path(path)
+    deadline = time.monotonic() + REPLACE_RETRY_SECONDS
+    while True:
+        try:
+            path.unlink()
+            return
+        except FileNotFoundError:
+            return
+        except PermissionError as e:
+            if not held_by_another_program(e):
+                raise
+            if time.monotonic() >= deadline:
+                raise PermissionError(
+                    e.errno,
+                    f"Cannot delete {path}: another program has it open and did "
+                    f"not let go within {REPLACE_RETRY_SECONDS:g}s. Close any "
+                    "editor or viewer showing it; if it persists, exclude the GAIA "
+                    "folder from antivirus real-time scanning",
+                    str(path),
+                ) from e
+            time.sleep(_POLL_SECONDS)
+
+
+def read_bytes_retrying(
+    path: Union[str, Path], *, wait: Optional[float] = None
+) -> bytes:
     """Read *path*, waiting out a brief hold the way :func:`replace_retrying` does.
 
     A reader that skips the file's lock can open it in the instant a writer
     renames a new copy over it, and Windows refuses that open. Retried every
-    20 ms for up to :data:`REPLACE_RETRY_SECONDS`; any other error, or a hold
-    that outlasts the budget, raises.
+    20 ms for up to *wait* seconds (:data:`REPLACE_RETRY_SECONDS` by default);
+    any other error, or a hold that outlasts the budget, raises.
     """
     path = Path(path)
-    deadline = time.monotonic() + REPLACE_RETRY_SECONDS
+    wait = REPLACE_RETRY_SECONDS if wait is None else wait
+    deadline = time.monotonic() + wait
     while True:
         try:
             return path.read_bytes()
@@ -800,7 +838,7 @@ def read_bytes_retrying(path: Union[str, Path]) -> bytes:
                 raise PermissionError(
                     e.errno,
                     f"Cannot read {path}: either another program has it open and "
-                    f"did not let go within {REPLACE_RETRY_SECONDS:g}s, or this "
+                    f"did not let go within {wait:g}s, or this "
                     "user may not read it. Close any editor or viewer showing it "
                     "and check the file's permissions; if it persists, exclude "
                     "the GAIA folder from antivirus real-time scanning",

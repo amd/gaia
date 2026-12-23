@@ -153,6 +153,24 @@ TEST_F(ToolRegistryTest, FormatForPrompt) {
     EXPECT_TRUE(prompt.find("add(a: number, b?: number)") != std::string::npos);
 }
 
+TEST_F(ToolRegistryTest, AHeldBackToolIsHiddenButStillRuns) {
+    registerEchoTool();
+    ASSERT_TRUE(registry.setListed("echo", false));
+    EXPECT_FALSE(registry.isListed("echo"));
+    EXPECT_EQ(registry.formatForPrompt().find("echo("), std::string::npos);
+    EXPECT_TRUE(registry.buildOpenAiToolSchemas().empty());
+    // Runnable directly and through callHeldBackTool, with the same checks.
+    EXPECT_EQ(registry.executeTool("echo", {{"message", "hi"}})["echoed"], "hi");
+    EXPECT_EQ(registry.callHeldBackTool("echo", {{"message", "hi"}})["echoed"], "hi");
+}
+
+TEST_F(ToolRegistryTest, CallHeldBackToolRefusesAListedTool) {
+    registerEchoTool();
+    const json result = registry.callHeldBackTool("echo", {{"message", "hi"}});
+    EXPECT_EQ(result["status"], "error");
+    EXPECT_NE(result["error"].get<std::string>().find("already in your tool list"), std::string::npos);
+}
+
 TEST_F(ToolRegistryTest, AllTools) {
     registerEchoTool();
     const auto& all = registry.allTools();
@@ -336,7 +354,7 @@ TEST_F(ToolRegistryTest, ExecuteToolConfirmPolicy_Denied) {
 
     json result = registry.executeTool("guarded", json::object());
     EXPECT_EQ(result["status"], "denied");
-    EXPECT_TRUE(result["error"].get<std::string>().find("denied") != std::string::npos);
+    EXPECT_TRUE(result["error"].get<std::string>().find("declined by the user") != std::string::npos);
     EXPECT_EQ(result["error"].get<std::string>().find("guarded"), std::string::npos);
 }
 
@@ -355,7 +373,7 @@ TEST_F(ToolRegistryTest, ExecuteToolConfirmPolicy_DeniedUsesPlainActionWording) 
     json result = registry.executeTool("bash_execute", json::object());
     EXPECT_EQ(result["status"], "denied");
     const std::string err = result["error"].get<std::string>();
-    EXPECT_EQ(err, "Running that shell command was denied by user.");
+    EXPECT_EQ(err, "Running that shell command was declined by the user, so it did not run.");
     EXPECT_EQ(err.find("bash_execute"), std::string::npos);
     EXPECT_NE(result["hint"].get<std::string>().find("without naming internal tool IDs"), std::string::npos);
 }

@@ -1,9 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { IDLE_TURN, beginTurn, type ChatTurn } from '@/state/chatStreams';
-
-import { activeChatId, liveRunsFromTurns, openChat, openNewChat } from './navigation';
+import { activeChatId, liveRunsOf, openChat, openNewChat } from './navigation';
 
 describe('drawer navigation', () => {
     it('opens a chat by replacing the current screen, and New chat goes to /new', () => {
@@ -20,10 +18,10 @@ describe('drawer navigation', () => {
         expect(activeChatId('/')).toBeNull();
     });
 
-    it('marks chats live when their turn is not idle, and awaiting when blocked on a prompt', () => {
-        const blocked: ChatTurn = { ...beginTurn(), pendingQuestion: { type: 'needs_input', request_id: 'q' } };
-        const live = liveRunsFromTurns({ a: beginTurn(), b: IDLE_TURN, c: blocked });
+    it('marks running chats live, awaiting when blocked on a prompt, and queued only while still running', () => {
+        const live = liveRunsOf({ a: 'running', c: 'question' }, ['a', 'ended']);
         expect(live.running).toEqual(['a', 'c']);
         expect(Object.keys(live.awaiting)).toEqual(['c']);
+        expect(live.queued).toEqual(['a']);
     });
 });

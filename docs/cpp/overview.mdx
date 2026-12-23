@@ -280,7 +280,7 @@ config.debug = true;
 | `debug` | `bool` | `false` | Enable verbose debug logging to stdout |
 | `showPrompts` | `bool` | `false` | Print full system prompts and LLM responses |
 | `silentMode` | `bool` | `false` | Suppress all console output (use `SilentConsole`) |
-| `streaming` | `bool` | `false` | Enable streaming responses from the LLM — implemented via `LemonadeClient::chatCompletionsStreaming()` + `SseParser`. A server error event or an unparseable stream event raises `std::runtime_error` with the server's message. A streamed tool call's arguments are read as JSON text or as an already-decoded object; any other type is an unparseable event, never a call with no arguments. A stream that sends no new output for the request's time limit (keep-alive lines don't count), or a reply over `LemonadeClient::maxReplyBytes()` (64 MB), is ended with an error. An exception thrown by your token callback propagates to the caller |
+| `streaming` | `bool` | `false` | Enable streaming responses from the LLM — implemented via `LemonadeClient::chatCompletionsStreaming()` + `SseParser`. A server error event or an unparseable stream event raises `std::runtime_error` with the server's message. A streamed tool call's arguments are read as JSON text or as an already-decoded object; any other type is an unparseable event, never a call with no arguments. A stream that sends no new output for the request's time limit (keep-alive lines don't count), or a reply over `LemonadeClient::maxReplyBytes()` (64 MB), is ended with an error. So is a reply that stops with neither a `finish_reason` nor `[DONE]`: it was cut off, not finished. An exception thrown by your token callback propagates to the caller |
 | `temperature` | `double` | `0.7` | LLM sampling temperature (`0.0` = deterministic, `1.0` = creative) |
 
 Every field, with its JSON key for `AgentConfig::fromJson()`, is listed in the [settings reference](/cpp/gaiacpp-reference#settings-file).
@@ -296,7 +296,7 @@ saved session carry it, and it changes only at the next fold. Turn it on only
 when the agent keeps its history or the caller hands it the whole chat each turn;
 a caller that already cut the chat would summarize a fragment. A failed or
 timed-out summary call drops turns as before, only once they no longer fit, with a
-`printWarning` and a note to the model that earlier turns are missing. Under 4096
+`printWarning` and a note to the model that earlier turns are missing. Under 2048
 tokens of history room it drops instead. `gaia/history_summary.h` holds the
 summary format, shared with the Python agent, and `envOverride()` reads
 `GAIA_HISTORY_COMPACTION`. `gaiacpp` turns it on unless that variable or

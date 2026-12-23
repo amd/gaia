@@ -5,6 +5,7 @@
 #include "gaia/json_utils.h"
 
 #include "gaia/ignore.h"
+#include "gaia/process.h"
 #include "tool_limits.h"
 #include "text_util.h"
 
@@ -134,6 +135,18 @@ std::string ToolRegistry::resolveName(const std::string& name) const {
     }
 
     return "";
+}
+
+json ToolRegistry::callIdentity(const std::string& name, const json& args) const {
+    const ToolInfo* tool = findTool(name);
+    if (!tool) {
+        const std::string resolved = resolveName(name);
+        if (!resolved.empty()) tool = findTool(resolved);
+    }
+    if (!tool || tool->displayOnlyArgs.empty() || !args.is_object()) return args;
+    json out = args;
+    for (const auto& key : tool->displayOnlyArgs) out.erase(key);
+    return out;
 }
 
 bool ToolRegistry::hasTool(const std::string& name) const {
@@ -280,10 +293,34 @@ std::vector<std::string> ToolRegistry::enabledTools() const {
     return result;
 }
 
-std::string ToolRegistry::formatForPrompt() const {
+bool ToolRegistry::setListed(const std::string& name, bool listed) {
+    auto it = tools_.find(name);
+    if (it == tools_.end()) return false;
+    it->second.listed = listed;
+    return true;
+}
+
+bool ToolRegistry::isListed(const std::string& name) const {
+    const ToolInfo* tool = findTool(name);
+    return tool && tool->listed;
+}
+
+json ToolRegistry::callHeldBackTool(const std::string& name, const json& args) {
+    // A tool that is already listed needs no detour: the model can call it
+    // directly, and saying so keeps one route per tool rather than two. An
+    // unknown name falls through to executeTool, which names it as missing.
+    if (tools_.count(name) && findTool(name)->listed) {
+        return json{{"status", "error"},
+                    {"error", "Tool '" + name + "' is already in your tool list: call it directly, not through call_tool."},
+                    {"executed", false}};
+    }
+    return executeTool(name, args);
+}
+
+std::string ToolRegistry::formatForPrompt(bool withDescriptions) const {
     std::ostringstream oss;
     for (const auto& [name, tool] : tools_) {
-        if (!tool.enabled) continue;
+        if (!tool.enabled || !tool.listed) continue;
         oss << "- " << name << "(";
 
         bool first = true;
@@ -296,7 +333,9 @@ std::string ToolRegistry::formatForPrompt() const {
             oss << ": " << paramTypeToString(param.type);
         }
 
-        oss << "): " << tool.description << "\n";
+        oss << ")";
+        if (withDescriptions) oss << ": " << tool.description;
+        oss << "\n";
     }
     return oss.str();
 }
@@ -320,7 +359,7 @@ bool isValidOpenAiFunctionName(const std::string& name) {
 json ToolRegistry::buildOpenAiToolSchemas() const {
     json schemas = json::array();
     for (const auto& [name, tool] : tools_) {
-        if (!tool.enabled) continue;
+        if (!tool.enabled || !tool.listed) continue;
 
         if (!isValidOpenAiFunctionName(name)) {
             throw std::invalid_argument(
@@ -450,6 +489,8 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     const std::string riskNote = callGate_ ? callGate_(*tool, effectiveArgs) : "";
 
     // 3. CONFIRM check
+    // A reworded title is the same call: yes and no are remembered without it.
+    const json callArgs = callIdentity(resolvedName, effectiveArgs);
     if (!riskNote.empty() ||
         (tool->policy == ToolPolicy::CONFIRM && !(tool->needsConfirm && !tool->needsConfirm(effectiveArgs)))) {
         // Fast path: already permanently allowed (only when the tool permits standing grants)
@@ -466,30 +507,35 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
                 return json{{"status", "error"}, {"error", "Tool '" + resolvedName + "' requires confirmation but no callback is set"}};
             }
 
-            if (auto refused = declinedRefusal(resolvedName, effectiveArgs)) return *refused;
+            if (auto refused = declinedRefusal(resolvedName, callArgs)) return *refused;
 
             const bool preApproved = preApproval_ && preApproval_(*tool, effectiveArgs);
             ToolConfirmResult decision = ToolConfirmResult::ALLOW_ONCE;
+            const auto put = [&](const json& shown) {
+                return confirmRoute_ ? confirmRoute_(*tool, shown, confirmCallback_)
+                                     : confirmCallback_(resolvedName, shown);
+            };
             if (!preApproved && riskNote.empty()) {
-                decision = confirmCallback_(resolvedName, effectiveArgs);
+                decision = put(effectiveArgs);
             } else if (!preApproved) {
                 json shown = effectiveArgs.is_object() ? effectiveArgs : json{{"args", effectiveArgs}};
                 shown["_risk_note"] = riskNote;
-                decision = confirmCallback_(resolvedName, shown);
+                decision = put(shown);
                 // A grant can't cover what a later call will carry.
                 if (decision == ToolConfirmResult::ALWAYS_ALLOW) decision = ToolConfirmResult::ALLOW_ONCE;
             }
             if (decision == ToolConfirmResult::ALWAYS_ALLOW || decision == ToolConfirmResult::ALLOW_ONCE) {
-                noteApproved(resolvedName, effectiveArgs);
+                noteApproved(resolvedName, callArgs);
             }
             if (decision == ToolConfirmResult::ALWAYS_ALLOW) {
                 if (allowedStore_ && !grantKey.empty()) {
                     allowedStore_->addAlwaysAllowed(grantKey);
                 }
             } else if (decision == ToolConfirmResult::DENY) {
-                noteDeclined(resolvedName, effectiveArgs);
+                noteDeclined(resolvedName, callArgs);
                 return json{{"status", "denied"},
-                            {"error", deniedActionLabel(resolvedName) + " was denied by user."},
+                            {"error", deniedActionLabel(resolvedName) +
+                                        " was declined by the user, so it did not run."},
                             {"hint", declinedHint()}};
             } else if (decision == ToolConfirmResult::UNATTENDED) {
                 // Nobody said no, so other routes stay open and nothing is remembered.
@@ -505,6 +551,8 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
 
     // 4. Execute
     try {
+        const ChildEnvScope marked(toolChildEnv_);
+        if (runObserver_) runObserver_(*tool, effectiveArgs);
         return tool->callback(effectiveArgs);
     } catch (const std::exception& e) {
         return json{{"status", "error"}, {"error", std::string("Tool execution failed: ") + e.what()}};
@@ -925,6 +973,16 @@ bool namesTarget(const json& args, const std::vector<std::string>& targets) {
     return false;
 }
 
+// Whether *text* (already collapsed and lowercased) is only a yes word.
+// Acknowledgements such as ok or sure are not approvals, so they stay out.
+bool isBareYes(const std::string& text) {
+    std::string word = text;
+    while (!word.empty() && word.back() == ' ') word.pop_back();
+    if (!word.empty() && (word.back() == '.' || word.back() == '!')) word.pop_back();
+    while (!word.empty() && word.back() == ' ') word.pop_back();
+    return word == "y" || word == "yes" || word == "yeah" || word == "yep";
+}
+
 // Whether *phrase* stands as whole words in *text*: "again" is not in "against".
 bool hasPhrase(const std::string& text, const std::string& phrase) {
     const auto wordChar = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0; };
@@ -999,25 +1057,37 @@ json notRun(const std::string& shown, const std::string& error) {
 } // namespace
 
 const char* ToolRegistry::declinedHint() {
-    return "The user declined this one call, not the tool and not the task. Do not "
-           "repeat it or reword it: the same command, script, or change to the same "
-           "file through another tool is the same call. Carry on with the task by a "
-           "different, legitimate means (another tool, a loaded skill's tool, reading "
+    return "The user declined this one call, not the tool and not the task. Say so "
+           "in plain words in your answer: you did not run it because the user said "
+           "no, not that it was denied, blocked, failed, or stopped by a GAIA rule. "
+           "Do not repeat it or reword it: the same command, script, or change to the "
+           "same file through another tool is the same call. Carry on with the task by "
+           "a different, legitimate means (another tool, a loaded skill's tool, reading "
            "the files directly), and say in your answer what you could not do. A "
            "different means never sends the declined address, file or data to another "
            "site or service. If nothing else can do the job, tell the user what you "
-           "need and why. "
+           "need and why, and ask only about this exact call: Run it now? Reply yes "
+           "and it will be put to you again, and run only if you approve it there. "
            "Describe the declined action in plain words without naming internal tool IDs.";
 }
 
 void ToolRegistry::beginTurn(const std::string& userMessage) {
+    const std::string text = detail::lowerAscii(collapseSpaces(userMessage));
+    const bool bareYes = isBareYes(text);
+    const std::string declinedKey = lastDeclinedKey_;
     declinedTargets_.clear();
     declinedCommands_.clear();
     lastDeclined_.clear();
+    lastDeclinedKey_.clear();
     if (declinedCalls_.empty()) return;
-    const std::string text = detail::lowerAscii(collapseSpaces(userMessage));
     // "Don't run it again" is not a request to run it.
     if (negatedAsk(text)) return;
+    // A bare yes lifts only the most recent decline, so that call goes
+    // to the approval card again. It never approves anything by itself.
+    if (bareYes) {
+        if (!declinedKey.empty()) declinedCalls_.erase(declinedKey);
+        return;
+    }
     bool retry = false;
     for (const char* again : {"try again", "retry", "run it", "do it", "go ahead", "again"}) {
         if (hasPhrase(text, again)) retry = true;
@@ -1037,12 +1107,14 @@ void ToolRegistry::forgetDeclinedCalls() {
     declinedTargets_.clear();
     declinedCommands_.clear();
     lastDeclined_.clear();
+    lastDeclinedKey_.clear();
     approvedCalls_.clear();
 }
 
 void ToolRegistry::noteDeclined(const std::string& tool, const json& args) {
     lastDeclined_ = shownCall(tool, args);
-    declinedCalls_[callKey(tool, args)] = lastDeclined_;
+    lastDeclinedKey_ = callKey(tool, args);
+    declinedCalls_[lastDeclinedKey_] = lastDeclined_;
     for (auto& t : targetsOf(args)) declinedTargets_.push_back(std::move(t));
     for (auto& c : commandShapes(args)) declinedCommands_.push_back(std::move(c));
     for (const auto& key : approvalKeys(tool, args)) approvedCalls_.erase(key);
@@ -1057,8 +1129,9 @@ std::optional<json> ToolRegistry::declinedRefusal(const std::string& tool, const
     if (exact != declinedCalls_.end()) {
         return notRun(exact->second,
                       "Not run, and not put to the user again: they declined this exact call (`" + exact->second +
-                          "`) earlier in this chat. Do not repeat it or reword it. Tell the user you did not "
-                          "run it because they declined it, and that they can ask you to run it again.");
+                          "`) earlier in this chat. Do not repeat it or reword it. Tell the user plainly that "
+                          "you did not run it because they said no (declined it), not that it was denied, "
+                          "blocked, or stopped by a GAIA rule, and that they can ask you to run it again.");
     }
     if (declinedTargets_.empty() && declinedCommands_.empty()) return std::nullopt;
     // A yes given earlier in this chat is not taken back by a no to something else.
@@ -1081,7 +1154,8 @@ std::optional<json> ToolRegistry::declinedRefusal(const std::string& tool, const
                   "this request (`" + lastDeclined_ + "`). That no is to this one action, whichever tool "
                   "carries it, so do not reach it with another tool, command, or script. Off-limits until "
                   "the user's next message: " + offLimits + ". Every other step is still open and asks as "
-                  "usual. Tell the user what is blocked and what you can do without it.");
+                  "usual. Tell the user plainly what you did not run because they said no and what you "
+                  "can do without it.");
 }
 
 void ToolRegistry::setConfirmCallback(ToolConfirmCallback cb) {
@@ -1137,6 +1211,24 @@ json ToolRegistry::coerceArgsToSchema(const std::vector<ToolParameter>& params,
     return out;
 }
 
+namespace {
+bool allowsNull(const json& schema) {
+    if (!schema.is_object()) return false;
+    const auto type = schema.find("type");
+    if (type != schema.end()) {
+        return type->is_array() ? std::find(type->begin(), type->end(), "null") != type->end() : *type == "null";
+    }
+    for (const char* key : {"anyOf", "oneOf"}) {
+        const auto branches = schema.find(key);
+        if (branches != schema.end() && branches->is_array() &&
+            std::any_of(branches->begin(), branches->end(), allowsNull)) {
+            return true;
+        }
+    }
+    return false;
+}
+}  // namespace
+
 std::string ToolRegistry::validateArgsAgainstSchema(
     const std::vector<ToolParameter>& params, const json& args) {
     // args should be an object (or null/missing treated as empty object)
@@ -1190,7 +1282,7 @@ std::string ToolRegistry::validateArgsAgainstSchema(
                     typeOk = true;  // accept anything
                     break;
             }
-            if (!typeOk) {
+            if (!typeOk && !(val.is_null() && allowsNull(param.schema))) {
                 return "parameter '" + param.name + "' should be " +
                        paramTypeToString(param.type) + ", got " +
                        std::string(val.type_name());

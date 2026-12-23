@@ -50,6 +50,7 @@ from gaia.eval.eval_lock import exclusive_eval
 from gaia.eval.fixture_env import SCENARIO_PORT, SCENARIO_ROOT, fixture_fingerprint
 from gaia.eval.fixture_env import from_env as fixture_env_from_env
 from gaia.eval.fixture_env import localize
+from gaia.eval.provider_fault import PROVIDER_FAULT_URL_ENV, validate_provider_fault
 from gaia.eval.scenario_backend import ScenarioBackend, validate_approve_prompts
 from gaia.eval.scorecard import NOT_RUN, SKIPPED_STATUSES
 from gaia.llm.local_only import assert_provider_permitted, cloud_blocked
@@ -558,6 +559,80 @@ def _stamp_agent_model(
         )
 
 
+def _read_session_run_status(backend_url: str, session_id: str, timeout: float = 15.0):
+    """Return the persisted ``last_run_status`` the backend stored for *session_id*.
+
+    This is the outcome ``ChatDatabase.finish_session_run`` recorded for the
+    session's last turn (``done``, ``failed`` or ``stopped``), read back
+    through the same session endpoint the provenance stamps use. Raises on
+    any transport or parse failure.
+    """
+    url = f"{backend_url.rstrip('/')}/api/sessions/{session_id}"
+    response = requests.get(url, timeout=timeout, headers=auth_headers())
+    response.raise_for_status()
+    return response.json().get("last_run_status")
+
+
+def _stamp_last_run_status(
+    result: dict,
+    scenario_data: dict,
+    backend_url: str,
+    read_session_run_status=_read_session_run_status,
+) -> None:
+    """Check the persisted outcome of the scenario's last turn, when asked.
+
+    ``setup.expect_last_run_status`` names the ``sessions.last_run_status``
+    the turn must carry. A mismatch is a measured FAIL: the turn ended some
+    other way than the scenario required. Being unable to read the status
+    back only discards a score, as in :func:`_stamp_agent_provenance`.
+    """
+    expected = (scenario_data.get("setup") or {}).get("expect_last_run_status")
+    result["last_run_status_expected"] = expected
+    result.setdefault("last_run_status_observed", None)
+    if not expected:
+        return
+    if result.get("status") in _NO_MEASUREMENT_STATUSES:
+        return
+
+    scenario_id = result.get("scenario_id", scenario_data.get("id", "<unknown>"))
+
+    def _unverifiable(reason: str) -> None:
+        message = (
+            f"{scenario_id}: expected the persisted last run status "
+            f"'{expected}' but {reason}, so the turn outcome cannot be verified."
+        )
+        if result.get("status") in ("PASS", "FAIL"):
+            result["status"] = "INFRA_ERROR"
+            result["error"] = message
+        else:
+            result.setdefault("provenance_warning", []).append(message)
+        print(f"[WARN] {message}", file=sys.stderr)
+
+    session_id = result.get("session_id")
+    if not session_id:
+        _unverifiable("the eval driver returned no session_id")
+        return
+    try:
+        observed = read_session_run_status(backend_url, session_id)
+    except Exception as e:  # transport, HTTP status, or malformed body
+        _unverifiable(
+            f"session {session_id} could not be read back from {backend_url} ({e})"
+        )
+        return
+
+    result["last_run_status_observed"] = observed
+    if observed != expected:
+        message = (
+            f"{scenario_id}: expected the persisted last run status '{expected}' "
+            f"but session {session_id} recorded last_run_status='{observed}'. "
+            "The turn did not end the way the scenario requires, so the "
+            "scenario fails on the recorded outcome, whatever the reply said."
+        )
+        result["status"] = "FAIL"
+        result["error"] = message
+        print(f"[WARN] {message}", file=sys.stderr)
+
+
 def run_agent_model(results: list, pinned_model=None):
     """The one local model a run may claim it scored, or None if it cannot say.
 
@@ -673,6 +748,24 @@ def validate_scenario(path: Path, data: dict) -> None:
     )
     if skills_absent_error:
         errors.append(skills_absent_error)
+
+    fault_error = validate_provider_fault(
+        (data.get("setup") or {}).get("provider_fault")
+    )
+    if fault_error:
+        errors.append(fault_error)
+
+    expected_run_status = (data.get("setup") or {}).get("expect_last_run_status")
+    if expected_run_status is not None and expected_run_status not in (
+        "done",
+        "failed",
+        "stopped",
+    ):
+        errors.append(
+            "setup.expect_last_run_status must be one of 'done', 'failed' or "
+            f"'stopped', got {expected_run_status!r}. It names the persisted "
+            "sessions.last_run_status the runner checks after the scenario."
+        )
 
     memory_clear = (data.get("setup") or {}).get("memory_clear")
     if memory_clear is not None and not isinstance(memory_clear, bool):
@@ -1395,6 +1488,11 @@ def _validate_turn_scores(result: dict) -> list:
     return warnings
 
 
+#: The step the app shows while it indexes a chat's attached documents; the
+#: model never chose it, so it is not one of the agent's tool calls.
+_APP_INDEX_STEP = "index_documents"
+
+
 def _aggregate_performance(result: dict, scenario_id: str) -> None:
     """Aggregate per-turn performance data into a scenario-level performance_summary.
 
@@ -1436,7 +1534,8 @@ def _aggregate_performance(result: dict, scenario_id: str) -> None:
     # for every turn whether or not the backend reported inference stats — so
     # this is available even when performance is flagged no_stats.
     tool_calls_per_turn = [
-        len(turn.get("agent_tools") or []) for turn in result.get("turns", [])
+        sum(1 for tool in (turn.get("agent_tools") or []) if tool != _APP_INDEX_STEP)
+        for turn in result.get("turns", [])
     ]
     total_tool_calls = sum(tool_calls_per_turn)
 
@@ -1964,7 +2063,8 @@ def _apply_skills_absent(scenario_data: dict) -> Optional[str]:
             f"setup.skills_absent deletes installed skills, but the eval home's "
             f"skills ({skills_root}) lead into the real home "
             f"({default_gaia_home()}). Run the category under an eval home, e.g. "
-            "`python util/run_eval_lane.py --category "
+            "`python util/run_eval_lane.py --harness-binary <path-to-gaiacpp> "
+            "--category "
             f"{scenario_data.get('category', '<category>')}`."
         )
     manager = SkillManager(user_skills_root=skills_root)
@@ -2321,6 +2421,85 @@ def _set_scripted_user(backend_url: str, commands: list) -> Optional[str]:
         return f"Scripted-user setup could not reach {backend_url}: {e}"
 
 
+def _provider_fault_value(scenario_data: dict):
+    return (scenario_data.get("setup") or {}).get("provider_fault")
+
+
+def _apply_provider_fault(scenario_data: dict) -> Optional[str]:
+    """Arm the fault proxy for this scenario's ``setup.provider_fault``.
+
+    The proxy is started by the lane harness (``util/run_eval_lane.py`` for a
+    local run, ``eval_flagship.yml`` in CI), which points the backend's
+    ``LEMONADE_BASE_URL`` at it and names it in ``GAIA_PROVIDER_FAULT_URL``.
+    Returns ``None`` once armed (or when the scenario asks for no fault), else
+    an actionable error string.
+    """
+    value = _provider_fault_value(scenario_data)
+    if value is None:
+        return None
+    malformed = validate_provider_fault(value)
+    if malformed:
+        return f"{malformed}. Fix the scenario YAML before re-running."
+    url = os.environ.get(PROVIDER_FAULT_URL_ENV, "").strip().rstrip("/")
+    if not url:
+        return (
+            f"this scenario faults the model provider ({value}), but "
+            f"{PROVIDER_FAULT_URL_ENV} is not set, so no fault proxy is "
+            "running for the backend to talk to. Run the category through "
+            "`python util/run_eval_lane.py --harness-binary <path-to-gaiacpp> "
+            "--category "
+            f"{scenario_data.get('category', '<category>')}` (or eval_flagship.yml "
+            "in CI), which starts src/gaia/eval/provider_fault.py and points "
+            "LEMONADE_BASE_URL at it."
+        )
+    try:
+        response = requests.post(
+            f"{url}/__provider_fault__/arm", json=value, timeout=10
+        )
+        response.raise_for_status()
+        armed = response.json().get("armed") is True
+    except (requests.RequestException, ValueError) as e:
+        return (
+            f"could not arm the provider fault proxy at {url} ({e}). Check "
+            "the proxy the lane harness started is still running, then re-run."
+        )
+    if not armed:
+        return (
+            f"the provider fault proxy at {url} did not confirm the fault "
+            f"for {value}; check it is the gaia.eval.provider_fault proxy "
+            "the lane harness started, then re-run."
+        )
+    return None
+
+
+def _clear_provider_fault(scenario_data: dict) -> Optional[str]:
+    """Disarm the fault proxy; ``None`` once clear or when no fault was set."""
+    if _provider_fault_value(scenario_data) is None:
+        return None
+    url = os.environ.get(PROVIDER_FAULT_URL_ENV, "").strip().rstrip("/")
+    if not url:
+        return (
+            f"{PROVIDER_FAULT_URL_ENV} is not set, so the armed fault cannot be cleared"
+        )
+    try:
+        response = requests.post(f"{url}/__provider_fault__/disarm", timeout=10)
+        response.raise_for_status()
+    except requests.RequestException as e:
+        return f"could not disarm the provider fault proxy at {url} ({e})"
+    return None
+
+
+def _setup_errored_result(scenario_id: str, error: str) -> dict:
+    return {
+        "scenario_id": scenario_id,
+        "status": "ERRORED",
+        "overall_score": None,
+        "turns": [],
+        "error": error,
+        "cost_estimate": {"turns": 0, "estimated_usd": 0.0},
+    }
+
+
 def run_scripted_scenario(
     _scenario_path,
     scenario_data,
@@ -2337,43 +2516,64 @@ def run_scripted_scenario(
 
     ``setup.decline_commands`` scripts a user who says no to those commands
     and answers no questions, then is cleared so it never leaks into the next
-    scenario.
+    scenario. ``setup.provider_fault`` arms the lane's fault proxy for the
+    scenario and disarms it afterwards for the same reason.
     """
     # A local run stages fixtures under its own folder and port (fixture_env).
     scenario_data = localize(scenario_data, *fixture_env_from_env())
     kwargs.setdefault("scenario_backend", ScenarioBackend(backend_url, scenario_data))
+    scenario_id = scenario_data["id"]
     declined = _decline_commands(scenario_data)
-    if not declined:
-        return run_scenario_subprocess(
-            _scenario_path, scenario_data, run_dir, backend_url, *args, **kwargs
-        )
-    error = _set_scripted_user(backend_url, declined)
-    if error:
-        print(f"[ERROR] {scenario_data['id']} — {error}", file=sys.stderr)
-        return {
-            "scenario_id": scenario_data["id"],
-            "status": "ERRORED",
-            "overall_score": None,
-            "turns": [],
-            "error": error,
-            "cost_estimate": {"turns": 0, "estimated_usd": 0.0},
-        }
+    if declined:
+        error = _set_scripted_user(backend_url, declined)
+        if error:
+            print(f"[ERROR] {scenario_id} - {error}", file=sys.stderr)
+            return _setup_errored_result(scenario_id, error)
+    fault_error = _apply_provider_fault(scenario_data)
+    if fault_error:
+        if declined:
+            leftover = _set_scripted_user(backend_url, [])
+            if leftover:
+                logger.error("Could not clear the scripted eval user: %s", leftover)
+        print(f"[ERROR] {scenario_id} - {fault_error}", file=sys.stderr)
+        return _setup_errored_result(scenario_id, fault_error)
+    raised = None
+    result = None
     try:
         result = run_scenario_subprocess(
             _scenario_path, scenario_data, run_dir, backend_url, *args, **kwargs
         )
-    except BaseException:
-        # The scenario's own failure is the one to surface; still try to clear.
-        leftover = _set_scripted_user(backend_url, [])
-        if leftover:
-            logger.error("Could not clear the scripted eval user: %s", leftover)
-        raise
-    cleared = _set_scripted_user(backend_url, [])
-    if cleared:
+    except BaseException as exc:
+        raised = exc
+    # The scenario's own failure is the one to surface; still try to clear.
+    fault_clear_error = _clear_provider_fault(scenario_data)
+    scripted_clear_error = _set_scripted_user(backend_url, []) if declined else None
+    if raised is not None:
+        if fault_clear_error:
+            logger.error("Could not disarm the provider fault: %s", fault_clear_error)
+        if scripted_clear_error:
+            logger.error(
+                "Could not clear the scripted eval user: %s", scripted_clear_error
+            )
+        raise raised
+    if scripted_clear_error and fault_clear_error:
+        raise RuntimeError(
+            f"Could not clear the scripted eval user after {scenario_id}: "
+            f"{scripted_clear_error}. Also could not disarm the provider "
+            f"fault ({fault_clear_error}). Later scenarios would inherit "
+            "both; restart the Agent UI backend before re-running."
+        )
+    if scripted_clear_error:
         raise RuntimeError(
             f"Could not clear the scripted eval user after "
-            f"{scenario_data['id']}: {cleared}. Later scenarios would inherit "
-            "its denials; restart the Agent UI backend before re-running."
+            f"{scenario_id}: {scripted_clear_error}. Later scenarios would "
+            "inherit its denials; restart the Agent UI backend before re-running."
+        )
+    if fault_clear_error:
+        raise RuntimeError(
+            f"Could not disarm the provider fault after {scenario_id}: "
+            f"{fault_clear_error}. Later scenarios would run against a "
+            "faulted provider; restart the Agent UI backend before re-running."
         )
     return result
 
@@ -2862,6 +3062,9 @@ def run_scenario_subprocess(
                 "verify this is a genuine architectural block and not an eval agent error",
                 file=sys.stderr,
             )
+
+    # After the re-derivation above, which would turn this FAIL back into a PASS.
+    _stamp_last_run_status(result, scenario_data, backend_url)
 
     # After overwrite, warn on turns where dimensions were missing (recompute returned -1)
     score_warnings = _validate_turn_scores(result)
@@ -3863,7 +4066,7 @@ class AgentEvalRunner:
                 f"[WARN] Developer settings force the '{forced}' tool set on every "
                 "model, so this scorecard will not compare with the committed "
                 "baseline. Set Tools for small models back to Follow the model "
-                "(Settings > Developer) to score the shipped behaviour."
+                "(Settings > Advanced) to score the shipped behaviour."
             )
 
         if audit_only:

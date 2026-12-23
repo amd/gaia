@@ -45,37 +45,13 @@
             "pages": [
               "guides/agent-ui",
               "guides/agent-ui/getting-started",
+              "guides/agent-ui/features",
               "guides/agent-ui/chat",
               "guides/agent-ui/documents",
               "guides/agent-ui/control",
               "guides/agent-ui/extend",
               "guides/agent-ui/desktop",
               "guides/agent-ui/settings"
-            ]
-          },
-          {
-            "group": "C++ Framework",
-            "pages": [
-              "cpp/setup",
-              "cpp/quickstart",
-              "cpp/overview",
-              "cpp/integration",
-              "cpp/testing",
-              "cpp/api-reference",
-              "cpp/security",
-              {
-                "group": "User Guides",
-                "pages": [
-                  "cpp/gaia-agent",
-                  "cpp/gaiacpp-reference",
-                  "cpp/gaiacpp-architecture",
-                  "cpp/gaiacpp-recipes",
-                  "cpp/health-agent",
-                  "cpp/wifi-agent",
-                  "cpp/process-agent",
-                  "cpp/custom-agent"
-                ]
-              }
             ]
           },
           {
@@ -282,6 +258,31 @@
                 ]
               }
             ]
+          },
+          {
+            "group": "C++ Framework",
+            "pages": [
+              "cpp/setup",
+              "cpp/quickstart",
+              "cpp/overview",
+              "cpp/integration",
+              "cpp/testing",
+              "cpp/api-reference",
+              "cpp/security",
+              {
+                "group": "User Guides",
+                "pages": [
+                  "cpp/gaia-agent",
+                  "cpp/gaiacpp-reference",
+                  "cpp/gaiacpp-architecture",
+                  "cpp/gaiacpp-recipes",
+                  "cpp/health-agent",
+                  "cpp/wifi-agent",
+                  "cpp/process-agent",
+                  "cpp/custom-agent"
+                ]
+              }
+            ]
           }
         ]
       },
@@ -474,6 +475,7 @@
             "pages": [
               "plans/browser-use",
               "plans/deep-research",
+              "plans/watch-along",
               "plans/cua",
               "plans/docker-containers",
               "plans/mcp-docs",
@@ -483,7 +485,8 @@
               "plans/nightly-benchmarks",
               "plans/eval-hillclimbing",
               "plans/release-train",
-              "plans/release-eval-hardening"
+              "plans/release-eval-hardening",
+              "plans/kv-cache-offload"
             ]
           },
           {
@@ -501,6 +504,7 @@
             "group": "Release Notes",
             "pages": [
               "releases/index",
+              "releases/v0.28.2",
               "releases/v0.28.1",
               "releases/v0.28.0",
               "releases/v0.27.2",
@@ -580,7 +584,7 @@
   "navbar": {
     "links": [
       {
-        "label": "v0.28.1 \u00b7 Lemonade 2026.50.3",
+        "label": "v0.28.2 \u00b7 Lemonade 2026.51.5",
         "href": "https://github.com/amd/gaia/releases"
       },
       {
@@ -611,7 +615,7 @@
       "twitter": "https://twitter.com/amd",
       "linkedin": "https://linkedin.com/company/amd"
     },
-    "copyright": "Copyright \u00a9 2024-2026 Advanced Micro Devices, Inc."
+    "copyright": "Copyright © 2024-2026 Advanced Micro Devices, Inc."
   },
   "redirects": [
     {

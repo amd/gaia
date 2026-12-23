@@ -93,6 +93,13 @@ public:
     virtual void printWarning(const std::string& message) = 0;
     virtual void printInfo(const std::string& message) = 0;
 
+    /// A warning the Agent UI shows in the reader's language: `key` names its translation and
+    /// `params` fill it, while `message` stays the English text. Default: printWarning(message).
+    virtual void printKeyedWarning(const std::string& message, const std::string& /*key*/,
+                                   const json& /*params*/) {
+        printWarning(message);
+    }
+
     // === Progress Indicators ===
     virtual void startProgress(const std::string& message) = 0;
     virtual void stopProgress() = 0;
@@ -103,6 +110,20 @@ public:
         printInfo(message);
     }
 
+    /// The last few lines the running tool's command has printed, masked as its result is,
+    /// at most four times a second while it runs. Default: nothing.
+    virtual void printToolOutput(const std::vector<std::string>& /*lines*/) {}
+
+    /// The oldest `turns` turns, about `tokens` tokens, left the model's view: folded into a
+    /// summary, or `lost`. A UI keeps the line in the chat. Default: a warning when lost, else info.
+    virtual void printHistoryCut(const std::string& message, int /*turns*/, long /*tokens*/, bool lost) {
+        if (lost) {
+            printWarning(message);
+        } else {
+            printInfo(message);
+        }
+    }
+
     /// The model is still reasoning and has written `words` words of it so far. Sent every
     /// few seconds, so a long think is not silence. Default: nothing.
     virtual void printReasoningProgress(size_t /*words*/) {}
@@ -111,9 +132,11 @@ public:
     virtual void printReasoningDelta(const std::string& /*piece*/) {}
 
     /// The text a tool call will save, as written so far while the model is still writing
-    /// the call. `target` is the file it is for, "" while that is not known. Default: nothing.
+    /// the call. `target` is the file it is for, "" while that is not known. `append` is true
+    /// when the write adds to the end of that file, so `text` is only the new part.
+    /// Default: nothing.
     virtual void printToolDraft(const std::string& /*tool*/, const std::string& /*text*/,
-                                const std::string& /*target*/) {}
+                                const std::string& /*target*/, bool /*append*/ = false) {}
 
     // === Completion Methods ===
     virtual void printFinalAnswer(const std::string& answer,

@@ -12,7 +12,7 @@ import json
 import logging
 import os
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Dict, List, Literal, Union
 
@@ -26,7 +26,7 @@ from gaia.llm.hybrid import is_hybrid_model
 from gaia.llm.lemonade_client import cloud_model_provider
 from gaia.llm.surface_hints import AGENT_UI_SETUP_HINT
 
-from .. import answer_retry, followups
+from .. import answer_retry, chat_icons, followups
 from .. import permissions as session_permissions
 from .. import session_environment
 from .._chat_helpers import (
@@ -56,6 +56,7 @@ from ..models import (
     UpdateSessionRequest,
     WireModel,
 )
+from ..replaced_turns import memory_turns
 from ..run_manager import run_manager
 from ..security import (
     allowed_device,
@@ -421,9 +422,11 @@ async def _note_device_grants(
 async def session_events(request: Request):
     """SSE stream for system-level session events (activation etc.).
 
-    Frontend subscribes on mount; events are emitted by activate_session().
-    Event shape: {"type": "set_active_session", "session_id": "<id>"}. The
-    PC also gets the events :func:`emit_pc_event` sends.
+    Frontend subscribes on mount. activate_session() emits
+    {"type": "set_active_session", "session_id": "<id>"}; remove_session()
+    emits {"type": "session_deleted", "session_id": "<id>"} so a window with
+    that chat open leaves it. The PC also gets the events :func:`emit_pc_event`
+    sends.
     """
     from fastapi.responses import StreamingResponse
 
@@ -500,6 +503,23 @@ async def get_session(session_id: str, db: ChatDatabase = Depends(get_db)):
     return await _session_response(db, session)
 
 
+def _check_icon(request: UpdateSessionRequest) -> None:
+    """400 for an icon or hue the chat list can't draw."""
+    if request.icon_hue is not None and request.icon in (None, "auto"):
+        raise HTTPException(
+            status_code=400, detail="icon_hue needs the icon it colours: send icon too."
+        )
+    for value, field, known in (
+        (request.icon, "icon", ("auto", *chat_icons.ICONS)),
+        (request.icon_hue, "icon_hue", chat_icons.HUES),
+    ):
+        if value is not None and value not in known:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unknown {field} '{value}'. Use one of: {', '.join(known)}.",
+            )
+
+
 @router.put("/api/sessions/{session_id}", response_model=SessionResponse)
 async def update_session(
     session_id: str,
@@ -509,6 +529,7 @@ async def update_session(
 ):
     """Update session title, system prompt, or linked documents."""
     _reject_unknown_agent_type(request.agent_type)
+    _check_icon(request)
     if (
         request.agent_type is not None
         or request.device is not None
@@ -562,6 +583,8 @@ async def update_session(
         session_id,
         title=request.title,
         title_is_custom=title_is_custom,
+        icon=request.icon,
+        icon_hue=request.icon_hue,
         system_prompt=request.system_prompt,
         document_ids=request.document_ids,
         private=request.private,
@@ -582,11 +605,13 @@ def _end_sidecar_session(session_id: str, agent_type: str) -> None:
     gone, so a failure is logged, not raised: the sidecar still closes the
     session once it idles out.
     """
+    import requests
+
     from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
 
     from ..sidecar import daemon_client
     from ..sidecar.profiles import end_session_supported, profile_for
-    from ..sidecar.proxy import SidecarTimeoutError
+    from ..sidecar.proxy import END_SESSION_TIMEOUT, SidecarTimeoutError
 
     profile = profile_for(agent_type)
     if profile is None or profile.min_end_session_api_version is None:
@@ -594,9 +619,16 @@ def _end_sidecar_session(session_id: str, agent_type: str) -> None:
     agent = profile.display_name
     try:
         handle = daemon_client.running_handle(profile.agent_id)
-        if handle is None or not end_session_supported(profile, handle.api_version):
+        if handle is None:
             return
-        handle.proxy().end_session(session_id)
+        proxy = handle.proxy(timeout=END_SESSION_TIMEOUT)
+        # gaiacpp's contract version is older than the route, so it lists it apart.
+        if not (
+            end_session_supported(profile, handle.api_version)
+            or proxy.capabilities().get("end_session") is True
+        ):
+            return
+        proxy.end_session(session_id)
     except SidecarHTTPError as e:
         if e.status_code == 404:  # the sidecar never had this chat
             return
@@ -610,7 +642,7 @@ def _end_sidecar_session(session_id: str, agent_type: str) -> None:
             _log_unended(logger.error, session_id, agent, "the agent refused", e)
     except SidecarTimeoutError as e:
         _log_unended(logger.warning, session_id, agent, "it did not answer", e)
-    except SidecarError as e:
+    except (SidecarError, requests.exceptions.RequestException) as e:
         _log_unended(logger.error, session_id, agent, "the call failed", e)
 
 
@@ -654,7 +686,12 @@ async def remove_session(app, db: ChatDatabase, session: dict) -> bool:
         uploads = db.session_upload_hashes(session_id)
         if not db.delete_session(session_id):
             return False
+        # Every window closes the chat if it has it open, instead of waiting on its list poll.
+        await _system_emitter.emit(
+            {"type": "session_deleted", "session_id": session_id}
+        )
         session_locks.pop(session_id, None)
+        app.state.document_locks.pop(session_id, None)
         evict_session_agent(session_id)
         forget_relayed_context(session_id)
         session_permissions.forget_session(session_id)
@@ -776,12 +813,6 @@ async def get_messages(
     )
 
 
-def _stored_time(stamp: str) -> datetime:
-    """A message's stored time; the database's own default is naive UTC."""
-    dt = datetime.fromisoformat(stamp)
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
-
-
 async def _forget_deleted_turns(
     db: ChatDatabase, session_id: str, message_id: int, and_below: bool
 ) -> None:
@@ -790,18 +821,9 @@ async def _forget_deleted_turns(
     First, like a chat delete, so a failure leaves the messages in place to
     delete again rather than gone from the chat but still searchable.
     """
-    from gaia.agents.base.memory import MemoryMixin
-
-    # A question with no saved answer has no turn end to match against.
-    turns = [
-        (
-            m["role"],
-            [MemoryMixin._mask_credentials(m["content"] or ""), m["content"] or ""],
-            _stored_time(m["turn_ended_at"]),
-        )
-        for m in db.get_conversation_messages(session_id, message_id, and_below)
-        if m["turn_ended_at"]
-    ]
+    turns = memory_turns(
+        db.get_conversation_messages(session_id, message_id, and_below)
+    )
     if not turns:
         return
     try:
@@ -846,8 +868,8 @@ async def delete_messages_from(
 ):
     """Delete a message and all subsequent messages in the session.
 
-    Used by the "resend" feature: removes the target user message and
-    everything below it so the conversation can be replayed.
+    To ask a question again, send it with ``replace_from`` instead: that keeps
+    these messages until the new answer has arrived.
     """
     session = db.get_session(session_id)
     if not session:
@@ -940,8 +962,14 @@ async def export_session(
 
         content = "\n".join(lines)
         return {"content": content, "format": "markdown"}
+    icon = chat_icons.icon_of(session)
     return {
-        "session": {**session, "effective_model": effective_model},
+        "session": {
+            **session,
+            "effective_model": effective_model,
+            "icon": icon.name,
+            "icon_hue": icon.hue,
+        },
         "messages": messages,
         "format": "json",
     }

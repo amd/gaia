@@ -232,9 +232,16 @@ function openLog({ truncate = false } = {}) {
       // rotating again (preserving the original failure log for bug reports).
       logRotatedThisSession = true;
     }
-    logStream = fs.createWriteStream(LOG_FILE, {
+    const stream = fs.createWriteStream(LOG_FILE, {
       flags: "a",  // always append now (rotation handled above)
     });
+    // The file opens asynchronously, so EPERM arrives here, not in the catch below.
+    stream.on("error", (err) => {
+      // eslint-disable-next-line no-console
+      console.error(`[backend-installer] Could not write log ${LOG_FILE}:`, err.message);
+      if (logStream === stream) logStream = null;
+    });
+    logStream = stream;
     log(`──── backend-installer opened (${new Date().toISOString()}) ────`);
     log(`platform=${process.platform} arch=${process.arch} node=${process.version}`);
   } catch (err) {
@@ -1208,7 +1215,7 @@ async function runPreChecks(opts = {}) {
 // ── uv install ───────────────────────────────────────────────────────────────
 
 class InstallError extends Error {
-  constructor(message, { stage, code, suggestion, reason, lockedFiles, keepState } = {}) {
+  constructor(message, { stage, code, suggestion, reason, lockedFiles, keepState, stderr } = {}) {
     super(message);
     this.name = "InstallError";
     this.stage = stage || null;
@@ -1217,6 +1224,8 @@ class InstallError extends Error {
     this.reason = reason || null;
     // The files another program held open, for main to find who holds them.
     this.lockedFiles = lockedFiles || null;
+    // What the failed `gaia` wrote, which may name a damaged file (damaged-file.cjs).
+    this.stderr = stderr || null;
     // Nothing was touched, so the recorded state still holds.
     this.keepState = Boolean(keepState);
   }
@@ -1760,7 +1769,7 @@ async function refreshAgent(gaiaBin, opts = {}) {
   if (result.code !== 0) {
     throw new InstallError(
       lastLine ? lastLine.replace(/^Error:\s*/, "") : `The GAIA agent update exited ${result.code}.`,
-      { stage: STAGES.AGENT_REFRESH, code: result.code }
+      { stage: STAGES.AGENT_REFRESH, code: result.code, stderr: result.stderr }
     );
   }
   setState(STATES.READY, { version, installedVersion: getInstalledVersion(gaiaBin) });

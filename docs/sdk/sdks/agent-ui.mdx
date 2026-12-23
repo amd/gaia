@@ -379,6 +379,8 @@ class UpdateSessionRequest(BaseModel):
     """PUT /api/sessions/{session_id}"""
     title: Optional[str] = None
     system_prompt: Optional[str] = None
+    icon: Optional[str] = None              # an icon name, or "auto" to let GAIA pick
+    icon_hue: Optional[str] = None          # needs icon; omitted = the icon's own hue
 
 class SessionResponse(BaseModel):
     """Returned by session endpoints."""
@@ -403,6 +405,9 @@ class SessionResponse(BaseModel):
     unread: bool = False                    # a turn finished since the chat was last opened
     last_run_status: Optional[str] = None   # "done" | "failed" | "stopped"
     kind: str = "chat"                      # "chat" | "eval" | "scheduled"
+    icon: str = "chat"                      # drawn beside the title in the chat list
+    icon_hue: str = "neutral"
+    icon_is_custom: bool = False            # the user picked it, so GAIA leaves it alone
 
 class SessionListResponse(BaseModel):
     sessions: List[SessionResponse]
@@ -418,6 +423,7 @@ class ChatRequest(BaseModel):
     message: str
     document_ids: Optional[List[str]] = None
     stream: bool = True   # SSE streaming by default
+    replace_from: Optional[int] = None  # id of the question this one asks again
 
 class ChatResponse(BaseModel):
     """Non-streaming response from POST /api/chat/send."""
@@ -447,6 +453,8 @@ class MessageResponse(BaseModel):
     created_at: str
     rag_sources: Optional[List[SourceInfo]] = None
     agent_steps: Optional[List[AgentStepResponse]] = None
+    retry_of: Optional[int] = None  # on a repeated question whose earlier answer was kept
+    no_answer: bool = False         # the reply is only a refusal, an error or a stop
 
 class MessageListResponse(BaseModel):
     messages: List[MessageResponse]
@@ -785,7 +793,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     }
     ```
 
-    **Response (400):** the model cannot be pulled — it is hosted on a gateway (no weights to download), it is a `user.` model GAIA has no checkpoint and recipe for and Lemonade doesn't list either, or Lemonade's model list couldn't be read to check such a model (`detail` asks the user to try again). A `user.` model Lemonade already lists is pulled by name instead. `detail` says which case applies, and for an unknown model tells the user to add it from its Hugging Face link: **Settings > Agent & model > Add a model from Hugging Face** in the Agent UI, or `/provider` → **Local** → `ctrl+a` in the terminal app. The Agent UI shows `detail` next to the Download button that was pressed.
+    **Response (400):** the model cannot be pulled — it is hosted on a gateway (no weights to download), it is a `user.` model GAIA has no checkpoint and recipe for and Lemonade doesn't list either, or Lemonade's model list couldn't be read to check such a model (`detail` asks the user to try again). A `user.` model Lemonade already lists is pulled by name instead. `detail` says which case applies, and for an unknown model tells the user to add it from its Hugging Face link: **Settings > Models > Model provider > Add a model from Hugging Face** in the Agent UI, or `/provider` → **Local** → `ctrl+a` in the terminal app. The Agent UI shows `detail` next to the Download button that was pressed.
   </Accordion>
 
   <Accordion title="POST /api/system/download-progress/dismiss">
@@ -856,7 +864,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
   </Accordion>
 
   <Accordion title="POST /api/system/warm-up">
-    Read a new chat's system prompt and tool schemas into Lemonade's prompt cache, so the first message doesn't wait on them. The UI calls this when a new chat opens, and with `?fresh=true` when the user presses **Try again** on a picked model that failed to load. Only one warm-up runs at a time, a repeat within 30 s of a finished one does nothing, and none starts while a streamed chat turn runs; a fresh request made then starts once no turn is running. Cloud models and models that aren't downloaded are skipped, so it never starts a download or a paid request. When the GAIA agent runs in its daemon sidecar (a Hub install), the model is loaded but the prompt is not read, since the sidecar reads its own. It is skipped on a PC with under 24 GB of RAM, where the model loads with the first message instead, and before first-run setup has finished, when it would load a model setup didn't pick. A chat turn on the model being warmed waits for the warm-up and reuses what it cached; a turn on any other model, local or cloud, stops it, so the warm-up never loads over the turn's model. A local turn that arrives while the warm-up is loading its model waits for that load to finish first, since it can't be interrupted and holds the memory the turn's own load needs. An NPU (FastFlowLM) model is only loaded, not primed: FastFlowLM reuses a prompt only when the next request continues it, so the first message reads the prompt either way. A fresh request (a model pick, or `?fresh=true`) skips the 30 s debounce, and one made while a warm-up runs starts as soon as that one ends, stopping it first when it is loading a different model. Returns the warm-up state, with the `model` it loads and its `device` (`npu`, `gpu` or `cpu`) once known. `GET /api/system/warm-up` returns the same state without starting one, and `GET /api/system/status` carries it as `warm_up`.
+    Read a new chat's system prompt and tool schemas into Lemonade's prompt cache, so the first message doesn't wait on them. The UI no longer calls it when a new chat opens, so opening the app loads no model; it calls it with `?fresh=true` when the user presses **Try again** on a picked model that failed to load, and the backend starts one when a model is picked. Only one warm-up runs at a time, a repeat within 30 s of a finished one does nothing, and none starts while a streamed chat turn runs; a fresh request made then starts once no turn is running. Cloud models and models that aren't downloaded are skipped, so it never starts a download or a paid request. When the GAIA agent runs in its daemon sidecar (a Hub install), the model is loaded but the prompt is not read, since the sidecar reads its own. It is skipped on a PC with under 24 GB of RAM, where the model loads with the first message instead, and before first-run setup has finished, when it would load a model setup didn't pick. A chat turn on the model being warmed waits for the warm-up and reuses what it cached; a turn on any other model, local or cloud, stops it, so the warm-up never loads over the turn's model. A local turn that arrives while the warm-up is loading its model waits for that load to finish first, since it can't be interrupted and holds the memory the turn's own load needs. An NPU (FastFlowLM) model is only loaded, not primed: FastFlowLM reuses a prompt only when the next request continues it, so the first message reads the prompt either way. A fresh request (a model pick, or `?fresh=true`) skips the 30 s debounce, and one made while a warm-up runs starts as soon as that one ends, stopping it first when it is loading a different model. Returns the warm-up state, with the `model` it loads and its `device` (`npu`, `gpu` or `cpu`) once known. `GET /api/system/warm-up` returns the same state without starting one, and `GET /api/system/status` carries it as `warm_up`.
 
     **Response:**
     ```json
@@ -1007,20 +1015,27 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
   </Accordion>
 
   <Accordion title="PUT /api/sessions/{session_id}">
-    Update session title or system prompt.
+    Update session title, system prompt or icon.
 
     **Request:**
     ```json
     {
-      "title": "Sprint 42 Review"
+      "title": "Sprint 42 Review",
+      "icon": "travel",
+      "icon_hue": "moss"
     }
     ```
+
+    `icon` and `icon_hue` take the names in `ICONS` and `HUES` in
+    `src/gaia/ui/chat_icons.py`; `"icon": "auto"` hands the choice back to GAIA.
+    An unknown name, or an `icon_hue` sent without an icon or with `"auto"`, is a
+    **400** that says what is accepted.
 
     Changing `agent_type`, `device`, or `mail_provider` while a chat turn is running on the session returns **409**; retry once the turn finishes. Renames are accepted mid-turn. A `title` longer than 200 characters is a **422**; the Agent UI's rename box stops at 200.
   </Accordion>
 
   <Accordion title="DELETE /api/sessions/{session_id}">
-    Delete a session and all its messages (cascading delete), and its conversation turns and tool history in memory. Facts learned from it are kept. If a chat turn is running on the session, it is stopped and the request returns once that turn has finished. If the memory rows can't be removed, it returns **500** and the session is left in place, so the delete can be retried.
+    Delete a session and all its messages (cascading delete), and its conversation turns and tool history in memory. Facts learned from it are kept. If a chat turn is running on the session, it is stopped and the request returns once that turn has finished. If the memory rows can't be removed, it returns **500** and the session is left in place, so the delete can be retried. Once the row is gone it emits `session_deleted` on `/api/sessions/events`, so a window with the chat open leaves it.
   </Accordion>
 
   <Accordion title="GET /api/sessions/{session_id}/messages">
@@ -1052,8 +1067,11 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
   </Accordion>
 
   <Accordion title="GET /api/sessions/events">
-    SSE stream of system-level session events (e.g. `set_active_session`) —
-    the frontend subscribes on mount.
+    SSE stream of system-level session events — the frontend subscribes on
+    mount. `set_active_session` asks the window to show a chat;
+    `session_deleted` says a chat is gone (deleted by any caller, or by
+    retention), and a window with it open moves to the chat with the latest
+    activity or to a new chat. Both carry `session_id`.
   </Accordion>
 
   <Accordion title="POST /api/sessions/{session_id}/activate">
@@ -1344,6 +1362,13 @@ Deleting a chat deletes its copies.
     }
     ```
 
+    To ask a question again, send `replace_from` with the id of that user
+    message (**404** if this chat has no such user message). That message and
+    everything after it leave the chat while the turn runs, and are removed for
+    good only when the new answer finishes. If the turn is refused, fails, is
+    stopped, or the server closes, they come back with the same ids, and the
+    repeated question carries `retry_of`.
+
     **Streaming response** (SSE events):
 
     When `stream: true`, the server returns a `text/event-stream` response. Each line follows the SSE format `data: <JSON>`. The `SSEOutputHandler` ([`src/gaia/ui/sse_handler.py`](https://github.com/amd/gaia/blob/main/src/gaia/ui/sse_handler.py)) bridges agent console events to the following typed events:
@@ -1354,16 +1379,16 @@ Deleting a chat deletes its copies.
     |------------|--------|-------------|
     | `thinking` | `content` (string) | Agent reasoning or progress message. Emitted when the agent starts processing, thinks through a problem, or begins a long-running operation. |
     | `step` | `step` (int), `total` (int), `status` (string) | Agent step progress. `step` is the current step number, `total` is the step limit, and `status` is `"started"`. |
-    | `status` | `status` (string), `message` (string) | General status update. `status` is one of `"working"`, `"complete"`, `"warning"`, or `"info"`. May also include `steps` (int) and `elapsed` (number) when `status` is `"complete"`. |
+    | `status` | `status` (string), `message` (string) | General status update. `status` is one of `"working"`, `"complete"`, `"warning"`, or `"info"`. May also include `steps` (int) and `elapsed` (number) when `status` is `"complete"`. A gated call that ran without asking adds `auto_approved` (`{action?, mode}`, `mode` being `"full_access"` or `"accept_edits"`): the Agent UI marks the running call's step with it instead of showing `message` as a row, and the saved step keeps it as `autoApproved`. |
     | `commentary` | `content` (string) | The text the model streamed since the last tool call, sent just before the next `tool_start`. Those `chunk` events narrated the call rather than answering, so a client moves the text out of the answer and shows it as a note in the turn. Only sent when the text is not empty; the saved turn keeps it as a step of type `commentary`. |
-    | `plan` | `steps` (string[]), `step_narrations` (string[]), `current_step` (int or null) | Agent execution plan, re-sent before each step it executes. `steps` names each planned tool call with its arguments; `step_narrations` is the same list as one plain line per step (e.g. `"Reading file: notes.txt"`). `current_step` is the zero-based index of the step being executed. |
+    | `plan` | `steps` (string[]), `step_narrations` (string[]), `current_step` (int or null) | Agent execution plan, re-sent before each step it executes. `steps` names each planned tool call with its arguments; `step_narrations` is the same list as one plain line per step (e.g. `"Reading file: notes.txt"`). `current_step` is the zero-based index of the step being executed. A stage list from `update_plan` adds `stage_statuses` (string[], each `"pending"`, `"in_progress"` or `"completed"`), and the app draws it as the turn's checklist; on gaiacpp the relay derives them from `current_step`. |
 
     **Tool Execution**
 
     | Event type | Fields | Description |
     |------------|--------|-------------|
-    | `tool_start` | `tool` (string), `detail` (string), `narration` (string) | Tool invocation started. `tool` is the tool function name (e.g., `"query_documents"`, `"search_file"`). `detail` is a human-readable description of the operation. `narration` is what the call does in plain words (`"Searching your documents"`). An MCP tool adds `mcp_server` (its `mcp_servers.json` key), `mcp_server_label` (the connector's name, e.g. `"Git"`) and `mcp_tool` (the server's own tool name, e.g. `"git_log"`). |
-    | `tool_args` | `tool` (string), `args` (object), `detail` (string), `narration` (string) | Tool arguments. Every call the agent loop makes sends one after its `tool_start` and before the tool runs; a `tool_start` from outside the loop, such as document indexing or a shell command's progress line, may come without one. `args` is the raw arguments dict passed to the tool, `{}` for a tool called with no arguments. `detail` is a formatted human-readable summary of the arguments, one `key: value` per line when there are more than two or a value holds a list; for a call with no arguments it repeats the `tool_start` `detail`. `narration` repeats the call's plain line with its main argument (`"Searching your documents: database init"`). |
+    | `tool_start` | `tool` (string), `detail` (string), `narration` (string) | Tool invocation started. `tool` is the tool function name (e.g., `"query_documents"`, `"search_file"`). `detail` is a human-readable description of the operation. `narration` is what the call does in plain words (`"Searching your documents"`). For a shell command or `run_python` it is the model's `description` argument when it gave one, else GAIA's reading of the command (`"Listing files in src"`, `"Checking git history and 2 more steps"`); `model_title: true` marks the model's own words, which the UI shows as written rather than translating. The exact command stays in `args` and the step's command output. An MCP tool adds `mcp_server` (its `mcp_servers.json` key), `mcp_server_label` (the connector's name, e.g. `"Git"`) and `mcp_tool` (the server's own tool name, e.g. `"git_log"`). |
+    | `tool_args` | `tool` (string), `args` (object), `detail` (string), `narration` (string) | Tool arguments. Every call the agent loop makes sends one after its `tool_start` and before the tool runs; a `tool_start` from outside the loop, such as document indexing or a shell command's progress line, may come without one. `args` is the raw arguments dict passed to the tool, `{}` for a tool called with no arguments. `detail` is a formatted human-readable summary of the arguments, one `key: value` per line when there are more than two or a value holds a list; for a call with no arguments it repeats the `tool_start` `detail`. `narration` repeats the call's plain line with its main argument (`"Searching your documents: database init"`), and carries `model_title` like `tool_start`. |
     | `draft` | `tool` (string), `text` (string), `target` (string, optional) | A tool call's text so far, while the model is still writing the call. Each event carries the whole text written up to then, at most four a second. `target` is the absolute path of the file the text is for, sent by `write_file` and `write_markdown_file` once the path argument is complete; the document pane shows the text under that file until the tool's `tool_result` arrives. Only models that make native tool calls through Lemonade send drafts. The native agent (`gaiacpp`) sends them for its `file_write`, which arrives here as `write_file`. |
     | `tool_end` | `success` (boolean) | Tool invocation completed. |
     | `tool_result` | `title` (string or null), `summary` (string), `success` (boolean), `status` (string, optional), `result_data` (object or null), `command_output` (object or null), `file_path` / `image_path` (string, optional) | Tool result with structured data. `summary` is a human-readable result. `status` is the tool's own outcome word when its result had one (`"skipped"` when a private chat saved nothing to memory). `result_data` contains typed results (see below). `command_output` contains shell command output (see below). `file_path` and `image_path` are the resolved path a tool wrote, when its result names one. An MCP tool that returned text adds `mcp_output` (`{text, truncated}`, the text capped at 16,000 characters), and `summary` is then its first line. |
@@ -1403,7 +1428,7 @@ Deleting a chat deletes its copies.
 
     | Event type | Fields | Description |
     |------------|--------|-------------|
-    | `done` | `message_id` (int), `content` (string), `turn_summary` (object, optional), `failed` (bool, optional), `failure` (string, optional) | Signals the end of the stream. `message_id` is the database ID of the saved assistant message. `content` is the full response text. `turn_summary` is the turn's sources and data flow (below); it is also saved with the message and returned by the messages endpoint. `failed` marks a turn a model failure ended, and `content` then says why; the saved message carries it too. `failure` names a cause the app can fix: `model_server_down` when the local model server took no connection (cloud models go through it too). |
+    | `done` | `message_id` (int), `content` (string), `turn_summary` (object, optional), `failed` (bool, optional), `failure` (string, optional) | Signals the end of the stream. `message_id` is the database ID of the saved assistant message. `content` is the full response text. `turn_summary` is the turn's sources and data flow (below); it is also saved with the message and returned by the messages endpoint. `failed` marks a turn a model failure ended, and `content` then says why; the saved message carries it too. `failure` names a cause the app can fix: `model_server_down` when the local model server took no connection (cloud models go through it too), `reply_cut` when the reply broke off part-way (`content` is then the text already written, plus a sentence saying so) or a cloud provider dropped the connection, even before any text. |
 
     **Example stream** showing a typical multi-step interaction:
     ```
@@ -1455,13 +1480,36 @@ Deleting a chat deletes its copies.
     {
       "session_ids": ["a", "b"],
       "queued": ["b"],
-      "awaiting_user": {"a": "permission"}
+      "awaiting_user": {"a": "permission"},
+      "activity": {
+        "a": {
+          "elapsed_ms": 64000,
+          "step": {"kind": "tool", "tool": "write_file", "narration": "Writing file: tides.svg"},
+          "ask": {"tool": "write_file", "narration": "Writing file: tides.svg"}
+        },
+        "b": {"elapsed_ms": 4000}
+      }
     }
     ```
 
     `queued` lists chats waiting for the model, next to run first.
     `awaiting_user` maps a chat paused on the user to `permission` or
-    `question`.
+    `question`. `activity` says what each chat is doing:
+
+    | Field | Meaning |
+    |---|---|
+    | `elapsed_ms` | How long the turn has run, any wait in line included. |
+    | `step` | The step under way; left out while unknown, so show only "Working". |
+    | `step.kind` | `thinking`, `writing`, `tool` or `status`. |
+    | `step.tool`, `step.narration`, `step.detail` | The call, and the call in plain English. |
+    | `step.mcp_server`, `step.mcp_server_label`, `step.mcp_tool` | Set for a connector's tool. |
+    | `step.model_title` | `true` when `narration` is the model's own words. |
+    | `step.status` | The latest progress line; the whole step when `kind` is `status`. |
+    | `ask` | Only while paused: `question`, or the call to approve as `tool` and `narration` (with `model_title`), plus `path_kind` (`file` or `folder`) for a folder-access request. |
+
+    Texts are cut at 200 characters. A chat still titled "New Chat" may be one GAIA
+    left unnamed to keep a private fact out of the list, so a list should show its
+    state and time but not its `step` or `ask` text.
   </Accordion>
 
   <Accordion title="GET /api/chat/attach">
@@ -1539,7 +1587,16 @@ Deleting a chat deletes its copies.
     `measurement_failed`, with the agent's words in `reason_detail` (absent
     when the agent never reports a measurement, coded `not_reported`); an
     older UI shows `reason` as sent. A streaming
-    turn sends estimates of the same numbers as a `context_usage` event.
+    turn sends estimates of the same numbers as a `context_usage` event, and
+    one more after every model call. When Lemonade counted the chat's latest
+    request (`x_lemonade_context`), `measured` carries its count and `used` is
+    that total, prompt plus reply with any thinking sent back, against the
+    `window` one request gets on the server; the parts are estimates fitted to
+    it, with `thinking` and `other` (what the estimate cannot itemize) beside
+    them. With `gaiacpp` on an online model the count is the provider's
+    (`measured.source` is `provider`, not `lemonade`), against the window GAIA
+    runs that model at. It stays until the next request, or until the chat's model or window
+    changes.
   </Accordion>
 
   <Accordion title="GET /api/chat/context-fit/{session_id}">
@@ -1584,7 +1641,10 @@ Deleting a chat deletes its copies.
     `kv_cache_gb` and `free_gb`. `latest_message_id` is the newest answer, so
     a client can tell when it has no record. A value nobody measured is
     `null`, never 0: token totals are `null` unless every model call reported
-    them. Turns answered before
+    them. A writing speed needs a model call that wrote at least 16 tokens over at
+    least 0.25 seconds, and a reading speed one that read at least 256 new
+    tokens; otherwise the speed is `null` and `unknown` holds the reason under
+    its name. Turns answered before
     this existed have no entry.
   </Accordion>
 
@@ -1653,8 +1713,9 @@ Deleting a chat deletes its copies.
     set to `corrupted`, `encrypted`, `empty` (no text), `empty_file` (nothing
     to index) or `unsupported_workbook` (a legacy `.xls` or password-protected
     workbook) when retrying can't help until the file is fixed, or to
-    `model_server_down` / `model_server_busy` when the file is fine and the
-    model server didn't answer, so Retry works once it does.
+    `model_server_down` / `model_server_busy` / `model_server_failed` when
+    the file is fine and the model server didn't answer or stopped mid-file,
+    so Retry works once it does.
 
     **Errors:** 400 with `detail.status: "is_folder"` when the path is a folder
     (index it with `index-folder`); 400 for a file type GAIA doesn't index; 404
@@ -1803,12 +1864,6 @@ Deleting a chat deletes its copies.
     on), the same files the agent's read tools refuse.
   </Accordion>
 
-  <Accordion title="GET /api/files/image">
-    Stream an image file from the filesystem for display in the UI. **403**
-    for files that hold credentials or keys, the same rule as
-    `GET /api/files/preview`.
-  </Accordion>
-
   <Accordion title="GET /api/media/{kind}/{name}">
     Serve an image (`kind=image`) or audio file (`kind=audio`) GAIA generated,
     for the chat's inline `image` and `audio` cards. `name` must be one plain
@@ -1841,15 +1896,6 @@ server connector lives under [Connectors](#connectors) — `mcp_server` is one
 of that router's connector types.
 
 <AccordionGroup>
-  <Accordion title="GET /api/mcp/servers">
-    List configured MCP servers (from `~/.gaia/mcp_servers.json`) and their
-    enabled state.
-  </Accordion>
-
-  <Accordion title="GET /api/mcp/servers/{name}/tools">
-    List tools exposed by a specific MCP server (opens a transient connection).
-  </Accordion>
-
   <Accordion title="GET /api/mcp/status">
     Runtime MCP client status from the most recent chat session — connected
     servers, aggregate tool count, last-error details.
@@ -1971,7 +2017,9 @@ agent at once, so they take effect on its next step.
   <Accordion title="GET /api/sessions/{session_id}/artifacts">
     The documents this chat wrote that the document pane can show: `.md`,
     `.markdown`, `.mdx` and `.txt` files from the chat's outputs that are still
-    on disk, newest first.
+    on disk, newest first. A document the routes below would refuse with
+    `symlink`, `outside` or `protected` is left out, so the pane never opens it
+    on its own.
 
     ```json
     {
@@ -2005,10 +2053,27 @@ agent at once, so they take effect on its next step.
 
     Refusals carry `detail.status`: `not_in_chat` or `gone` (**404**),
     `symlink` (**400**), `protected` or `outside` (**403**), `too_large`
-    (**413**, over 1 MB) and `not_text` (**415**). `outside` means the file is
-    neither under the document roots (home and `GAIA_DOCUMENT_ROOTS`) nor in a
-    folder this chat was given, so a document GAIA wrote on another drive the
-    chat may use still opens.
+    (**413**, over 1 MB) and `not_text` (**415**). A document the chat wrote
+    opens wherever it is, including outside its folders (Full access, or a write
+    allowed for this chat alone), and stays open after a folder is taken away
+    from the chat. A file counts once the chat changed it: a finished write, or
+    a turn that ended with the file changed. `outside` means the file is neither under the
+    document roots (home and `GAIA_DOCUMENT_ROOTS`) nor in a folder this chat
+    was given, and a folder on its path is a link or junction, which could now
+    point somewhere other than where the chat wrote.
+  </Accordion>
+
+  <Accordion title="GET /api/sessions/{session_id}/artifacts/previews">
+    The first lines of several of the chat's documents, for the small pages in a
+    file group. Query: `path`, repeated, at most 50.
+
+    ```json
+    {"items": [{"path": "C:\\work\\plan.md", "status": "ok", "text": "# Plan\n..."}]}
+    ```
+
+    At most the first 2 KB of each file is read. A file that can't be shown has an
+    empty `text` and, in `status`, `gone`, `not_in_chat`, or the reason
+    `artifacts/content` would give; it never fails the others.
   </Accordion>
 
   <Accordion title="PUT /api/sessions/{session_id}/artifacts/content">
@@ -2213,7 +2278,9 @@ one else's:
     Returns the status. **409** with `detail` `{"code", "message"}` when it
     can't: `port_in_use` (on macOS also when another program holds the port on
     just one of the PC's addresses), `unsafe_folder` (someone else can reach
-    `~/.gaia/devices`; use Reset pairing), `certificate` or `start_failed`.
+    `~/.gaia/devices`; use Reset pairing), `certificate` or `start_failed`
+    (also when the list of paired devices is damaged; GAIA leaves the file alone
+    until you use Reset pairing).
     PC-only.
   </Accordion>
 
@@ -2313,6 +2380,7 @@ one else's:
       "approved": true,
       "always": false,
       "everywhere": false,
+      "changes": false,
       "confirm_id": "6f1c…"
     }
     ```
@@ -2322,7 +2390,9 @@ one else's:
     keeps that grant for every chat instead, across restarts, in
     `~/.gaia/always_allow.json` (`GAIA_ALWAYS_ALLOW_FILE` moves it); it is saved
     before the answer goes out, and dropped again if the prompt was no longer
-    waiting. `confirm_id` echoes the prompt being answered.
+    waiting. `changes: true` (with `always`) gives the prompt's `changes_scope`
+    answer ("changes to files in" a folder) instead of its `always_scope`.
+    `confirm_id` echoes the prompt being answered.
 
     **Response:** `{"status": "ok", "approved": true, "granted": "gh issue list"}`
     — `granted` is the new grant's label, or `null`. A grant kept for every
@@ -2331,24 +2401,30 @@ one else's:
     **Errors:** **404** when the chat has no running turn; **409** when
     `confirm_id` no longer matches the live prompt, or `always` was requested
     for a call with no scope narrow enough to grant, or for a re-run of a
-    declined call, which is allowed once at most; **403** for `everywhere` over
+    declined call, which is allowed once at most, `changes` for a prompt that
+    didn't offer it, or `everywhere` for an answer that lasts one chat only (new
+    files in, or reading files in, a folder outside the chat's); **403** for `everywhere` over
     mobile access or from another computer; **500** when a grant for every chat
     couldn't be saved, in which case the prompt is still waiting.
 
     A turn relayed to the GAIA agent sidecar offers `always_scope` only from
     agent contract 2.26, and never for a call that needs fresh consent each
-    time (folder access, engineering-context sharing, skill capture). Its
+    time (engineering-context sharing, skill capture). Folder access offers only
+    reading the files beside the one asked about. Its
     "always" is granted in the sidecar's session; the chat then re-reads the
     sidecar's grants so they are listed and revocable here. A grant kept for
     every chat is the exception: the sidecar is answered "allow" once, and the
     Agent UI answers its later prompts for the same tool and scope itself,
-    with no card, in every chat.
+    with no card, in every chat. A prompt that carries a risk note is never
+    answered that way, so for "changes to files in" a folder outside the chat's
+    the sidecar gets the grant as well, for this chat; removing the saved grant
+    revokes it there too.
   </Accordion>
 
   <Accordion title="GET /api/chat/permissions">
     Every chat in this backend run that is in `auto`, `workspace` or
     `full_access`, or has at least one "always allow" grant, for the Settings →
-    Permissions pane.
+    Safety and privacy → Permissions pane.
 
     **Response:** `{"default_mode", "sessions": [{"session_id", "mode", "grants": [{"key", "label"}]}], "saved": [{"key", "label", "at"}]}`
     — `default_mode` is the mode a new chat starts in: `full_access` when it is
@@ -2446,10 +2522,12 @@ one else's:
     `upload-path` and whose
     `detail.message` says what to do. When the model server didn't answer,
     the copy is kept and the document comes back with `indexing_status`
-    `failed` and `error_kind` `model_server_down` or `model_server_busy`: the
+    `failed` and `error_kind` `model_server_down`, `model_server_busy` or
+    `model_server_failed` (the server stopped while reading the file): the
     file is fine. The Agent UI re-indexes a `model_server_down` document by
     itself (`POST /api/documents/{doc_id}/reindex`) once the server is back; a
-    `model_server_busy` one waits for the user's Retry.
+    `model_server_busy` or `model_server_failed` one waits for the user's
+    Retry.
   </Accordion>
 
   <Accordion title="GET /api/documents/{doc_id}/status">
@@ -2471,12 +2549,25 @@ one else's:
   </Accordion>
 
   <Accordion title="POST /api/documents/index-folder">
-    Index the supported files in a folder (`recursive`, default `true`, also
-    takes subfolders). Returns `indexed`, `failed` with one line per file in
+    Start adding the supported files in a folder (`recursive`, default `true`,
+    also takes subfolders) and answer at once with a job: `job_id`, `state`
+    (`running`, `done`, `cancelled`, or `failed` when the job broke outside any
+    one file, with the reason in `error`; the files it hadn't reached are
+    `failed` in `files` and in the library with that reason, but not counted in
+    `failed` or `errors`), `folder`, `total`, and `files`, one
+    entry per file with its `file` path inside the folder and its `state`
+    (`queued`, `extracting` with `pages_done`/`pages_total` for a PDF,
+    `embedding` with `chunks_done`/`chunks_total`, `done` with `doc_id` and
+    `chunk_count`, `failed` with `error` and `error_kind`, or `cancelled`).
+    The files are indexed one at a time in the background; large text files
+    (CSV, XLSX, DOCX, TXT and the like over 1 MiB) are read and chunked in a
+    helper process so the server keeps answering. Each document is listed by
+    `GET /api/documents` as soon as it finishes. The counts below are those so
+    far while the job runs, and final once it ends: `indexed`, `failed` with one line per file in
     `errors` and, in the same order, one `failures` entry per file with its
     `file` name and its error `kind` (`corrupted`, `encrypted`, `empty`,
     `empty_file`, `unsupported_workbook`, `model_server_down`,
-    `model_server_busy`, or `null` when only `errors` explains it), `skipped`: files of a type GAIA doesn't index or that hold
+    `model_server_busy`, `model_server_failed`, or `null` when only `errors` explains it), `skipped`: files of a type GAIA doesn't index or that hold
     credentials or keys, and
     `skipped_images`: images, which GAIA reads only when each is added on its
     own. `skipped_files` names up to 50 of the skipped files, each with
@@ -2487,6 +2578,24 @@ one else's:
     `failed` library row with
     its `last_error`, so it can be retried with `reindex`; it is not in
     `documents`.
+  </Accordion>
+
+  <Accordion title="GET /api/documents/index-jobs">
+    The folder jobs the server knows: `jobs`, running ones first, each in the
+    shape `index-folder` returns. A finished job is kept for ten minutes.
+  </Accordion>
+
+  <Accordion title="GET /api/documents/index-jobs/{job_id}">
+    One folder job, in the shape `index-folder` returns, with each file's
+    current state; poll it while `state` is `running`. 404 once the job has
+    been forgotten.
+  </Accordion>
+
+  <Accordion title="POST /api/documents/index-jobs/{job_id}/cancel">
+    Stop a running folder job: the file it is on and the rest are left
+    (`cancelled`), and the files already added stay in the library. Returns
+    `cancelled: true`; 409 when the job had already ended, 404 for an unknown
+    one.
   </Accordion>
 
   <Accordion title="POST /api/documents/{doc_id}/reindex">
@@ -2505,8 +2614,9 @@ one else's:
   </Accordion>
 
   <Accordion title="DELETE /api/sessions/{session_id}/messages/{message_id}/and-below">
-    Delete a message and every message after it (the "resend from here"
-    pattern).
+    Delete a message and every message after it, for good. To ask a question
+    again, use `replace_from` on `POST /api/chat/send` instead, which keeps the
+    old answer until the new one is finished.
   </Accordion>
 </AccordionGroup>
 
@@ -2532,6 +2642,23 @@ The Memory endpoints expose the agent's persistent knowledge system. See the [Me
     |-------|-------------|
     | `agent` | `gaiapy` or `gaiacpp`. |
     | `supports.goals` | `true` for both agents: goals run on `gaiapy`, and on `gaiacpp` through its `set_loop_state` tool. |
+  </Accordion>
+
+  <Accordion title="GET /api/memory/health">
+    `{"damaged": bool, "path": string | null, "reason": string | null}`.
+    `damaged` is true when `memory.db` fails SQLite's `quick_check`, so no retry
+    can load it; `path` names the file and `reason` is SQLite's own message. A
+    locked file is not damaged. Answers only on this PC, never to a paired phone.
+  </Accordion>
+
+  <Accordion title="POST /api/memory/repair">
+    Set a damaged `memory.db` aside and keep the memories it still holds. The
+    agent is stopped first, because it has the file open; the next message
+    starts it again. The damaged file is kept beside the new one as
+    `memory.damaged-<timestamp>.db`. The response is
+    `{"kept_at": "<its path>", "memories": <how many came back>}`. Answers `409`
+    when a reply is running or the file isn't damaged, and `503` when the file
+    is in use or the disk is full. Answers only on this PC.
   </Accordion>
 
   <Accordion title="GET /api/memory/stats">
@@ -2655,7 +2782,7 @@ The Memory endpoints expose the agent's persistent knowledge system. See the [Me
   </Accordion>
 
   <Accordion title="DELETE /api/memory/knowledge/{knowledge_id}">
-    Delete a knowledge entry. An entry about the user is recorded as forgotten, and current copies of it (the same fact about the same subject, however it was worded or tagged, in any context) are forgotten with it; the response then lists every erased id as `knowledge_ids`.
+    Delete a knowledge entry. An entry about the user is recorded as forgotten, and current copies of it (the rows of its fact group, and the same fact about the same subject however it was worded or tagged, in any context; never a row that only contains the fact or shares its figure) are forgotten with it; the response then lists every erased id as `knowledge_ids`, and `sensitive` says whether any erased row was sensitive. When none was, `copies` holds the other erased rows (`content`, `category`, `domain`, `context`, `entity`, `due_at`) so **Undo** can restore all of them. The Memory page drops every listed row, says how many went when more than one did, and offers no **Undo** after a sensitive forget.
   </Accordion>
 
   <Accordion title="GET /api/memory/upcoming">
@@ -3071,7 +3198,7 @@ OAuth and MCP-server connections for the Settings page and per-agent grants
 
 ### Messaging
 
-Settings → Messaging: connect, pair and run the Discord bridge
+Settings → Connectors → Messaging: connect, pair and run the Discord bridge
 ([Discord guide](/guides/discord)). The routes call the same functions as
 `gaia discord`. **Every route is local-PC only, reads included:** the status
 carries the pairing code, so a request over mobile access or from another
@@ -3127,7 +3254,7 @@ computer gets a 403. Mutating routes also require the `X-Gaia-UI: 1` header.
 
 ### Automations
 
-Settings → Automations: list, pause, resume and remove the reminders,
+Settings → Abilities → Automations: list, pause, resume and remove the reminders,
 summaries, alerts and triggers GAIA runs on its own
 ([Automations guide](/guides/automations)). The routes read and write the same
 store as `gaia automation`. **Every route is local-PC only, reads included:** a
@@ -3136,12 +3263,25 @@ private detail. Mutating routes also require the `X-Gaia-UI: 1` header.
 
 <AccordionGroup>
   <Accordion title="GET /api/automations">
-    `{automations, delivers}`. Each automation has `id`, `name`, `kind`
+    `{automations}`. Each automation has `id`, `name`, `kind`
     (`reminder`, `summary`, `alert` or `trigger`), `heartbeat`, `paused`,
     `every_seconds`, `next_at`, `last_run_at`, `runs`, `prompt`, `say`, `check`,
-    `quiet`, `days` and `failures`. `delivers` is whether a paired Discord DM
-    receives what they send, or `null` when that could not be checked. 500 when
-    the store can't be read.
+    `quiet`, `days` and `failures`. 500 when the store can't be read.
+  </Accordion>
+
+  <Accordion title="GET /api/automations/deliveries">
+    What automations delivered in the app that still needs showing: `{deliveries}`,
+    oldest first. Each has `id`, `name`, `kind`, `text`, `due_at`, `delivered_at`
+    (epoch seconds), `late`, `failed`, `announced`, `read` and `session_id`: the
+    chat it is a message in, or `null` for a notification. A notification is listed
+    until it is dismissed; a chat message until it is announced and its chat opened.
+    The message itself comes with the chat's messages, with `automation` set to its
+    `name`, `kind`, `due_at` and `late`.
+  </Accordion>
+
+  <Accordion title="POST /api/automations/deliveries/{delivery_id}/{mark}">
+    `mark` is `announce`, `read` or `dismiss`. Returns `{first}`: `false` when it was
+    marked before, so only one window alerts the user.
   </Accordion>
 
   <Accordion title="POST /api/automations/{ref}/{action}">
@@ -3305,7 +3445,13 @@ First-run hardware scan (issues #1726, #1727).
     whether this machine can run the first-run model, with a coarse tier
     recommendation. `recommended_model` is the model chat will load on this
     machine (the `default_model` `gaia init` chose, else Gemma-4-E4B), and
-    `required_disk_gb` is sized for that model's download.
+    `required_disk_gb` is what is still to download: the whole model, or a small
+    amount when it is already on this PC. `disk_free_gb` is the free space where
+    models are downloaded. Too little space there, or for GAIA itself, is a
+    blocker, and `disk_short` (`{need_gb, free_gb, free_up_gb, path, model}`) names the
+    drive, how much to free and the chat model it is for (null when GAIA itself
+    needs the space). Until the model server can say whether the model is downloaded, a
+    drive too small for the whole model is a warning.
   </Accordion>
 
   <Accordion title="GET /api/onboarding/start">
@@ -3826,6 +3972,18 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
     `source_url`, and is listed before it is downloaded.
   </Accordion>
 
+  <Accordion title="POST /api/providers/{provider}/refresh">
+    Ask a connected cloud provider for its model list again, so a newly
+    released model shows without restarting GAIA. GAIA hands Lemonade the
+    saved key again and returns the same body as
+    `GET /api/providers/{provider}/models`. On a Lemonade the user runs, it
+    re-reads the list without sending a key; while Fireworks is on its known
+    models list it returns that list as is. **422** for `local`; **409** in
+    local-only mode, with no saved key, or while the OS asks to open the key
+    store; **423** when the key store is locked; **502** when the provider
+    returns no models, so a list that is down never replaces a working one.
+  </Accordion>
+
   <Accordion title="POST /api/providers/local/custom/check">
     Check a pasted Hugging Face link without saving or downloading anything.
     Body: `{"url", "quant"}`; `quant` (such as `Q4_K_M`) is optional, and
@@ -3958,19 +4116,24 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
 
 ### Run modes
 
-Local or Cloud, the composer's choice of where chat runs. A mode is its chat
-model: every other capability runs on this PC in both.
+Local, AMD LLM Gateway or Cloud, the composer's choice of where chat runs. A
+mode is its chat model: every other capability runs on this PC in each. The
+gateway (`amd.` models) and Cloud (third-party providers) are both the `cloud`
+run mode in `~/.gaia/config.json`, so the terminal UI and the CLI see two modes;
+`remote_profiles` keeps the model of whichever of the two `run_profiles` doesn't
+hold, so each reopens on its own.
 
 <AccordionGroup>
   <Accordion title="GET /api/run-modes">
-    Returns `{"active": "local" | "cloud", "modes": [...]}`. Each mode carries
+    Returns `{"active": "local" | "gateway" | "cloud", "modes": [...]}`, the
+    modes in that order. Each mode carries
     `id`, `active`, `chat` (`model`, `display_name`, `provider`, `provider_name`,
     `default_model`, `default_display_name`, `customized`) and `capabilities`:
     one row each for `vision`, `speech_to_text`, `read_aloud`, `images` and
     `documents`, with `place` (always `local`), `model` and `display_name`
     (null when off), `unavailable` (`platform`, `npu` or `chat_model`),
-    `cloud_note` (`not_offered` or `not_tested`: why Cloud leaves it on this
-    PC) and `settings` (the settings section that changes it). The active mode
+    `cloud_note` (`not_offered` or `not_tested`: why the gateway or Cloud
+    leaves it on this PC) and `settings` (the settings section that changes it). The active mode
     is read off the model new turns run, so it follows a pick made anywhere.
   </Accordion>
 
@@ -3980,7 +4143,8 @@ model: every other capability runs on this PC in both.
     the mode's chat model, with every check `POST /api/providers/select` makes:
     **409** when it cannot run (no working key, Local only, not downloaded),
     **503** while the model server starts, and the mode stays as it was.
-    **422** when `chat` runs in the other place; **404** for an unknown mode.
+    **422** when `chat` belongs to another mode (a gateway model under `cloud`,
+    say); **404** for an unknown mode.
   </Accordion>
 
   <Accordion title="PUT /api/run-modes/{mode}">
@@ -3991,7 +4155,8 @@ model: every other capability runs on this PC in both.
 
   <Accordion title="POST /api/run-modes/{mode}/reset">
     Puts the mode back on its default chat model: the local default for
-    `local`, GAIA's first recommended Fireworks model for `cloud`. For the mode
+    `local`, `amd.DeepSeek-V4.1-Flash` for `gateway`, GAIA's first recommended
+    Fireworks model for `cloud`. For the mode
     in use the default has to be able to run, or **409** and nothing changes.
   </Accordion>
 </AccordionGroup>
@@ -4146,7 +4311,7 @@ input or output count is counted in `uncounted` rather than as zero.
     model: `local`, `place`, tokens, `tokens_per_second` weighted by tokens
     written, median `first_token_seconds`, `usd` for a cloud model, and `time`,
     the average seconds per answer spent `loading`, in the `model`, in `tools`
-    and `other`, never time spent waiting for the user's approval), `speed_by_day` (each local model's median writing speed per
+    and `other`, never time spent waiting for the user's approval; answers too short to time count toward no speed), `speed_by_day` (each local model's median writing speed per
     day within its most common `prompt_band`, with `slower` set on a day more
     than 15% below the 14 days before it), `rate_cards` (cloud list prices per
     million tokens, cheapest input first) and `price_source`. Savings aren't

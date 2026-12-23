@@ -52,63 +52,79 @@
 
 :root {
     /* ── Light theme (the default) ──────────────────────────────────
-     * Warm gray: a paper-white canvas, a slightly deeper sidebar, and
-     * white raised surfaces that separate by shadow rather than by line. */
+     * Three layers and no more: a pale neutral ground, white raised
+     * surfaces, and a deeper sidebar whose chosen row is white. The steps
+     * between them are held in styles/__tests__/palettes.test.ts. */
 
     /* Accent — Muted brass. Marks only what can be acted on: actions,
      * links, focus, an on switch, a chosen option. Status keeps its own
      * hues, and nothing decorative is brass. The light value is the
      * deeper brass that reads as text; the raw brass is --accent-solid. */
     --accent: #7A5A22;
-    --accent-light: #9C7A43;         /* chrome only: borders, hover emphasis */
-    --accent-dim: rgba(176, 141, 87, 0.16);
-    --accent-dim2: rgba(176, 141, 87, 0.08);
-    --accent-selection: rgba(176, 141, 87, 0.28);
+    --accent-light: #B59B71;         /* chrome only: borders, hover emphasis */
+    --accent-dim: rgba(165, 133, 82, 0.16);
+    --accent-dim2: rgba(165, 133, 82, 0.08);
+    --accent-selection: rgba(165, 133, 82, 0.26);
     /* Raw brass for marks that carry no text: an on switch track, a
      * native checkbox, the chosen radio. Chrome, held to 1.5:1. */
-    --accent-solid: #B08D57;
+    --accent-solid: #A58552;
     /* The soft focus halo drawn outside a focused field. A spread ring
      * with no blur, so it is a ring and never a glow. */
-    --accent-ring: rgba(176, 141, 87, 0.40);
+    --accent-ring: rgba(165, 133, 82, 0.38);
 
     /* The brass wash: a chosen option or a pressed toggle, carrying brass
      * text, judged against itself. */
-    --accent-fill: #EEE8DD;
+    --accent-fill: #F2EEE7;
     --accent-fill-text: #7A5A22;
-    --accent-fill-hover: #E6DCCB;
+    --accent-fill-hover: #EBE4D9;
 
-    /* The one action a screen is asking for: the text colour as a fill,
-     * carrying the canvas colour, so it reads as a button on a warm ground
-     * where a brass wash did not. Named by role, so every palette's ink and
-     * canvas follow; the pairs are the text-on-canvas ones the tests measure. */
-    --action-fill: var(--text-primary);
+    /* The one action a screen is asking for: the accent as a fill, carrying
+     * the canvas colour. Everything beside it stays quiet until hovered. */
+    --action-fill: var(--accent);
     --action-fill-text: var(--bg-primary);
-    --action-fill-hover: var(--text-secondary);
+    --action-fill-hover: color-mix(in srgb, var(--accent) 82%, var(--text-primary));
 
     /* Semantic status keeps its conventional hues. Warning amber sits next
      * to brass in hue, so every warning also carries an icon and a word. */
-    --accent-green: #296D32;
-    --accent-green-dim: rgba(41, 109, 50, 0.08);
-    --accent-yellow: #845600;
-    --accent-yellow-dim: rgba(132, 86, 0, 0.08);
-    --accent-orange: #A23F00;
-    --accent-orange-dim: rgba(162, 63, 0, 0.09);
-    --accent-blue: #1A5DBA;
-    --accent-blue-dim: rgba(26, 93, 186, 0.08);
-    --accent-cyan: #0D677E;
-    --accent-purple: #6B3FBF;
+    --accent-green: #04702B;
+    --accent-green-dim: rgba(4, 112, 43, 0.08);
+    --accent-yellow: #875601;
+    --accent-yellow-dim: rgba(135, 86, 1, 0.08);
+    --accent-orange: #A73D0E;
+    --accent-orange-dim: rgba(167, 61, 14, 0.09);
+    --accent-blue: #1D60AE;
+    --accent-blue-dim: rgba(29, 96, 174, 0.08);
+    --accent-cyan: #046C68;
+    --accent-purple: #724EA7;
 
-    --danger: #B4292E;
-    --danger-dim: rgba(180, 41, 46, 0.08);
-    --danger-dim2: rgba(180, 41, 46, 0.04);
+    --danger: #B22D31;
+    --danger-dim: rgba(178, 45, 49, 0.08);
+    --danger-dim2: rgba(178, 45, 49, 0.04);
+
+    /* ── Status and place hues ───────────────────────────────────────
+     * Status, everywhere it is shown: working, needs you, ready, failed, idle.
+     * Always with its shape and its word (components/StatusRing.tsx). */
+    --status-working: var(--accent-blue);
+    --status-needs: var(--accent-yellow);
+    --status-ready: var(--accent-green);
+    --status-failed: var(--danger);
+    --status-idle: var(--text-muted);
+    /* Places and chats, as duotone icons (status.css), and nothing else. One
+     * lightness per theme, so side by side they read as a family. */
+    --hue-coral: #A73D0E;
+    --hue-rose: #A53765;
+    --hue-violet: #724EA7;
+    --hue-sky: #05639D;
+    --hue-teal: #046C68;
+    --hue-moss: #5D6504;
 
     /* Code surfaces stay dark in both themes — a code block is its own
      * canvas, so its text is judged against it, not against the page. */
-    --bg-code: #161513;
+    --bg-code: #171512;
     --bg-code-raised: #211F1C;       /* a panel nested inside a code surface */
-    --border-code: #45413B;
-    --text-code: #E2DED8;
-    --text-code-dim: #9F9890;        /* timestamps, cwd, "no output" */
+    --border-code: #43413E;
+    --text-code: #E0DEDC;
+    --text-code-dim: #9B9995;        /* timestamps, cwd, "no output" */
     /* Status ON a code surface. Not --accent-yellow/--danger: those flip to
      * their light-theme variants, which are unreadable on a pane that stays
      * dark in both themes. */
@@ -116,6 +132,11 @@
     --code-success: #5CC96E;
     --code-warning: #E5B567;
     --code-danger: #F2787C;
+    /* A document's small page. Paper stays light in both themes. */
+    --paper-bg: #FFFFFF;
+    --paper-ink: #1F1D1A;
+    --paper-ink-soft: #5C5650;
+    --paper-edge: rgba(31, 29, 26, 0.16);
     /* The live slide preview draws the deck's light theme in both app themes. */
     --slide-paper: #FFFFFF;
     --slide-ink: #1F2937;
@@ -125,35 +146,37 @@
     --slide-panel: #F3F4F6;
     --slide-rule: #D1D5DB;
 
-    --bg-primary: #FAF9F7;           /* canvas */
-    --bg-secondary: #F6F4F1;         /* header / composer band */
-    --bg-tertiary: #EEECE8;          /* badges, tool panels */
-    --bg-sidebar: #F3F1ED;           /* sidebar, one step deeper than the canvas */
+    --bg-primary: #F2F1EE;           /* canvas */
+    --bg-secondary: #ECEBE8;         /* header / composer band */
+    --bg-tertiary: #E7E6E3;          /* badges, tool panels */
+    --bg-sidebar: #E4E3E0;           /* sidebar, one step deeper than the canvas */
     --bg-input: #FFFFFF;             /* raised */
     --bg-card: #FFFFFF;              /* raised, separated by --shadow-sm */
-    --bg-hover: #EFEDE9;
-    --bg-active: #E7E4DF;
+    --bg-hover: #E9E8E5;
+    --bg-active: #E0DEDC;
+    --bg-selected: #FFFFFF;       /* the chosen row in the sidebar */
     --bg-user-msg: #FFFFFF;          /* your message: a raised bubble */
     --bg-modal-overlay: rgba(31, 29, 26, 0.32);
-    --bg-recessed: #F0EEEA;          /* sunk below the canvas: log + detail panes */
+    --bg-recessed: #EBEAE7;          /* sunk below the canvas: log + detail panes */
     --switch-knob: #FFFFFF;          /* rides both the off (--border) and on track */
 
     /* Theme-aware overlay tints */
     --tint-subtle: rgba(31, 29, 26, 0.03);
     --tint-hover: rgba(31, 29, 26, 0.05);
 
-    --text-primary: #1F1D1A;
-    --text-secondary: #5C5650;
-    --text-muted: #6E6862;
+    --text-primary: #1E1D1A;
+    --text-secondary: #5C5A57;
+    --text-muted: #5C5A57;
     --text-inverse: #FFFFFF;
 
     /* Rules, one per surface they are drawn on: --border against the
      * canvas, --border-light against a raised surface, --border-recessed
      * against a sunk one. Each clears the 1.5:1 chrome floor on its own
      * background. */
-    --border: #C4BEB6;
-    --border-light: #C4BEB6;
-    --border-recessed: #BDB7AF;
+    --border: #C6C4C1;
+    --border-light: #D1CFCC;
+    --border-recessed: #BFBDB9;
+    --border-control: #82807C;    /* the edge of what you type in or press: 3:1 */
 
     /* Elevation. Layered: a 1px light rim on top, a hairline edge, then
      * stacked soft shadows. sm rests, md is hover or a popover, lg is a
@@ -186,8 +209,23 @@
     --fs-label: 12px;     /* section labels, help text */
     --fs-ui: 13px;        /* rows, buttons, menus */
     --fs-body: 14px;      /* UI emphasis, card titles */
-    --fs-prose: 15px;     /* answers and your messages */
+    --fs-prose: 16px;   /* answers, your messages and the message box */
     --fs-title: 18px;     /* dialog titles */
+
+    /* Weights: everything is --fw-text unless it has to stand out from the text beside it. */
+    --fw-text: 400;       /* labels, rows, buttons, table heads */
+    --fw-title: 500;      /* headings, live numbers, the chosen or running row */
+    --fw-strong: 600;     /* an unread chat, bold words */
+
+    /* Reading text: answers, your messages, notes and document previews. With --fs-prose
+     * above, these are the only place its type is set, so a new face is one change here. */
+    --read-font: var(--font-sans);
+    --read-weight: 400;
+    --read-strong: 600;
+    --read-leading: 1.65;
+    --read-measure: calc(var(--fs-prose) * 34.5);   /* about 74 characters of Inter */
+    --read-code: max(12px, 0.86em);   /* a code word inside a sentence */
+    --read-code-block: 13.5px;
 
     /* The smallest height a text button takes. */
     --hit-min: 28px;
@@ -215,78 +253,92 @@
     --duration-wash: 900ms;   /* the highlight on something new, fading */
     --duration-press: 80ms;   /* a press settles faster than it rose */
     --duration-spin: 900ms;   /* one spinner turn */
+    --duration-ring: 2.4s;    /* the working ring: slower, since it can turn for minutes */
     --duration-blink: 1s;
     --duration-pulse: 1.6s;   /* breathing dots, skeletons */
-    --duration-shimmer: 2.4s; /* the live status sweep */
+    --duration-shimmer: 2.4s; /* a sweep over a live bar */
     --stagger: 80ms;          /* gap between siblings entering together */
     --toast-hold: 2.5s;
 }
 
 [data-theme="dark"] {
     /* ── Dark theme ─────────────────────────────────────────────────
-     * Warm charcoal: canvas #1A1917, a darker sidebar, and raised
-     * surfaces that step lighter and catch a faint top rim, because a
-     * shadow alone disappears on a dark ground. */
+     * Near-black neutral ground, a darker sidebar, and raised surfaces
+     * that step clearly lighter: a shadow alone disappears on a dark
+     * ground. The steps are held in styles/__tests__/palettes.test.ts. */
 
-    --accent: #D4B47E;
-    --accent-light: #E0C596;
-    --accent-dim: rgba(212, 180, 126, 0.16);
-    --accent-dim2: rgba(212, 180, 126, 0.08);
-    --accent-selection: rgba(212, 180, 126, 0.26);
-    --accent-solid: #D4B47E;
-    --accent-ring: rgba(212, 180, 126, 0.36);
+    --accent: #D9B77C;
+    --accent-light: #E0C494;
+    --accent-dim: rgba(217, 183, 124, 0.16);
+    --accent-dim2: rgba(217, 183, 124, 0.08);
+    --accent-selection: rgba(217, 183, 124, 0.26);
+    --accent-solid: #D9B77C;
+    --accent-ring: rgba(217, 183, 124, 0.38);
 
-    --accent-fill: #383227;
-    --accent-fill-text: #D4B47E;
-    --accent-fill-hover: #443B2C;
+    --accent-fill: #544E45;
+    --accent-fill-text: #E7D1AB;
+    --accent-fill-hover: #61594A;
 
-    --accent-green: #5CC96E;
-    --accent-green-dim: rgba(92, 201, 110, 0.14);
-    --accent-yellow: #E5B567;
-    --accent-yellow-dim: rgba(229, 181, 103, 0.14);
-    --accent-orange: #F59A57;
-    --accent-orange-dim: rgba(245, 154, 87, 0.16);
-    --accent-blue: #6FB4FF;
-    --accent-blue-dim: rgba(111, 180, 255, 0.14);
-    --accent-cyan: #45C8DE;
-    --accent-purple: #B39AF0;
+    --accent-green: #6ACE7C;
+    --accent-green-dim: rgba(106, 206, 124, 0.14);
+    --accent-yellow: #EBA440;
+    --accent-yellow-dim: rgba(235, 164, 64, 0.14);
+    --accent-orange: #FF936D;
+    --accent-orange-dim: rgba(255, 147, 109, 0.16);
+    --accent-blue: #80B7FE;
+    --accent-blue-dim: rgba(128, 183, 254, 0.14);
+    --accent-cyan: #5CC9C2;
+    --accent-purple: #C29FFF;
 
-    --danger: #F2787C;
-    --danger-dim: rgba(242, 120, 124, 0.14);
-    --danger-dim2: rgba(242, 120, 124, 0.07);
+    --danger: #FE908A;
+    --danger-dim: rgba(254, 144, 138, 0.14);
+    --danger-dim2: rgba(254, 144, 138, 0.07);
 
-    --bg-primary: #1A1917;       /* canvas */
-    --bg-secondary: #1C1B19;     /* header / composer band */
-    --bg-tertiary: #2C2B27;      /* badges, tool panels */
-    --bg-sidebar: #161513;       /* sidebar, one step below the canvas */
-    --bg-input: #24231F;         /* raised */
-    --bg-card: #24231F;          /* raised */
-    --bg-hover: #2A2925;
-    --bg-active: #33312C;
-    --bg-user-msg: #24231F;
+    --hue-coral: #FF936D;
+    --hue-rose: #FF89B4;
+    --hue-violet: #C29FFF;
+    --hue-sky: #6BBCFE;
+    --hue-teal: #5CC9C2;
+    --hue-moss: #B2BD5F;
+
+    --bg-primary: #20201E;       /* canvas */
+    --bg-secondary: #2A2927;     /* header / composer band */
+    --bg-tertiary: #363534;      /* badges, tool panels */
+    --bg-sidebar: #141312;       /* sidebar, one step below the canvas */
+    --bg-input: #32312F;         /* raised */
+    --bg-card: #32312F;          /* raised */
+    --bg-hover: #3A3938;
+    --bg-active: #403F3E;
+    --bg-selected: #403F3E;       /* the chosen row in the sidebar */
+    --bg-user-msg: #32312F;
     --bg-modal-overlay: rgba(8, 8, 7, 0.62);
-    --bg-recessed: #141311;      /* sunk below the canvas */
-    --switch-knob: #EFECE6;
+    --bg-recessed: #1B1A19;      /* sunk below the canvas */
+    --switch-knob: #F3F1EE;
 
-    --text-primary: #EFECE6;
-    --text-secondary: #B3ADA5;
-    --text-muted: #958F87;
+    --text-primary: #F3F1EE;
+    --text-secondary: #B2B0AE;
+    --text-muted: #B2B0AE;
     /* Sits on a surface of the opposite polarity, so it flips with the theme:
      * pairing it with a semantic token (--danger, --accent-yellow) stays
      * legible in both, because those tokens flip too. */
-    --text-inverse: #1A1917;
+    --text-inverse: #20201E;
 
-    --border: #4A4740;           /* against the canvas */
-    --border-light: #4A4740;     /* against a raised surface */
-    --border-recessed: #45423C;  /* against a sunk one */
+    --border: #403F3E;           /* against the canvas */
+    --border-light: #4E4D4C;     /* against a raised surface */
+    --border-recessed: #3C3B39;  /* against a sunk one */
+    --border-control: #7D7C79;    /* the edge of what you type in or press: 3:1 */
 
     --shadow-sm: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 0 1px rgba(255, 255, 255, 0.04), 0 1px 2px rgba(0, 0, 0, 0.35), 0 4px 10px rgba(0, 0, 0, 0.25);
     --shadow-md: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 0 1px rgba(255, 255, 255, 0.05), 0 2px 6px rgba(0, 0, 0, 0.4), 0 14px 30px rgba(0, 0, 0, 0.4);
     --shadow-lg: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 0 1px rgba(255, 255, 255, 0.06), 0 6px 14px rgba(0, 0, 0, 0.45), 0 32px 72px rgba(0, 0, 0, 0.6);
     --shadow-press: 0 0 0 1px rgba(255, 255, 255, 0.04);
+    --paper-bg: #EFECE6;         /* off-white: pure white glares on a dark ground */
 
     --tint-subtle: rgba(239, 236, 230, 0.03);
-    --tint-hover: rgba(239, 236, 230, 0.06);
+    --tint-hover: rgba(239, 236, 230, 0.07);
+
+    /* Windows draws light text on dark about a third heavier than dark on light. */
+    --read-weight: 360;
 }
 
 /* Reset */
@@ -318,6 +370,17 @@ html, body, #root {
     opacity: 0.4;
 }
 
+/* Small text gets a little air; text over 13px gets none. */
+:where(body *) { letter-spacing: clamp(0px, 13.5px - 1em, 0.01em); }
+:where(pre, pre *, code, kbd, samp) { letter-spacing: normal; }
+/* Text someone wrote may be Arabic, whose joined letters take no spacing. */
+:where(body :is(:dir(rtl), [dir], bdi, q, input, textarea, .doc-folder-notice, [class*="render-"])),
+:where(body :is([dir], bdi, q, .doc-folder-notice, [class*="render-"]) *) { letter-spacing: normal; }
+
+:where(h1, h2, h3, h4, h5, h6) { font-weight: var(--fw-title); }
+:where(b, strong) { font-weight: var(--fw-strong); }
+:where(th) { font-weight: var(--fw-text); }
+
 button { cursor: pointer; border: none; background: none; font: inherit; color: inherit; }
 input, textarea { font: inherit; color: var(--text-primary); background: var(--bg-input); }
 a { color: var(--accent); text-decoration: none; }
@@ -346,12 +409,17 @@ a:hover { text-decoration: underline; }
 /* Arabic script needs more room between lines than Latin at the same size. */
 :root[lang="ar"] #root { line-height: 1.7; }
 /* Arabic letters join: tracking set for Latin caps pulls a word apart into separate letters. */
-:root[lang="ar"] #root * { letter-spacing: normal; }
+:root[lang="ar"] body * { letter-spacing: normal; }
 /* The mono faces have no Arabic; without a sans before `monospace`, Arabic falls to a
    fixed-width face and its letters come apart. Latin keeps the mono face. */
 :root[lang="ar"] {
+    /* The system Arabic faces have no Medium: 500 draws as Regular and a heading would vanish. */
+    --fw-title: 600;
+    --fw-strong: 700;
     --font-mono: 'JetBrains Mono', 'SF Mono', 'Fira Code', 'Consolas', 'Monaco', 'Segoe UI', 'Noto Sans Arabic', 'Noto Naskh Arabic', Tahoma, monospace;
 }
+/* The system faces that draw Arabic have a Semilight a lighter weight would pick. */
+.md-content :is(p, li, blockquote, td):dir(rtl) { font-weight: max(var(--read-weight), 400); }
 .md-content :is(.md-p, .md-li, .md-blockquote, td, th):dir(rtl),
 .composer-input:dir(rtl),
 .composer-mirror:dir(rtl),
@@ -435,7 +503,7 @@ textarea:focus-visible {
     display: inline-flex; align-items: center; justify-content: center; gap: 6px;
     height: 32px; padding: 0 12px;
     border-radius: var(--radius-md);
-    font-family: var(--font-sans); font-size: var(--fs-ui); font-weight: 500;
+    font-family: var(--font-sans); font-size: var(--fs-ui); font-weight: var(--fw-text);
     white-space: nowrap;
     transition:
         background var(--duration-fast) var(--ease),
@@ -448,6 +516,10 @@ textarea:focus-visible {
 /* On an ink fill the gloss's own lightened colour would vanish into the button, so it takes the label's. */
 :is(.btn-primary, .perm-btn.is-primary, .compare-keep, .vp-btn-confirm, .fb-action-btn.primary, .composer-send,
     .render-needs-input__free-text-submit, .render-connect__button, .render-guide__start, .email-connect-cta__button)
+    .i18n-gloss.i18n-gloss { color: inherit; }
+/* So does the gloss on a selected pill: dimmed, it falls below 4.5:1 on some palettes' fills. */
+:is(.task-header-private[data-private="true"], .task-header-resources[aria-pressed="true"], .mem-range-tab.active, .resource-unit-seg button.is-on, .usage-seg button.is-on,
+    .bp-signed-sites-import-btn, .bp-chrome-import-badge, .render-guide-chip, .run-mode-badge)
     .i18n-gloss.i18n-gloss { color: inherit; }
 .btn-secondary { background: var(--bg-tertiary); color: var(--text-primary); }
 .btn-secondary:hover { background: var(--bg-active); }
@@ -500,7 +572,7 @@ textarea:focus-visible {
     padding: 0 7px;
     font-family: var(--font-sans);
     font-size: var(--fs-caption);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     border-radius: var(--radius-xs);
     background: var(--bg-tertiary);
     color: var(--text-secondary);
@@ -536,7 +608,7 @@ textarea:focus-visible {
     flex-shrink: 0;
 }
 .modal-header h3 {
-    font-size: var(--fs-title); font-weight: 500; font-family: var(--font-sans);
+    font-size: var(--fs-title); font-weight: var(--fw-title); font-family: var(--font-sans);
     letter-spacing: -0.015em;
     color: var(--text-primary);
 }
@@ -649,7 +721,7 @@ textarea:focus-visible {
     color: var(--text-primary);
     border-radius: var(--radius-lg);
     font-size: var(--fs-ui);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-family: var(--font-sans);
     box-shadow: var(--shadow-md);
     animation: toastIn var(--duration-spring) var(--ease-spring), toastOut var(--duration) var(--ease) var(--toast-hold) forwards;
@@ -829,7 +901,7 @@ textarea:focus-visible {
     text-align: center;
     color: var(--text-primary);
 }
-.error-boundary-title { font-size: 15px; font-weight: 500; }
+.error-boundary-title { font-size: 15px; font-weight: var(--fw-title); }
 .error-boundary-body { color: var(--text-secondary); font-size: var(--fs-ui); }
 .error-boundary-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 4px; }
 .error-boundary-compact {
@@ -973,6 +1045,11 @@ textarea:focus-visible {
 :root[data-titlebar="mac"][dir="rtl"] .task-header {
     padding-left: 84px;
 }
+/* A docked pane sits under the window's buttons instead, so the chat keeps its whole row. */
+:root[data-titlebar]:is([data-titlebar="overlay"]:not([dir="rtl"]), [data-titlebar="mac"][dir="rtl"])
+    .app:has(> :is(.document-pane.is-docked, .browser-pane)) :is(.task-header, .new-chat-actions) {
+    padding-inline-end: 12px;
+}
 
 .startup {
     display: flex;
@@ -1015,7 +1092,7 @@ textarea:focus-visible {
 .startup-failed-title {
     color: var(--text-primary);
     font-size: 22px;
-    font-weight: 500;
+    font-weight: var(--fw-title);
 }
 
 .startup-failed-hint {
@@ -1027,6 +1104,12 @@ textarea:focus-visible {
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
+}
+
+.startup-failed-error {
+    color: var(--danger);
+    font-size: 13px;
+    overflow-wrap: anywhere;
 }
 
 .startup-failed-details {

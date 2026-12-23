@@ -135,7 +135,7 @@ def test_an_rc_cannot_be_approved_or_released_without_its_flagship():
     flagship = jobs["rc-flagship"]
     assert flagship["uses"] == "./.github/workflows/build_gaiapy.yml"
     assert "is_rc == 'true'" in flagship["if"]
-    for name in ("approve-publish", "github-release"):
+    for name in ("approve-publish-rc", "github-release-rc", "github-release"):
         assert "rc-flagship" in jobs[name]["needs"]
         assert "needs.rc-flagship.result == 'success'" in jobs[name]["if"]
 

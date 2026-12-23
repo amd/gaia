@@ -46,7 +46,10 @@ Per PR
 7. LLM-affecting diff (prompt, tool docstring/schema, retry/grounding, error classification):
    do not hold on evals (they run on RC tags); list the categories to re-run in your report.
    Merge bar (pr-backlog-triage): the review approves, or every requested change is
-   confirmed fixed, and CI is green or every red is unrelated -> READY. An outside
+   confirmed fixed, and every red's log is read -> READY. Bias to velocity: a failing test
+   (especially one unrelated to the change) doesn't hold it. Name the failure in your report
+   so a fix PR or issue follows. Hold only for a break that would hit all of `main`, a
+   security or user-data risk, or a test job that never ran (re-run it). An outside
    contributor's PR always gets a line-by-line security review; report a vulnerability
    privately to the maintainer, never in a PR comment.
    HOLD (comment the precise gap) when: the fix is incomplete; a security-sensitive

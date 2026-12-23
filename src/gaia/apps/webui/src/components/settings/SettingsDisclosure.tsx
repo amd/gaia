@@ -15,7 +15,7 @@ interface Props {
     defaultOpen?: boolean;
     /** Holds the section open, e.g. while a search or a download needs its rows seen. */
     forceOpen?: boolean;
-    /** Lets Settings > Setup send the user straight to this section. */
+    /** Lets Settings > Models > Setup send the user straight to this section. */
     targetId?: string;
     /** Called when the section opens or closes. */
     onToggle?: (open: boolean) => void;

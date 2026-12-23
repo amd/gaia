@@ -50,7 +50,10 @@ describe('what setup found', () => {
         expect(found).toHaveTextContent('NPU');
         expect(found).toHaveTextContent('96.0 GB of 128.0 GB');
         expect(found).toHaveTextContent('653.2 GB');
-        expect(found).toHaveTextContent('GAIA 0.25.4 · Lemonade 2026.44.1 · llama.cpp b11393 · FastFlowLM v1.0.7');
+        expect(found).toHaveTextContent('GAIA 0.25.4');
+        // The model server and runtime versions wait behind Details.
+        expect(found).not.toHaveTextContent('Lemonade 2026.44.1');
+        expect(found).not.toHaveTextContent('b11393');
         // Folders are links that open them; the long path is only in the tooltip.
         expect(found).not.toHaveTextContent('huggingface');
         expect(screen.getByRole('button', { name: 'Open the models folder' })).toHaveAttribute('title', 'C:\\Users\\you\\.cache\\huggingface\\hub');
@@ -88,9 +91,10 @@ describe('what setup found', () => {
         expect(found).not.toHaveTextContent('ds4');
     });
 
-    it('says what it could not find instead of leaving it blank', () => {
+    it('leaves out what it could not find', () => {
         render(<DetectedSummary plan={{ ...PLAN(), system: undefined, backends: [] }} hardware={null} />);
-        expect(screen.getAllByText('Not reported').length).toBeGreaterThan(0);
+        expect(screen.queryByText('Not reported')).not.toBeInTheDocument();
+        expect(screen.queryByText(/unknown/i)).not.toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'All details' }));
         expect(screen.getAllByText('None found').length).toBe(2);
     });
@@ -145,13 +149,13 @@ describe('what setup found', () => {
         expect(found()).toHaveTextContent('GAIA 0.25.5 RC 2');
         expect(found()).toHaveTextContent('Release candidate');
         rerender(<DetectedSummary plan={withBuild({ version: '0.25.4', kind: 'local', rc: null, commit: null })} hardware={null} />);
-        expect(found()).toHaveTextContent('Local build');
+        expect(found()).toHaveTextContent('Custom build');
         rerender(<DetectedSummary plan={withBuild({ version: '0.25.4', kind: 'source', rc: null, commit: '57d72c9a' })} hardware={null} />);
         expect(found()).toHaveTextContent('GAIA 0.25.4 (57d72c9a)');
-        expect(found()).toHaveTextContent('From source');
+        expect(found()).toHaveTextContent('Custom build from source');
         expect(specText(withBuild({ version: '0.25.4', kind: 'local', rc: null, commit: null }), null)).toContain('GAIA: 0.25.4, local build');
         rerender(<DetectedSummary plan={withBuild({ version: '0.25.4', kind: 'release', rc: null, commit: null })} hardware={null} />);
-        expect(found()).not.toHaveTextContent('Local build');
+        expect(found()).not.toHaveTextContent('Custom build');
     });
 
     it('opens a folder in the file browser, and says why when it cannot', async () => {

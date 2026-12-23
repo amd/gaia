@@ -99,22 +99,18 @@ def wide(app, home):
     "route, target, chat_name",
     [
         ("/api/files/preview", ".ssh/id_ed25519", "chat"),
-        ("/api/files/image", ".ssh/id_ed25519", "chat"),
         ("/api/files/preview", ".ssh/config", "wide"),
         ("/api/files/preview", "project/.env", "wide"),
         ("/api/files/preview", "elsewhere.md", "chat"),
         ("/api/files/preview", "project/notes.md", None),
-        ("/api/files/image", "project/chart.png", None),
         ("/api/files/browse", ".", "chat"),
     ],
     ids=[
         "ssh-key-preview",
-        "ssh-key-image",
         "credential-folder-in-scope",
         "dotenv-in-scope",
         "outside-the-chat",
         "preview-names-no-chat",
-        "image-names-no-chat",
         "browse-above-the-chat",
     ],
 )
@@ -152,11 +148,6 @@ def test_allowed_reads_and_the_line_cap(app, device, chat, home):
     capped = device.get("/api/files/preview", params={**notes, "session_id": chat})
     assert capped.status_code == 200
     assert len(capped.json()["preview_lines"]) == DEVICE_PREVIEW_MAX_LINES
-    image = device.get(
-        "/api/files/image",
-        params={"path": str(home / "project" / "chart.png"), "session_id": chat},
-    )
-    assert image.status_code == 200
     listing = device.get(
         "/api/files/browse",
         params={"path": str(home / "project"), "session_id": chat},

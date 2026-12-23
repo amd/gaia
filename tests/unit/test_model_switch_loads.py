@@ -164,8 +164,10 @@ def test_saving_the_same_custom_model_again_loads_nothing(ui):
     assert [r for r in ui.server.requests[before:] if r.path.endswith("/load")] == []
 
 
-def test_a_model_picked_in_the_tui_is_loaded_when_the_app_restores_it(ui):
-    """The app's own setting still names the model it last ran."""
+def test_a_model_picked_in_the_tui_is_named_but_not_loaded_when_the_app_restores_it(
+    ui,
+):
+    """Restoring names the model; it loads when picked or asked, not at launch."""
     ui.db.set_setting("custom_model", NPU)
     ui.load(NPU)
     config_mod.GAIA_CONFIG_FILE.write_text(
@@ -175,8 +177,7 @@ def test_a_model_picked_in_the_tui_is_loaded_when_the_app_restores_it(ui):
     body = ui.client.get("/api/providers/active").json()
 
     assert body["model"] == GPU
-    assert warmup._warmer.wait(60)
-    assert ui.resident_chat_models() == [GPU]
+    assert ui.resident_chat_models() == [NPU]
 
 
 def test_a_pick_made_while_a_reply_streams_loads_when_it_ends(ui, monkeypatch):

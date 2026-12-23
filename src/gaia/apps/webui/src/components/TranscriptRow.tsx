@@ -3,7 +3,7 @@
 
 import { memo, useState } from 'react';
 import { MessageBubble, isErrorContent, splitCutOff, turnEnding } from './MessageBubble';
-import { HistoryNotice, LibraryNotices } from './ChatNotices';
+import { EarlierKeptNotice, HistoryNotice, LibraryNotices } from './ChatNotices';
 import { RetryWithMenu } from './RetryWithMenu';
 import { AnswerComparison } from './AnswerComparison';
 import { ModelServerDownNotice } from './ModelServerDownNotice';
@@ -17,6 +17,8 @@ export interface TranscriptRowProps {
     message: Message;
     className?: string;
     notice?: string;
+    /** This reply is to a question asked again without an answer, so the earlier answer is still above. */
+    earlierKept?: boolean;
     /** A reply is running or about to; message actions wait for it. */
     busy: boolean;
     /** The chat's agent is retired, so it can be read but not continued. */
@@ -48,13 +50,13 @@ export interface TranscriptRowProps {
 }
 
 /** Failure causes (`done.failure`) that are not the agent's doing. */
-const NOT_THE_AGENTS_FAULT = new Set(['model_server_down', 'model_unavailable']);
+const NOT_THE_AGENTS_FAULT = new Set(['model_server_down', 'model_unavailable', 'reply_cut']);
 /** The agent couldn't start, crashed or its stream ended (`done.failure`). */
 const AGENT_FAILED = 'agent_failed';
 
 /** One message in the transcript; memoised so a streaming reply redraws only itself. */
 export const TranscriptRow = memo(function TranscriptRow({
-    message: msg, className, notice, busy, readOnly, unsent, isLast, comparing, comparison, laterCount, latencyMs, answeredBy,
+    message: msg, className, notice, earlierKept, busy, readOnly, unsent, isLast, comparing, comparison, laterCount, latencyMs, answeredBy,
     editing, editDraft, onDelete, onResend, onEditStart, onEditDraft, onEdit, onEditCancel, onRegenerate, onRetryWith,
     onTryAgain, onContinue, onKeepAnswer, onCloseComparison,
 }: TranscriptRowProps) {
@@ -108,6 +110,7 @@ export const TranscriptRow = memo(function TranscriptRow({
                 latencyMs={latencyMs}
                 fixShownBelow={serverDown}
             />}
+            {earlierKept && <EarlierKeptNotice />}
             {serverDown && <ModelServerDownNotice />}
             {recovers ? (
                 <ChatAgentRecovery key={msg.id} onTryAgain={() => onTryAgain(msg)} onProblem={setAgentProblem} otherwise={ranOnNative ? <NativeAgentFailedNotice /> : null} />

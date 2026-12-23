@@ -52,7 +52,7 @@ var worksOnGaiacpp = map[string]bool{
 	"/automations": true, "/model": true, "/mode": true, "/provider": true, "/gateway": true, "/cost": true,
 	"/copy": true, "/copy all": true, "/read-aloud": true, "/voice": true, "/agent": true,
 	"/agents": true, "/developer": true, "/update": true, "/quit": true, "/research": true, "/features": true, "/retention": true, "/image": true,
-	"/skills": false, "/context": false,
+	"/context": true, "/skills": false,
 	"/sessions": false, "/sessions all": false,
 	// gaiacpp has no sandbox: workspace mode is the Python agent's (nativeLacks).
 	"/workspace": false,
@@ -116,7 +116,7 @@ func TestTheNativeRefusalNamesTheWayToSwitch(t *testing.T) {
 		"this session runs, doesn't keep sessions yet. Start gaia-cli with --agent-program gaiapy to use it." {
 		t.Errorf("refusal = %q", got)
 	}
-	if got := m.WithAgentPrograms().nativeUnavailable("/context"); !strings.HasSuffix(got, "Type /agent gaiapy to switch.") {
+	if got := m.WithAgentPrograms().nativeUnavailable("/skills"); !strings.HasSuffix(got, "Type /agent gaiapy to switch.") {
 		t.Errorf("a chat that can switch does not say how: %q", got)
 	}
 	for _, line := range []string{"/skills add x", "/Sessions all"} {
@@ -271,7 +271,7 @@ func TestThePaletteOffersOnlyWhatGaiacppRuns(t *testing.T) {
 	for _, c := range filterPaletteCommands("/", m.availableCommandSet()) {
 		names = append(names, c.Name)
 	}
-	for _, hidden := range []string{"/sessions", "/sessions all", "/context", "/skills"} {
+	for _, hidden := range []string{"/sessions", "/sessions all", "/skills"} {
 		if slices.Contains(names, hidden) {
 			t.Errorf("gaiacpp's palette offers %s", hidden)
 		}
@@ -279,7 +279,7 @@ func TestThePaletteOffersOnlyWhatGaiacppRuns(t *testing.T) {
 			t.Errorf("gaiacpp's /help lists %s", hidden)
 		}
 	}
-	for _, shown := range []string{"/help", "/model", "/memory", "/research", "/image", "/quit", "/agent"} {
+	for _, shown := range []string{"/help", "/model", "/memory", "/research", "/image", "/quit", "/agent", "/context"} {
 		if !slices.Contains(names, shown) {
 			t.Errorf("gaiacpp's palette is missing %s", shown)
 		}

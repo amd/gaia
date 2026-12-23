@@ -74,6 +74,8 @@ button.context-meter:hover {
 .part-documents { background: var(--accent-blue); }
 .part-history { background: var(--accent-green); }
 .part-query { background: var(--accent); }
+.part-thinking { background: var(--accent-cyan); }
+.part-other { background: var(--border); }
 
 .context-meter-rows {
     display: flex;
@@ -160,16 +162,10 @@ button.context-meter:hover {
     color: var(--text-muted);
 }
 
-/* Keeps its width; the model chip beside it is the one that truncates. */
-.composer-row .context-meter-wrap {
+/* Keeps its width; the model's name is the one that is cut. */
+.composer-status .context-meter-wrap {
     flex-shrink: 0;
     min-width: auto;
-}
-
-@media (max-width: 480px) {
-    .context-meter .context-meter-bar {
-        display: none;
-    }
 }
 
 .context-meter-links {

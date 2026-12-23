@@ -230,8 +230,10 @@ class _FoldChat:
 
 
 def _is_loaded(client: Any, model: str) -> bool:
+    from gaia.llm.lemonade_client import _model_ids_match
+
     loaded = client.health_check(timeout=5.0).get("all_models_loaded", [])
-    return any((m.get("model_name") or "").lower() == model.lower() for m in loaded)
+    return any(_model_ids_match(m.get("model_name"), model) for m in loaded)
 
 
 def compact_chat(db, session_id: str, ctx_size: int) -> Dict[str, Any]:
@@ -287,8 +289,7 @@ def compact_chat(db, session_id: str, ctx_size: int) -> Dict[str, Any]:
         raise ContextFitError(
             503,
             f"Couldn't summarize this chat's older turns: {e}. The context size "
-            f"was not changed. Check that {model} runs in Settings > Agent & "
-            "model, then try again; gaia.log has the details.",
+            f"was not changed. Check that {model} runs in Settings > Models, then try again; gaia.log has the details.",
         ) from e
     except (BrokerUnavailableError, RuntimeError, *_sizing_errors()) as e:
         logger.error("Loading %s to summarize chat %s failed: %s", model, session_id, e)

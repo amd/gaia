@@ -60,7 +60,7 @@ export interface ModelGroups {
     /** Runnable models shown, in list order. */
     visibleRunnable: ProviderModel[];
     unavailable: ProviderModel[];
-    /** Fireworks shows its ranked picks until "Show all models". */
+    /** A remote provider shows its ranked picks until "Show all models". */
     collapsed: boolean;
     hiddenCount: number;
 }
@@ -75,7 +75,7 @@ export function groupModels(
         (m) => !q || m.id.toLowerCase().includes(q) || (m.display_name ?? '').toLowerCase().includes(q),
     );
     const runnable = filtered.filter((m) => m.available !== false);
-    const collapsed = opts.provider === 'fireworks' && !opts.showAll && !q && runnable.some((m) => m.rank !== null);
+    const collapsed = opts.provider !== 'local' && !opts.showAll && !q && runnable.some((m) => m.rank !== null);
     const inCollapsedView = (m: ProviderModel) => m.rank !== null || m.id === opts.activeModel;
     const visibleRunnable = collapsed ? runnable.filter(inCollapsedView) : runnable;
     const isCurrent = (m: ProviderModel) => sameModelId(opts.activeModel, m.id);
@@ -92,9 +92,9 @@ export function groupModels(
 
 // The backend's recommendation notes and evidence (gaia/llm/recommended_models.py), in English.
 export const RANK_NOTES: Record<string, MessageKey> = {
-    'best overall, fastest': 'settings.model.note.bestFastest',
-    cheapest: 'settings.model.note.cheapest',
-    'most truthful': 'settings.model.note.mostTruthful',
+    fastest: 'settings.model.note.fastest',
+    'best quality, cheapest': 'settings.model.note.bestQualityCheapest',
+    'fast and low-cost': 'settings.model.note.fastLowCost',
 };
 const EVIDENCE = /^(\d+\/\d+) tasks · quality ([\d.]+\/5) · (\$[\d.]+) per (\d+)-task run$/;
 

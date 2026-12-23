@@ -134,6 +134,16 @@ def _restore_environ():
 
 
 @pytest.fixture(autouse=True)
+def _no_tool_result_summaries(monkeypatch):
+    """Keep large tool results on the condensing path unless a test asks for summaries.
+
+    A summary is a model call; unit-test agents have no model to make it.
+    Tests of the summaries set ``GAIA_TOOL_RESULT_SUMMARIES=on`` themselves.
+    """
+    monkeypatch.setenv("GAIA_TOOL_RESULT_SUMMARIES", "off")
+
+
+@pytest.fixture(autouse=True)
 def _isolate_gaia_config(tmp_path_factory, monkeypatch):
     """Keep unit tests off the developer's real ``~/.gaia/config.json``.
 
@@ -175,11 +185,43 @@ def _no_failure_records(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_sidecar_preload(request, monkeypatch):
+    """A relayed turn's model load needs Lemonade; only its own tests run it."""
+    if request.node.get_closest_marker("sidecar_preload"):
+        return
+    # Suites installed without the [ui] extra can't import the chat helpers.
+    if importlib.util.find_spec("fastapi") is None:
+        return
+    from gaia.ui import _chat_helpers
+
+    monkeypatch.setattr(_chat_helpers, "_load_for_sidecar_turn", lambda *_a: None)
+
+
+@pytest.fixture(autouse=True)
 def _forget_crashed_loads(monkeypatch):
     """A load one test crashed must not be refused, unsent, in the next."""
     from gaia.llm import lemonade_client
 
     monkeypatch.setattr(lemonade_client, "_CRASHED_LOADS", {})
+
+
+@pytest.fixture(autouse=True)
+def _forget_machine_memory(monkeypatch):
+    """One test's memory reading must not size the next test's context window."""
+    from gaia.llm import lemonade_client
+
+    monkeypatch.setattr(lemonade_client, "_CAPACITY_CACHE", {})
+    monkeypatch.setattr(lemonade_client, "_SYSTEM_INFO_CACHE", {})
+
+
+@pytest.fixture(autouse=True)
+def _forget_cloud_provider_vision_cache():
+    """One test's upstream vision probe must not carry into the next."""
+    from gaia.llm import cloud_providers
+
+    cloud_providers.clear_vision_cache()
+    yield
+    cloud_providers.clear_vision_cache()
 
 
 @pytest.fixture(autouse=True)
@@ -534,6 +576,10 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers",
         "failure_records: save real problem reports (see _no_failure_records)",
+    )
+    config.addinivalue_line(
+        "markers",
+        "sidecar_preload: run the relayed turn's model load (see _no_sidecar_preload)",
     )
 
 

@@ -131,6 +131,13 @@ describe('audio card', () => {
         expect(container.querySelector('.render-audio__meta')).toBeNull();
     });
 
+    it('shows a long recording in hours', () => {
+        const { container } = render(
+            <RenderCard render="audio" data={{ src: '/api/media/audio/sfx.wav', duration_seconds: 5400.4 }} />,
+        );
+        expect(container.querySelector('.render-audio__meta')?.textContent).toBe('1:30:00');
+    });
+
     it('shows a zero length rather than hiding it', () => {
         const { container } = render(
             <RenderCard render="audio" data={{ src: '/api/media/audio/sfx.wav', duration_seconds: 0 }} />,

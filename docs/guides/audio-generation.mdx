@@ -4,9 +4,11 @@ description: "Generate original music and sound effects through Lemonade in GAIA
 ---
 
 GAIA can generate WAV music and sound effects locally using Lemonade Server.
-The flagship agent exposes three tools: `list_audio_generation_models`,
-`generate_music`, and `generate_sound_effect`. They use existing Lemonade
-models; GAIA does not install a second audio runtime.
+Only the Full-featured agent (`gaiapy`, the Python agent) exposes three
+tools: `list_audio_generation_models`, `generate_music`, and
+`generate_sound_effect`. The Fast and light agent (`gaiacpp`), the default
+on Windows x64, Linux x64 and Apple-silicon Macs, has none of them. They
+use existing Lemonade models; GAIA does not install a second audio runtime.
 
 ## Models and server support
 
@@ -25,12 +27,18 @@ and [model registry](https://github.com/lemonade-sdk/lemonade/blob/main/src/cpp/
 
 ## Generate audio
 
-1. Install or download the desired model in Lemonade Server.
-2. Ask the flagship GAIA agent to list the available audio generators.
-3. Ask for instrumental music or a sound effect, specifying the style or sound.
-4. In the Agent UI, the track appears in the chat with a player, its file name
+1. Use the Full-featured agent (`gaiapy`), not Fast and light (`gaiacpp`):
+   in the Agent UI pick **Full-featured** in Settings › Models › Agent, in the
+   terminal app type `/agent gaiapy`, or set `flagship_agent` to `gaiapy`
+   with `gaia config set flagship_agent gaiapy`. Also turn on
+   **Pictures and sound** in Features (the Full mode has it on; see
+   [Features](/guides/features)), or the tools stay withheld.
+2. Install or download the desired model in Lemonade Server.
+3. Ask the Full-featured agent to list the available audio generators.
+4. Ask for instrumental music or a sound effect, specifying the style or sound.
+5. In the Agent UI, the track appears in the chat with a player, its file name
    and its length. The terminal UI shows the saved path and length instead.
-5. To save into a project, say where: *"save it in C:\Users\me\game\audio"*.
+6. To save into a project, say where: *"save it in C:\Users\me\game\audio"*.
    GAIA passes that folder (or a new `.wav` path) as `save_to` and writes a copy
    there, never replacing a file that already exists. The original stays in
    `~/.gaia/cache/audio/generations/`, where the chat plays it from.

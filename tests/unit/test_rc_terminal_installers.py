@@ -16,6 +16,7 @@ proven here instead.
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import re
@@ -99,12 +100,13 @@ def test_every_tag_builds_the_packages_around_its_flagship(publish):
     assert not tui["with"].get("artifact_prefix")
 
 
-def test_nothing_publishes_unless_every_package_installed(publish):
+def test_no_installer_ships_unless_every_package_installed(publish):
+    # approve-publish holds a final's whole release; github-release attaches
+    # the installers, for a final and an RC alike.
     gate = "needs.tui-installers-complete.result == 'success'"
     for job in ("approve-publish", "github-release"):
         assert "tui-installers-complete" in publish[job]["needs"]
         assert gate in publish[job]["if"], f"{job} does not require the packages"
-        # For a final as well as an RC.
         assert f"{NOT_RC} || {gate}" not in publish[job]["if"]
 
     complete = publish["tui-installers-complete"]
@@ -259,15 +261,26 @@ def test_a_final_attaches_every_installer_from_publish_without_approval(publish)
     ):
         job = publish[job_id]
         assert "environment" not in job, f"{job_id} waits on an environment"
-        # github-release excuses an RC its setup, which is not running only on one.
-        condition = job.get("if", "").replace(
-            f"({IS_RC} || needs.windows-setup.outputs.ok == 'true')", ""
+        # github-release excuses an RC its setup, and takes an RC's packages
+        # from the RC's own publish jobs; neither is running only on one.
+        condition = (
+            job.get("if", "")
+            .replace(f"({IS_RC} || needs.windows-setup.outputs.ok == 'true')", "")
+            .replace(f"({IS_RC} || needs.post-publish-smoke.result == 'success')", "")
+            .replace(f"({IS_RC} || needs.publish-npm.result == 'success')", "")
         )
         assert IS_RC not in condition, f"{job_id} runs for an RC only"
     # approve-publish is the final's one approval; pypi and npm are the OIDC
     # trusted-publisher environments, which carry no reviewers.
     gated = sorted(j for j, job in publish.items() if "environment" in job)
-    assert gated == ["approve-publish", "publish-npm", "publish-pypi"]
+    assert gated == [
+        "approve-publish",
+        "approve-publish-rc",
+        "publish-npm",
+        "publish-npm-rc",
+        "publish-pypi",
+        "publish-pypi-rc",
+    ]
 
     setup = publish["windows-setup"]
     assert setup["uses"] == "./.github/workflows/windows_setup.yml"
@@ -770,6 +783,11 @@ def _ancestors(jobs: dict, job: str) -> set[str]:
         "publish-pypi",
         "publish-npm",
         "post-publish-smoke",
+        "approve-publish-rc",
+        "publish-pypi-rc",
+        "publish-npm-rc",
+        "post-publish-smoke-rc",
+        "github-release-rc",
         "github-release",
         ATTACH_JOB,
         "tui-installers-complete",
@@ -781,6 +799,86 @@ def _ancestors(jobs: dict, job: str) -> set[str]:
 def test_nothing_that_publishes_waits_for_an_intel_mac_job(publish, job):
     assert not _ancestors(publish, job) & set(INTEL_JOBS)
     assert "intel" not in publish[job].get("if", "")
+
+
+# ── An RC publishes before its installers ─────────────────────────────────────
+
+INSTALLER_JOBS = {
+    "build-desktop-installers",
+    "tui-binaries",
+    "tui-installers",
+    "tui-installers-complete",
+    "windows-setup",
+    "approve-publish",
+}
+RC_FIRST_STEP = (
+    "approve-publish-rc",
+    "publish-pypi-rc",
+    "publish-npm-rc",
+    "post-publish-smoke-rc",
+    "github-release-rc",
+)
+
+
+@pytest.mark.parametrize("job", RC_FIRST_STEP)
+def test_an_rcs_first_step_waits_for_no_installer(publish, job):
+    if job in ("approve-publish-rc", "github-release-rc"):
+        assert IS_RC in publish[job]["if"]
+    # GitHub starts a job once every job it needs has finished, even one it then
+    # skips, so a single installer ancestor would hold the RC's packages again.
+    assert not _ancestors(publish, job) & INSTALLER_JOBS
+
+
+def test_an_rcs_first_step_still_requires_the_core_check_and_what_it_publishes(
+    publish,
+):
+    ancestors = _ancestors(publish, "github-release-rc")
+    assert {
+        "core-check",
+        "rc-flagship",
+        "build-gaiacpp",
+        "build-tui",
+        "build-pypi",
+        "build-npm",
+    } <= ancestors
+
+
+def test_the_full_release_adds_the_installers_to_the_rcs_pre_release(publish):
+    job = publish["github-release"]
+    assert "github-release-rc" in job["needs"]
+    assert f"({NOT_RC} || needs.github-release-rc.result == 'success')" in job["if"]
+    # A final still publishes its packages first, through approve-publish.
+    for need in ("post-publish-smoke", "publish-npm"):
+        assert f"({IS_RC} || needs.{need}.result == 'success')" in job["if"]
+    # Installers stay required for an RC, as for a final.
+    for need in ("build-desktop-installers", "tui-installers-complete"):
+        assert f"needs.{need}.result == 'success'" in job["if"]
+
+
+def test_the_rcs_pre_release_ships_everything_but_the_installers(publish):
+    early = [s.get("name") for s in publish["github-release-rc"]["steps"]]
+    full = [s.get("name") for s in publish["github-release"]["steps"]]
+    assert not [n for n in early if n and "Desktop Installer" in n]
+    assert "Download the combined Windows setup" not in early
+    # The shared steps are the full release's own, not copies.
+    shared = [n for n in early if n and n in full]
+    for name in shared:
+        assert _step(publish["github-release-rc"], name) == _step(
+            publish["github-release"], name
+        ), name
+    for name in (
+        "Sign with Sigstore",
+        "Attach and checksum the gaia core",
+        "Attach and checksum gaiacpp",
+        "Attach the flagship agent (release candidate)",
+        "Create GitHub Release with bounded rate-limit retry",
+    ):
+        assert name in shared, name
+    notes = _step(
+        publish["github-release-rc"], "Write the first notes (release candidate)"
+    )
+    assert "still being built and tested" in notes["run"]
+    assert "@RUN_URL@" in notes["run"]
 
 
 def test_the_gated_builds_leave_darwin_x64_out(publish):
@@ -944,9 +1042,12 @@ def test_the_installer_legs_follow_the_platforms_asked_for(
     assert code == 0
     assert [(leg["label"], leg["platforms"]) for leg in legs] == expected
     for leg in legs:
-        # About twice a healthy run for the Intel-only leg; today's for the rest.
-        want = (15, 10) if leg["label"] == "macos-intel" else (45, 30)
-        assert (leg["build_timeout"], leg["smoke_timeout"]) == want
+        # Whole minutes per leg; test_release_download_limits.py checks they fit.
+        want = {"macos": (75, 50), "macos-intel": (65, 35), "linux": (75, 80)}
+        assert (leg["build_timeout"], leg["smoke_timeout"]) == want[leg["label"]]
+        # Each leg downloads every platform it packages.
+        for platform in leg["platforms"].split():
+            assert fnmatch.fnmatch(platform, leg["artifacts"])
 
 
 def test_the_installer_jobs_take_their_legs_timeouts():
@@ -981,3 +1082,15 @@ def test_the_mac_smoke_test_checks_only_its_legs_platforms():
     assert "if ! want darwin-arm64; then" in run
     # The Intel payload check comes first, so an Intel-only leg stops after it.
     assert run.index("if want darwin-x64; then") < run.index("sudo installer -pkg")
+
+
+def test_the_release_timing_is_reported_and_never_holds_a_release(publish):
+    job = publish["release-timing"]
+    assert job["continue-on-error"] is True
+    assert set(job["needs"]) == {"validate", "github-release-rc", "github-release"}
+    assert job["permissions"] == {"contents": "read", "actions": "read"}
+    run = job["steps"][-1]["run"]
+    assert "gh_retry.py" in run and "GITHUB_STEP_SUMMARY" in run
+    for name, other in publish.items():
+        needs = other.get("needs", [])
+        assert "release-timing" not in ([needs] if isinstance(needs, str) else needs)

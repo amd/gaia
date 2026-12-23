@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useEffect, useMemo, useState } from 'react';
-import { Check, Copy, Lightbulb, Minus, Play, Plus, Printer, Ruler, Share2, X } from 'lucide-react';
+import { Check, Copy, Minus, Play, Plus, Printer, Ruler, Share2 } from 'lucide-react';
 import { UnsupportedCard } from '../UnsupportedCard';
 import { isGuideWire, parseGuideDoc } from './guideDoc';
 import type { GuideDoc, GuideWire } from './guideDoc';
@@ -13,7 +13,6 @@ import { copyText } from '../../../utils/clipboard';
 import { StepText } from './StepText';
 import { GuidedView } from './GuidedView';
 import { useTimers } from './useTimers';
-import { dismissGuideTip, useGuideTipDismissed } from './guideTip';
 import type { UnitSystem } from './units';
 import './guide.css';
 import { useT } from '../../../i18n/useT';
@@ -57,7 +56,6 @@ function Guide({ wire }: { wire: GuideWire }) {
     const [guided, setGuided] = useState(false);
     const [notice, setNotice] = useState<string | null>(null);
     const timers = useTimers();
-    const tipDismissed = useGuideTipDismissed();
     const state: GuideViewState = { servings, system, checked };
     const { features } = doc;
     const copiedNotice = t('cards.copied');
@@ -110,10 +108,7 @@ function Guide({ wire }: { wire: GuideWire }) {
                         <button
                             type="button"
                             className="render-guide__icon"
-                            onClick={() => {
-                                dismissGuideTip();
-                                setServings((n) => Math.max(1, (n ?? 1) - 1));
-                            }}
+                            onClick={() => setServings((n) => Math.max(1, (n ?? 1) - 1))}
                             disabled={servings <= 1}
                             aria-label={t('cards.fewerServings')}
                         >
@@ -125,10 +120,7 @@ function Guide({ wire }: { wire: GuideWire }) {
                         <button
                             type="button"
                             className="render-guide__icon"
-                            onClick={() => {
-                                dismissGuideTip();
-                                setServings((n) => Math.min(MAX_SERVINGS, (n ?? 1) + 1));
-                            }}
+                            onClick={() => setServings((n) => Math.min(MAX_SERVINGS, (n ?? 1) + 1))}
                             disabled={servings >= MAX_SERVINGS}
                             aria-label={t('cards.moreServings')}
                         >
@@ -141,10 +133,7 @@ function Guide({ wire }: { wire: GuideWire }) {
                         <button
                             type="button"
                             className="render-guide__tool"
-                            onClick={() => {
-                                dismissGuideTip();
-                                setSystem(other);
-                            }}
+                            onClick={() => setSystem(other)}
                             aria-label={t('cards.unitsSwitch', { current: systemLabel(system), other: systemLabel(other) })}
                             title={t('cards.unitsTitle', { other: systemLabel(other) })}
                         >
@@ -165,10 +154,7 @@ function Guide({ wire }: { wire: GuideWire }) {
                     </button>
                 </div>
                 {features.startLabel && doc.steps.length > 0 && (
-                    <button type="button" className="render-guide__start" onClick={() => {
-                        dismissGuideTip();
-                        setGuided(true);
-                    }}>
+                    <button type="button" className="render-guide__start" onClick={() => setGuided(true)}>
                         <Play size={14} />
                         {t(features.startLabel)}
                     </button>
@@ -240,16 +226,6 @@ function Guide({ wire }: { wire: GuideWire }) {
                     <h4 className="render-guide__label">{t('cards.notes')}</h4>
                     <p>{stepText(doc, doc.notes, system)}</p>
                 </aside>
-            )}
-
-            {features.tip && !tipDismissed && (
-                <div className="render-guide__tip" role="note">
-                    <Lightbulb size={15} aria-hidden="true" />
-                    <span>{t(features.tip)}</span>
-                    <button type="button" className="render-guide__icon" onClick={dismissGuideTip} aria-label={t('cards.dismissTip')}>
-                        <X size={14} />
-                    </button>
-                </div>
             )}
 
             {guided && (

@@ -9,6 +9,7 @@ import { EnvironmentSection } from '../EnvironmentSection';
 import { formatWindow } from '../../modelMeta';
 import { OfflineNotice } from '../OfflineNotice';
 import { PermissionModeChip } from '../../PermissionModeChip';
+import { useActiveAgentStore } from '../../../stores/activeAgentStore';
 import { useChatStore } from '../../../stores/chatStore';
 import { stripIsolates } from '../../../i18n/registry';
 import { announceMobileAccess } from '../../../utils/mobileAccessEvents';
@@ -558,6 +559,18 @@ describe('Permission mode', () => {
         expect(mocked.setPermissionMode).toHaveBeenCalledExactlyOnceWith(SID, 'workspace');
         expect(screen.getByRole('status')).toHaveTextContent('no sandbox for them on this operating system');
         expect(screen.getByRole('button', { name: 'Permission mode: workspace' })).toBeInTheDocument();
+    });
+
+    it('leaves Workspace out on Fast and light, which would refuse it', async () => {
+        useActiveAgentStore.setState({ current: 'gaiacpp' });
+        try {
+            render(<EnvironmentSection sessionId={SID} busy={false} />);
+            await waitFor(() => expect(screen.getByRole('radio', { name: /Ask/ })).toHaveAttribute('aria-checked', 'true'));
+            expect(screen.queryByRole('radio', { name: /Workspace/ })).not.toBeInTheDocument();
+            expect(screen.getByRole('radio', { name: /Full access/ })).toBeInTheDocument();
+        } finally {
+            useActiveAgentStore.setState({ current: null });
+        }
     });
 
     it('keeps Ask after a double-click on Full access, until "Turn it on"', async () => {

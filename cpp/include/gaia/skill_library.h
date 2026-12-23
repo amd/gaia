@@ -16,9 +16,14 @@
 //
 // Skills that ship their own tools (tools.py) need the Python runtime; here
 // they load as instructions only, and load_skill says so.
+//
+// <user root>/skill-lock.json is the record both runtimes keep of what a hub
+// install put there (Python's gaia.skills.lock). A load checks the skill
+// against it the way gaia.skills.drift and gaia.skills.tiers do.
 
 #pragma once
 
+#include <atomic>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -66,6 +71,11 @@ GAIA_API bool namesASkill(const std::string& text);
 GAIA_API std::optional<SkillCommand> parseSkillCommand(const std::string& text,
                                                        const std::set<std::string>& installed);
 
+/// Python's content_digest of a skill folder, as skill-lock.json records it: "sha256:<hex>" over
+/// each file's POSIX relative path, NUL, byte length, NUL and raw bytes, in path order. Links,
+/// `__pycache__`, `.git` and the tool caches are left out. Throws SkillError on an unreadable file.
+GAIA_API std::string skillContentDigest(const std::string& directory);
+
 /// Format the user message sent to the model after activating (or failing to activate) `command`.
 /// Mirrors Python's `gaia.skills.command.skill_command_message`.
 GAIA_API std::string skillCommandMessage(const SkillCommand& command, bool ok,
@@ -111,13 +121,26 @@ public:
     std::string renderPrompt() const;
 
     /// Full instructions for `name`, parsed from disk. Throws SkillError when
-    /// no such skill exists or it no longer parses.
+    /// no such skill exists, it no longer parses, or skill-lock.json refuses it:
+    /// a hub install at community or verified whose files, version or tier changed,
+    /// any hub install whose SKILL.md now claims a higher tier, a permission above
+    /// the tier it was installed at, or a lock file that can't be read.
     Skill loadFull(const std::string& name) const;
+
+    /// The tier skill-lock.json holds `skill` to: the lower of its claim and the
+    /// tier recorded at install. nullopt when it has no hub install record.
+    static std::optional<std::string> heldTier(const Skill& skill);
 
     /// Learned changes for a skill, composed over its authored body. Must not
     /// throw; a resolver that does leaves the authored text in place.
     using BodyResolver = std::function<ResolvedSkill(const Skill& authored)>;
     void setBodyResolver(BodyResolver resolver) { resolver_ = std::move(resolver); }
+
+    /// Why this agent can't run a skill (a tool it needs isn't offered here), or "" when it can.
+    /// load_skill refuses with that reason instead of handing over instructions the model can't follow.
+    using AvailabilityCheck = std::function<std::string(const Skill& skill)>;
+    void setAvailabilityCheck(AvailabilityCheck check) { availability_ = std::move(check); }
+    std::string unavailableReason(const Skill& skill) const { return availability_ ? availability_(skill) : ""; }
 
     /// loadFull with the learned changes applied: what the model is given. A
     /// skill held in the prompt is resolved again each time the prompt is built.
@@ -126,6 +149,11 @@ public:
 
     /// list_skills and load_skill.
     void registerTools(ToolRegistry& registry);
+
+    /// For a compact model, leave out a skill that needs a tool its tier withholds or that can run
+    /// none of the tools it needs: a compact model improvises a stand-in for a missing tool, while a
+    /// full model reads why and says what it can't do.
+    void setCompact(bool compact) { compact_ = compact; }
 
     /// The user root (~/.gaia/skills, or $GAIA_HOME/skills).
     static std::string userRoot();
@@ -138,8 +166,11 @@ public:
     /// A signed bundle (SIGNATURE.json) must verify, or the install is refused
     /// as tampered. A skill that is unsigned, or signed by a key the trust store
     /// doesn't know, is experimental and installs only with allowExperimental —
-    /// the same gate as `gaia skill install --allow-experimental`. `tierOut`
-    /// receives verified / community / experimental.
+    /// the same gate as `gaia skill install --allow-experimental`.
+    ///
+    /// A folder install is not recorded in skill-lock.json, and an entry left by
+    /// a hub install of the same name is dropped. `tierOut` receives verified /
+    /// community / experimental.
     static std::string installFromFolder(const std::string& source,
                                          const std::string& destRoot = userRoot(),
                                          bool allowExperimental = false,
@@ -150,13 +181,17 @@ public:
 
     /// Download `name` (exact `version`, or the latest when empty) from the
     /// hub, check the bundle's SHA-256 against the hub manifest, unpack it and
-    /// install it through installFromFolder (signature check and tier gate).
+    /// install it with installFromFolder's signature check and tier gate. The
+    /// skill lands at the lower of the tier it claims and the tier its signature
+    /// earned (`tierOut`; SKILL.md is rewritten when that lowers the claim), and
+    /// the install is recorded in skill-lock.json as `gaia skill install` records it.
     static std::string installFromHub(const std::string& name, const std::string& version = "",
                                       const std::string& destRoot = userRoot(),
                                       bool allowExperimental = false,
                                       std::string* tierOut = nullptr);
 
-    /// Remove an installed skill from `root`. Returns false when absent.
+    /// Remove an installed skill from `root`, and its skill-lock.json entry.
+    /// Returns false when absent.
     static bool removeInstalled(const std::string& name, const std::string& root = userRoot());
 
     /// The largest SKILL.md loadSkill() puts in the system prompt: four times the longest in
@@ -180,14 +215,27 @@ public:
     /// The folder of each skill loaded into requests or opened with load_skill, that came from disk.
     std::vector<std::string> loadedDirectories() const;
 
+    /// Whether a skill loaded into requests or opened with load_skill declares `shell:execute:<binary>`
+    /// and may hold it: bundled or installed, not imported, and not experimental.
+    bool grantsBinary(const std::string& binary) const;
+
 private:
     std::vector<SkillRoot> roots_;
     std::map<std::string, Skill> skills_;
     std::vector<std::string> failures_;
     std::vector<std::string> shadowed_;
     BodyResolver resolver_;
+    AvailabilityCheck availability_;
     Skill loadIntoPrompt(const std::string& name, const Skill& meta);
     std::string learnedBody(const Skill& authored, size_t* applied) const;
+    /// What a skill needs and this agent lacks: its own tools, and built-in ones it names.
+    std::string toolsNotice(const Skill& skill) const;
+    /// Why the skill can't be offered to this model, or empty: it needs a tool withheld on this PC or,
+    /// with compact_, one the tier withholds, or it can run none of the tools it needs.
+    std::string cannotOffer(const Skill& skill) const;
+
+    const ToolRegistry* registry_ = nullptr;  // owned by the agent that owns this library
+    std::atomic<bool> compact_{false};
 
     mutable std::mutex loadedMutex_;
     std::map<std::string, Skill> loaded_;  // full skills loaded via the seam

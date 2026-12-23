@@ -295,11 +295,29 @@ NATIVE_FLAGSHIP_PATH_ENV = "GAIA_GAIACPP_PATH"
 NATIVE_INSTALL_RECORD_NAME = "gaiacpp.install.json"
 
 
+#: Where ``cmake --build build --target gaiacpp`` in ``cpp/`` leaves it: a
+#: single-config generator in ``build/``, Visual Studio under the config's name.
+_CHECKOUT_BUILD_DIRS = ("", "Release", "RelWithDebInfo", "MinSizeRel", "Debug")
+
+
+def checkout_native_flagships() -> "list[Path]":
+    """Where a gaiacpp built from this checkout's ``cpp/`` would be; empty unless GAIA runs from a checkout."""
+    from gaia.version import checkout_root
+
+    root = checkout_root()
+    if root is None:
+        return []
+    build = root / "cpp" / "build"
+    name = native_flagship_executable_name()
+    return [build / sub / name if sub else build / name for sub in _CHECKOUT_BUILD_DIRS]
+
+
 def native_flagship_candidates() -> "list[Path]":
     """Where ``gaiacpp`` is looked for, in order.
 
-    ``GAIA_GAIACPP_PATH`` when set, GAIA's bin dir, then beside a packaged
-    gaia and its PATH. A pip install's PATH is not trusted for it.
+    ``GAIA_GAIACPP_PATH`` when set, a build from this checkout's ``cpp/`` when
+    GAIA runs from source, GAIA's bin dir, then beside a packaged gaia and its
+    PATH. A pip install's PATH is not trusted for it.
     """
     from gaia.frozen import is_frozen
     from gaia.home import gaia_home
@@ -309,6 +327,8 @@ def native_flagship_candidates() -> "list[Path]":
     explicit = os.environ.get(NATIVE_FLAGSHIP_PATH_ENV, "").strip()
     if explicit:
         candidates.append(Path(explicit))
+    # A source build's own gaiacpp matches its code; a downloaded one may not.
+    candidates.extend(checkout_native_flagships())
     candidates.append(gaia_home() / "bin" / name)
     if is_frozen():
         candidates.append(Path(sys.executable).parent / name)
@@ -330,7 +350,7 @@ def native_flagship() -> Optional[Path]:
 
 
 def native_install_record(binary: Path) -> Optional[dict]:
-    """The record the in-app download wrote beside *binary*, else ``None``."""
+    """The record the download or installer wrote beside *binary*, else ``None``."""
     record = binary.parent / NATIVE_INSTALL_RECORD_NAME
     if binary.name != native_flagship_executable_name() or not record.is_file():
         return None

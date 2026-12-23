@@ -20,7 +20,7 @@ The framework handles failures at every layer — LLM connection, JSON parsing, 
 
 ### LLM Connection Failures
 
-A model call that fails transiently is retried, then the run ends with an error result. Transient means a connection error or HTTP 408, 409, 425, 429 or 5xx. A server certificate that fails TLS verification (untrusted, expired, self-signed or for another host) is not transient: the run ends on the first attempt. `AgentConfig::llmRetries` sets the number of extra attempts (default 3), spaced 2, 4 and 8 seconds apart, up to 30. Any other error ends the run at once.
+A model call that fails transiently is retried, then the run ends with an error result. Transient means a connection error, a cloud provider that drops the connection before any answer text arrived, or HTTP 408, 409, 425, 429 or 5xx. A server certificate that fails TLS verification (untrusted, expired, self-signed or for another host) is not transient: the run ends on the first attempt. `AgentConfig::llmRetries` sets the number of extra attempts (default 3), spaced 2, 4 and 8 seconds apart, up to 30. Any other error ends the run at once.
 
 ```
 Call LLM → fails → wait, retry (up to llmRetries) → still failing → return error result
@@ -37,7 +37,7 @@ The return value on LLM failure:
 }
 ```
 
-A run that a model call failed also returns `error_kind` when `errorKindOf` names the failure (`model_unreachable`, `model_missing`, `auth`, `refused` or `limit`). A run also returns `llm_calls` and `tool_calls` (counts), `cleared_tool_results` and `cleared_tool_tokens` (old tool results cleared from the request to stay inside the window, and the tokens that freed), `usage` when the server reports token counts (`prompt_tokens`, `completion_tokens`, `total_tokens`, `cached_tokens`, `peak_context_tokens`), and `telemetry`, which lists each model request and each tool call with its step and time; a tool call also carries its arguments with credentials masked, `ok`, and `refused` when it never ran.
+A run that a model call failed also returns `error_kind` when `errorKindOf` names the failure (`model_unreachable`, `model_missing`, `auth`, `refused` or `limit`). A run also returns `llm_calls` and `tool_calls` (counts), `cleared_tool_results` and `cleared_tool_tokens` (old tool results cleared from the request to stay inside the window, and the tokens that freed), `usage` when the server reports token counts (`prompt_tokens`, `completion_tokens`, `total_tokens`, `cached_tokens`, `peak_context_tokens`), and `telemetry`, which lists each model request and each tool call with its step and time; a tool call also carries its arguments with credentials masked, `ok`, and `refused` when it never ran. `ok` is false for a tool that reported an error and for a `bash_execute` command that exited non-zero, hit its time limit or was stopped, unless the result marks the exit `expected_exit`; `tool_errors` counts both.
 
 Your application should check the `status` field (`success`, `incomplete` when the turn stopped short but `result` holds a closing answer, `error` or `cancelled`) — there is no exception to catch. HTTP timeouts: 30s connection, 120s read.
 
@@ -176,12 +176,14 @@ tool call sent → Stop → return an error now, reconnect on next use
 
 A call that failed after it was sent is never sent a second time: the server may already have run it, and repeating a `create_issue` or `send_message` would do it twice. The error tells the model so. The subprocess is re-launched and re-initialized either way; if reconnection fails, the tool call returns an error and the LLM is notified. A turn that has already stopped (Stop, or its run budget) doesn't reconnect: the call returns the stop at once, with its `stop_reason`, and the server starts again on next use.
 
+`pauseMcpServers()` stops the servers that run on this PC while an agent is idle, to free their memory. Their tools stay registered, and the next call to one starts its server again. gaiacpp, when it runs for the Agent UI or `gaia-cli`, does this for a chat unused for 15 minutes (`GAIA_MCP_IDLE_SECONDS`). Anything a server kept only in memory is gone after that.
+
 ### Loop Detection
 
-The agent detects **infinite tool call loops** — when the LLM calls the same tool with the same arguments 4+ times in a row. When detected, the agent stops and returns:
+The agent detects **infinite tool call loops** — when the LLM calls the same tool with the same arguments 4+ times in a row. A call that only reads (a `file_read`, or a shell command that only reads, such as `ls`) is caught sooner: repeating one with the same arguments, with no call in between that may have changed something, is not run, and the model is told it already has that result; repeating it again ends the turn. When the agent stops for a loop and the model gives no closing answer, it returns:
 
 ```
-"Task stopped due to repeated tool call loop."
+"Task stopped before it was finished: the model kept repeating the same tool call."
 ```
 
 ---
@@ -443,6 +445,9 @@ public:
     // throws std::invalid_argument naming the server and the key for a wrong entry,
     // and for a name that is still connected: call disconnectMcpServer(name) first.
     bool connectMcpServer(const std::string& name, const json& config);
+    // The same, with the reason for a failure in `why`, for an app whose user
+    // never sees the agent's console.
+    bool connectMcpServer(const std::string& name, const json& config, std::string& why);
     bool connectMcpServerById(const std::string& id);  // resolves via MCPRegistry
     // Each server in the registry that `active` accepts, skipping disabled ones;
     // returns why each one that failed isn't connected, by id.
@@ -706,11 +711,12 @@ h->emitRunResult(agent.processQuery("Tidy up the notes folder"));  // the run's 
 h->answerConfirmation(confirmId, "allow");  // or applyControl(the TUI's tool_decision line)
 ```
 
-- **Events:** `status`, `token`, `tool_call` (with `narration`), `tool_result` (with `data` and a one-line `preview`), `needs_confirmation` (`run_id`, `action`, `summary`, `confirm_id`, `risk`, and `always_scope` where "always" is offered), `final` (with `usage`) and `error`. Names and values match `tests/fixtures/stdio/gaia_stdio_wire.json`, and a test runs the same turn through both and compares them. `gaiacpp --stdio` writes its events and waits on its approvals through this class, and the card text, narration and preview (`approvalSummary()`, `toolNarration()`, `toolResultPreview()` in `<gaia/approval_text.h>`) are shared with the sidecar too.
+- **Events:** `status` (with `history_cut`, `{"turns": N, "tokens": T}`, on the line saying older turns were summarized or are no longer sent, so your app can keep it in the chat; with `plan`, `{"steps": [{"description": "..."}], "current_step": N}`, each time the agent shows or ticks off a multi-step task's step list, which `planOnWire()` builds), `token`, `tool_call` (with `narration`), `tool_result` (with `data` and a one-line `preview`), `needs_confirmation` (`run_id`, `action`, `summary`, `confirm_id`, `risk`, and `always_scope` where "always" is offered), `final` (with `usage`) and `error`. Names and values match `tests/fixtures/stdio/gaia_stdio_wire.json`, and a test runs the same turn through both and compares them. `gaiacpp --stdio` writes its events and waits on its approvals through this class, and the card text, narration and preview (`approvalSummary()`, `toolNarration()`, `toolResultPreview()` in `<gaia/approval_text.h>`) are shared with the sidecar too.
 - **Answers** are `allow`, `deny`, `always` or `timeout`; any other value denies. An answer for an unknown, closed or already answered `confirm_id` returns `false` and changes nothing, so a forged, repeated or late answer can't approve anything. Without an id, `deny` and `timeout` answer every open card, and `allow` and `always` are dropped. Only `deny` is the person's no; a timeout, `cancelConfirmations()` (which also stops the attached agent's run), a stream that fails, or the handler being destroyed refuse the call without recording a no (`UNATTENDED`).
 - An unanswered card is refused after `confirmTimeout` (15 minutes by default), and an attached agent's card as soon as its turn stops: its Stop, a cancel check, or its run budget. The stop is asked once more when an `allow` arrives, so an approval sent after `requestCancel()` returned never runs the tool. For a prompt of your own raised inside a turn, pass `requestConfirmation()` a third argument such as `[&agent] { return agent.isCancelled(); }` to get the same. The card's `summary` and `action` write hidden and reordering characters as `[U+XXXX]`, and the summary never cuts a command. Set `toolNote` (a function of the tool's name) to add one line under any tool's summary, for something the person should know that the arguments don't show; `gaiacpp` uses it to say a reminder's Discord delivery isn't connected. Set `shellNote` to put a warning under a shell command, as `gaiacpp` does with `GaiaAgent::shellApprovalNote`. Policy such as full access or accept edits stays with your app: set `confirmPolicy`, which is asked before every card and either returns a result (no card is raised) or calls `ask()` to raise the card and wait. An approval is open from before the policy runs, so a `deny` or `timeout` with no id sent after it starts still reaches the card. Set `sink` to take each event as JSON yourself in place of `out`: every string in it is valid UTF-8 (other bytes become U+FFFD), so `dump()` never throws, and what your sink throws reaches the caller of the handler's method.
 - `attach()` sets the agent's confirm callback and adds a cancel check with `Agent::addCancelCheck`, which stops a run beside your own `setCancelCheck`: `setCancelCheck` replaces only the check it set, never an added one. Attaching the same handler again replaces its check rather than adding another. The handler keeps no reference to the agent, so either may be destroyed first, and a destroyed handler's check is dropped. A `requestConfirmation()` still waiting when the handler is destroyed returns `UNATTENDED`; every other call must have returned first. `addCancelCheck` is safe to call from any thread, during a run too; pass it an `owner` (a `std::weak_ptr`) to get the same replace-and-drop behaviour for your own checks.
 - A stopped run ends in an empty `final`; answer text not sent yet is dropped with it.
+- Set `reasoningDeltas` to also get the model's reasoning as it streams, as `{"type": "reasoning", "delta"}` events, in order with the answer's `token` events. It is off by default and not part of the `--stdio` contract; `gaiacpp acp` turns it on to send the model's thoughts.
 
 ### MCPClient
 
@@ -839,9 +845,10 @@ id, the paths searched, and the ids that *are* available: a missing file, malfor
 an unknown id, an entry marked `"disabled": true`, or a non-stdio `type`. An agent
 silently losing its MCP tools is worse than one that refuses to start.
 
-An env or header value of `{"$keyring": "<service>:<name>"}`, the reference
+An env or header value of `{"$keyring": "gaia.connections:<connector>:<KEY>"}`, the reference
 `gaia connectors configure <id>` writes for a secret, is read from the OS keyring and kept
-in memory only. A secret the keyring doesn't hold throws `MCPRegistryError`.
+in memory only. A reference to any other service, or a secret the keyring doesn't hold,
+throws `MCPRegistryError`.
 
 One behaviour splits the runtimes if you rely on it: Python does not read `mcp.json` from
 the config directory, so an id that lives only there is invisible to it. Put anything
@@ -950,6 +957,8 @@ uses it with its `timeoutSec` and `maxReplyBytes()` (64 MB unless
 limit, and takes its `timeoutSec` as the longest wait for new output: answer or
 reasoning text, a piece of a tool call, or a token count higher than any before it. Keep-alive
 comments, empty events and token counts that repeat or go back don't count, and a stream that keeps producing is never cut off.
+A reply that stops with neither a `finish_reason` nor `[DONE]` throws `HttpError`
+with `TransportFailure::EndedEarly`: it was cut off, not finished.
 
 ### VectorIndex
 

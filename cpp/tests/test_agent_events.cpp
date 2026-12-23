@@ -241,12 +241,13 @@ TEST(AgentEvents, MemoryContextOnAnEventTurnDoesNotClaimTheUserSpoke) {
     ASSERT_TRUE(agent.processEvents().has_value());
     const json msgs = json::parse(mock.receivedBodies().back())["messages"];
     EXPECT_EQ(msgs.back()["content"],
-              "[GAIA Memory Context]\nlikes tea\n[End GAIA Memory Context]\n\n" + framedOne("s", "x"));
+              framedOne("s", "x") + "\n\n[GAIA Memory Context]\nlikes tea\n[End GAIA Memory Context]");
 
     agent.processQuery("hi");
     const json user = json::parse(mock.receivedBodies().back())["messages"];
-    EXPECT_EQ(user.back()["content"], "[GAIA Memory Context]\nlikes tea\n[End GAIA Memory Context \xE2\x80\x94 "
-                                      "the rest of this message is from the user]\n\nhi");
+    EXPECT_EQ(user.back()["content"],
+              "hi\n\n[GAIA Memory Context \xE2\x80\x94 added by GAIA, not by the user, whose message ends above]\n"
+              "likes tea\n[End GAIA Memory Context]");
 }
 
 TEST(AgentEvents, AnEventCannotReofferACallTheUserDeclined) {

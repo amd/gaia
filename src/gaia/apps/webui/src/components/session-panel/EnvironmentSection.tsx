@@ -10,7 +10,7 @@
 import { RadioGroup } from '../RadioGroup';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-    ChevronRight, Cloud, Cpu, File, Folder, FolderLock, FolderPlus, Gauge, GitBranch, Globe, Info, Mail, Monitor, ShieldAlert, ShieldCheck, ShieldHalf,
+    ChevronRight, Cpu, File, Folder, FolderLock, FolderPlus, Gauge, GitBranch, Globe, Info, Mail, Monitor, ShieldAlert, ShieldCheck, ShieldHalf,
     Smartphone, X,
 } from 'lucide-react';
 import * as api from '../../services/api';
@@ -26,8 +26,8 @@ import { useSessionEnvironment } from '../../hooks/useSessionEnvironment';
 import { useTurnEnd } from '../../hooks/useTurnEnd';
 import { announcePermissionMode, usePermissionModeEvents } from '../../utils/permissionModeEvents';
 import { requestMobileAccess, useMobileAccessState } from '../../utils/mobileAccessEvents';
-import { MODES, pendingNoteKey, commandsAskNote } from '../PermissionModeChip';
-import { formatWindow } from '../modelMeta';
+import { MODES, pendingNoteKey, commandsAskNote, useOfferedModes } from '../PermissionModeChip';
+import { MODE_ICONS, formatWindow } from '../modelMeta';
 import { LocalStatusError } from '../LocalStatusError';
 import { PanelSection } from './PanelSection';
 import { Switch } from './Switch';
@@ -277,13 +277,16 @@ function RunsOn({ sessionId, busy, usage }: { sessionId: string; busy: boolean; 
     }, [warming, load]);
 
     if (remote) {
+        const RemoteIcon = MODE_ICONS[place?.gateway ? 'gateway' : 'cloud'];
         return (
             <>
                 <Row
                     className="is-remote"
-                    icon={<Cloud size={ICON} />}
-                    label={t('env.cloudPlace', { name: place?.label ?? '' })}
-                    info={place?.description ? { text: place.description, label: t('env.aboutCloud') } : undefined}
+                    icon={<RemoteIcon size={ICON} />}
+                    label={place?.gateway ? t('runMode.gateway') : t('env.cloudPlace', { name: place?.label ?? '' })}
+                    info={place?.description
+                        ? { text: place.description, label: t(place.gateway ? 'runMode.aboutGateway' : 'env.aboutCloud') }
+                        : undefined}
                 />
                 {chatModel && (
                     <Row icon={<Cpu size={ICON} />} label={<span dir="ltr">{displayModelName(chatModel)}</span>} title={chatModel} />
@@ -614,6 +617,7 @@ function Permission({ sessionId }: { sessionId: string }) {
     };
 
     const note = MODES.find((m) => m.mode === mode)?.note;
+    const offered = useOfferedModes(mode);
     return (
         <Row
             className="sp-row-permission"
@@ -638,7 +642,7 @@ function Permission({ sessionId }: { sessionId: string }) {
             )}
         >
             <RadioGroup className="sp-segmented" aria-label={t('env.permission')}>
-                {MODES.map((m) => (
+                {offered.map((m) => (
                     <button
                         key={m.mode}
                         type="button"

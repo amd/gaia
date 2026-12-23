@@ -73,7 +73,7 @@ function Step({ n, title, children }: { n: number; title: string; children: Reac
     );
 }
 
-/** Settings > Messaging: connect a Discord bot that the agent on this PC answers through. */
+/** Settings > Connectors > Messaging: connect a Discord bot that the agent on this PC answers through. */
 export function MessagingSettings() {
     const t = useT();
     const [status, setStatus] = useState<DiscordStatus | null>(null);

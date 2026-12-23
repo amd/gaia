@@ -111,7 +111,7 @@ def validate_mode(mode: Optional[str]) -> Optional[str]:
     raise ValueError(
         f"harness_mode must be one of {', '.join(MODES)}, or unset for "
         f"automatic, got {mode!r}. Choose it in the Agent UI under Settings › "
-        "Features, with /features in the TUI, or with "
+        "Abilities, with /features in the TUI, or with "
         "`gaia config set harness_mode light`."
     )
 

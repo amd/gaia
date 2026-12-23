@@ -18,6 +18,7 @@ import { useChatStore } from '../../stores/chatStore';
 import * as documents from '../../services/artifactApi';
 import * as api from '../../services/api';
 import { ApiError } from '../../services/api';
+import { useSidewaysWheel } from '../../hooks/useSidewaysWheel';
 import { useDockedResize } from '../../hooks/useDockedResize';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
 import { useEscapeToClose } from '../../hooks/useEscapeToClose';
@@ -31,6 +32,7 @@ import { visibleName } from '../CalendarApproval';
 import { useT, type Translate } from '../../i18n/useT';
 import type { MessageKey, Param } from '../../i18n/registry';
 import type { DocumentContent } from '../../types/artifact';
+import { StatusEyes } from '../StatusEyes';
 import './ArtifactPane.css';
 
 /** How long after the last keystroke an edit is saved. */
@@ -302,7 +304,8 @@ function useDocument(
 type View = 'preview' | 'edit';
 
 function statusOf(doc: ReturnType<typeof useDocument>, writing: boolean, live: LiveDocument | undefined): { key: MessageKey; tone: 'live' | 'warn' | 'ok' | 'quiet' } | null {
-    if (writing) return { key: 'docPane.status.writing', tone: 'live' };
+    // An append's draft is only the new part, so say it is being added, not that the file is being rewritten.
+    if (writing) return { key: live?.append ? 'docPane.status.appending' : 'docPane.status.writing', tone: 'live' };
     if (live?.status === 'stopped' && doc.loaded.state !== 'ready') return { key: 'docPane.status.stopped', tone: 'warn' };
     if (live?.status === 'declined' && doc.loaded.state !== 'ready') return { key: 'docPane.status.declined', tone: 'quiet' };
     if (doc.loaded.state === 'deleted') return { key: 'docPane.status.deleted', tone: 'warn' };
@@ -392,7 +395,7 @@ function OpenDocument({ chat, path, overlay }: { chat: string; path: string; ove
             <div className="dp-bar">
                 {status && (
                     <span className={`dp-status is-${status.tone}`}>
-                        {status.tone === 'live' && <span className="dp-dot" aria-hidden="true" />}
+                        {status.tone === 'live' && <StatusEyes act="tool" />}
                         {status.tone === 'ok' && <Check size={12} aria-hidden="true" />}
                         {status.tone === 'warn' && <AlertTriangle size={12} aria-hidden="true" />}
                         {t(status.key)}
@@ -544,6 +547,21 @@ export function ArtifactPane() {
         return () => { root.style.removeProperty('--browser-pane-inset'); };
     }, [docked, resize.width]);
 
+    const tabsRef = useRef<HTMLDivElement>(null);
+    useSidewaysWheel(tabsRef, open && docs.active !== null);
+    useEffect(() => {
+        const row = tabsRef.current;
+        if (!open || !row) return;
+        const reveal = () => row.querySelector<HTMLElement>('.dp-tab.active')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+        reveal();
+        // Tabs settle after fonts load and the pane takes its width; keep the open one in view through that.
+        if (typeof ResizeObserver === 'undefined') return;
+        const observer = new ResizeObserver(reveal);
+        observer.observe(row);
+        for (const tab of Array.from(row.children)) observer.observe(tab);
+        return () => observer.disconnect();
+    }, [open, docs.active, docs.tabs.length]);
+
     if (!chat) return null;
     if (!open || docs.active === null) return <Announcer chat={chat} />;
     const active = docs.active;
@@ -560,7 +578,7 @@ export function ArtifactPane() {
             >
                 {!overlay && <div className={`dp-resize${resize.dragging ? ' is-dragging' : ''}`} aria-label={t('docPane.resize')} {...resize.separatorProps} />}
                 <header className="dp-header">
-                    <div className="dp-tabs" role="group" aria-label={t('docPane.tabs')}>
+                    <div ref={tabsRef} className="dp-tabs" role="group" aria-label={t('docPane.tabs')}>
                         {docs.tabs.map((path) => {
                             const selected = samePath(path, active);
                             const name = visibleName(documentName(path));

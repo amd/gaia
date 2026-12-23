@@ -22,8 +22,8 @@ import {
     useNotificationStore,
 } from '@/state/notifications';
 import { usePermissionPromptStore } from '@/state/permissionPrompts';
-import { Badge, Button, Chip, Divider, EmptyState, HScroll, Icon, IconButton, Notice, Pressable, Row, Screen, Stack, StatusDot, Text } from '@/ui';
-import { Bell, Check, CircleAlert, CircleCheck, Info, ShieldAlert, Trash2, TriangleAlert, X, type LucideIcon } from '@/ui/icons';
+import { Badge, Button, Chip, Divider, EmptyState, HScroll, Icon, IconButton, Notice, Pressable, PressTarget, Row, Screen, Stack, StatusDot, Text } from '@/ui';
+import { Bell, CalendarClock, Check, CircleAlert, CircleCheck, Info, ShieldAlert, Trash2, TriangleAlert, X, type LucideIcon } from '@/ui/icons';
 
 import { SettingsHeader } from '../settings/SettingsHeader';
 import { FILTER_LABELS, notificationText, relativeTime } from './notificationText';
@@ -35,6 +35,7 @@ const ICONS: Record<NotificationType, { icon: LucideIcon; tone: 'accent' | 'warn
     status_change: { icon: CircleCheck, tone: 'success' },
     info: { icon: Info, tone: 'accent' },
     error: { icon: CircleAlert, tone: 'danger' },
+    automation: { icon: CalendarClock, tone: 'accent' },
 };
 
 /** The notification center: a pushed screen, opened from the bell in the drawer's footer. */
@@ -147,7 +148,7 @@ function NotificationItem({ n, now, locale, waiting, answered, onOpenChat }: Ite
     return (
         <Stack testID={`ntf-${n.id}`}>
             <Divider />
-            <Pressable onPress={open} accessibilityLabel={`${title}. ${message}`}>
+            <Pressable onPress={open} holdsControls>
                 <Stack gap="xs" paddingX="lg" paddingY="md">
                     <Row gap="sm">
                         {!n.read ? <StatusDot tone="attention" label={t('sidebar.notificationsUnread', { n: 1 })} /> : null}
@@ -158,8 +159,12 @@ function NotificationItem({ n, now, locale, waiting, answered, onOpenChat }: Ite
                         <Text role="caption" tone="muted">{relativeTime(n.timestamp, now, t, locale)}</Text>
                         <IconButton icon={X} size="sm" label={t('notifications.dismiss')} onPress={() => dismissNotification(n.id)} />
                     </Row>
-                    <Text role="ui" weight="semibold">{title}</Text>
-                    <Text role="ui" tone="secondary">{message}</Text>
+                    <PressTarget label={`${title}. ${message}`} onPress={open}>
+                        <Stack gap="xs">
+                            <Text role="ui" weight="semibold">{title}</Text>
+                            <Text role="ui" tone="secondary">{message}</Text>
+                        </Stack>
+                    </PressTarget>
                     {n.type === 'policy_alert' ? <PolicyDetails n={n} /> : null}
                     {approval && !answered && waiting ? (
                         <Row gap="sm" stack>

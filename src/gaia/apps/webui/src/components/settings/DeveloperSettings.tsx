@@ -222,7 +222,7 @@ export function DeveloperSettings() {
                         <AlertCircle size={14} />
                         <div className="model-warning-content">
                             <p>{t('settings.developer.blockedHarness')}</p>
-                            <button type="button" className="btn-secondary" onClick={() => openSettings('model')}>
+                            <button type="button" className="btn-secondary" onClick={() => openSettings('agent')}>
                                 {t('settings.developer.chooseAgent')}
                             </button>
                         </div>
@@ -263,7 +263,7 @@ export function DeveloperSettings() {
                     {coder.developer_coder === 'gaia' && (
                         <div className="settings-field">
                             <span className="settings-label" id="developer-coder-model-label">{t('settings.developer.coderModel')}</span>
-                            <RadioGroup className="segmented developer-coder-models" aria-labelledby="developer-coder-model-label" aria-describedby="developer-coder-model-hint">
+                            <RadioGroup className="segmented developer-coder-models" aria-labelledby="developer-coder-model-label">
                                 {coder.developer_coder_models.map((id) => (
                                     <button
                                         key={id}
@@ -277,9 +277,6 @@ export function DeveloperSettings() {
                                     </button>
                                 ))}
                             </RadioGroup>
-                            <span className="settings-hint" id="developer-coder-model-hint">
-                                {t('settings.developer.coderModelHint')}
-                            </span>
                         </div>
                     )}
                     {coderError && <SaveError message={coderError} />}

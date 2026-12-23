@@ -24,6 +24,7 @@ on:
       - 'tests/integration/test_distributed_seams.py'
       - 'tests/unit/test_sidecar_harness.py'
       - '.github/workflows/test_distributed_seams.yml'
+      - '.github/actions/setup-venv/**'
       - 'conftest.py'
       - 'tests/conftest.py'
       - 'pyproject.toml'
@@ -37,6 +38,7 @@ on:
       - 'tests/unit/conftest.py'
       # The harness contract suite: both agents behind the real daemon.
       - 'tests/integration/test_harness_surface_contract.py'
+      - 'tests/integration/test_gaiacpp_memory_contract.py'
       - 'tests/integration/harness_contract/**'
       - 'tests/fixtures/gaia/mcp_stub/**'
       - 'installer/headless/fake_model_server.py'
@@ -62,6 +64,7 @@ on:
       - 'tests/integration/test_distributed_seams.py'
       - 'tests/unit/test_sidecar_harness.py'
       - '.github/workflows/test_distributed_seams.yml'
+      - '.github/actions/setup-venv/**'
       - 'conftest.py'
       - 'tests/conftest.py'
       - 'pyproject.toml'
@@ -75,6 +78,7 @@ on:
       - 'tests/unit/conftest.py'
       # The harness contract suite: both agents behind the real daemon.
       - 'tests/integration/test_harness_surface_contract.py'
+      - 'tests/integration/test_gaiacpp_memory_contract.py'
       - 'tests/integration/harness_contract/**'
       - 'tests/fixtures/gaia/mcp_stub/**'
       - 'installer/headless/fake_model_server.py'
@@ -118,7 +122,9 @@ jobs:
           python-version: '3.12'
 
       - name: Install uv
-        run: curl -LsSf https://astral.sh/uv/install.sh | sh
+        uses: ./.github/actions/setup-venv
+        with:
+          uv-only: 'true'
 
       - name: Install dependencies
         run: |
@@ -185,4 +191,5 @@ jobs:
           GAIA_TEST_HARNESSES: ${{ steps.gaiacpp.outputs.harnesses }}
         run: |
           uv pip install --system --quiet -e ".[ui]"
-          python -m pytest tests/integration/test_harness_surface_contract.py -q --timeout=300
+          python -m pytest tests/integration/test_harness_surface_contract.py \
+            tests/integration/test_gaiacpp_memory_contract.py -q --timeout=300

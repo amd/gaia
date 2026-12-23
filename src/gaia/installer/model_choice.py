@@ -66,7 +66,7 @@ class RetryBudget:
 
 
 #: Lemonade model labels that never make a chat model.
-_NON_CHAT_LABELS = frozenset(
+NON_CHAT_LABELS = frozenset(
     {
         "embeddings",
         "embedding",
@@ -78,6 +78,13 @@ _NON_CHAT_LABELS = frozenset(
         "stt",
         "transcription",
         "realtime-transcription",
+        "classification",
+        "video",
+        "image-to-video",
+        "3d",
+        "audio-generation",
+        "voice-design",
+        "upscaling",
     }
 )
 _NETWORK_RE = re.compile(
@@ -134,7 +141,17 @@ def is_chat_catalog_entry(entry: Dict[str, Any], *, experimental: bool) -> bool:
     if "embed" in str(entry.get("id") or "").lower():
         return False
     # ``chat`` wins: FLM omni models are labeled both ``chat`` and ``audio``.
-    return "chat" in labels or not labels & _NON_CHAT_LABELS
+    return "chat" in labels or not labels & NON_CHAT_LABELS
+
+
+def withheld_npu_build(model_id: str, chosen: Iterable[str]) -> bool:
+    """True for an NPU build no list offers: not one of ``NPU_OFFERED_MODELS``
+    and not in *chosen*, the models the user already picked or added."""
+    from gaia.llm.lemonade_client import NPU_OFFERED_MODELS, runs_on_npu
+
+    return runs_on_npu(model_id) and not any(
+        ids_match(model_id, m) for m in (*NPU_OFFERED_MODELS, *chosen)
+    )
 
 
 def roles_for(model_id: str, chat_model: Optional[str]) -> List[str]:
@@ -320,8 +337,13 @@ def cant_run_reason(fit: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-def memory_fit(model_id: str, size_gb: Optional[float], capacity) -> Dict[str, Any]:
+def memory_fit(
+    model_id: str, size_gb: Optional[float], capacity, recipe: Optional[str] = None
+) -> Dict[str, Any]:
     """``fits`` / ``need_gb`` / ``capacity_gb`` / ``fit_reason`` / ``fit_code`` for one model.
+
+    *recipe* is the Lemonade engine that runs it: Loom holds more than its
+    download size (``model_fit.runtime_extra_gb``).
 
     Memory only: a model already on disk costs no disk, so disk is judged on
     the whole selection instead (:func:`disk_shortfall`). ``fits`` is None
@@ -340,6 +362,7 @@ def memory_fit(model_id: str, size_gb: Optional[float], capacity) -> Dict[str, A
         npu_capacity,
         npu_not_ready_reason,
         required_memory_gb,
+        runtime_extra_gb,
         with_app_headroom,
     )
 
@@ -377,7 +400,8 @@ def memory_fit(model_id: str, size_gb: Optional[float], capacity) -> Dict[str, A
                 "tight": False,
             }
     mr = find_model_requirement(model_id)
-    kv = kv_cache_for(mr, capacity) if mr else 0.0
+    # A MODELS entry's charge already holds its engine's extra memory.
+    kv = kv_cache_for(mr, capacity) if mr else runtime_extra_gb(recipe, float(size_gb))
     memory_only = MachineCapacity(capacity.memory_gb, capacity.memory_source, None)
     verdict = check_fit(float(size_gb), memory_only, kv)
     need = required_memory_gb(float(size_gb), kv)

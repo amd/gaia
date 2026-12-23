@@ -92,6 +92,28 @@ def test_deleting_a_chat_removes_it_from_conversation_history(client, store):
     assert [f["content"] for f in facts] == ["User likes pineapple"]
 
 
+def test_deleting_a_chat_drops_its_document_lock(client, store):
+    import asyncio
+
+    gone = client.post("/api/sessions", json={}).json()["id"]
+    kept = client.post("/api/sessions", json={}).json()["id"]
+    client.app.state.document_locks[gone] = asyncio.Lock()
+    client.app.state.document_locks[kept] = asyncio.Lock()
+
+    # A failed delete leaves the chat in place, so its document lock stays.
+    with patch.object(
+        MemoryStore,
+        "delete_session",
+        side_effect=sqlite3.OperationalError("database is locked"),
+    ):
+        assert client.delete(f"/api/sessions/{gone}").status_code == 500
+    assert gone in client.app.state.document_locks
+
+    assert client.delete(f"/api/sessions/{gone}").status_code == 200
+    assert gone not in client.app.state.document_locks
+    assert kept in client.app.state.document_locks
+
+
 def test_a_memory_failure_keeps_the_chat_and_says_so(client, store):
     sid = client.post("/api/sessions", json={}).json()["id"]
     _chat_turn(store, sid, "say pineapple", "pineapple")

@@ -1,76 +1,100 @@
 {
   "schemaVersion": "3.0",
-  "agentVersion": "0.3.13",
+  "agentVersion": "0.3.14",
   "components": {
     "sidecar": {
-      "componentVersion": "0.3.13",
-      "baseUrl": "https://hub.amd-gaia.ai/agents/gaia/0.3.13",
+      "componentVersion": "0.3.14",
+      "baseUrl": "https://hub.amd-gaia.ai/agents/gaia/0.3.14",
       "platforms": {
         "win32-x64": {
           "filename": "gaia-agent-win32-x64.exe",
           "executable": "gaia-agent.exe",
-          "sha256": "5e797ffa506bb32d68e8975a47701989afa769e9a21d0f6f315655eb7333ab1f",
-          "size": 152720407
+          "sha256": "6e039bf6e0cd26779dbc0cdc13df8566e09831280586f4c754c7bcd0944e69d9",
+          "size": 153117287
         },
         "darwin-arm64": {
           "filename": "gaia-agent-darwin-arm64",
           "executable": "gaia-agent",
-          "sha256": "c199b809e7f9dd9bae3933f65530459650b8eae03b73185b2bb98bc5f84bce85",
-          "size": 150866336
+          "sha256": "3f65c816f45c011bb39c13f3365e4fab4ac241b7a3072d9fabb8bb7b62f27a92",
+          "size": 151266688
         },
         "darwin-x64": {
           "filename": "gaia-agent-darwin-x64",
           "executable": "gaia-agent",
-          "sha256": "fc566d1369c8646956a339cecb1d2eeccc9c8969f564329ae2986cf2835d272a",
-          "size": 158393376
+          "sha256": "0cdb35651263e372481f7b47d5b85708c0a47a1bbc6c41a6e13191da033b317d",
+          "size": 158793712
         },
         "linux-x64": {
           "filename": "gaia-agent-linux-x64",
           "executable": "gaia-agent",
-          "sha256": "eedc447d62398b81f91399741968bebe0046e2920f9c8bfa89e68becd1105d2f",
-          "size": 181589024
+          "sha256": "82c3e15d7472634fa91fc89a9a74762467077cf91e8581066c7e631e614d1375",
+          "size": 181986552
         }
       }
     },
     "tui": {
-      "componentVersion": "0.25.0",
-      "baseUrl": "https://hub.amd-gaia.ai/agents/terminal-hub/0.25.0",
+      "componentVersion": "0.28.1",
+      "baseUrl": "https://hub.amd-gaia.ai/agents/terminal-hub/0.28.1",
       "platforms": {
         "win32-x64": {
           "filename": "gaia-win-x64.exe",
           "executable": "gaia-cli.exe",
-          "sha256": "9b1c467b04b267f172a6024589f1ba0ddc882729337913d8afa7dcd43a7a7967",
-          "size": 20604416
+          "sha256": "8421b95b6676ee674162a2cfe48c2e99d1e4e7b22cb97d25c6e353492b068175",
+          "size": 26413568
         },
         "win32-arm64": {
           "filename": "gaia-win-arm64.exe",
           "executable": "gaia-cli.exe",
-          "sha256": "332068c5588e5639213225d63e4a1827d9258928e4053b7d6602668dc7eda60c",
-          "size": 19030016
+          "sha256": "74a747420cf24463428aca0162cc37ffb9baac18e837ff655b50f8ec46474bdf",
+          "size": 24485376
         },
         "darwin-arm64": {
           "filename": "gaia-darwin-arm64",
           "executable": "gaia-cli",
-          "sha256": "bb5ae28ae99ad25c095b3f57c4abf4e2ff67fa560122dc0a99036aedf9184802",
-          "size": 18801330
+          "sha256": "5fce5f79d9bebbd8575d878d1d0435b22e2b1f137c0f0c830dc91260918b37f7",
+          "size": 24338370
         },
         "darwin-x64": {
           "filename": "gaia-darwin-x64",
           "executable": "gaia-cli",
-          "sha256": "5259c82dc195297130e16377586ed6e0e668c5ec7f8b27a76ee029d67d776b52",
-          "size": 20015840
+          "sha256": "5877b34452bb0468638d3b85307d313b62f0b143bb4ffabeae2f853475f4d9ce",
+          "size": 25845808
         },
         "linux-x64": {
           "filename": "gaia-linux-x64",
           "executable": "gaia-cli",
-          "sha256": "07f1cc448f8056b5915eff2869f9f3eec3a5d04485d93e448ccad00d186d23c5",
-          "size": 19669154
+          "sha256": "f647b665d31e88c2d12c3fc4712d8b686be29694e4f2b73d8ac68cd2e9bf0be2",
+          "size": 25448610
         },
         "linux-arm64": {
           "filename": "gaia-linux-arm64",
           "executable": "gaia-cli",
-          "sha256": "c324100d2de989823e816a6aae7eb4e1224019096b9a46ef1a6983ca6b98598f",
-          "size": 18350242
+          "sha256": "1b33b6c28b73a2a39ab64d45e2e35d9bbafcfd0bcda71889d060b9426efd34b3",
+          "size": 23855266
+        }
+      }
+    },
+    "gaiacpp": {
+      "componentVersion": "0.28.1",
+      "baseUrl": "https://github.com/amd/gaia/releases/download/v0.28.1",
+      "platforms": {
+        "darwin-arm64": {
+          "filename": "gaiacpp-darwin-arm64",
+          "executable": "gaiacpp",
+          "sha256": "d45d8907a64e7ea7be3f1101cabb8d164142f2f96793ccf515b9638a030a9dd2",
+          "size": 19937320
+        },
+        "linux-x64": {
+          "filename": "gaiacpp-linux-x64",
+          "executable": "gaiacpp",
+          "sha256": "a59447e9286b2d78e1b86b2a16542b3fea95a915bf078a6cb871721bc3fc1e00",
+          "size": 25543848
+        },
+        "win32-x64": {
+          "filename": "gaiacpp-windows-x64.exe",
+          "executable": "gaiacpp.exe",
+          "sha256": "8b843d5246f5ee8eaffc82e4ade80a96bf7413344a89e4211e63501d9f5d461d",
+          "size": 16563712
         }
       }
     }

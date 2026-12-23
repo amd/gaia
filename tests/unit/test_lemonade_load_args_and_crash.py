@@ -240,7 +240,7 @@ def test_the_embedder_keeps_its_own_args(client, monkeypatch):
         [_entry("embeddinggemma-300m-GGUF", llamacpp_args=USER_ARGS)],
         ctx_size=2048,
     )
-    assert bodies[0]["llamacpp_args"] == lc.with_gpu_token_embd(EMBEDDER_LLAMACPP_ARGS)
+    assert bodies[0]["llamacpp_args"] == EMBEDDER_LLAMACPP_ARGS
 
 
 def test_slot_count_reads_one_slot_from_the_users_args(client):
@@ -479,3 +479,28 @@ def test_a_name_that_only_contains_qwen4_keeps_the_gpu_tables(vulkan_gpu):
     model = "Qwen4-35B-A3B-GGUF-UD-Q8_K_XL"
     _, bodies = _load(vulkan_gpu, model, [_entry(model)], ctx_size=65536)
     assert bodies[0]["llamacpp_args"] == lc.with_gpu_token_embd(CHAT_LLAMACPP_ARGS)
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [
+        'error while handling argument "--override-tensor": unknown buffer type',
+        'llama-server failed to start: error while handling argument "--override-tensor": unknown buffer type',
+    ],
+)
+def test_unknown_buffer_type_fails_loudly_without_transient_retries(vulkan_gpu, detail):
+    """A deterministic CLI arg error is never retried and still names the sent chat flags."""
+    error, bodies = _load(
+        vulkan_gpu,
+        STOCK,
+        [_entry(STOCK)],
+        status=500,
+        body={"error": {"message": detail}},
+        ctx_size=65536,
+        load_retries=3,
+    )
+    assert len(bodies) == 1
+    assert error is not None
+    assert "--override-tensor token_embd=Vulkan0" in str(error)
+    assert "save them for the model in Lemonade" in str(error)
+    assert "GGML_VK_DISABLE_COOPMAT" not in str(error)

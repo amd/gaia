@@ -44,6 +44,7 @@ from gaiapy.chat_agent import (  # noqa: E402
 )
 
 from gaia.agents.base.agent import Agent  # noqa: E402
+from gaia.agents.base.model_features import COMPACT  # noqa: E402
 from gaia.agents.base.tool_loader import ToolLoader  # noqa: E402
 from gaia.eval.tool_cost import build_doc_agent_skeleton  # noqa: E402
 from gaia.llm.lemonade_client import FULL_TOOLS_SLOT  # noqa: E402
@@ -354,6 +355,66 @@ class TestSelectToolsForTurn:
         """The compact tier withholds mail; there is no tool to request."""
         a = _selecting_agent(["core_tool", "read_file"], {"read_file": 0.39})
         assert a._select_tools_for_turn("did my landlord email me?") == ["core_tool"]
+
+    MAIL_NAMES = [
+        "core_tool",
+        "check_mailbox_access",
+        "list_inbox",
+        "search_email",
+        "read_email",
+        "read_file",
+    ]
+
+    def _retrieval_agent(self, usable):
+        a = _selecting_agent(self.MAIL_NAMES)
+        a.tool_loader = ToolLoader(
+            frozenset({"core_tool"}),
+            [],
+            lambda _t: np.zeros(len(self.MAIL_NAMES) + 1, dtype=np.float32),
+            mode="retrieval",
+        )
+        a._mailbox_states = lambda: [{"provider": "google", "usable": usable}]
+        return a
+
+    def test_a_connected_mailbox_offers_mail_for_a_digest(self):
+        """'This week's digest' never says email; the inbox must still be readable."""
+        a = self._retrieval_agent(usable=True)
+        offered = a._select_tools_for_turn("summarize this week's ops status digest")
+        assert set(self.MAIL_NAMES[1:5]) <= set(offered)
+        assert "read_file" not in offered
+
+    def test_no_usable_mailbox_leaves_mail_off_the_list(self):
+        a = self._retrieval_agent(usable=False)
+        assert a._select_tools_for_turn("are all my invoices paid up?") == ["core_tool"]
+
+    def test_an_unreadable_keyring_does_not_fail_the_turn(self):
+        from gaia.connectors.errors import ConnectorsError
+
+        a = self._retrieval_agent(usable=True)
+
+        def broken():
+            raise ConnectorsError("Keyring get_password failed")
+
+        a._mailbox_states = broken
+        assert a._select_tools_for_turn("my invoices") == ["core_tool"]
+
+    def test_jump_mode_does_not_jump_for_a_connected_mailbox(self):
+        a = _selecting_agent(self.MAIL_NAMES)
+        a._mailbox_states = MagicMock(return_value=[{"usable": True}])
+        assert a._select_tools_for_turn("hello") == ["core_tool"]
+        a._mailbox_states.assert_not_called()
+
+    def test_a_profile_without_mail_tools_never_reads_the_mailbox(self):
+        a = _selecting_agent(["core_tool", "read_file"])
+        a.tool_loader = ToolLoader(
+            frozenset({"core_tool"}),
+            [],
+            lambda _t: np.zeros(3, dtype=np.float32),
+            mode="retrieval",
+        )
+        a._mailbox_states = MagicMock()
+        assert a._select_tools_for_turn("my invoices") == ["core_tool"]
+        a._mailbox_states.assert_not_called()
 
     def test_the_message_names_tools_by_the_current_turn_only(self):
         a = _selecting_agent(self.NAMES)
@@ -769,6 +830,19 @@ def test_nothing_matching_says_so_and_stays_put(searching):
         "message": "Nothing matches. Tell the user this is not available.",
     }
     assert agent.tool_loader.jumped is False
+
+
+def test_nothing_matching_on_a_compact_model_names_the_missing_skill_library(
+    searching,
+):
+    agent, _ = searching({"read_file": 0.05})
+    agent.model_features = COMPACT
+
+    message = _search(agent)["message"]
+
+    assert message.startswith("Nothing matches.")
+    assert "can't find or install skills" in message
+    assert "larger model" in message
 
 
 @pytest.mark.parametrize("blank", ["", "   ", "\n\t"])

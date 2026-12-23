@@ -456,6 +456,21 @@ class MemoryReinitializeResponse(WireModel):
     system_context: MemorySystemContextRefresh
 
 
+class MemoryHealthResponse(WireModel):
+    """The damaged memory file, or nulls when it is sound."""
+
+    damaged: bool
+    path: Optional[str] = None
+    reason: Optional[str] = None
+
+
+class MemoryRepairResponse(WireModel):
+    """Where the damaged file is kept, and how many memories came back."""
+
+    kept_at: str
+    memories: int
+
+
 class MemoryCommitResponse(WireModel):
     """How many approved items were stored."""
 
@@ -562,6 +577,69 @@ def memory_store_info() -> Dict:
     Reads the saved choice only; it never starts or asks an agent.
     """
     return {"agent": _memory_agent(), "supports": {"goals": True}}
+
+
+# ---------------------------------------------------------------------------
+# A damaged memory file
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/api/memory/health",
+    # The answer names a path on this PC.
+    dependencies=[Depends(refuse_on_device_listener)],
+    response_model=MemoryHealthResponse,
+)
+def memory_health() -> Dict:
+    """Whether the memory file is damaged, so no retry can load it."""
+    from gaia.home_repair import find_damaged_memory
+
+    damaged = find_damaged_memory(read_rows=False)
+    if damaged is None:
+        return {"damaged": False}
+    return {"damaged": True, "path": str(damaged.path), "reason": damaged.reason}
+
+
+@router.post(
+    "/api/memory/repair",
+    dependencies=[Depends(_require_ui_header), Depends(refuse_on_device_listener)],
+    response_model=MemoryRepairResponse,
+)
+def repair_damaged_memory() -> Dict:
+    """Set a damaged memory file aside and keep the memories it still holds.
+
+    Stops the agent first: it has the file open, and would go on writing to the
+    one set aside. The next message starts it again.
+    """
+    from gaia.daemon.sidecars.errors import SidecarError
+    from gaia.home_repair import RepairError, repair_memory
+    from gaia.ui.security import FLAGSHIP_AGENT_ID
+    from gaia.ui.sidecar import daemon_client
+
+    from .._chat_helpers import active_turns_in_flight, evict_all_session_agents
+
+    if active_turns_in_flight():
+        raise HTTPException(
+            409, "A reply is running. Repair the memory once it finishes."
+        )
+    evict_all_session_agents()
+    close_store()
+    try:
+        daemon_client.stop_sidecar(FLAGSHIP_AGENT_ID)
+        result = repair_memory()
+    except (SidecarError, RepairError) as exc:
+        logger.error("[memory router] memory repair failed: %s", exc)
+        raise HTTPException(503, str(exc)) from exc
+    finally:
+        # A page that loaded meanwhile may have opened the file set aside.
+        close_store()
+    if result.kept_at is None:
+        raise HTTPException(409, "GAIA's memory file isn't damaged. Reload the page.")
+    logger.warning("Repaired memory; the damaged file is kept at %s", result.kept_at)
+    return {
+        "kept_at": str(result.kept_at),
+        "memories": result.recovered.get("knowledge", 0),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -750,12 +828,19 @@ def _embed_row(store, knowledge_id: str) -> Dict[str, Any]:
     return {"embedded": True}
 
 
+def _hide_titles_if_private(store: Any, knowledge_id: str, db: ChatDatabase) -> None:
+    """Rename chats GAIA named after *knowledge_id* once it is sensitive."""
+    item = store.get_item(knowledge_id)
+    if item is not None and item.get("sensitive"):
+        db.hide_private_titles(store.private_fact_matcher())
+
+
 @router.post(
     "/api/memory/knowledge",
     response_model=MemoryKnowledgeWriteResponse,
     response_model_exclude_unset=True,
 )
-def create_knowledge(body: KnowledgeCreate) -> Dict:
+def create_knowledge(body: KnowledgeCreate, db: ChatDatabase = Depends(get_db)) -> Dict:
     """Create a knowledge entry from the dashboard and embed it."""
     store = _get_store()
     try:
@@ -773,6 +858,7 @@ def create_knowledge(body: KnowledgeCreate) -> Dict:
         )
     except MemoryContentError as exc:
         raise HTTPException(422, str(exc)) from exc
+    _hide_titles_if_private(store, knowledge_id, db)
     return {
         "status": "created",
         "knowledge_id": knowledge_id,
@@ -785,7 +871,9 @@ def create_knowledge(body: KnowledgeCreate) -> Dict:
     response_model=MemoryKnowledgeWriteResponse,
     response_model_exclude_unset=True,
 )
-def edit_knowledge(knowledge_id: str, body: KnowledgeUpdate) -> Dict:
+def edit_knowledge(
+    knowledge_id: str, body: KnowledgeUpdate, db: ChatDatabase = Depends(get_db)
+) -> Dict:
     """Edit a knowledge entry from the dashboard; re-embed changed content."""
     kwargs = {k: v for k, v in body.model_dump().items() if v is not None}
     if not kwargs:
@@ -798,6 +886,7 @@ def edit_knowledge(knowledge_id: str, body: KnowledgeUpdate) -> Dict:
         raise HTTPException(422, str(exc)) from exc
     if not success:
         raise HTTPException(404, f"Knowledge entry {knowledge_id} not found")
+    _hide_titles_if_private(store, knowledge_id, db)
     result: Dict[str, Any] = {"status": "updated", "knowledge_id": knowledge_id}
     # A content change cleared the old vector; other edits keep it.
     if "content" in kwargs:
@@ -805,34 +894,63 @@ def edit_knowledge(knowledge_id: str, body: KnowledgeUpdate) -> Dict:
     return result
 
 
+#: What the page sends back to re-create a forgotten row.
+_RESTORABLE_FIELDS = ("content", "category", "domain", "context", "entity", "due_at")
+
+
 @router.delete(
     "/api/memory/knowledge/{knowledge_id}",
     response_model=MemoryKnowledgeWriteResponse,
     response_model_exclude_unset=True,
 )
-def delete_knowledge(knowledge_id: str) -> Dict:
+def delete_knowledge(knowledge_id: str, db: ChatDatabase = Depends(get_db)) -> Dict:
     """Delete an entry; one about the user is also recorded as forgotten.
 
     Forgotten, it is not learned again from old chats. A tool lesson or
     session summary is the agent's own record, so deleting it forgets nothing.
+    A sensitive fact also stops naming chats: their auto titles are reset.
     """
     store = _get_store()
     item = store.get_item(knowledge_id)
     if item is None:
         raise HTTPException(404, f"Knowledge entry {knowledge_id} not found")
+    sensitive = bool(item.get("sensitive"))
+    copies: List[Dict[str, Any]] = []
     if is_about_user(item):
         # Copies of the same fact go too, or the deleted fact is still recalled.
+        # Read before the forget: Undo needs their text when none is sensitive.
+        copies = [
+            row
+            for kid in store.copies_of(knowledge_id)
+            if (row := store.get_item(kid)) is not None
+        ]
         gone = store.forget_with_copies(knowledge_id, allow_privileged=True)
         deleted = gone.ids if gone else []
+        sensitive = sensitive or bool(gone and gone.sensitive)
     elif store.delete(knowledge_id, allow_privileged=True):
         deleted = [knowledge_id]
     else:
         deleted = []
     if not deleted:
         raise HTTPException(404, f"Knowledge entry {knowledge_id} not found")
-    result: Dict[str, Any] = {"status": "deleted", "knowledge_id": knowledge_id}
+    if sensitive:
+        db.hide_private_titles(store.private_fact_matcher())
+    # "sensitive" covers the copies too; the page offers no undo when set.
+    result: Dict[str, Any] = {
+        "status": "deleted",
+        "knowledge_id": knowledge_id,
+        "sensitive": sensitive,
+    }
     if len(deleted) > 1:
         result["knowledge_ids"] = deleted
+        if not sensitive:
+            # What Undo needs to put every row back; never a sensitive row's text.
+            erased = set(deleted)
+            result["copies"] = [
+                {key: row.get(key) for key in _RESTORABLE_FIELDS}
+                for row in copies
+                if row["id"] in erased
+            ]
     return result
 
 
@@ -1803,7 +1921,7 @@ def stream_inference(include_browser: bool = Query(False)):
                             "Profile inference runs only on a local model, and "
                             f"GAIA couldn't check '{model}' on this PC: Lemonade's "
                             "model list didn't load. Check that Lemonade is running "
-                            f"in Settings > Setup, then try again (id={cid})."
+                            f"in Settings > Models > Setup, then try again (id={cid})."
                         ),
                     }
                 )
@@ -1816,7 +1934,7 @@ def stream_inference(include_browser: bool = Query(False)):
                         "message": (
                             f"Profile inference runs only on a local model, but "
                             f"the chat model '{model}' isn't one this PC runs. "
-                            "Open Settings > Setup, press Run setup again and "
+                            "Open Settings > Models > Setup, press Run setup again and "
                             "choose a local chat model, then try again."
                         ),
                     }
@@ -1830,7 +1948,7 @@ def stream_inference(include_browser: bool = Query(False)):
                         "message": (
                             "Profile inference runs only on a local model, and "
                             f"'{model}' isn't downloaded on this PC. Download it "
-                            "under Settings > Agent & model > Manage downloads and disk "
+                            "under Settings > Models > Model provider > Manage downloads and disk "
                             "space, then try again."
                         ),
                     }

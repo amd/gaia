@@ -1,8 +1,8 @@
 ---
 name: github-triage
-description: Answer GitHub questions and triage GitHub work with the gh CLI — PRs, issues, commits, CI runs, releases, the notification inbox or a repo's backlog. Links every item; posts a reply only once you approve it. Use for any request about a GitHub repo, PR, issue, commit, CI run or release — what is open, merged, failing or changed — or to triage, check the inbox, see what needs attention or what you are blocking, comment on or label an issue, or decide what to fix first.
+description: Answer GitHub questions and triage GitHub work with the gh CLI — PRs, issues, commits, CI runs, releases, the notification inbox or a backlog. Links every item; posts a reply only once you approve it. Use for any request about a GitHub repo — how or where its code does something, its PRs, issues, commits, CI runs or releases — or to triage, check the inbox, see what needs attention or what you are blocking, comment on or label an issue, or decide what to fix first.
 license: MIT
-version: 2.5.0
+version: 2.5.1
 metadata:
   gaia:
     security_tier: community
@@ -54,18 +54,19 @@ Any **other** `gh` failure is a bug in the command you sent, not a missing `gh`.
 Quote the error and fix the command. Never diagnose it as "not installed".
 
 Never refuse a GitHub request up front because you doubt `gh` is installed,
-signed in, or allowed: run `check_cli_setup("gh")` and act on its `state`. Never
-promise the user that a read runs without asking, either: that depends on which
-GAIA agent is running you (see *What the grant allows*).
+signed in, or allowed: run `check_cli_setup("gh")` and act on its `state`.
 
 ## What the grant allows
 
 Four tiers. Which one a command lands in is decided by GAIA, not by this skill.
 
-They apply on GAIA's Python agent. The native agent (gaiacpp) does not read this
-grant: there every `gh` command, read or write, runs only with Full access or
-the user's approval. When a `gh` command comes back held, that is why. Say so,
-and give the user the exact command, or ask them to turn on Full access.
+Both GAIA agents apply them. On the native agent (gaiacpp) an API write
+(`gh api -X POST`, `-f`/`--field`, `graphql`) is refused outright rather than
+offered once. A command GAIA can't place in a tier, such as one piped or chained
+to another, asks like any other shell command. On Windows without Git Bash,
+gaiacpp asks about every `gh` command it doesn't refuse.
+*Reading code* below is not part of the grant: clone first and keep each command
+pure `gh` on every agent, with or without Full access.
 
 **Reads — run with no prompt.** `gh issue list|view|status`,
 `gh pr list|view|diff|checks|status`, `gh repo list|view`,
@@ -209,7 +210,9 @@ three. Decide first how much you need to read, then use the one read that fits:
   ```
 
   `<scratch>` is the full path of your scratch folder, unless the user names
-  another folder; a bare name would clone into the user's working folder. The
+  another folder; a bare name would clone into the user's working folder. When
+  you were given no scratch folder, make one in the system temp directory and
+  use its full path. The
   clone is outside this skill's grant, so it asks once unless Full access
   is on. Look for an earlier
   clone in the scratch folder before making another. Once it exists, read that
@@ -223,9 +226,10 @@ Never guess a path: take it from the listing, the clone or a search hit. A 404
 means the path is wrong, not that the file is missing.
 
 Keep each command pure `gh`. Never pipe (`|`), redirect (`>`) or chain (`&&`)
-its output into another program: that program is outside this grant, so the
-command stops for approval, and on macOS and Linux the symbols reach `gh` as
-plain text. Filter with `--jq` instead.
+its output into another program or a file, even with Full access: on macOS and
+Linux the symbols reach `gh` as plain text, and on the Python agent the other
+program is outside this grant, so the command stops for approval. Filter with
+`--jq` instead.
 
 When a `gh` read is held for approval or refused, the error says why: fix the
 command. Don't switch to a web page fetch or file download from github.com or

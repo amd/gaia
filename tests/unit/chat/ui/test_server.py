@@ -1275,7 +1275,7 @@ class TestCustomModelIsTheChosenModel:
             "Can't switch to big-model · othercloud: Local only is on, so it was blocked: it is a cloud model."
             in detail
         )
-        assert "Settings > Privacy" in detail and "gaia config" not in detail
+        assert "Settings > Safety and privacy" in detail and "gaia config" not in detail
         assert asked == [("GET", "models?show_all=true")]
         assert GaiaConfig.load().last_model == "Qwen4-35B-A3B-GGUF"
         assert db.get_setting("custom_model") is None

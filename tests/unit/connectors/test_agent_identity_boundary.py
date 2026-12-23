@@ -133,7 +133,16 @@ class TestGrantScopeCeiling:
         assert list_agent_grants("google") == {}
 
     def test_scope_inside_available_scopes_is_written(self, tmp_path, monkeypatch):
+        from gaia.connectors.store import save_connection
+
         monkeypatch.setattr("gaia.connectors.grants.Path.home", lambda: tmp_path)
+        save_connection(
+            provider="google",
+            account_email="alice@example.com",
+            refresh_token="rt",
+            scopes=[_GMAIL_READ],
+            client_id_hash="h",
+        )
         grant_agent("google", "installed:email", [_GMAIL_READ])
         assert list_agent_grants("google") == {"installed:email": [_GMAIL_READ]}
 
