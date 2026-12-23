@@ -127,11 +127,21 @@ describe('chooseOrigin', () => {
 
     it('reports a revoked token from any address', async () => {
         const r = race({
-            [HOME_A]: { ms: 5, result: { status: 401 } },
+            [HOME_A]: { ms: 5, result: { status: 401, deviceUnknown: true } },
             [HOME_B]: ok(50),
             [TAILNET]: 'silent',
         });
         await jest.advanceTimersByTimeAsync(10);
         expect(r.choice()).toEqual({ state: 'gone' });
+    });
+
+    it("does not report a 401 that isn't the device gate's refusal as gone", async () => {
+        const r = race({
+            [HOME_A]: { ms: 5, result: { status: 401, deviceUnknown: false } },
+            [HOME_B]: ok(50),
+            [TAILNET]: 'silent',
+        });
+        await jest.advanceTimersByTimeAsync(10);
+        expect(r.choice()).toEqual({ state: 'chosen', origin: HOME_A });
     });
 });

@@ -12,8 +12,11 @@ export const AWAY_PROBE_MS = 5000;
 /** `local` is Wi-Fi, Ethernet or anything not known to be cellular: home addresses go first there. */
 export type NetworkClass = 'local' | 'cellular';
 
-/** What one pinned `GET /api/health` came to: an HTTP status from the pinned PC, or the transport's failure code. */
-export type ProbeResult = { status: number } | { failure: 'pin_mismatch' | 'unreachable' };
+/**
+ * What one pinned `GET /api/health` came to: an HTTP status from the pinned PC (`deviceUnknown` when it is the device
+ * gate's own refusal, see isDeviceUnknown; other layers send Bearer 401s too), or the transport's failure code.
+ */
+export type ProbeResult = { status: number; deviceUnknown?: boolean } | { failure: 'pin_mismatch' | 'unreachable' };
 
 export type Choice =
     | { state: 'chosen'; origin: string }
@@ -82,7 +85,7 @@ export function chooseOrigin(origins: RouteOrigin[], options: ChooseOptions): Pr
                     if (isHome) homePending -= 1;
                     if (done) return;
                     if ('status' in result) {
-                        if (result.status === 401) return finish({ state: 'gone' });
+                        if (result.deviceUnknown) return finish({ state: 'gone' });
                         if (isHome) return finish({ state: 'chosen', origin: route.origin });
                         if (homePending === 0) return finish({ state: 'chosen', origin: route.origin });
                         heldAway ??= route.origin;

@@ -6,6 +6,7 @@ import { AppState } from 'react-native';
 
 import { ENDPOINTS, UI_HEADERS } from '@/api/constants';
 import { GaiaPinMismatchError } from '@/api/errors';
+import { isDeviceUnknown } from '@/platform/deviceGate';
 import { onNetworkFailure, pinnedFetch } from '@/platform/pinnedFetch';
 import { useConnectionStore } from '@/state/connection';
 
@@ -25,6 +26,10 @@ export async function probeOrigin(pcId: string, origin: string, timeoutMs: numbe
             headers: { ...UI_HEADERS },
             signal: controller.signal,
         });
+        if (res.status === 401) {
+            const text = await res.text();
+            return { status: res.status, deviceUnknown: isDeviceUnknown(res.status, res.headers.get('www-authenticate'), text) };
+        }
         void res.body?.cancel();
         return { status: res.status };
     } catch (err) {
