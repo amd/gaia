@@ -2164,6 +2164,7 @@ std::optional<std::pair<std::string, std::string>> GaiaAgent::splitBrowserComman
 }
 
 void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
+    turnMarker_ = std::make_shared<TurnMarker>();
     turnResearchBrief_.clear();
     turnBrowserBrief_.clear();
     compactBrowserSnapshots(userMessages);
@@ -2371,6 +2372,7 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
 }
 
 void GaiaAgent::onTurnEnd() {
+    turnMarker_.reset();
     if (browserPane_) browserPane_->releaseDialogsIfTouched();
     turnBrowserBrief_.clear();
     if (!turnResearchBrief_.empty()) {
