@@ -22,14 +22,15 @@ const transformIgnorePatterns = [
 const project = (preset) => ({
     displayName: preset,
     preset: `jest-expo/${preset}`,
-    moduleNameMapper,
+    // The web project can't load react-native-svg; the drawing isn't what its tests check.
+    moduleNameMapper: preset === 'web' ? { ...moduleNameMapper, '^react-native-svg$': '<rootDir>/src/test-support/svgStub.js' } : moduleNameMapper,
     // Web UI files imported through @webui resolve their packages here, as Metro does; webui may have no node_modules of its own.
     modulePaths: ['<rootDir>/node_modules'],
     setupFiles: ['<rootDir>/jest.setup.js'],
     transformIgnorePatterns,
     testMatch: ['<rootDir>/src/**/*.test.{ts,tsx}'],
     // Sheets are native-only (no BackHandler or native gesture module on web), and the component test renderer can't mount react-native-web's DOM.
-    testPathIgnorePatterns: preset === 'web' ? ['/node_modules/', '/SheetHost\\.test\\.tsx$', '/Markdown\\.test\\.tsx$', '/PermissionPrompt\\.test\\.tsx$', '/QuestionCard\\.test\\.tsx$', '/AutomationBubble\\.native\\.test\\.tsx$', '/UserBubble\\.test\\.tsx$', '/useMessageActions\\.test\\.tsx$', '/ChatHeader\\.test\\.tsx$', '/ChatScreen\\.test\\.tsx$', '/ChatPrompts\\.test\\.tsx$', '/SessionPanel\\.test\\.tsx$', '/ContextSection\\.test\\.tsx$', '/MemoryScreen\\.test\\.tsx$', '/DocumentsScreen\\.test\\.tsx$', '/FilePreview\\.test\\.tsx$', '/panes/Model\\.test\\.tsx$', '/SetupFooter\\.test\\.tsx$', '/NpuNotReady\\.test\\.tsx$', '/KeyScreen\\.test\\.tsx$', '/ReadyStep\\.test\\.tsx$', '/SetupGate\\.test\\.tsx$', '/PlanChecklist\\.test\\.tsx$', '/FlagshipAgentBanner\\.test\\.tsx$', '/ConnectionBanner\\.native\\.test\\.tsx$'] : ['/node_modules/'],
+    testPathIgnorePatterns: preset === 'web' ? ['/node_modules/', '/SheetHost\\.test\\.tsx$', '/Markdown\\.test\\.tsx$', '/PermissionPrompt\\.test\\.tsx$', '/QuestionCard\\.test\\.tsx$', '/AutomationBubble\\.native\\.test\\.tsx$', '/UserBubble\\.test\\.tsx$', '/useMessageActions\\.test\\.tsx$', '/ChatHeader\\.test\\.tsx$', '/ChatScreen\\.test\\.tsx$', '/ChatPrompts\\.test\\.tsx$', '/SessionPanel\\.test\\.tsx$', '/ContextSection\\.test\\.tsx$', '/MemoryScreen\\.test\\.tsx$', '/DocumentsScreen\\.test\\.tsx$', '/FilePreview\\.test\\.tsx$', '/panes/Model\\.test\\.tsx$', '/SetupFooter\\.test\\.tsx$', '/NpuNotReady\\.test\\.tsx$', '/KeyScreen\\.test\\.tsx$', '/ReadyStep\\.test\\.tsx$', '/SetupGate\\.test\\.tsx$', '/PlanChecklist\\.test\\.tsx$', '/FlagshipAgentBanner\\.test\\.tsx$', '/ConnectionBanner\\.native\\.test\\.tsx$', '/SheetFocus\\.native\\.test\\.tsx$', '/SheetScroll\\.test\\.tsx$', '/SheetBlur\\.test\\.tsx$', '/DotGrid\\.native\\.test\\.tsx$', '/NewChatScreen\\.native\\.test\\.tsx$', '/ScreenHeader\\.native\\.test\\.tsx$', '/PairRoute\\.native\\.test\\.tsx$'] : ['/node_modules/'],
 });
 
 module.exports = {

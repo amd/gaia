@@ -23,7 +23,7 @@ import { ChatAlertFeed, FINISHED_ALERT_MS } from './ChatAlertFeed';
 
 let mockPathname = '/chat/b';
 const mockSound = jest.fn();
-jest.mock('expo-router', () => ({ usePathname: () => mockPathname }));
+jest.mock('expo-router', () => ({ useIsFocused: () => true, usePathname: () => mockPathname }));
 jest.mock('@/platform/alertSound', () => ({ playAlertSound: () => mockSound() }));
 
 const describeNative = Platform.OS === 'web' ? describe.skip : describe;

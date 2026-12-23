@@ -19,7 +19,10 @@ const LOCALE_CODES = ['en', 'ar', 'pt-BR', 'es-419', 'de'];
 
 // One text per permission, passed to every plugin that writes it, so plugin order can't change it.
 const CAMERA_USE = 'GAIA uses the camera to scan the pairing code on your PC.';
-const LOCAL_NETWORK_USE = 'GAIA uses your local network to connect to GAIA on your PC.';
+const LOCAL_NETWORK_USE = 'GAIA uses this to talk to your PC directly over your home Wi\u2011Fi.';
+// bgPrimary light and dark in src/ui/tokens/generated.ts; Expo's config loader can't import it, so src/appConfig.test.ts checks the copies.
+const BACKGROUND_LIGHT = '#F2F1EE';
+const BACKGROUND_DARK = '#20201E';
 
 export function readAppEnv(value: string | undefined): AppEnv {
     if (value === 'development' || value === 'production') return value;
@@ -54,7 +57,11 @@ export default function appConfig(): ExpoConfig {
         version: '0.1.0',
         scheme: id,
         userInterfaceStyle: 'automatic',
+        icon: './assets/icon.png',
+        // iOS permission prompts and the app name in Arabic; Expo writes ar.lproj/InfoPlist.strings from it.
+        locales: { ar: './locales/ios/ar.json' },
         ios: {
+            icon: './assets/icon.png',
             bundleIdentifier: iosId,
             supportsTablet: true,
             infoPlist: {
@@ -65,6 +72,7 @@ export default function appConfig(): ExpoConfig {
         },
         android: {
             package: id,
+            adaptiveIcon: { foregroundImage: './assets/adaptive-icon-foreground.png', backgroundColor: BACKGROUND_DARK },
             // No cloud backup. plugins/withBackupExclusions also keeps every app file out of device-to-device
             // transfer, so a paired PC's records never reach another phone, where its Keystore key can't follow.
             allowBackup: false,
@@ -78,6 +86,16 @@ export default function appConfig(): ExpoConfig {
             ['expo-localization', { supportsRTL: true, supportedLocales: LOCALE_CODES }],
             ['expo-camera', { cameraPermission: CAMERA_USE, microphonePermission: false, barcodeScannerEnabled: true }],
             ['expo-audio', { microphonePermission: false, enableBackgroundPlayback: true, enableBackgroundRecording: false }],
+            [
+                'expo-splash-screen',
+                {
+                    image: './assets/splash-logo.png',
+                    imageWidth: 200,
+                    resizeMode: 'contain',
+                    backgroundColor: BACKGROUND_LIGHT,
+                    dark: { backgroundColor: BACKGROUND_DARK },
+                },
+            ],
             // Without the system's contrast scrim, the transparent button bar takes the style GAIA's theme sets.
             ['expo-navigation-bar', { enforceContrast: false }],
             ['./plugins/withCleartextHosts', { hosts: dev ? DEV_HTTP_HOSTS : [] }],

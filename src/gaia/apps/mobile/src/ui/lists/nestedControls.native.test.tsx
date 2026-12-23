@@ -83,7 +83,7 @@ describeNative('controls inside a pressable row, to a screen reader', () => {
         expect(onOpenChat).toHaveBeenLastCalledWith('c2');
     });
 
-    it("reaches each PC's menu, and switches from the PC's name", async () => {
+    it("reaches each PC's menu, and switches from its Use button", async () => {
         const use = jest.fn(async () => undefined);
         const pc = (id: string, name: string, baseUrl: string) => ({ id, name, connection: { baseUrl, pcId: id, pinned: true as const } });
         const office = pc('office', 'Office PC', 'https://192.168.1.20:4243');
@@ -92,7 +92,8 @@ describeNative('controls inside a pressable row, to a screen reader', () => {
         await show(<PairedPcsScreen onAdd={() => undefined} />);
         expect(swallowedBy(await screen.findByTestId('pc-row-office-more'))).toBeNull();
         expect(swallowedBy(screen.getByTestId('pc-row-home-more'))).toBeNull();
-        await activate(screen.getByRole('button', { name: 'Home PC' }));
+        expect(swallowedBy(screen.getByTestId('pc-row-home-use'))).toBeNull();
+        await act(async () => void fireEvent.press(screen.getByTestId('pc-row-home-use')));
         expect(use).toHaveBeenCalledWith('home');
     });
 });

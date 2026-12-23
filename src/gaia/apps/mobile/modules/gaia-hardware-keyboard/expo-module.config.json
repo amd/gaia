@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["GaiaHardwareKeyboardModule"]
+  },
+  "android": {
+    "modules": ["ai.amd.gaia.hardwarekeyboard.GaiaHardwareKeyboardModule"]
+  }
+}

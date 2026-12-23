@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen } from '@testing-library/react-native';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { useMemo, type ReactNode } from 'react';
 import { Platform } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -127,7 +127,8 @@ describeNative('PairingGate with a PC connected', () => {
         recheckAnswer = { state: 'unknown' };
         await pairAgain();
         expect(recheck).toHaveBeenCalledWith('office', expect.anything());
-        expect(forget).not.toHaveBeenCalled();
+        // Forgotten here only once the pairing screen says the PC no longer knows this phone.
+        await waitFor(() => expect(forget).toHaveBeenCalledWith('office'));
         expect(useConnectionStore.getState().connection).toBeNull();
         expect({ app: appShown(), changed: changedShown() }).toEqual({ app: false, changed: false });
     });

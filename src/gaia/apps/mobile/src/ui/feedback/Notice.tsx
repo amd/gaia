@@ -1,13 +1,17 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import type { ReactNode } from 'react';
 import { View } from 'react-native';
 import { useT } from '@/i18n/useT';
 import { Button } from '../controls/Button';
 import { Icon } from '../controls/Icon';
 import { IconButton } from '../controls/IconButton';
+import { Spinner } from '../controls/Spinner';
 import { Check, CircleAlert, Info, TriangleAlert, X } from '../icons';
 import { Row } from '../layout/layout';
+import { FirstLine } from '../text/FirstLine';
+import { useLargeText } from '../theme/a11y';
 import { useTheme } from '../theme/ThemeProvider';
 import { Text } from '../text/Text';
 import type { Tone } from '../theme/tone';
@@ -18,13 +22,21 @@ export interface NoticeProps {
     tone: NoticeTone;
     title?: string;
     message?: string;
+    /** A technical reason kept in its own language, under the message. */
+    detail?: string;
     action?: { label: string; onPress: () => void };
     /** Shows a close button at the end. */
     onDismiss?: () => void;
+    /** What a screen reader calls the close button; "Dismiss" when not given. */
+    dismissLabel?: string;
     /** `note` or `status` marks advice that isn't an alert; a live region stays polite. */
     role?: 'note' | 'status';
     /** `card` is the desktop's `.model-warning`: a toned title and wider padding; both variants share the tinted box with a 25% border. */
     variant?: 'tint' | 'card';
+    /** Shows a spinner in place of the tone icon while the thing the notice describes is still going. */
+    busy?: boolean;
+    /** Extra content under the text, such as a folded "Details". */
+    children?: ReactNode;
     testID?: string;
 }
 
@@ -38,14 +50,15 @@ function withAlpha(hex: string, alpha: number): string {
 }
 
 // The icon carries the tone with the color, so it never rests on color alone.
-export function Notice({ tone, title, message, action, onDismiss, role, variant = 'tint', testID }: NoticeProps) {
+export function Notice({ tone, title, message, detail, action, onDismiss, dismissLabel, role, variant = 'tint', busy, children, testID }: NoticeProps) {
     const t = useT();
     const { colors, radius, space } = useTheme();
+    const largeText = useLargeText();
     const bar = { info: colors.accentSolid, warning: colors.accentYellow, danger: colors.danger, success: colors.accentGreen }[tone];
     const bg = { info: colors.accentDim2, warning: colors.accentYellowDim, danger: colors.dangerDim, success: colors.accentGreenDim }[tone];
     const card = variant === 'card';
     // On iOS an accessible ancestor swallows its children, so with buttons only the text block is one element.
-    const hasControls = !!action || !!onDismiss;
+    const hasControls = !!action || !!onDismiss || children != null;
     const semantics = {
         accessible: true,
         role,
@@ -65,7 +78,9 @@ export function Notice({ tone, title, message, action, onDismiss, role, variant 
             }}
         >
             <Row gap="md" align="start">
-                <Icon icon={ICONS[tone]} size="md" tone={ICON_TONE[tone]} />
+                <FirstLine role={title ? 'ui' : 'label'}>
+                    {busy ? <Spinner size="sm" tone={ICON_TONE[tone]} /> : <Icon icon={ICONS[tone]} size="md" tone={ICON_TONE[tone]} />}
+                </FirstLine>
                 <View style={{ flex: 1, minWidth: 0, gap: space.xs }}>
                     <View {...(hasControls ? semantics : {})} style={{ gap: space.xs }}>
                         {title ? (
@@ -78,10 +93,16 @@ export function Notice({ tone, title, message, action, onDismiss, role, variant 
                                 {message}
                             </Text>
                         ) : null}
+                        {detail ? (
+                            <Text role="caption" tone="muted" dir="ltr">
+                                {detail}
+                            </Text>
+                        ) : null}
                     </View>
-                    {action ? <Button variant="secondary" label={action.label} onPress={action.onPress} shrink={false} /> : null}
+                    {children}
+                    {action ? <Button variant="secondary" label={action.label} onPress={action.onPress} full={largeText} shrink={false} /> : null}
                 </View>
-                {onDismiss ? <IconButton icon={X} size="sm" label={t('banner.dismiss')} onPress={onDismiss} /> : null}
+                {onDismiss ? <IconButton icon={X} size="sm" label={dismissLabel ?? t('banner.dismiss')} onPress={onDismiss} /> : null}
             </Row>
         </View>
     );

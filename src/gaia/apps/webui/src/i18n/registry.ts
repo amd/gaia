@@ -23,6 +23,7 @@ import { en } from './locales/en';
 import { es419 } from './locales/es-419';
 import { ptBR } from './locales/pt-BR';
 import type { Locale, LocaleMeta, MessageKey, PluralKey } from './types';
+import { pluralCategory } from '../utils/plural.core';
 
 export type { Locale, LocaleMeta, MessageKey, PluralKey } from './types';
 
@@ -71,6 +72,11 @@ const ISOLATES = /[\u2066-\u2069]/g;
 /** `text` as its own bidi island, so neighbouring text can't reorder its brackets and punctuation. */
 export function isolate(text: string, dir: 'ltr' | 'rtl'): string {
     return `${dir === 'rtl' ? RLI : LRI}${text}${PDI}`;
+}
+
+/** A short name (model, PC, folder or button) as one first-strong island that never wraps mid-name. Never pass sentences or paths. */
+export function keepTogether(name: string): string {
+    return `${FSI}${name.replace(/ /g, '\u00A0')}${PDI}`;
 }
 
 /** `text` without bidi isolates, for comparing what a label says. */
@@ -135,7 +141,10 @@ function pluralForLocale(locale: Locale, key: MessageKey, params: Params | undef
     const n = params?.n;
     if (typeof n !== 'number' || !key.endsWith('.other')) return key;
     const one = `${key.slice(0, -'.other'.length)}.one` as MessageKey;
-    return one in locale.messages && new Intl.PluralRules(locale.meta.code).select(n) === 'one' ? one : key;
+    if (!(one in locale.messages)) return key;
+    // Hermes on iOS has no Intl.PluralRules; read the same CLDR rule from the table instead.
+    if (typeof Intl === 'undefined' || typeof Intl.PluralRules !== 'function') return pluralCategory(locale.meta.code, n) === 'one' ? one : key;
+    return new Intl.PluralRules(locale.meta.code).select(n) === 'one' ? one : key;
 }
 
 /** `isolateText`: wrap string params (names, folders, paths) so their own direction can't spill into the label. */

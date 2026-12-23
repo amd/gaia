@@ -1,15 +1,16 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useState } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 
 import { useQuery, useQueryClient, type Query, type QueryClient, type UseQueryResult } from '@tanstack/react-query';
 
 import type { GaiaClient, MessageList, Session, SessionList, SystemStatus } from '@/api/client.types';
-import { STATUS_IDLE_POLL_MS, STATUS_POLL_MS } from '@/api/constants';
+import { STATUS_IDLE_POLL_MS, STATUS_POLL_MS, STATUS_REQUEST_TIMEOUT_MS } from '@/api/constants';
 import { GaiaConfigError } from '@/api/errors';
 
 import { useGaiaClient } from './GaiaClientProvider';
+import { classifyStatusError, createStatusHealth, type StatusHealth, type StatusHealthTracker } from './statusHealth';
 
 /** True for a query whose first fetch failed and that has no data; React Query 5 puts it back to `pending` on every refetch. */
 export function failedWithoutData(query: Pick<Query, 'state'>): boolean {
@@ -122,11 +123,64 @@ export function statusPollMs(status: SystemStatus | undefined, failed: boolean):
  */
 export function useSystemStatus() {
     const client = useGaiaClient();
+    const tracker = statusHealthFor(useQueryClient());
     return useQuery<SystemStatus>({
         queryKey: queryKeys.systemStatus,
         enabled: client !== null,
-        queryFn: ({ signal }) => requireClient(client).getSystemStatus({ signal }),
+        queryFn: ({ signal }) => fetchStatus(requireClient(client), signal, tracker),
         // `errorUpdateCount` never resets, so it can't say the latest read failed once one has succeeded.
         refetchInterval: (query) => statusPollMs(query.state.data, query.state.status === 'error' || failedWithoutData(query)),
     });
+}
+
+/** Whether the PC answers its status late (`slow`) or has stopped answering (`lost`); read beside `useSystemStatus`. */
+export function useStatusHealth(): StatusHealth {
+    const tracker = statusHealthFor(useQueryClient());
+    return useSyncExternalStore(tracker.subscribe, tracker.get);
+}
+
+/** A message got no start from GAIA in time: show the slow banner at once. */
+export function markBackendStalled(queryClient: QueryClient): void {
+    statusHealthFor(queryClient).stall();
+}
+
+/** A send got its start: the stall is over. */
+export function clearBackendStalled(queryClient: QueryClient): void {
+    statusHealthFor(queryClient).unstall();
+}
+
+const statusHealthByClient = new WeakMap<QueryClient, StatusHealthTracker>();
+
+/** One tracker per query client, so every screen reading the status sees the same streak. */
+function statusHealthFor(queryClient: QueryClient): StatusHealthTracker {
+    let tracker = statusHealthByClient.get(queryClient);
+    if (!tracker) {
+        tracker = createStatusHealth();
+        statusHealthByClient.set(queryClient, tracker);
+    }
+    return tracker;
+}
+
+/** The status request with webui's timeout, recording how it ended. */
+export async function fetchStatus(client: GaiaClient, signal: AbortSignal, tracker: StatusHealthTracker): Promise<SystemStatus> {
+    const limit = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+        timedOut = true;
+        limit.abort();
+    }, STATUS_REQUEST_TIMEOUT_MS);
+    const cancel = () => limit.abort();
+    signal.addEventListener('abort', cancel);
+    try {
+        const status = await client.getSystemStatus({ signal: limit.signal });
+        tracker.record('ok');
+        return status;
+    } catch (error) {
+        if (!timedOut && signal.aborted) throw error;
+        tracker.record(classifyStatusError(error, timedOut));
+        throw error;
+    } finally {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', cancel);
+    }
 }

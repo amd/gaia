@@ -60,6 +60,28 @@ describeNative('Text alignment in the Arabic UI', () => {
         expect(await styleOf({})).toMatchObject({ textAlign: 'right' });
     });
 
+    it('sets an LTR run left to right but keeps the UI-start edge', async () => {
+        nativeLayout(true, false);
+        expect(await styleOf({ dir: 'ltr' })).toMatchObject({ writingDirection: 'ltr', textAlign: 'right' });
+        nativeLayout(true, true);
+        expect(await styleOf({ dir: 'ltr' })).toMatchObject({ writingDirection: 'ltr', textAlign: 'left' });
+    });
+
+    it('pins an explicit LTR block to the physical left, native flip included', async () => {
+        nativeLayout(true, false);
+        expect(await styleOf({ dir: 'ltr', align: 'ltr' })).toMatchObject({ writingDirection: 'ltr', textAlign: 'left' });
+        nativeLayout(true, true);
+        expect(await styleOf({ dir: 'ltr', align: 'ltr' })).toMatchObject({ textAlign: 'right' });
+    });
+
+    it('aligns dir=auto to its own content direction', async () => {
+        nativeLayout(true, false);
+        await render(<Text testID="e" dir="auto">Hello</Text>, { wrapper: wrap });
+        await waitFor(() => expect(screen.getAllByTestId('e')).toHaveLength(1));
+        expect(screen.getAllByTestId('e')[0].props.style).toMatchObject({ writingDirection: 'ltr', textAlign: 'left' });
+        expect(await styleOf({ dir: 'auto' })).toMatchObject({ writingDirection: 'rtl', textAlign: 'right' });
+    });
+
     it('sets no writing direction by default', async () => {
         nativeLayout(true, true);
         expect((await styleOf({})).writingDirection).toBeUndefined();

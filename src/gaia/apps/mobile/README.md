@@ -15,6 +15,16 @@ changes the PC itself (setup, models, settings, documents, connectors) is done t
 the [Phone App guide](https://amd-gaia.ai/docs/guides/mobile). This page is for building and
 changing the app.
 
+## Where the phone differs from desktop, on purpose
+
+**These differences are deliberate.** Don't change one to match the desktop Agent UI without a decision from the app's owner, and add a row here in the same change whenever the phone deliberately differs.
+
+| Area | On the phone | Why |
+| --- | --- | --- |
+| Layout | The chat drawer is always one column, on every screen size. There is no drag-to-resize sidebar. | Pointer-only features, and a narrower layout is the point of a phone. |
+| Layout | Content never touches the screen's sides: one 16 pt gutter comes from the shared layout primitives. | Edge-to-edge text and buttons are hard to read and tap on a phone. |
+| Layout | Wording says "your PC" where the desktop says "this PC". | GAIA runs on the PC; "this phone" is only the phone itself. |
+
 ## Quick start
 
 You need Node 22.13 or newer (what React Native 0.88 declares; the repo-root `.nvmrc` pins 20.20.0
@@ -52,7 +62,7 @@ PC. The simulator must reach the PC's home-network address, so run both on the s
 ## How it works
 
 - **Routes vs features.** `src/app` holds thin Expo Router routes. Each screen's logic lives in
-  `src/features/<name>`.
+  `src/features/<name>`. Routes are declared in `src/features/nav/routes.ts`, not in the layout.
 - **API and types.** `src/api` has `GaiaClient` (`client.types.ts`, `http.ts`, `sse.ts`) and the
   endpoint table (`constants.ts`). API shapes come from the generated
   `webui/src/types/api.gen.ts`.
@@ -73,6 +83,11 @@ PC. The simulator must reach the PC's home-network address, so run both on the s
   never backed up, so JavaScript never holds it. The Kotlin unit tests run with
   `./gradlew :gaia-transport:testDebugUnitTest` from a prebuilt `android/`. A pin that no longer matches shows `PinMismatchScreen`. The PC
   must also **Allow** each new phone before it can reach any chat.
+- **The app's language.** The picker in Settings › General writes the phone's per-app language,
+  so it and the phone's Settings can never disagree: `AppleLanguages` in the app's own domain on
+  iOS, the per-app language on Android 13+ (`modules/gaia-app-language`; Kotlin tests
+  `./gradlew :gaia-app-language:testDebugUnitTest`). Below Android 13 the app keeps the pick
+  itself (`src/state/locale.ts`). Neither path touches the phone's own language.
 - **Route classes.** The PC's route guards define who may call what. `src/api/routeAccess.gen.ts`
   is generated from them (`python -m gaia.ui.export_route_access` from the repo root) and
   classifies each route as `pc`, `device`, `remote` and so on; do not edit it. `routeAccess.ts`

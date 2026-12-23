@@ -47,7 +47,7 @@ export function UserBubble({ message, onCollapse }: UserBubbleProps) {
                         {long ? (
                             <Pressable
                                 onPress={toggle}
-                                accessibilityState={{ expanded }}
+                                aria-expanded={expanded}
                                 minSize={48}
                                 accessibilityLabel={
                                     expanded

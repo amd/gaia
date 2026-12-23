@@ -1,6 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react-native';
 import type { ReactNode } from 'react';
 import { BackHandler, Platform, StyleSheet } from 'react-native';
@@ -10,6 +11,7 @@ import { GaiaPinMismatchError } from '@/api/errors';
 import { translator } from '@/i18n/useT';
 import { useConnectionStore } from '@/state/connection';
 import { UIProvider } from '@/ui';
+import { contentWidth } from '@/ui/tokens/space';
 
 import { createFakePairingService } from './fakePairingService';
 import { PairingFlow } from './PairingFlow';
@@ -25,6 +27,16 @@ const wrap = ({ children }: { children: ReactNode }) => (
     </SafeAreaProvider>
 );
 
+const INVITE = JSON.stringify({
+    v: 1,
+    name: 'Office PC',
+    pc_id: 'a1'.repeat(16),
+    origins: ['https://192.168.1.20:4243'],
+    pin: 'ab'.repeat(32),
+    invite: 'abc123_-xyz',
+    exp: Math.floor(Date.now() / 1000) + 600,
+});
+
 let backHandlers: (() => boolean)[] = [];
 
 async function pressBack(): Promise<boolean> {
@@ -36,7 +48,8 @@ async function pressBack(): Promise<boolean> {
 }
 
 describeNative('PairingFlow', () => {
-    beforeEach(() => {
+    beforeEach(async () => {
+        await AsyncStorage.clear();
         backHandlers = [];
         jest.spyOn(BackHandler, 'addEventListener').mockImplementation((_event, handler) => {
             backHandlers.push(handler as () => boolean);
@@ -63,6 +76,55 @@ describeNative('PairingFlow', () => {
         expect(onExit).toHaveBeenCalledTimes(1);
     });
 
+    it('shows a platform-labeled up control at step 1 only when opened from another screen, and it returns there', async () => {
+        setPairingService(createFakePairingService());
+        const onExit = jest.fn();
+        const label = t(Platform.OS === 'ios' ? 'mobileApp.nav.back' : 'mobileApp.nav.up');
+        await render(<PairingFlow initialStep="how" onExit={onExit} />, { wrapper: wrap });
+        await screen.findByText(t('mobileApp.pairing.how.title'));
+        expect(screen.queryByText(t('mobileApp.pairing.manual.back'))).toBeNull();
+        await fireEvent.press(screen.getByLabelText(label));
+        expect(onExit).toHaveBeenCalledTimes(1);
+    });
+
+    it('has a way back from How to pair when it opened from the welcome: the up control and Android back', async () => {
+        setPairingService(createFakePairingService());
+        await render(<PairingFlow />, { wrapper: wrap });
+        await fireEvent.press(await screen.findByTestId('pairing-start'));
+        await screen.findByText(t('mobileApp.pairing.how.title'));
+        await fireEvent.press(screen.getByTestId('pairing-up'));
+        expect(await screen.findByTestId('pairing-start')).toBeTruthy();
+
+        await fireEvent.press(screen.getByTestId('pairing-start'));
+        await screen.findByText(t('mobileApp.pairing.how.title'));
+        expect(await pressBack()).toBe(true);
+        expect(await screen.findByTestId('pairing-start')).toBeTruthy();
+    });
+
+    it('has a way back from the paste step', async () => {
+        setPairingService(createFakePairingService());
+        // Paste step: its Back button returns to How to pair.
+        const manual = await render(<PairingFlow initialStep="manual" />, { wrapper: wrap });
+        await fireEvent.press(await screen.findByText(t('mobileApp.pairing.manual.back')));
+        expect(await screen.findByText(t('mobileApp.pairing.how.title'))).toBeTruthy();
+        manual.unmount();
+    });
+
+    it('stretches the how-to-pair page to the gutter in English, not to its text', async () => {
+        setPairingService(createFakePairingService());
+        await render(<PairingFlow initialStep="how" />, { wrapper: wrap });
+        await screen.findByText(t('mobileApp.pairing.how.step4'));
+        expect(StyleSheet.flatten(screen.getByTestId('pairing-page').props.style)).toMatchObject({ width: '100%' });
+        expect(screen.getByTestId('screen-content').props.dataSet).toEqual({ contentWidth: String(contentWidth.flow) });
+    });
+
+    it('has no up control on first run', async () => {
+        setPairingService(createFakePairingService());
+        await render(<PairingFlow initialStep="how" />, { wrapper: wrap });
+        await screen.findByText(t('mobileApp.pairing.how.title'));
+        expect(screen.queryByTestId('pairing-up')).toBeNull();
+    });
+
     it('leaves back unhandled while another drawer route is in front, even with an exit set', async () => {
         setPairingService(createFakePairingService());
         const onExit = jest.fn();
@@ -72,40 +134,11 @@ describeNative('PairingFlow', () => {
         expect(onExit).not.toHaveBeenCalled();
     });
 
-    it('walks back one step per press, then leaves back to the system (Android back)', async () => {
-        setPairingService(createFakePairingService());
-        await render(<PairingFlow />, { wrapper: wrap });
-        await fireEvent.press(await screen.findByText(t('mobileApp.pairing.welcome.start')));
-        await fireEvent.press(await screen.findByText(t('mobileApp.pairing.how.paste')));
-        await screen.findByTestId('pairing-input');
-
-        expect(await pressBack()).toBe(true);
-        expect(await screen.findByText(t('mobileApp.pairing.how.title'))).toBeTruthy();
-        expect(await pressBack()).toBe(true);
-        expect(await screen.findByText(t('mobileApp.pairing.welcome.title'))).toBeTruthy();
-        expect(await pressBack()).toBe(false);
-    });
-
-    it('leaves back to the system at the first step when nothing opened it', async () => {
+    it('leaves back to the system when nothing opened it', async () => {
         setPairingService(createFakePairingService());
         await render(<PairingFlow initialStep="how" />, { wrapper: wrap });
         await screen.findByText(t('mobileApp.pairing.how.title'));
         expect(await pressBack()).toBe(false);
-    });
-
-    it('leaves back unhandled while another drawer route is in front', async () => {
-        setPairingService(createFakePairingService());
-        await render(<PairingFlow initialStep="manual" backActive={false} />, { wrapper: wrap });
-        await screen.findByTestId('pairing-input');
-        expect(await pressBack()).toBe(false);
-        expect(screen.getByTestId('pairing-input')).toBeTruthy();
-    });
-
-    it('stretches the how-to-pair page to the gutter, not to its text', async () => {
-        setPairingService(createFakePairingService());
-        await render(<PairingFlow initialStep="how" />, { wrapper: wrap });
-        await screen.findByText(t('mobileApp.pairing.how.step4'));
-        expect(StyleSheet.flatten(screen.getByTestId('pairing-page').props.style)).toMatchObject({ width: '100%', maxWidth: 560, alignSelf: 'center' });
     });
 
     it('leaves the waiting screen when nothing waits for Allow any more', async () => {
@@ -116,8 +149,27 @@ describeNative('PairingFlow', () => {
         setPairingService(service);
         await render(<PairingFlow initialStep="how" />, { wrapper: wrap });
         await screen.findByText(t('mobileApp.pairing.waiting.title'));
+        expect(screen.getByText(t('mobileApp.pairing.waiting.cancel'))).toBeTruthy();
         expect(await screen.findByText(t('mobileApp.pairing.refused.title'), {}, { timeout: 6000 })).toBeTruthy();
+        expect(screen.getByText(t('mobileApp.pairing.refused.retry'))).toBeTruthy();
         expect(calls).toBe(2);
+    });
+
+    it('says a first pairing with a wrong pin did not pair, not that the phone stopped connecting', async () => {
+        const service = createFakePairingService();
+        service.list = async () => [];
+        service.redeem = async () => {
+            throw new GaiaPinMismatchError();
+        };
+        setPairingService(service);
+        await render(<PairingFlow initialStep="manual" />, { wrapper: wrap });
+        await fireEvent.changeText(await screen.findByTestId('pairing-input'), INVITE);
+        await fireEvent.press(screen.getByText(t('mobileApp.pairing.manual.submit')));
+        await fireEvent.press(await screen.findByTestId('pairing-confirm'));
+        // iOS explains its local network prompt before the first connection.
+        if (Platform.OS === 'ios') await fireEvent.press(await screen.findByTestId('local-network-continue'));
+        expect(await screen.findByText(t('mobileApp.pairing.pinMismatch.first'))).toBeTruthy();
+        expect(screen.queryByText(t('mobileApp.pairing.pinMismatch'))).toBeNull();
     });
 
     describe('while it waits for Allow', () => {

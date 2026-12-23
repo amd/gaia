@@ -57,8 +57,7 @@ const COLOR_ROLE = /^--(bg|text|border|accent|danger|tint|code|switch|hue)-?[a-z
 const COLOR_VALUE = /^(#[0-9a-fA-F]{3,8}|rgba?\([0-9., %]+\))$/;
 const SHADOW = /^--shadow-(sm|md|lg|press)$/;
 
-// Desktop window chrome, the web's hamburger offset, the cursor-blink easing,
-// and the desktop primary-button fill (the phone's primary button uses accentFill).
+// Desktop window chrome, the web's hamburger offset, and the cursor-blink easing.
 const IGNORED = new Map([
     // Second names for accents the phone already has under their own.
     ['--status-working', 'alias of --accent-blue'],
@@ -118,6 +117,42 @@ const find = (list, selector) => {
 const lightDecl = declarations(find(indexBlocks, ':root').body);
 const darkDecl = declarations(find(indexBlocks, '[data-theme="dark"]').body);
 
+/** A whole-value `var(--x)` is replaced by `--x`'s value in the same scope; chains follow, and a cycle or an unknown name fails. */
+function resolveVar(name, value, scope) {
+    const seen = [name];
+    let v = value;
+    let m;
+    while ((m = v.match(/^var\((--[a-z0-9-]+)\)$/))) {
+        const ref = m[1];
+        if (seen.includes(ref)) fail(`${[...seen, ref].join(' -> ')} is a var() cycle.`);
+        if (!scope.has(ref)) fail(`${name} refers to ${ref}, which is not declared in its scope.`);
+        seen.push(ref);
+        v = scope.get(ref);
+    }
+    return v;
+}
+
+// A color alias is declared once in :root and follows each theme's and palette's own values.
+const isAlias = (name, value) =>
+    COLOR_ROLE.test(name) && /^(var\(--[a-z0-9-]+\)|color-mix\(in srgb, var\(--[a-z0-9-]+\) [0-9.]+%, var\(--[a-z0-9-]+\)\))$/.test(value);
+const aliasNames = new Set([...lightDecl].filter(([n, v]) => isAlias(n, v)).map(([n]) => n));
+const scopeOf = (...maps) => new Map(maps.flatMap((m) => [...m]));
+const lightScope = scopeOf(lightDecl);
+const darkScope = scopeOf(lightDecl, darkDecl);
+// `color-mix(in srgb, var(--a) P%, var(--b))`, mixed here, since the phone has no color-mix.
+function mixColor(name, value, scope) {
+    const m = value.match(/^color-mix\(in srgb, (var\(--[a-z0-9-]+\)) ([0-9.]+)%, (var\(--[a-z0-9-]+\))\)$/);
+    if (!m) return value;
+    const hex = (v) => {
+        const c = resolveVar(name, v, scope);
+        if (!/^#[0-9a-fA-F]{6}$/.test(c)) fail(`cannot mix ${name}: ${v} is ${c}, not a #RRGGBB color`);
+        return [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16));
+    };
+    const [a, b, p] = [hex(m[1]), hex(m[3]), Number(m[2]) / 100];
+    return `#${a.map((x, i) => Math.round(x * p + b[i] * (1 - p)).toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+}
+const resolved = (n, v, scope) => (COLOR_ROLE.test(n) ? mixColor(n, resolveVar(n, v, scope), scope) : v);
+
 const colors = { light: {}, dark: {} };
 const shadows = { light: {}, dark: {} };
 const radius = {};
@@ -156,7 +191,7 @@ function classify(name, value, theme) {
         shadows[theme][camel(name.replace('--shadow-', ''))] = value;
         return;
     }
-    if (COLOR_ROLE.test(name) && !/^--(radius|font|fs|duration|ease|sidebar|content|stagger|toast)/.test(name)) {
+    if (COLOR_ROLE.test(name) && !/^--(radius|font|fs|duration|ease|sidebar|content|stagger|toast|undo)/.test(name)) {
         colors[theme][camel(name)] = parseColor(name, value);
         return;
     }
@@ -191,13 +226,16 @@ function classify(name, value, theme) {
         motion.stagger = toMs(name, value);
     } else if (name === '--toast-hold') {
         motion.toastHold = toMs(name, value);
+    } else if (name === '--undo-hold') {
+        motion.undoHold = toMs(name, value);
     } else {
         fail(`unmapped custom property ${name}: upstream added a token; map or ignore it in scripts/gen-tokens.mjs.`);
     }
 }
 
-for (const [n, v] of lightDecl) classify(n, v, 'light');
-for (const [n, v] of darkDecl) classify(n, v, 'dark');
+for (const [n, v] of lightDecl) classify(n, resolved(n, v, lightScope), 'light');
+for (const [n, v] of darkDecl) classify(n, resolved(n, v, darkScope), 'dark');
+for (const n of aliasNames) if (!darkDecl.has(n)) classify(n, resolved(n, lightDecl.get(n), darkScope), 'dark');
 
 // Light and dark must declare the same themed roles (upstream's own rule).
 for (const [n] of darkDecl) {
@@ -208,8 +246,8 @@ for (const [n] of darkDecl) {
 for (const [n] of lightDecl) {
     if (SHARED_COLOR.test(n) || IGNORED.has(n)) continue;
     if (!(COLOR_ROLE.test(n) || SHADOW.test(n))) continue;
-    if (/^--(radius|font|fs|duration|ease|sidebar|content|stagger|toast)/.test(n)) continue;
-    if (!darkDecl.has(n)) fail(`${n} is declared in light but not in dark.`);
+    if (/^--(radius|font|fs|duration|ease|sidebar|content|stagger|toast|undo)/.test(n)) continue;
+    if (!darkDecl.has(n) && !aliasNames.has(n)) fail(`${n} is declared in light but not in dark.`);
 }
 // Shared colors apply in both themes.
 for (const [n, v] of lightDecl) if (SHARED_COLOR.test(n)) colors.dark[camel(n)] = v;
@@ -225,11 +263,14 @@ for (const b of pBlocks) {
     palettes[id] ??= {};
     if (palettes[id][theme]) fail(`palette ${id} declares ${theme} twice.`);
     const merged = { ...colors[theme] };
-    for (const [n, v] of declarations(b.body)) {
+    const overrides = declarations(b.body);
+    const scope = scopeOf(theme === 'dark' ? darkScope : lightScope, overrides);
+    for (const [n, v] of overrides) {
         const key = camel(n);
         if (!(key in colors[theme])) fail(`palette ${id} (${theme}) overrides ${n}, which the base does not declare.`);
-        merged[key] = parseColor(n, v);
+        merged[key] = parseColor(n, resolved(n, v, scope));
     }
+    for (const n of aliasNames) merged[camel(n)] = parseColor(n, resolved(n, scope.get(n), scope));
     palettes[id][theme] = merged;
 }
 for (const [id, p] of Object.entries(palettes)) {

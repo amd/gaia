@@ -32,7 +32,7 @@ describe('appearance to theme', () => {
 
         reset();
         s = useAppearance.getState();
-        expect({ scheme: s.scheme, palette: s.palette, custom: s.custom }).toEqual(DEFAULT_APPEARANCE);
+        expect({ scheme: s.scheme, palette: s.palette, custom: s.custom, showAnswerStats: s.showAnswerStats }).toEqual(DEFAULT_APPEARANCE);
         expect(resolveScheme(s.scheme, 'light')).toBe('light');
     });
 
