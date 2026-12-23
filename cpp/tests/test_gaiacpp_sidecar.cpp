@@ -3210,6 +3210,19 @@ TEST_F(FewerCards, EightNewFilesInTheChatsOwnFolderInOneStepAreOneCard) {
     EXPECT_EQ(made(own, 8), 8);
 }
 
+// The app's chats work in ~/.gaia/documents unless told otherwise.
+TEST_F(FewerCards, EightNewFilesInTheDefaultChatFolderInOneStepAreOneCard) {
+    const fs::path gaia = fs::canonical(root_) / ".gaia";
+    const fs::path icons = gaia / "documents" / "icons";
+    fs::create_directories(icons);
+    allowed_ = json::array({(gaia / "documents").string()});
+    inOneStep(writes(icons, 8));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_HOME", gaia.string()}}));
+    const auto cards = run("r1", kAllowOnce);
+    ASSERT_EQ(cards.size(), 1u) << cardList(cards);
+    EXPECT_EQ(made(icons, 8), 8);
+}
+
 TEST_F(FewerCards, EightFilesAcrossTwoFoldersAreTwoCards) {
     const fs::path other = outside_ / "other";
     auto calls = writes(tabs_, 4);
