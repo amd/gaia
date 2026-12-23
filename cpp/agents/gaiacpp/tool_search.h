@@ -37,7 +37,8 @@ ToolInfo searchToolsTool(const ToolRegistry& registry,
 ToolInfo callToolTool(ToolRegistry& registry);
 
 /// The tools a run starts with: the critical set, plus held-back tools whose
-/// name shares a long-enough prefix with a word in the first request. Picked
+/// name shares a long-enough prefix with a word in the first request; under an
+/// allow-list, every held-back tool the list kept. Picked
 /// once, before the first call, and never changed mid-run on its own, so the
 /// sent list (and the prompt cache behind it) stays stable. Returns the names
 /// newly listed (the critical set is assumed already listed).

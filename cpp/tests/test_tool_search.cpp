@@ -104,6 +104,21 @@ TEST(SearchToolsTest, StartingSetPicksLongNameMatchesFromTheFirstRequest) {
     EXPECT_TRUE(startingToolSet(quiet, "hello there").empty());
 }
 
+TEST(SearchToolsTest, AnAllowListListsEveryToolItKeeps) {
+    // Without search_tools in the list, a held-back allowed tool has no other way to be found.
+    ToolRegistry r = sampleRegistry();
+    r.registerTool(tool("get_system_info", "Report the PC's memory, CPU and GPU."));
+    r.registerTool(searchToolsTool(r, nullptr, nullptr));
+    ASSERT_TRUE(r.setListed("get_system_info", false));
+    ASSERT_TRUE(r.setListed("take_screenshot", false));
+    r.allowOnlyTools({"get_system_info", "web_search", "file_read"});
+    const auto picked = startingToolSet(r, "How much memory does this PC have?");
+    EXPECT_EQ(picked, std::vector<std::string>({"get_system_info"}));
+    EXPECT_TRUE(r.isListed("get_system_info"));
+    EXPECT_FALSE(r.hasTool("search_tools"));
+    EXPECT_FALSE(r.hasTool("take_screenshot"));
+}
+
 TEST(SearchToolsTest, TheGaiaAgentOffersIt) {
     bench::MockLlmServer mock;
     AgentConfig c;

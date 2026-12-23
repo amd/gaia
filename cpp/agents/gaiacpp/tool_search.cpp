@@ -151,6 +151,18 @@ ToolInfo callToolTool(ToolRegistry& registry) {
 }
 
 std::vector<std::string> startingToolSet(ToolRegistry& registry, const std::string& firstRequest) {
+    // An allow-list may leave out search_tools, and the user already chose a short list: offer all of it.
+    if (!registry.allowedPatternSets().empty()) {
+        std::vector<std::string> held;
+        for (const auto& [name, tool] : registry.allTools()) {
+            if (tool.enabled && !tool.listed) held.push_back(name);
+        }
+        std::vector<std::string> listed;
+        for (const auto& name : held) {
+            if (registry.setListed(name, true)) listed.push_back(name);
+        }
+        return listed;
+    }
     // One leading segment of a tool name, at least five letters, that a word in
     // the request starts with. Longer segments win, so "screenshot" matching
     // take_screenshot does not also pull in every "take_*" tool on noise alone.
