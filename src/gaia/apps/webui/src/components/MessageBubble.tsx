@@ -55,7 +55,7 @@ import { documentImageUrl } from '../services/artifactApi';
 import { openBeside } from '../utils/openBeside';
 import { findWrittenFiles, writtenFileFor } from '../utils/writtenFiles';
 import { highlightAs } from '../utils/highlight';
-import { goToAnchor, rehypeHeadingAnchors, rehypeInertHtml, resolveLocalPath, splitFrontMatter, splitLongMarkdown } from '../utils/markdownFile';
+import { goToAnchor, isTangled, onSameDrive, rehypeHeadingAnchors, rehypeInertHtml, resolveLocalPath, splitFrontMatter, splitLongMarkdown } from '../utils/markdownFile';
 import { ReadAloudButton, ReadAloudError, ReadAloudNote } from './ReadAloudButton';
 import { TroubleshootingReport, namesFailureRecord, type ReportClasses } from './TroubleshootingReport';
 import { CODE_COLLAPSE_LINES, CODE_PREVIEW_LINES, ExpandToggle, countLines, isLongUserMessage, lineCount, messageExcerpt, sizeLabel } from './LongContent';
@@ -1229,8 +1229,10 @@ function LinkInFile({ href, children, node, ...props }: React.ComponentProps<'a'
     const drawAll = useContext(DrawAllContext);
     const target = node?.properties?.dataTarget;
     if (href?.startsWith('#')) {
-        return <a className="md-link" href={href} onClick={(e) => { e.preventDefault(); if (goToAnchor(e.currentTarget, href)) return; flushSync(drawAll); goToAnchor(e.currentTarget, href); }}>{children}</a>;
+        return <a className="md-link" href={href} data-anchor={anchorOf(node)} onClick={(e) => { e.preventDefault(); if (goToAnchor(e.currentTarget, href)) return; flushSync(drawAll); goToAnchor(e.currentTarget, href); }}>{children}</a>;
     }
+    if (isUploadUrl(href)) return <span className="md-link-dead">{children}</span>;
+    if (!href && typeof target !== 'string') return <span data-anchor={anchorOf(node)}>{children}</span>;
     if (href || typeof target !== 'string') return <WebLink href={href} {...props}>{children}</WebLink>;
     const path = file && resolveLocalPath(file.path, target);
     if (!path) return <span className="md-link-dead">{children}</span>;
@@ -1238,13 +1240,13 @@ function LinkInFile({ href, children, node, ...props }: React.ComponentProps<'a'
 }
 
 /** A picture kept beside the file, read through the same check as a preview. */
-function PictureInFile({ src, alt, width, node }: React.ComponentProps<'img'> & { node?: { properties?: Record<string, unknown> } }) {
+function PictureInFile({ alt, width, node }: React.ComponentProps<'img'> & { node?: { properties?: Record<string, unknown> } }) {
     const t = useT();
     const file = useContext(MarkdownFileContext);
     const [stamp] = useState(() => Date.now());
     const target = node?.properties?.dataTarget;
-    const path = file && !src && typeof target === 'string' ? resolveLocalPath(file.path, target) : null;
-    const from = src || (file && path ? documentImageUrl(file.chat, path, `${file.version ?? ''}${stamp}`) : '');
+    const path = file && typeof target === 'string' ? resolveLocalPath(file.path, target) : null;
+    const from = file && path && onSameDrive(file.path, path) ? documentImageUrl(file.chat, path, `${file.version ?? ''}${stamp}`) : '';
     const [failed, setFailed] = useState('');
     if (!from || failed === from) {
         return <span className="md-image-missing" title={path ? visibleName(path) : undefined}><ImageIcon size={14} aria-hidden="true" />{alt || t('md.missingImage')}</span>;
@@ -1334,8 +1336,8 @@ const MARKDOWN_COMPONENTS: Components = {
         return <img className="md-image" src={src} alt={alt ?? ''} />;
     },
     // Paragraphs — linkify file paths in text children
-    p({ children }) {
-        return <p className="md-p" dir="auto"><Linkified>{children}</Linkified></p>;
+    p({ children, node }) {
+        return <p className="md-p" dir="auto" data-anchor={anchorOf(node)}><Linkified>{children}</Linkified></p>;
     },
     // Headers
     h1({ children, node }) {
@@ -1363,8 +1365,8 @@ const MARKDOWN_COMPONENTS: Components = {
     ol({ children, start }) {
         return <ol className="md-ol" start={start} dir="auto">{children}</ol>;
     },
-    li({ children, className }) {
-        return <li className={className ? `md-li ${className}` : 'md-li'} dir="auto"><Linkified>{children}</Linkified></li>;
+    li({ children, className, node }) {
+        return <li className={className ? `md-li ${className}` : 'md-li'} dir="auto" data-anchor={anchorOf(node)}><Linkified>{children}</Linkified></li>;
     },
     // Blockquote
     blockquote({ children }) {
@@ -1432,6 +1434,18 @@ function parseMarkdown(options: MarkdownOptions, cacheKey: string | null): React
     return tree;
 }
 
+/** One piece of a file, or its text as written when that can't be parsed in good time. */
+function parseFilePiece(options: MarkdownOptions, cacheKey: string | null): React.ReactElement {
+    const asWritten = <pre className="md-as-written" dir="auto">{options.children}</pre>;
+    if (isTangled(options.children ?? '')) return asWritten;
+    try {
+        return parseMarkdown(options, cacheKey);
+    } catch (error) {
+        if (error instanceof RangeError) return asWritten; // nested deeper than the parser's stack
+        throw error;
+    }
+}
+
 /** Calls *onNear* when the end of what is drawn comes within a screen or two of view. */
 function DrawMore({ onNear }: { onNear: () => void }) {
     const ref = useRef<HTMLSpanElement>(null);
@@ -1476,7 +1490,7 @@ export function RenderedContent({ content, sessionId = null, showCursor, isStrea
     // A whole long file at once would hold the window for seconds.
     const pieces = useMemo(() => (isFile && !isStreaming && typeof IntersectionObserver !== 'undefined' ? splitLongMarkdown(markdown) : [markdown]), [isFile, isStreaming, markdown]);
     const [drawn, setDrawn] = useState(1);
-    const trees = useMemo(() => pieces.slice(0, drawn).map((piece) => parseMarkdown({
+    const trees = useMemo(() => pieces.slice(0, drawn).map((piece) => (isFile ? parseFilePiece : parseMarkdown)({
         remarkPlugins,
         disallowedElements: DISALLOWED,
         rehypePlugins: isFile ? FILE_REHYPE_PLUGINS : REHYPE_PLUGINS,

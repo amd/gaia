@@ -554,6 +554,13 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
 }
+.md-as-written {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 13px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
 .md-fields + * {
     margin-top: 0;
 }

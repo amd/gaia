@@ -41,6 +41,9 @@ function convertLine(line: string): string {
     return out + convertProse(line.slice(at));
 }
 
+/** Prose has no longer line, and matching brackets costs time by the square of its length. */
+const LONGEST_LINE = 20_000;
+
 export function normalizeMathDelimiters(text: string): string {
     if (!text.includes('$') && !text.includes('\\')) return text;
     let inFence = false;
@@ -49,6 +52,6 @@ export function normalizeMathDelimiters(text: string): string {
             inFence = !inFence;
             return line;
         }
-        return inFence ? line : convertLine(line);
+        return inFence || line.length > LONGEST_LINE ? line : convertLine(line);
     }).join('\n');
 }

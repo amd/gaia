@@ -14,6 +14,9 @@ interface Node {
 const FRONT_MATTER = /^\uFEFF?(---|\+\+\+)[ \t]*\r?\n/;
 /** A line of YAML or TOML: a key, a list item, a comment, a table, a closing bracket or an indented value. */
 const FIELD = /^(?:\s|#|-(?:\s|$)|["']?[\p{L}_][\p{L}\p{N}_ .-]*["']?\s*[:=](?:\s|$|["'[{])|[[\]{}])/u;
+const KEY = /^["']?[\p{L}_][\p{L}\p{N}_ .-]*["']?\s*[:=]/u;
+/** No key is longer; a hostile line costs time by its length. */
+const KEY_ROOM = 200;
 
 /** The fields at the top of *text* and the document after them. *open* also takes fields still being written. */
 export function splitFrontMatter(text: string, open = false): { fields: string; body: string } {
@@ -26,7 +29,8 @@ export function splitFrontMatter(text: string, open = false): { fields: string; 
     const fields = end === -1 ? lines : lines.slice(0, end);
     // Two rules with prose between them are not fields. The last line of an unfinished block may be half a key.
     const checked = end === -1 ? fields.slice(0, -1) : fields;
-    if (!checked.every((l) => l.trim() === '' || FIELD.test(l))) return whole;
+    if (!checked.every((l) => l.trim() === '' || FIELD.test(l.slice(0, KEY_ROOM)))) return whole;
+    if (checked.length > 0 && !checked.some((l) => KEY.test(l.slice(0, KEY_ROOM)))) return whole;
     return { fields: fields.join('\n').trimEnd(), body: end === -1 ? '' : lines.slice(end + 1).join('\n') };
 }
 
@@ -61,8 +65,34 @@ export function resolveLocalPath(file: string, target: string): string | null {
     return [root, ...out].join(separator);
 }
 
+/** Whether a picture may load without a click: only from the file's own drive, never a mapped network one. */
+export function onSameDrive(file: string, path: string): boolean {
+    const drive = (p: string) => /^[A-Za-z]:/.exec(p)?.[0].toLowerCase() ?? '';
+    return drive(file) === drive(path);
+}
+
 /** A long file is drawn in pieces of about this many characters, each in well under a tenth of a second. */
 const PIECE = 16_000;
+/** A fence may open inside a list or a quote. */
+const FENCE = /^(?:\s|[-*+]\s|\d{1,9}[.)]\s|>)*(`{3,}|~{3,}|\$\$)(.*)$/;
+const DEFINITION = /^ {0,3}\[([^\]]+)\]:\s*\S/;
+const label = (name: string) => name.trim().replace(/\s+/g, ' ').toLowerCase();
+const isDelimiterRow = (line: string) => line.includes('|') && line.includes('-') && /^[\s|:-]+$/.test(line);
+
+/** *lines*, with the addresses from elsewhere in the file that their links use; a definition draws nothing. */
+function withDefinitions(lines: string[], defined: ReadonlyMap<string, string>): string {
+    const text = lines.join('\n');
+    if (defined.size === 0) return text;
+    const here = new Set<string>();
+    const used = new Set<string>();
+    for (const line of lines) {
+        const own = DEFINITION.exec(line);
+        if (own) here.add(label(own[1]));
+        else for (const [, name] of line.matchAll(/\[([^[\]]{1,999})\]/g)) used.add(label(name));
+    }
+    const missing = [...used].filter((name) => defined.has(name) && !here.has(name)).map((name) => defined.get(name));
+    return missing.length ? `${text}\n\n${missing.join('\n')}\n` : text;
+}
 
 /**
  * *text* in pieces that draw as they would together: cut before a heading, or
@@ -71,34 +101,83 @@ const PIECE = 16_000;
 export function splitLongMarkdown(text: string): string[] {
     if (text.length <= PIECE * 2) return [text];
     const lines = text.split('\n');
-    const names: string[] = [];
+    const defined = new Map<string, string>();
     const pieces: string[][] = [[]];
     let size = 0;
     let fence = '';
     let folded = 0;
     let afterBlank = false;
+    let table: string[] | null = null;
+    let previous = '';
     for (const line of lines) {
-        const mark = /^ {0,3}(`{3,}|~{3,}|\$\$)/.exec(line)?.[1];
+        const [, mark, rest = ''] = FENCE.exec(line) ?? [];
         const free = !fence && folded <= 0;
         if ((free && afterBlank && ((size > PIECE && /^#{1,6}\s/.test(line)) || (size > PIECE * 2 && /^[^\s|>*+\-\d<]/.test(line))))
-            || (!fence && size > PIECE * 4)) {
-            pieces.push([]);
+            || (!fence && size > PIECE * (table ? 2 : 4))) {
+            // The rest of a table needs its header to be one.
+            pieces.push(table ? [...table] : []);
             size = 0;
         }
+        const bare = line.replace(/^[\s>]+/, '').trimEnd();
         if (mark && !fence) {
-            if (mark !== '$$' || !/\$\$\s*$/.test(line.trim().slice(2))) fence = mark;
-        } else if (fence && (fence === '$$' ? /\$\$\s*$/.test(line) : line.trim().startsWith(fence) && /^[`~]+$/.test(line.trim()))) fence = '';
+            // "```code```" and "$$x$$ is" open and close on their own line.
+            if (!rest.includes(mark[0] === '~' ? '\n' : mark[0] === '`' ? '`' : '$$')) fence = mark;
+        } else if (fence && (fence === '$$' ? line.includes('$$') : bare.startsWith(fence) && /^(`+|~+)$/.test(bare))) fence = '';
         else if (!fence) {
             folded += (line.match(/<details\b/gi)?.length ?? 0) - (line.match(/<\/details>/gi)?.length ?? 0);
-            if (/^ {0,3}\[[^\]]+\]:\s*\S/.test(line)) names.push(line);
+            const name = DEFINITION.exec(line)?.[1];
+            if (name && !defined.has(label(name))) defined.set(label(name), line);
+            if (line.trim() === '') table = null;
+            else if (isDelimiterRow(line) && previous.includes('|')) table = [previous, line];
         }
+        previous = line;
         pieces[pieces.length - 1].push(line);
         size += line.length + 1;
         afterBlank = line.trim() === '';
     }
-    // A link's address may be defined anywhere in the file; a definition draws nothing.
-    const defined = names.length ? `\n\n${names.join('\n')}\n` : '';
-    return pieces.map((p) => p.join('\n') + defined);
+    return pieces.map((p) => withDefinitions(p, defined));
+}
+
+/** What the parser takes seconds over, or fails on: past any of these the text is shown as it is written. */
+const MOST_MARKS = 1_000;
+const MOST_CELLS = 20_000;
+const DEEPEST_FORMULA = 60;
+
+/** Whether *text* would hold the window while it is parsed. Real documents don't come near it. */
+export function isTangled(text: string): boolean {
+    let fence = '';
+    let marks = 0;
+    let columns = 0;
+    let cells = 0;
+    let formula = 0;
+    for (const line of text.split('\n')) {
+        const bare = line.trim();
+        if (fence) {
+            if (bare.startsWith(fence)) fence = '';
+            continue;
+        }
+        const opens = /^(`{3,}|~{3,})[^`]*$/.exec(bare)?.[1];
+        if (opens) {
+            fence = opens;
+            continue;
+        }
+        const row = columns > 0 && bare !== '';
+        if (bare === '' || row || /^(?:[-*+#|]|\d{1,9}[.)])/.test(bare)) marks = 0;
+        marks += line.match(/\*+|~+|\[|`+|(?<![\p{L}\p{N}])_+|_+(?![\p{L}\p{N}])/gu)?.length ?? 0;
+        if (marks > MOST_MARKS) return true;
+        if (isDelimiterRow(line)) columns = line.split('|').length;
+        else if (bare === '') columns = 0;
+        cells += columns;
+        if (cells > MOST_CELLS) return true;
+        if (/\\(?:[gex]?def|let|(?:re|provide)?(?:new)?command)\b/.test(line)) return true;
+        if (bare === '') formula = 0;
+        for (const c of line) {
+            if (c === '{') formula += 1;
+            else if (c === '}') formula = Math.max(0, formula - 1);
+            if (formula > DEEPEST_FORMULA) return true;
+        }
+    }
+    return false;
 }
 
 /** HTML a README lays text out with. Everything else keeps its words and loses its tag. */
@@ -113,8 +192,11 @@ const UNWRAPPED = new Set((
 /** Their content is not words. */
 const DROPPED = new Set('canvas embed head iframe math noscript object script select style svg template textarea title'.split(' '));
 const VOID = new Set(['br', 'hr', 'img', 'input', 'source', 'wbr', 'embed']);
-/** Written without a closing tag as often as with one. */
-const SELF_CLOSING = new Set(['p', 'li', 'td', 'th', 'tr', 'dt', 'dd']);
+/** Tags often left unclosed, and what the next one ends. */
+const ENDS: Record<string, readonly string[]> = {
+    p: ['p'], li: ['li', 'p'], dt: ['dt', 'dd', 'p'], dd: ['dt', 'dd', 'p'], td: ['td', 'th', 'p'], th: ['td', 'th', 'p'], tr: ['tr', 'td', 'th', 'p'],
+    tbody: ['thead', 'tbody', 'tr', 'td', 'th', 'p'], tfoot: ['thead', 'tbody', 'tr', 'td', 'th', 'p'],
+};
 const DEEPEST = 40;
 
 const ENTITIES: Record<string, string> = {
@@ -212,7 +294,7 @@ function weave(parent: Node): void {
                 close(name);
                 continue;
             }
-            if (SELF_CLOSING.has(name) && open[open.length - 1].tagName === name) open.pop();
+            while (open.length > 1 && ENDS[name]?.includes(open[open.length - 1].tagName!)) open.pop();
             const element = elementFor(name, tag);
             const centred = !['td', 'th', 'img'].includes(name) && /^center$/i.test(attribute(tag, 'align') ?? '');
             top().push(centred ? { type: 'element', tagName: 'div', properties: { className: ['md-centred'] }, children: [element] } : element);
@@ -230,13 +312,23 @@ function weave(parent: Node): void {
     parent.children = root.children;
 }
 
+/** A `<pre>` written as HTML holds one piece of code, whatever tags coloured it. */
+function plainCode(node: Node): void {
+    if (node.tagName === 'pre') {
+        const [only, ...more] = node.children ?? [];
+        if (only?.tagName !== 'code' || more.length || (only.children ?? []).some((c) => c.type !== 'text')) {
+            node.children = [{ type: 'element', tagName: 'code', properties: {}, children: [{ type: 'text', value: textOf(node).replace(/^\n/, '') }] }];
+        }
+    } else node.children?.forEach(plainCode);
+}
+
 /**
  * Rehype plugin: a file's raw HTML as plain elements. The tags and attributes
  * are picked from fixed lists, so what a file says can never run, style the app
  * or load anything; links and pictures still pass `safeUrlTransform`.
  */
 export function rehypeInertHtml() {
-    return (tree: Node) => { if (hasRaw(tree)) weave(tree); };
+    return (tree: Node) => { if (hasRaw(tree)) { weave(tree); plainCode(tree); } };
 }
 
 function hasRaw(node: Node): boolean {
@@ -252,16 +344,14 @@ export function headingSlug(text: string): string {
     return text.trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}\p{Pc}\- ]/gu, '').replace(/ /g, '-');
 }
 
-/** Rehype plugin: headings carry the name links use. Not an `id`, which could take one the app uses. */
+/** Rehype plugin: headings and footnotes carry the name links use. Not an `id`, which could take one the app uses. */
 export function rehypeHeadingAnchors() {
     return (tree: Node) => {
-        const seen = new Map<string, number>();
         const visit = (node: Node) => {
-            if (node.type === 'element' && /^h[1-6]$/.test(node.tagName ?? '')) {
-                const slug = headingSlug(textOf(node));
-                const n = seen.get(slug) ?? 0;
-                seen.set(slug, n + 1);
-                node.properties = { ...node.properties, dataAnchor: node.properties?.dataAnchor ?? (n ? `${slug}-${n}` : slug) };
+            if (node.type === 'element') {
+                const name = node.properties?.dataAnchor ?? node.properties?.id
+                    ?? (/^h[1-6]$/.test(node.tagName ?? '') ? headingSlug(textOf(node)) : undefined);
+                if (name) node.properties = { ...node.properties, dataAnchor: name };
             }
             node.children?.forEach(visit);
         };
@@ -278,7 +368,17 @@ export function goToAnchor(from: Element, hash: string): boolean {
         // a stray "%", not an escape
     }
     const all = [...((from.closest('.dp-page') ?? from.closest('.md-content'))?.querySelectorAll<HTMLElement>('[data-anchor]') ?? [])];
-    const target = all.find((e) => e.dataset.anchor === name) ?? all.find((e) => e.dataset.anchor?.toLowerCase() === name.toLowerCase());
+    // The second heading of a name is "name-1", counted over the whole file.
+    const seen = new Map<string, number>();
+    const names = all.map((e) => {
+        const own = e.dataset.anchor!;
+        const n = seen.get(own) ?? 0;
+        seen.set(own, n + 1);
+        return n ? `${own}-${n}` : own;
+    });
+    let at = names.indexOf(name);
+    if (at === -1) at = names.findIndex((n) => n.toLowerCase() === name.toLowerCase());
+    const target = all[at];
     if (!target) return false;
     for (let d = target.closest('details'); d; d = d.parentElement?.closest('details') ?? null) d.open = true;
     target.tabIndex = -1;

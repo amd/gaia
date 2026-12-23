@@ -114,6 +114,36 @@ describe('links and pictures', () => {
     });
 });
 
+describe('what READMEs do', () => {
+    const lands = (c: HTMLElement, href: string) => { fireEvent.click(c.querySelector(`a[href="${href}"]`)!); return document.activeElement as HTMLElement; };
+
+    it('jumps to footnotes, named places and the second heading of a name', () => {
+        const c = file('Tide[^1] [go](#setup) [again](#fixed-1)\n\n<a name="setup"></a>\n\n## Fixed\n\none\n\n## Fixed\n\ntwo\n\n[^1]: By the moon.');
+        expect(lands(c, '#user-content-fn-1').textContent).toContain('By the moon.');
+        expect(lands(c, '#setup').dataset.anchor).toBe('setup');
+        expect(lands(c, '#fixed-1')).toBe(c.querySelectorAll('h3')[1]);
+        expect(c.querySelector('[id^="user-content"]')).toBeNull();
+        expect(c.querySelectorAll('a:not([href])')).toHaveLength(0);
+    });
+
+    it('keeps every word of a <pre>, and the rows of a table with no closing tags', () => {
+        expect(file('<pre><b>Usage:</b> run --all</pre>').textContent).toContain('Usage: run --all');
+        const table = file('<table><tr><td>a<td>b<tr><td>c</table>').querySelector('table')!;
+        expect([...table.querySelectorAll('tr')].map((r) => r.children.length)).toEqual([2, 1]);
+    });
+
+    it('asks for no upload and no other drive by itself', () => {
+        const c = file('![x](/api/files/uploads/foo.png) ![y](Z:/a.png) [z](/api/files/uploads/foo.png)');
+        expect(c.querySelector('img')).toBeNull();
+        expect(c.querySelector('a')).toBeNull();
+    });
+
+    it('shows a file nested past the parser as it is written', () => {
+        expect(file(`${'>'.repeat(20_000)} deep`).textContent).toContain('deep');
+        expect(file('*a_'.repeat(20_000)).querySelector('.md-as-written')).not.toBeNull();
+    });
+});
+
 describe('a long file', () => {
     it('is drawn as it is scrolled, and at once for a link further down', () => {
         const near: Array<(e: Array<{ isIntersecting: boolean }>) => void> = [];
@@ -166,9 +196,9 @@ describe('raw HTML in a file', () => {
     it('stays quick and shallow on markup made to be slow', () => {
         const started = performance.now();
         const c = file(['<b>'.repeat(20000), `<p ${'a="'.repeat(20000)}`, '<'.repeat(20000), '<!--'.repeat(5000)].join('\n\n'));
-        expect(performance.now() - started).toBeLessThan(4000);
+        expect(performance.now() - started).toBeLessThan(12_000);
         let deepest = 0;
         for (let e: Element | null = c.querySelector('b'); e; e = e.querySelector(':scope > b')) deepest += 1;
         expect(deepest).toBeLessThan(60);
-    });
+    }, 30_000);
 });

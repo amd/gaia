@@ -126,8 +126,11 @@ def locate(
             raise artifacts.gone(Path(path))
         resolved = artifacts.checked(Path(path), folders)
     else:
+        # Another drive may be a network one, which ``within`` would reach out to.
+        drive = os.path.splitdrive(path)[0].lower()
+        near = [f for f in folders if os.path.splitdrive(f)[0].lower() == drive]
         # ``within`` follows links, so one inside a folder can't lead out of it.
-        if not on_pc or not any(session_environment.within(path, f) for f in folders):
+        if not on_pc or not any(session_environment.within(path, f) for f in near):
             raise ArtifactError(
                 404,
                 "not_in_chat",

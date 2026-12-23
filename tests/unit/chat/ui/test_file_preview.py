@@ -228,6 +228,23 @@ def test_a_link_never_leads_out_of_the_chats_folder(client, chat, home, tmp_path
     )
 
 
+@pytest.mark.skipif(os.name != "nt", reason="drives are a Windows thing")
+def test_a_file_on_another_drive_is_refused_without_reaching_for_it(
+    client, chat, home, monkeypatch
+):
+    work = home / "work"
+    work.mkdir()
+    session_environment.add_folder(client.app.state.db, chat, str(work))
+    reached = []
+    real = session_environment.within
+    monkeypatch.setattr(
+        session_environment, "within", lambda c, p: reached.append(c) or real(c, p)
+    )
+
+    assert _refusal(_get(client, chat, "Q:\\a.png")) == (404, "not_in_chat")
+    assert "Q:\\a.png" not in reached
+
+
 def test_credentials_in_the_chats_folder_stay_closed(client, chat, home, tmp_path):
     work = tmp_path / "work"
     work.mkdir()

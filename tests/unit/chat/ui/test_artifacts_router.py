@@ -1107,8 +1107,10 @@ def test_only_a_picture_this_chat_made_is_served(client, session_id, home, outsi
     beside.write_bytes(_picture_bytes())
     other_chat = client.post("/api/sessions", json={}).json()["id"]
 
-    for path in (secret, beside, home / "sun.svg" / ".." / "beside.png"):
+    for path in (secret, beside):
         assert _status(_image(client, session_id, path)) == (404, "not_in_chat")
+    climbing = home / "sun.svg" / ".." / "beside.png"
+    assert _status(_image(client, session_id, climbing)) == (400, "bad_path")
     assert _status(_image(client, other_chat, home / "sun.svg")) == (404, "not_in_chat")
     assert _status(_image(client, session_id, home / "plan.md")) == (415, "not_image")
     assert _status(_image(client, session_id, "")) == (400, "bad_path")
