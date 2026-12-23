@@ -839,6 +839,22 @@ class TestReadFile:
         assert "2 | line two" in result
         assert "3 | line three" in result
 
+    def test_read_encrypted_pdf_asks_for_the_password(self, tmp_path):
+        """A locked PDF says to ask the user, never to guess the password."""
+        pypdf = pytest.importorskip("pypdf")
+        writer = pypdf.PdfWriter()
+        writer.add_blank_page(width=72, height=72)
+        writer.encrypt(user_password="secret", owner_password="owner")
+        f = tmp_path / "locked.pdf"
+        with open(f, "wb") as out:
+            writer.write(out)
+
+        result = self.read(file_path=str(f))
+
+        assert "password-protected" in result
+        assert "save an unlocked copy" in result
+        assert "Never guess or try passwords" in result
+
     def test_read_file_refuses_oversized_in_full_mode(self, tmp_path, monkeypatch):
         """Files >MAX_READ_BYTES in mode='full' return an error, not OOM.
 

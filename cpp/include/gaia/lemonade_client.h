@@ -341,7 +341,8 @@ public:
     ///                     counts; keep-alive lines and empty events are not. A reply
     ///                     that keeps producing runs as long as it needs.
     /// @throws std::runtime_error on HTTP or connection error, a reply that stops
-    ///         producing, or one over maxReplyBytes()
+    ///         producing, one that ends with neither a finish_reason nor [DONE],
+    ///         or one over maxReplyBytes()
     std::string chatCompletionsStreaming(const json& requestBody,
                                          StreamCallback onToken,
                                          int timeoutSec = LEMONADE_REQUEST_TIMEOUT);
