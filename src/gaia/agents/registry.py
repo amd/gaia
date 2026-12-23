@@ -960,8 +960,8 @@ class AgentRegistry:
     def _noop_factory(**_kwargs):
         """Placeholder factory for native agents that cannot be created in-process."""
         raise RuntimeError(
-            "Native agents require the Electron Agent Process Manager "
-            "(JSON-RPC over stdio). They cannot be started from the web backend."
+            "Native agents cannot be created in-process. Start the binary with "
+            "gaia.hub.native_launcher.NativeAgentLauncher (JSON-RPC over stdio)."
         )
 
     def _discover_native_agents(self) -> None:

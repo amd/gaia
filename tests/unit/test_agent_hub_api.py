@@ -147,7 +147,7 @@ class TestNativeAgentDiscovery:
         assert len(registry.list()) == 0
 
     def test_native_factory_raises(self):
-        with pytest.raises(RuntimeError, match="Native agents require"):
+        with pytest.raises(RuntimeError, match="cannot be created in-process"):
             AgentRegistry._noop_factory()
 
 

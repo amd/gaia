@@ -1606,8 +1606,7 @@ def _hot_register(agent_id: str, install_dir: Path, language: str, registry) -> 
     """
     if language != "python":
         logger.info(
-            "installer: %s is a native agent; it registers via the Electron "
-            "process manager, not in-process",
+            "installer: %s is a native agent; it is not registered in-process",
             agent_id,
         )
         return False
