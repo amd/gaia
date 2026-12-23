@@ -724,21 +724,19 @@ json StdioServer::runModelCommand(const std::string& arg) {
                 {"detail", "Unknown model '" + arg + "'. Models this server can run now: " +
                                (names.empty() ? std::string("(none downloaded)") : names) + "."}};
     }
-    std::string nextEffort = options_.launchEffort;
-    if (nextEffort.empty()) {
-        try {
-            nextEffort = savedThinkingLevel(target);
-        } catch (const std::exception& e) {
-            return {{"type", "error"}, {"detail", e.what()}};
-        }
-    }
     AgentConfig cfg = current;
     cfg.modelId = target;
-    cfg.reasoningEffort = nextEffort;
     const std::string provider = !cloudProviderOf(target).empty() ? cloudProviderOf(target)
                                                                   : agent_.resolveCloudProvider(cfg);
-    applyStdioModel(cfg, target, options_.nativeTools, !provider.empty());
-    resizeUnsetWindow(cfg, !provider.empty());
+    try {
+        if (options_.launchEffort.empty()) {
+            applySavedEffort(cfg, [&] { return !provider.empty() || isHostedModel(target, cfg.baseUrl); });
+        }
+        applyStdioModel(cfg, target, options_.nativeTools, !provider.empty());
+        resizeUnsetWindow(cfg, !provider.empty());
+    } catch (const std::exception& e) {
+        return {{"type", "error"}, {"detail", e.what()}};
+    }
     agent_.setConfig(cfg);
     agent_.rebuildSystemPrompt();
     write(statusEvent());
@@ -751,6 +749,9 @@ void StdioServer::resizeUnsetWindow(AgentConfig& cfg, bool cloud) const {
     if (options_.unsetWindow <= 0) return;
     cfg.contextSize = unsetWindowFor(cfg.modelId, cfg.baseUrl, options_.unsetWindow, cloud,
                                      [&] { return agent_.hostedContextWindow(cfg); });
+    if (!cloud && !isHostedModel(cfg.modelId, cfg.baseUrl)) {
+        cfg.contextSize = localWindowFor(agent_.lemonade(), cfg.modelId, cfg.contextSize);
+    }
     if (cfg.maxTokensFromWindow) cfg.maxTokens = localMaxOutputTokens(cfg.contextSize);
 }
 
@@ -774,7 +775,8 @@ json StdioServer::warmUp() {
 // left out rather than sent as a number that would read as a measurement.
 json StdioServer::memoryDump() {
     if (!options_.memory) {
-        return {{"available", false}, {"reason", "Memory is off for this session (--no-memory)."}};
+        return {{"available", false},
+                {"reason", "Memory is off for this session (--no-memory, or GAIA_MEMORY_DISABLED=1)."}};
     }
     const std::string path = options_.memoryPath.empty() ? MemoryStore::defaultPath() : options_.memoryPath;
     std::error_code ec;
@@ -839,14 +841,14 @@ void StdioServer::runQuery(const std::string& query, bool events) {
             } else {
                 declinedPaths_.clear();
                 // One turn's level never carries into the next: with none at launch, the level
-                // saved for this model in Settings.
+                // saved for this model in Settings, or GAIA's one for hosted models.
                 if (options_.launchEffort.empty()) {
                     AgentConfig cfg = agent_.config();
-                    const std::string saved = savedThinkingLevel(cfg.modelId);
-                    if (cfg.reasoningEffort != saved) {
-                        cfg.reasoningEffort = saved;
-                        agent_.setConfig(cfg);
-                    }
+                    const std::string before = cfg.reasoningEffort;
+                    applySavedEffort(cfg, [&] {
+                        return isHostedModel(cfg.modelId, cfg.baseUrl) || !agent_.resolveCloudProvider(cfg).empty();
+                    });
+                    if (cfg.reasoningEffort != before) agent_.setConfig(cfg);
                 }
                 // The apps' Summarize long chats switch takes effect on the next message.
                 if (AgentConfig cfg = agent_.config(); cfg.historyCompaction != historyCompactionEnabled()) {
