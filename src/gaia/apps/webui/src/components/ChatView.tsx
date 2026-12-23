@@ -10,7 +10,7 @@ import { toolRowText } from './AgentActivity';
 import { agentEventToStep } from '../utils/streamSteps';
 import { answerLatencies } from '../utils/answerLatency';
 import { applyStatusEvent, selectToolStatus } from '../utils/statusEvents';
-import { carryMessageKeys, fromApiMessages, isEchoOfFailedTool, keepFailedReply, lastTurnMessage, onlyFailureAfter, persistedQuestion, policyReceiptAnchor, stripStreamingEnvelope } from '../utils/chatStream';
+import { carryMessageKeys, fromApiMessages, isEchoOfFailedTool, keepFailedReply, lastTurnMessage, keptAfterFailedResend, onlyFailureAfter, persistedQuestion, policyReceiptAnchor, resendStart, stripStreamingEnvelope } from '../utils/chatStream';
 import { useChatStore } from '../stores/chatStore';
 import { endingMood } from '../utils/gaiaEyes';
 import { useBackendStore } from '../stores/backendStore';
@@ -124,6 +124,8 @@ interface ChatViewProps {
 interface SendOptions {
     /** Re-subscribe to a run already in flight server-side. */
     attach?: boolean;
+    /** Ask a question again: this shown message and all after it give way to the new turn, and return if it gets no answer. */
+    replace?: { shownId: number; serverId: number | null };
     /** A message from the queue: already composed, and the composer stays as the user left it. */
     queued?: boolean;
     /** For a queued message: told once whether the server took it. */
@@ -326,6 +328,21 @@ export function ChatView({ sessionId }: ChatViewProps) {
 
     // Load messages on mount, then poll for external changes (MCP, API)
     const lastMsgCountRef = useRef<number>(0);
+    // What the running resend took off the screen, until its answer is in.
+    const replacedRef = useRef<{ sessionId: string; rows: Message[]; retryOf?: number } | null>(null);
+    const restoreReplaced = useCallback(() => {
+        const replaced = replacedRef.current;
+        replacedRef.current = null;
+        if (!replaced || replaced.sessionId !== sessionId) return;
+        const shown = useChatStore.getState().messages;
+        const ids = new Set(shown.map((m) => m.id));
+        const rows = replaced.rows.filter((m) => !ids.has(m.id));
+        const asked = shown.map((m) => m.role).lastIndexOf('user');
+        const at = asked < 0 ? shown.length : asked;
+        const after = shown.slice(at);
+        if (asked >= 0) after[0] = { ...after[0], retryOf: after[0].retryOf ?? replaced.retryOf };
+        setMessages([...shown.slice(0, at), ...rows, ...after]);
+    }, [sessionId, setMessages]);
     // True once this chat's history has loaded, so a chat with no messages shows its empty state, not a flash of it.
     const [historyLoaded, setHistoryLoaded] = useState(false);
     // Messages sent from this view; a history load that started before one must not replace it.
@@ -692,8 +709,10 @@ export function ChatView({ sessionId }: ChatViewProps) {
         }
         // The user opened another chat during the skill read: this chat's queue sends it.
         if (leftDuringRead) return queueForLeftChat();
+        const replace = options?.replace;
+        if (replace && (isStreaming || comparingRef.current)) return false;
         // Waiting messages go first, so a new one joins the end of the line.
-        const waiting = !options?.opening && (useChatStore.getState().messageQueues[sessionId] ?? NO_QUEUE).length > 0;
+        const waiting = !options?.opening && !replace && (useChatStore.getState().messageQueues[sessionId] ?? NO_QUEUE).length > 0;
         if (reattach) {
             // Don't double-attach if a stream is already live in this view.
             if (isStreaming && !reconnect) return false;
@@ -724,7 +743,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 setPreparing(false);
             }
             // The user opened another chat during the check: this chat's queue sends it, out of that chat's view.
-            if (isStale()) return queueForLeftChat();
+            if (isStale()) return replace ? false : queueForLeftChat();
         }
 
         // Build message text with attachment references
@@ -738,6 +757,14 @@ export function ChatView({ sessionId }: ChatViewProps) {
             log.chat.info(`Sending message to session=${sessionId}`, { length: messageText.length, preview: messageText.slice(0, 80) });
 
             closeForNewTurn();
+
+            const before = useChatStore.getState().messages;
+            const from = replace ? before.findIndex((m) => m.id === replace.shownId) : -1;
+            const kept = from < 0 ? [] : keptAfterFailedResend(before.slice(from), messageText);
+            replacedRef.current = kept.length > 0
+                ? { sessionId, rows: kept, retryOf: kept[0].id === replace?.shownId ? replace.shownId : undefined }
+                : null;
+            if (replace) removeMessagesFrom(replace.shownId);
 
             // Optimistic user message
             const userMsg: Message = {
@@ -847,6 +874,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             streamBufferRef.current = '';
             if (isStale()) return;
             const { steps, cards: cardsSnapshot } = snapshotTurn();
+            restoreReplaced();
             addMessage({
                 id: Date.now() + 1,
                 session_id: sessionId,
@@ -1204,6 +1232,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 const { steps: stepsSnapshot, cards: cardsSnapshot } = snapshotTurn();
 
                 const hasPolicyAlert = stepsSnapshot.some((s) => s.type === 'policy_alert');
+                const unreported = event.message_id == null && !content;
+                if (event.failed || event.no_answer || stopState || unreported) restoreReplaced();
+                replacedRef.current = null;
                 if (content || hasPolicyAlert || stopState) {
                     // Update msg count ref so poll doesn't re-fetch what we just added
                     lastMsgCountRef.current = useChatStore.getState().messages.length + 1;
@@ -1302,7 +1333,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 if (!interrupted) settleDocumentTurn(sessionId);
                 // A queued message the server never took goes back in line, or shows as failed with a retry.
                 // So does a direct send a busy chat refused.
-                const requeued = queuedSettled && !reattach && !interrupted && !!optimisticUser
+                const requeued = queuedSettled && !reattach && !replace && !interrupted && !!optimisticUser
                     && requeueRefused(sessionId, messageText, err);
                 if (!queuedSettled || requeued) {
                     if (interrupted) {
@@ -1373,6 +1404,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
 
                 if (!interrupted) observedEndRef.current = true;
                 log.chat.error(`Chat error for session=${sessionId}`, err);
+                restoreReplaced();
 
                 // An error while stopping must not wipe the steps the user is auditing.
                 if (wasStopping) {
@@ -1439,12 +1471,12 @@ export function ChatView({ sessionId }: ChatViewProps) {
 
         const controller = reattach
             ? api.attachToRun(sessionId, streamCallbacks)
-            : api.sendMessageStream(sessionId, messageText, { ...streamCallbacks, pageElements: page_elements });
+            : api.sendMessageStream(sessionId, messageText, { ...streamCallbacks, pageElements: page_elements, replaceFrom: replace?.serverId ?? undefined });
 
         streamController = controller;
         abortRef.current = controller;
         return true;
-    }, [input, attach, isStreaming, sessionId, session, retiredAgent, addMessage, removeMessage, setMessages, setStreaming, flushStreamBuffer, clearStreamContent, updateSessionInList, addAgentStep, updateLastAgentStep, appendThinkingContent, updateLastToolStep, clearAgentSteps, appendCard, clearCards, addNotification, isStale, t]);
+    }, [input, attach, isStreaming, sessionId, session, retiredAgent, addMessage, removeMessage, removeMessagesFrom, restoreReplaced, setMessages, setStreaming, flushStreamBuffer, clearStreamContent, updateSessionInList, addAgentStep, updateLastAgentStep, appendThinkingContent, updateLastToolStep, clearAgentSteps, appendCard, clearCards, addNotification, isStale, t]);
 
     // Keep ref in sync so event listeners always call the latest sendMessage
     sendMessageRef.current = sendMessage;
@@ -1516,9 +1548,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
         }, 250);
     }, [sessionId, isStreaming, removeMessage, setMessages, isStale]);
 
-    // Resend a user message, or its edited text: delete it and everything below, then send.
+    // Resend a user message, or its edited text. It and everything below stay until the new answer is in.
     const resendingRef = useRef(false);
-    // True once the text went out or waits in the queue; false when nothing was sent and nothing deleted.
+    // True once the text went out; false when nothing was sent.
     const handleResendMessage = useCallback(async (message: Message, failedReply?: Message, editedText?: string): Promise<boolean> => {
         if (isStreaming || message.role !== 'user') return false;
         if (resendingRef.current) {
@@ -1543,8 +1575,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
             sessionId,
         });
 
+        let replace: SendOptions['replace'];
         try {
-            // The old turn is deleted below, so first make sure the new one can start.
+            // Refuse here, with the old turn still on screen, when the new one can't start yet.
             if (useBackendStore.getState().lifecycle?.status === 'restarting') {
                 log.chat.info(`Resend of message ${message.id} refused: the desktop app is restarting the backend`);
                 notify(t('chatError.resendStarting'));
@@ -1572,7 +1605,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 }
             }
             if (!modelKnownReady('chat') && !(await ensureModel('chat'))) return false;
-            // The shown id may still be the temporary one; delete the server's own row.
+            // The shown id may still be the temporary one; the server needs its own row's.
             const data = await api.getMessages(sessionId);
             if (isStale()) return false;
             const server = fromApiMessages(data.messages);
@@ -1584,16 +1617,15 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 lastMsgCountRef.current = server.length;
                 return false;
             }
-            if (row) await api.deleteMessagesFrom(sessionId, row.id);
-            if (isStale()) {
-                // The question is gone from the server; the background dispatcher asks it again,
-                // unless the chat itself was deleted meanwhile.
-                const { sessions, pendingDeleteIds } = useChatStore.getState();
-                if (sessions.some((s) => s.id === sessionId) && !pendingDeleteIds.includes(sessionId)) {
-                    setQueue((q) => messageQueue.enqueue(q, text, 'queued'));
-                }
-                return true;
+            const shown = resendStart(useChatStore.getState().messages, message);
+            if (failedReply && shown !== message && !server.some((m) => m.id === shown.id)) {
+                // The failed try was answered after all, and that answer took the old one's place.
+                setMessages(server);
+                lastMsgCountRef.current = server.length;
+                return false;
             }
+            const target = shown === message ? row : persistedQuestion(server, useChatStore.getState().messages, shown);
+            replace = { shownId: shown.id, serverId: target?.id ?? null };
         } catch (err) {
             log.chat.error(`Could not resend message ${message.id} in session=${sessionId}`, err);
             const cause = err instanceof Error ? classifyChatError(err) : null;
@@ -1604,17 +1636,18 @@ export function ChatView({ sessionId }: ChatViewProps) {
             resendingRef.current = false;
         }
 
-        removeMessagesFrom(message.id);
-        // Its old turn is gone from the server: if it can't go now, it waits in line, never vanishes.
-        let sent = false;
+        const before = useChatStore.getState().messages;
         try {
-            sent = await sendMessageRef.current(text);
+            return await sendMessageRef.current(text, { replace });
         } catch (err) {
-            log.chat.error(`Could not resend message ${message.id} in session=${sessionId}; queued it`, err);
+            log.chat.error(`Could not resend message ${message.id} in session=${sessionId}`, err);
+            replacedRef.current = null;
+            setStreaming(false);
+            setMessages(before);
+            notify(err instanceof Error ? classifyChatError(err).text : t('chat.unknownError'));
+            return false;
         }
-        if (!sent) setQueue((q) => messageQueue.enqueue(q, text, 'queued'));
-        return true;
-    }, [sessionId, isStreaming, removeMessagesFrom, setMessages, setQueue, isStale, addNotification, t]);
+    }, [sessionId, isStreaming, setMessages, setStreaming, isStale, addNotification, t]);
 
     // This view sends its chat's queue while open; the background dispatcher does it otherwise.
     useEffect(() => claimView(sessionId), [sessionId]);
@@ -2033,6 +2066,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                                 key={openingKey(msg) ?? rowKey}
                                 message={msg}
                                 className={deletingMsgId === msg.id ? 'msg-deleting' : settledIdsRef.current.has(rowKey) ? 'msg-settled' : undefined}
+                                earlierKept={msg.role === 'assistant' && messages[idx - 1]?.retryOf != null}
                                 notice={msg.role === 'assistant' ? msg.historyNotice ?? historyNotices.get(msg.id) : undefined}
                                 busy={busy}
                                 readOnly={!!retiredAgent}

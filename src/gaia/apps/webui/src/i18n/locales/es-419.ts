@@ -548,6 +548,7 @@ const messages: Messages = {
     'msg.confirmDeleteAria': 'Confirmar la eliminación del mensaje',
     'msg.error': 'Algo salió mal',
     'msg.tryAgain': 'Intentar de nuevo',
+    'msg.earlierKept': 'Tu respuesta anterior sigue más arriba.',
     'failedTurn.modelUnavailable.title': 'Este modelo no está disponible',
     'failedTurn.modelUnavailable.body': 'GAIA no pudo encontrar ni descargar el modelo que este chat tiene configurado. Elige otro modelo o borra el ID de modelo personalizado si escribiste uno.',
     'failedTurn.modelLoad.title': 'No se pudo cargar el modelo',
