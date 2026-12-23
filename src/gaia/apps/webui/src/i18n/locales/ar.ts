@@ -5733,6 +5733,7 @@ const messages: Messages = {
     'mobileApp.pairing.pcs.title': 'أجهزة الكمبيوتر',
     'mobileApp.pairing.pcs.empty': 'لا يوجد جهاز كمبيوتر مقترن بعد.',
     'mobileApp.pairing.pcs.inUse': 'قيد الاستخدام',
+    'mobileApp.pairing.pcs.nowUsing': 'يتم الآن استخدام {name}',
     'mobileApp.pairing.pcs.use': 'استخدام هذا الكمبيوتر',
     'mobileApp.pairing.pcs.add': 'اقرن جهاز كمبيوتر آخر',
     'mobileApp.pairing.pcs.pairedOn': 'تم الاقتران في {date}',

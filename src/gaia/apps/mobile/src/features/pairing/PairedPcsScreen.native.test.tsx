@@ -3,7 +3,7 @@
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
-import { Platform } from 'react-native';
+import { AccessibilityInfo, Platform } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { GaiaApiError, GaiaAuthError } from '@/api/errors';
@@ -75,7 +75,11 @@ describeNative('Your PCs with two PCs of the same name on one host', () => {
         expect(screen.getByText(t('mobileApp.pairing.route.home'))).toBeTruthy();
         expect(screen.queryByTestId(`pc-row-${SECOND.id}-use`)).toBeNull();
 
+        // The announcement lands after the switch; let it land here, not in the next test.
+        const announce = jest.spyOn(AccessibilityInfo, 'announceForAccessibility').mockImplementation(() => undefined);
         await act(async () => fireEvent.press(screen.getByTestId(`pc-row-${FIRST.id}-use`)));
+        await waitFor(() => expect(announce).toHaveBeenCalledTimes(1));
+        announce.mockRestore();
         await waitFor(() => expect(screen.getByTestId(`pc-row-${SECOND.id}-use`)).toBeTruthy());
         expect(use).toHaveBeenCalledWith(FIRST.id);
         expect(useConnectionStore.getState().connection).toMatchObject({ pcId: FIRST.id, baseUrl: FIRST.connection.baseUrl });
@@ -128,8 +132,12 @@ describeNative('Your PCs when listing fails', () => {
 });
 
 describeNative('Your PCs taps that cannot act', () => {
+    const useFn = jest.fn(async (id: string) => {
+        useConnectionStore.getState().setConnection([FIRST, SECOND].find((p) => p.id === id)!.connection);
+    });
+    const forgetFn = jest.fn(async () => undefined);
     const mount = async () => {
-        setPairingService({ list: async () => [FIRST, SECOND], use: jest.fn() } as unknown as PairingService);
+        setPairingService({ list: async () => [FIRST, SECOND], use: useFn, forget: forgetFn } as unknown as PairingService);
         useConnectionStore.getState().setConnection(FIRST.connection);
         await render(
             <SafeAreaProvider initialMetrics={METRICS}>
@@ -151,11 +159,47 @@ describeNative('Your PCs taps that cannot act', () => {
         useForgetNoticeStore.getState().dismiss();
     });
 
-    it('tapping the PC in use says it is the one in use', async () => {
+    it('a row tap opens the details sheet and does not switch', async () => {
+        useFn.mockClear();
         await mount();
         await screen.findByText(t('mobileApp.pairing.pcs.inUse'));
-        await fireEvent.press(screen.getAllByText('air')[0]!);
-        expect(await screen.findByText(t('mobileApp.pairing.pcs.inUseNote'))).toBeTruthy();
+        await fireEvent.press(screen.getByTestId(`pc-row-${SECOND.id}`));
+        expect(await screen.findByTestId('pc-sheet-forget')).toBeTruthy();
+        expect(screen.getAllByText(t('mobileApp.pairing.pcs.use')).length).toBeGreaterThan(0);
+        expect(useFn).not.toHaveBeenCalled();
+    });
+
+    it('the Use button switches and announces once', async () => {
+        useFn.mockClear();
+        const announce = jest.spyOn(AccessibilityInfo, 'announceForAccessibility').mockImplementation(() => undefined);
+        await mount();
+        await screen.findByText(t('mobileApp.pairing.pcs.inUse'));
+        await act(async () => fireEvent.press(screen.getByTestId(`pc-row-${SECOND.id}-use`)));
+        const said = t('mobileApp.pairing.pcs.nowUsing', { name: 'air' });
+        await waitFor(() => expect(announce).toHaveBeenCalledWith(said));
+        expect(announce.mock.calls.filter(([text]) => text === said)).toHaveLength(1);
+        expect(useFn).toHaveBeenCalledWith(SECOND.id);
+        announce.mockRestore();
+    });
+
+    it('the PC in use has no Use action in its sheet', async () => {
+        await mount();
+        await screen.findByText(t('mobileApp.pairing.pcs.inUse'));
+        await fireEvent.press(screen.getByTestId(`pc-row-${FIRST.id}`));
+        expect(await screen.findByTestId('pc-sheet-forget')).toBeTruthy();
+        expect(screen.queryByLabelText(t('mobileApp.pairing.pcs.use'))).toBeNull();
+    });
+
+    it('Forget from the sheet still asks first', async () => {
+        forgetFn.mockClear();
+        await mount();
+        await screen.findByText(t('mobileApp.pairing.pcs.inUse'));
+        await fireEvent.press(screen.getByTestId(`pc-row-${SECOND.id}`));
+        await fireEvent.press(await screen.findByTestId('pc-sheet-forget'));
+        const confirm = await screen.findByTestId('pc-forget-confirm');
+        expect(forgetFn).not.toHaveBeenCalled();
+        await act(async () => fireEvent.press(confirm));
+        await waitFor(() => expect(forgetFn).toHaveBeenCalledWith(SECOND.id));
     });
 
     it('a forget that could not finish says the PC still lists this phone', async () => {

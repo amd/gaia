@@ -5739,6 +5739,7 @@ export const enMessages = {
     'mobileApp.pairing.pcs.title': 'Your PCs',
     'mobileApp.pairing.pcs.empty': 'No PC is paired yet.',
     'mobileApp.pairing.pcs.inUse': 'In use',
+    'mobileApp.pairing.pcs.nowUsing': 'Now using {name}',
     'mobileApp.pairing.pcs.use': 'Use this PC',
     'mobileApp.pairing.pcs.add': 'Pair another PC',
     'mobileApp.pairing.pcs.pairedOn': 'Paired {date}',

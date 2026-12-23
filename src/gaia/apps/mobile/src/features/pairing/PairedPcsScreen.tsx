@@ -1,15 +1,16 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { AccessibilityInfo } from 'react-native';
 
 import { ScreenHeader } from '@/features/nav/ScreenHeader';
 import { isolate } from '@webui/i18n/registry';
 
 import { describeHttpFailure, useT } from '@/i18n/useT';
 import { useForgetNoticeStore } from '@/state/forgetNotice';
-import { ActionSheet, Badge, Button, EmptyState, ErrorState, Icon, IconButton, ListRow, ListSkeleton, Notice, Presence, Row, Screen, Sheet, Stack, Text } from '@/ui';
-import { Cpu, Ellipsis, Plus, Trash2 } from '@/ui/icons';
+import { ActionSheet, Badge, Button, EmptyState, ErrorState, Icon, ListRow, ListSkeleton, Notice, Presence, Row, Screen, Sheet, Stack, Swap, Text } from '@/ui';
+import { Cpu, Plus, Trash2 } from '@/ui/icons';
 
 import { pcCaption } from './pcCaption';
 import { routeKindOf, useActiveConnection } from './routes';
@@ -30,7 +31,19 @@ export function PairedPcsScreen({ onAdd }: { onAdd: () => void }) {
     const pc = target?.pc;
     const failure = use.error ?? forget.error;
     const lingering = useForgetNoticeStore((s) => s.notice);
-    const [inUseNote, setInUseNote] = useState(false);
+    const spoken = useRef(0);
+    const switchTo = (item: PairedPc) => {
+        const call = ++spoken.current;
+        let said = false;
+        use.mutate(item, {
+            onSuccess: () => {
+                // One announcement per switch, even if the mutation observer reports success twice.
+                if (said || spoken.current !== call) return;
+                said = true;
+                AccessibilityInfo.announceForAccessibility(t('mobileApp.pairing.pcs.nowUsing', { name: item.name }));
+            },
+        });
+    };
 
     return (
         <Screen scroll header={<ScreenHeader title={t('mobileApp.pairing.pcs.title')} />}>
@@ -51,11 +64,6 @@ export function PairedPcsScreen({ onAdd }: { onAdd: () => void }) {
                         />
                     </Stack>
                 </Presence>
-                <Presence show={inUseNote} kind="height">
-                    <Stack paddingX="lg">
-                        <Notice tone="info" role="note" message={t('mobileApp.pairing.pcs.inUseNote')} onDismiss={() => setInUseNote(false)} testID="pc-in-use-note" />
-                    </Stack>
-                </Presence>
                 {pcs.isPending ? <ListSkeleton rows={3} /> : null}
                 {pcs.error ? <ErrorState title={describeHttpFailure(pcs.error, t).text} detail={describeHttpFailure(pcs.error, t).detail} onRetry={() => void pcs.refetch()} /> : null}
                 {pcs.data?.length === 0 ? <EmptyState title={t('mobileApp.pairing.pcs.empty')} /> : null}
@@ -69,9 +77,9 @@ export function PairedPcsScreen({ onAdd }: { onAdd: () => void }) {
                             subtitleLines={4}
                             selected={current}
                             leading={<Icon icon={Cpu} size="md" tone="secondary" />}
-                            onPress={current ? () => setInUseNote(true) : () => use.mutate(item)}
+                            onPress={() => setTarget({ pc: item, mode: 'menu' })}
                             trailing={
-                                <Row gap="xs">
+                                <Swap keyed={current}>
                                     {current ? (
                                         <Stack self="center">
                                             <Badge tone="success" label={t('mobileApp.pairing.pcs.inUse')} />
@@ -84,19 +92,13 @@ export function PairedPcsScreen({ onAdd }: { onAdd: () => void }) {
                                             variant="secondary"
                                             shrink={false}
                                             disabled={use.isPending}
-                                            onPress={() => use.mutate(item)}
+                                            onPress={() => switchTo(item)}
                                             testID={`pc-row-${item.id}-use`}
                                         />
                                     )}
-                                    <IconButton
-                                        icon={Ellipsis}
-                                        size="sm"
-                                        label={t('mobileApp.pairing.pcs.more', { name: item.name })}
-                                        onPress={() => setTarget({ pc: item, mode: 'menu' })}
-                                        testID={`pc-row-${item.id}-more`}
-                                    />
-                                </Row>
+                                </Swap>
                             }
+                            testID={`pc-row-${item.id}`}
                         />
                     );
                 })}
@@ -109,9 +111,10 @@ export function PairedPcsScreen({ onAdd }: { onAdd: () => void }) {
                 open={target?.mode === 'menu'}
                 onClose={close}
                 title={pc?.name}
+                message={pc && pcs.data ? pcCaption(pc, pcs.data, t) : undefined}
                 actions={[
-                    ...(pc && !isCurrentPc(pc, connection) ? [{ label: t('mobileApp.pairing.pcs.use'), onPress: () => use.mutate(pc) }] : []),
-                    { label: t('mobileApp.pairing.pcs.forget'), icon: Trash2, destructive: true, onPress: () => pc && setTarget({ pc, mode: 'confirm' }) },
+                    ...(pc && !isCurrentPc(pc, connection) ? [{ label: t('mobileApp.pairing.pcs.use'), onPress: () => switchTo(pc) }] : []),
+                    { label: t('mobileApp.pairing.pcs.forget'), testID: 'pc-sheet-forget', icon: Trash2, destructive: true, onPress: () => pc && setTarget({ pc, mode: 'confirm' }) },
                 ]}
             />
             <Sheet open={target?.mode === 'confirm'} onClose={close} title={t('mobileApp.pairing.pcs.forgetTitle', { name: pc?.name ?? '' })}>

@@ -5521,6 +5521,7 @@ const messages: Messages = {
     'mobileApp.pairing.pcs.title': 'Tus PC',
     'mobileApp.pairing.pcs.empty': 'Todavía no hay ninguna PC vinculada.',
     'mobileApp.pairing.pcs.inUse': 'En uso',
+    'mobileApp.pairing.pcs.nowUsing': 'Ahora usas {name}',
     'mobileApp.pairing.pcs.use': 'Usar esta PC',
     'mobileApp.pairing.pcs.add': 'Vincular otra PC',
     'mobileApp.pairing.pcs.more': 'Acciones para {name}',
