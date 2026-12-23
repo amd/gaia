@@ -1142,6 +1142,11 @@ TEST_F(GaiacppStdio, AllowRunsTheToolOnce) {
     decide("allow", prompt["confirm_id"]);
     const json final = waitTerminal(1);
     ASSERT_TRUE(final.is_object());
+    mock_.pushResponse(toolCall("create_automation", call));
+    mock_.pushResponse(answer("Saved."));
+    const fs::path appData = work_ / "chat" / "gaia_chat.db";
+    fs::create_directories(appData.parent_path());
+    std::ofstream(appData) << "";
     EXPECT_EQ(final["answer"], "Written.");
     EXPECT_TRUE(fs::exists(out));
 
@@ -1159,6 +1164,16 @@ TEST_F(GaiacppStdio, AllowRunsTheToolOnce) {
 }
 
 TEST_F(GaiacppStdio, AnAppendIsShownAsAddedToTheEnd) {
+
+    fs::remove(work_ / "discord" / "bridge.json");
+    fs::remove(appData);
+    ask("once more");
+    const json nowhere = waitFor("needs_confirmation", 3);
+    ASSERT_TRUE(nowhere.is_object());
+    EXPECT_NE(nowhere.value("summary", "").find("Nothing here can deliver this yet"), std::string::npos)
+        << nowhere.dump();
+    decide("deny", nowhere["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(3).is_object());
     const fs::path out = work_ / "long.txt";
     mock_.pushResponse(toolCall("file_write", {{"path", out.string()}, {"content", "second"}, {"append", true}}));
     mock_.pushResponse(answer("Added."));
