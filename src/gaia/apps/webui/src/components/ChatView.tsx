@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useCallback, useState, useMemo, type CSSProperties } from 'react';
+import { Suspense, useEffect, useLayoutEffect, useRef, useCallback, useState, useMemo, type CSSProperties } from 'react';
 import { flushSync } from 'react-dom';
 import { Activity, Edit3, Download, EyeOff, Folder, Upload, ArrowDown, FolderSearch, Clock } from 'lucide-react';
 import { TurnAnnouncer } from './TurnAnnouncer';
@@ -96,8 +96,7 @@ import { getT, useT } from '../i18n/useT';
 import { STOP_GRACE_MS } from '../utils/turnEnding.core';
 import { TerminalToggle, useTerminalShortcut } from './terminal/TerminalToggle';
 import { useTerminalStore } from '../stores/terminalStore';
-
-const TerminalPanel = lazy(() => import('./terminal/TerminalPanel'));
+import { TerminalPanelPage } from './terminal/terminalPanelPage';
 
 /** Events that only come after the agent got past a permission prompt. */
 const RESOLVES_PROMPTS = new Set(['tool_start', 'tool_end', 'tool_result', 'permission_resolved']);
@@ -2092,7 +2091,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
 
             {terminalShown && (
                 <Suspense fallback={null}>
-                    <TerminalPanel />
+                    <TerminalPanelPage />
                 </Suspense>
             )}
 
