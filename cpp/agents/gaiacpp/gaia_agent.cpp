@@ -7047,6 +7047,13 @@ bool runsScriptProgram(const std::string& text) {
     }
     return false;
 }
+
+// Whether a file's write time says it was written at or after `began`.
+bool writtenSince(fs::file_time_type written, fs::file_time_type began) {
+    // A drive can keep write times in steps (two seconds on FAT32), so a new file can look older than it is.
+    constexpr std::chrono::seconds kCoarsestStep{2};
+    return written + kCoarsestStep >= began;
+}
 }  // namespace
 
 std::string GaiaAgent::unreadTable(const std::string& command, const std::vector<CallSeen>& calls,
@@ -7069,7 +7076,7 @@ std::string GaiaAgent::unreadTable(const std::string& command, const std::vector
             if (!fs::is_regular_file(place, ec) || fs::file_size(place, ec) > kWholeRead) continue;
             // One this turn wrote is the agent's own output: checking it is not analysis.
             const fs::file_time_type written = fs::last_write_time(place, ec);
-            if (!ec && written >= turnBegan && turnBegan != fs::file_time_type::min()) continue;
+            if (!ec && turnBegan != fs::file_time_type::min() && writtenSince(written, turnBegan)) continue;
             return table;
         }
     }
@@ -8542,7 +8549,7 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
                 const fs::path candidate = folder / name;
                 if (!fs::is_regular_file(candidate, ec)) continue;
                 const auto written = fs::last_write_time(candidate, ec);
-                if (!ec && written >= run->started) return candidate;
+                if (!ec && writtenSince(written, run->started)) return candidate;
             }
         }
         return std::nullopt;
