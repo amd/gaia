@@ -419,8 +419,15 @@ export function createPinnedPairingService(onAllowed?: (pcId: string) => void): 
                     leaving: [...state.leaving.filter((p) => leavingId(p) !== leavingId(pc)), pc],
                 });
             } catch (err) {
-                // Nothing was written, so the PC stays listed here too and can be forgotten again.
-                saved = state;
+                // AsyncStorage may hold the change despite the failure, and others may have saved since: undo only this one.
+                const now = await load();
+                const at = state.pcs.indexOf(pc);
+                await save({
+                    ...now,
+                    pcs: now.pcs.some((p) => p.id === pcId) ? now.pcs : [...now.pcs.slice(0, at), pc, ...now.pcs.slice(at)],
+                    currentId: now.currentId === null && state.currentId === pcId ? pcId : now.currentId,
+                    leaving: now.leaving.filter((p) => leavingId(p) !== leavingId(pc)),
+                }).catch((undoErr: unknown) => console.error(`Saving that ${pc.name} is still paired failed too`, undoErr));
                 throw err;
             }
             // Off the PC before its secret moves, so a failed move can't leave the app talking to it. No other PC is made current.

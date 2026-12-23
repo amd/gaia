@@ -1,12 +1,12 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useCallback, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Platform } from 'react-native';
 
 import { GaiaPinMismatchError } from '@/api/errors';
 import { useQueryFailure, useSystemStatus } from '@/data';
-import { useConnectionStore } from '@/state/connection';
+import { pcOf, useConnectionStore } from '@/state/connection';
 import { Screen, Spinner, Stack } from '@/ui';
 
 import { useDropPcDataOnChange, usePairAgain } from './pairedPcs';
@@ -42,8 +42,23 @@ function CertificateGate({ children }: { children: ReactNode }) {
     const status = useSystemStatus();
     const held = useQueryFailure(status).error;
     const { refetch } = status;
-    const pairAgain = usePairAgain(useCallback(() => void refetch(), [refetch]));
-    if (!((status.error ?? held) instanceof GaiaPinMismatchError)) return <>{children}</>;
+    const onKnown = useCallback(() => void refetch(), [refetch]);
+    const pc = useConnectionStore((s) => pcOf(s.connection));
+    const [engaged, setEngaged] = useState<string | null>(null);
+    const failure = status.error ?? held;
+    // A poll that fails another way must not drop a running check or an open confirmation; a good one ends it.
+    if (!pc || !(failure instanceof GaiaPinMismatchError || (failure && engaged === pc))) return <>{children}</>;
+    // Its own instance per mismatch and per PC, so no earlier answer can offer Forget.
+    return <PairAgain key={pc} pc={pc} onKnown={onKnown} onEngaged={setEngaged} />;
+}
+
+function PairAgain({ pc, onKnown, onEngaged }: { pc: string; onKnown: () => void; onEngaged: (pc: string | null) => void }) {
+    const pairAgain = usePairAgain(onKnown);
+    const engaged = pairAgain.state === 'checking' || pairAgain.otherDevice !== null || pairAgain.forgetting;
+    useEffect(() => {
+        onEngaged(engaged ? pc : null);
+        return () => onEngaged(null);
+    }, [engaged, pc, onEngaged]);
     return (
         <PinMismatchScreen
             onPairAgain={pairAgain.run}

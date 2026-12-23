@@ -30,6 +30,7 @@ type Answer = 'ok' | 'changed' | 'off';
 let answer: Answer;
 let pcs: PairedPc[];
 let recheckAnswer: PcRecheck;
+let failedReads = 0;
 const recheck = jest.fn(async () => recheckAnswer);
 const forget = jest.fn(async (id: string) => {
     pcs = pcs.filter((p) => p.id !== id);
@@ -49,6 +50,7 @@ function Client({ children }: { children: ReactNode }) {
         const fake = createFakeClient({ status: healthy });
         fake.getSystemStatus = async () => {
             if (answer === 'ok') return healthy;
+            if (answer === 'off') failedReads += 1;
             throw answer === 'changed' ? new GaiaPinMismatchError() : new GaiaNetworkError('https://pc', new Error('Connection refused'));
         };
         return fake;
@@ -210,5 +212,57 @@ describeNative('PairingGate with a PC connected', () => {
         await open('changed');
         await pairAgain();
         expect(screen.queryByTestId('pair-again-forget')).toBeNull();
+    });
+
+    const forgetOffered = () => screen.queryByTestId('pair-again-forget', { includeHiddenElements: true }) !== null;
+    const poll = async (next: Answer) => {
+        answer = next;
+        await advance(STATUS_IDLE_POLL_MS + 5_000);
+    };
+
+    it('starts over when the same PC changes its certificate again after the app returned', async () => {
+        await reset();
+        await poll('ok');
+        expect(appShown()).toBe(true);
+        await poll('changed');
+        expect({ changed: changedShown(), forget: forgetOffered() }).toEqual({ changed: true, forget: false });
+    });
+
+    it('never offers to forget one PC for another PC\'s changed certificate', async () => {
+        await reset();
+        await poll('ok');
+        await act(async () => useConnectionStore.getState().setConnection(den.connection));
+        await poll('changed');
+        expect({ changed: changedShown(), forget: forgetOffered() }).toEqual({ changed: true, forget: false });
+    });
+
+    it('keeps a running check while the status is read again, however it fails', async () => {
+        let reply: (value: PcRecheck) => void = () => undefined;
+        recheck.mockImplementationOnce(() => new Promise<PcRecheck>((resolve) => (reply = resolve)));
+        await open('changed');
+        await pairAgain();
+        await act(async () => useConnectionStore.getState().setConnection({ ...office.connection }));
+        failedReads = 0;
+        answer = 'off';
+        // Long enough for the read and both retries to fail, inside the check's deadline.
+        await advance(8_000);
+        expect(failedReads).toBeGreaterThanOrEqual(3);
+        expect(screen.getByText(t('mobileApp.pairing.again.busy'))).toBeTruthy();
+        await act(async () => reply({ state: 'otherDevice' }));
+        await advance(1_000);
+        expect(forgetOffered()).toBe(true);
+    });
+
+    it('keeps an open confirmation while the status is read again, however it fails', async () => {
+        await reset();
+        await press('pair-again-forget');
+        failedReads = 0;
+        for (const next of ['changed', 'off'] as const) {
+            await poll(next);
+            expect(screen.getByTestId('pair-again-forget-confirm')).toBeTruthy();
+        }
+        expect(failedReads).toBeGreaterThanOrEqual(3);
+        await press('pair-again-forget-confirm');
+        expect(forget.mock.calls).toEqual([['office']]);
     });
 });
