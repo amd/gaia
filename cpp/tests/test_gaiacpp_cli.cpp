@@ -2417,6 +2417,24 @@ TEST_F(GaiacppCli, AModelLoadedOnAServerGaiaDoesNotRunIsNotReloaded) {
     EXPECT_EQ(mock.loadRequestCount() + mock.unloadRequestCount(), 0);
 }
 
+// `gaia init` can leave GAIA on a system Lemonade it doesn't start itself. Nobody named that
+// server, so a model Lemonade loaded small still gets GAIA's window.
+TEST_F(GaiacppCli, AModelLoadedSmallOnTheServerGaiaFindsItselfIsReloaded) {
+    bench::MockLlmServer mock;  // reports mock-model loaded at ctx_size 16384
+    mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    auto env = isolated();
+    env["LEMONADE_BASE_URL"] = mock.baseUrl() + "/api/v1";  // how GAIA's own apps start --stdio
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const fs::path script = dir_ / "stdio.jsonl";
+    std::ofstream(script) << json{{"gaia_query", "hi"}}.dump() << "\n";
+    const auto r = gaia::ProcessRunner::run(
+        bin + " --stdio -m mock-model --native-tools always --no-memory --no-skills --no-web < \"" + script.string() + "\"",
+        60000, (dir_ / "work").string(), env);
+    EXPECT_NE(r.stdout_output.find("\"final\""), std::string::npos) << r.stdout_output << r.stderr_output;
+    EXPECT_GE(mock.loadRequestCount(), 1) << "the window was left at 16384";
+}
+
 // gaia -p reopens on the last pick; the apps' --stdio child starts on the saved default.
 TEST_F(GaiacppCli, APrintRunFollowsTheLastPickAndTheStdioChildTheSavedDefault) {
     bench::MockLlmServer mock;
