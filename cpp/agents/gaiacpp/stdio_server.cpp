@@ -3,8 +3,6 @@
 
 #include "stdio_server.h"
 
-#include "learning.h"
-
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -830,7 +828,6 @@ void StdioServer::runQuery(const std::string& query, bool events) {
                     cfg.historyCompaction = !cfg.historyCompaction;
                     agent_.setConfig(cfg);
                 }
-                const TurnMarker busy;  // another gaiacpp holds off its idle review while this turn has the model
                 turn = agent_.processQuery(query);
             }
         }

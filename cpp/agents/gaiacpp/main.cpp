@@ -1998,7 +1998,6 @@ int runPrint(const Cli& cli) {
     std::streambuf* stdoutBuf = std::cout.rdbuf(cli.quiet ? &quietSink : std::cerr.rdbuf());
     gaia::json result;
     try {
-        const gaia::TurnMarker busy;  // another gaiacpp holds off its idle review while this run has the model
         result = agent.processQuery(prompt);
     } catch (...) {
         std::cout.rdbuf(stdoutBuf);
