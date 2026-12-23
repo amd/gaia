@@ -1421,8 +1421,8 @@ void GaiaAgent::installEgressGate(std::shared_ptr<const Workspace> startRoots) {
                 tool.name == "wait_for_condition" ? waitCommandAsRun(args) : args["command"].get<std::string>());
             if (!privateFetch.empty()) return privateFetch;
         }
-        const auto sent = egress::outbound(tool.name, args);
-        if (!sent) return "";
+        const auto sends = egress::outbounds(tool.name, args);
+        if (sends.empty()) return "";
         std::lock_guard<std::mutex> lock(egressMu_);
         const auto& calls = turnToolCalls();
         for (; egressNoted_ < calls.size(); ++egressNoted_) {
@@ -1438,19 +1438,26 @@ void GaiaAgent::installEgressGate(std::shared_ptr<const Workspace> startRoots) {
         }
         if (!egress_.privateRead()) return "";
         const std::string& request = turnRequest();
-        if (egress::userAskedFor(sent->kind, sent->url, request, tool.name)) return "";
-        const auto hit = egress_.check(sent->fragments, request, sent->url);
-        if (!hit) return "";
-        std::string destination;
-        if (!sent->url.empty()) {
-            destination = egress::urlHost(sent->url);
-        } else if (sent->kind == egress::MCP) {
-            const std::string server = tool.name.substr(4);
-            destination = tool.mcpServer.value_or(server.substr(0, server.find('_')));
-        } else {
-            destination = sent->kind == egress::SEARCH ? "a web service" : "this page";
+        // A call that asks sent nothing yet, its earlier steps included.
+        std::optional<EgressGuard> before;
+        if (sends.size() > 1) before = egress_;
+        for (const auto& sent : sends) {
+            if (egress::userAskedFor(sent.kind, sent.url, request, tool.name)) continue;
+            const auto hit = egress_.check(sent.fragments, request, sent.url);
+            if (!hit) continue;
+            if (before) egress_ = std::move(*before);
+            std::string destination;
+            if (!sent.url.empty()) {
+                destination = egress::urlHost(sent.url);
+            } else if (sent.kind == egress::MCP) {
+                const std::string server = tool.name.substr(4);
+                destination = tool.mcpServer.value_or(server.substr(0, server.find('_')));
+            } else {
+                destination = sent.kind == egress::SEARCH ? "a web service" : "this page";
+            }
+            return hit->note(destination);
         }
-        return hit->note(destination);
+        return "";
     });
 }
 

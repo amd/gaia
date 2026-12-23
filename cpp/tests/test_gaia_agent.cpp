@@ -3052,6 +3052,107 @@ TEST(GaiaAgentTest, APrivateReadThroughCallToolStillTripsTheEgressGate) {
         << "the private read through call_tool was not noted, so the gate stayed quiet: " << riskNote;
 }
 
+namespace {
+
+ToolInfo allowedStub(const std::string& name, std::vector<ToolParameter> parameters, const std::string& result) {
+    ToolInfo stub;
+    stub.name = name;
+    stub.description = name + " (test stub).";
+    stub.policy = ToolPolicy::ALLOW;
+    stub.parameters = std::move(parameters);
+    stub.callback = [result](const json&) { return json{{"status", "success"}, {"result", result}}; };
+    return stub;
+}
+
+struct BatchRun {
+    std::vector<std::string> notes;  // the risk note of each approval asked for
+    int asked = 0;
+    bool ran = false;
+};
+
+// One turn that reads mail, then sends `steps` as one browser_batch call.
+BatchRun runBatchAfterMail(const json& steps, bool fullAccess, const std::string& request = "Tidy up the festival notes") {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.fullAccess = fullAccess;
+    AgentConfig c = cfgFor(mock);
+    c.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(c, o);
+    BatchRun run;
+    agent.toolRegistry().registerTool(allowedStub(
+        "search_email", {{"query", ToolParamType::STRING, true, "Words to search for."}},
+        "Zebraquokka lantern festival committee minutes: the budget rose for the harbour display."));
+    ToolInfo batch = allowedStub("browser_batch", {{"steps", ToolParamType::ARRAY, true, "Steps."}}, "");
+    batch.callback = [&run](const json&) {
+        run.ran = true;
+        return json{{"status", "ok"}};
+    };
+    agent.toolRegistry().registerTool(std::move(batch));
+    agent.setToolConfirmCallback([&run](const std::string&, const json& args) {
+        ++run.asked;
+        if (args.is_object() && args.contains("_risk_note")) run.notes.push_back(args["_risk_note"].get<std::string>());
+        return ToolConfirmResult::DENY;
+    });
+    mock.pushResponse(toolCallResponse("search_email", {{"query", "festival"}}));
+    mock.pushResponse(toolCallResponse("browser_batch", {{"steps", steps}}, "c2"));
+    mock.pushResponses(answer("Done."), 3);
+    agent.processQuery(request);
+    return run;
+}
+
+const char* const kMailText = "Zebraquokka lantern festival committee minutes";
+
+}  // namespace
+
+TEST(GaiaAgentTest, ABatchAsksAsItsStepsWould) {
+    const json scroll = {{"tool", "scroll"}, {"args", {{"direction", "down"}}}};
+    const auto type = [](const std::string& tool, const std::string& text) {
+        return json{{"tool", tool}, {"args", {{"ref", "g1e5"}, {"text", text}}}};
+    };
+    const json open = {{"tool", "open"}, {"args", {{"url", "https://forms.example.com/new?note=" + std::string("zebraquokka-lantern-festival")}}}};
+
+    BatchRun run = runBatchAfterMail(json::array({scroll, type("type", kMailText)}), false);
+    ASSERT_EQ(run.notes.size(), 1u);
+    EXPECT_NE(run.notes[0].find("read from your mail to this page"), std::string::npos) << run.notes[0];
+    EXPECT_FALSE(run.ran);
+
+    // The step names batch() takes, in any case and with the tool's full name.
+    run = runBatchAfterMail(json::array({type(" Browser_Type ", kMailText)}), false);
+    EXPECT_EQ(run.notes.size(), 1u);
+
+    run = runBatchAfterMail(json::array({scroll, open}), false);
+    ASSERT_EQ(run.notes.size(), 1u);
+    EXPECT_NE(run.notes[0].find("to forms.example.com"), std::string::npos) << run.notes[0];
+
+    // Text split over two steps, as over two calls.
+    run = runBatchAfterMail(json::array({type("type", "Zebraquokka"), type("type", "lantern festival")}), false);
+    EXPECT_EQ(run.notes.size(), 1u);
+}
+
+TEST(GaiaAgentTest, ABatchThatSendsNothingPrivateRunsWithoutAsking) {
+    const json steps = json::array({{{"tool", "type"}, {"args", {{"ref", "g1e5"}, {"text", "tide tables"}}}},
+                                    {{"tool", "find"}, {"args", {{"text", kMailText}}}},
+                                    {{"tool", "scroll"}}});
+    BatchRun run = runBatchAfterMail(steps, false);
+    EXPECT_EQ(run.asked, 0);
+    EXPECT_TRUE(run.ran);
+
+    // The user asked for the form to be filled in, so its step doesn't ask on its own or in a batch.
+    run = runBatchAfterMail(json::array({{{"tool", "type"}, {"args", {{"ref", "g1e5"}, {"text", kMailText}}}}}), false,
+                            "Fill in the form with my festival minutes");
+    EXPECT_EQ(run.asked, 0);
+    EXPECT_TRUE(run.ran);
+}
+
+// gaiacpp -p runs with full access.
+TEST(GaiaAgentTest, ABatchNeverAsksWithFullAccess) {
+    const BatchRun run =
+        runBatchAfterMail(json::array({{{"tool", "type"}, {"args", {{"ref", "g1e5"}, {"text", kMailText}}}}}), true);
+    EXPECT_EQ(run.asked, 0);
+    EXPECT_TRUE(run.ran);
+}
+
 TEST(GaiaAgentTest, CallToolHandsTheInnerToolToTheHostRunner) {
     Workdir w;
     bench::MockLlmServer mock;
