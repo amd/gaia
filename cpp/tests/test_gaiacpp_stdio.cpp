@@ -272,7 +272,8 @@ json wireFixture() {
 std::set<std::string> allowedKeys(const json& spec) {
     std::set<std::string> keys = {"type"};
     for (const char* list : {"fields", "stdio_extension", "phase_extension", "history_cut_extension",
-                             "retracts_answer_extension", "event_inbox_extension", "command_output_extension"}) {
+                             "retracts_answer_extension", "event_inbox_extension", "command_output_extension", "warning_extension",
+                             "keyed_warning_extension"}) {
         if (!spec.contains(list)) continue;
         for (const auto& k : spec[list]) keys.insert(k.get<std::string>());
     }
@@ -2764,6 +2765,11 @@ TEST_F(GaiacppStdio, ModelCommandSwitchesListsAndRefuses) {
         {"id":"fireworks.fast","recipe":"cloud","downloaded":false},
         {"id":"not-downloaded","downloaded":false},
         {"id":"Whisper-Base","downloaded":true,"labels":["transcription"]},
+        {"id":"one-shot-FLM","downloaded":true,"labels":["chat","single-turn"]},
+        {"id":"sound-model","downloaded":true,"labels":["audio"]},
+        {"id":"speech-model","downloaded":true,"labels":["stt"]},
+        {"id":"vector-model","downloaded":true,"labels":["embedding"]},
+        {"id":"omni-model","downloaded":true,"labels":["chat","audio"]},
         {"id":"Wan2.1-T2V","downloaded":true,"labels":["image-to-video","video"]}]})");
     mock_.pushResponse(answer("From the other model."));
     start();
@@ -2780,8 +2786,12 @@ TEST_F(GaiacppStdio, ModelCommandSwitchesListsAndRefuses) {
     EXPECT_EQ(text.find("not-downloaded"), std::string::npos);
     EXPECT_EQ(text.find("Wan2.1-T2V"), std::string::npos);
     EXPECT_EQ(text.find("Whisper-Base"), std::string::npos);
+    EXPECT_NE(text.find("`omni-model`"), std::string::npos) << "a chat model that also hears is still a chat model";
+    for (const char* other : {"one-shot-FLM", "sound-model", "speech-model", "vector-model"}) {
+        EXPECT_EQ(text.find(other), std::string::npos) << other << " can't hold a conversation";
+    }
 
-    for (const std::string bad : {"nope", "not-downloaded", "Whisper-Base"}) {
+    for (const std::string bad : {"nope", "not-downloaded", "Whisper-Base", "one-shot-FLM"}) {
         ask("/model " + bad);
         const json refused = waitTerminal(queries_);
         ASSERT_TRUE(refused.is_object());
@@ -3345,6 +3355,11 @@ public:
     }
     int exitCode() const { return exitCode_; }
 
+#ifndef _WIN32
+    // One stop signal, as a supervisor sends.
+    void terminate() { kill(pid_, SIGTERM); }
+#endif
+
     // True once every writer of the child's stdout has closed it, within `limit`.
     bool waitStdoutEof(std::chrono::milliseconds limit) {
         return static_cast<bool>(testsupport::waitUntil([&] { return stdoutEof_.load(); },
@@ -3480,6 +3495,120 @@ protected:
 const char* const kQuietFlags = "--model mock-model --native-tools always --no-memory --no-skills --no-web";
 
 }  // namespace
+
+#ifndef _WIN32
+namespace {
+
+class GaiacppStopSignal : public GaiacppStdioBinary {
+protected:
+    std::unique_ptr<PipedChild> launch(const std::string& mode, const std::string& baseUrl) {
+        const std::vector<std::string> argv = {GAIACPP_BIN, mode, "--model", "mock-model", "--native-tools", "always",
+                                               "--no-memory", "--no-skills", "--no-web", "--yolo"};
+        const std::map<std::string, std::string> env = {{"LEMONADE_BASE_URL", baseUrl + "/api/v1"},
+                                                        {"GAIACPP_CONFIG", (dir_ / "no-config.json").string()},
+                                                        {"GAIA_HOME", (dir_ / "gaia-home").string()}};
+        return std::make_unique<PipedChild>(argv, env, dir_ / "work", dir_ / "stderr.txt");
+    }
+
+    static void rpc(PipedChild& child, int id, const std::string& method, const json& params) {
+        child.send(json{{"jsonrpc", "2.0"}, {"id", id}, {"method", method}, {"params", params}}.dump());
+    }
+
+    // The reply to request `id`, or null when none came.
+    static json replyTo(PipedChild& child, int id) {
+        json found;
+        testsupport::waitUntil(
+            [&] {
+                for (const auto& line : child.out.lines()) {
+                    const json message = json::parse(line, nullptr, false);
+                    if (message.is_object() && message.contains("id") && message["id"] == id &&
+                        !message.contains("method")) {
+                        found = message;
+                    }
+                }
+                return !found.is_null();
+            },
+            "the reply to request " + std::to_string(id), std::chrono::seconds(30));
+        return found;
+    }
+
+    // The process id the running command wrote, 0 when it never started.
+    long commandPid() {
+        long pid = 0;
+        testsupport::waitUntil(
+            [&] {
+                std::ifstream in(dir_ / "work" / "pid.txt");
+                return static_cast<bool>(in >> pid) && pid > 0;
+            },
+            "the command to start", std::chrono::seconds(30));
+        return pid;
+    }
+
+    void expectOneSignalEnds(PipedChild& child) {
+        child.terminate();
+        ASSERT_TRUE(child.waitExit(std::chrono::seconds(8))) << "one stop signal did nothing. " << seen(child);
+        EXPECT_EQ(child.exitCode(), 0) << seen(child);
+    }
+    static void expectGone(long pid) {
+        EXPECT_TRUE(static_cast<bool>(testsupport::waitUntil([&] { return kill(static_cast<pid_t>(pid), 0) != 0; },
+                                                             "the command to end", std::chrono::seconds(5))))
+            << "the command outlived gaiacpp";
+        kill(static_cast<pid_t>(pid), SIGKILL);
+    }
+
+    const std::string kLongCommand = "echo $$ > pid.txt; sleep 45; echo done > finished.txt";
+};
+
+}  // namespace
+
+TEST_F(GaiacppStopSignal, EndsAnMcpServerWaitingForInput) {
+    auto child = launch("--mcp", "http://127.0.0.1:9");
+    rpc(*child, 1, "initialize", json::object());
+    ASSERT_FALSE(replyTo(*child, 1).is_null()) << seen(*child);
+    expectOneSignalEnds(*child);
+}
+
+TEST_F(GaiacppStopSignal, EndsAnMcpServerAndTheCommandItRuns) {
+    auto child = launch("--mcp", "http://127.0.0.1:9");
+    rpc(*child, 1, "tools/call", {{"name", "bash_execute"}, {"arguments", {{"command", kLongCommand}}}});
+    const long pid = commandPid();
+    ASSERT_GT(pid, 0) << seen(*child);
+    // Already sent, so it is waiting behind the command: a stop must not run it.
+    rpc(*child, 2, "tools/call",
+        {{"name", "file_write"}, {"arguments", {{"path", "late.txt"}, {"content", "ran after the stop"}}}});
+    expectOneSignalEnds(*child);
+    expectGone(pid);
+    EXPECT_FALSE(fs::exists(dir_ / "work" / "late.txt")) << "a call waiting behind the stop still ran";
+}
+
+TEST_F(GaiacppStopSignal, EndsAnAcpAgentWaitingForInput) {
+    bench::MockLlmServer mock;
+    auto child = launch("acp", mock.baseUrl());
+    rpc(*child, 1, "initialize", {{"protocolVersion", 1}});
+    ASSERT_FALSE(replyTo(*child, 1).is_null()) << seen(*child);
+    rpc(*child, 2, "session/new", {{"cwd", (dir_ / "work").string()}, {"mcpServers", json::array()}});
+    ASSERT_TRUE(replyTo(*child, 2).contains("result")) << seen(*child);
+    expectOneSignalEnds(*child);
+}
+
+TEST_F(GaiacppStopSignal, EndsAnAcpAgentAndTheCommandItsTurnRuns) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCall("bash_execute", {{"command", "echo $$ > pid.txt; sleep 45"}}));
+    mock.pushResponse(answer("never asked for"));
+    auto child = launch("acp", mock.baseUrl());
+    rpc(*child, 1, "initialize", {{"protocolVersion", 1}});
+    rpc(*child, 2, "session/new", {{"cwd", (dir_ / "work").string()}, {"mcpServers", json::array()}});
+    const json session = replyTo(*child, 2);
+    ASSERT_TRUE(session.contains("result")) << seen(*child);
+    rpc(*child, 3, "session/prompt",
+        {{"sessionId", session["result"]["sessionId"]},
+         {"prompt", json::array({{{"type", "text"}, {"text", "run it"}}})}});
+    const long pid = commandPid();
+    ASSERT_GT(pid, 0) << seen(*child);
+    expectOneSignalEnds(*child);
+    expectGone(pid);
+}
+#endif
 
 TEST_F(GaiacppStdioBinary, NoDocumentsAndNoVisionLeaveOutTheirToolsAndRefuseACall) {
     bench::MockLlmServer mock;
