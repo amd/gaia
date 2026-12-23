@@ -1264,6 +1264,25 @@ TEST_F(GaiacppCli, AStreamJsonRunThatThrowsStillEndsWithTheRecord) {
     EXPECT_EQ(out["error_kind"], "setup") << out.dump();
 }
 
+// It would be dropped without a word: a hosted model has no such switch, the daemon sets its own.
+TEST_F(GaiacppCli, ThinkingIsRefusedWhereItCannotWork) {
+    bench::MockLlmServer mock;
+    const auto hosted = run(mock, "", " -m fireworks.some-model --thinking off");
+    EXPECT_EQ(hosted.exitCode, 2) << hosted.stderr_output;
+    EXPECT_NE(hosted.stderr_output.find("--thinking applies to local models"), std::string::npos) << hosted.stderr_output;
+    EXPECT_EQ(mock.requestCount(), 0);
+
+    auto env = isolated();
+    env["GAIA_GAIA_SIDECAR_TOKEN"] = "test-token";
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const auto daemon = gaia::ProcessRunner::run(bin + " --port 0 --thinking off --base-url " + mock.baseUrl(), 30000,
+                                                 (dir_ / "work").string(), env);
+    EXPECT_EQ(daemon.exitCode, 2) << daemon.stderr_output;
+    EXPECT_NE(daemon.stderr_output.find("--thinking doesn't apply to the GAIA daemon"), std::string::npos)
+        << daemon.stderr_output;
+}
+
 TEST_F(GaiacppCli, BadNumericFlagsAndVariablesAreUsageErrors) {
     bench::MockLlmServer mock;
     const auto refused = [&](const std::string& args, const std::map<std::string, std::string>& env,

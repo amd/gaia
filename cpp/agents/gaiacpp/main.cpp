@@ -1256,6 +1256,10 @@ Settings buildSettings(const Cli& cli) {
         s.cfg.historyCompaction = explicitTarget ? gaia::history_summary::envOverride().value_or(true)
                                                  : gaia::historyCompactionEnabled();
     }
+    if ((cli.thinking == "on" || cli.thinking == "off") && gaia::isHostedModel(s.cfg.modelId, s.cfg.baseUrl)) {
+        usageError("--thinking applies to local models, and " + s.cfg.modelId +
+                   " is a hosted one: set how much it reasons with --effort instead");
+    }
     // With no limit given anywhere, the reply limit follows the loaded window.
     if (!merged.contains("maxTokens")) {
         s.cfg.maxTokensFromWindow = true;
@@ -2511,6 +2515,9 @@ int main(int argc, char** argv) {
             if (!cli.allowedTools.empty()) {
                 usageError("--allowed-tools doesn't apply to the GAIA daemon's agent: set \"allowedTools\" "
                            "in its settings file, or send allowed_tools with each /query instead");
+            }
+            if (!cli.thinking.empty()) {
+                usageError("--thinking doesn't apply to the GAIA daemon's agent: set \"thinking\" in its settings file");
             }
             if (cli.maxTurnSeconds) {
                 usageError("--max-turn-seconds doesn't apply to the GAIA daemon's agent: "
