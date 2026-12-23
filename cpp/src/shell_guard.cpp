@@ -2033,6 +2033,7 @@ private:
                      const std::string& name, const std::string& language) {
         opaque(name + " runs code, which can read and write anywhere you can");
         bool codeGiven = false, fileGiven = false;
+        bool moduleGiven = false;  // python -m: what follows is the module's to read, not a script to run
         for (size_t i = from + 1; i < fields.size(); ++i) {
             if (fields[i].unknown) continue;
             const std::string t = fields[i].text();
@@ -2058,7 +2059,13 @@ private:
                     // Standard modules that are a network client when run as a program.
                     static const Names clients = {"webbrowser", "urllib.request", "http.client", "ftplib", "telnetlib",
                                                   "smtplib", "poplib", "imaplib", "nntplib", "xmlrpc.client"};
-                    if (!fields[i + 1].unknown && clients.count(fields[i + 1].text())) network("python -m " + fields[i + 1].text());
+                    // Standard and common modules that run the script named after them.
+                    static const Names runners = {"runpy", "pdb", "cProfile", "profile", "trace", "coverage", "debugpy"};
+                    if (!moduleGiven && !fields[i + 1].unknown) {
+                        const std::string module = fields[i + 1].text();
+                        if (clients.count(module)) network("python -m " + module);
+                        moduleGiven = !runners.count(module);
+                    }
                     ++i;
                 } else if (t == "-m" || t == "-W" || t == "-X" || t == "-I" || t == "-l" || t == "-s") {
                     ++i;
@@ -2071,7 +2078,7 @@ private:
             if (!codeGiven && !fileGiven && t != "-" && language != "powershell") {
                 fileGiven = true;
                 path(fields[i], st);
-                noteScript(language, fields[i], st);
+                if (!moduleGiven) noteScript(language, fields[i], st);
                 continue;
             }
             if (t.find_first_of(" \t\n;()'\"") != std::string::npos) pathsInCode(t, st);
