@@ -2769,6 +2769,11 @@ std::string shellCall(const std::string& command) {
         .dump();
 }
 
+// The write time a FAT32 USB stick keeps for a moment: it has two-second steps.
+fs::file_time_type asFat32KeepsIt(fs::file_time_type when) {
+    return std::chrono::floor<std::chrono::duration<std::int64_t, std::ratio<2>>>(when);
+}
+
 // An agent that may write anywhere, so a script can put its output beside an input outside the folder.
 struct UnconfinedRun {
     Workdir work, elsewhere;
@@ -2799,6 +2804,37 @@ TEST(GaiaAgentTest, ABareOutputAScriptWroteBesideTheNamedInputIsFound) {
                    " into a Word document. Also make recon_tables.xlsx with one sheet per category.");
     ASSERT_TRUE(fs::exists(xlsx)) << "the shell did not write the file: " << r.dump();
     EXPECT_EQ(r["result"], "Both files are in kx: I created recon_tables.xlsx.");
+    EXPECT_EQ(t.mock.receivedBodies().size(), 2u) << "a file on disk was reported missing";
+}
+
+TEST(GaiaAgentTest, ABareOutputOnADriveWithCoarseFileTimesIsFound) {
+    // Gives the output the time a FAT32 drive would, measured from when the command began.
+    class OnFat32 : public GaiaAgent {
+    public:
+        OnFat32(const AgentConfig& cfg, const Options& o, fs::path out) : GaiaAgent(cfg, o), out_(std::move(out)) {}
+
+    protected:
+        void onToolCallRecorded(const ToolCallRecord& call) override {
+            GaiaAgent::onToolCallRecorded(call);
+            std::error_code ec;  // no file: the test's own check says so
+            fs::last_write_time(out_, asFat32KeepsIt(call.started), ec);
+        }
+
+    private:
+        fs::path out_;
+    };
+    UnconfinedRun t;
+    const fs::path xlsx = t.kx / "recon_tables.xlsx";
+    t.mock.pushResponse(shellCall("echo PK > \"" + xlsx.generic_string() + "\""));
+    t.mock.pushResponse(answer("I created recon_tables.xlsx."));
+    GaiaAgent::Options o = optionsFor(t.work);
+    o.fullAccess = true;
+    OnFat32 agent(cfgFor(t.mock), o, xlsx);
+    agent.toolRegistry().setConfirmCallback(
+        [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    json r = agent.processQuery("Read " + (t.kx / "reconciliation.md").string() + " and make recon_tables.xlsx from it.");
+    ASSERT_TRUE(fs::exists(xlsx)) << "the shell did not write the file: " << r.dump();
+    EXPECT_EQ(r["result"], "I created recon_tables.xlsx.");
     EXPECT_EQ(t.mock.receivedBodies().size(), 2u) << "a file on disk was reported missing";
 }
 
@@ -3831,11 +3867,12 @@ TEST(GaiaAgentTest, ATableWrittenThisTurnIsNotSentToFileRead) {
     fs::last_write_time(dir / "sales.csv", fs::file_time_type::clock::now() - std::chrono::hours(1));
     const fs::file_time_type turnBegan = fs::file_time_type::clock::now();
     std::ofstream(dir / "weekly.csv") << "week,runs\n2026-08-03,2\n";
-    // File times come from a coarser clock, so a file written just now can read as a little before it.
-    fs::last_write_time(dir / "weekly.csv", turnBegan + std::chrono::seconds(1));
+    fs::last_write_time(dir / "weekly.csv", asFat32KeepsIt(turnBegan));
     const std::vector<std::string> roots = {dir.u8string()};
     const std::string check = "python -c \"import csv; print(list(csv.reader(open('weekly.csv'))))\"";
     EXPECT_EQ(GaiaAgent::unreadTable(check, {}, roots, turnBegan), "") << "the agent's own output";
+    fs::last_write_time(dir / "weekly.csv", turnBegan - std::chrono::seconds(3));
+    EXPECT_EQ(GaiaAgent::unreadTable(check, {}, roots, turnBegan), "weekly.csv") << "there before the turn";
     EXPECT_EQ(GaiaAgent::unreadTable("python -c \"print(open('sales.csv').read())\"", {}, roots, turnBegan),
               "sales.csv");
     fs::remove_all(dir);
