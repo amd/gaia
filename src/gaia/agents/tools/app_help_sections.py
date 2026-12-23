@@ -528,7 +528,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › The line under an answer › What the line shows and what you can click",
-        '- **The line under an answer** says how long it took and where it ran\n  ("Answered in 40 s on your GPU", or "via Fireworks AI" for a cloud model).\n  Time a permission prompt spent waiting for you is left out of that figure and\n  listed on its own ("Waited 1 min 20 s for you").\n  Hover or click it for the rest: when the first word came, how many steps GAIA\n  took, and the exact numbers, including the tokens the whole turn read and\n  wrote across every model call. "Steps" is the agent\'s own count, the same\n  figure the TUI and evals report.\n  Files the answer names by full path,\n  such as a saved deliverable, open in your file explorer when clicked. So does\n  a file the answer names only by file name, in code formatting, when it is one\n  of the files that turn wrote; two written files with the same name stay plain.',
+        '- **The line under an answer** says how long it took and where it ran\n  ("Answered in 40 s on your GPU", or "via Fireworks AI" for a cloud model).\n  Time a permission prompt spent waiting for you is left out of that figure and\n  listed on its own ("Waited 1 min 20 s for you").\n  Hover or click it for the rest: when the first word came, how many steps GAIA\n  took, and the exact numbers, including the tokens the whole turn read and\n  wrote across every model call. "Steps" is the agent\'s own count, the same\n  figure the TUI and evals report.\n  Files the answer names by full path,\n  such as a saved deliverable, open in your file explorer when clicked. So does\n  a file the answer names only by file name, in code formatting, when it is one\n  of the files that turn wrote; two written files with the same name stay plain.\n  When a path can\'t be opened, the reason shows beside it.',
     ),
     (
         "agent_ui",
@@ -723,7 +723,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Ask about a document › Adding documents in the Document library",
-        "Open **Documents** in the sidebar. Drop files on the dashed box, click it to\npick files, or use **Browse files** inside it; hover over the box for the\nformats it takes. Pick where they go in **Add documents to** first.\n\nTo add by path, type or paste a file or folder into **Add a file or folder by\npath** and press **Add**. A folder adds only the files directly inside it unless\nyou tick **Include subfolders**.\n\nThe list shows the open chat's documents first, under **In this chat**, then the\nrest under **Other documents**. Each row has the name, then its size, when it\nwas added and which other chats use it. The buttons at the row's end open its\nfolder, add it to the chat, or remove it. A long name keeps its end, so the file type stays readable.",
+        "Open **Documents** in the sidebar. Drop files on the dashed box, click it to\npick files, or use **Browse files** inside it; hover over the box for the\nformats it takes. Pick where they go in **Add documents to** first.\n\nTo add by path, type or paste a file or folder into **Add a file or folder by\npath** and press **Add**. A folder adds only the files directly inside it unless\nyou tick **Include subfolders**.\n\nIf a file reaches the library but can't be attached to the chat, GAIA names it\nand says why. **Ask GAIA about these** in the file browser asks only about the\nfiles that were attached, and sends nothing when none were. The file stays\nselected, so you can press it again.\n\nThe list shows the open chat's documents first, under **In this chat**, then the\nrest under **Other documents**. Each row has the name, then its size, when it\nwas added and which other chats use it. The buttons at the row's end open its\nfolder, add it to the chat, or remove it. A long name keeps its end, so the file type stays readable.",
     ),
     (
         "agent_ui",
@@ -1243,7 +1243,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Connect and extend › Memory",
-        "GAIA remembers facts, preferences and decisions across chats. It is on by default (beta). Open **Memory** in the sidebar to search, edit or forget what it remembers, and turn it off in **Settings → Memory**. See the Agent Memory guide.",
+        "GAIA remembers facts, preferences and decisions across chats. It is on by default (beta). Open **Memory** in the sidebar to search, edit or forget what it remembers, and turn it off in **Settings → Memory**. When stored memories can't be read, the **Advanced** tab says so and offers **Retry**, so a failed read never looks like an empty memory. See the Agent Memory guide.",
     ),
     (
         "agent_ui",
