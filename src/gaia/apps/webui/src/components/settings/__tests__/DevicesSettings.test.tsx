@@ -102,6 +102,51 @@ describe('DevicesSettings', () => {
         expect(toggle).toHaveAccessibleDescription(/through Tailscale, at .*100\.101\.102\.103/);
     });
 
+    it('says an error a switch explains once, under the switch', async () => {
+        const off = { kind: 'tailnet' as const, on: false, origin: null, error_code: null };
+        replies['GET /devices/status'] = { body: { ...STATUS, routes: [off] } };
+        replies['POST /devices/routes/tailnet'] = { status: 409, body: { detail: { code: 'no_tailscale_address', message: 'no address' } } };
+        render(<DevicesSettings />);
+        const toggle = await screen.findByRole('switch', { name: 'Also allow from my Tailscale network' });
+        replies['GET /devices/status'] = { body: { ...STATUS, routes: [{ ...off, error_code: 'no_tailscale_address' }] } };
+        await act(async () => { fireEvent.click(toggle); });
+        expect(screen.getByRole('alert')).toHaveTextContent("Tailscale isn't running on this PC.");
+        expect(screen.queryByText('no address')).not.toBeInTheDocument();
+
+        const on = { ...off, on: true, origin: 'https://100.101.102.103:4243' };
+        replies['POST /devices/routes/tailnet'] = { body: { ...STATUS, routes: [on] } };
+        replies['GET /devices/status'] = { body: { ...STATUS, routes: [on] } };
+        await act(async () => { fireEvent.click(toggle); });
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it('says a taken port once when turning connecting on fails', async () => {
+        const off = { ...STATUS, listening: false };
+        replies['GET /devices/status'] = { body: off };
+        replies['POST /devices/listener'] = { status: 409, body: { detail: { code: 'port_in_use', message: 'raw port message' } } };
+        render(<DevicesSettings />);
+        const toggle = await screen.findByRole('switch', { name: 'Allow paired devices to connect' });
+        replies['GET /devices/status'] = { body: { ...off, error_code: 'port_in_use' } };
+        await act(async () => { fireEvent.click(toggle); });
+        expect(screen.getByRole('alert')).toHaveTextContent('4243');
+        expect(screen.queryByText('raw port message')).not.toBeInTheDocument();
+    });
+
+    it('still shows a failure no switch explains, and a refresh that fails', async () => {
+        const off = { kind: 'tailnet' as const, on: false, origin: null, error_code: null };
+        replies['GET /devices/status'] = { body: { ...STATUS, routes: [off] } };
+        replies['POST /devices/routes/tailnet'] = { status: 500, body: { detail: 'the server broke' } };
+        render(<DevicesSettings />);
+        const toggle = await screen.findByRole('switch', { name: 'Also allow from my Tailscale network' });
+        await act(async () => { fireEvent.click(toggle); });
+        expect(screen.getByRole('alert')).toHaveTextContent('the server broke');
+
+        replies['POST /devices/routes/tailnet'] = { body: { ...STATUS, routes: [off] } };
+        replies['GET /devices/status'] = { status: 500, body: { detail: 'could not read the status' } };
+        await act(async () => { fireEvent.click(toggle); });
+        expect(screen.getByRole('alert')).toHaveTextContent('could not read the status');
+    });
+
     it('shows a listener waiting for the home network as on, with why, and turning it off stops the wait', async () => {
         const off = { ...STATUS, listening: false };
         const waiting = { ...off, waiting_for_home: true, error_code: 'no_home_network' as const, error_detail: 'This PC has no IPv4 default route.' };
