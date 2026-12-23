@@ -23,7 +23,7 @@ cd src/gaia/apps/webui
 npm test            # components
 npm run test:rtl    # right-to-left layout rules, no baselines, runs in CI
 npm run test:visual # pixel baselines, Windows, local only
-npm run perf        # interaction speed on a 400-chat, 160-message profile, local only
+npm run perf        # every click's time to its result, and a 400-chat, 160-message profile; local only
 ```
 
 `perf` times real clicks and keystrokes with the CPU slowed 4× and writes

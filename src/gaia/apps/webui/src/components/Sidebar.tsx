@@ -44,6 +44,7 @@ import { getT, useT } from '../i18n/useT';
 import { CHAT_ICONS, type ChatHue, type ChatIconName } from '../utils/chatIcons';
 import type { SessionSearchResult } from '../types/api.gen';
 import { foldText, splitMatch, type MatchParts } from '../utils/chatSearch';
+import { prefetchOnPointer } from '../services/messagePrefetch';
 import './Sidebar.css';
 import { markStrayDirection } from './CalendarApproval';
 
@@ -231,6 +232,7 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
                     id={rowId}
                     className="sb-row-main"
                     onClick={() => onSelect(session.id)}
+                    {...(active ? undefined : prefetchOnPointer(session.id))}
                     onDoubleClick={startEdit}
                     aria-current={active ? 'page' : undefined}
                     aria-label={[shownTitle, label, isTwin ? time : null, waiting, unread ? t('row.unread') : null, snippetText && markStrayDirection(snippetText)].filter(Boolean).join(', ')}
